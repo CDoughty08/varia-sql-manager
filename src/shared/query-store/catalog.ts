@@ -47,6 +47,23 @@ export const queryStoreViewSpecs: { readonly [V in QueryStoreView]: QueryStoreVi
 export const queryStoreWindows = ['5m', '15m', '1h', '24h', '7d', '30d'] as const
 export type QueryStoreWindow = typeof queryStoreWindows[number]
 
+/** Windows offered in Regressed Queries: 7d compares against a 21d baseline (28d total lookback, fitting within SQL Server's
+ *  default 30-day STALE_QUERY_THRESHOLD_DAYS retention; 30d recent would compare against purged baseline history). */
+export const queryStoreRegressedWindows = ['5m', '15m', '1h', '24h', '7d'] as const
+export type QueryStoreRegressedWindow = typeof queryStoreRegressedWindows[number]
+
+export const queryStoreRegressedHistoryMinutes: { readonly [W in QueryStoreRegressedWindow]: number } = {
+  '5m': 60,
+  '15m': 360,
+  '1h': 1440,
+  '24h': 10080,
+  '7d': 30240
+}
+
+export function availableQueryStoreWindows(view: QueryStoreView): readonly QueryStoreWindow[] {
+  return view === 'regressed' ? queryStoreRegressedWindows : queryStoreWindows
+}
+
 export const queryStoreWindowSpecs: { readonly [W in QueryStoreWindow]: { readonly label: string; readonly minutes: number } } = {
   '5m': { label: 'Last 5 minutes', minutes: 5 },
   '15m': { label: 'Last 15 minutes', minutes: 15 },
@@ -95,6 +112,13 @@ export const queryStoreMetricSpecs: { readonly [M in QueryStoreMetric]: QuerySto
 /** Real DMV statistics only (never fabricated percentiles). */
 export const queryStoreStatistics = ['total', 'avg', 'min', 'max', 'stdev', 'last'] as const
 export type QueryStoreStatistic = typeof queryStoreStatistics[number]
+
+/** Wait Time exposes only Total and Avg (matching SSMS): summing per-category Min/Max/StdDev/Last across wait categories is not a real execution statistic. */
+export const queryStoreWaitStatistics = ['total', 'avg'] as const
+
+export function availableQueryStoreStatistics(metric: QueryStoreMetric): readonly QueryStoreStatistic[] {
+  return metric === 'waitTime' ? queryStoreWaitStatistics : queryStoreStatistics
+}
 
 export const queryStoreStatisticLabels: { readonly [S in QueryStoreStatistic]: string } = {
   total: 'Total',

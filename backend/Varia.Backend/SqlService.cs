@@ -1380,7 +1380,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     }
 
     ServerProfile IQueryStoreHost.Profile(string connectionId) => Profile(connectionId);
-    SqlConnection IQueryStoreHost.Connection(string connectionId, string database) => PoolConnection(connectionId, Name(database), ExplorerPool);
+    SqlConnection IQueryStoreHost.Connection(string connectionId, string database) => PoolConnection(connectionId, Name(database), QueryStorePool);
     Task IQueryStoreHost.OpenAsync(SqlConnection connection, CancellationToken token) => Open(connection, token);
 
     Task IActionHost.OpenAsync(SqlConnection connection, CancellationToken token) => Open(connection, token);
@@ -1546,7 +1546,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// READ UNCOMMITTED and LOCK_TIMEOUT never reach query tabs, SMO or databases.list. It keeps the login's initial
     /// catalog (contained-database users), and is cleared with the connection's other pools on disconnect.</summary>
     SqlConnection IExplorerHost.Connection(string connectionId, string? database) => PoolConnection(connectionId, database, ExplorerPool);
-    private const string ExplorerPool = " - Object Explorer", ScriptingPool = " - Scripting", SearchPool = " - Object Search";
+    private const string ExplorerPool = " - Object Explorer", ScriptingPool = " - Scripting", SearchPool = " - Object Search", QueryStorePool = " - Query Store";
     /// <summary>The object index's pooled sessions' lifetime (Load Balance Timeout): a session that comes back to the pool older is
     /// closed rather than kept.</summary>
     internal const int SearchPoolLifetimeSeconds = 900;
@@ -1607,7 +1607,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private const string ActionsProgram = " - Object Actions", SsisActionsProgram = " - Integration Services Actions";
     /// <summary>Every program-name suffix Varia's own connections open under; the Activity Monitor's catalogue must name each one
     /// (the checks hold it), or its sessions show as a user's and only the ledger refuses Kill.</summary>
-    internal static readonly string[] OwnSuffixes = [ExplorerPool, ScriptingPool, SearchPool, SsisPool, ActionsProgram, SsisActionsProgram, LiveConnections.ServerSuffix, LiveConnections.SsisSuffix];
+    internal static readonly string[] OwnSuffixes = [ExplorerPool, ScriptingPool, SearchPool, QueryStorePool, SsisPool, ActionsProgram, SsisActionsProgram, LiveConnections.ServerSuffix, LiveConnections.SsisSuffix];
 
     /// <summary>A write's own connection (D-ssis 4.4), as object actions have: unpooled, so its settings and session end with the
     /// request, and never retried, so a write is never sent twice.</summary>

@@ -7,8 +7,10 @@ import {
   queryStoreErrorCodes,
   queryStoreLimits,
   queryStoreMetrics,
+  queryStoreRegressedWindows,
   queryStoreStatistics,
   queryStoreViews,
+  queryStoreWaitStatistics,
   queryStoreWindows,
   type QueryStoreAction,
   type QueryStoreErrorCode,
@@ -185,6 +187,12 @@ export const queryStoreQueryRequestSchema = z.object({
   }
   if (value.operation === 'planXml' && (value.queryId === undefined || value.planId === undefined)) {
     ctx.addIssue({ code: 'custom', path: ['planId'], message: 'queryId and planId are required for planXml.' })
+  }
+  if (value.operation === 'ranked' && (value.view === undefined || value.view === 'regressed') && value.window && !(queryStoreRegressedWindows as readonly string[]).includes(value.window)) {
+    ctx.addIssue({ code: 'custom', path: ['window'], message: 'Regressed Queries supports windows up to 7d.' })
+  }
+  if (value.metric === 'waitTime' && value.statistic && !(queryStoreWaitStatistics as readonly string[]).includes(value.statistic)) {
+    ctx.addIssue({ code: 'custom', path: ['statistic'], message: 'Wait Time supports only Total and Avg statistics.' })
   }
 }) satisfies z.ZodType<QueryStoreQueryRequest>
 

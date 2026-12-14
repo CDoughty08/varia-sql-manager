@@ -56,9 +56,12 @@ static class QueryStoreChecks
         check(QueryStoreSql.SupportsWaitStats(12, 5), "Azure SQL Database (EngineEdition 5) supports wait stats");
         check(QueryStoreSql.SupportsWaitStats(12, 8), "Azure SQL Managed Instance (EngineEdition 8) supports wait stats");
 
-        // 2. Real DMV statistics allowlist only (no fabricated percentiles).
-        check(QueryStoreSql.Statistics.SequenceEqual(["total", "avg", "min", "max", "stdev", "last"]),
-            "Query Store exposes only real DMV statistics (Total, Avg, Min, Max, StdDev, Last)");
+        // 2. Real DMV statistics allowlist only (no fabricated percentiles) and Wait Time Total/Avg-only allowlist.
+        check(QueryStoreSql.Statistics.SequenceEqual(["total", "avg", "min", "max", "stdev", "last"])
+            && QueryStoreSql.WaitStatistics.SequenceEqual(["total", "avg"])
+            && QueryStoreSql.StatisticsFor("duration").SequenceEqual(QueryStoreSql.Statistics)
+            && QueryStoreSql.StatisticsFor("waitTime").SequenceEqual(QueryStoreSql.WaitStatistics),
+            "Query Store exposes only real DMV statistics and limits Wait Time to Total and Avg");
 
         // 3. Hard caps & window durations (16 MiB - 64 KiB UTF-8 envelope headroom; 2x UTF-16 SQL guard).
         check(QueryStoreSql.MaxQueries == 200 && QueryStoreSql.MaxIntervals == 100 && QueryStoreSql.MaxPlansPerQuery == 100
@@ -70,10 +73,14 @@ static class QueryStoreChecks
             && QueryStoreSql.WindowMinutes("1h") == 60 && QueryStoreSql.WindowMinutes("24h") == 1440
             && QueryStoreSql.WindowMinutes("7d") == 10080 && QueryStoreSql.WindowMinutes("30d") == 43200,
             "Query Store time windows map to exact minute ranges");
-        check(QueryStoreSql.HistoryWindowMinutes("5m") == 60 && QueryStoreSql.HistoryWindowMinutes("15m") == 360
+        var regressed30dRejected = false;
+        try { _ = QueryStoreSql.HistoryWindowMinutes("30d"); } catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { regressed30dRejected = true; }
+        check(QueryStoreSql.RegressedWindows.SequenceEqual(["5m", "15m", "1h", "24h", "7d"])
+            && QueryStoreSql.HistoryWindowMinutes("5m") == 60 && QueryStoreSql.HistoryWindowMinutes("15m") == 360
             && QueryStoreSql.HistoryWindowMinutes("1h") == 1440 && QueryStoreSql.HistoryWindowMinutes("24h") == 10080
-            && QueryStoreSql.HistoryWindowMinutes("7d") == 43200 && QueryStoreSql.HistoryWindowMinutes("30d") == 43200,
-            "Query Store Regressed history baseline windows are longer than recent windows");
+            && QueryStoreSql.HistoryWindowMinutes("7d") == 30240
+            && regressed30dRejected,
+            "Query Store Regressed history baselines fit inside default 30-day retention (7d vs 21d = 28d total) and reject 30d");
 
         // 4. Exhaustive SQL linting: every overview, ranked (all tracked filter shapes), detail, and planXml statement across 2016 & 2017+.
         var lintFailures = new List<string>();
@@ -98,7 +105,7 @@ static class QueryStoreChecks
             {
                 foreach (var metric in QueryStoreSql.Metrics)
                 {
-                    foreach (var stat in QueryStoreSql.Statistics)
+                    foreach (var stat in QueryStoreSql.StatisticsFor(metric))
                     {
                         foreach (var waits in new[] { false, true })
                         {
@@ -121,7 +128,7 @@ static class QueryStoreChecks
 
         foreach (var metric in QueryStoreSql.Metrics)
         {
-            foreach (var stat in QueryStoreSql.Statistics)
+            foreach (var stat in QueryStoreSql.StatisticsFor(metric))
             {
                 foreach (var waits in new[] { false, true })
                 {
@@ -158,66 +165,80 @@ static class QueryStoreChecks
         check(QueryStoreSql.Lint("SELECT * FROM a LEFT JOIN sys.query_store_runtime_stats rs ON a.id = rs.plan_id LEFT JOIN sys.query_store_runtime_stats_interval rsi ON rsi.runtime_stats_interval_id = rs.runtime_stats_interval_id;", true)
             .Any(p => p.Contains("chains LEFT JOIN", StringComparison.Ordinal)),
             "QueryStoreSql.Lint rejects chained LEFT JOIN runtime_stats -> runtime_stats_interval window leak");
+        check(QueryStoreSql.Lint(QueryStoreSql.Prologue + "WITH agg AS (SELECT TOP (@top) 1 AS query_id), plans AS (SELECT p.query_id FROM sys.query_store_plan p JOIN agg ON agg.query_id = p.query_id) SELECT * FROM agg;", true)
+            .Any(p => p.Contains("TOP sort twice", StringComparison.Ordinal)),
+            "QueryStoreSql.Lint rejects double-evaluation of agg CTE via a second JOIN agg");
 
         // 4c. PR #984 SQL correctness & performance invariants:
-        // - Aggregate-first before TOP (no GROUP BY LEFT(qt.query_sql_text, 512)) and ROW_NUMBER ONLY for `last` (Item #13, Nit #1).
+        // - Aggregate-first before TOP, single evaluation of agg via OUTER APPLY, and ROW_NUMBER ONLY for `last`.
         var topResourceAvgSql = QueryStoreSql.RankedSql("topResource", "duration", "avg", supportsWaitStats: true);
         var topResourceLastSql = QueryStoreSql.RankedSql("topResource", "duration", "last", supportsWaitStats: true);
         var topResourceStdevSql = QueryStoreSql.RankedSql("topResource", "duration", "stdev", supportsWaitStats: true);
         var waitAvgSql = QueryStoreSql.RankedSql("topResource", "waitTime", "avg", supportsWaitStats: true);
-        var waitStdevSql = QueryStoreSql.RankedSql("topResource", "waitTime", "stdev", supportsWaitStats: true);
-        var waitLastSql = QueryStoreSql.RankedSql("topResource", "waitTime", "last", supportsWaitStats: true);
+        var waitTotalSql = QueryStoreSql.RankedSql("topResource", "waitTime", "total", supportsWaitStats: true);
         var waitForcedSql = QueryStoreSql.RankedSql("forcedPlans", "waitTime", "avg", supportsWaitStats: true);
         var regressedDurationSql = QueryStoreSql.RankedSql("regressed", "duration", "avg", supportsWaitStats: true);
-        var regressedWaitSql = QueryStoreSql.RankedSql("regressed", "waitTime", "avg", supportsWaitStats: true);
+        var regressedWaitAvgSql = QueryStoreSql.RankedSql("regressed", "waitTime", "avg", supportsWaitStats: true);
+        var regressedWaitTotalSql = QueryStoreSql.RankedSql("regressed", "waitTime", "total", supportsWaitStats: true);
         var detailWaitSql = QueryStoreSql.DetailSql("waitTime", "avg", supportsWaitStats: true);
         var detailDurationSql = QueryStoreSql.DetailSql("duration", "avg", supportsWaitStats: true);
 
+        var allRankedSqls = new[] { topResourceAvgSql, topResourceLastSql, topResourceStdevSql, waitAvgSql, waitTotalSql, waitForcedSql, regressedDurationSql, regressedWaitAvgSql, regressedWaitTotalSql };
         check(!topResourceAvgSql.Contains("GROUP BY q.query_id", StringComparison.Ordinal)
             && !waitAvgSql.Contains("GROUP BY q.query_id", StringComparison.Ordinal)
             && !topResourceAvgSql.Contains("ROW_NUMBER()", StringComparison.Ordinal)
-            && topResourceLastSql.Contains("ROW_NUMBER() OVER (PARTITION BY p.query_id ORDER BY rs.last_execution_time DESC, rsi.end_time DESC, rs.runtime_stats_interval_id DESC, rs.plan_id DESC)", StringComparison.Ordinal),
-            "ranked queries aggregate by query_id before TOP/text join and compute ROW_NUMBER() with plan_id tiebreaker only for statistic=last");
+            && topResourceLastSql.Contains("ROW_NUMBER() OVER (PARTITION BY p.query_id ORDER BY rs.last_execution_time DESC, rsi.end_time DESC, rs.runtime_stats_interval_id DESC, rs.plan_id DESC)", StringComparison.Ordinal)
+            && allRankedSqls.All(sql => sql.Contains("OUTER APPLY (", StringComparison.Ordinal) && !sql.Contains("JOIN agg ON agg.query_id", StringComparison.Ordinal)),
+            "ranked queries aggregate by query_id before TOP/text join, evaluate agg once via OUTER APPLY, and compute ROW_NUMBER() only for statistic=last");
 
-        // - Wait Time sums categories per (plan, interval) first, aggregates waits and executions in independent
-        //   query_id-grouped CTEs (wait_agg/exec_agg and recent_w/hist_w/recent_execs/hist_execs) before TOP (@top)
-        //   with ZERO query or join hints (any join hint implicitly enables global FORCE ORDER, triggering Msg 8622 on
-        //   internal system-view APPLY TVFs), never averages raw avg_query_wait_time_ms, and ranks `last` to a single plan.
-        var allWaitSqls = new[] { waitAvgSql, waitStdevSql, waitLastSql, waitForcedSql, regressedWaitSql, detailWaitSql };
-        check(waitAvgSql.Contains("GROUP BY p.query_id, ws.plan_id, ws.runtime_stats_interval_id", StringComparison.Ordinal)
-            && !waitAvgSql.Contains("AVG(CONVERT(float, ws.avg_query_wait_time_ms))", StringComparison.Ordinal)
-            && waitAvgSql.Contains(", wait_agg AS (", StringComparison.Ordinal)
-            && waitAvgSql.Contains(", exec_agg AS (", StringComparison.Ordinal)
-            && waitAvgSql.Contains("LEFT JOIN exec_agg AS e ON e.query_id = w.query_id", StringComparison.Ordinal)
-            && waitStdevSql.Contains("LEFT JOIN exec_buckets AS eb", StringComparison.Ordinal)
-            && regressedWaitSql.Contains(", recent_w AS (", StringComparison.Ordinal)
-            && regressedWaitSql.Contains(", hist_w AS (", StringComparison.Ordinal)
-            && regressedWaitSql.Contains(", recent_execs AS (", StringComparison.Ordinal)
-            && regressedWaitSql.Contains(", hist_execs AS (", StringComparison.Ordinal)
-            && regressedWaitSql.Contains("JOIN hist_w AS hw ON hw.query_id = rw.query_id", StringComparison.Ordinal)
-            && regressedWaitSql.Contains("LEFT JOIN recent_execs AS re ON re.query_id = rw.query_id", StringComparison.Ordinal)
-            && regressedWaitSql.Contains("LEFT JOIN hist_execs AS he ON he.query_id = rw.query_id", StringComparison.Ordinal)
+        // - Wait Time uses single-pass hint-free UNION ALL + GROUP BY query_id (zero separate-aggregate joins, zero query/join hints),
+        //   and never sums per-category min/max/stdev/last.
+        var allWaitSqls = new[] { waitAvgSql, waitTotalSql, waitForcedSql, regressedWaitAvgSql, regressedWaitTotalSql, detailWaitSql };
+        check(waitAvgSql.Contains("UNION ALL", StringComparison.Ordinal)
+            && waitAvgSql.Contains("HAVING SUM(u.wait_ms) > 0.0", StringComparison.Ordinal)
+            && !waitAvgSql.Contains("wait_agg", StringComparison.Ordinal)
+            && !waitAvgSql.Contains("exec_agg", StringComparison.Ordinal)
+            && regressedWaitAvgSql.Contains("UNION ALL", StringComparison.Ordinal)
+            && regressedWaitAvgSql.Contains("HAVING SUM(c.r_wait_ms) > 0.0 AND SUM(c.h_wait_ms) > 0.0", StringComparison.Ordinal)
+            && !regressedWaitAvgSql.Contains("recent_execs", StringComparison.Ordinal)
+            && !regressedWaitAvgSql.Contains("hist_execs", StringComparison.Ordinal)
+            && !regressedWaitAvgSql.Contains("recent_w", StringComparison.Ordinal)
             && allWaitSqls.All(sql =>
                 !sql.Contains("OPTION (", StringComparison.OrdinalIgnoreCase)
-                && !sql.Contains("LEFT HASH JOIN", StringComparison.OrdinalIgnoreCase)
-                && !sql.Contains("INNER HASH JOIN", StringComparison.OrdinalIgnoreCase)
-                && !sql.Contains("HASH JOIN", StringComparison.OrdinalIgnoreCase))
-            && !detailWaitSql.Contains("AVG(CONVERT(float, ws.avg_query_wait_time_ms))", StringComparison.Ordinal)
+                && !sql.Contains("HASH JOIN", StringComparison.OrdinalIgnoreCase)
+                && !sql.Contains("MERGE JOIN", StringComparison.OrdinalIgnoreCase)
+                && !sql.Contains("LOOP JOIN", StringComparison.OrdinalIgnoreCase)
+                && !sql.Contains("min_query_wait_time_ms", StringComparison.OrdinalIgnoreCase)
+                && !sql.Contains("max_query_wait_time_ms", StringComparison.OrdinalIgnoreCase)
+                && !sql.Contains("stdev_query_wait_time_ms", StringComparison.OrdinalIgnoreCase)
+                && !sql.Contains("last_query_wait_time_ms", StringComparison.OrdinalIgnoreCase)
+                && !sql.Contains("AVG(CONVERT(float, ws.avg_query_wait_time_ms))", StringComparison.OrdinalIgnoreCase))
             && QueryStoreSql.Lint(QueryStoreSql.Prologue + "MERGE dbo.T AS t USING dbo.S AS s ON t.Id = s.Id WHEN MATCHED THEN UPDATE SET t.X = s.X;", true)
                 .Any(p => p.Contains("MERGE", StringComparison.OrdinalIgnoreCase)),
-            "waitTime rolls up categories per (plan, interval), aggregates waits/execs in independent CTEs with zero query/join hints (avoiding Msg 8622), and Lint blocks MERGE");
-        check(!waitLastSql.Contains("DENSE_RANK()", StringComparison.Ordinal)
-            && waitLastSql.Contains("ROW_NUMBER() OVER (PARTITION BY wb.query_id ORDER BY wb.interval_end_time DESC, wb.runtime_stats_interval_id DESC, wb.plan_id DESC)", StringComparison.Ordinal),
-            "waitTime statistic=last ranks down to a single plan via ROW_NUMBER (never DENSE_RANK summing multiple plans)");
+            "waitTime aggregates waits and executions in a single-pass hint-free UNION ALL + GROUP BY query_id (never joining separate aggregates or summing per-category min/max/stdev/last)");
         check(waitForcedSql.Contains("target_queries AS (SELECT p.query_id FROM sys.query_store_plan AS p WHERE p.is_forced_plan = 1 GROUP BY p.query_id)", StringComparison.Ordinal)
-            && waitForcedSql.Contains("LEFT JOIN wait_agg AS w ON w.query_id = tq.query_id", StringComparison.Ordinal),
-            "forcedPlans scopes stats to forced queries and preserves zero-wait forced plans via LEFT JOIN");
+            && waitForcedSql.Contains("FROM target_queries AS tq", StringComparison.Ordinal)
+            && !waitForcedSql.Contains("HAVING SUM(u.wait_ms) > 0.0", StringComparison.Ordinal),
+            "forcedPlans scopes wait stats to forced queries and preserves zero-wait forced plans via target seed UNION ALL");
 
-        // - Pooled StdDev weighted by count_executions (Item #5).
+        // - Wait Time rejects unsupported Min/Max/StdDev/Last in RankedSql and DetailSql.
+        var rejectedWaitStats = new[] { "min", "max", "stdev", "last" };
+        check(rejectedWaitStats.All(stat =>
+            {
+                var rThrew = false;
+                var regThrew = false;
+                var dThrew = false;
+                try { _ = QueryStoreSql.RankedSql("topResource", "waitTime", stat, true); } catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { rThrew = true; }
+                try { _ = QueryStoreSql.RankedSql("regressed", "waitTime", stat, true); } catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { regThrew = true; }
+                try { _ = QueryStoreSql.DetailSql("waitTime", stat, true); } catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { dThrew = true; }
+                return rThrew && regThrew && dThrew;
+            }),
+            "QueryStoreSql rejects min/max/stdev/last for waitTime across topResource, regressed, and detail");
+
+        // - Pooled StdDev weighted by count_executions for runtime metrics (Item #5).
         check(topResourceStdevSql.Contains("SQRT(SUM(SQUARE(CONVERT(float, rs.stdev_duration)) * CONVERT(float, rs.count_executions)) / SUM(CONVERT(float, rs.count_executions)))", StringComparison.Ordinal)
-            && !topResourceStdevSql.Contains("AVG(CONVERT(float, rs.stdev_duration))", StringComparison.Ordinal)
-            && waitStdevSql.Contains("SQRT(", StringComparison.Ordinal) && waitStdevSql.Contains("wb.var_wait_ms", StringComparison.Ordinal),
-            "StdDev uses execution-weighted pooled SQRT(SUM(SQUARE(stdev)*n)/SUM(n)) for both runtime and wait stats");
+            && !topResourceStdevSql.Contains("AVG(CONVERT(float, rs.stdev_duration))", StringComparison.Ordinal),
+            "StdDev uses execution-weighted pooled SQRT(SUM(SQUARE(stdev)*n)/SUM(n)) for runtime metrics");
         var pooledExample = Math.Sqrt((1.0 * 1.0 * 1000 + 100.0 * 100.0 * 1) / 1001.0);
         check(pooledExample is > 3.30 and < 3.33, "pooled stdev for (1000@1ms, 1@100ms) is ~3.315 ms (not unweighted 50.5 ms)");
 
@@ -226,15 +247,15 @@ static class QueryStoreChecks
             && detailDurationSql.Contains("WITH top_intervals AS (SELECT TOP (101) rsi.runtime_stats_interval_id, rsi.start_time, rsi.end_time", StringComparison.Ordinal),
             "DetailSql caps plans at TOP (101) and distinct intervals via top_intervals TOP (101)");
 
-        // - Regressed 60-minute interval disjoint overlap simulation across ALL 60 minutes of the hour + max/last spike check (Item #2, H2).
+        // - Regressed 60-minute interval disjoint overlap simulation across ALL 60 minutes of the hour under SQL Server's DEFAULT 30-day retention!
         check(regressedDurationSql.Contains("rsi.start_time <= @end_utc AND rsi.end_time > @recent_start_utc", StringComparison.Ordinal)
             && regressedDurationSql.Contains("rsi.start_time < @recent_start_utc AND rsi.end_time > @hist_start_utc AND rsi.end_time <= @recent_start_utc", StringComparison.Ordinal),
             "RegressedSql uses strictly disjoint overlap predicates for recent vs completed baseline history");
         var anchorHour = new DateTimeOffset(2026, 12, 13, 13, 0, 0, TimeSpan.Zero);
-        // Simulate a continuous 60-minute interval store spanning 61 days so 5m, 15m, 1h, 24h, 7d, and 30d all have full history.
-        var intervals60m = Enumerable.Range(-61 * 24, 61 * 24 + 1)
+        // Simulate a default 30-day retention store (STALE_QUERY_THRESHOLD_DAYS = 30) so 5m, 15m, 1h, 24h, and 7d all fit inside retained history.
+        var intervals60m = Enumerable.Range(-30 * 24, 30 * 24 + 1)
             .Select(offset => (
-                Id: offset + 61 * 24 + 1,
+                Id: offset + 30 * 24 + 1,
                 Start: anchorHour.AddHours(offset),
                 End: anchorHour.AddHours(offset + 1),
                 MaxMs: offset >= -1 ? 50.0 : 5.0,
@@ -242,7 +263,7 @@ static class QueryStoreChecks
             .ToArray();
         var emptyMinutes = new List<string>();
         var overlapMinutes = new List<string>();
-        foreach (var w in QueryStoreSql.Windows)
+        foreach (var w in QueryStoreSql.RegressedWindows)
         {
             for (var minute = 0; minute < 60; minute++)
             {
@@ -255,7 +276,7 @@ static class QueryStoreChecks
             }
         }
         check(emptyMinutes.Count == 0 && overlapMinutes.Count == 0,
-            "Regressed 60-minute interval overlap produces non-empty, strictly disjoint recent and history buckets for all 60/60 minutes across every window"
+            "Regressed 60-minute interval overlap produces non-empty, strictly disjoint recent and history buckets for all 60/60 minutes across every Regressed window within default 30-day retention"
             + (emptyMinutes.Count > 0 ? " [empty: " + string.Join(", ", emptyMinutes.Take(5)) + "]" : "")
             + (overlapMinutes.Count > 0 ? " [overlap: " + string.Join(", ", overlapMinutes.Take(5)) + "]" : ""));
 
@@ -299,6 +320,10 @@ static class QueryStoreChecks
             "QueryStoreService.Validate requires planId for planXml");
         check(ThrowsInvalid(() => QueryStoreService.Validate(new QueryStoreQueryArgs(connId, reqId, "SalesDb", "ranked", Statistic: "p95"))),
             "QueryStoreService.Validate rejects fabricated percentile statistics");
+        check(ThrowsInvalid(() => QueryStoreService.Validate(new QueryStoreQueryArgs(connId, reqId, "SalesDb", "ranked", View: "regressed", Window: "30d"))),
+            "QueryStoreService.Validate rejects window=30d for regressed view");
+        check(ThrowsInvalid(() => QueryStoreService.Validate(new QueryStoreQueryArgs(connId, reqId, "SalesDb", "ranked", View: "topResource", Metric: "waitTime", Statistic: "max"))),
+            "QueryStoreService.Validate rejects min/max/stdev/last for waitTime");
         check(ThrowsInvalid(() => QueryStoreService.Validate(new QueryStoreQueryArgs(connId, reqId, "SalesDb", "ranked", QueryId: 0))),
             "QueryStoreService.Validate rejects non-positive queryId on ranked");
         check(ThrowsInvalid(() => QueryStoreService.Validate(new QueryStoreQueryArgs(connId, reqId, "SalesDb", "overview", PlanId: -5))),
@@ -373,20 +398,27 @@ static class QueryStoreChecks
             && rwOk is null && unknownOk is null,
             "QueryStoreWriteRefusal maps read-only/secondary/Off/ReadOnly/Error/unknown states to catalog-registered NOT_SUPPORTED with sanitized DB display");
 
-        // 8. Object Explorer Query Store views, server-pool DatabaseState probe (Item #7), and state sublabels.
+        // 8. Object Explorer Query Store views, server-pool DatabaseState probe, honest DB-level badge, and dedicated Query Store pool.
         check(QueryStoreListings.Views.Length == 5
             && QueryStoreListings.Views.Select(v => v.Id).SequenceEqual(["regressed", "topResource", "tracked", "forcedPlans", "overview"]),
             "Object Explorer Query Store exposes the 5 standard sub-items");
         check(QueryStoreListings.DatabaseStateSublabel(false, false) == "Off"
-            && QueryStoreListings.DatabaseStateSublabel(true, false) == "On"
-            && QueryStoreListings.DatabaseStateSublabel(true, true) == "Read Only",
-            "QueryStoreListings derives On / Read Only / Off from sys.databases without opening a DB-scoped connection");
+            && QueryStoreListings.DatabaseStateSublabel(false, true) == "Off"
+            && QueryStoreListings.DatabaseStateSublabel(true, false) == "Enabled"
+            && QueryStoreListings.DatabaseStateSublabel(true, true) == "Read-only database",
+            "QueryStoreListings derives honest Enabled / Read-only database / Off DB-level labels from sys.databases without opening a DB-scoped connection");
         check(!ExplorerQueries.DatabaseState(new SqlRender(12)).Contains("is_query_store_on", StringComparison.OrdinalIgnoreCase)
             && ExplorerQueries.DatabaseState(new SqlRender(13)).Contains("d.is_query_store_on", StringComparison.OrdinalIgnoreCase),
             "ExplorerQueries.DatabaseState reads d.is_query_store_on on the server pool gated to Band 13+");
-        check(QueryStoreListings.StateSublabel(0) == "Off" && QueryStoreListings.StateSublabel(1) == "Read Only"
-            && QueryStoreListings.StateSublabel(2) == "Read Write" && QueryStoreListings.StateSublabel(3) == "Error"
-            && QueryStoreListings.StateSublabel(null) is null,
-            "QueryStoreListings maps actual_state codes to Read Write / Read Only / Off / Error badges");
+        using (var sql = new SqlService())
+        {
+            var id = sql.Register("Data Source=offline;Integrated Security=true;Application Name=Varia SQL Manager", ServerProfile.Fallback("16.0.4150"), "master");
+            using var qsConn = ((IQueryStoreHost)sql).Connection(id, "SalesDb");
+            var csb = new SqlConnectionStringBuilder(qsConn.ConnectionString);
+            check(SqlService.OwnSuffixes.Contains(" - Query Store")
+                && csb.ApplicationName == "Varia SQL Manager - Query Store"
+                && csb.InitialCatalog == "SalesDb",
+                "Query Store reads use their own dedicated ' - Query Store' pool scoped to the target database (never ExplorerPool)");
+        }
     }
 }

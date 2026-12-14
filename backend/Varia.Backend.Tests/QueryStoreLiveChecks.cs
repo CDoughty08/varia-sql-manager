@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Varia.Backend.Actions;
+using Varia.Backend.Explorer;
 using Varia.Backend.Protocol;
 using Varia.Backend.QueryStore;
 
@@ -132,33 +133,35 @@ internal static class QueryStoreLiveChecks
         check(planXml is { Error: null, Plan.PlanXml.Length: > 0 } && planXml.Plan.PlanXml.Contains("ShowPlanXML", StringComparison.Ordinal),
             "Query Store planXml returns Showplan XML within byte limits: " + planXml.Error?.Message);
 
-        // 4. Pooled StdDev formula check on live SQL Server (1000@1ms + 1@100ms == ~3.315 ms, NOT 50.5 ms).
-        var pooledRun = await Sql(
-            "WITH sample_rs AS ("
-            + "  SELECT * FROM (VALUES (CAST(1000 AS bigint), CAST(1000.0 AS float)), (CAST(1 AS bigint), CAST(100000.0 AS float))) AS v(count_executions, stdev_duration)"
-            + ") SELECT SQRT(SUM(SQUARE(CONVERT(float, stdev_duration)) * CONVERT(float, count_executions)) / SUM(CONVERT(float, count_executions))) * 0.001 FROM sample_rs;",
+        // 4. Pooled StdDev check driven directly through queryStore.query on seeded runtime stats (compared against sys.query_store_runtime_stats).
+        // End on @work = 5 so Interval 1's `last` stays fast before Interval 2's @work = 150 regression probe.
+        var stdevSeed = await Sql(
+            "EXEC dbo.usp_QsRegressProbe @work = 5;\n"
+            + "EXEC dbo.usp_QsRegressProbe @work = 25;\n"
+            + "EXEC dbo.usp_QsRegressProbe @work = 5;\n"
+            + "EXEC sys.sp_query_store_flush_db;",
             db);
-        var pooledVal = double.Parse(pooledRun.Scalar ?? "0", CultureInfo.InvariantCulture);
-        check(pooledRun.Error is null && pooledVal is > 3.30 and < 3.33,
-            $"pooled StdDev SQL formula evaluates to ~3.315 ms on SQL Server (got {pooledVal:F4} ms, err={pooledRun.Error})");
-
-        // 5. 60-minute interval first-half-of-hour strictly disjoint Regressed overlap check on live SQL Server (Item #2, C2, H2).
-        var hourlyCheck = await Sql(
-            "DECLARE @end_utc datetimeoffset = '2026-12-13T13:10:00Z', @recent_start_utc datetimeoffset = '2026-12-13T12:10:00Z', @hist_start_utc datetimeoffset = '2026-12-12T12:10:00Z'; "
-            + "WITH intervals AS ("
-            + "  SELECT * FROM (VALUES "
-            + "    (1, CAST('2026-12-13T11:00:00Z' AS datetimeoffset), CAST('2026-12-13T12:00:00Z' AS datetimeoffset), 5.0, 10),"
-            + "    (2, CAST('2026-12-13T12:00:00Z' AS datetimeoffset), CAST('2026-12-13T13:00:00Z' AS datetimeoffset), 50.0, 10),"
-            + "    (3, CAST('2026-12-13T13:00:00Z' AS datetimeoffset), CAST('2026-12-13T14:00:00Z' AS datetimeoffset), 50.0, 10)"
-            + "  ) AS v(id, start_time, end_time, avg_ms, execs)"
-            + "), recent AS (SELECT SUM(avg_ms * execs) / SUM(execs) AS avg_val, MAX(avg_ms) AS max_val FROM intervals WHERE start_time <= @end_utc AND end_time > @recent_start_utc), "
-            + "hist AS (SELECT COUNT(*) AS cnt, SUM(avg_ms * execs) / SUM(execs) AS avg_val, MAX(avg_ms) AS max_val FROM intervals WHERE start_time < @recent_start_utc AND end_time > @hist_start_utc AND end_time <= @recent_start_utc) "
-            + "SELECT CASE WHEN hist.cnt >= 1 AND recent.avg_val > hist.avg_val AND recent.max_val > hist.max_val THEN 1 ELSE 0 END FROM recent CROSS JOIN hist;",
+        check(stdevSeed.Error is null, "seeded multi-execution runtime stats for pooled StdDev check: " + stdevSeed.Error);
+        var probeIdRun = await Sql(
+            "SELECT TOP (1) q.query_id FROM sys.query_store_query AS q JOIN sys.objects AS o ON o.object_id = q.object_id WHERE o.name = N'usp_QsRegressProbe';",
             db);
-        check(hourlyCheck.Error is null && hourlyCheck.Scalar == "1",
-            "Regressed 60-minute disjoint interval overlap detects avg and max regressions in the first half of the hour (13:10Z): " + hourlyCheck.Error);
+        if (probeIdRun.Error is null && long.TryParse(probeIdRun.Scalar, NumberStyles.Integer, CultureInfo.InvariantCulture, out var probeQueryId))
+        {
+            var directStdevRun = await Sql(
+                $"SELECT CASE WHEN SUM(CONVERT(float, rs.count_executions)) > 0 "
+                + $"THEN SQRT(SUM(SQUARE(CONVERT(float, rs.stdev_duration)) * CONVERT(float, rs.count_executions)) / SUM(CONVERT(float, rs.count_executions))) * 0.001 "
+                + $"ELSE 0.0 END "
+                + $"FROM sys.query_store_plan AS p JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id WHERE p.query_id = {probeQueryId};",
+                db);
+            var expectedStdev = double.Parse(directStdevRun.Scalar ?? "0", CultureInfo.InvariantCulture);
+            var stdevQuery = await client.Query(new QueryStoreQueryArgs(info.Id, Guid.NewGuid().ToString(), db, "ranked",
+                View: "tracked", Window: "1h", Metric: "duration", Statistic: "stdev", QueryId: probeQueryId));
+            var stdevRow = stdevQuery.Rows?.FirstOrDefault();
+            check(stdevQuery.Error is null && stdevRow is not null && Math.Abs(stdevRow.MetricValue - expectedStdev) <= 0.05,
+                $"queryStore.query(statistic=stdev) matches pooled StdDev from sys.query_store_runtime_stats (got={stdevRow?.MetricValue:F4} ms, expected={expectedStdev:F4} ms, err={stdevQuery.Error?.Message})");
+        }
 
-        // 6. Wait Time check with >= 2 wait categories asserting avg == total / executions (Item #3, M2, SQL 2017+).
+        // 5. Wait Time check with >= 2 wait categories asserting executions and avg == total / executions directly against DMVs (SQL 2017+).
         if (major >= 14)
         {
             // Flush clean buffers so QsWaitProbe incurs Buffer IO (PAGEIOLATCH_SH) in addition to Lock (LCK_M_S) / CPU / Parallelism waits.
@@ -208,6 +211,11 @@ internal static class QueryStoreLiveChecks
             if (multiCatRun.Sets.Count > 0 && multiCatRun.Sets[0].Count > 0)
             {
                 var multiCatQueryId = long.Parse(multiCatRun.Sets[0][0][0]!, CultureInfo.InvariantCulture);
+                var directWaitTotalMs = double.Parse(multiCatRun.Sets[0][0][2]!, CultureInfo.InvariantCulture);
+                var directExecRun = await Sql(
+                    $"SELECT SUM(rs.count_executions) FROM sys.query_store_plan AS p JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id WHERE p.query_id = {multiCatQueryId};",
+                    db);
+                var directExecs = long.Parse(directExecRun.Scalar ?? "0", CultureInfo.InvariantCulture);
                 var waitTotal = await client.Query(new QueryStoreQueryArgs(info.Id, Guid.NewGuid().ToString(), db, "ranked",
                     View: "tracked", Window: "1h", Metric: "waitTime", Statistic: "total", QueryId: multiCatQueryId));
                 var waitAvg = await client.Query(new QueryStoreQueryArgs(info.Id, Guid.NewGuid().ToString(), db, "ranked",
@@ -216,12 +224,14 @@ internal static class QueryStoreLiveChecks
                     Window: "1h", Metric: "waitTime", Statistic: "avg", QueryId: multiCatQueryId));
                 var totRow = waitTotal.Rows?.FirstOrDefault();
                 var avgRow = waitAvg.Rows?.FirstOrDefault();
-                var expectedAvg = totRow is not null && totRow.Executions > 0 ? totRow.MetricValue / totRow.Executions : -1;
-                check(waitTotal.Error is null && waitAvg.Error is null && totRow is not null && avgRow is not null && totRow.Executions > 0
+                var expectedAvg = directExecs > 0 ? directWaitTotalMs / directExecs : -1;
+                check(waitTotal.Error is null && waitAvg.Error is null && totRow is not null && avgRow is not null
+                    && directExecs > 0 && totRow.Executions == directExecs && avgRow.Executions == directExecs
+                    && Math.Abs(totRow.MetricValue - directWaitTotalMs) <= 0.5
                     && Math.Abs(avgRow.MetricValue - expectedAvg) <= 0.5
                     && waitDetail.Error is null && waitDetail.Detail?.Plans.FirstOrDefault()?.AvgWaitTimeMs is { } planAvg
                     && Math.Abs(planAvg - expectedAvg) <= 0.5,
-                    $"waitTime avg equals total / executions across >= 2 wait categories (total={totRow?.MetricValue:F2}, execs={totRow?.Executions}, avg={avgRow?.MetricValue:F2}, expected={expectedAvg:F2}, totErr={waitTotal.Error?.Message}, avgErr={waitAvg.Error?.Message}, detailErr={waitDetail.Error?.Message})");
+                    $"waitTime executions, total, and avg match sys.query_store_runtime_stats & sys.query_store_wait_stats directly across >= 2 categories (directExecs={directExecs}, rowExecs={totRow?.Executions}, directTotal={directWaitTotalMs:F2}, rowTotal={totRow?.MetricValue:F2}, avg={avgRow?.MetricValue:F2}, expectedAvg={expectedAvg:F2})");
             }
         }
 
@@ -247,13 +257,23 @@ internal static class QueryStoreLiveChecks
         check(removeExec.Error is null && removeExec.Steps.All(s => s.Status == "done"),
             "ActionService executes sp_query_store_remove_plan cleanly: " + removeExec.Error?.Message);
 
-        // 8. Performance timing check: seed 2,500+ distinct queries (while advancing toward the next 1-minute interval boundary).
+        // 8. Performance timing seed: 2,500+ distinct queries + 200 distinct wait-generating parallel queries across two intervals,
+        //    leaving Interval 2 stats UNFLUSHED in memory so wait-time queries exercise the exact in-memory runtime_stats + wait_stats path.
         var seedSql = new StringBuilder("SET NOCOUNT ON;\n");
         for (var i = 1; i <= 2500; i++)
             seedSql.Append("EXEC(N'SELECT ").Append(i).Append(" AS QsSeed;');\n");
+        if (major >= 14)
+        {
+            for (var i = 1; i <= 200; i++)
+            {
+                seedSql.Append("EXEC(N'SELECT /* QsWaitSeed_").Append(i)
+                    .Append(" */ COUNT_BIG(*) FROM dbo.QsItems AS a JOIN dbo.QsItems AS b ON a.Category = b.Category WHERE a.Id <= 160 AND b.Id <= 160 AND a.Id <> ")
+                    .Append(i).Append(" OPTION (MAXDOP 2, USE HINT(''ENABLE_PARALLEL_PLAN_PREFERENCE''));');\n");
+            }
+        }
         seedSql.Append("EXEC sys.sp_query_store_flush_db;\n");
         var seeded = await Sql(seedSql.ToString(), db);
-        check(seeded.Error is null, "seeded 2,500 distinct Query Store queries for timing checks: " + seeded.Error);
+        check(seeded.Error is null, "seeded 2,500+ distinct queries and 200 wait-generating queries in Interval 1: " + seeded.Error);
 
         // Wait on condition for Interval 2 using a trivial statement (never contaminating Interval 1 with slow usp_QsRegressProbe runs).
         var deadline = Stopwatch.StartNew();
@@ -266,9 +286,30 @@ internal static class QueryStoreLiveChecks
         }
         check(interval2Id > interval1Id, $"Query Store opened a second interval (interval1={interval1Id}, interval2={interval2Id})");
 
-        // Run the slow usp_QsRegressProbe (@work = 150) ONLY inside Interval 2 so Interval 1 stays purely fast (@work = 5).
-        var slowRun = await Sql("EXEC dbo.usp_QsRegressProbe @work = 150; EXEC sys.sp_query_store_flush_db;", db);
-        check(slowRun.Error is null, "Interval 2 slow usp_QsRegressProbe succeeded: " + slowRun.Error);
+        // Run the slow usp_QsRegressProbe (@work = 150) AND re-run the wait-generating + seed queries in Interval 2 WITHOUT flushing,
+        // keeping in-memory runtime_stats and wait_stats unflushed during the Regressed and timing checks.
+        var interval2Sql = new StringBuilder("SET NOCOUNT ON;\nEXEC dbo.usp_QsRegressProbe @work = 150;\n");
+        for (var i = 1; i <= 500; i++)
+            interval2Sql.Append("EXEC(N'SELECT ").Append(i).Append(" AS QsSeed;');\n");
+        if (major >= 14)
+        {
+            for (var i = 1; i <= 200; i++)
+            {
+                interval2Sql.Append("EXEC(N'SELECT /* QsWaitSeed_").Append(i)
+                    .Append(" */ COUNT_BIG(*) FROM dbo.QsItems AS a JOIN dbo.QsItems AS b ON a.Category = b.Category WHERE a.Id <= 160 AND b.Id <= 160 AND a.Id <> ")
+                    .Append(i).Append(" OPTION (MAXDOP 2, USE HINT(''ENABLE_PARALLEL_PLAN_PREFERENCE''));');\n");
+            }
+        }
+        var slowRun = await Sql(interval2Sql.ToString(), db);
+        check(slowRun.Error is null, "Interval 2 slow usp_QsRegressProbe and unflushed wait-seed workload succeeded: " + slowRun.Error);
+
+        if (major >= 14)
+        {
+            var waitingQueryCount = int.Parse((await Sql(
+                "SELECT COUNT(DISTINCT p.query_id) FROM sys.query_store_plan AS p JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = p.plan_id;",
+                db)).Scalar ?? "0", CultureInfo.InvariantCulture);
+            check(waitingQueryCount >= 50, $"timing seed populated >= 50 distinct waiting queries in sys.query_store_wait_stats (got {waitingQueryCount})");
+        }
 
         // 9. Regressed query check across two clean, disjoint real intervals for avg, max, and last (Items #2, #12, H1, H2).
         // Anchor Clock at interval1EndUtc + 5m with Window="5m" so recentStartUtc == interval1EndUtc:
@@ -294,7 +335,7 @@ internal static class QueryStoreLiveChecks
             service.QueryStore.Clock = static () => DateTimeOffset.UtcNow;
         }
 
-        // 10. Timing budgets across views/metrics/statistics/windows (1h, 7d, 30d) on the 2,500+ query store (Performance).
+        // 10. Timing budgets across views/metrics/statistics/windows (including wait-heavy unflushed topResource and regressed waitTime).
         const long timingBudgetMs = 5_000;
         var timingCases = new List<(string Label, QueryStoreQueryArgs Args)>
         {
@@ -305,6 +346,7 @@ internal static class QueryStoreLiveChecks
             ("topResource/duration/last/1h", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "topResource", "1h", "duration", "last", 50)),
             ("topResource/duration/stdev/1h", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "topResource", "1h", "duration", "stdev", 50)),
             ("regressed/duration/avg/1h", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "regressed", "1h", "duration", "avg", 50)),
+            ("regressed/duration/avg/7d", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "regressed", "7d", "duration", "avg", 50)),
             ("tracked/empty/1h", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "tracked", "1h", "duration", "avg", 50)),
             ("forcedPlans/1h", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "forcedPlans", "1h", "duration", "avg", 50))
         };
@@ -312,8 +354,12 @@ internal static class QueryStoreLiveChecks
         {
             timingCases.Add(("topResource/waitTime/avg/1h", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "topResource", "1h", "waitTime", "avg", 50)));
             timingCases.Add(("topResource/waitTime/avg/30d", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "topResource", "30d", "waitTime", "avg", 50)));
-            timingCases.Add(("topResource/waitTime/stdev/1h", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "topResource", "1h", "waitTime", "stdev", 50)));
+            timingCases.Add(("topResource/waitTime/total/1h", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "topResource", "1h", "waitTime", "total", 50)));
+            timingCases.Add(("topResource/waitTime/total/30d", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "topResource", "30d", "waitTime", "total", 50)));
             timingCases.Add(("regressed/waitTime/avg/1h", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "regressed", "1h", "waitTime", "avg", 50)));
+            timingCases.Add(("regressed/waitTime/avg/7d", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "regressed", "7d", "waitTime", "avg", 50)));
+            timingCases.Add(("regressed/waitTime/total/1h", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "regressed", "1h", "waitTime", "total", 50)));
+            timingCases.Add(("regressed/waitTime/total/7d", new(info.Id, Guid.NewGuid().ToString(), db, "ranked", "regressed", "7d", "waitTime", "total", 50)));
         }
         var slowTimings = new List<string>();
         foreach (var (label, req) in timingCases)
@@ -323,21 +369,29 @@ internal static class QueryStoreLiveChecks
                 slowTimings.Add($"{label}: {res.ElapsedMs} ms (err={res.Error?.Code})");
         }
         check(slowTimings.Count == 0,
-            $"all Query Store views/metrics/statistics/windows stay under {timingBudgetMs} ms on a 2,500+ query store: " + string.Join("; ", slowTimings));
+            $"all Query Store views/metrics/statistics/windows stay under {timingBudgetMs} ms on a 2,500+ query wait-heavy unflushed store: " + string.Join("; ", slowTimings));
 
-        // 11. Read Only and Off state checks + ActionService refusal (Item #12).
+        // 11. Read Only (in a read-write DB) and Off state checks + Explorer DB-level badge + ActionService refusal.
         var roSetup = await Sql("ALTER DATABASE CURRENT SET QUERY_STORE (OPERATION_MODE = READ_ONLY);", db);
         check(roSetup.Error is null, "switched Query Store to READ_ONLY: " + roSetup.Error);
+        var roChildren = await client.Call<ExplorerChildrenResult>("explorer.children", new ExplorerChildrenArgs(
+            info.Id, Guid.NewGuid().ToString(), new NodeRefDto("object", new ObjectRefDto("database", Name: db))));
+        var roQsFolder = roChildren.Nodes.FirstOrDefault(n => n.Ref.Folder == "queryStore");
         var roOverview = await client.Query(new QueryStoreQueryArgs(info.Id, Guid.NewGuid().ToString(), db, "overview"));
         var roForce = await client.Execute("queryStoreForcePlan", db, sampleRow.QueryId, planId);
-        check(roOverview is { Error: null, Options.ActualState: 1, Capabilities.CanWrite: false } && roForce.Error?.Code == "NOT_SUPPORTED",
-            $"READ_ONLY Query Store reports ActualState=1, CanWrite=false, and refuses Force Plan (err={roForce.Error?.Code})");
+        check(roQsFolder?.Sublabel == "Enabled"
+            && roOverview is { Error: null, Options.ActualState: 1, Capabilities.CanWrite: false } && roForce.Error?.Code == "NOT_SUPPORTED",
+            $"READ_ONLY Query Store in a read-write DB shows honest Explorer badge 'Enabled' (got '{roQsFolder?.Sublabel}'), dashboard ActualState=1, CanWrite=false, and refuses Force Plan (err={roForce.Error?.Code})");
 
         var offSetup = await Sql("ALTER DATABASE CURRENT SET QUERY_STORE = OFF;", db);
         check(offSetup.Error is null, "switched Query Store to OFF: " + offSetup.Error);
+        var offChildren = await client.Call<ExplorerChildrenResult>("explorer.children", new ExplorerChildrenArgs(
+            info.Id, Guid.NewGuid().ToString(), new NodeRefDto("object", new ObjectRefDto("database", Name: db))));
+        var offQsFolder = offChildren.Nodes.FirstOrDefault(n => n.Ref.Folder == "queryStore");
         var offOverview = await client.Query(new QueryStoreQueryArgs(info.Id, Guid.NewGuid().ToString(), db, "overview"));
         var offForce = await client.Execute("queryStoreForcePlan", db, sampleRow.QueryId, planId);
-        check(offOverview is { Error: null, Options.ActualState: 0, Capabilities.CanWrite: false } && offForce.Error?.Code == "NOT_SUPPORTED",
-            $"OFF Query Store reports ActualState=0, CanWrite=false, and refuses Force Plan (err={offForce.Error?.Code})");
+        check(offQsFolder?.Sublabel == "Off"
+            && offOverview is { Error: null, Options.ActualState: 0, Capabilities.CanWrite: false } && offForce.Error?.Code == "NOT_SUPPORTED",
+            $"OFF Query Store shows Explorer badge 'Off' (got '{offQsFolder?.Sublabel}'), ActualState=0, CanWrite=false, and refuses Force Plan (err={offForce.Error?.Code})");
     }
 }

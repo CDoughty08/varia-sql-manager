@@ -5,10 +5,14 @@ import { createRoot } from 'react-dom/client'
 import { act, createElement } from 'react'
 import {
   availableQueryStoreMetrics,
+  availableQueryStoreStatistics,
+  availableQueryStoreWindows,
   queryStoreLimits,
+  queryStoreRegressedWindows,
   queryStoreStateLabel,
   queryStoreStatistics,
   queryStoreViews,
+  queryStoreWaitStatistics,
   queryStoreWindows,
   supportsQueryStoreWaitStats
 } from '../src/shared/query-store/catalog'
@@ -28,6 +32,7 @@ import {
 } from '../src/renderer/src/query-store/QueryStoreService'
 import { buildQueryStoreChartData } from '../src/renderer/src/query-store/QueryStoreChart'
 import QueryStoreDocument, { buildRankedTable } from '../src/renderer/src/query-store/QueryStoreDocument'
+import { queryStoreContribution } from '../src/renderer/src/contributions/query-store'
 import PlanComparison from '../src/renderer/src/plans/PlanComparison'
 import { MountedPlans } from '../src/renderer/src/plans/mounted-plans'
 import { rowName } from '../src/renderer/src/explorer/ExplorerRow'
@@ -63,17 +68,18 @@ describe('Query Store catalog & version/edition gating', () => {
     expect(queryStoreLimits.maxPlanXmlBytes).toBe(16_711_680)
   })
 
-  it('maps Query Store actual_state codes and Object Explorer chips accurately', () => {
+  it('maps Query Store actual_state codes and honest Object Explorer DB-level chips accurately', () => {
     expect(queryStoreStateLabel(0)).toBe('Off')
     expect(queryStoreStateLabel(1)).toBe('Read Only')
     expect(queryStoreStateLabel(2)).toBe('Read Write')
     expect(queryStoreStateLabel(3)).toBe('Error')
     expect(queryStoreStateLabel(undefined)).toBeUndefined()
 
-    expect(queryStoreChips('Read Write')[0]).toMatchObject({ tone: 'success', label: 'Read Write' })
-    expect(queryStoreChips('Read Only')[0]).toMatchObject({ tone: 'warning', label: 'Read Only' })
+    expect(queryStoreChips('Enabled')[0]).toMatchObject({ tone: 'success', label: 'Enabled', words: 'Query Store Enabled' })
+    expect(queryStoreChips('Enabled')[0].title).toContain('live operation mode')
+    expect(queryStoreChips('Read-only database')[0]).toMatchObject({ tone: 'warning', label: 'Read-only database' })
     expect(queryStoreChips('Off')[0]).toMatchObject({ tone: 'neutral', label: 'Off' })
-    expect(queryStoreChips('Error')[0]).toMatchObject({ tone: 'critical', label: 'Error' })
+    expect(queryStoreChips('Read Write')).toEqual([])
     expect(queryStoreChips(undefined)).toEqual([])
   })
 })
@@ -99,6 +105,18 @@ describe('Query Store schemas & ActionService routing', () => {
     expect(queryStoreQueryRequestSchema.safeParse({
       connectionId: connId, requestId: reqId, database: 'SalesDb', operation: 'ranked', statistic: 'p95'
     }).success).toBe(false)
+
+    expect(queryStoreQueryRequestSchema.safeParse({
+      connectionId: connId, requestId: reqId, database: 'SalesDb', operation: 'ranked', view: 'regressed', window: '30d'
+    }).success).toBe(false)
+
+    expect(queryStoreQueryRequestSchema.safeParse({
+      connectionId: connId, requestId: reqId, database: 'SalesDb', operation: 'ranked', view: 'topResource', metric: 'waitTime', statistic: 'max'
+    }).success).toBe(false)
+
+    expect(queryStoreQueryRequestSchema.safeParse({
+      connectionId: connId, requestId: reqId, database: 'SalesDb', operation: 'ranked', view: 'topResource', metric: 'waitTime', statistic: 'total'
+    }).success).toBe(true)
   })
 
   it('accepts force/unforce/remove plan requests in BOTH ActionService script and execute schemas', () => {
@@ -777,14 +795,14 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
       kind: 'folder',
       folder: 'queryStore',
       label: 'Query Store',
-      sublabel: 'Read Write',
+      sublabel: 'Enabled',
       depth: 2,
       expandable: true,
       expanded: false,
       load: 'loaded'
     } as never)
-    expect(name).toBe('Query Store, Query Store Read Write')
-    expect(name.match(/Read Write/g)?.length).toBe(1)
+    expect(name).toBe('Query Store, Query Store Enabled')
+    expect(name.match(/Enabled/g)?.length).toBe(1)
   })
 })
 
@@ -1509,7 +1527,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     service.dispose()
   })
 
-  it('PR #984 Nit #2 & #7: open() matches database names case-sensitively and queryStoreChips supports On badge', () => {
+  it('PR #984 Nit #2 & #7: open() matches database names case-sensitively and queryStoreChips supports Enabled / Read-only database / Off', () => {
     let seq = 0
     const service = new QueryStoreService({
       documents: {
@@ -1534,8 +1552,181 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     expect(upperAgain).toBe(upper)
     service.dispose()
 
-    const onChips = queryStoreChips('On')
-    expect(onChips).toHaveLength(1)
-    expect(onChips[0]).toMatchObject({ label: 'On', tone: 'success', words: 'Query Store On' })
+    const enabledChips = queryStoreChips('Enabled')
+    expect(enabledChips).toHaveLength(1)
+    expect(enabledChips[0]).toMatchObject({ label: 'Enabled', tone: 'success', words: 'Query Store Enabled' })
+    const roChips = queryStoreChips('Read-only database')
+    expect(roChips).toHaveLength(1)
+    expect(roChips[0]).toMatchObject({ label: 'Read-only database', tone: 'warning' })
+  })
+
+  it('PR #984 Round 2: coerces Regressed 30d -> 7d, limits Wait Time to Total/Avg, bounds search maxLength, counts comparisons in byte budget, and uses database quick pick', async () => {
+    expect(availableQueryStoreWindows('regressed')).toEqual(queryStoreRegressedWindows)
+    expect(availableQueryStoreWindows('regressed')).not.toContain('30d')
+    expect(availableQueryStoreWindows('topResource')).toContain('30d')
+    expect(availableQueryStoreStatistics('waitTime')).toEqual(queryStoreWaitStatistics)
+    expect(availableQueryStoreStatistics('duration')).toEqual(queryStoreStatistics)
+
+    let cmpClosed: ((id: string) => void) | undefined
+    let seq = 0
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: kind => ({ id: `${kind}-${++seq}` }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: p => { if (p.kind === 'planComparison') cmpClosed = p.closed; return { dispose: () => {} } }
+      },
+      connections: { getSnapshot: () => [] },
+      planCacheMaxBytes: 1000,
+      planCacheMaxEntryBytes: 800,
+      api: {
+        queryStoreQuery: vi.fn(async req => {
+          if (req.operation === 'planXml') {
+            return { ok: true as const, value: { operation: 'planXml' as const, database: req.database, elapsedMs: 1, plan: { queryId: req.queryId!, planId: req.planId!, planXml: `<P id="${req.planId}"/>`, xmlBytes: 400 } } }
+          }
+          return { ok: true as const, value: { operation: 'ranked' as const, database: req.database, elapsedMs: 1, rows: [] } }
+        }),
+        scriptObjectAction: vi.fn(),
+        executeObjectAction: vi.fn()
+      }
+    })
+
+    const docId = 'doc-r2'
+    service.seedDocument({
+      documentId: docId, connectionId: connId, serverLabel: 'SQL01', database: 'SalesDb',
+      view: 'topResource', window: '30d', metric: 'duration', statistic: 'max', searchText: '',
+      loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false, executingAction: false,
+      options: {
+        actualState: 2, actualStateDesc: 'READ_WRITE', desiredState: 2, desiredStateDesc: 'READ_WRITE',
+        readonlyReason: 0, currentStorageSizeMb: 10, maxStorageSizeMb: 100, flushIntervalSeconds: 900,
+        intervalLengthMinutes: 60, staleQueryThresholdDays: 7, maxPlansPerQuery: 200,
+        queryCaptureModeDesc: 'AUTO', sizeBasedCleanupModeDesc: 'AUTO'
+      },
+      capabilities: { supportsWaitStats: true, canRead: true, canWrite: true },
+      rows: [], rowsTruncated: false, selectedQueryId: 42, selectedPlanId: 1, comparePlanId: 2,
+      detail: {
+        queryId: 42, objectId: 0, sqlText: 'SELECT 1',
+        plans: [
+          { planId: 1, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 5, metricValue: 10, avgDurationMs: 10, avgCpuMs: 4, avgLogicalReads: 12 },
+          { planId: 2, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 5, metricValue: 20, avgDurationMs: 20, avgCpuMs: 8, avgLogicalReads: 24 }
+        ],
+        intervals: []
+      },
+      script: { open: false, size: 0.28, content: { state: 'idle', message: '' } }
+    })
+
+    // Switching to Regressed coerces 30d -> 7d; switching to Wait Time coerces max -> avg.
+    service.setView(docId, 'regressed')
+    expect(service.getSnapshot().documents[docId].window).toBe('7d')
+    service.setWindow(docId, '30d')
+    expect(service.getSnapshot().documents[docId].window).toBe('7d')
+    service.setMetric(docId, 'waitTime')
+    expect(service.getSnapshot().documents[docId].statistic).toBe('avg')
+    service.setStatistic(docId, 'max')
+    expect(service.getSnapshot().documents[docId].statistic).toBe('avg')
+
+    // Tracked search input enforces maxLength = queryStoreLimits.maxSearchChars (200), and Regressed empty state notes retention when staleQueryThresholdDays < lookback.
+    const activeTheme = resolveBuiltin('dark')
+    const fakeWorkbench = {
+      queryStore: service,
+      documents: { newQuery: vi.fn(), focusActive: vi.fn() },
+      theme: new SnapshotStore({ revision: 1, preference: { mode: 'dark', dark: 'varia-dark', light: 'varia-light' }, active: activeTheme, fallback: false, themes: [], problems: [], problemsOmitted: 0, noticeId: 0 }),
+      commands: { execute: vi.fn() },
+      platform: 'win32',
+      settings: new SnapshotStore({ values: {} })
+    }
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
+    })
+    const statSelect = host.querySelector('select[aria-label="Statistic"]') as HTMLSelectElement
+    expect([...statSelect.options].map(o => o.value)).toEqual(['total', 'avg'])
+    const winSelect = host.querySelector('select[aria-label="Time window"]') as HTMLSelectElement
+    expect([...winSelect.options].map(o => o.value)).not.toContain('30d')
+    expect(host.textContent).toContain('STALE_QUERY_THRESHOLD_DAYS')
+
+    await act(async () => { service.setView(docId, 'tracked') })
+    const searchInput = host.querySelector('input[aria-label="Query ID or SQL text"]') as HTMLInputElement
+    expect(searchInput.maxLength).toBe(queryStoreLimits.maxSearchChars)
+
+    await act(async () => { root.unmount() })
+    host.remove()
+
+    // Plan Comparison XMLs count against the global 64 MiB (here 1000-byte) budget and free bytes on tab close.
+    service.seedDocument({
+      ...service.getSnapshot().documents[docId],
+      selectedQueryId: 42,
+      selectedPlanId: 1,
+      comparePlanId: 2,
+      detail: {
+        queryId: 42, objectId: 0, sqlText: 'SELECT 1',
+        plans: [
+          { planId: 1, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 5, metricValue: 10, avgDurationMs: 10, avgCpuMs: 4, avgLogicalReads: 12 },
+          { planId: 2, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 5, metricValue: 20, avgDurationMs: 20, avgCpuMs: 8, avgLogicalReads: 24 }
+        ],
+        intervals: []
+      }
+    })
+    await service.loadPlanXml(docId, 42, 1)
+    expect(service.cachedPlanXmlBytes).toBe(400)
+    const cmpTabId = await service.comparePlans(docId, 1, 2)
+    expect(cmpTabId).toBeDefined()
+    // 2 * 400 = 800 bytes held by comparison tab, so LRU cache (400 + 400) must evict to keep retained <= 1000.
+    expect(service.retainedPlanXmlBytes).toBeLessThanOrEqual(1000)
+    expect(service.cachedPlanXmlBytes).toBe(0)
+    expect(service.retainedPlanXmlBytes).toBe(800)
+    cmpClosed?.(cmpTabId!)
+    expect(service.retainedPlanXmlBytes).toBe(0)
+
+    service.dispose()
+
+    // queryStoreContribution resolves node.ref.object.database for tables/schemas inside a DB, never falls back to master,
+    // and opens a database quick pick excluding master/tempdb when no user DB is focused.
+    let handler: ((args?: unknown) => void) | undefined
+    const openedTargets: Array<[string, string, string]> = []
+    let quickPickOpts: { items: unknown; onDidAccept?: (item: { id: string }) => void } | undefined
+    let selectedNode: unknown
+    const disposeContrib = queryStoreContribution({
+      commands: { register: (_id: string, spec: { run: (args?: unknown) => void }) => { handler = spec.run; return { dispose: () => {} } } } as never,
+      queryStore: { open: (c: string, db: string, view: string) => { openedTargets.push([c, db, view]); return 'doc' } } as never,
+      explorer: { getSnapshot: () => ({ selected: 'sel' }), menuNode: () => selectedNode } as never,
+      documents: { active: { connectionId: connId, database: 'master' } } as never,
+      connections: {
+        getSnapshot: () => [{ id: connId, server: 'sql01', database: 'master', providerId: 'sqlserver' }],
+        isLiveSqlServer: (id: string) => id === connId,
+        isLive: (id: string) => id === connId
+      } as never,
+      notifications: { notify: vi.fn() } as never,
+      quickInput: { show: (opts: typeof quickPickOpts) => { quickPickOpts = opts } } as never,
+      databaseList: {
+        getSnapshot: () => new Map([[connId, [
+          { name: 'master', isSystem: true, isSnapshot: false },
+          { name: 'tempdb', isSystem: true, isSnapshot: false },
+          { name: 'SalesDb', isSystem: false, isSnapshot: false }
+        ]]]),
+        ensure: vi.fn()
+      } as never
+    })
+
+    // Table node inside AnalyticsDb -> opens AnalyticsDb directly.
+    selectedNode = { connectionId: connId, kind: 'table', ref: { type: 'object', object: { kind: 'table', database: 'AnalyticsDb', schema: 'dbo', name: 'Orders' } } }
+    handler?.()
+    expect(openedTargets).toEqual([[connId, 'AnalyticsDb', 'regressed']])
+
+    // No user DB focused (active doc is on master, Explorer selection is server) -> opens quick pick excluding master & tempdb.
+    openedTargets.length = 0
+    selectedNode = { connectionId: connId, kind: 'server', ref: { type: 'object', object: { kind: 'server' } } }
+    handler?.()
+    expect(openedTargets).toEqual([])
+    expect(quickPickOpts).toBeDefined()
+    const pickItems = quickPickOpts!.items as Array<{ id: string }>
+    expect(pickItems.map(i => i.id)).toEqual(['SalesDb'])
+    quickPickOpts!.onDidAccept?.(pickItems[0])
+    expect(openedTargets).toEqual([[connId, 'SalesDb', 'regressed']])
+    disposeContrib.dispose()
   })
 })

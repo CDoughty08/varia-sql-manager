@@ -27,8 +27,15 @@ internal static partial class QueryStoreSql
 
     public static readonly string[] Views = ["regressed", "topResource", "tracked", "forcedPlans", "overview"];
     public static readonly string[] Windows = ["5m", "15m", "1h", "24h", "7d", "30d"];
+    /// <summary>Windows supported by Regressed Queries: 7d compares against a 21d baseline (28d total lookback, fitting inside
+    /// SQL Server's default 30-day STALE_QUERY_THRESHOLD_DAYS retention; 30d recent would compare against purged history).</summary>
+    public static readonly string[] RegressedWindows = ["5m", "15m", "1h", "24h", "7d"];
     public static readonly string[] Metrics = ["duration", "cpuTime", "logicalReads", "logicalWrites", "physicalReads", "clrTime", "dop", "memory", "rowCount", "waitTime"];
     public static readonly string[] Statistics = ["total", "avg", "min", "max", "stdev", "last"];
+    /// <summary>Wait Time exposes only Total and Avg (matching SSMS): summing per-category Min/Max/StdDev/Last across wait categories is not a real execution statistic.</summary>
+    public static readonly string[] WaitStatistics = ["total", "avg"];
+
+    public static IReadOnlyList<string> StatisticsFor(string metric) => metric == "waitTime" ? WaitStatistics : Statistics;
 
     /// <summary>SQL Server 2017+ (Major >= 14), Azure SQL Database (EngineEdition 5), and Azure SQL MI (EngineEdition 8).</summary>
     public static bool SupportsWaitStats(int major, int engineEdition) => engineEdition is 5 or 8 || major >= 14;
@@ -49,17 +56,17 @@ internal static partial class QueryStoreSql
     };
 
     /// <summary>Baseline history duration (in minutes) compared against the selected recent window in Regressed Queries.
-    /// Longer than the recent period so default 60-minute intervals always contain completed history at every minute of the hour.</summary>
+    /// Longer than the recent period so default 60-minute intervals always contain completed history at every minute of the hour,
+    /// while keeping total lookback (recent + history &lt;= 28d for 7d) within SQL Server's default 30-day retention.</summary>
     public static int HistoryWindowMinutes(string? window) => window switch
     {
         "5m" => 60,
         "15m" => 360,
         "1h" => 1440,
         "24h" => 10080,
-        "7d" => 43200,
-        "30d" => 43200,
+        "7d" => 30240,
         null or "" => 1440,
-        _ => throw new RequestException("INVALID_PARAMS", "Unknown Query Store time window.")
+        _ => throw new RequestException("INVALID_PARAMS", "Regressed Queries supports windows up to 7d (30d baseline exceeds default 30-day Query Store retention).")
     };
 
     /// <summary>Computes (endUtc, recentStartUtc, histStartUtc) for Regressed Queries using an overlap recent window and a longer history baseline.</summary>
@@ -129,21 +136,6 @@ internal static partial class QueryStoreSql
         };
     }
 
-    /// <summary>Aggregates rolled-up per-(plan, interval) wait buckets (wait categories already summed per bucket).
-    /// `avg` is computed from `total_wait_ms / count_executions` against the independent execution aggregate.</summary>
-    private static string WaitBucketAggExpr(string statistic, string alias, string? execAlias = null) => statistic switch
-    {
-        "total" => $"SUM({alias}.total_wait_ms)",
-        "avg" => $"AVG({alias}.avg_wait_ms)",
-        "min" => $"MIN({alias}.min_wait_ms)",
-        "max" => $"MAX({alias}.max_wait_ms)",
-        "stdev" => execAlias is null
-            ? $"SQRT(AVG({alias}.var_wait_ms))"
-            : $"SQRT(CASE WHEN SUM(ISNULL(CONVERT(float, {execAlias}.count_executions), 1.0)) > 0 THEN SUM({alias}.var_wait_ms * ISNULL(CONVERT(float, {execAlias}.count_executions), 1.0)) / SUM(ISNULL(CONVERT(float, {execAlias}.count_executions), 1.0)) ELSE 0.0 END)",
-        "last" => $"MAX(CASE WHEN {alias}.rn = 1 THEN {alias}.last_wait_ms END)",
-        _ => throw new RequestException("INVALID_PARAMS", "Unknown Query Store statistic.")
-    };
-
     private static string MetricSelectCols(MetricColumns m, string alias) =>
         $"{alias}.avg_{m.BaseName}, {alias}.min_{m.BaseName}, {alias}.max_{m.BaseName}, {alias}.stdev_{m.BaseName}, {alias}.last_{m.BaseName}";
 
@@ -166,6 +158,17 @@ internal static partial class QueryStoreSql
             + "(SELECT COUNT_BIG(*) FROM sys.query_store_plan WHERE is_forced_plan = 1) AS forced_plans, "
             + "(SELECT COUNT_BIG(*) FROM sys.query_store_plan WHERE is_forced_plan = 1 AND force_failure_count > 0) AS failed_forced_plans;";
     }
+
+    /// <summary>Correlated OUTER APPLY fetching plan counts and force flags for the <= 201 ranked queries in `agg`.
+    /// Avoids referencing `agg` twice (which caused SQL Server to execute the ranked aggregate and TOP sort twice).</summary>
+    private const string PlansOuterApply =
+        "OUTER APPLY ("
+        + "SELECT COUNT(DISTINCT p.plan_id) AS plan_count, "
+        + "CONVERT(bit, MAX(CONVERT(int, p.is_forced_plan))) AS has_forced_plan, "
+        + "CONVERT(bit, MAX(CASE WHEN p.is_forced_plan = 1 AND p.force_failure_count > 0 THEN 1 ELSE 0 END)) AS has_force_failure "
+        + "FROM sys.query_store_plan AS p "
+        + "WHERE p.query_id = agg.query_id"
+        + ") AS plans ";
 
     private const string RuntimeWindowPredicate =
         "rsi.start_time <= @end_utc AND rsi.end_time > @start_utc AND rs.last_execution_time >= @start_utc AND rs.first_execution_time <= @end_utc";
@@ -228,15 +231,7 @@ internal static partial class QueryStoreSql
             + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = rs.runtime_stats_interval_id "
             + "WHERE " + RuntimeWindowPredicate
             + "), "
-            + aggCte + ", "
-            + "plans AS ("
-            + "SELECT p.query_id, COUNT(DISTINCT p.plan_id) AS plan_count, "
-            + "CONVERT(bit, MAX(CONVERT(int, p.is_forced_plan))) AS has_forced_plan, "
-            + "CONVERT(bit, MAX(CASE WHEN p.is_forced_plan = 1 AND p.force_failure_count > 0 THEN 1 ELSE 0 END)) AS has_force_failure "
-            + "FROM sys.query_store_plan AS p "
-            + "JOIN agg ON agg.query_id = p.query_id "
-            + "GROUP BY p.query_id"
-            + ") "
+            + aggCte + " "
             + "SELECT "
             + "q.query_id, q.object_id, "
             + "CASE WHEN o.object_id IS NOT NULL AND s.name IS NOT NULL THEN s.name + N'.' + o.name ELSE NULL END AS object_name, "
@@ -253,7 +248,7 @@ internal static partial class QueryStoreSql
             + "FROM agg "
             + "JOIN sys.query_store_query AS q ON q.query_id = agg.query_id "
             + "JOIN sys.query_store_query_text AS qt ON qt.query_text_id = q.query_text_id "
-            + "LEFT JOIN plans ON plans.query_id = q.query_id "
+            + PlansOuterApply
             + "LEFT JOIN sys.objects AS o ON o.object_id = q.object_id AND q.object_id <> 0 "
             + "LEFT JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
             + "ORDER BY agg.metric_value DESC, q.query_id ASC;";
@@ -263,6 +258,8 @@ internal static partial class QueryStoreSql
     {
         if (view is not ("topResource" or "forcedPlans" or "tracked"))
             throw new RequestException("INVALID_PARAMS", "Unknown Query Store view.");
+        if (statistic is not ("total" or "avg"))
+            throw new RequestException("INVALID_PARAMS", "Wait Time supports only Total and Avg statistics.");
 
         var useTargets = view == "forcedPlans" || (view == "tracked" && trackedFilter != TrackedFilterKind.None);
         var targetsCte = view == "forcedPlans"
@@ -274,104 +271,48 @@ internal static partial class QueryStoreSql
                     : "";
         var targetJoin = useTargets ? "JOIN target_queries AS tq ON tq.query_id = p.query_id " : "";
 
-        // Step 1: Roll up wait categories per (query_id, plan_id, runtime_stats_interval_id) first so avg/min/max/stdev/last
-        // never divide by or pick single wait categories.
-        var waitBucketsCte = "wait_buckets AS ("
-            + "SELECT p.query_id, ws.plan_id, ws.runtime_stats_interval_id, MAX(rsi.end_time) AS interval_end_time, "
-            + "SUM(CONVERT(float, ws.total_query_wait_time_ms)) AS total_wait_ms, "
-            + "SUM(CONVERT(float, ws.avg_query_wait_time_ms)) AS avg_wait_ms, "
-            + "SUM(CONVERT(float, ws.min_query_wait_time_ms)) AS min_wait_ms, "
-            + "SUM(CONVERT(float, ws.max_query_wait_time_ms)) AS max_wait_ms, "
-            + "SUM(SQUARE(CONVERT(float, ws.stdev_query_wait_time_ms))) AS var_wait_ms, "
-            + "SUM(CONVERT(float, ws.last_query_wait_time_ms)) AS last_wait_ms "
+        // Single-pass hint-free UNION ALL + GROUP BY query_id: aggregates wait time (across all wait categories and
+        // execution types) and execution counts (across all execution types) together without ever joining two
+        // separate aggregates (eliminating correlated nested-loop scans and requiring zero query/join hints).
+        var targetSeedBranch = useTargets
+            ? " UNION ALL SELECT tq.query_id, CONVERT(float, 0.0) AS wait_ms, CONVERT(bigint, 0) AS executions, CONVERT(datetimeoffset(7), NULL) AS last_execution_time FROM target_queries AS tq"
+            : "";
+
+        var combinedCte = "combined AS ("
+            + "SELECT p.query_id, CONVERT(float, ws.total_query_wait_time_ms) AS wait_ms, CONVERT(bigint, 0) AS executions, CONVERT(datetimeoffset(7), NULL) AS last_execution_time "
             + "FROM sys.query_store_plan AS p "
             + targetJoin
             + "JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = p.plan_id "
             + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = ws.runtime_stats_interval_id "
             + "WHERE " + WaitWindowPredicate + " "
-            + "GROUP BY p.query_id, ws.plan_id, ws.runtime_stats_interval_id)";
-
-        // For `last`, rank down to a single (plan_id, interval_id) per query_id so multiple plans are never summed together.
-        var waitRankedCte = statistic == "last"
-            ? ", wait_ranked AS ("
-              + "SELECT wb.query_id, wb.last_wait_ms, ROW_NUMBER() OVER (PARTITION BY wb.query_id ORDER BY wb.interval_end_time DESC, wb.runtime_stats_interval_id DESC, wb.plan_id DESC) AS rn "
-              + "FROM wait_buckets AS wb)"
-            : "";
-
-        // Independent execution aggregate per query_id before TOP (@top). Avoid query/join hints
-        // (even join-level HASH JOIN implies global FORCE ORDER, triggering Msg 8622 on internal system views).
-        var execBucketsCte = statistic == "stdev"
-            ? ", exec_buckets AS ("
-              + "SELECT rs.plan_id, rs.runtime_stats_interval_id, SUM(rs.count_executions) AS count_executions "
-              + "FROM sys.query_store_plan AS p "
-              + targetJoin
-              + "JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id "
-              + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = rs.runtime_stats_interval_id "
-              + "WHERE " + WaitWindowPredicate + " "
-              + "GROUP BY rs.plan_id, rs.runtime_stats_interval_id)"
-            : "";
-
-        var waitAggSource = statistic == "last" ? "wait_ranked AS wb" : "wait_buckets AS wb";
-        var waitAggExecJoin = statistic == "stdev"
-            ? " LEFT JOIN exec_buckets AS eb ON eb.plan_id = wb.plan_id AND eb.runtime_stats_interval_id = wb.runtime_stats_interval_id"
-            : "";
-        var waitAggExpr = statistic == "avg"
-            ? "SUM(wb.total_wait_ms) AS total_wait_ms, AVG(wb.avg_wait_ms) AS fallback_avg_wait_ms"
-            : WaitBucketAggExpr(statistic, "wb", statistic == "stdev" ? "eb" : null) + " AS wait_val";
-
-        var waitAggCte = ", wait_agg AS ("
-            + "SELECT wb.query_id, " + waitAggExpr + " "
-            + "FROM " + waitAggSource + waitAggExecJoin + " "
-            + "GROUP BY wb.query_id)";
-
-        var execAggCte = ", exec_agg AS ("
-            + "SELECT p.query_id, SUM(rs.count_executions) AS executions, MAX(rs.last_execution_time) AS last_execution_time "
+            + "UNION ALL "
+            + "SELECT p.query_id, CONVERT(float, 0.0) AS wait_ms, rs.count_executions AS executions, rs.last_execution_time "
             + "FROM sys.query_store_plan AS p "
             + targetJoin
             + "JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id "
             + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = rs.runtime_stats_interval_id "
-            + "WHERE " + WaitWindowPredicate + " "
-            + "GROUP BY p.query_id)";
+            + "WHERE " + WaitWindowPredicate
+            + targetSeedBranch + ")";
 
-        var finalMetricExpr = statistic == "avg"
-            ? "CASE WHEN w.query_id IS NULL THEN 0.0 WHEN ISNULL(e.executions, 0) > 0 THEN w.total_wait_ms / CONVERT(float, e.executions) ELSE ISNULL(w.fallback_avg_wait_ms, 0.0) END"
-            : "ISNULL(w.wait_val, 0.0)";
+        var metricExpr = statistic == "avg"
+            ? "CASE WHEN SUM(u.executions) > 0 THEN SUM(u.wait_ms) / CONVERT(float, SUM(u.executions)) ELSE 0.0 END"
+            : "SUM(u.wait_ms)";
+        var havingClause = useTargets ? "" : "HAVING SUM(u.wait_ms) > 0.0 ";
 
-        var aggCte = useTargets
-            ? ", agg AS ("
-              + "SELECT TOP (@top) tq.query_id, "
-              + "ISNULL(e.executions, 0) AS executions, "
-              + finalMetricExpr + " AS metric_value, "
-              + "e.last_execution_time "
-              + "FROM target_queries AS tq "
-              + "LEFT JOIN wait_agg AS w ON w.query_id = tq.query_id "
-              + "LEFT JOIN exec_agg AS e ON e.query_id = tq.query_id "
-              + "ORDER BY metric_value DESC, tq.query_id ASC)"
-            : ", agg AS ("
-              + "SELECT TOP (@top) w.query_id, "
-              + "ISNULL(e.executions, 0) AS executions, "
-              + finalMetricExpr + " AS metric_value, "
-              + "e.last_execution_time "
-              + "FROM wait_agg AS w "
-              + "LEFT JOIN exec_agg AS e ON e.query_id = w.query_id "
-              + "ORDER BY metric_value DESC, w.query_id ASC)";
+        var aggCte = ", agg AS ("
+            + "SELECT TOP (@top) u.query_id, "
+            + "SUM(u.executions) AS executions, "
+            + metricExpr + " AS metric_value, "
+            + "MAX(u.last_execution_time) AS last_execution_time "
+            + "FROM combined AS u "
+            + "GROUP BY u.query_id "
+            + havingClause
+            + "ORDER BY metric_value DESC, u.query_id ASC)";
 
         return Prologue
             + "WITH " + targetsCte
-            + waitBucketsCte
-            + waitRankedCte
-            + execBucketsCte
-            + waitAggCte
-            + execAggCte
-            + aggCte + ", "
-            + "plans AS ("
-            + "SELECT p.query_id, COUNT(DISTINCT p.plan_id) AS plan_count, "
-            + "CONVERT(bit, MAX(CONVERT(int, p.is_forced_plan))) AS has_forced_plan, "
-            + "CONVERT(bit, MAX(CASE WHEN p.is_forced_plan = 1 AND p.force_failure_count > 0 THEN 1 ELSE 0 END)) AS has_force_failure "
-            + "FROM sys.query_store_plan AS p "
-            + "JOIN agg ON agg.query_id = p.query_id "
-            + "GROUP BY p.query_id"
-            + ") "
+            + combinedCte
+            + aggCte + " "
             + "SELECT "
             + "q.query_id, q.object_id, "
             + "CASE WHEN o.object_id IS NOT NULL AND s.name IS NOT NULL THEN s.name + N'.' + o.name ELSE NULL END AS object_name, "
@@ -388,7 +329,7 @@ internal static partial class QueryStoreSql
             + "FROM agg "
             + "JOIN sys.query_store_query AS q ON q.query_id = agg.query_id "
             + "JOIN sys.query_store_query_text AS qt ON qt.query_text_id = q.query_text_id "
-            + "LEFT JOIN plans ON plans.query_id = q.query_id "
+            + PlansOuterApply
             + "LEFT JOIN sys.objects AS o ON o.object_id = q.object_id AND q.object_id <> 0 "
             + "LEFT JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
             + "ORDER BY agg.metric_value DESC, q.query_id ASC;";
@@ -407,107 +348,66 @@ internal static partial class QueryStoreSql
 
         if (m.IsWaitStats)
         {
-            var recentBuckets = "recent_wb AS ("
-                + "SELECT p.query_id, ws.plan_id, ws.runtime_stats_interval_id, MAX(rsi.end_time) AS interval_end_time, "
-                + "SUM(CONVERT(float, ws.total_query_wait_time_ms)) AS total_wait_ms, "
-                + "SUM(CONVERT(float, ws.avg_query_wait_time_ms)) AS avg_wait_ms, "
-                + "SUM(CONVERT(float, ws.min_query_wait_time_ms)) AS min_wait_ms, "
-                + "SUM(CONVERT(float, ws.max_query_wait_time_ms)) AS max_wait_ms, "
-                + "SUM(SQUARE(CONVERT(float, ws.stdev_query_wait_time_ms))) AS var_wait_ms, "
-                + "SUM(CONVERT(float, ws.last_query_wait_time_ms)) AS last_wait_ms "
-                + "FROM sys.query_store_plan AS p "
-                + "JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = p.plan_id "
-                + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = ws.runtime_stats_interval_id "
-                + "WHERE " + recentWaitWhere + " "
-                + "GROUP BY p.query_id, ws.plan_id, ws.runtime_stats_interval_id)";
+            if (statistic is not ("total" or "avg"))
+                throw new RequestException("INVALID_PARAMS", "Wait Time supports only Total and Avg statistics.");
 
-            var histBuckets = ", hist_wb AS ("
-                + "SELECT p.query_id, ws.plan_id, ws.runtime_stats_interval_id, MAX(rsi.end_time) AS interval_end_time, "
-                + "SUM(CONVERT(float, ws.total_query_wait_time_ms)) AS total_wait_ms, "
-                + "SUM(CONVERT(float, ws.avg_query_wait_time_ms)) AS avg_wait_ms, "
-                + "SUM(CONVERT(float, ws.min_query_wait_time_ms)) AS min_wait_ms, "
-                + "SUM(CONVERT(float, ws.max_query_wait_time_ms)) AS max_wait_ms, "
-                + "SUM(SQUARE(CONVERT(float, ws.stdev_query_wait_time_ms))) AS var_wait_ms, "
-                + "SUM(CONVERT(float, ws.last_query_wait_time_ms)) AS last_wait_ms "
-                + "FROM sys.query_store_plan AS p "
-                + "JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = p.plan_id "
-                + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = ws.runtime_stats_interval_id "
-                + "WHERE " + histWaitWhere + " "
-                + "GROUP BY p.query_id, ws.plan_id, ws.runtime_stats_interval_id)";
-
-            var rankedExtras = statistic == "last"
-                ? ", recent_wr AS (SELECT wb.query_id, wb.last_wait_ms, ROW_NUMBER() OVER (PARTITION BY wb.query_id ORDER BY wb.interval_end_time DESC, wb.runtime_stats_interval_id DESC, wb.plan_id DESC) AS rn FROM recent_wb AS wb)"
-                  + ", hist_wr AS (SELECT wb.query_id, wb.last_wait_ms, ROW_NUMBER() OVER (PARTITION BY wb.query_id ORDER BY wb.interval_end_time DESC, wb.runtime_stats_interval_id DESC, wb.plan_id DESC) AS rn FROM hist_wb AS wb)"
-                : "";
-
-            var stdevExtras = statistic == "stdev"
-                ? ", recent_eb AS (SELECT rs.plan_id, rs.runtime_stats_interval_id, SUM(rs.count_executions) AS count_executions FROM sys.query_store_runtime_stats AS rs JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = rs.runtime_stats_interval_id WHERE " + recentWaitWhere + " GROUP BY rs.plan_id, rs.runtime_stats_interval_id)"
-                  + ", hist_eb AS (SELECT rs.plan_id, rs.runtime_stats_interval_id, SUM(rs.count_executions) AS count_executions FROM sys.query_store_runtime_stats AS rs JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = rs.runtime_stats_interval_id WHERE " + histWaitWhere + " GROUP BY rs.plan_id, rs.runtime_stats_interval_id)"
-                : "";
-
-            var recentExecs = ", recent_execs AS ("
-                + "SELECT p.query_id, SUM(rs.count_executions) AS executions, MAX(rs.last_execution_time) AS last_execution_time "
-                + "FROM sys.query_store_plan AS p "
-                + "JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id "
-                + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = rs.runtime_stats_interval_id "
-                + "WHERE " + recentWaitWhere + " GROUP BY p.query_id)";
-
-            var histExecs = ", hist_execs AS ("
-                + "SELECT p.query_id, SUM(rs.count_executions) AS executions "
-                + "FROM sys.query_store_plan AS p "
-                + "JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id "
-                + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = rs.runtime_stats_interval_id "
-                + "WHERE " + histWaitWhere + " GROUP BY p.query_id)";
-
-            var rSrc = statistic == "last" ? "recent_wr AS wb" : "recent_wb AS wb";
-            var hSrc = statistic == "last" ? "hist_wr AS wb" : "hist_wb AS wb";
-            var rEbJoin = statistic == "stdev" ? " LEFT JOIN recent_eb AS eb ON eb.plan_id = wb.plan_id AND eb.runtime_stats_interval_id = wb.runtime_stats_interval_id" : "";
-            var hEbJoin = statistic == "stdev" ? " LEFT JOIN hist_eb AS eb ON eb.plan_id = wb.plan_id AND eb.runtime_stats_interval_id = wb.runtime_stats_interval_id" : "";
-
-            string recentAggCte, histAggCte, recentValExpr, histValExpr;
+            // Single-pass hint-free UNION ALL + GROUP BY query_id across both recent and baseline history windows:
+            // scans wait_stats once and runtime_stats once over [@hist_start_utc, @end_utc], partitioning rows into
+            // strictly disjoint recent (end_time > @recent_start_utc) vs completed history (end_time <= @recent_start_utc)
+            // buckets without ever joining separate aggregate CTEs.
+            string recentValExpr, histValExpr;
             if (statistic == "avg")
             {
-                recentAggCte = ", recent_w AS (SELECT wb.query_id, SUM(wb.total_wait_ms) AS total_wait_ms, AVG(wb.avg_wait_ms) AS fallback_avg FROM recent_wb AS wb GROUP BY wb.query_id)";
-                histAggCte = ", hist_w AS (SELECT wb.query_id, SUM(wb.total_wait_ms) AS total_wait_ms, AVG(wb.avg_wait_ms) AS fallback_avg FROM hist_wb AS wb GROUP BY wb.query_id)";
-                recentValExpr = "CASE WHEN ISNULL(re.executions, 0) > 0 THEN rw.total_wait_ms / CONVERT(float, re.executions) ELSE rw.fallback_avg END";
-                histValExpr = "CASE WHEN ISNULL(he.executions, 0) > 0 THEN hw.total_wait_ms / CONVERT(float, he.executions) ELSE hw.fallback_avg END";
-            }
-            else if (statistic == "total")
-            {
-                // SSMS additional-workload baseline: compare recent total wait against hist avg wait * recent executions.
-                recentAggCte = ", recent_w AS (SELECT wb.query_id, SUM(wb.total_wait_ms) AS total_wait_ms FROM recent_wb AS wb GROUP BY wb.query_id)";
-                histAggCte = ", hist_w AS (SELECT wb.query_id, SUM(wb.total_wait_ms) AS total_wait_ms, AVG(wb.avg_wait_ms) AS fallback_avg FROM hist_wb AS wb GROUP BY wb.query_id)";
-                recentValExpr = "rw.total_wait_ms";
-                histValExpr = "CASE WHEN ISNULL(he.executions, 0) > 0 AND ISNULL(re.executions, 0) > 0 THEN (hw.total_wait_ms / CONVERT(float, he.executions)) * CONVERT(float, re.executions) ELSE hw.total_wait_ms END";
+                recentValExpr = "CASE WHEN pq.r_execs > 0 THEN pq.r_wait_ms / CONVERT(float, pq.r_execs) ELSE 0.0 END";
+                histValExpr = "CASE WHEN pq.h_execs > 0 THEN pq.h_wait_ms / CONVERT(float, pq.h_execs) ELSE 0.0 END";
             }
             else
             {
-                var expr = WaitBucketAggExpr(statistic, "wb", statistic == "stdev" ? "eb" : null);
-                recentAggCte = ", recent_w AS (SELECT wb.query_id, " + expr + " AS val FROM " + rSrc + rEbJoin + " GROUP BY wb.query_id)";
-                histAggCte = ", hist_w AS (SELECT wb.query_id, " + expr + " AS val FROM " + hSrc + hEbJoin + " GROUP BY wb.query_id)";
-                recentValExpr = "rw.val";
-                histValExpr = "hw.val";
+                // SSMS additional-workload baseline: compare recent total wait against hist avg wait * recent executions.
+                recentValExpr = "pq.r_wait_ms";
+                histValExpr = "CASE WHEN pq.h_execs > 0 AND pq.r_execs > 0 THEN (pq.h_wait_ms / CONVERT(float, pq.h_execs)) * CONVERT(float, pq.r_execs) ELSE pq.h_wait_ms END";
             }
 
             return Prologue
-                + "WITH " + recentBuckets + histBuckets + rankedExtras + stdevExtras + recentExecs + histExecs + recentAggCte + histAggCte
-                + ", compared AS ("
-                + "SELECT rw.query_id, ISNULL(re.executions, 0) AS executions, re.last_execution_time, "
+                + "WITH combined AS ("
+                + "SELECT p.query_id, "
+                + "CASE WHEN rsi.end_time > @recent_start_utc THEN CONVERT(float, ws.total_query_wait_time_ms) ELSE CONVERT(float, 0.0) END AS r_wait_ms, "
+                + "CASE WHEN rsi.start_time < @recent_start_utc AND rsi.end_time <= @recent_start_utc THEN CONVERT(float, ws.total_query_wait_time_ms) ELSE CONVERT(float, 0.0) END AS h_wait_ms, "
+                + "CONVERT(bigint, 0) AS r_execs, "
+                + "CONVERT(bigint, 0) AS h_execs, "
+                + "CONVERT(datetimeoffset(7), NULL) AS last_execution_time "
+                + "FROM sys.query_store_plan AS p "
+                + "JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = p.plan_id "
+                + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = ws.runtime_stats_interval_id "
+                + "WHERE rsi.start_time <= @end_utc AND rsi.end_time > @hist_start_utc "
+                + "UNION ALL "
+                + "SELECT p.query_id, "
+                + "CONVERT(float, 0.0) AS r_wait_ms, "
+                + "CONVERT(float, 0.0) AS h_wait_ms, "
+                + "CASE WHEN rsi.end_time > @recent_start_utc THEN rs.count_executions ELSE CONVERT(bigint, 0) END AS r_execs, "
+                + "CASE WHEN rsi.start_time < @recent_start_utc AND rsi.end_time <= @recent_start_utc THEN rs.count_executions ELSE CONVERT(bigint, 0) END AS h_execs, "
+                + "CASE WHEN rsi.end_time > @recent_start_utc THEN rs.last_execution_time ELSE CONVERT(datetimeoffset(7), NULL) END AS last_execution_time "
+                + "FROM sys.query_store_plan AS p "
+                + "JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id "
+                + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = rs.runtime_stats_interval_id "
+                + "WHERE rsi.start_time <= @end_utc AND rsi.end_time > @hist_start_utc"
+                + "), per_query AS ("
+                + "SELECT c.query_id, "
+                + "SUM(c.r_wait_ms) AS r_wait_ms, SUM(c.h_wait_ms) AS h_wait_ms, "
+                + "SUM(c.r_execs) AS r_execs, SUM(c.h_execs) AS h_execs, "
+                + "MAX(c.last_execution_time) AS last_execution_time "
+                + "FROM combined AS c "
+                + "GROUP BY c.query_id "
+                + "HAVING SUM(c.r_wait_ms) > 0.0 AND SUM(c.h_wait_ms) > 0.0"
+                + "), compared AS ("
+                + "SELECT pq.query_id, pq.r_execs AS executions, pq.last_execution_time, "
                 + recentValExpr + " AS recent_val, " + histValExpr + " AS hist_val "
-                + "FROM recent_w AS rw "
-                + "JOIN hist_w AS hw ON hw.query_id = rw.query_id "
-                + "LEFT JOIN recent_execs AS re ON re.query_id = rw.query_id "
-                + "LEFT JOIN hist_execs AS he ON he.query_id = rw.query_id"
+                + "FROM per_query AS pq"
                 + "), agg AS ("
                 + "SELECT TOP (@top) c.query_id, c.executions, c.last_execution_time, c.recent_val, c.hist_val, (c.recent_val - c.hist_val) AS regression_delta "
                 + "FROM compared AS c "
                 + "WHERE c.recent_val > c.hist_val "
                 + "ORDER BY regression_delta DESC, c.query_id ASC"
-                + "), plans AS ("
-                + "SELECT p.query_id, COUNT(DISTINCT p.plan_id) AS plan_count, "
-                + "CONVERT(bit, MAX(CONVERT(int, p.is_forced_plan))) AS has_forced_plan, "
-                + "CONVERT(bit, MAX(CASE WHEN p.is_forced_plan = 1 AND p.force_failure_count > 0 THEN 1 ELSE 0 END)) AS has_force_failure "
-                + "FROM sys.query_store_plan AS p JOIN agg ON agg.query_id = p.query_id GROUP BY p.query_id"
                 + ") "
                 + "SELECT "
                 + "q.query_id, q.object_id, "
@@ -520,7 +420,7 @@ internal static partial class QueryStoreSql
                 + "FROM agg "
                 + "JOIN sys.query_store_query AS q ON q.query_id = agg.query_id "
                 + "JOIN sys.query_store_query_text AS qt ON qt.query_text_id = q.query_text_id "
-                + "LEFT JOIN plans ON plans.query_id = q.query_id "
+                + PlansOuterApply
                 + "LEFT JOIN sys.objects AS o ON o.object_id = q.object_id AND q.object_id <> 0 "
                 + "LEFT JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
                 + "ORDER BY agg.regression_delta DESC, q.query_id ASC;";
@@ -562,11 +462,6 @@ internal static partial class QueryStoreSql
             + "JOIN hist ON hist.query_id = recent.query_id "
             + "WHERE recent.val > " + histCompareVal + " "
             + "ORDER BY regression_delta DESC, recent.query_id ASC"
-            + "), plans AS ("
-            + "SELECT p.query_id, COUNT(DISTINCT p.plan_id) AS plan_count, "
-            + "CONVERT(bit, MAX(CONVERT(int, p.is_forced_plan))) AS has_forced_plan, "
-            + "CONVERT(bit, MAX(CASE WHEN p.is_forced_plan = 1 AND p.force_failure_count > 0 THEN 1 ELSE 0 END)) AS has_force_failure "
-            + "FROM sys.query_store_plan AS p JOIN agg ON agg.query_id = p.query_id GROUP BY p.query_id"
             + ") "
             + "SELECT "
             + "q.query_id, q.object_id, "
@@ -579,7 +474,7 @@ internal static partial class QueryStoreSql
             + "FROM agg "
             + "JOIN sys.query_store_query AS q ON q.query_id = agg.query_id "
             + "JOIN sys.query_store_query_text AS qt ON qt.query_text_id = q.query_text_id "
-            + "LEFT JOIN plans ON plans.query_id = q.query_id "
+            + PlansOuterApply
             + "LEFT JOIN sys.objects AS o ON o.object_id = q.object_id AND q.object_id <> 0 "
             + "LEFT JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
             + "ORDER BY agg.regression_delta DESC, q.query_id ASC;";
@@ -590,6 +485,8 @@ internal static partial class QueryStoreSql
     public static string DetailSql(string metric, string statistic, bool supportsWaitStats)
     {
         var m = MetricOf(metric, supportsWaitStats);
+        if (m.IsWaitStats && statistic is not ("total" or "avg"))
+            throw new RequestException("INVALID_PARAMS", "Wait Time supports only Total and Avg statistics.");
         var extraMetricCols = m.IsWaitStats || m.BaseName is "duration" or "cpu_time" or "logical_io_reads"
             ? ""
             : ", " + MetricSelectCols(m, "rs");
@@ -597,56 +494,33 @@ internal static partial class QueryStoreSql
             + "rs.avg_cpu_time, rs.min_cpu_time, rs.max_cpu_time, rs.stdev_cpu_time, rs.last_cpu_time, "
             + "rs.avg_logical_io_reads, rs.min_logical_io_reads, rs.max_logical_io_reads, rs.stdev_logical_io_reads, rs.last_logical_io_reads";
 
-        var planRnCol = statistic == "last"
+        var planRnCol = !m.IsWaitStats && statistic == "last"
             ? ", ROW_NUMBER() OVER (PARTITION BY rs.plan_id ORDER BY rs.last_execution_time DESC, rsi.end_time DESC, rs.runtime_stats_interval_id DESC) AS rn "
             : " ";
-        var intRnCol = statistic == "last"
+        var intRnCol = !m.IsWaitStats && statistic == "last"
             ? ", ROW_NUMBER() OVER (PARTITION BY ti.runtime_stats_interval_id, p.plan_id ORDER BY rs.last_execution_time DESC, rs.runtime_stats_id DESC) AS rn "
             : " ";
 
-        // Wait stats per plan: sum wait categories per (plan_id, interval_id) first, then weight across intervals by count_executions.
+        // Wait stats per plan: sum total_query_wait_time_ms across all wait categories and execution types,
+        // then divide by total executions for exact execution-weighted avg_wait_ms (matching runtime_stats).
         string planWaitCte, planWaitJoin, planWaitCol, planMetric;
         if (supportsWaitStats)
         {
-            var planWaitBucketRn = statistic == "last"
-                ? ", ROW_NUMBER() OVER (PARTITION BY wp.plan_id ORDER BY MAX(wrsi.end_time) DESC, ws.runtime_stats_interval_id DESC) AS rn "
-                : " ";
-            var planExecBuckets = statistic == "stdev"
-                ? ", plan_exec_buckets AS (SELECT rs.plan_id, rs.runtime_stats_interval_id, SUM(rs.count_executions) AS count_executions FROM scoped_rs AS rs GROUP BY rs.plan_id, rs.runtime_stats_interval_id)"
-                : "";
-            var planEbJoin = statistic == "stdev"
-                ? " LEFT JOIN plan_exec_buckets AS eb ON eb.plan_id = wb.plan_id AND eb.runtime_stats_interval_id = wb.runtime_stats_interval_id"
-                : "";
-            var planWaitMetricExpr = statistic == "avg"
-                ? "SUM(wb.total_wait_ms)"
-                : WaitBucketAggExpr(statistic, "wb", statistic == "stdev" ? "eb" : null);
-
-            planWaitCte = ", wait_plan_buckets AS ("
-                + "SELECT wp.plan_id, ws.runtime_stats_interval_id, "
-                + "SUM(CONVERT(float, ws.total_query_wait_time_ms)) AS total_wait_ms, "
-                + "SUM(CONVERT(float, ws.avg_query_wait_time_ms)) AS avg_wait_ms, "
-                + "SUM(CONVERT(float, ws.min_query_wait_time_ms)) AS min_wait_ms, "
-                + "SUM(CONVERT(float, ws.max_query_wait_time_ms)) AS max_wait_ms, "
-                + "SUM(SQUARE(CONVERT(float, ws.stdev_query_wait_time_ms))) AS var_wait_ms, "
-                + "SUM(CONVERT(float, ws.last_query_wait_time_ms)) AS last_wait_ms" + planWaitBucketRn
+            planWaitCte = ", wait_plan AS ("
+                + "SELECT wp.plan_id, SUM(CONVERT(float, ws.total_query_wait_time_ms)) AS total_wait_ms "
                 + "FROM sys.query_store_plan AS wp "
                 + "JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = wp.plan_id "
                 + "JOIN sys.query_store_runtime_stats_interval AS wrsi ON wrsi.runtime_stats_interval_id = ws.runtime_stats_interval_id "
                 + "WHERE wp.query_id = @query_id AND wrsi.start_time <= @end_utc AND wrsi.end_time > @start_utc "
-                + "GROUP BY wp.plan_id, ws.runtime_stats_interval_id)"
-                + planExecBuckets
-                + ", wait_plan AS ("
-                + "SELECT wb.plan_id, SUM(wb.total_wait_ms) AS total_wait_ms, AVG(wb.avg_wait_ms) AS fallback_avg_wait_ms, "
-                + planWaitMetricExpr + " AS wait_metric "
-                + "FROM wait_plan_buckets AS wb" + planEbJoin + " GROUP BY wb.plan_id)";
+                + "GROUP BY wp.plan_id)";
             planWaitJoin = "LEFT JOIN wait_plan AS w ON w.plan_id = p.plan_id ";
             planWaitCol = "CASE WHEN MAX(w.total_wait_ms) IS NULL THEN CONVERT(float, NULL) "
                 + "WHEN SUM(CONVERT(float, rs.count_executions)) > 0 THEN MAX(w.total_wait_ms) / SUM(CONVERT(float, rs.count_executions)) "
-                + "ELSE MAX(w.fallback_avg_wait_ms) END";
+                + "ELSE 0.0 END";
             planMetric = m.IsWaitStats
                 ? (statistic == "avg"
                     ? "ISNULL(" + planWaitCol + ", 0.0)"
-                    : "ISNULL(MAX(w.wait_metric), 0.0)")
+                    : "ISNULL(MAX(w.total_wait_ms), 0.0)")
                 : "ISNULL(" + RuntimeStatExpr(m, statistic, "rs") + ", 0.0)";
         }
         else
@@ -657,25 +531,13 @@ internal static partial class QueryStoreSql
             planMetric = "ISNULL(" + RuntimeStatExpr(m, statistic, "rs") + ", 0.0)";
         }
 
-        // Wait stats per (interval, plan): sum all wait categories for each (interval, plan) bucket first.
+        // Wait stats per (interval, plan): sum total_query_wait_time_ms across all wait categories and execution types.
         string intervalWaitCte, intervalWaitJoin, intervalWaitCol, intervalMetric;
         if (supportsWaitStats)
         {
-            var intWaitMetricExpr = statistic switch
-            {
-                "total" => "SUM(CONVERT(float, ws.total_query_wait_time_ms))",
-                "avg" => "SUM(CONVERT(float, ws.avg_query_wait_time_ms))",
-                "min" => "SUM(CONVERT(float, ws.min_query_wait_time_ms))",
-                "max" => "SUM(CONVERT(float, ws.max_query_wait_time_ms))",
-                "stdev" => "SQRT(SUM(SQUARE(CONVERT(float, ws.stdev_query_wait_time_ms))))",
-                "last" => "SUM(CONVERT(float, ws.last_query_wait_time_ms))",
-                _ => throw new RequestException("INVALID_PARAMS", "Unknown Query Store statistic.")
-            };
             intervalWaitCte = ", wait_int AS ("
                 + "SELECT ws.runtime_stats_interval_id, ws.plan_id, "
-                + "SUM(CONVERT(float, ws.total_query_wait_time_ms)) AS total_wait_ms, "
-                + "SUM(CONVERT(float, ws.avg_query_wait_time_ms)) AS fallback_avg_wait_ms, "
-                + intWaitMetricExpr + " AS wait_metric "
+                + "SUM(CONVERT(float, ws.total_query_wait_time_ms)) AS total_wait_ms "
                 + "FROM sys.query_store_plan AS wp "
                 + "JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = wp.plan_id "
                 + "JOIN top_intervals AS ti ON ti.runtime_stats_interval_id = ws.runtime_stats_interval_id "
@@ -684,11 +546,11 @@ internal static partial class QueryStoreSql
             intervalWaitJoin = "LEFT JOIN wait_int AS wi ON wi.runtime_stats_interval_id = rs.runtime_stats_interval_id AND wi.plan_id = rs.plan_id ";
             intervalWaitCol = "CASE WHEN MAX(wi.total_wait_ms) IS NULL THEN CONVERT(float, NULL) "
                 + "WHEN SUM(CONVERT(float, rs.count_executions)) > 0 THEN MAX(wi.total_wait_ms) / SUM(CONVERT(float, rs.count_executions)) "
-                + "ELSE MAX(wi.fallback_avg_wait_ms) END";
+                + "ELSE 0.0 END";
             intervalMetric = m.IsWaitStats
                 ? (statistic == "avg"
                     ? "ISNULL(" + intervalWaitCol + ", 0.0)"
-                    : "ISNULL(MAX(wi.wait_metric), 0.0)")
+                    : "ISNULL(MAX(wi.total_wait_ms), 0.0)")
                 : "ISNULL(" + RuntimeStatExpr(m, statistic, "rs") + ", 0.0)";
         }
         else
@@ -795,6 +657,8 @@ internal static partial class QueryStoreSql
             problems.Add("uses forbidden keyword " + m.Value);
         if (ChainedLeftJoinLeak().IsMatch(code))
             problems.Add("chains LEFT JOIN runtime_stats with LEFT JOIN runtime_stats_interval (leaks all-time stats outside @start_utc)");
+        if (code.Contains("JOIN agg ON agg.query_id", StringComparison.OrdinalIgnoreCase))
+            problems.Add("references agg CTE in a second JOIN (causes SQL Server to execute TOP sort twice)");
         foreach (var statement in code.Split(';'))
         {
             var groupByIdx = statement.IndexOf("GROUP BY ", StringComparison.OrdinalIgnoreCase);

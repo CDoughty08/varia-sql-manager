@@ -65,8 +65,13 @@ internal sealed class QueryStoreService : IDisposable
         if (args.Operation is not ("overview" or "ranked" or "detail" or "planXml")) throw Invalid("operation.");
         if (args.View is not null && !QueryStoreSql.Views.Contains(args.View, StringComparer.Ordinal)) throw Invalid("view.");
         if (args.Window is not null && !QueryStoreSql.Windows.Contains(args.Window, StringComparer.Ordinal)) throw Invalid("window.");
+        var effectiveView = args.View is null or "overview" ? "regressed" : args.View;
+        if (args.Operation == "ranked" && effectiveView == "regressed" && args.Window is not null && !QueryStoreSql.RegressedWindows.Contains(args.Window, StringComparer.Ordinal))
+            throw Invalid("window for regressed (supported: 5m, 15m, 1h, 24h, 7d).");
         if (args.Metric is not null && !QueryStoreSql.Metrics.Contains(args.Metric, StringComparer.Ordinal)) throw Invalid("metric.");
         if (args.Statistic is not null && !QueryStoreSql.Statistics.Contains(args.Statistic, StringComparer.Ordinal)) throw Invalid("statistic.");
+        if (args.Metric == "waitTime" && args.Statistic is not null && !QueryStoreSql.WaitStatistics.Contains(args.Statistic, StringComparer.Ordinal))
+            throw Invalid("statistic for waitTime (supported: total, avg).");
         if (args.Top is { } top && (top < 1 || top > QueryStoreSql.MaxQueries)) throw Invalid("top.");
         if (args.SearchText is { Length: > 200 }) throw Invalid("searchText.");
         if (args.QueryId is <= 0) throw Invalid("queryId.");

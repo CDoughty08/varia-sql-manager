@@ -47,7 +47,7 @@ try {
 
   // 1. Verify Query Store folder status badge and all 5 sub-items in Object Explorer.
   const qsFolder = await revealExplorerRow(page, 'qs-smoke-sql', 'Databases', 'AppData', 'Query Store')
-  await expect(qsFolder).toHaveAccessibleName(/Query Store.*On/)
+  await expect(qsFolder).toHaveAccessibleName(/Query Store.*Enabled/)
   for (const label of [
     'Regressed Queries',
     'Top Resource Consuming Queries',

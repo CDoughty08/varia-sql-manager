@@ -2,15 +2,15 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   queryStoreLimits,
   queryStoreMetricSpecs,
+  queryStoreRegressedHistoryMinutes,
   queryStoreStateLabel,
   queryStoreStatisticLabels,
-  queryStoreStatistics,
   queryStoreViewSpecs,
   queryStoreViews,
   queryStoreWindowSpecs,
-  queryStoreWindows,
   type QueryStoreAction,
   type QueryStoreMetric,
+  type QueryStoreRegressedWindow,
   type QueryStoreStatistic,
   type QueryStoreView,
   type QueryStoreWindow
@@ -118,6 +118,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
 
   const selectedPlan = useMemo(() => doc?.detail?.plans.find(p => p.planId === doc.selectedPlanId), [doc?.detail, doc?.selectedPlanId])
   const availableMetrics = useMemo(() => doc ? queryStore.availableMetrics(documentId) : [], [doc?.capabilities, doc?.serverMajor, doc?.engineEdition, documentId, queryStore])
+  const availableWindows = useMemo(() => doc ? queryStore.availableWindows(documentId) : [], [doc?.view, documentId, queryStore])
+  const availableStatistics = useMemo(() => doc ? queryStore.availableStatistics(documentId) : [], [doc?.metric, documentId, queryStore])
 
   const planSources = useMemo<readonly PlanSource[]>(() => {
     if (
@@ -200,7 +202,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                   value={doc.window}
                   onChange={e => queryStore.setWindow(documentId, e.target.value as QueryStoreWindow)}
                 >
-                  {queryStoreWindows.map(w => (
+                  {availableWindows.map(w => (
                     <option key={w} value={w}>{queryStoreWindowSpecs[w].label}</option>
                   ))}
                 </select>
@@ -226,7 +228,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                   value={doc.statistic}
                   onChange={e => queryStore.setStatistic(documentId, e.target.value as QueryStoreStatistic)}
                 >
-                  {queryStoreStatistics.map(s => (
+                  {availableStatistics.map(s => (
                     <option key={s} value={s}>{queryStoreStatisticLabels[s]}</option>
                   ))}
                 </select>
@@ -244,6 +246,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                 className="qs-search-input"
                 aria-label="Query ID or SQL text"
                 placeholder="Query ID or SQL text…"
+                maxLength={queryStoreLimits.maxSearchChars}
                 value={doc.searchText}
                 onChange={e => queryStore.setSearchText(documentId, e.target.value)}
               />
@@ -427,7 +430,14 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                   filterable
                   state={queryStore.gridState(documentId)}
                   rowKeys={rankedRowKeys}
-                  empty={doc.loadingRanked ? 'Loading Query Store queries…' : 'No matching queries in the selected time window.'}
+                  empty={doc.loadingRanked
+                    ? 'Loading Query Store queries…'
+                    : doc.view === 'regressed'
+                      && doc.options?.staleQueryThresholdDays
+                      && doc.window in queryStoreRegressedHistoryMinutes
+                      && (queryStoreWindowSpecs[doc.window].minutes + queryStoreRegressedHistoryMinutes[doc.window as QueryStoreRegressedWindow]) > doc.options.staleQueryThresholdDays * 1440
+                      ? `No matching queries in the selected time window. Query Store retention (STALE_QUERY_THRESHOLD_DAYS) is ${doc.options.staleQueryThresholdDays.toLocaleString('en-US')} days, so older baseline history may have been purged.`
+                      : 'No matching queries in the selected time window.'}
                   suggestedName={`QueryStore_${doc.view}_${doc.database}`}
                   onActiveRow={(index: number | undefined) => {
                     if (index !== undefined && doc.rows[index]) {

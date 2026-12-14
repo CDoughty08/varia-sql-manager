@@ -3,6 +3,8 @@ import type { ActionExecuteRequest, ActionExecuteResult, ActionScriptRequest, Ac
 import { environmentPreset } from '../../../shared/environments'
 import {
   availableQueryStoreMetrics,
+  availableQueryStoreStatistics,
+  availableQueryStoreWindows,
   queryStoreLimits,
   queryStoreMetricSpecs,
   supportsQueryStoreWaitStats,
@@ -89,6 +91,7 @@ export interface PlanComparisonTabState {
   readonly documentId: string
   readonly title: string
   readonly inputs: readonly [ComparisonInput, ComparisonInput]
+  readonly bytes: number
 }
 
 export interface QueryStoreSnapshot {
@@ -117,9 +120,10 @@ export interface QueryStoreServiceDeps {
 
 type QueryStoreSlot = 'overview' | 'ranked' | 'detail' | 'planXml'
 
-/** Global byte budget across all open Query Store dashboards (64 MiB). */
+/** Global byte budget across all open Query Store dashboards and Plan Comparison tabs (64 MiB).
+ *  Counts backend-reported UTF-8 bytes; JS strings hold UTF-16 code units (~2x heap bytes in V8 for ASCII Showplan XML). */
 export const maxPlanXmlCacheBytes = 64 * 1024 * 1024
-/** Plans larger than 4 MiB are rendered directly without being retained in the in-memory cache. */
+/** Plans larger than 4 MiB are rendered directly without being retained in the in-memory LRU cache. */
 export const maxCacheablePlanXmlBytes = 4 * 1024 * 1024
 const maxCachedPlansTotal = 128
 
@@ -239,6 +243,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   private readonly gridStates = new Map<string, GridViewState>()
   private readonly planXmlCache = new Map<string, CachedPlanEntry>()
   private planXmlCacheBytes = 0
+  private comparisonXmlBytes = 0
   private readonly planCacheMaxBytes: number
   private readonly planCacheMaxEntryBytes: number
   private readonly inFlight = new Map<string, Set<string>>()
@@ -387,28 +392,41 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.planXmlCacheBytes = Math.max(0, this.planXmlCacheBytes - existing.bytes)
   }
 
-  private putPlanCacheEntry(documentId: string, queryId: number, planId: number, xml: string, bytes: number): void {
-    if (bytes > this.planCacheMaxEntryBytes || bytes > this.planCacheMaxBytes) return
-    const key = `${documentId}:${queryId}:${planId}`
-    const existing = this.planXmlCache.get(key)
-    if (existing) {
-      this.planXmlCache.delete(key)
-      this.planXmlCacheBytes = Math.max(0, this.planXmlCacheBytes - existing.bytes)
-    }
-    while (this.planXmlCache.size > 0 && (this.planXmlCacheBytes + bytes > this.planCacheMaxBytes || this.planXmlCache.size >= maxCachedPlansTotal)) {
+  private evictPlanCacheToBudget(incomingBytes = 0): void {
+    while (
+      this.planXmlCache.size > 0
+      && (this.planXmlCacheBytes + this.comparisonXmlBytes + incomingBytes > this.planCacheMaxBytes
+        || (incomingBytes > 0 && this.planXmlCache.size >= maxCachedPlansTotal))
+    ) {
       const oldestKey = this.planXmlCache.keys().next().value
       if (oldestKey === undefined) break
       const oldest = this.planXmlCache.get(oldestKey)
       this.planXmlCache.delete(oldestKey)
       if (oldest) this.planXmlCacheBytes = Math.max(0, this.planXmlCacheBytes - oldest.bytes)
     }
+  }
+
+  private putPlanCacheEntry(documentId: string, queryId: number, planId: number, xml: string, bytes: number): void {
+    if (bytes > this.planCacheMaxEntryBytes || this.comparisonXmlBytes + bytes > this.planCacheMaxBytes) return
+    const key = `${documentId}:${queryId}:${planId}`
+    const existing = this.planXmlCache.get(key)
+    if (existing) {
+      this.planXmlCache.delete(key)
+      this.planXmlCacheBytes = Math.max(0, this.planXmlCacheBytes - existing.bytes)
+    }
+    this.evictPlanCacheToBudget(bytes)
     this.planXmlCache.set(key, { documentId, xml, bytes })
     this.planXmlCacheBytes += bytes
   }
 
-  /** Total bytes currently retained in the cross-document Showplan XML LRU cache. */
+  /** Total UTF-8 bytes currently retained in the cross-document Showplan XML LRU cache. */
   get cachedPlanXmlBytes(): number {
     return this.planXmlCacheBytes
+  }
+
+  /** Total UTF-8 bytes retained across both the Showplan XML LRU cache and open Plan Comparison tabs. */
+  get retainedPlanXmlBytes(): number {
+    return this.planXmlCacheBytes + this.comparisonXmlBytes
   }
 
   /** Live check of whether the dashboard's connection is currently tagged Production (mirrors JobActivityService.isProduction). */
@@ -481,7 +499,11 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   }
 
   private removeComparison(documentId: string): void {
-    this.comparisons.delete(documentId)
+    const existing = this.comparisons.get(documentId)
+    if (existing) {
+      this.comparisons.delete(documentId)
+      this.comparisonXmlBytes = Math.max(0, this.comparisonXmlBytes - existing.bytes)
+    }
     this.emit()
   }
 
@@ -540,13 +562,20 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   }
 
   setView(documentId: string, view: QueryStoreView): void {
-    const doc = this.updateDoc(documentId, { view })
+    const current = this.docs.get(documentId)
+    if (!current) return
+    const allowedWindows = availableQueryStoreWindows(view)
+    const nextWindow = allowedWindows.includes(current.window) ? current.window : '7d'
+    const doc = this.updateDoc(documentId, { view, window: nextWindow })
     if (!doc) return
     if (view === 'overview') void this.loadOverview(documentId)
     else if (this.canQueryStoreData(doc)) void this.loadRanked(documentId)
   }
 
   setWindow(documentId: string, window: QueryStoreWindow): void {
+    const current = this.docs.get(documentId)
+    if (!current) return
+    if (!this.availableWindows(documentId).includes(window)) return
     const doc = this.updateDoc(documentId, { window })
     if (!doc || !this.canQueryStoreData(doc)) return
     if (doc.view !== 'overview') void this.loadRanked(documentId)
@@ -557,13 +586,18 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const current = this.docs.get(documentId)
     if (!current) return
     if (!this.availableMetrics(documentId).includes(metric)) return
-    const doc = this.updateDoc(documentId, { metric })
+    const allowedStats = availableQueryStoreStatistics(metric)
+    const nextStatistic = allowedStats.includes(current.statistic) ? current.statistic : 'avg'
+    const doc = this.updateDoc(documentId, { metric, statistic: nextStatistic })
     if (!doc || !this.canQueryStoreData(doc)) return
     if (doc.view !== 'overview') void this.loadRanked(documentId)
     else if (doc.selectedQueryId !== undefined) void this.loadDetail(documentId, doc.selectedQueryId)
   }
 
   setStatistic(documentId: string, statistic: QueryStoreStatistic): void {
+    const current = this.docs.get(documentId)
+    if (!current) return
+    if (!this.availableStatistics(documentId).includes(statistic)) return
     const doc = this.updateDoc(documentId, { statistic })
     if (!doc || !this.canQueryStoreData(doc)) return
     if (doc.view !== 'overview') void this.loadRanked(documentId)
@@ -950,9 +984,12 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
 
     const leftInput = buildComparisonInput(doc.database, doc.serverLabel, doc.selectedQueryId, leftPlan, leftRes.xml)
     const rightInput = buildComparisonInput(doc.database, doc.serverLabel, doc.selectedQueryId, rightPlan, rightRes.xml)
+    const bytes = leftRes.bytes + rightRes.bytes
     const title = `Compare Plans · #${leftId} vs #${rightId}`
     const tab = this.deps.documents.openCustom('planComparison', title, doc.connectionId, doc.database)
-    this.comparisons.set(tab.id, { documentId: tab.id, title, inputs: [leftInput, rightInput] })
+    this.comparisons.set(tab.id, { documentId: tab.id, title, inputs: [leftInput, rightInput], bytes })
+    this.comparisonXmlBytes += bytes
+    this.evictPlanCacheToBudget()
     this.emit()
     this.deps.documents.activate(tab.id)
     return tab.id
@@ -1084,6 +1121,16 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     }
   }
 
+  availableWindows(documentId: string): readonly QueryStoreWindow[] {
+    const doc = this.docs.get(documentId)
+    return doc ? availableQueryStoreWindows(doc.view) : availableQueryStoreWindows('regressed')
+  }
+
+  availableStatistics(documentId: string): readonly QueryStoreStatistic[] {
+    const doc = this.docs.get(documentId)
+    return doc ? availableQueryStoreStatistics(doc.metric) : availableQueryStoreStatistics('duration')
+  }
+
   availableMetrics(documentId: string): readonly QueryStoreMetric[] {
     const doc = this.docs.get(documentId)
     if (!doc) return availableQueryStoreMetrics(13, 3)
@@ -1105,6 +1152,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.gridStates.clear()
     this.planXmlCache.clear()
     this.planXmlCacheBytes = 0
+    this.comparisonXmlBytes = 0
     this.inFlight.clear()
     this.slotRequests.clear()
     this.clearListeners()

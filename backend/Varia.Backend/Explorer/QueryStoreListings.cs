@@ -1,9 +1,11 @@
 namespace Varia.Backend.Explorer;
 
 /// <summary>Object Explorer listings for the database-level Query Store folder (SQL Server 2016+ / Azure SQL / MI):
-/// returns the five standard Query Store dashboard views without heavy DMV scans. The folder's status badge
-/// (`On` / `Read Only` / `Off`) is derived from `sys.databases.is_query_store_on` during the server-pool database check
-/// (skipping system databases, never opening a database-scoped connection on expand).</summary>
+/// returns the five standard Query Store dashboard views without heavy DMV scans. The folder's database-level status badge
+/// (`Enabled` / `Read-only database` / `Off`) is derived from `sys.databases.is_query_store_on` and `is_read_only` during the
+/// server-pool database check (skipping system databases, never opening a database-scoped connection on expand); opening the
+/// dashboard reads the live Query Store operation mode (`Read Write`, `Read Only`, `Off`, `Error`) from
+/// `sys.database_query_store_options`.</summary>
 internal static class QueryStoreListings
 {
     public static readonly IReadOnlyList<string> Lists = ["queryStoreViews"];
@@ -20,16 +22,7 @@ internal static class QueryStoreListings
     ];
 
     public static string DatabaseStateSublabel(bool isQueryStoreOn, bool isReadOnly) =>
-        !isQueryStoreOn ? "Off" : isReadOnly ? "Read Only" : "On";
-
-    public static string? StateSublabel(int? actualState) => actualState switch
-    {
-        0 => "Off",
-        1 => "Read Only",
-        2 => "Read Write",
-        3 => "Error",
-        _ => null
-    };
+        !isQueryStoreOn ? "Off" : isReadOnly ? "Read-only database" : "Enabled";
 
     public static ExplorerNode ViewNode(RowContext context, ViewItem item) =>
         ExplorerQueries.Node(context, new ObjectRefDto("queryStoreView", context.Database, Name: item.Id),

@@ -296,20 +296,17 @@ export function liveJobStatus(listed: NodeStatus | undefined, listedAt: number |
   return live.enabled ? (listed === 'disabled' ? undefined : listed) : 'disabled'
 }
 
-/** Query Store folder status badge from its listing sublabel (`On`, `Read Write`, `Read Only`, `Off`, `Error`). */
+/** Query Store folder database-level status badge from `sys.databases` (`Enabled`, `Read-only database`, `Off`).
+ *  Opening the dashboard reads the live Query Store operation mode (`Read Write`, `Read Only`, `Off`, `Error`) from `sys.database_query_store_options`. */
 export function queryStoreChips(sublabel: string | undefined): StatusChip[] {
   if (!sublabel) return []
   switch (sublabel) {
-    case 'On':
-      return [{ id: 'queryStore', tone: 'success', label: 'On', words: 'Query Store On', title: 'Query Store is enabled for this database. Open the dashboard to inspect its mode.' }]
-    case 'Read Write':
-      return [{ id: 'queryStore', tone: 'success', label: 'Read Write', words: 'Query Store Read Write', title: 'Query Store is enabled in Read Write mode.' }]
-    case 'Read Only':
-      return [{ id: 'queryStore', tone: 'warning', label: 'Read Only', words: 'Query Store Read Only', title: 'Query Store is in Read Only mode.' }]
+    case 'Enabled':
+      return [{ id: 'queryStore', tone: 'success', label: 'Enabled', words: 'Query Store Enabled', title: 'Query Store is enabled on this database. Open the dashboard to read its live operation mode (Read Write, Read Only, or Error).' }]
+    case 'Read-only database':
+      return [{ id: 'queryStore', tone: 'warning', label: 'Read-only database', words: 'Query Store Read-only database', title: 'Query Store is enabled on a read-only database. Open the dashboard to read its live operation mode.' }]
     case 'Off':
       return [{ id: 'queryStore', tone: 'neutral', label: 'Off', words: 'Query Store Off', title: 'Query Store is turned off for this database.' }]
-    case 'Error':
-      return [{ id: 'queryStore', tone: 'critical', label: 'Error', words: 'Query Store Error', title: 'Query Store is in an error state.' }]
     default:
       return []
   }
