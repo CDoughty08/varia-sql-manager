@@ -553,7 +553,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
     notify: toast => { notifications.notify(toast) }
   })
-  const agentJobs = new AgentJobStatusService({ api, live, connections })
+  const agentJobs = new AgentJobStatusService({ api, live, connections, notify: toast => { notifications.notify(toast) } })
   const suspendSnapshots = new SuspendSnapshotService(api)
   const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt), categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt) })

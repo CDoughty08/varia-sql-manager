@@ -105,6 +105,33 @@ describe('The shared Watching chooser', () => {
     }))
   })
 
+  it.each(['dismissed', 'displaced', 'retained'] as const)('reports a deferred Agent Stop failure once when its watch is %s', async mode => {
+    const { f, job } = setup()
+    job(1)
+    f.live.handles.at(-1)!.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.watched',
+      costMs: 1, effectiveIntervalMs: 5000, metrics: [1, 1, 2, 20261115120000, null, null] }] })
+    const entry = f.agentJobs.getSnapshot().jobs[0]
+    let finish!: () => void
+    f.api.executeObjectAction.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ok: false, error: 'Permission denied' })
+    }))
+    const pending = f.agentJobs.stop(entry.key, entry)
+    if (mode === 'dismissed') f.agentJobs.dismiss(entry.key)
+    if (mode === 'displaced') for (const id of [2, 3, 4]) job(id)
+    finish()
+    await pending
+    expect(f.api.executeObjectAction).toHaveBeenCalledOnce()
+    const current = f.agentJobs.getSnapshot().jobs.find(item => item.key === entry.key)
+    const notices = f.notifications.getSnapshot().visible.filter(toast => toast.message.includes('Stop Job failed'))
+    if (mode === 'retained') {
+      expect(current?.error).toBe('Stop Job failed: Permission denied')
+      expect(notices).toHaveLength(0)
+    } else {
+      expect(current).toBeUndefined()
+      expect(notices).toMatchObject([{ severity: 'error', message: `${entry.server} · Job 1 · Stop Job failed: Permission denied` }])
+    }
+  })
+
   it.each(['dismissed', 'displaced'] as const)('reports a pending Stop on the original execution after its watch is %s', async mode => {
     const { f, run } = setup()
     run(21)
@@ -267,8 +294,8 @@ describe('The shared Watching chooser', () => {
     }
     const original = { ...connectionInfo('c1'), options: connectionOptions, targetId: 'target' }
     const connections = new Connections([original])
-    const live = fakeLive(), executeObjectAction = vi.fn()
-    const agent = new AgentJobStatusService({ connections, live, api: { executeObjectAction } })
+    const live = fakeLive(), executeObjectAction = vi.fn(), notify = vi.fn()
+    const agent = new AgentJobStatusService({ connections, live, notify, api: { executeObjectAction } })
     cleanups.push(() => agent.dispose())
     const watch = (name: string) => agent.watch('c1', { id: crypto.randomUUID(), name, lastRun: '2026-11-15 01:00:00' })
     watch('Finished')
@@ -283,12 +310,24 @@ describe('The shared Watching chooser', () => {
     sample(1, 1, started)
     const old = agent.getSnapshot().jobs[0]
     expect(old.stopReady).toBe(true)
+    let finish!: () => void
+    executeObjectAction.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ok: false, error: 'Permission denied' })
+    }))
+    const pending = agent.stop(old.key, old)
     connections.set({ ...original, lost: true })
     connections.set({ ...original, generation: 2, targetId: 'different' })
     expect(agent.getSnapshot().jobs[0].phase.phase).toBe('unknown')
     expect(live.handles.at(-1)!.disposed).toBe(true)
-    connections.set({ ...original, id: 'c2', generation: 3 })
+    connections.set({ ...original, id: 'c2', generation: 3, displayName: 'Reconnected' })
+    finish()
+    await pending
+    expect(executeObjectAction).toHaveBeenCalledOnce()
+    expect(notify).toHaveBeenCalledWith({ severity: 'error', message: 'c1.example · C · Stop Job failed: Permission denied' })
+    executeObjectAction.mockClear()
     const { jobs, overflow } = agent.getSnapshot()
+    expect(jobs[0].stopping).toBeUndefined()
+    expect(jobs[0].error).toBeUndefined()
     expect(jobs.map(item => item.phase.phase)).toEqual(['starting', 'starting', 'starting', 'ended'])
     expect(overflow).toMatchObject([{ name: 'Displaced' }])
     expect([...jobs, ...overflow].every(item => item.connectionId === 'c2' && item.generation === 3)).toBe(true)

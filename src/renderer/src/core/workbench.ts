@@ -869,7 +869,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, panes, groups: editorGroups, live, connections, settings, queries, targetIdOf,
     focus: id => focusLater(() => findInWindows(`[data-bq-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
-  const agentJobs = new AgentJobStatusService({ api, live, connections })
+  const agentJobs = new AgentJobStatusService({ api, live, connections, notify: toast => { notifications.notify(toast) } })
   // The SQL Server Agent job document (AG-6a): its first section's item in the list once loaded, or New Job's start panel.
   const jobDocuments = new JobDocumentService({
     api, documents, files, connections, live, targetIdOf,
