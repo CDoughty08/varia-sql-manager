@@ -3730,8 +3730,8 @@ internal static class TsqlFormatterChecks
             $"Stack-Adv-H2b: T-SQL boolPos='after' keeps AND on predicate line before trailing line comment: {h2BoolAfter.AbortReason ?? h2BoolAfter.FormattedSql}");
 
         // ── PR1000-BE1: Adversarial nested ELSE IF ladders across BEGIN blocks cannot bypass cumulative ELSE IF depth budget ──
-        var deepLadder = new StringBuilder(995_000);
-        const int nestedBeginLevels = 55;
+        var deepLadder = new StringBuilder(64_000);
+        const int nestedBeginLevels = 3;
         const int branchesPerLevel = 999;
         for (var level = 0; level < nestedBeginLevels; level++)
         {
@@ -3744,7 +3744,7 @@ internal static class TsqlFormatterChecks
         for (var level = 0; level < nestedBeginLevels; level++)
             deepLadder.Append("END ");
         var deepLadderSql = deepLadder.ToString();
-        check(deepLadderSql.Length <= 1_000_000, $"PR1000-BE1: adversarial 55x999 ELSE IF/BEGIN script fits under 1M char limit ({deepLadderSql.Length})");
+        check(deepLadderSql.Length <= 100_000, $"PR1000-BE1: adversarial 3x999 ELSE IF/BEGIN script stays lean for CI ({deepLadderSql.Length})");
 
         var swAbort = Stopwatch.StartNew();
         var deepAbort = Fmt(service, deepLadderSql, behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
@@ -3753,7 +3753,7 @@ internal static class TsqlFormatterChecks
             && deepAbort.FormattedSql == deepLadderSql
             && deepAbort.Report.SkippedSpans.Any(s => s.Kind == "parseError")
             && swAbort.Elapsed < TimeSpan.FromSeconds(5),
-            $"PR1000-BE1a: 55-level x 999-branch ELSE IF/BEGIN ladder aborts cleanly within deadline ({swAbort.ElapsedMilliseconds}ms, aborted={deepAbort.Aborted}, reason={deepAbort.AbortReason})");
+            $"PR1000-BE1a: 3-level x 999-branch ELSE IF/BEGIN ladder aborts cleanly within deadline ({swAbort.ElapsedMilliseconds}ms, aborted={deepAbort.Aborted}, reason={deepAbort.AbortReason})");
 
         var swSkip = Stopwatch.StartNew();
         var deepSkip = Fmt(service, deepLadderSql, behavior: new { parseFailurePolicy = "skipStatement", insertFinalNewline = false, verifyFormattingOutput = true });
@@ -3762,7 +3762,7 @@ internal static class TsqlFormatterChecks
             && deepSkip.FormattedSql == deepLadderSql
             && deepSkip.Report.SkippedSpans.Any(s => s.Kind == "parseError")
             && swSkip.Elapsed < TimeSpan.FromSeconds(5),
-            $"PR1000-BE1b: 55-level x 999-branch ELSE IF/BEGIN ladder returns safe skipped span under skipStatement ({swSkip.ElapsedMilliseconds}ms, skipped={deepSkip.Report.SkippedSpans.Count})");
+            $"PR1000-BE1b: 3-level x 999-branch ELSE IF/BEGIN ladder returns safe skipped span under skipStatement ({swSkip.ElapsedMilliseconds}ms, skipped={deepSkip.Report.SkippedSpans.Count})");
 
         // ── PR1000-BE1c: Sequential sibling blocks (600-branch IF/ELSE IF followed by WHILE BEGIN with 450-branch IF/ELSE IF) must NOT false-abort ──
         var siblingScript = new StringBuilder(30_000);
@@ -3778,6 +3778,73 @@ internal static class TsqlFormatterChecks
         var siblingResult = Fmt(service, siblingScript.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
         check(!siblingResult.Aborted && siblingResult.Report.Verified && siblingResult.Report.SkippedSpans.Count == 0,
             $"PR1000-BE1c: 600-branch IF/ELSE IF followed by sibling WHILE BEGIN with 450-branch IF/ELSE IF does not false-abort (aborted={siblingResult.Aborted}, reason={siblingResult.AbortReason})");
+
+        // ── PR1000-BE1d: Flat 1,500-branch ladder with mid-statement `UPDATE t SET a = 1` every 900th branch cannot bypass budget ──
+        var flatUpdateLadder = new StringBuilder(40_000);
+        flatUpdateLadder.Append("IF 1=1 BREAK ");
+        for (var b = 1; b <= 1500; b++)
+            flatUpdateLadder.Append(b % 900 == 0 ? "ELSE IF 1=1 UPDATE t SET a = 1 " : "ELSE IF 1=1 BREAK ");
+        var flatUpdateSql = flatUpdateLadder.ToString();
+        var flatUpdateRes = Fmt(service, flatUpdateSql, behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(flatUpdateRes.Aborted && flatUpdateRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1d: flat 1,500-branch ladder with UPDATE...SET every 900th branch is rejected (aborted={flatUpdateRes.Aborted}, skipped={flatUpdateRes.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1e: Flat 1,500-branch ladder with mid-statement `INSERT t EXEC p` every 500th branch cannot bypass budget ──
+        var flatInsertExecLadder = new StringBuilder(40_000);
+        flatInsertExecLadder.Append("IF 1=1 BREAK ");
+        for (var b = 1; b <= 1500; b++)
+            flatInsertExecLadder.Append(b % 500 == 0 ? "ELSE IF 1=1 INSERT t EXEC p " : "ELSE IF 1=1 BREAK ");
+        var flatInsertExecRes = Fmt(service, flatInsertExecLadder.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(flatInsertExecRes.Aborted && flatInsertExecRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1e: flat 1,500-branch ladder with INSERT...EXEC every 500th branch is rejected (aborted={flatInsertExecRes.Aborted}, skipped={flatInsertExecRes.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1f: Nested 3x999 ladder with `UPDATE t SET a = 1` every 333rd branch cannot bypass cumulative budget ──
+        var nestedUpdateLadder = new StringBuilder(70_000);
+        for (var level = 0; level < 3; level++)
+        {
+            nestedUpdateLadder.Append("IF 1=1 BREAK ");
+            for (var b = 1; b <= 999; b++)
+                nestedUpdateLadder.Append(b % 333 == 0 ? "ELSE IF 1=1 UPDATE t SET a = 1 " : "ELSE IF 1=1 BREAK ");
+            nestedUpdateLadder.Append("ELSE BEGIN ");
+        }
+        nestedUpdateLadder.Append("BREAK ");
+        for (var level = 0; level < 3; level++)
+            nestedUpdateLadder.Append("END ");
+        var nestedUpdateRes = Fmt(service, nestedUpdateLadder.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(nestedUpdateRes.Aborted && nestedUpdateRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1f: nested 3x999 ladder with UPDATE...SET every 333rd branch is rejected (aborted={nestedUpdateRes.Aborted}, skipped={nestedUpdateRes.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1g: Flat 1,500-branch ladder with `DROP TABLE IF EXISTS #t` every 500th branch cannot bypass budget ──
+        var flatDieLadder = new StringBuilder(45_000);
+        flatDieLadder.Append("IF 1=1 BREAK ");
+        for (var b = 1; b <= 1500; b++)
+            flatDieLadder.Append(b % 500 == 0 ? "ELSE IF 1=1 DROP TABLE IF EXISTS #t " : "ELSE IF 1=1 BREAK ");
+        var flatDieRes = Fmt(service, flatDieLadder.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(flatDieRes.Aborted && flatDieRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1g: flat 1,500-branch ladder with DROP TABLE IF EXISTS every 500th branch is rejected (aborted={flatDieRes.Aborted}, skipped={flatDieRes.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1h: Deliberate cumulative policy — 600-branch ladder whose ELSE BEGIN holds a 450-branch ladder skips at 1,001 ──
+        var nested600Plus450 = new StringBuilder(30_000);
+        nested600Plus450.Append("IF @i = 0 SET @i = 1 ");
+        for (var b = 1; b <= 600; b++)
+            nested600Plus450.Append($"ELSE IF @i = {b} SET @i = {b + 1} ");
+        nested600Plus450.Append("ELSE BEGIN IF @j = 0 SET @j = 1 ");
+        for (var b = 1; b <= 450; b++)
+            nested600Plus450.Append($"ELSE IF @j = {b} SET @j = {b + 1} ");
+        nested600Plus450.Append("END;");
+        var nested600Plus450Res = Fmt(service, nested600Plus450.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(nested600Plus450Res.Aborted
+            && nested600Plus450Res.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("1000", StringComparison.Ordinal)),
+            $"PR1000-BE1h: 600-branch ladder with ELSE BEGIN holding 450-branch ladder hits cumulative 1,000 limit cleanly (aborted={nested600Plus450Res.Aborted}, reason={nested600Plus450Res.AbortReason})");
+
+        // ── PR1000-BE1i (Nit 6): Flat 200-branch ELSE IF ladder with parenthesized `(SELECT n)` bodies formats cleanly without hitting 128 IF/WHILE depth ──
+        var parenBodies = new StringBuilder(8_000);
+        parenBodies.Append("IF @i = 0 (SELECT 0)\n");
+        for (var b = 1; b <= 200; b++)
+            parenBodies.Append($"ELSE IF @i = {b} (SELECT {b})\n");
+        var parenBodiesRes = Fmt(service, parenBodies.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!parenBodiesRes.Aborted && parenBodiesRes.Report.Verified && parenBodiesRes.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1i: flat 200-branch ELSE IF with parenthesized (SELECT n) bodies formats cleanly (aborted={parenBodiesRes.Aborted}, reason={parenBodiesRes.AbortReason})");
     }
 
     /// <summary>

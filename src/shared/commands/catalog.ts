@@ -373,7 +373,7 @@ export const commandCatalog = {
     title: 'Display Estimated Plan in Query Session', category: 'Query', icon: 'execution-plan', keywords: ['compile', 'showplan', 'temporary', 'session'],
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     unavailableHint: 'Connect an idle query to estimate using its SQL session. Capture resets @@ROWCOUNT and @@ERROR.',
-    menus: [{ menu: 'query', group: '1_execute', order: 8 }, { menu: 'editor.context', group: '2_execute', order: 6 }]
+    menus: [{ menu: 'query', group: '1_execute', order: 8 }, { menu: 'editor.context', group: '2_execute', order: 6, mnemonic: 'q' }]
   },
   'query.includeClientStatistics': {
     title: 'Include Client Statistics', category: 'Query', icon: 'graph', keywords: ['bytes', 'roundtrips', 'timing'],
@@ -1247,7 +1247,7 @@ export const commandCatalog = {
     title: 'Format Document', category: 'Edit', icon: 'list-flat', keywords: ['format', 'beautify', 'pretty', 'indent', 'sql', 'profile'],
     precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst, providers: both,
     keybindings: [{ win: 'alt+shift+f', linux: 'alt+shift+f', mac: 'ctrl+shift+f', when: 'editorTextFocus' }],
-    menus: [{ menu: 'edit.advanced', group: '5_sql', order: 4, mnemonic: 'r' }, { menu: 'editor.context', group: '3_format', order: 4 }]
+    menus: [{ menu: 'edit.advanced', group: '5_sql', order: 4, mnemonic: 'r' }, { menu: 'editor.context', group: '3_format', order: 4, mnemonic: 'e' }]
   },
   'edit.formatSelection': {
     title: 'Format Selection', category: 'Edit', keywords: ['format', 'selection', 'range', 'sql'],

@@ -128,7 +128,7 @@ import { editingContribution } from '../contributions/editing'
 import { BookmarkService } from '../editor/bookmarks'
 import { EditorDialogs } from '../editor/go-to-line'
 import { StatementPreviewService } from '../editor/statement-preview'
-import { SqlFormattingService } from '../services/sql-formatting'
+import { createFormatOnSaveGate, SqlFormattingService } from '../services/sql-formatting'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
 import type { SettingsService } from '../settings/SettingsService'
 import { ScriptingService } from '../scripting/ScriptingService'
@@ -687,9 +687,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],
     ssisDirty: ssisStudio.dirtyCloseGuard,
     onSsisLaunchFiles: launched => ssisStudio.openLaunchFiles(launched),
-    beforeSave: id => settings.getSnapshot().values['textEditor.sqlFormatting.formatOnSave']
-      ? sqlFormatting.maybeFormatOnSave(documents.get(id), documents.getModel(id), documents.editorOf?.(id))
-      : undefined,
+    beforeSave: createFormatOnSaveGate({ settings, documents, sqlFormatting }),
     // The strict workspace keeps target identity and intent, never passwords or runtime transport/session handles.
     hotExit: (final = true, cache) => {
       if (!api.hotExit) return

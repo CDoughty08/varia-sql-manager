@@ -819,7 +819,8 @@ export const formatSqlRequestSchema = z.object({
   profileName: z.string().max(64).optional(),
   editorIndentSize: z.number().int().min(1).max(8).optional(),
   editorInsertSpaces: z.boolean().optional(),
-  editorRulerColumn: z.number().int().min(40).max(240).optional()
+  editorRulerColumn: z.number().int().min(40).max(240).optional(),
+  requestId: z.uuid().optional()
 }).strict()
 
 export type FormatSqlParams = z.infer<typeof formatSqlRequestSchema>

@@ -142,25 +142,39 @@ export function queryContribution(
             const hasSelection = !!editor && editor.getModel() === model && !(editor.getSelection()?.isEmpty() ?? true)
             if (!hasSelection) {
               const version = queries.executionVersion(tab.id)
+              const modelVersionBefore = model?.getAlternativeVersionId()
               const targetSnap = {
                 connectionId: tab.connectionId,
                 database: tab.database,
                 targetId: tab.targetId
               }
-              return sqlFormatting.maybeFormatOnExecute(tab, model, editor).then(() => {
+              return sqlFormatting.maybeFormatOnExecute(tab, model, editor).then(fmtStatus => {
                 if (documents.get(tab.id) && queries.executionVersion(tab.id) !== version) return
                 const latestTab = documents.get(tab.id)
+                const currentModel = documents.getModel(tab.id)
+                const currentEditor = documents.editorOf?.(tab.id) ?? editor
+                const selectionCreatedDuringFormat = !!currentEditor && currentEditor.getModel() === currentModel
+                  && !(currentEditor.getSelection()?.isEmpty() ?? true)
+                const bufferEditedDuringFormat = fmtStatus === 'stale'
+                  || !currentModel
+                  || currentModel !== model
+                  || currentModel.isDisposed()
+                  || (fmtStatus !== 'applied' && modelVersionBefore !== undefined && currentModel.getAlternativeVersionId() !== modelVersionBefore)
                 if (
                   !latestTab
                   || !executesAttached(tab.id)
                   || latestTab.connectionId !== targetSnap.connectionId
                   || latestTab.database !== targetSnap.database
                   || latestTab.targetId !== targetSnap.targetId
+                  || bufferEditedDuringFormat
+                  || selectionCreatedDuringFormat
                 ) {
                   if (latestTab) {
                     notifications?.notify({
                       severity: 'info',
-                      message: 'Query execution was cancelled because the connection or database changed while formatting. Review the query and run it again.'
+                      message: bufferEditedDuringFormat || selectionCreatedDuringFormat
+                        ? 'Query execution was cancelled because the query or selection changed while formatting. Review the query and run it again.'
+                        : 'Query execution was cancelled because the connection or database changed while formatting. Review the query and run it again.'
                     })
                   }
                   return
@@ -244,7 +258,7 @@ export function queryContribution(
             && latest.targetId === targetSnap.targetId
             && documents.getSnapshot().activeId === targetSnap.activeId
 
-          const formatted = await sqlFormatting.maybeFormatOnExecute(tab, model, editor, {
+          const fmtStatus = await sqlFormatting.maybeFormatOnExecute(tab, model, editor, {
             startLineNumber: r.startLine,
             startColumn: r.startColumn,
             endLineNumber: r.endLine,
@@ -252,11 +266,11 @@ export function queryContribution(
           })
           if ((documents.get(tab.id) && queries.executionVersion(tab.id) !== version) || choice.status() === 'superseded') return
           const latestTab = documents.get(tab.id)
-          if (!targetUnchanged(latestTab)) {
+          if (!targetUnchanged(latestTab) || fmtStatus === 'stale') {
             notifications?.notify({ severity: 'info', message: staleMessage })
             return
           }
-          if (!formatted) {
+          if (fmtStatus !== 'applied') {
             if (choice.status() !== 'current') {
               notifications?.notify({ severity: 'info', message: staleMessage })
               return

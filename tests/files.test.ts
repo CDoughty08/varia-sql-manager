@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
+import type { editor } from 'monaco-editor'
+import { createFormatOnSaveGate } from '../src/renderer/src/services/sql-formatting'
+import { defaultSettings } from '../src/shared/settings/catalog'
 import type { ApiResult, OpenedFiles, OpenSqlFile, VariaApi } from '../src/shared/contracts'
 import { FileService } from '../src/renderer/src/services/files'
 import type { QueryService } from '../src/renderer/src/services/queries'
@@ -1243,8 +1246,37 @@ describe('FileService beforeSave hook (formatOnSave)', () => {
     expect(f.documents.get(third.id)).toBeUndefined()
   })
 
-  it('gates FileService beforeSave in workbench.ts behind textEditor.sqlFormatting.formatOnSave', () => {
-    const workbench = readFileSync('src/renderer/src/core/workbench.ts', 'utf8')
-    expect(workbench).toMatch(/beforeSave:\s*id\s*=>\s*settings\.getSnapshot\(\)\.values\['textEditor\.sqlFormatting\.formatOnSave'\]\s*\?\s*sqlFormatting\.maybeFormatOnSave\(/)
+  it('createFormatOnSaveGate calls maybeFormatOnSave only when textEditor.sqlFormatting.formatOnSave is enabled (SF10)', async () => {
+    const f = fixture()
+    const doc = f.documents.create('gate.sql', 'select 1', 'master', 'server-a')
+    const model = f.documents.getModel(doc.id)
+    const fakeEditor = { id: 'ed-1' } as unknown as editor.IStandaloneCodeEditor
+    const maybeFormatOnSave = vi.fn(async () => {})
+    let formatOnSave = false
+    const gate = createFormatOnSaveGate({
+      settings: {
+        getSnapshot: () => ({
+          revision: 1,
+          loaded: true,
+          values: { ...defaultSettings, 'textEditor.sqlFormatting.formatOnSave': formatOnSave }
+        })
+      },
+      documents: {
+        get: id => f.documents.get(id),
+        getModel: id => f.documents.getModel(id),
+        editorOf: id => id === doc.id ? fakeEditor : undefined
+      },
+      sqlFormatting: { maybeFormatOnSave }
+    })
+
+    // Disabled: returns undefined and never invokes maybeFormatOnSave
+    expect(gate(doc.id)).toBeUndefined()
+    expect(maybeFormatOnSave).not.toHaveBeenCalled()
+
+    // Enabled: invokes maybeFormatOnSave with the tab's document, model, and mounted editor
+    formatOnSave = true
+    await gate(doc.id)
+    expect(maybeFormatOnSave).toHaveBeenCalledTimes(1)
+    expect(maybeFormatOnSave).toHaveBeenCalledWith(f.documents.get(doc.id), model, fakeEditor)
   })
 })

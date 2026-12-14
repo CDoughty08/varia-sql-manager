@@ -1041,14 +1041,14 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 | `2_execute` | Ca**n**cel Executing Query | `query.cancel` | Always |
 | `2_execute` | Pa**r**se | `query.parse` | Always |
 | `2_execute` | **D**isplay Estimated Execution Plan | `query.estimatePlan` | Always |
-| `2_execute` | Display **E**stimated Plan in Query Session | `query.estimateSessionPlan` | Always |
+| `2_execute` | Display Estimated Plan in **Q**uery Session | `query.estimateSessionPlan` | Always |
 | `3_clipboard` | Cu**t** | `edit.cut` | Always |
 | `3_clipboard` | **C**opy | `edit.copy` | Always |
 | `3_clipboard` | **P**aste | `edit.paste` | Always |
 | `3_format` | Toggle **B**rackets | `edit.toggleBrackets` | Always |
 | `3_format` | **M**ove Commas to Front | `edit.commasToFront` | Always |
 | `3_format` | Mo**v**e Commas to End | `edit.commasToEnd` | Always |
-| `3_format` | Format Document | `edit.formatDocument` | Always |
+| `3_format` | Format Docum**e**nt | `edit.formatDocument` | Always |
 | `3_format` | Format **W**ith Profile… | `edit.formatWithProfile` | Always |
 | `9_palette` | Comm**a**nd Palette… | `workbench.showCommands` | Always |
 

@@ -103,7 +103,7 @@ export type ResolveFolderConfigRequest = z.infer<typeof resolveFolderConfigReque
 
 export const trustFolderRequestSchema = z.object({
   fileId: z.uuid(),
-  expectedConfigDir: z.string().trim().min(1).max(4096)
+  expectedConfigDir: z.string().min(1).max(4096).refine(v => v.trim().length > 0, 'Expected config directory must not be whitespace-only.')
 }).strict()
 export type TrustFolderRequest = z.infer<typeof trustFolderRequestSchema>
 

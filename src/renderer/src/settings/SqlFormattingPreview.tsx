@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject } from 'react'
+import type { editor } from 'monaco-editor'
 import {
   BIGQUERY_PREVIEW_SAMPLE,
   buildAttributedDiff,
@@ -23,6 +24,20 @@ export type PreviewSourceMode = 'tsqlSample' | 'bqSample' | 'currentEditor' | 'c
 export type PreviewViewMode = 'formatted' | 'diff'
 
 export const PREVIEW_MAX_LINES = 500
+export const PREVIEW_MAX_CHARS = 32_768
+
+export interface PreviewDetectSource {
+  readonly mode: PreviewSourceMode
+  readonly sql: string
+  readonly dialect: SqlFormatDialect
+}
+
+export interface LastRunFormattingReport {
+  readonly report: FormatSqlResult['report']
+  readonly profileName: string
+  readonly dialect: SqlFormatDialect
+  readonly sourceLabel: string
+}
 
 export interface SqlFormattingPreviewProps {
   readonly dialect: SqlFormatDialect
@@ -34,26 +49,149 @@ export interface SqlFormattingPreviewProps {
   readonly baseVersion: number
   readonly profileName: string
   readonly hoveredRule: SqlFormatRuleKey | null
+  /** Optional static SQL string (used in unit tests or when no live Monaco model is attached). */
   readonly currentEditorSql?: string
+  /** Optional live Monaco model; subscribed ONLY when `sourceMode === 'currentEditor'` and debounced so typing never re-renders the Studio. */
+  readonly activeEditorModel?: editor.ITextModel
+  /** Active editor connection ID (forwarded in `formatSql` when previewing Current Editor SQL). */
+  readonly activeEditorConnectionId?: string
   readonly editorRulerColumn?: number
   readonly theme?: ThemeState['active']
+  readonly lastRunReport?: LastRunFormattingReport | null
+  readonly detectSourceRef?: MutableRefObject<(() => PreviewDetectSource) | null>
   readonly onApplyToEditor?: (formattedSql: string) => void | Promise<void>
   readonly onResultChange?: (result: FormatSqlResult | null, sourceSql: string) => void
 }
 
 const DEBOUNCE_MS = 140
 
-function capPreviewSql(sql: string, maxLines: number): { readonly text: string; readonly totalLines: number; readonly truncated: boolean } {
-  const normalized = sql.replace(/\r\n|\r/g, '\n')
-  const lines = normalized.split('\n')
-  if (lines.length <= maxLines) {
-    return { text: sql, totalLines: lines.length, truncated: false }
+export interface CappedPreviewSql {
+  readonly text: string
+  readonly totalLines: number
+  readonly totalChars: number
+  readonly truncated: boolean
+  readonly truncatedByLines: boolean
+  readonly truncatedByChars: boolean
+}
+
+function sliceSurrogateSafe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  let end = maxChars
+  if (end > 0 && (text.charCodeAt(end - 1) & 0xfc00) === 0xd800) end--
+  return text.slice(0, end)
+}
+
+function countLinesFast(text: string): number {
+  let lines = 1
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i)
+    if (ch === 13 /* \r */) {
+      lines++
+      if (text.charCodeAt(i + 1) === 10) i++
+    } else if (ch === 10 /* \n */) {
+      lines++
+    }
   }
+  return lines
+}
+
+export function capPreviewSql(
+  sql: string,
+  maxLines: number = PREVIEW_MAX_LINES,
+  maxChars: number = PREVIEW_MAX_CHARS
+): CappedPreviewSql {
+  const totalChars = sql.length
+  const totalLines = countLinesFast(sql)
+  if (totalLines <= maxLines && totalChars <= maxChars) {
+    return { text: sql, totalLines, totalChars, truncated: false, truncatedByLines: false, truncatedByChars: false }
+  }
+  let cutEnd = sql.length
+  let seenLines = 1
+  let truncatedByLines = false
+  let truncatedByChars = false
+  const limit = Math.min(sql.length, maxChars)
+  for (let i = 0; i < limit; i++) {
+    const ch = sql.charCodeAt(i)
+    if (ch === 13 /* \r */ || ch === 10 /* \n */) {
+      if (seenLines >= maxLines) {
+        cutEnd = i
+        truncatedByLines = true
+        break
+      }
+      seenLines++
+      if (ch === 13 && sql.charCodeAt(i + 1) === 10) i++
+    }
+  }
+  if (!truncatedByLines && totalChars > maxChars) {
+    cutEnd = maxChars
+    truncatedByChars = true
+  } else if (cutEnd > maxChars) {
+    cutEnd = maxChars
+    truncatedByChars = true
+  }
+  const text = sliceSurrogateSafe(sql, cutEnd)
   return {
-    text: lines.slice(0, maxLines).join('\n'),
-    totalLines: lines.length,
-    truncated: true
+    text,
+    totalLines,
+    totalChars,
+    truncated: truncatedByLines || truncatedByChars,
+    truncatedByLines,
+    truncatedByChars
   }
+}
+
+/**
+ * Reads at most `maxLines` / `maxChars` directly from a Monaco model without copying lines past the cap.
+ */
+export function readCappedModelSql(
+  model: editor.ITextModel,
+  maxLines: number = PREVIEW_MAX_LINES,
+  maxChars: number = PREVIEW_MAX_CHARS
+): CappedPreviewSql {
+  if (typeof model.getLineCount === 'function' && typeof model.getLineContent === 'function') {
+    const totalLines = Math.max(1, model.getLineCount())
+    const totalChars = typeof model.getValueLength === 'function' ? model.getValueLength() : undefined
+    if (totalLines <= maxLines && (totalChars === undefined || totalChars <= maxChars)) {
+      return capPreviewSql(model.getValue(), maxLines, maxChars)
+    }
+    const eol = typeof model.getEOL === 'function' ? (model.getEOL() || '\n') : '\n'
+    const parts: string[] = []
+    let len = 0
+    let truncatedByChars = false
+    const lineLimit = Math.min(totalLines, maxLines)
+    for (let ln = 1; ln <= lineLimit; ln++) {
+      const piece = ln === 1 ? model.getLineContent(ln) : `${eol}${model.getLineContent(ln)}`
+      if (len + piece.length > maxChars) {
+        parts.push(sliceSurrogateSafe(piece, maxChars - len))
+        len = maxChars
+        truncatedByChars = true
+        break
+      }
+      parts.push(piece)
+      len += piece.length
+    }
+    const truncatedByLines = totalLines > maxLines && !truncatedByChars
+    return {
+      text: parts.join(''),
+      totalLines,
+      totalChars: totalChars ?? len,
+      truncated: truncatedByLines || truncatedByChars || totalLines > maxLines || (totalChars !== undefined && totalChars > maxChars),
+      truncatedByLines,
+      truncatedByChars
+    }
+  }
+  return capPreviewSql(model.getValue(), maxLines, maxChars)
+}
+
+function makeUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, ch => {
+    const r = Math.floor(Math.random() * 16)
+    const v = ch === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
+  })
 }
 
 interface PreviewCodeLineProps {
@@ -114,8 +252,12 @@ export default function SqlFormattingPreview({
   profileName,
   hoveredRule,
   currentEditorSql,
+  activeEditorModel,
+  activeEditorConnectionId,
   editorRulerColumn,
   theme,
+  lastRunReport,
+  detectSourceRef,
   onApplyToEditor,
   onResultChange
 }: SqlFormattingPreviewProps) {
@@ -134,12 +276,55 @@ export default function SqlFormattingPreview({
   } | null>(null)
   const [copied, setCopied] = useState(false)
   const [selectedDiffLine, setSelectedDiffLine] = useState<number | null>(null)
+  const [liveEditorSnapshot, setLiveEditorSnapshot] = useState<CappedPreviewSql | null>(() => {
+    if (sourceMode !== 'currentEditor' || !activeEditorModel || activeEditorModel.isDisposed?.()) return null
+    try { return readCappedModelSql(activeEditorModel) } catch { return null }
+  })
   const seqRef = useRef(0)
   const copyTimerRef = useRef<number | null>(null)
+  const onResultChangeRef = useRef(onResultChange)
+  onResultChangeRef.current = onResultChange
 
   useEffect(() => () => {
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
   }, [])
+
+  // Subscribe to `activeEditorModel.onDidChangeContent` ONLY while previewing Current Editor SQL (SF7),
+  // debounced so edits never re-render the Studio rule list and edits past the cap never bump `sourceSql`.
+  useEffect(() => {
+    if (sourceMode !== 'currentEditor' || !activeEditorModel || activeEditorModel.isDisposed?.()) {
+      return
+    }
+    const readNow = () => {
+      if (activeEditorModel.isDisposed?.()) return
+      try {
+        const next = readCappedModelSql(activeEditorModel)
+        setLiveEditorSnapshot(prev => (
+          prev
+          && prev.text === next.text
+          && prev.totalLines === next.totalLines
+          && prev.totalChars === next.totalChars
+          && prev.truncated === next.truncated
+          && prev.truncatedByLines === next.truncatedByLines
+          && prev.truncatedByChars === next.truncatedByChars
+        ) ? prev : next)
+      } catch { /* ignore */ }
+    }
+    readNow()
+    if (typeof activeEditorModel.onDidChangeContent !== 'function') return
+    let debounceTimer: number | null = null
+    const sub = activeEditorModel.onDidChangeContent(() => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer)
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null
+        readNow()
+      }, DEBOUNCE_MS)
+    })
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer)
+      sub?.dispose?.()
+    }
+  }, [sourceMode, activeEditorModel])
 
   // Lock preview dialect to `activeEditorDialect` whenever source is `'currentEditor'`.
   const effectiveDialect: SqlFormatDialect = sourceMode === 'currentEditor' && activeEditorDialect
@@ -158,27 +343,133 @@ export default function SqlFormattingPreview({
     }
   }, [sourceMode, activeEditorDialect, dialect, onDialectChange])
 
-  const rawSourceSql = useMemo(() => {
-    if (sourceMode === 'tsqlSample') return TSQL_PREVIEW_SAMPLE
-    if (sourceMode === 'bqSample') return BIGQUERY_PREVIEW_SAMPLE
-    if (sourceMode === 'currentEditor') return currentEditorSql?.trim() ? currentEditorSql : TSQL_PREVIEW_SAMPLE
-    return customSql
-  }, [sourceMode, currentEditorSql, customSql])
+  // Expose live Detect Style source getter so Detect Style always scans the selected preview source & dialect (SF6).
+  useEffect(() => {
+    if (!detectSourceRef) return
+    detectSourceRef.current = () => {
+      if (sourceMode === 'tsqlSample') return { mode: 'tsqlSample', sql: TSQL_PREVIEW_SAMPLE, dialect: 'tsql' }
+      if (sourceMode === 'bqSample') return { mode: 'bqSample', sql: BIGQUERY_PREVIEW_SAMPLE, dialect: 'bigquery' }
+      if (sourceMode === 'custom') return { mode: 'custom', sql: customSql, dialect: effectiveDialect }
+      const editorFullSql = activeEditorModel && !activeEditorModel.isDisposed?.()
+        ? activeEditorModel.getValue()
+        : (currentEditorSql ?? '')
+      return { mode: 'currentEditor', sql: editorFullSql, dialect: effectiveDialect }
+    }
+    return () => {
+      if (detectSourceRef.current) detectSourceRef.current = null
+    }
+  }, [detectSourceRef, sourceMode, customSql, effectiveDialect, activeEditorModel, currentEditorSql])
 
-  const cappedSource = useMemo(() => capPreviewSql(rawSourceSql, PREVIEW_MAX_LINES), [rawSourceSql])
+  const hasCurrentEditorOption = useMemo(() => {
+    if (currentEditorSql !== undefined) return Boolean(currentEditorSql.trim())
+    if (!activeEditorModel || activeEditorModel.isDisposed?.()) return false
+    if (sourceMode === 'currentEditor' && liveEditorSnapshot) return Boolean(liveEditorSnapshot.text.trim())
+    return true
+  }, [currentEditorSql, activeEditorModel, sourceMode, liveEditorSnapshot])
+
+  const cappedSource = useMemo<CappedPreviewSql>(() => {
+    if (sourceMode === 'tsqlSample') return capPreviewSql(TSQL_PREVIEW_SAMPLE)
+    if (sourceMode === 'bqSample') return capPreviewSql(BIGQUERY_PREVIEW_SAMPLE)
+    if (sourceMode === 'custom') return capPreviewSql(customSql)
+    if (activeEditorModel && !activeEditorModel.isDisposed?.()) {
+      const snap = liveEditorSnapshot ?? readCappedModelSql(activeEditorModel)
+      return snap.text.trim() ? snap : capPreviewSql(TSQL_PREVIEW_SAMPLE)
+    }
+    const fallback = currentEditorSql?.trim() ? currentEditorSql : TSQL_PREVIEW_SAMPLE
+    return capPreviewSql(fallback)
+  }, [sourceMode, customSql, activeEditorModel, liveEditorSnapshot, currentEditorSql])
+
   const sourceSql = cappedSource.text
 
   const effectiveEditorRuler = editorRulerColumn !== undefined && Number.isFinite(editorRulerColumn) && editorRulerColumn >= 40 && editorRulerColumn <= 240
     ? Math.trunc(editorRulerColumn)
     : 100
 
-  // Synchronous request fingerprint so changing rules/source/dialect invalidates stale results before useEffect runs (H-R3-2).
+  // Forward editor indent/tabs and connectionId when previewing Current Editor SQL so preview matches Apply (SF3).
+  const editorInputs = useMemo(() => {
+    if (sourceMode !== 'currentEditor') {
+      return { connectionId: undefined as string | undefined, editorIndentSize: undefined as number | undefined, editorInsertSpaces: undefined as boolean | undefined }
+    }
+    let editorIndentSize: number | undefined
+    let editorInsertSpaces: boolean | undefined
+    if (activeEditorModel && !activeEditorModel.isDisposed?.() && typeof activeEditorModel.getOptions === 'function') {
+      try {
+        const opts = activeEditorModel.getOptions()
+        if (typeof opts?.indentSize === 'number' && Number.isFinite(opts.indentSize)) {
+          editorIndentSize = Math.max(1, Math.min(8, Math.trunc(opts.indentSize)))
+        }
+        if (typeof opts?.insertSpaces === 'boolean') {
+          editorInsertSpaces = opts.insertSpaces
+        }
+      } catch { /* ignore */ }
+    }
+    return {
+      connectionId: activeEditorConnectionId || undefined,
+      editorIndentSize,
+      editorInsertSpaces
+    }
+  }, [sourceMode, activeEditorModel, activeEditorConnectionId])
+
+  const previewBehavior = useMemo(() => ({ ...behavior, lintOnlyMode: false }), [behavior])
+
+  // Synchronous request fingerprint keyed on the capped preview payload so edits past the cap do NOT re-run the effect (SF4).
   const requestKey = useMemo(
-    () => JSON.stringify([sourceSql, effectiveDialect, enabledClasses, options, { ...behavior, lintOnlyMode: false }, baseVersion, profileName, effectiveEditorRuler, retryNonce]),
-    [sourceSql, effectiveDialect, enabledClasses, options, behavior, baseVersion, profileName, effectiveEditorRuler, retryNonce]
+    () => JSON.stringify([
+      sourceSql,
+      effectiveDialect,
+      enabledClasses,
+      options,
+      previewBehavior,
+      baseVersion,
+      profileName,
+      effectiveEditorRuler,
+      editorInputs.connectionId ?? null,
+      editorInputs.editorIndentSize ?? null,
+      editorInputs.editorInsertSpaces ?? null,
+      retryNonce
+    ]),
+    [
+      sourceSql,
+      effectiveDialect,
+      enabledClasses,
+      options,
+      previewBehavior,
+      baseVersion,
+      profileName,
+      effectiveEditorRuler,
+      editorInputs.connectionId,
+      editorInputs.editorIndentSize,
+      editorInputs.editorInsertSpaces,
+      retryNonce
+    ]
   )
 
-  // Debounced live call to real backend `language.formatSql` with clean supersession.
+  const latestRequestRef = useRef({
+    sourceSql,
+    effectiveDialect,
+    enabledClasses,
+    options,
+    previewBehavior,
+    baseVersion,
+    profileName,
+    effectiveEditorRuler,
+    editorInputs,
+    requestKey
+  })
+  latestRequestRef.current = {
+    sourceSql,
+    effectiveDialect,
+    enabledClasses,
+    options,
+    previewBehavior,
+    baseVersion,
+    profileName,
+    effectiveEditorRuler,
+    editorInputs,
+    requestKey
+  }
+
+  // Debounced live call to real backend `language.formatSql` keyed solely on `requestKey`, cancelling superseded requests via `languageCancel`.
   useEffect(() => {
     const seq = ++seqRef.current
     const formatApi = window.varia?.formatSql
@@ -187,18 +478,28 @@ export default function SqlFormattingPreview({
       setBackendStatus('Formatter backend unavailable in this environment.')
       return () => { seqRef.current += 1 }
     }
+    const snap = latestRequestRef.current
+    let dispatchedRequestId: string | null = null
+    let settled = false
     setLoading(true)
     const timer = window.setTimeout(() => {
+      const requestId = typeof window.varia?.languageCancel === 'function' ? makeUuid() : undefined
+      dispatchedRequestId = requestId ?? null
       void formatApi({
-        sql: sourceSql,
-        dialect: effectiveDialect === 'bigquery' ? 'bigquery' : 'sqlserver',
-        enabledClasses,
-        options,
-        behavior: { ...behavior, lintOnlyMode: false },
-        baseVersion,
-        profileName,
-        editorRulerColumn: effectiveEditorRuler
+        sql: snap.sourceSql,
+        dialect: snap.effectiveDialect === 'bigquery' ? 'bigquery' : 'sqlserver',
+        ...snap.editorInputs.connectionId ? { connectionId: snap.editorInputs.connectionId } : {},
+        enabledClasses: snap.enabledClasses,
+        options: snap.options,
+        behavior: snap.previewBehavior,
+        baseVersion: snap.baseVersion,
+        profileName: snap.profileName,
+        ...snap.editorInputs.editorIndentSize !== undefined ? { editorIndentSize: snap.editorInputs.editorIndentSize } : {},
+        ...snap.editorInputs.editorInsertSpaces !== undefined ? { editorInsertSpaces: snap.editorInputs.editorInsertSpaces } : {},
+        editorRulerColumn: snap.effectiveEditorRuler,
+        ...requestId ? { requestId } : {}
       }).then(response => {
+        settled = true
         if (seq !== seqRef.current) return
         setLoading(false)
         if (!response.ok) {
@@ -206,9 +507,10 @@ export default function SqlFormattingPreview({
           return
         }
         setBackendStatus('')
-        setResultState({ result: response.value, sourceSql, dialect: effectiveDialect, requestKey })
-        onResultChange?.(response.value, rawSourceSql)
+        setResultState({ result: response.value, sourceSql: snap.sourceSql, dialect: snap.effectiveDialect, requestKey: snap.requestKey })
+        onResultChangeRef.current?.(response.value, snap.sourceSql)
       }).catch(() => {
+        settled = true
         if (seq !== seqRef.current) return
         setLoading(false)
         setBackendStatus('Formatter backend is restarting… showing last output.')
@@ -217,8 +519,11 @@ export default function SqlFormattingPreview({
     return () => {
       window.clearTimeout(timer)
       seqRef.current += 1
+      if (dispatchedRequestId && !settled) {
+        void window.varia?.languageCancel?.([dispatchedRequestId]).catch?.(() => {})
+      }
     }
-  }, [sourceSql, rawSourceSql, effectiveDialect, enabledClasses, options, behavior, baseVersion, profileName, effectiveEditorRuler, requestKey, retryNonce, onResultChange])
+  }, [requestKey])
 
   // Never serve a stale result from another sourceSql, dialect, or rule set (H-R2-1, H-R3-2).
   const resultMatchesRequest = resultState !== null && resultState.requestKey === requestKey
@@ -226,7 +531,9 @@ export default function SqlFormattingPreview({
   const effectiveOutput = matchedResult && !matchedResult.aborted ? matchedResult.formattedSql : sourceSql
   const report = matchedResult?.report
   const aborted = matchedResult?.aborted === true
-  const badgeCount = formattingReportBadgeCount(report)
+  const isTruncated = cappedSource.truncated
+  const lastRunSkippedCount = lastRunReport?.report.skippedSpans.filter(s => s.kind !== 'fmtOff' && s.kind !== 'fmtSkip').length ?? 0
+  const badgeCount = formattingReportBadgeCount(report) + lastRunSkippedCount
 
   const maxLineWidthMode = resolveDialectValue(options.maxLineWidthMode, effectiveDialect)
   const configuredWidth = resolveDialectValue(options.maxLineWidth, effectiveDialect)
@@ -239,7 +546,7 @@ export default function SqlFormattingPreview({
       : 'Ruler off'
 
   const allOutputLines = useMemo(() => effectiveOutput.replace(/\r\n|\r/g, '\n').split('\n'), [effectiveOutput])
-  const outputTruncated = cappedSource.truncated || allOutputLines.length > PREVIEW_MAX_LINES
+  const outputTruncated = isTruncated || allOutputLines.length > PREVIEW_MAX_LINES
   const outputLines = useMemo(
     () => allOutputLines.length > PREVIEW_MAX_LINES ? allOutputLines.slice(0, PREVIEW_MAX_LINES) : allOutputLines,
     [allOutputLines]
@@ -263,13 +570,18 @@ export default function SqlFormattingPreview({
 
   const hoveredUi = hoveredRule ? FORMAT_RULE_UI_BY_KEY[hoveredRule] : null
   const dialectMismatch = Boolean(activeEditorDialect && effectiveDialect !== activeEditorDialect)
+  const hasNonEmptyEditorSql = activeEditorModel
+    ? Boolean(!activeEditorModel.isDisposed?.() && (liveEditorSnapshot ? liveEditorSnapshot.text.trim() : true))
+    : Boolean(currentEditorSql?.trim())
+  // When the preview slice was truncated at 500 lines / 32 KB, a parse abort only describes the cut slice — Apply formats the full editor document (SF4).
+  const applyBlockedByAbort = aborted && !isTruncated
   const canApplyToEditor = sourceMode === 'currentEditor'
     && !dialectMismatch
     && !loading
     && !backendStatus
     && resultMatchesRequest
-    && !aborted
-    && Boolean(currentEditorSql?.trim())
+    && !applyBlockedByAbort
+    && hasNonEmptyEditorSql
   const canCopy = resultMatchesRequest && !loading && !backendStatus && !aborted
 
   const handleCopy = useCallback(async () => {
@@ -312,6 +624,9 @@ export default function SqlFormattingPreview({
   }
 
   const totalLineCount = cappedSource.truncated ? cappedSource.totalLines : allOutputLines.length
+  const capSummaryLabel = cappedSource.truncatedByChars
+    ? `${Math.round(PREVIEW_MAX_CHARS / 1024)} KB`
+    : `${PREVIEW_MAX_LINES} lines`
 
   return (
     <div className="sql-fmt-preview" data-sql-fmt-preview style={syntaxVars}>
@@ -326,7 +641,7 @@ export default function SqlFormattingPreview({
           >
             <option value="tsqlSample">T-SQL Sample</option>
             <option value="bqSample">BigQuery Sample</option>
-            <option value="currentEditor" disabled={!currentEditorSql?.trim()}>Current Editor SQL</option>
+            <option value="currentEditor" disabled={!hasCurrentEditorOption}>Current Editor SQL</option>
             <option value="custom">Paste Custom SQL</option>
           </select>
           <div className="chip-group dense" role="group" aria-label="Preview view mode">
@@ -360,6 +675,11 @@ export default function SqlFormattingPreview({
                 {aborted ? 'Aborted (Source Kept)' : report?.verified ? (report.idempotent ? 'Verified · Idempotent' : 'Verified · Non-idempotent') : 'Unverified'}
               </span>
             </div>
+            {isTruncated && (
+              <p className="sql-fmt-report-note" data-report-truncated-slice="true">
+                Preview truncated to first {PREVIEW_MAX_LINES} lines / {Math.round(PREVIEW_MAX_CHARS / 1024)} KB — report covers previewed slice only.
+              </p>
+            )}
             {aborted && matchedResult?.abortReason && (
               <p className="sql-fmt-report-abort">{matchedResult.abortReason}</p>
             )}
@@ -420,7 +740,21 @@ export default function SqlFormattingPreview({
                 <span className="sql-fmt-report-label">Template/SQLCMD sentinels preserved: {report.sentinelsMasked}</span>
               </div>
             )}
-            {!report && <p className="sql-fmt-report-empty">Waiting for formatter preview result…</p>}
+            {lastRunReport && lastRunReport.report.skippedSpans.length > 0 && (
+              <div className="sql-fmt-report-section" data-last-run-report="true">
+                <span className="sql-fmt-report-label">
+                  Last editor run ({lastRunReport.profileName} · {lastRunReport.dialect === 'bigquery' ? 'BigQuery' : 'T-SQL'}) — skipped spans ({lastRunReport.report.skippedSpans.length})
+                </span>
+                <ul className="sql-fmt-report-list">
+                  {lastRunReport.report.skippedSpans.map((span, idx) => (
+                    <li key={`last-${span.kind}-${span.startLine}-${idx}`}>
+                      <strong>{span.kind}</strong> L{span.startLine}–{span.endLine}: {span.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {!report && !lastRunReport && <p className="sql-fmt-report-empty">Waiting for formatter preview result…</p>}
           </StateChipPopover>
           <button
             type="button"
@@ -452,19 +786,21 @@ export default function SqlFormattingPreview({
               data-control-size="dense"
               disabled={!canApplyToEditor}
               title={
-                aborted
+                applyBlockedByAbort
                   ? 'Apply blocked: verification failed.'
                   : sourceMode !== 'currentEditor'
                     ? 'Switch preview source to Current Editor SQL to apply'
                     : dialectMismatch
                       ? 'Apply disabled: preview dialect does not match active editor dialect'
-                      : !currentEditorSql?.trim()
+                      : !hasNonEmptyEditorSql
                         ? 'Active editor has no SQL to apply'
                         : loading || !resultMatchesRequest
                           ? 'Waiting for formatted output of current editor SQL…'
                           : backendStatus
                             ? 'Apply unavailable while formatter backend is unavailable.'
-                            : 'Apply selected formatting profile to active editor'
+                            : isTruncated && aborted
+                              ? 'Preview slice was cut mid-statement; Apply formats the full active editor document'
+                              : 'Apply selected formatting profile to active editor'
               }
               onClick={() => { if (canApplyToEditor) void onApplyToEditor(effectiveOutput) }}
             >
@@ -475,15 +811,17 @@ export default function SqlFormattingPreview({
       </div>
 
       {/* Fixed-height status strip for zero-shift backend/abort/truncation feedback */}
-      <div className="sql-fmt-preview-status" data-tone={aborted ? 'error' : backendStatus ? 'warning' : 'neutral'}>
+      <div className="sql-fmt-preview-status" data-tone={applyBlockedByAbort ? 'error' : (aborted || backendStatus) ? 'warning' : 'neutral'}>
         <span className="sql-fmt-preview-status-text">
-          {aborted
-            ? `Verification aborted — source preserved (${matchedResult?.abortReason ?? 'token mismatch'}). Apply and Copy are disabled.`
-            : backendStatus
-              ? backendStatus
-              : loading
-                ? 'Formatting preview…'
-                : `${effectiveDialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} · ${rulerLabel} · ${report?.changed ? 'Formatted' : 'Matches source'}${outputTruncated ? ` · Preview capped at ${PREVIEW_MAX_LINES} of ${totalLineCount.toLocaleString('en-US')} lines` : ''}`}
+          {aborted && isTruncated
+            ? `Preview slice truncated at ${capSummaryLabel} and could not parse (${matchedResult?.abortReason ?? 'truncated mid-statement'}). Apply still formats the full editor document.`
+            : aborted
+              ? `Verification aborted — source preserved (${matchedResult?.abortReason ?? 'token mismatch'}). Apply and Copy are disabled.`
+              : backendStatus
+                ? backendStatus
+                : loading
+                  ? 'Formatting preview…'
+                  : `${effectiveDialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} · ${rulerLabel} · ${report?.changed ? 'Formatted' : 'Matches source'}${outputTruncated ? ` · Preview capped at ${capSummaryLabel} (${totalLineCount.toLocaleString('en-US')} lines total)` : ''}`}
         </span>
         {backendStatus && (
           <button
@@ -539,7 +877,7 @@ export default function SqlFormattingPreview({
               })}
               {outputTruncated && (
                 <div className="sql-fmt-preview-truncated" data-preview-truncated="true">
-                  Showing first {PREVIEW_MAX_LINES} of {totalLineCount.toLocaleString('en-US')} lines in preview. Apply formats the full editor document.
+                  Showing first {PREVIEW_MAX_LINES} lines / {Math.round(PREVIEW_MAX_CHARS / 1024)} KB ({totalLineCount.toLocaleString('en-US')} lines total) in preview — report covers previewed slice only. Apply formats the full editor document.
                 </div>
               )}
             </div>
@@ -556,7 +894,7 @@ export default function SqlFormattingPreview({
               ))}
               {(diffTruncated || cappedSource.truncated) && (
                 <div className="sql-fmt-preview-truncated" data-preview-truncated="true">
-                  Diff preview capped at {PREVIEW_MAX_LINES} rows ({totalLineCount.toLocaleString('en-US')} source lines total).
+                  Diff preview capped at {PREVIEW_MAX_LINES} rows / {Math.round(PREVIEW_MAX_CHARS / 1024)} KB ({totalLineCount.toLocaleString('en-US')} source lines total).
                 </div>
               )}
             </div>

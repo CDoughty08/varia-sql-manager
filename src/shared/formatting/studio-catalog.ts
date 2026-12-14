@@ -16,6 +16,7 @@ import {
   type StyleClass
 } from './schema'
 import { deepEqual, resolveProfile } from './profiles'
+import { diffLines } from './line-diff'
 
 export type RuleControlKind = 'enum' | 'boolean' | 'integer' | 'commaContexts' | 'identCaseTargets' | 'kwCaseOverrides'
 
@@ -1081,32 +1082,358 @@ export interface AttributedDiffLine {
   readonly attributedRules: readonly SqlFormatRuleKey[]
 }
 
+interface SimpleSqlToken {
+  readonly kind: 'word' | 'quoted' | 'dot' | 'star' | 'lparen' | 'other'
+  readonly raw: string
+  readonly lower: string
+}
+
+const TABLE_INTRO_WORDS = new Set(['from', 'join', 'into', 'update', 'merge'])
+const CLAUSE_STOP_WORDS = new Set([
+  'where', 'on', 'using', 'inner', 'left', 'right', 'full', 'cross', 'outer', 'join',
+  'group', 'order', 'having', 'qualify', 'limit', 'offset', 'fetch', 'union', 'except',
+  'intersect', 'set', 'values', 'output', 'option', 'for', 'with', 'as', 'select',
+  'from', 'into', 'update', 'delete', 'insert', 'merge', 'when', 'then', 'else', 'end',
+  'begin', 'and', 'or', 'not', 'in', 'is', 'null', 'true', 'false', 'case', 'over',
+  'partition', 'by', 'asc', 'desc', 'distinct', 'all', 'top', 'apply', 'pivot', 'unpivot'
+])
+const NON_IDENT_CASE_WORDS = new Set([
+  ...CLAUSE_STOP_WORDS,
+  'table', 'view', 'procedure', 'proc', 'function', 'trigger', 'index', 'schema', 'database',
+  'create', 'alter', 'drop', 'declare', 'exec', 'execute', 'return', 'if', 'while', 'break',
+  'continue', 'try', 'catch', 'throw', 'print', 'go', 'use', 'cast', 'convert', 'try_cast',
+  'coalesce', 'nullif', 'iif', 'exists', 'between', 'like', 'escape', 'collate', 'default',
+  'primary', 'key', 'foreign', 'references', 'constraint', 'check', 'unique', 'identity',
+  'int', 'bigint', 'smallint', 'tinyint', 'bit', 'decimal', 'numeric', 'float', 'real',
+  'money', 'smallmoney', 'char', 'varchar', 'nchar', 'nvarchar', 'text', 'ntext', 'binary',
+  'varbinary', 'date', 'time', 'datetime', 'datetime2', 'smalldatetime', 'datetimeoffset',
+  'uniqueidentifier', 'xml', 'sysname', 'int64', 'float64', 'bool', 'string', 'bytes',
+  'bignumeric', 'timestamp', 'struct', 'array', 'json', 'geography', 'geometry', 'hierarchyid'
+])
+
+function tokenizeSqlForAttribution(text: string, dialect: SqlFormatDialect): { readonly tokens: SimpleSqlToken[]; readonly clean: string } {
+  const tokens: SimpleSqlToken[] = []
+  let clean = ''
+  let i = 0
+  const len = text.length
+  while (i < len) {
+    const ch = text[i]!
+    const next = text[i + 1]
+    // Line comments
+    if ((ch === '-' && next === '-') || (dialect === 'bigquery' && ch === '#')) {
+      while (i < len && text[i] !== '\n') i++
+      clean += ' '
+      continue
+    }
+    // Block comments (nested for T-SQL)
+    if (ch === '/' && next === '*') {
+      let depth = 1
+      i += 2
+      while (i < len && depth > 0) {
+        if (dialect === 'tsql' && text[i] === '/' && text[i + 1] === '*') { depth++; i += 2 }
+        else if (text[i] === '*' && text[i + 1] === '/') { depth--; i += 2 }
+        else i++
+      }
+      clean += ' '
+      continue
+    }
+    // Single-quoted string literal
+    if (ch === "'") {
+      i++
+      while (i < len) {
+        if (dialect === 'bigquery' && text[i] === '\\' && i + 1 < len) { i += 2; continue }
+        if (text[i] === "'") {
+          if (text[i + 1] === "'") { i += 2; continue }
+          i++
+          break
+        }
+        i++
+      }
+      clean += " '' "
+      continue
+    }
+    // Double-quoted literal (BigQuery string) or identifier (T-SQL quoted ident)
+    if (ch === '"') {
+      const start = i++
+      while (i < len) {
+        if (dialect === 'bigquery' && text[i] === '\\' && i + 1 < len) { i += 2; continue }
+        if (text[i] === '"') {
+          if (text[i + 1] === '"') { i += 2; continue }
+          i++
+          break
+        }
+        i++
+      }
+      if (dialect === 'tsql') {
+        const raw = text.slice(start, i)
+        const inner = raw.slice(1, -1).replace(/""/g, '"')
+        tokens.push({ kind: 'quoted', raw, lower: inner.toLowerCase() })
+        clean += raw
+      } else {
+        clean += ' "" '
+      }
+      continue
+    }
+    // T-SQL bracketed identifier
+    if (dialect === 'tsql' && ch === '[') {
+      const start = i++
+      while (i < len) {
+        if (text[i] === ']') {
+          if (text[i + 1] === ']') { i += 2; continue }
+          i++
+          break
+        }
+        i++
+      }
+      const raw = text.slice(start, i)
+      const inner = raw.slice(1, -1).replace(/]]/g, ']')
+      tokens.push({ kind: 'quoted', raw, lower: inner.toLowerCase() })
+      clean += raw
+      continue
+    }
+    // BigQuery backticked identifier
+    if (dialect === 'bigquery' && ch === '`') {
+      const start = i++
+      while (i < len) {
+        if (text[i] === '\\' && i + 1 < len) { i += 2; continue }
+        if (text[i] === '`') { i++; break }
+        i++
+      }
+      const raw = text.slice(start, i)
+      const inner = raw.slice(1, -1)
+      tokens.push({ kind: 'quoted', raw, lower: inner.toLowerCase() })
+      clean += raw
+      continue
+    }
+    if (ch === '.') {
+      tokens.push({ kind: 'dot', raw: '.', lower: '.' })
+      clean += '.'
+      i++
+      continue
+    }
+    if (ch === '*') {
+      tokens.push({ kind: 'star', raw: '*', lower: '*' })
+      clean += '*'
+      i++
+      continue
+    }
+    if (ch === '(') {
+      tokens.push({ kind: 'lparen', raw: '(', lower: '(' })
+      clean += '('
+      i++
+      continue
+    }
+    if (/[A-Za-z_@#]/.test(ch)) {
+      const start = i++
+      while (i < len && /[A-Za-z0-9_@#$]/.test(text[i]!)) i++
+      const raw = text.slice(start, i)
+      tokens.push({ kind: 'word', raw, lower: raw.toLowerCase() })
+      clean += raw
+      continue
+    }
+    if (!/\s/.test(ch)) {
+      tokens.push({ kind: 'other', raw: ch, lower: ch })
+    }
+    clean += ch
+    i++
+  }
+  return { tokens, clean }
+}
+
+interface RemovedBlockTokenIndex {
+  readonly clean: string
+  readonly tokens: readonly SimpleSqlToken[]
+  readonly qualifiedPairs: ReadonlySet<string>
+  readonly unqualifiedTables: ReadonlySet<string>
+  readonly tableFollowTokens: ReadonlyMap<string, ReadonlySet<string>>
+  readonly unqualifiedWords: ReadonlySet<string>
+  readonly hasStar: boolean
+  readonly wordRawCases: ReadonlyMap<string, ReadonlySet<string>>
+}
+
+function indexRemovedBlockTokens(removedBlockText: string, dialect: SqlFormatDialect): RemovedBlockTokenIndex {
+  const { tokens, clean } = tokenizeSqlForAttribution(removedBlockText, dialect)
+  const qualifiedPairs = new Set<string>()
+  const unqualifiedTables = new Set<string>()
+  const tableFollowTokens = new Map<string, Set<string>>()
+  const unqualifiedWords = new Set<string>()
+  const wordRawCases = new Map<string, Set<string>>()
+  let hasStar = false
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!
+    const prev = i > 0 ? tokens[i - 1] : undefined
+    const next = i + 1 < tokens.length ? tokens[i + 1] : undefined
+    if (tok.kind === 'star') hasStar = true
+    if (tok.kind === 'word' || tok.kind === 'quoted') {
+      if (tok.kind === 'word') {
+        let cases = wordRawCases.get(tok.lower)
+        if (!cases) { cases = new Set(); wordRawCases.set(tok.lower, cases) }
+        cases.add(tok.raw)
+      }
+      if (prev?.kind === 'dot' && i >= 2) {
+        const qual = tokens[i - 2]!
+        if (qual.kind === 'word' || qual.kind === 'quoted') {
+          qualifiedPairs.add(`${qual.lower}.${tok.lower}`)
+        }
+      } else if (next?.kind !== 'dot') {
+        unqualifiedWords.add(tok.lower)
+      }
+      // Track table references right after FROM/JOIN/INTO/UPDATE/MERGE
+      if (prev?.kind === 'word' && TABLE_INTRO_WORDS.has(prev.lower)) {
+        if (next?.kind === 'dot' && i + 2 < tokens.length) {
+          const tbl = tokens[i + 2]!
+          if (tbl.kind === 'word' || tbl.kind === 'quoted') {
+            let follows = tableFollowTokens.get(tbl.lower)
+            if (!follows) { follows = new Set(); tableFollowTokens.set(tbl.lower, follows) }
+            const afterTbl = tokens[i + 3]
+            const afterAs = afterTbl?.kind === 'word' && afterTbl.lower === 'as' ? tokens[i + 4] : afterTbl
+            if (afterAs && (afterAs.kind === 'word' || afterAs.kind === 'quoted') && !CLAUSE_STOP_WORDS.has(afterAs.lower)) {
+              follows.add(afterAs.lower)
+            }
+          }
+        } else {
+          unqualifiedTables.add(tok.lower)
+          let follows = tableFollowTokens.get(tok.lower)
+          if (!follows) { follows = new Set(); tableFollowTokens.set(tok.lower, follows) }
+          const afterAs = next?.kind === 'word' && next.lower === 'as' ? tokens[i + 2] : next
+          if (afterAs && (afterAs.kind === 'word' || afterAs.kind === 'quoted') && !CLAUSE_STOP_WORDS.has(afterAs.lower)) {
+            follows.add(afterAs.lower)
+          }
+        }
+      }
+    }
+    if (tok.kind === 'star' && prev?.kind === 'dot' && i >= 2) {
+      const qual = tokens[i - 2]!
+      if (qual.kind === 'word' || qual.kind === 'quoted') {
+        qualifiedPairs.add(`${qual.lower}.*`)
+      }
+    }
+  }
+  return { clean, tokens, qualifiedPairs, unqualifiedTables, tableFollowTokens, unqualifiedWords, hasStar, wordRawCases }
+}
+
 function attributeLineChange(
   removedText: string | undefined,
   addedText: string,
   options: SqlFormatStyleOptions,
   dialect: SqlFormatDialect,
-  enabledClasses?: EnabledStyleClasses
+  enabledClasses?: EnabledStyleClasses,
+  removedBlock?: RemovedBlockTokenIndex
 ): SqlFormatRuleKey[] {
   const reasons = new Set<SqlFormatRuleKey>()
   const addedTrim = addedText.trim()
   const removedTrim = removedText?.trim() ?? ''
   const casingEnabled = enabledClasses ? enabledClasses.casing : true
+  const rewriteEnabled = enabledClasses ? enabledClasses.rewrite : true
   const kwCase = resolveDialectValue(options.kwCase, dialect)
   const typeCase = resolveDialectValue(options.typeCase, dialect)
   const fnCase = resolveDialectValue(options.fnCase, dialect)
 
-  if (/^WHERE\s+(1\s*=\s*1|TRUE)\b/i.test(addedTrim) && !/^WHERE\s+(1\s*=\s*1|TRUE)\b/i.test(removedTrim)) {
-    reasons.add('whereAnchor')
-  }
-  if (/^HAVING\s+(1\s*=\s*1|TRUE)\b/i.test(addedTrim) && !/^HAVING\s+(1\s*=\s*1|TRUE)\b/i.test(removedTrim)) {
-    reasons.add('havingAnchor')
-  }
-  if (/^QUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(addedTrim) && !/^QUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(removedTrim)) {
-    reasons.add('qualifyAnchor')
-  }
-  if (dialect === 'tsql' && /^(BEGIN|END;?)\b/i.test(addedTrim) && !/^(BEGIN|END;?)\b/i.test(removedTrim)) {
-    reasons.add('forceBeginEnd')
+  const addedLex = tokenizeSqlForAttribution(addedText, dialect)
+  const removedLineClean = removedText ? tokenizeSqlForAttribution(removedText, dialect).clean : ''
+  const removedClean = removedBlock?.clean ?? removedLineClean
+
+  if (rewriteEnabled) {
+    const whereAnchorOpt = resolveDialectValue(options.whereAnchor, dialect)
+    if (whereAnchorOpt !== 'preserve') {
+      const addedHas = /\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean)
+      const removedHas = /\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)
+      if (addedHas !== removedHas) reasons.add('whereAnchor')
+    }
+    const havingAnchorOpt = resolveDialectValue(options.havingAnchor, dialect)
+    if (havingAnchorOpt !== 'preserve') {
+      const addedHas = /\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean)
+      const removedHas = /\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)
+      if (addedHas !== removedHas) reasons.add('havingAnchor')
+    }
+    if (dialect === 'bigquery' && options.qualifyAnchor !== 'preserve') {
+      const addedHas = /\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean)
+      const removedHas = /\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)
+      if (addedHas !== removedHas) reasons.add('qualifyAnchor')
+    }
+    if (dialect === 'tsql' && options.forceBeginEnd !== 'preserve') {
+      const countBe = (s: string) => (s.match(/\b(BEGIN|END)\b/gi) ?? []).length
+      if (countBe(addedLex.clean) !== countBe(removedLineClean)) {
+        reasons.add('forceBeginEnd')
+      }
+    }
+
+    const qualifySchemaActive = resolveDialectValue(options.qualifyDefaultSchema, dialect) !== 'preserve'
+    const qualifyColsActive = resolveDialectValue(options.qualifyColumns, dialect) !== 'preserve'
+    const autoAliasActive = resolveDialectValue(options.autoGenAliases, dialect) !== 'preserve'
+    const identCaseActive = resolveDialectValue(options.identCase, dialect) !== 'preserve'
+
+    if (removedBlock && (qualifySchemaActive || qualifyColsActive || autoAliasActive || identCaseActive)) {
+      const toks = addedLex.tokens
+      for (let i = 0; i < toks.length; i++) {
+        const tok = toks[i]!
+        const prev = i > 0 ? toks[i - 1] : undefined
+        const next = i + 1 < toks.length ? toks[i + 1] : undefined
+
+        // Detect newly inserted `qual.name` or `qual.*`
+        if (tok.kind === 'dot' && prev && next && (prev.kind === 'word' || prev.kind === 'quoted')) {
+          const beforeQual = i >= 2 ? toks[i - 2] : undefined
+          if (next.kind === 'word' || next.kind === 'quoted') {
+            const pairKey = `${prev.lower}.${next.lower}`
+            if (!removedBlock.qualifiedPairs.has(pairKey)) {
+              const afterTableIntro = beforeQual?.kind === 'word' && TABLE_INTRO_WORDS.has(beforeQual.lower)
+              if (qualifySchemaActive && (afterTableIntro || removedBlock.unqualifiedTables.has(next.lower))) {
+                reasons.add('qualifyDefaultSchema')
+              } else if (qualifyColsActive && !afterTableIntro && removedBlock.unqualifiedWords.has(next.lower)) {
+                reasons.add('qualifyColumns')
+              }
+            }
+          } else if (next.kind === 'star' && qualifyColsActive) {
+            const pairKey = `${prev.lower}.*`
+            if (!removedBlock.qualifiedPairs.has(pairKey) && removedBlock.hasStar) {
+              reasons.add('qualifyColumns')
+            }
+          }
+        }
+
+        // Detect newly inserted table alias after FROM / JOIN
+        if (autoAliasActive && tok.kind === 'word' && (tok.lower === 'from' || tok.lower === 'join')) {
+          let tblIdx = i + 1
+          while (tblIdx + 2 < toks.length && toks[tblIdx + 1]?.kind === 'dot') tblIdx += 2
+          const tblTok = toks[tblIdx]
+          if (tblTok && (tblTok.kind === 'word' || tblTok.kind === 'quoted')) {
+            const afterTbl = toks[tblIdx + 1]
+            const aliasTok = afterTbl?.kind === 'word' && afterTbl.lower === 'as' ? toks[tblIdx + 2] : afterTbl
+            if (aliasTok && (aliasTok.kind === 'word' || aliasTok.kind === 'quoted') && !CLAUSE_STOP_WORDS.has(aliasTok.lower)) {
+              const existingFollows = removedBlock.tableFollowTokens.get(tblTok.lower)
+              if (existingFollows && !existingFollows.has(aliasTok.lower)) {
+                reasons.add('autoGenAliases')
+              }
+            }
+          }
+        }
+
+        // Detect identifier casing rewrite on non-keyword, non-type, non-function unquoted words
+        if (identCaseActive && tok.kind === 'word' && next?.kind !== 'lparen' && !NON_IDENT_CASE_WORDS.has(tok.lower)) {
+          const prevCases = removedBlock.wordRawCases.get(tok.lower)
+          if (prevCases && !prevCases.has(tok.raw)) {
+            reasons.add('identCase')
+          }
+        }
+      }
+    }
+  } else {
+    // Still attribute visible anchor/BEGIN-END additions in preview when enabledClasses is omitted.
+    if (!enabledClasses) {
+      if (/\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean) && !/\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)) {
+        reasons.add('whereAnchor')
+      }
+      if (/\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean) && !/\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)) {
+        reasons.add('havingAnchor')
+      }
+      if (/\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean) && !/\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)) {
+        reasons.add('qualifyAnchor')
+      }
+      if (dialect === 'tsql' && /^(BEGIN|END;?)\b/i.test(addedTrim) && !/^(BEGIN|END;?)\b/i.test(removedTrim)) {
+        reasons.add('forceBeginEnd')
+      }
+    }
   }
   if (addedTrim.startsWith(',') && !removedTrim.startsWith(',')) {
     reasons.add('commaPos')
@@ -1186,197 +1513,29 @@ function attributeLineChange(
   return [...reasons]
 }
 
-type LineEditOp =
-  | { readonly kind: 'equal'; readonly leftIndex: number; readonly rightIndex: number }
-  | { readonly kind: 'delete'; readonly leftIndex: number }
-  | { readonly kind: 'insert'; readonly rightIndex: number }
-
-const MAX_DIFF_MYERS_HALF_STEPS = 2048
-const MAX_DIFF_MYERS_BUDGET = 10_000_000
-const MAX_DIFF_FALLBACK_DEPTH = 8
-
-function findMiddleSnakeLines(
-  left: readonly string[],
-  a0: number,
-  a1: number,
-  right: readonly string[],
-  b0: number,
-  b1: number,
-  vf: Int32Array,
-  vb: Int32Array,
-  offset: number,
-  maxSteps: number,
-  budget: { remaining: number }
-): { readonly x: number; readonly y: number; readonly u: number; readonly v: number } | undefined {
-  if (budget.remaining <= 0) return undefined
-  const n = a1 - a0
-  const m = b1 - b0
-  const delta = n - m
-  const odd = (delta & 1) !== 0
-  const maxD = Math.min(Math.ceil((n + m) / 2), maxSteps)
-
-  vf[offset + 1] = 0
-  vb[offset + 1] = 0
-
-  for (let d = 0; d <= maxD; d++) {
-    budget.remaining -= 2 * d + 2
-    if (budget.remaining < 0) return undefined
-    for (let k = -d; k <= d; k += 2) {
-      let x = k === -d || (k !== d && vf[offset + k - 1]! < vf[offset + k + 1]!)
-        ? vf[offset + k + 1]!
-        : vf[offset + k - 1]! + 1
-      let y = x - k
-      const sx = x
-      const sy = y
-      while (x < n && y < m && left[a0 + x] === right[b0 + y]) { x++; y++ }
-      vf[offset + k] = x
-      if (odd && k >= delta - (d - 1) && k <= delta + (d - 1) && sx >= 0 && sy >= 0 && x <= n && y <= m) {
-        if (x + vb[offset + (delta - k)]! >= n) {
-          return { x: a0 + sx, y: b0 + sy, u: a0 + x, v: b0 + y }
-        }
-      }
-    }
-    for (let k = -d; k <= d; k += 2) {
-      let bx = k === -d || (k !== d && vb[offset + k - 1]! < vb[offset + k + 1]!)
-        ? vb[offset + k + 1]!
-        : vb[offset + k - 1]! + 1
-      let by = bx - k
-      const sbx = bx
-      const sby = by
-      while (bx < n && by < m && left[a1 - 1 - bx] === right[b1 - 1 - by]) { bx++; by++ }
-      vb[offset + k] = bx
-      if (!odd && k >= delta - d && k <= delta + d && sbx >= 0 && sby >= 0 && bx <= n && by <= m) {
-        if (vf[offset + (delta - k)]! + bx >= n) {
-          return { x: a1 - bx, y: b1 - by, u: a1 - sbx, v: b1 - sby }
-        }
-      }
-    }
+function attributeRemovedLineRewrite(
+  removedLine: string,
+  addedBlockClean: string,
+  options: SqlFormatStyleOptions,
+  dialect: SqlFormatDialect,
+  enabledClasses?: EnabledStyleClasses
+): SqlFormatRuleKey[] {
+  if (enabledClasses && !enabledClasses.rewrite) return []
+  const reasons: SqlFormatRuleKey[] = []
+  const clean = tokenizeSqlForAttribution(removedLine, dialect).clean
+  if (dialect === 'tsql' && options.forceBeginEnd === 'removeRedundant' && /\b(BEGIN|END)\b/i.test(clean) && !/\b(BEGIN|END)\b/i.test(addedBlockClean)) {
+    reasons.push('forceBeginEnd')
   }
-  return undefined
-}
-
-function findPatienceAnchors(
-  left: readonly string[],
-  a0: number,
-  a1: number,
-  right: readonly string[],
-  b0: number,
-  b1: number
-): readonly { readonly leftIndex: number; readonly rightIndex: number }[] {
-  const leftPos = new Map<string, number>()
-  for (let i = a0; i < a1; i++) {
-    const line = left[i]!
-    leftPos.set(line, leftPos.has(line) ? -1 : i)
+  if (resolveDialectValue(options.whereAnchor, dialect) === 'removeExisting' && /\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(clean) && !/\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(addedBlockClean)) {
+    reasons.push('whereAnchor')
   }
-  const rightPos = new Map<string, number>()
-  for (let j = b0; j < b1; j++) {
-    const line = right[j]!
-    const lp = leftPos.get(line)
-    if (lp === undefined || lp < 0) continue
-    rightPos.set(line, rightPos.has(line) ? -1 : j)
+  if (resolveDialectValue(options.havingAnchor, dialect) === 'removeExisting' && /\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(clean) && !/\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(addedBlockClean)) {
+    reasons.push('havingAnchor')
   }
-  const pairs: Array<{ leftIndex: number; rightIndex: number }> = []
-  for (let i = a0; i < a1; i++) {
-    const line = left[i]!
-    if (leftPos.get(line) !== i) continue
-    const rj = rightPos.get(line)
-    if (rj !== undefined && rj >= 0) pairs.push({ leftIndex: i, rightIndex: rj })
+  if (dialect === 'bigquery' && options.qualifyAnchor === 'removeExisting' && /\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(clean) && !/\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(addedBlockClean)) {
+    reasons.push('qualifyAnchor')
   }
-  if (pairs.length === 0) return []
-  const tails: number[] = []
-  const prev = new Int32Array(pairs.length).fill(-1)
-  for (let i = 0; i < pairs.length; i++) {
-    const rj = pairs[i]!.rightIndex
-    let lo = 0
-    let hi = tails.length
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1
-      if (pairs[tails[mid]!]!.rightIndex < rj) lo = mid + 1
-      else hi = mid
-    }
-    if (lo > 0) prev[i] = tails[lo - 1]!
-    tails[lo] = i
-  }
-  const anchors: Array<{ leftIndex: number; rightIndex: number }> = []
-  for (let cur = tails[tails.length - 1]!; cur !== -1; cur = prev[cur]!) {
-    anchors.push(pairs[cur]!)
-  }
-  anchors.reverse()
-  return anchors
-}
-
-function diffLinesRange(
-  left: readonly string[],
-  a0: number,
-  a1: number,
-  right: readonly string[],
-  b0: number,
-  b1: number,
-  vf: Int32Array,
-  vb: Int32Array,
-  offset: number,
-  out: LineEditOp[],
-  depth: number,
-  budget: { remaining: number }
-): void {
-  // Trim common prefix and suffix in O(prefix + suffix) before any search.
-  while (a0 < a1 && b0 < b1 && left[a0] === right[b0]) {
-    out.push({ kind: 'equal', leftIndex: a0, rightIndex: b0 })
-    a0++
-    b0++
-  }
-  let suffix = 0
-  while (a1 - 1 - suffix >= a0 && b1 - 1 - suffix >= b0 && left[a1 - 1 - suffix] === right[b1 - 1 - suffix]) {
-    suffix++
-  }
-  const midA1 = a1 - suffix
-  const midB1 = b1 - suffix
-  const n = midA1 - a0
-  const m = midB1 - b0
-
-  if (n === 0) {
-    for (let j = b0; j < midB1; j++) out.push({ kind: 'insert', rightIndex: j })
-  } else if (m === 0) {
-    for (let i = a0; i < midA1; i++) out.push({ kind: 'delete', leftIndex: i })
-  } else if (budget.remaining <= 0) {
-    for (let i = a0; i < midA1; i++) out.push({ kind: 'delete', leftIndex: i })
-    for (let j = b0; j < midB1; j++) out.push({ kind: 'insert', rightIndex: j })
-  } else {
-    const snake = findMiddleSnakeLines(left, a0, midA1, right, b0, midB1, vf, vb, offset, MAX_DIFF_MYERS_HALF_STEPS, budget)
-    if (snake
-      && snake.x >= a0 && snake.y >= b0 && snake.u <= midA1 && snake.v <= midB1
-      && (snake.x - a0) + (snake.y - b0) < n + m
-      && (midA1 - snake.u) + (midB1 - snake.v) < n + m) {
-      diffLinesRange(left, a0, snake.x, right, b0, snake.y, vf, vb, offset, out, depth, budget)
-      for (let k = 0; k < snake.u - snake.x; k++) {
-        out.push({ kind: 'equal', leftIndex: snake.x + k, rightIndex: snake.y + k })
-      }
-      diffLinesRange(left, snake.u, midA1, right, snake.v, midB1, vf, vb, offset, out, depth, budget)
-    } else if (depth < MAX_DIFF_FALLBACK_DEPTH) {
-      const anchors = findPatienceAnchors(left, a0, midA1, right, b0, midB1)
-      if (anchors.length > 0) {
-        let curA = a0
-        let curB = b0
-        for (const anchor of anchors) {
-          diffLinesRange(left, curA, anchor.leftIndex, right, curB, anchor.rightIndex, vf, vb, offset, out, depth + 1, budget)
-          out.push({ kind: 'equal', leftIndex: anchor.leftIndex, rightIndex: anchor.rightIndex })
-          curA = anchor.leftIndex + 1
-          curB = anchor.rightIndex + 1
-        }
-        diffLinesRange(left, curA, midA1, right, curB, midB1, vf, vb, offset, out, depth + 1, budget)
-      } else {
-        for (let i = a0; i < midA1; i++) out.push({ kind: 'delete', leftIndex: i })
-        for (let j = b0; j < midB1; j++) out.push({ kind: 'insert', rightIndex: j })
-      }
-    } else {
-      for (let i = a0; i < midA1; i++) out.push({ kind: 'delete', leftIndex: i })
-      for (let j = b0; j < midB1; j++) out.push({ kind: 'insert', rightIndex: j })
-    }
-  }
-
-  for (let s = 0; s < suffix; s++) {
-    out.push({ kind: 'equal', leftIndex: midA1 + s, rightIndex: midB1 + s })
-  }
+  return reasons
 }
 
 /**
@@ -1393,13 +1552,7 @@ export function buildAttributedDiff(
 ): AttributedDiffLine[] {
   const oldLines = sourceSql.replace(/\r\n|\r/g, '\n').split('\n')
   const newLines = formattedSql.replace(/\r\n|\r/g, '\n').split('\n')
-
-  const offset = MAX_DIFF_MYERS_HALF_STEPS + 1
-  const bufSize = 2 * offset + 1
-  const vf = new Int32Array(bufSize)
-  const vb = new Int32Array(bufSize)
-  const ops: LineEditOp[] = []
-  diffLinesRange(oldLines, 0, oldLines.length, newLines, 0, newLines.length, vf, vb, offset, ops, 0, { remaining: MAX_DIFF_MYERS_BUDGET })
+  const ops = diffLines(oldLines, newLines)
 
   const diff: AttributedDiffLine[] = []
   let idx = 0
@@ -1424,8 +1577,18 @@ export function buildAttributedDiff(
       if (cur.kind === 'delete') deletes.push(cur.leftIndex)
       else inserts.push(cur.rightIndex)
     }
+    const removedBlockText = deletes.map(i => oldLines[i]!).join('\n')
+    const removedBlock = deletes.length > 0 ? indexRemovedBlockTokens(removedBlockText, dialect) : undefined
+    const addedBlockClean = inserts.length > 0 ? tokenizeSqlForAttribution(inserts.map(i => newLines[i]!).join('\n'), dialect).clean : ''
+
     for (const leftIndex of deletes) {
-      diff.push({ kind: 'removed', oldLine: leftIndex + 1, text: oldLines[leftIndex]!, attributedRules: [] })
+      const text = oldLines[leftIndex]!
+      diff.push({
+        kind: 'removed',
+        oldLine: leftIndex + 1,
+        text,
+        attributedRules: attributeRemovedLineRewrite(text, addedBlockClean, options, dialect, enabledClasses)
+      })
     }
     for (let k = 0; k < inserts.length; k++) {
       const rightIndex = inserts[k]!
@@ -1435,7 +1598,7 @@ export function buildAttributedDiff(
         kind: 'added',
         newLine: rightIndex + 1,
         text,
-        attributedRules: attributeLineChange(pairedRemoved, text, options, dialect, enabledClasses)
+        attributedRules: attributeLineChange(pairedRemoved, text, options, dialect, enabledClasses, removedBlock)
       })
     }
   }

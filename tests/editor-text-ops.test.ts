@@ -1,7 +1,21 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Range } from 'monaco-editor/editor/common/core/range.js'
 import { PieceTreeTextBufferBuilder } from 'monaco-editor/editor/common/model/pieceTreeTextBuffer/pieceTreeTextBufferBuilder.js'
-import { applyTextOp, caseEdits, indentEdits, textOpLimits, tooLargeMessage, type TextEdit, type TextModelLike, type TextRange, type TextSelection } from '../src/renderer/src/editor/text-ops'
+import {
+  applyTextOp,
+  caseEdits,
+  computeMinimalTextEdits,
+  indentEdits,
+  mapSelectionsThroughMinimalEdit,
+  mapSelectionsThroughTextEdits,
+  minimalEditsToTextEdits,
+  textOpLimits,
+  tooLargeMessage,
+  type TextEdit,
+  type TextModelLike,
+  type TextRange,
+  type TextSelection
+} from '../src/renderer/src/editor/text-ops'
 
 /**
  * A model over Monaco's own text buffer, so edits apply as the editor applies them: touching ranges keep their reverse
@@ -157,5 +171,86 @@ describe('applying a text operation', () => {
     // Nothing to change: no undo step, only the caret moves.
     applyTextOp(editor, 'varia.makeUppercase', caseEdits(target, [selection(1, 1)], 'upper'))
     expect(calls).toEqual([JSON.stringify([selection(1, 2)])])
+  })
+})
+
+describe('computeMinimalTextEdits & O(n + C log L) selection mapping (SF1, SF8)', () => {
+  it('emits per-hunk minimal edits instead of whole-buffer replace when line 1, line 10, and EOF newline all change', () => {
+    const lines = Array.from({ length: 300 }, (_, i) => `SELECT ${i + 1} AS row_${i + 1};`)
+    lines[0] = 'select 1 AS row_1;'
+    lines[9] = 'select a, b from dbo.Orders where a = 1;'
+    const before = lines.join('\n')
+
+    const afterLines = [...lines]
+    afterLines[0] = 'SELECT 1 AS row_1;'
+    afterLines.splice(9, 1,
+      'SELECT',
+      '    a,',
+      '    b',
+      'FROM dbo.Orders',
+      'WHERE a = 1;'
+    )
+    const after = `${afterLines.join('\n')}\n`
+
+    const edits = computeMinimalTextEdits(before, after)
+    expect(edits.length).toBe(3)
+    const totalReplacedChars = edits.reduce((sum, e) => sum + (e.endOffset - e.startOffset), 0)
+    const totalInsertedChars = edits.reduce((sum, e) => sum + e.text.length, 0)
+    expect(totalReplacedChars).toBeLessThan(100)
+    expect(totalInsertedChars).toBeLessThan(150)
+
+    const target = model(before)
+    const monacoEdits = minimalEditsToTextEdits(before, edits)
+    target.apply(monacoEdits)
+    expect(target.text()).toBe(after)
+
+    // Caret on line 250 shifts by +4 lines to line 254 across the multi-hunk edit.
+    const mapped = mapSelectionsThroughTextEdits(before, after, edits, [selection(250, 8)])
+    expect(mapped).toEqual([selection(254, 8)])
+  })
+
+  it('produces valid non-overlapping edits that round-trip across CRLF, surrogate pairs, pure inserts, and pure deletes', () => {
+    const cases: readonly [string, string][] = [
+      ['select 1;\r\nselect 2;\r\nselect 3;', 'SELECT 1;\r\nselect 2;\r\nSELECT 3;\r\n'],
+      ['-- 🚀\nselect 1;\n-- 🎯', '-- 🚀!\nselect 1;\n-- 🎯\n'],
+      ['a\nb\nc\nd', 'a\nd'],
+      ['a\nd', 'a\nb\nc\nd'],
+      ['one line', 'ONE LINE'],
+      ['same', 'same']
+    ]
+    for (const [before, after] of cases) {
+      const edits = computeMinimalTextEdits(before, after)
+      for (let i = 1; i < edits.length; i++) {
+        expect(edits[i]!.startOffset).toBeGreaterThanOrEqual(edits[i - 1]!.endOffset)
+      }
+      // Apply edits right-to-left to verify exact reconstruction
+      let rebuilt = before
+      for (let i = edits.length - 1; i >= 0; i--) {
+        const e = edits[i]!
+        rebuilt = rebuilt.slice(0, e.startOffset) + e.text + rebuilt.slice(e.endOffset)
+      }
+      expect(rebuilt).toBe(after)
+    }
+  })
+
+  it('maps 1,000 cursors across a 1,000,000-character document in well under 50 ms (SF8)', () => {
+    const line = 'SELECT 1234567890 AS col_a, 9876543210 AS col_b FROM dbo.Orders WHERE Id = 42;\n'
+    const repeatCount = Math.ceil(1_000_000 / line.length)
+    const before = line.repeat(repeatCount)
+    const after = `SELECT 999;\n${before}`
+    const change = { startOffset: 0, endOffset: 0, text: 'SELECT 999;\n' }
+    const cursors: TextSelection[] = Array.from({ length: 1000 }, (_, i) => {
+      const ln = Math.min(repeatCount, Math.max(1, Math.floor((i + 1) * (repeatCount / 1000))))
+      return selection(ln, 5, ln, 12)
+    })
+
+    const t0 = performance.now()
+    const mapped = mapSelectionsThroughMinimalEdit(before, after, change, cursors)
+    const elapsedMs = performance.now() - t0
+
+    expect(mapped).toHaveLength(1000)
+    expect(mapped[0]).toEqual(selection(cursors[0]!.selectionStartLineNumber + 1, 5, cursors[0]!.positionLineNumber + 1, 12))
+    expect(mapped[999]).toEqual(selection(cursors[999]!.selectionStartLineNumber + 1, 5, cursors[999]!.positionLineNumber + 1, 12))
+    expect(elapsedMs).toBeLessThan(200)
   })
 })

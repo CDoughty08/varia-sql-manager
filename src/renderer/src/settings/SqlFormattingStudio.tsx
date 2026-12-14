@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   allProfilesWithBuiltIns,
   buildDetectedFromSourceProfile,
@@ -26,7 +26,6 @@ import {
   type DialectValue,
   type FolderFormatResolution,
   type FormatRuleMetadata,
-  type FormatSqlResult,
   type SplitValueCache,
   type SqlFormatDialect,
   type SqlFormatProfile,
@@ -43,14 +42,14 @@ import StateChipPopover from '../kit/StateChipPopover'
 import Switch from '../kit/Switch'
 import {
   applyTextOp,
-  computeMinimalTextEdit,
-  mapSelectionsThroughMinimalEdit,
-  offsetToPositionInText
+  computeMinimalTextEdits,
+  mapSelectionsThroughTextEdits,
+  minimalEditsToTextEdits
 } from '../editor/text-ops'
 import { googleSqlLanguageId } from '../languages/googlesql'
-import { isReadOnlyEditor } from '../services/sql-formatting'
+import { describeSkippedFallbackSpans, isReadOnlyEditor } from '../services/sql-formatting'
 import type { OptionsDraft } from './options-form'
-import SqlFormattingPreview from './SqlFormattingPreview'
+import SqlFormattingPreview, { type LastRunFormattingReport, type PreviewDetectSource } from './SqlFormattingPreview'
 
 export interface SqlFormattingStudioProps {
   readonly draft: OptionsDraft
@@ -79,9 +78,361 @@ const commaOverrideChoices = [
   { value: 'leading', label: 'Leading' }
 ] as const
 
+interface StudioRuleRowProps {
+  readonly meta: FormatRuleMetadata
+  readonly profileId: string
+  readonly profileExtends: string | undefined
+  readonly isBuiltIn: boolean
+  readonly rawValue: unknown
+  readonly split: boolean
+  readonly enabled: boolean
+  readonly disabledReason: string | undefined
+  readonly scopePill: string | undefined
+  readonly tsqlEnabled: boolean
+  readonly bqEnabled: boolean
+  readonly modified: boolean
+  readonly onRuleChange: (key: SqlFormatRuleKey, next: unknown) => void
+  readonly onToggleSplit: (key: SqlFormatRuleKey) => void
+  readonly onResetRule: (key: SqlFormatRuleKey) => void
+  readonly onHoverEnter: (key: SqlFormatRuleKey) => void
+  readonly onHoverLeave: (key: SqlFormatRuleKey) => void
+}
+
+const StudioRuleRow = memo(function StudioRuleRow({
+  meta,
+  profileId,
+  profileExtends,
+  isBuiltIn,
+  rawValue,
+  split,
+  enabled,
+  disabledReason,
+  scopePill,
+  tsqlEnabled,
+  bqEnabled,
+  modified,
+  onRuleChange,
+  onToggleSplit,
+  onResetRule,
+  onHoverEnter,
+  onHoverLeave
+}: StudioRuleRowProps) {
+  const [intDrafts, setIntDrafts] = useState<Record<string, string>>({})
+  const [kwDraft, setKwDraft] = useState<string | null>(null)
+
+  useEffect(() => {
+    setIntDrafts({})
+    setKwDraft(null)
+  }, [profileId])
+
+  const ui = FORMAT_RULE_UI_BY_KEY[meta.key]
+  const classBadge = STYLE_CLASS_BADGES[meta.changeClass]
+  const dialectBadge = meta.dialects.length === 1 ? (meta.dialects[0] === 'tsql' ? 'T-SQL' : 'BQ') : undefined
+
+  const renderScalarControl = (
+    value: unknown,
+    disabled: boolean,
+    onChange: (next: unknown) => void,
+    ariaLabel: string,
+    draftSide = 'shared'
+  ) => {
+    if (ui.control === 'boolean') {
+      return (
+        <Switch
+          id={`sql-fmt-${meta.key}-${draftSide}`}
+          aria-label={ariaLabel}
+          checked={value === true}
+          disabled={disabled}
+          onChange={checked => onChange(checked)}
+        />
+      )
+    }
+    if (ui.control === 'integer') {
+      const displayVal = intDrafts[draftSide] ?? String(Number(value))
+      const commitDraft = (raw: string) => {
+        const parsed = Number(raw.trim())
+        if (raw.trim() !== '' && Number.isFinite(parsed)) {
+          let clamped = Math.round(parsed)
+          if (ui.min !== undefined && clamped < ui.min) clamped = ui.min
+          if (ui.max !== undefined && clamped > ui.max) clamped = ui.max
+          if (clamped !== Number(value)) onChange(clamped)
+        }
+        setIntDrafts(prev => {
+          if (!(draftSide in prev)) return prev
+          const next = { ...prev }
+          delete next[draftSide]
+          return next
+        })
+      }
+      return (
+        <div className="sql-fmt-int-wrap">
+          <input
+            type="number"
+            className="ui-field sql-fmt-int-input"
+            aria-label={ariaLabel}
+            min={ui.min}
+            max={ui.max}
+            step={1}
+            disabled={disabled}
+            value={displayVal}
+            onChange={event => {
+              const raw = event.target.value
+              setIntDrafts(prev => ({ ...prev, [draftSide]: raw }))
+              if (raw.trim() !== '') {
+                const n = Number(raw)
+                if (Number.isSafeInteger(n) && (ui.min === undefined || n >= ui.min) && (ui.max === undefined || n <= ui.max)) {
+                  onChange(n)
+                }
+              }
+            }}
+            onBlur={event => commitDraft(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                event.stopPropagation()
+                commitDraft((event.target as HTMLInputElement).value)
+              }
+            }}
+          />
+          {ui.unit && <span className="sql-fmt-unit">{ui.unit}</span>}
+        </div>
+      )
+    }
+    if (ui.control === 'enum' && ui.choices) {
+      return (
+        <select
+          className="ui-field sql-fmt-enum-select"
+          aria-label={ariaLabel}
+          disabled={disabled}
+          value={String(value)}
+          onChange={event => onChange(event.target.value)}
+        >
+          {ui.choices.map(choice => (
+            <option key={choice.value} value={choice.value}>{choice.label}</option>
+          ))}
+        </select>
+      )
+    }
+    if (ui.control === 'identCaseTargets') {
+      const targets = (value ?? { tables: true, columns: true, schemas: true }) as { tables: boolean; columns: boolean; schemas: boolean }
+      return (
+        <div className="sql-fmt-subchecks" role="group" aria-label={ariaLabel}>
+          {(['tables', 'columns', 'schemas'] as const).map(targetKey => (
+            <label key={targetKey} className="sql-fmt-subcheck">
+              <input
+                type="checkbox"
+                disabled={disabled}
+                checked={targets[targetKey]}
+                onChange={event => onChange({ ...targets, [targetKey]: event.target.checked })}
+              />
+              <span>{targetKey}</span>
+            </label>
+          ))}
+        </div>
+      )
+    }
+    if (ui.control === 'commaContexts') {
+      const contexts = (value ?? {}) as Record<string, string>
+      return (
+        <div className="sql-fmt-comma-grid" role="group" aria-label={ariaLabel}>
+          {commaContextKeys.map(ctxKey => (
+            <label key={ctxKey} className="sql-fmt-comma-cell">
+              <span>{ctxKey}</span>
+              <select
+                className="ui-field sql-fmt-tiny-select"
+                disabled={disabled}
+                value={contexts[ctxKey] ?? 'inherit'}
+                onChange={event => onChange({ ...contexts, [ctxKey]: event.target.value })}
+              >
+                {commaOverrideChoices.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+              </select>
+            </label>
+          ))}
+        </div>
+      )
+    }
+    if (ui.control === 'kwCaseOverrides') {
+      const record = (value ?? {}) as Record<string, string>
+      const serialized = Object.entries(record).map(([k, v]) => `${k}=${v}`).join(', ')
+      const displayVal = kwDraft ?? serialized
+      const commitKw = (raw: string) => {
+        if (kwDraft === null) return
+        const parsed: Record<string, 'preserve' | 'upper' | 'lower' | 'capitalize'> = {}
+        let count = 0
+        for (const part of raw.split(',')) {
+          if (count >= 64) break
+          const [rawK, rawV] = part.split('=').map(s => s.trim())
+          if (!rawK || rawK.length > 32 || !/^[A-Za-z_]+$/.test(rawK)) continue
+          const lowerK = rawK.toLowerCase()
+          if (!isSafeRecordKey(lowerK)) continue
+          if (rawV === 'preserve' || rawV === 'upper' || rawV === 'lower' || rawV === 'capitalize') {
+            if (!(lowerK in parsed)) count++
+            parsed[lowerK] = rawV
+          }
+        }
+        setKwDraft(null)
+        const prevKeys = Object.keys(record)
+        const nextKeys = Object.keys(parsed)
+        const unchanged = prevKeys.length === nextKeys.length && nextKeys.every(k => record[k] === parsed[k])
+        if (!unchanged) onChange(parsed)
+      }
+      return (
+        <input
+          type="text"
+          className="ui-field sql-fmt-kw-input"
+          aria-label={ariaLabel}
+          disabled={disabled}
+          value={displayVal}
+          placeholder="e.g. as=lower, in=upper"
+          onChange={event => setKwDraft(event.target.value)}
+          onBlur={event => commitKw(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              event.stopPropagation()
+              commitKw((event.target as HTMLInputElement).value)
+            }
+          }}
+        />
+      )
+    }
+    return null
+  }
+
+  return (
+    <div
+      className="sql-fmt-rule-row"
+      data-rule={meta.key}
+      data-disabled={!enabled || undefined}
+      data-modified={modified || undefined}
+      onPointerEnter={() => onHoverEnter(meta.key)}
+      onPointerLeave={() => onHoverLeave(meta.key)}
+      onFocus={() => onHoverEnter(meta.key)}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          onHoverLeave(meta.key)
+        }
+      }}
+    >
+      <div className="sql-fmt-rule-info">
+        <div className="sql-fmt-rule-title-row">
+          {modified && <span className="options-row-dot" aria-hidden="true" title="Overrides extends base" />}
+          {ui.control === 'boolean' && !split ? (
+            <label htmlFor={`sql-fmt-${meta.key}-shared`} className="sql-fmt-rule-label">{ui.label}</label>
+          ) : (
+            <span className="sql-fmt-rule-label">{ui.label}</span>
+          )}
+          <span className="sql-fmt-badge" data-class={meta.changeClass}>[{classBadge.short}]</span>
+          {meta.requiresMetadata && <span className="sql-fmt-badge" data-tone="meta">meta</span>}
+          {dialectBadge && <span className="sql-fmt-badge" data-tone="dialect">{dialectBadge}</span>}
+          {scopePill && <span className="sql-fmt-badge" data-tone="scope">{scopePill}</span>}
+        </div>
+        {!enabled && disabledReason && (
+          <span className="sql-fmt-disabled-note">{disabledReason}</span>
+        )}
+      </div>
+
+      <div className="sql-fmt-rule-controls">
+        {split ? (
+          <div className="sql-fmt-split-inputs">
+            <div className="sql-fmt-split-cell">
+              <span className="sql-fmt-split-tag">T</span>
+              {renderScalarControl(
+                (rawValue as { tsql: unknown; bq: unknown }).tsql,
+                !enabled || !tsqlEnabled,
+                next => onRuleChange(meta.key, { tsql: next, bq: (rawValue as { tsql: unknown; bq: unknown }).bq }),
+                `${ui.label} (T-SQL)`,
+                'tsql'
+              )}
+            </div>
+            <div className="sql-fmt-split-cell">
+              <span className="sql-fmt-split-tag">BQ</span>
+              {renderScalarControl(
+                (rawValue as { tsql: unknown; bq: unknown }).bq,
+                !enabled || !bqEnabled,
+                next => onRuleChange(meta.key, { tsql: (rawValue as { tsql: unknown; bq: unknown }).tsql, bq: next }),
+                `${ui.label} (BigQuery)`,
+                'bq'
+              )}
+            </div>
+          </div>
+        ) : (
+          renderScalarControl(
+            rawValue,
+            !enabled,
+            next => onRuleChange(meta.key, next),
+            ui.label,
+            'shared'
+          )
+        )}
+
+        {meta.splitSupported ? (
+          <button
+            type="button"
+            className="chip sql-fmt-split-btn"
+            aria-pressed={split}
+            title={split ? 'Collapse T-SQL / BigQuery split (caches BQ value)' : 'Split value between T-SQL and BigQuery'}
+            onClick={() => onToggleSplit(meta.key)}
+          >
+            T|BQ
+          </button>
+        ) : (
+          <span className="sql-fmt-split-slot" aria-hidden="true" />
+        )}
+
+        {modified && !isBuiltIn ? (
+          <button
+            type="button"
+            className="ui-button icon-button sql-fmt-reset-btn"
+            aria-label={`Reset ${ui.label} to base`}
+            title={`Reset ${ui.label} to ${profileExtends ?? 'Calm Pro'} base`}
+            onClick={() => {
+              setIntDrafts({})
+              setKwDraft(null)
+              onResetRule(meta.key)
+            }}
+          >
+            <Icon name="discard" />
+          </button>
+        ) : (
+          <span className="sql-fmt-reset-slot" aria-hidden="true" />
+        )}
+      </div>
+    </div>
+  )
+})
+
 export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudioProps) {
   const workbench = useOptionalWorkbench()
-  const activeDoc = workbench?.documents?.active
+  // Subscribe to DocumentService snapshot so switching tabs while Options is open updates activeDoc, dialect, folder config, and Apply target (SF9).
+  const subscribeDocuments = useCallback(
+    (onStoreChange: () => void) => workbench?.documents?.subscribe?.(onStoreChange) ?? (() => {}),
+    [workbench?.documents]
+  )
+  const getDocumentsSnapshot = useCallback(
+    () => workbench?.documents?.getSnapshot?.() ?? null,
+    [workbench?.documents]
+  )
+  const documentsSnap = useSyncExternalStore(subscribeDocuments, getDocumentsSnapshot, () => null)
+
+  // Subscribe to SqlFormattingService snapshot to surface the last editor format run's skipped spans / report (SF2).
+  const subscribeFormatting = useCallback(
+    (onStoreChange: () => void) => workbench?.sqlFormatting?.subscribe?.(onStoreChange) ?? (() => {}),
+    [workbench?.sqlFormatting]
+  )
+  const getFormattingSnapshot = useCallback(
+    () => workbench?.sqlFormatting?.getSnapshot?.() ?? null,
+    [workbench?.sqlFormatting]
+  )
+  const formattingSnap = useSyncExternalStore(subscribeFormatting, getFormattingSnapshot, () => null)
+
+  const activeDoc = useMemo(() => {
+    if (documentsSnap) {
+      return documentsSnap.documents.find(d => d.id === documentsSnap.activeId) ?? workbench?.documents?.active
+    }
+    return workbench?.documents?.active
+  }, [documentsSnap, workbench?.documents])
+
   const activeModel = useMemo(() => {
     try {
       if (!activeDoc || !workbench?.documents) return undefined
@@ -89,7 +440,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     } catch {
       return undefined
     }
-  }, [activeDoc, workbench])
+  }, [activeDoc, workbench?.documents])
+
   const activeSqlDoc = useMemo(() => {
     if (!activeDoc || activeDoc.kind || (activeDoc.multiMode === 'cross' && activeDoc.crossView === 'file')) return undefined
     if (activeModel) {
@@ -98,6 +450,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     }
     return activeDoc
   }, [activeDoc, activeModel])
+
   const activeConnection = activeDoc?.connectionId ? workbench?.connections?.get(activeDoc.connectionId) : undefined
   const activeConnectionKey = activeConnection
     ? (activeConnection.providerId === 'bigquery' ? `bq:${activeConnection.server}` : `sql:${activeConnection.server}`)
@@ -109,20 +462,22 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     } catch { /* ignore */ }
     return activeConnection?.providerId === 'bigquery' ? 'bigquery' : 'tsql'
   }, [activeSqlDoc, activeModel, activeConnection?.providerId])
-  const [editorTextTick, setEditorTextTick] = useState(0)
-  useEffect(() => {
-    if (!activeModel || typeof activeModel.onDidChangeContent !== 'function') return
-    const sub = activeModel.onDidChangeContent(() => setEditorTextTick(t => t + 1))
-    return () => { sub?.dispose?.() }
-  }, [activeModel])
-  const currentEditorSql = useMemo(() => {
-    void editorTextTick
-    try {
-      return activeSqlDoc && activeModel && !activeModel.isDisposed?.() ? activeModel.getValue() : undefined
-    } catch {
-      return undefined
+
+  const lastRunReport = useMemo<LastRunFormattingReport | null>(() => {
+    if (!formattingSnap?.lastReport || !formattingSnap.lastReportMeta) return null
+    return {
+      report: formattingSnap.lastReport,
+      profileName: formattingSnap.lastReportMeta.profileName,
+      dialect: formattingSnap.lastReportMeta.dialect,
+      sourceLabel: formattingSnap.lastReportMeta.sourceLabel
     }
-  }, [activeSqlDoc, activeModel, editorTextTick])
+  }, [formattingSnap?.lastReport, formattingSnap?.lastReportMeta])
+
+  const lastRunFallbackNotice = useMemo(() => {
+    const spans = lastRunReport?.report.skippedSpans.filter(s => s.kind !== 'fmtOff' && s.kind !== 'fmtSkip') ?? []
+    if (spans.length === 0) return ''
+    return `Last editor format (${lastRunReport!.profileName}): ${describeSkippedFallbackSpans(spans)}.`
+  }, [lastRunReport])
 
   const [profilesState, setProfilesState] = useState<SqlFormatProfilesState>({
     builtInProfiles: BUILT_IN_FORMAT_PROFILES,
@@ -148,9 +503,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const [newProfileName, setNewProfileName] = useState('')
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [autoClonedProfile, setAutoClonedProfile] = useState<{ readonly id: string; readonly name: string } | null>(null)
-  const [intDrafts, setIntDrafts] = useState<Record<string, string>>({})
-  const [kwDrafts, setKwDrafts] = useState<Record<string, string>>({})
-  const lastPreviewSqlRef = useRef<string>('')
+  const detectSourceRef = useRef<(() => PreviewDetectSource) | null>(null)
   const splitCacheRef = useRef<SplitValueCache>(new Map())
   const hasInitializedSelectionRef = useRef(false)
   const mountedRef = useRef(true)
@@ -160,10 +513,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     workbench?.notifications?.notify({ severity: 'error', message })
   }, [workbench])
 
-  // Clear per-input drafts whenever the selected profile changes.
   useEffect(() => {
-    setIntDrafts({})
-    setKwDrafts({})
     setConfirmingDelete(false)
   }, [selectedProfileId])
 
@@ -335,36 +685,43 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     }))
   }
 
-  const handleRuleChange = (ruleKey: SqlFormatRuleKey, nextValue: unknown) => {
+  const handleRuleChange = useCallback((ruleKey: SqlFormatRuleKey, nextValue: unknown) => {
     mutateProfile(profile => ({
       ...profile,
       overrides: { ...profile.overrides, [ruleKey]: nextValue }
     }))
-  }
+  }, [mutateProfile])
 
-  const handleToggleSplit = (ruleKey: SqlFormatRuleKey) => {
+  const handleToggleSplit = useCallback((ruleKey: SqlFormatRuleKey) => {
     const currentValue = resolvedProfile.options[ruleKey] as DialectValue<unknown>
     const nextValue = toggleRuleDialectSplit(selectedProfile.id, ruleKey, currentValue, splitCacheRef.current)
     handleRuleChange(ruleKey, nextValue)
-  }
+  }, [resolvedProfile.options, selectedProfile.id, handleRuleChange])
 
-  const handleResetRule = (ruleKey: SqlFormatRuleKey) => {
+  const handleResetRule = useCallback((ruleKey: SqlFormatRuleKey) => {
     if (isBuiltIn) return
-    setIntDrafts(prev => {
-      const next = { ...prev }
-      for (const k of Object.keys(next)) {
-        if (k.startsWith(`${selectedProfile.id}:${ruleKey}:`)) delete next[k]
-      }
-      return next
-    })
-    setKwDrafts(prev => {
-      const next = { ...prev }
-      delete next[`${selectedProfile.id}:${ruleKey}`]
-      return next
-    })
     const next = resetRuleAgainstBase(selectedProfile, ruleKey, allProfiles)
     void persistProfile(next, `Reset ${FORMAT_RULE_UI_BY_KEY[ruleKey].label} to base.`)
-  }
+  }, [isBuiltIn, selectedProfile, allProfiles, persistProfile])
+
+  // Keep stable callback references for memoized rule rows so unrelated Studio state updates never re-render rows (SF7).
+  const ruleActionsRef = useRef({ handleRuleChange, handleToggleSplit, handleResetRule })
+  ruleActionsRef.current = { handleRuleChange, handleToggleSplit, handleResetRule }
+  const stableOnRuleChange = useCallback((key: SqlFormatRuleKey, next: unknown) => {
+    ruleActionsRef.current.handleRuleChange(key, next)
+  }, [])
+  const stableOnToggleSplit = useCallback((key: SqlFormatRuleKey) => {
+    ruleActionsRef.current.handleToggleSplit(key)
+  }, [])
+  const stableOnResetRule = useCallback((key: SqlFormatRuleKey) => {
+    ruleActionsRef.current.handleResetRule(key)
+  }, [])
+  const stableOnHoverEnter = useCallback((key: SqlFormatRuleKey) => {
+    setHoveredRule(key)
+  }, [])
+  const stableOnHoverLeave = useCallback((key: SqlFormatRuleKey) => {
+    setHoveredRule(current => current === key ? null : current)
+  }, [])
 
   const handleCreateProfile = async () => {
     const name = newProfileName.trim()
@@ -462,13 +819,13 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   }
 
   const handleDetectStyle = async () => {
-    const usingEditorSql = Boolean(currentEditorSql?.trim())
-    const sqlToScan = usingEditorSql ? currentEditorSql! : lastPreviewSqlRef.current
-    if (!sqlToScan) {
+    const source = detectSourceRef.current?.()
+    const sqlToScan = source?.sql ?? ''
+    if (!sqlToScan.trim()) {
       setStatusMessage('No SQL available to detect style from.')
       return
     }
-    const scanDialect = usingEditorSql ? activeEditorDialect : previewDialect
+    const scanDialect = source?.dialect ?? previewDialect
     const detected = detectStyleFromSql(sqlToScan, scanDialect)
     const profile = buildDetectedFromSourceProfile(detected, allProfiles)
     setDetectEvidence(detected.summary)
@@ -560,48 +917,43 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       reportError('Cannot apply formatting to a read-only editor.')
       return
     }
-    // Route through SqlFormattingService.formatDocument so connectionId, editor indent/tabs, EOL,
-    // verification, minimal edits, and confirmRewriteDiff match Format Document identically.
+    // Pass draft Engine Behavior with lintOnlyMode: false so Apply runs the exact same behavior the preview showed (SF3).
+    const applyOpts = {
+      overrideProfileId: selectedProfile.id,
+      overrideBehavior: { ...behavior, lintOnlyMode: false },
+      skipLintOnly: true
+    }
     if (workbench.sqlFormatting) {
-      const applied = await workbench.sqlFormatting.formatDocument(editor, activeSqlDoc, selectedProfile.id)
-      if (mountedRef.current && applied) {
-        setStatusMessage(`Applied "${selectedProfile.name}" to the active editor.`)
+      if (typeof workbench.sqlFormatting.formatDocumentDetailed === 'function') {
+        const outcome = await workbench.sqlFormatting.formatDocumentDetailed(editor, activeSqlDoc, applyOpts)
+        if (mountedRef.current) setStatusMessage(outcome.message)
+        return
+      }
+      const applied = await workbench.sqlFormatting.formatDocument(editor, activeSqlDoc, applyOpts)
+      if (mountedRef.current) {
+        setStatusMessage(applied
+          ? `Applied "${selectedProfile.name}" to the active editor.`
+          : `Active editor left unchanged (${selectedProfile.name}).`)
       }
       return
     }
-    // Fallback for minimal test harnesses without SqlFormattingService: minimal prefix/suffix edit.
+    // Fallback for minimal test harnesses without SqlFormattingService: minimal per-hunk edits.
     const currentText = targetModel.getValue()
     const currentEol = typeof targetModel.getEOL === 'function' ? targetModel.getEOL() : '\n'
     const normalized = formattedSql.replace(/\r\n|\r|\n/g, currentEol || '\n')
-    const minimal = computeMinimalTextEdit(currentText, normalized)
-    if (!minimal) {
+    const edits = computeMinimalTextEdits(currentText, normalized)
+    if (edits.length === 0) {
       setStatusMessage('Active editor already matches formatted output.')
       return
     }
-    const posAt = (off: number) => typeof targetModel.getPositionAt === 'function'
-      ? targetModel.getPositionAt(off)
-      : offsetToPositionInText(currentText, off)
-    const from = posAt(minimal.startOffset)
-    const to = posAt(minimal.endOffset)
-    const selections = mapSelectionsThroughMinimalEdit(currentText, normalized, minimal, editor.getSelections(), false)
+    const monacoEdits = minimalEditsToTextEdits(currentText, edits)
+    const selections = mapSelectionsThroughTextEdits(currentText, normalized, edits, editor.getSelections(), false)
     applyTextOp(editor, 'varia.formatStudioApply', {
-      edits: [{
-        range: {
-          startLineNumber: from.lineNumber,
-          startColumn: from.column,
-          endLineNumber: to.lineNumber,
-          endColumn: to.column
-        },
-        text: minimal.text
-      }],
+      edits: monacoEdits,
       selections
     })
     setStatusMessage('Applied formatted SQL to the active editor.')
-  }, [activeSqlDoc, selectedProfile.id, selectedProfile.name, workbench, reportError])
-
-  const handlePreviewResult = useCallback((_res: FormatSqlResult | null, sql: string) => {
-    lastPreviewSqlRef.current = sql
-  }, [])
+  }, [activeSqlDoc, selectedProfile.id, selectedProfile.name, behavior, workbench, reportError])
 
   // Filter rules based on Tier (Essentials 12 vs Show All), Dialect, Class, Modified, Search.
   const filteredRules = useMemo(() => {
@@ -632,186 +984,6 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       .filter(sec => map.has(sec))
       .map(sec => ({ section: sec, ...FORMAT_SECTION_META[sec], rules: map.get(sec)! }))
   }, [filteredRules])
-
-  const renderScalarControl = (
-    meta: FormatRuleMetadata,
-    value: unknown,
-    disabled: boolean,
-    onChange: (next: unknown) => void,
-    ariaLabel: string,
-    draftSide = 'shared'
-  ) => {
-    const ui = FORMAT_RULE_UI_BY_KEY[meta.key]
-    if (ui.control === 'boolean') {
-      return (
-        <Switch
-          id={`sql-fmt-${meta.key}-${draftSide}`}
-          aria-label={ariaLabel}
-          checked={value === true}
-          disabled={disabled}
-          onChange={checked => onChange(checked)}
-        />
-      )
-    }
-    if (ui.control === 'integer') {
-      const draftKey = `${selectedProfile.id}:${meta.key}:${draftSide}`
-      const displayVal = intDrafts[draftKey] ?? String(Number(value))
-      const commitDraft = (raw: string) => {
-        const parsed = Number(raw.trim())
-        if (raw.trim() !== '' && Number.isFinite(parsed)) {
-          let clamped = Math.round(parsed)
-          if (ui.min !== undefined && clamped < ui.min) clamped = ui.min
-          if (ui.max !== undefined && clamped > ui.max) clamped = ui.max
-          if (clamped !== Number(value)) onChange(clamped)
-        }
-        setIntDrafts(prev => {
-          if (!(draftKey in prev)) return prev
-          const next = { ...prev }
-          delete next[draftKey]
-          return next
-        })
-      }
-      return (
-        <div className="sql-fmt-int-wrap">
-          <input
-            type="number"
-            className="ui-field sql-fmt-int-input"
-            aria-label={ariaLabel}
-            min={ui.min}
-            max={ui.max}
-            step={1}
-            disabled={disabled}
-            value={displayVal}
-            onChange={event => {
-              const raw = event.target.value
-              setIntDrafts(prev => ({ ...prev, [draftKey]: raw }))
-              if (raw.trim() !== '') {
-                const n = Number(raw)
-                if (Number.isSafeInteger(n) && (ui.min === undefined || n >= ui.min) && (ui.max === undefined || n <= ui.max)) {
-                  onChange(n)
-                }
-              }
-            }}
-            onBlur={event => commitDraft(event.target.value)}
-            onKeyDown={event => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                event.stopPropagation()
-                commitDraft((event.target as HTMLInputElement).value)
-              }
-            }}
-          />
-          {ui.unit && <span className="sql-fmt-unit">{ui.unit}</span>}
-        </div>
-      )
-    }
-    if (ui.control === 'enum' && ui.choices) {
-      return (
-        <select
-          className="ui-field sql-fmt-enum-select"
-          aria-label={ariaLabel}
-          disabled={disabled}
-          value={String(value)}
-          onChange={event => onChange(event.target.value)}
-        >
-          {ui.choices.map(choice => (
-            <option key={choice.value} value={choice.value}>{choice.label}</option>
-          ))}
-        </select>
-      )
-    }
-    if (ui.control === 'identCaseTargets') {
-      const targets = (value ?? { tables: true, columns: true, schemas: true }) as { tables: boolean; columns: boolean; schemas: boolean }
-      return (
-        <div className="sql-fmt-subchecks" role="group" aria-label={ariaLabel}>
-          {(['tables', 'columns', 'schemas'] as const).map(targetKey => (
-            <label key={targetKey} className="sql-fmt-subcheck">
-              <input
-                type="checkbox"
-                disabled={disabled}
-                checked={targets[targetKey]}
-                onChange={event => onChange({ ...targets, [targetKey]: event.target.checked })}
-              />
-              <span>{targetKey}</span>
-            </label>
-          ))}
-        </div>
-      )
-    }
-    if (ui.control === 'commaContexts') {
-      const contexts = (value ?? {}) as Record<string, string>
-      return (
-        <div className="sql-fmt-comma-grid" role="group" aria-label={ariaLabel}>
-          {commaContextKeys.map(ctxKey => (
-            <label key={ctxKey} className="sql-fmt-comma-cell">
-              <span>{ctxKey}</span>
-              <select
-                className="ui-field sql-fmt-tiny-select"
-                disabled={disabled}
-                value={contexts[ctxKey] ?? 'inherit'}
-                onChange={event => onChange({ ...contexts, [ctxKey]: event.target.value })}
-              >
-                {commaOverrideChoices.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
-              </select>
-            </label>
-          ))}
-        </div>
-      )
-    }
-    if (ui.control === 'kwCaseOverrides') {
-      const record = (value ?? {}) as Record<string, string>
-      const serialized = Object.entries(record).map(([k, v]) => `${k}=${v}`).join(', ')
-      const draftKey = `${selectedProfile.id}:${meta.key}`
-      const displayVal = kwDrafts[draftKey] ?? serialized
-      const commitKw = (raw: string) => {
-        // Ignore blur/Enter when no draft edit was made (prevents auto-cloning built-in profiles on focus/blur — M-R2-2).
-        if (!(draftKey in kwDrafts)) return
-        const parsed: Record<string, 'preserve' | 'upper' | 'lower' | 'capitalize'> = {}
-        let count = 0
-        for (const part of raw.split(',')) {
-          if (count >= 64) break
-          const [rawK, rawV] = part.split('=').map(s => s.trim())
-          if (!rawK || rawK.length > 32 || !/^[A-Za-z_]+$/.test(rawK)) continue
-          const lowerK = rawK.toLowerCase()
-          if (!isSafeRecordKey(lowerK)) continue
-          if (rawV === 'preserve' || rawV === 'upper' || rawV === 'lower' || rawV === 'capitalize') {
-            if (!(lowerK in parsed)) count++
-            parsed[lowerK] = rawV
-          }
-        }
-        setKwDrafts(prev => {
-          if (!(draftKey in prev)) return prev
-          const next = { ...prev }
-          delete next[draftKey]
-          return next
-        })
-        const prevKeys = Object.keys(record)
-        const nextKeys = Object.keys(parsed)
-        const unchanged = prevKeys.length === nextKeys.length && nextKeys.every(k => record[k] === parsed[k])
-        if (!unchanged) onChange(parsed)
-      }
-      return (
-        <input
-          type="text"
-          className="ui-field sql-fmt-kw-input"
-          aria-label={ariaLabel}
-          disabled={disabled}
-          value={displayVal}
-          placeholder="e.g. as=lower, in=upper"
-          onChange={event => setKwDrafts(prev => ({ ...prev, [draftKey]: event.target.value }))}
-          onBlur={event => commitKw(event.target.value)}
-          onKeyDown={event => {
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              event.stopPropagation()
-              commitKw((event.target as HTMLInputElement).value)
-            }
-          }}
-        />
-      )
-    }
-    return null
-  }
 
   return (
     <div className="sql-fmt-studio" data-sql-fmt-studio>
@@ -1031,7 +1203,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                   </button>
                 </div>
               )}
-              {folderResolution && folderResolution.ignoredReason && folderResolution.ignoredReason !== 'untrusted' && (
+              {folderResolution?.found && folderResolution.ignoredReason && folderResolution.ignoredReason !== 'untrusted' && (
                 <div className="sql-fmt-trust-issue" data-ignored-reason={folderResolution.ignoredReason}>
                   <strong>
                     {folderResolution.trusted
@@ -1049,6 +1221,13 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                   )}
                   {folderResolution.error && <p className="sql-fmt-report-abort">{folderResolution.error}</p>}
                 </div>
+              )}
+              {folderResolution && !folderResolution.found && (folderResolution.ignoredReason === 'unsafePath' || folderResolution.ignoredReason === 'smokeRefused') && (
+                <p className="sql-fmt-trust-note" data-location-status={folderResolution.ignoredReason}>
+                  {folderResolution.ignoredReason === 'smokeRefused'
+                    ? 'Folder configuration lookup is disabled in smoke-test mode.'
+                    : (folderResolution.error ?? 'Folder configuration lookup is skipped for temporary, sticky, or network locations.')}
+                </p>
               )}
               {trustedFolders.length === 0 ? (
                 <p className="sql-fmt-report-empty">No folders are currently trusted.</p>
@@ -1228,7 +1407,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       {/* Fixed-height feedback line (zero shift) */}
       <div className="sql-fmt-feedback-strip" role="status">
         <span className="sql-fmt-feedback-text">
-          {statusMessage || detectEvidence || selectedProfile.description || 'Hover or focus a rule to inspect affected preview lines and a Before / After snippet.'}
+          {statusMessage || detectEvidence || lastRunFallbackNotice || selectedProfile.description || 'Hover or focus a rule to inspect affected preview lines and a Before / After snippet.'}
         </span>
         {autoClonedProfile && autoClonedProfile.id === selectedProfile.id && (
           <button
@@ -1257,114 +1436,32 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                 </header>
                 <div className="sql-fmt-rule-list">
                   {group.rules.map(meta => {
-                    const ui = FORMAT_RULE_UI_BY_KEY[meta.key]
                     const rawValue = resolvedProfile.options[meta.key]
                     const split = meta.splitSupported && isDialectSplit(rawValue as DialectValue<unknown>)
                     const enablement = evaluateRuleEnablement(meta, resolvedProfile.options, resolvedProfile.enabledClasses, dialectFilter)
                     const modified = isRuleModifiedFromBase(selectedProfile, meta.key, rawValue, allProfiles)
-                    const classBadge = STYLE_CLASS_BADGES[meta.changeClass]
-                    const dialectBadge = meta.dialects.length === 1 ? (meta.dialects[0] === 'tsql' ? 'T-SQL' : 'BQ') : undefined
 
                     return (
-                      <div
+                      <StudioRuleRow
                         key={meta.key}
-                        className="sql-fmt-rule-row"
-                        data-rule={meta.key}
-                        data-disabled={!enablement.enabled || undefined}
-                        data-modified={modified || undefined}
-                        onPointerEnter={() => setHoveredRule(meta.key)}
-                        onPointerLeave={() => setHoveredRule(current => current === meta.key ? null : current)}
-                        onFocus={() => setHoveredRule(meta.key)}
-                        onBlur={event => {
-                          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                            setHoveredRule(current => current === meta.key ? null : current)
-                          }
-                        }}
-                      >
-                        <div className="sql-fmt-rule-info">
-                          <div className="sql-fmt-rule-title-row">
-                            {modified && <span className="options-row-dot" aria-hidden="true" title="Overrides extends base" />}
-                            {ui.control === 'boolean' && !split ? (
-                              <label htmlFor={`sql-fmt-${meta.key}-shared`} className="sql-fmt-rule-label">{ui.label}</label>
-                            ) : (
-                              <span className="sql-fmt-rule-label">{ui.label}</span>
-                            )}
-                            <span className="sql-fmt-badge" data-class={meta.changeClass}>[{classBadge.short}]</span>
-                            {meta.requiresMetadata && <span className="sql-fmt-badge" data-tone="meta">meta</span>}
-                            {dialectBadge && <span className="sql-fmt-badge" data-tone="dialect">{dialectBadge}</span>}
-                            {enablement.scopePill && <span className="sql-fmt-badge" data-tone="scope">{enablement.scopePill}</span>}
-                          </div>
-                          {!enablement.enabled && enablement.disabledReason && (
-                            <span className="sql-fmt-disabled-note">{enablement.disabledReason}</span>
-                          )}
-                        </div>
-
-                        <div className="sql-fmt-rule-controls">
-                          {split ? (
-                            <div className="sql-fmt-split-inputs">
-                              <div className="sql-fmt-split-cell">
-                                <span className="sql-fmt-split-tag">T</span>
-                                {renderScalarControl(
-                                  meta,
-                                  (rawValue as { tsql: unknown; bq: unknown }).tsql,
-                                  !enablement.enabled || !enablement.enabledDialects.includes('tsql'),
-                                  next => handleRuleChange(meta.key, { tsql: next, bq: (rawValue as { tsql: unknown; bq: unknown }).bq }),
-                                  `${ui.label} (T-SQL)`,
-                                  'tsql'
-                                )}
-                              </div>
-                              <div className="sql-fmt-split-cell">
-                                <span className="sql-fmt-split-tag">BQ</span>
-                                {renderScalarControl(
-                                  meta,
-                                  (rawValue as { tsql: unknown; bq: unknown }).bq,
-                                  !enablement.enabled || !enablement.enabledDialects.includes('bigquery'),
-                                  next => handleRuleChange(meta.key, { tsql: (rawValue as { tsql: unknown; bq: unknown }).tsql, bq: next }),
-                                  `${ui.label} (BigQuery)`,
-                                  'bq'
-                                )}
-                              </div>
-                            </div>
-                          ) : (
-                            renderScalarControl(
-                              meta,
-                              rawValue,
-                              !enablement.enabled,
-                              next => handleRuleChange(meta.key, next),
-                              ui.label,
-                              'shared'
-                            )
-                          )}
-
-                          {meta.splitSupported ? (
-                            <button
-                              type="button"
-                              className="chip sql-fmt-split-btn"
-                              aria-pressed={split}
-                              title={split ? 'Collapse T-SQL / BigQuery split (caches BQ value)' : 'Split value between T-SQL and BigQuery'}
-                              onClick={() => handleToggleSplit(meta.key)}
-                            >
-                              T|BQ
-                            </button>
-                          ) : (
-                            <span className="sql-fmt-split-slot" aria-hidden="true" />
-                          )}
-
-                          {modified && !isBuiltIn ? (
-                            <button
-                              type="button"
-                              className="ui-button icon-button sql-fmt-reset-btn"
-                              aria-label={`Reset ${ui.label} to base`}
-                              title={`Reset ${ui.label} to ${selectedProfile.extends ?? 'Calm Pro'} base`}
-                              onClick={() => handleResetRule(meta.key)}
-                            >
-                              <Icon name="discard" />
-                            </button>
-                          ) : (
-                            <span className="sql-fmt-reset-slot" aria-hidden="true" />
-                          )}
-                        </div>
-                      </div>
+                        meta={meta}
+                        profileId={selectedProfile.id}
+                        profileExtends={selectedProfile.extends}
+                        isBuiltIn={isBuiltIn}
+                        rawValue={rawValue}
+                        split={split}
+                        enabled={enablement.enabled}
+                        disabledReason={enablement.disabledReason}
+                        scopePill={enablement.scopePill}
+                        tsqlEnabled={enablement.enabledDialects.includes('tsql')}
+                        bqEnabled={enablement.enabledDialects.includes('bigquery')}
+                        modified={modified}
+                        onRuleChange={stableOnRuleChange}
+                        onToggleSplit={stableOnToggleSplit}
+                        onResetRule={stableOnResetRule}
+                        onHoverEnter={stableOnHoverEnter}
+                        onHoverLeave={stableOnHoverLeave}
+                      />
                     )
                   })}
                 </div>
@@ -1383,11 +1480,13 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           baseVersion={selectedProfile.baseVersion}
           profileName={selectedProfile.name}
           hoveredRule={hoveredRule}
-          currentEditorSql={currentEditorSql}
+          activeEditorModel={activeSqlDoc ? activeModel : undefined}
+          activeEditorConnectionId={activeSqlDoc?.connectionId}
           editorRulerColumn={editorRulerColumn}
           theme={theme}
+          lastRunReport={lastRunReport}
+          detectSourceRef={detectSourceRef}
           onApplyToEditor={activeSqlDoc ? handleApplyToEditor : undefined}
-          onResultChange={handlePreviewResult}
         />
       </div>
     </div>

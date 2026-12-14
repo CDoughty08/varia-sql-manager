@@ -8,10 +8,12 @@ import {
   FORMAT_RULES_BY_KEY,
   resolveProfile,
   resolveScopedProfile,
+  type AttributedDiffLine,
   type FolderFormatResolution,
   type FormatScopeSource,
   type FormatSqlResult,
   type ResolvedFormatProfile,
+  type SqlFormatBehavior,
   type SqlFormatDialect,
   type SqlFormatProfile,
   type SqlFormatProfilesState
@@ -24,10 +26,11 @@ import type { Disposable } from '../core/types'
 import type { QueryDocument } from '../documents'
 import {
   applyTextOp,
-  computeMinimalTextEdit,
-  mapSelectionsThroughMinimalEdit,
-  offsetToPositionInText,
+  computeMinimalTextEdits,
+  mapSelectionsThroughTextEdits,
+  minimalEditsToTextEdits,
   positionToOffsetInText,
+  type MinimalTextChange,
   type TextSelection
 } from '../editor/text-ops'
 import { googleSqlLanguageId } from '../languages/googlesql'
@@ -47,10 +50,103 @@ export interface ActiveTabProfileResolution {
   readonly folderResolution: FolderFormatResolution | null
 }
 
+export type FormatOnExecuteStatus = 'applied' | 'unchanged' | 'stale' | 'aborted'
+
+export interface FormatDocumentOptions {
+  readonly overrideProfileId?: string
+  readonly overrideBehavior?: Partial<SqlFormatBehavior>
+  readonly skipLintOnly?: boolean
+}
+
+export interface FormatDocumentOutcome {
+  readonly status: 'applied' | 'unchanged' | 'cancelled' | 'aborted' | 'stale' | 'error' | 'lint'
+  readonly message: string
+  readonly report?: FormatSqlResult['report']
+}
+
 export interface SqlFormattingSnapshot {
   readonly state: SqlFormatProfilesState
   readonly loaded: boolean
   readonly lastReport?: FormatSqlResult['report']
+  readonly lastReportMeta?: { readonly profileName: string; readonly dialect: SqlFormatDialect; readonly sourceLabel: string }
+}
+
+type SkippedSpan = FormatSqlResult['report']['skippedSpans'][number]
+
+function skippedSpanKindLabel(kind: SkippedSpan['kind'], plural: boolean): string {
+  switch (kind) {
+    case 'parseError': return plural ? 'parse errors' : 'parse error'
+    case 'unsupportedConstruct': return plural ? 'unsupported constructs' : 'unsupported construct'
+    case 'commentFallback': return plural ? 'comment fallbacks' : 'comment fallback'
+    default: return plural ? 'skipped spans' : 'skipped span'
+  }
+}
+
+export function describeSkippedFallbackSpans(spans: readonly SkippedSpan[]): string {
+  const first = spans[0]!
+  const allSameKind = spans.every(s => s.kind === first.kind)
+  const kindLabel = allSameKind
+    ? skippedSpanKindLabel(first.kind, spans.length !== 1)
+    : (spans.length === 1 ? 'statement' : 'statements')
+  const lineRange = first.startLine === first.endLine
+    ? `line ${first.startLine}`
+    : `lines ${first.startLine}–${first.endLine}`
+  const reason = first.reason.length > 140 ? `${first.reason.slice(0, 139)}…` : first.reason
+  return `Skipped ${spans.length} ${kindLabel} (${lineRange}: ${reason})`
+}
+
+/**
+ * Selects Rewrite-attributed diff hunks for the confirmation picker, pairing each added Rewrite line
+ * with its positional counterpart inside the same removed/added diff block.
+ */
+export function selectRewriteConfirmationHunks(diffLines: readonly AttributedDiffLine[]): {
+  readonly selectedHunks: readonly AttributedDiffLine[]
+  readonly otherFormattingChanges: number
+  readonly hasAttributedRewrite: boolean
+} {
+  const allChanged: AttributedDiffLine[] = []
+  const rewriteHunks: AttributedDiffLine[] = []
+
+  let idx = 0
+  while (idx < diffLines.length) {
+    if (diffLines[idx]!.kind === 'same') { idx++; continue }
+    const removedBlock: AttributedDiffLine[] = []
+    const addedBlock: AttributedDiffLine[] = []
+    while (idx < diffLines.length && diffLines[idx]!.kind !== 'same') {
+      const entry = diffLines[idx++]!
+      allChanged.push(entry)
+      if (entry.kind === 'removed') removedBlock.push(entry)
+      else addedBlock.push(entry)
+    }
+
+    const includedRemoved = new Set<number>()
+    const isRewriteEntry = (e: AttributedDiffLine) =>
+      e.attributedRules.some(k => FORMAT_RULES_BY_KEY[k]?.changeClass === 'rewrite')
+
+    for (let r = 0; r < removedBlock.length; r++) {
+      if (isRewriteEntry(removedBlock[r]!)) {
+        includedRemoved.add(r)
+        rewriteHunks.push(removedBlock[r]!)
+      }
+    }
+    for (let k = 0; k < addedBlock.length; k++) {
+      const added = addedBlock[k]!
+      if (!isRewriteEntry(added)) continue
+      if (removedBlock.length > 0) {
+        const pairIdx = Math.min(k, removedBlock.length - 1)
+        if (!includedRemoved.has(pairIdx)) {
+          includedRemoved.add(pairIdx)
+          rewriteHunks.push(removedBlock[pairIdx]!)
+        }
+      }
+      rewriteHunks.push(added)
+    }
+  }
+
+  const hasAttributedRewrite = rewriteHunks.length > 0
+  const selectedHunks = hasAttributedRewrite ? rewriteHunks : allChanged
+  const otherFormattingChanges = hasAttributedRewrite ? Math.max(0, allChanged.length - rewriteHunks.length) : 0
+  return { selectedHunks, otherFormattingChanges, hasAttributedRewrite }
 }
 
 const unwrap = <T>(res: ApiResult<T>): T => {
@@ -270,6 +366,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     opts: {
       readonly range?: IRange
       readonly overrideProfileId?: string
+      readonly overrideBehavior?: Partial<SqlFormatBehavior>
       readonly sourceLabel: string
       readonly silentNoChange?: boolean
       readonly skipLintOnly?: boolean
@@ -277,18 +374,20 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       readonly placeCaretAtEditEnd?: boolean
       readonly abortIfSelectionNonEmpty?: boolean
     }
-  ): Promise<boolean> {
+  ): Promise<FormatDocumentOutcome> {
     if (!this.api.formatSql) {
-      this.notifications?.notify({ severity: 'error', message: 'SQL formatting is unavailable.' })
-      return false
+      const message = 'SQL formatting is unavailable.'
+      this.notifications?.notify({ severity: 'error', message })
+      return { status: 'error', message }
     }
-    if (this.disposed || model.isDisposed()) return false
-    if (target && target.getModel() !== model) return false
+    if (this.disposed || model.isDisposed()) return { status: 'stale', message: 'Editor is no longer available.' }
+    if (target && target.getModel() !== model) return { status: 'stale', message: 'Active editor changed.' }
     if (isReadOnlyEditor(target, this.readOnlyOptionId)) {
+      const message = 'Cannot format a read-only editor.'
       if (!opts.isAutomatic) {
-        this.notifications?.notify({ severity: 'info', message: 'Cannot format a read-only editor.' })
+        this.notifications?.notify({ severity: 'info', message })
       }
-      return false
+      return { status: 'cancelled', message }
     }
 
     const versionBefore = model.getAlternativeVersionId()
@@ -300,7 +399,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       || Boolean(opts.abortIfSelectionNonEmpty && target && !(target.getSelection()?.isEmpty() ?? true))
 
     const resolution = await this.resolveForDocument(model, doc)
-    if (isStale()) return false
+    if (isStale()) return { status: 'stale', message: 'Formatting skipped because the buffer changed.' }
 
     const all = this.allProfiles()
     let resolved = resolution.resolved
@@ -312,8 +411,9 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       }
     }
 
-    const behavior = sqlFormatBehaviorFromSettings(this.settings.getSnapshot().values)
-    const effectiveBehavior = opts.skipLintOnly ? { ...behavior, lintOnlyMode: false } : behavior
+    const savedBehavior = sqlFormatBehaviorFromSettings(this.settings.getSnapshot().values)
+    const mergedBehavior: SqlFormatBehavior = opts.overrideBehavior ? { ...savedBehavior, ...opts.overrideBehavior } : savedBehavior
+    const effectiveBehavior = opts.skipLintOnly ? { ...mergedBehavior, lintOnlyMode: false } : mergedBehavior
     // Never apply or execute unconfirmed Rewrite-class edits on automatic triggers when confirmRewriteDiff is ON.
     const effectiveEnabledClasses = opts.isAutomatic && effectiveBehavior.confirmRewriteDiff
       ? { ...resolved.enabledClasses, rewrite: false }
@@ -344,23 +444,25 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       editorInsertSpaces: modelOptions.insertSpaces,
       ...editorRulerColumn ? { editorRulerColumn } : {}
     })
-    if (isStale()) return false
+    if (isStale()) return { status: 'stale', message: 'Formatting skipped because the buffer changed.' }
 
     if (!res.ok) {
       this.notifications?.notify({ severity: 'error', message: res.error })
-      return false
+      return { status: 'error', message: res.error }
     }
 
     const formatted = res.value
-    this.publish({ ...this.getSnapshot(), lastReport: formatted.report })
+    this.publish({
+      ...this.getSnapshot(),
+      lastReport: formatted.report,
+      lastReportMeta: { profileName: resolved.name, dialect: resolution.dialect, sourceLabel: opts.sourceLabel }
+    })
 
     // Hard abort invariant: NEVER mutate editor buffer when verification aborts!
     if (formatted.aborted) {
-      this.notifications?.notify({
-        severity: 'error',
-        message: `SQL formatting aborted (source preserved): ${formatted.abortReason ?? 'Verification failed.'}`
-      })
-      return false
+      const message = `SQL formatting aborted (source preserved): ${formatted.abortReason ?? 'Verification failed.'}`
+      this.notifications?.notify({ severity: 'error', message })
+      return { status: 'aborted', message, report: formatted.report }
     }
 
     // Normalize line endings against the model's current EOL and configured `lineEndings` policy.
@@ -379,56 +481,60 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const formattedNormalized = formatted.formattedSql.replace(/\r\n|\r|\n/g, targetEolSequence)
     const textChanged = formattedNormalized !== sql
 
-    const parseErrorSpans = formatted.report.skippedSpans.filter(s => s.kind === 'parseError')
+    const fallbackSpans = formatted.report.skippedSpans.filter(s => s.kind !== 'fmtOff' && s.kind !== 'fmtSkip')
 
-    // Lint-only mode: report findings without editing text.
+    // Lint-only mode: report findings without editing text. Backend returns source unchanged with `wouldChange`.
     if (effectiveBehavior.lintOnlyMode) {
       const tokenTotal = formatted.report.changedTokensByClass.layout
         + formatted.report.changedTokensByClass.casing
         + formatted.report.changedTokensByClass.normalize
         + formatted.report.changedTokensByClass.rewrite
-      const msg = (textChanged || eolNeedsChange)
+      const wouldChange = formatted.wouldChange || formatted.report.wouldChange || eolNeedsChange
+      const msg = wouldChange
         ? `Format lint (${resolved.name}): would change ${tokenTotal > 0 ? `${tokenTotal} token(s)` : 'line endings'}.`
-        : parseErrorSpans.length > 0
-          ? `Format lint (${resolved.name}): ${parseErrorSpans.length} statement${parseErrorSpans.length === 1 ? '' : 's'} skipped (parse error).`
+        : fallbackSpans.length > 0
+          ? `Format lint (${resolved.name}): ${describeSkippedFallbackSpans(fallbackSpans)}.`
           : `Format lint (${resolved.name}): no formatting issues found.`
-      this.notifications?.notify({ severity: parseErrorSpans.length > 0 ? 'warning' : 'info', message: msg })
-      return false
+      this.notifications?.notify({
+        severity: fallbackSpans.length > 0 && !wouldChange ? 'warning' : 'info',
+        message: msg,
+        ...fallbackSpans.length > 0 && this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
+      })
+      return { status: 'lint', message: msg, report: formatted.report }
     }
 
     if (!textChanged && !eolNeedsChange) {
+      const msg = fallbackSpans.length > 0
+        ? `${describeSkippedFallbackSpans(fallbackSpans)} — source left unchanged.`
+        : `Already formatted (${resolved.name}).`
       if (!opts.silentNoChange) {
-        if (parseErrorSpans.length > 0) {
+        if (fallbackSpans.length > 0) {
           this.notifications?.notify({
             severity: 'warning',
-            message: `${parseErrorSpans.length} statement${parseErrorSpans.length === 1 ? '' : 's'} skipped (parse error) — source left unchanged.`,
+            message: msg,
             ...this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
           })
         } else {
-          this.notifications?.notify({ severity: 'info', message: `Already formatted (${resolved.name}).` })
+          this.notifications?.notify({ severity: 'info', message: msg })
         }
       }
-      return false
+      return { status: 'unchanged', message: msg, report: formatted.report }
     }
 
     // Defense-in-depth: never apply unconfirmed Rewrite-class edits on automatic triggers.
     if (opts.isAutomatic && effectiveBehavior.confirmRewriteDiff && formatted.report.changedTokensByClass.rewrite > 0) {
-      this.notifications?.notify({
-        severity: 'warning',
-        message: 'Skipped automatic SQL formatting: unconfirmed Rewrite changes require manual Format Document.'
-      })
-      return false
+      const message = 'Skipped automatic SQL formatting: unconfirmed Rewrite changes require manual Format Document.'
+      this.notifications?.notify({ severity: 'warning', message })
+      return { status: 'cancelled', message, report: formatted.report }
     }
 
     // Confirm Rewrite diff before applying when Rewrite tokens fired and confirmRewriteDiff is enabled.
     if (!opts.isAutomatic && effectiveBehavior.confirmRewriteDiff && formatted.report.changedTokensByClass.rewrite > 0) {
       if (!this.quickInput) {
         // Fail closed when confirmation UI is unavailable.
-        this.notifications?.notify({
-          severity: 'warning',
-          message: 'SQL formatting cancelled: Rewrite confirmation UI is unavailable.'
-        })
-        return false
+        const message = 'SQL formatting cancelled: Rewrite confirmation UI is unavailable.'
+        this.notifications?.notify({ severity: 'warning', message })
+        return { status: 'cancelled', message, report: formatted.report }
       }
       const rewriteCount = formatted.report.changedTokensByClass.rewrite
       const diffLines = buildAttributedDiff(
@@ -439,24 +545,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         formatted.report,
         effectiveEnabledClasses
       )
-      const changedHunks = diffLines.filter(entry => entry.kind !== 'same')
-      const rewriteHunks: typeof changedHunks = []
-      const includedIndices = new Set<number>()
-      for (let i = 0; i < changedHunks.length; i++) {
-        const entry = changedHunks[i]!
-        const isRewrite = entry.attributedRules.some(k => FORMAT_RULES_BY_KEY[k]?.changeClass === 'rewrite')
-        if (!isRewrite) continue
-        if (i > 0 && changedHunks[i - 1]!.kind === 'removed' && !includedIndices.has(i - 1)) {
-          includedIndices.add(i - 1)
-          rewriteHunks.push(changedHunks[i - 1]!)
-        }
-        if (!includedIndices.has(i)) {
-          includedIndices.add(i)
-          rewriteHunks.push(entry)
-        }
-      }
-      const selectedHunks = rewriteHunks.length > 0 ? rewriteHunks : changedHunks
-      const otherFormattingChanges = rewriteHunks.length > 0 ? Math.max(0, changedHunks.length - rewriteHunks.length) : 0
+      const { selectedHunks, otherFormattingChanges } = selectRewriteConfirmationHunks(diffLines)
       const previewItems: QuickPickItem[] = selectedHunks.slice(0, 6).map((entry, idx) => {
         const lineNo = entry.newLine ?? entry.oldLine ?? 0
         const sign = entry.kind === 'added' ? '+' : '-'
@@ -511,21 +600,32 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
           ...previewItems
         ]
       })
-      if (!choice || choice.id !== 'apply') return false
+      if (!choice || choice.id !== 'apply') {
+        return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
+      }
     }
 
     // Stale-edit & read-only guard right before mutation (C1 / H3).
-    if (isStale() || isReadOnlyEditor(target, this.readOnlyOptionId)) return false
+    if (isStale()) return { status: 'stale', message: 'Formatting skipped because the buffer changed.' }
+    if (isReadOnlyEditor(target, this.readOnlyOptionId)) {
+      return { status: 'cancelled', message: 'Cannot format a read-only editor.' }
+    }
 
-    const posAt = (text: string, offset: number) =>
-      typeof model.getPositionAt === 'function' ? model.getPositionAt(offset) : offsetToPositionInText(text, offset)
-
-    const computePasteTarget = (beforeText: string, minimal: { startOffset: number; endOffset: number; text: string }): number | boolean => {
+    const computePasteTarget = (beforeText: string, edits: readonly MinimalTextChange[]): number | boolean => {
       if (!opts.placeCaretAtEditEnd) return false
-      if (!opts.range) return true
+      if (!opts.range || edits.length === 0) return true
       const rangeEndOff = positionToOffsetInText(beforeText, opts.range.endLineNumber, opts.range.endColumn)
-      const delta = minimal.text.length - (minimal.endOffset - minimal.startOffset)
-      return rangeEndOff >= minimal.endOffset ? rangeEndOff + delta : minimal.startOffset + minimal.text.length
+      let delta = 0
+      for (const edit of edits) {
+        if (edit.endOffset <= rangeEndOff) {
+          delta += edit.text.length - (edit.endOffset - edit.startOffset)
+        } else if (edit.startOffset < rangeEndOff) {
+          return edit.startOffset + delta + edit.text.length
+        } else {
+          break
+        }
+      }
+      return rangeEndOff + delta
     }
 
     this.formattingPaste = true
@@ -537,53 +637,35 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
           if (typeof model.pushEOL === 'function') model.pushEOL(targetMonacoEol!)
           else model.setEOL?.(targetMonacoEol!)
           const currentAfterEol = model.getValue()
-          const minimal = computeMinimalTextEdit(currentAfterEol, formattedNormalized)
-          if (minimal) {
-            const from = posAt(currentAfterEol, minimal.startOffset)
-            const to = posAt(currentAfterEol, minimal.endOffset)
-            const mappedSelections = mapSelectionsThroughMinimalEdit(
+          const edits = computeMinimalTextEdits(currentAfterEol, formattedNormalized)
+          if (edits.length > 0) {
+            const monacoEdits = minimalEditsToTextEdits(currentAfterEol, edits)
+            const mappedSelections = mapSelectionsThroughTextEdits(
               currentAfterEol,
               formattedNormalized,
-              minimal,
+              edits,
               priorSelections,
-              computePasteTarget(currentAfterEol, minimal)
+              computePasteTarget(currentAfterEol, edits)
             )
-            target.executeEdits(opts.sourceLabel, [{
-              range: {
-                startLineNumber: from.lineNumber,
-                startColumn: from.column,
-                endLineNumber: to.lineNumber,
-                endColumn: to.column
-              },
-              text: minimal.text
-            }], () => null)
+            target.executeEdits(opts.sourceLabel, monacoEdits, () => null)
             target.pushUndoStop()
             if (mappedSelections.length) target.setSelections(mappedSelections)
           } else {
             target.pushUndoStop()
           }
         } else {
-          const minimal = computeMinimalTextEdit(sql, formattedNormalized)
-          if (minimal) {
-            const from = posAt(sql, minimal.startOffset)
-            const to = posAt(sql, minimal.endOffset)
-            const mappedSelections = mapSelectionsThroughMinimalEdit(
+          const edits = computeMinimalTextEdits(sql, formattedNormalized)
+          if (edits.length > 0) {
+            const monacoEdits = minimalEditsToTextEdits(sql, edits)
+            const mappedSelections = mapSelectionsThroughTextEdits(
               sql,
               formattedNormalized,
-              minimal,
+              edits,
               priorSelections,
-              computePasteTarget(sql, minimal)
+              computePasteTarget(sql, edits)
             )
             applyTextOp(target, opts.sourceLabel, {
-              edits: [{
-                range: {
-                  startLineNumber: from.lineNumber,
-                  startColumn: from.column,
-                  endLineNumber: to.lineNumber,
-                  endColumn: to.column
-                },
-                text: minimal.text
-              }],
+              edits: monacoEdits,
               selections: mappedSelections
             })
           }
@@ -596,39 +678,54 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
           else model.setEOL?.(targetMonacoEol!)
         }
         const currentNow = model.getValue()
-        const minimal = computeMinimalTextEdit(currentNow, formattedNormalized)
-        if (minimal) {
-          const from = posAt(currentNow, minimal.startOffset)
-          const to = posAt(currentNow, minimal.endOffset)
-          model.pushEditOperations([], [{
-            range: {
-              startLineNumber: from.lineNumber,
-              startColumn: from.column,
-              endLineNumber: to.lineNumber,
-              endColumn: to.column
-            },
-            text: minimal.text
-          }], () => null)
+        const edits = computeMinimalTextEdits(currentNow, formattedNormalized)
+        if (edits.length > 0) {
+          const monacoEdits = minimalEditsToTextEdits(currentNow, edits)
+          model.pushEditOperations([], monacoEdits, () => null)
         }
         model.pushStackElement?.()
       }
     } finally {
       this.formattingPaste = false
     }
-    if (!opts.silentNoChange && parseErrorSpans.length > 0) {
+    const appliedMsg = fallbackSpans.length > 0
+      ? `Formatted SQL (${describeSkippedFallbackSpans(fallbackSpans)}).`
+      : `Applied "${resolved.name}" to the active editor.`
+    if (!opts.silentNoChange && fallbackSpans.length > 0) {
       this.notifications?.notify({
         severity: 'warning',
-        message: `Formatted SQL, with ${parseErrorSpans.length} statement${parseErrorSpans.length === 1 ? '' : 's'} skipped (parse error).`,
+        message: appliedMsg,
         ...this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
       })
     }
-    return true
+    return { status: 'applied', message: appliedMsg, report: formatted.report }
   }
 
-  async formatDocument(target: editor.IStandaloneCodeEditor, doc: QueryDocument | undefined, overrideProfileId?: string): Promise<boolean> {
+  async formatDocumentDetailed(
+    target: editor.IStandaloneCodeEditor,
+    doc: QueryDocument | undefined,
+    opts?: FormatDocumentOptions
+  ): Promise<FormatDocumentOutcome> {
     const model = target.getModel()
-    if (!model) return false
-    return this.runFormat(target, model, doc, { overrideProfileId, sourceLabel: 'varia.formatDocument' })
+    if (!model) return { status: 'stale', message: 'Active editor is no longer available.' }
+    return this.runFormat(target, model, doc, {
+      overrideProfileId: opts?.overrideProfileId,
+      overrideBehavior: opts?.overrideBehavior,
+      skipLintOnly: opts?.skipLintOnly,
+      sourceLabel: 'varia.formatDocument'
+    })
+  }
+
+  async formatDocument(
+    target: editor.IStandaloneCodeEditor,
+    doc: QueryDocument | undefined,
+    overrideProfileId?: string | FormatDocumentOptions
+  ): Promise<boolean> {
+    const opts = typeof overrideProfileId === 'string'
+      ? { overrideProfileId }
+      : overrideProfileId
+    const outcome = await this.formatDocumentDetailed(target, doc, opts)
+    return outcome.status === 'applied'
   }
 
   async formatSelection(target: editor.IStandaloneCodeEditor, doc: QueryDocument | undefined, overrideProfileId?: string): Promise<boolean> {
@@ -638,7 +735,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     if (!selection || selection.isEmpty()) {
       return this.formatDocument(target, doc, overrideProfileId)
     }
-    return this.runFormat(target, model, doc, { range: selection, overrideProfileId, sourceLabel: 'varia.formatSelection' })
+    const outcome = await this.runFormat(target, model, doc, { range: selection, overrideProfileId, sourceLabel: 'varia.formatSelection' })
+    return outcome.status === 'applied'
   }
 
   async formatStatementAtCaret(target: editor.IStandaloneCodeEditor, doc: QueryDocument | undefined, overrideProfileId?: string): Promise<boolean> {
@@ -670,11 +768,12 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       return false
     }
     const r = resolvedStmt.value.primaryRange
-    return this.runFormat(target, model, doc, {
+    const outcome = await this.runFormat(target, model, doc, {
       range: { startLineNumber: r.startLine, startColumn: r.startColumn, endLineNumber: r.endLine, endColumn: r.endColumn },
       overrideProfileId,
       sourceLabel: 'varia.formatStatementAtCaret'
     })
+    return outcome.status === 'applied'
   }
 
   private modelExceedsAutoFormatSize(model: editor.ITextModel): boolean {
@@ -722,25 +821,29 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     model: editor.ITextModel | undefined,
     target?: editor.IStandaloneCodeEditor,
     range?: IRange
-  ): Promise<boolean> {
-    if (!doc || doc.kind || doc.multiMode || !model || model.isDisposed()) return false
+  ): Promise<FormatOnExecuteStatus> {
+    if (!doc || doc.kind || doc.multiMode || !model || model.isDisposed()) return 'unchanged'
     const lang = model.getLanguageId()
-    if (lang !== 'sql' && lang !== googleSqlLanguageId) return false
+    if (lang !== 'sql' && lang !== googleSqlLanguageId) return 'unchanged'
     const behavior = sqlFormatBehaviorFromSettings(this.settings.getSnapshot().values)
-    if (!behavior.formatOnExecute || behavior.lintOnlyMode) return false
-    if (this.modelExceedsAutoFormatSize(model)) return false
+    if (!behavior.formatOnExecute || behavior.lintOnlyMode) return 'unchanged'
+    if (this.modelExceedsAutoFormatSize(model)) return 'unchanged'
     const mountedTarget = target && target.getModel() === model ? target : undefined
-    if (isReadOnlyEditor(mountedTarget, this.readOnlyOptionId)) return false
+    if (isReadOnlyEditor(mountedTarget, this.readOnlyOptionId)) return 'unchanged'
     // Preserve exact user selection when executing a selected slice (C-R2-1).
-    if (!range && mountedTarget && !(mountedTarget.getSelection()?.isEmpty() ?? true)) return false
-    return this.runFormat(mountedTarget, model, doc, {
+    if (!range && mountedTarget && !(mountedTarget.getSelection()?.isEmpty() ?? true)) return 'unchanged'
+    const outcome = await this.runFormat(mountedTarget, model, doc, {
       ...range ? { range } : {},
       sourceLabel: 'varia.formatOnExecute',
       silentNoChange: true,
       skipLintOnly: true,
       isAutomatic: true,
       abortIfSelectionNonEmpty: !range
-    }).catch(() => false)
+    }).catch(() => ({ status: 'unchanged' as const, message: '' }))
+    if (outcome.status === 'applied') return 'applied'
+    if (outcome.status === 'stale') return 'stale'
+    if (outcome.status === 'aborted') return 'aborted'
+    return 'unchanged'
   }
 
   /** Binds `formatOnPaste` onto a query editor instance. */
@@ -775,6 +878,21 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   dispose(): void {
     this.disposed = true
   }
+}
+
+/** Creates the FileService `beforeSave` gate that triggers `formatOnSave` only when enabled in settings. */
+export function createFormatOnSaveGate(deps: {
+  readonly settings: Pick<SettingsService, 'getSnapshot'>
+  readonly documents: {
+    get(id: string): QueryDocument | undefined
+    getModel(id: string): editor.ITextModel | undefined
+    editorOf?: (id: string) => editor.IStandaloneCodeEditor | undefined
+  }
+  readonly sqlFormatting: Pick<SqlFormattingService, 'maybeFormatOnSave'>
+}): (id: string) => Promise<void> | undefined {
+  return id => deps.settings.getSnapshot().values['textEditor.sqlFormatting.formatOnSave']
+    ? deps.sqlFormatting.maybeFormatOnSave(deps.documents.get(id), deps.documents.getModel(id), deps.documents.editorOf?.(id))
+    : undefined
 }
 
 export { unwrap }

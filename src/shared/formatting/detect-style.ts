@@ -384,7 +384,7 @@ function classifyWordCase(word: string): 'upper' | 'lower' | 'capitalize' | 'mix
 /**
  * Token-aware SQL style detector.
  * - Strips strings, comments, and quoted identifiers before scanning.
- * - Detects minimum positive space indent accurately (or tabs when tab-indented).
+ * - Detects indentation via the GCD/mode of indent steps excluding river and CASE alignment (or tabs when tab-indented).
  * - Infers Casing, Layout, and safe Normalize signals with evidence summaries.
  * - NEVER infers any `Rewrite` class rule.
  */

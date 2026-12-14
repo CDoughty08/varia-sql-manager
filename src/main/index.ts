@@ -54,8 +54,7 @@ import { LayoutStore } from './layout-store'
 import { SqlLayoutStore } from './sql-layout-store'
 import { SqlFormattingProfileStore } from './sql-formatting-profiles'
 import { SqlFormatTrustStore } from './sql-format-trust'
-import { resolveFolderFormatConfigForFileId, trustFolderFormatConfigForFileId } from './varia-format-config'
-import { resolveFolderConfigRequestSchema, revokeFolderTrustRequestSchema, sqlFormatProfileSchema, trustFolderRequestSchema } from '../shared/formatting'
+import { registerFormattingIpc } from './formatting-ipc'
 import { InspectorVitalsStore } from './inspector-vitals-store'
 import { SuspendSnapshotStore } from './suspend-snapshot'
 import { ExplorerPinsStore } from './explorer-pins-store'
@@ -2010,43 +2009,14 @@ app.whenReady().then(async () => {
   handle('varia:explorer-pins-save', value => explorerPins.save(value))
   handle('varia:connection-folders-load', () => connectionFolders.load())
   handle('varia:connection-folders-save', value => connectionFolders.save(value))
-  handle('formatting:listState', () => formattingProfiles.listState())
-  handle('formatting:saveProfile', value => formattingProfiles.saveProfile(value))
-  handle('formatting:deleteProfile', value => formattingProfiles.deleteProfile(value))
-  handle('formatting:setScopedDefault', value => formattingProfiles.setScopedDefault(value))
-  handle('formatting:resolveFolderConfig', value => {
-    const req = resolveFolderConfigRequestSchema.parse(value ?? {})
-    return resolveFolderFormatConfigForFileId(req.fileId, files, formattingTrust, { smokeProfile })
-  })
-  handle('formatting:trustFolder', value => {
-    const req = trustFolderRequestSchema.parse(value)
-    return trustFolderFormatConfigForFileId(req.fileId, req.expectedConfigDir, files, formattingTrust, { smokeProfile })
-  })
-  handle('formatting:listTrustedFolders', () => formattingTrust.list())
-  handle('formatting:revokeFolderTrust', async value => {
-    const req = revokeFolderTrustRequestSchema.parse(value)
-    return { revoked: await formattingTrust.revoke(req.canonicalRoot) }
-  })
-  handle('formatting:exportProfile', async value => {
-    const profile = sqlFormatProfileSchema.parse(value)
-    const safeName = profile.id.replace(/[^a-z0-9_-]/gi, '-') || 'profile'
-    const selection = await pageDialog(window => dialog.showSaveDialog(window, {
-      title: 'Export SQL formatting profile',
-      defaultPath: join(app.getPath('documents'), `${safeName}.varia-profile.json`),
-      filters: [{ name: 'Varia SQL Formatting Profile', extensions: ['json'] }],
-      properties: ['showOverwriteConfirmation', 'createDirectory']
-    }), { canceled: true, filePath: '' })
-    if (selection.canceled || !selection.filePath) return false
-    return formattingProfiles.exportProfileToFile(selection.filePath, profile)
-  })
-  handle('formatting:importProfile', async () => {
-    const selection = await pageDialog(window => dialog.showOpenDialog(window, {
-      title: 'Import SQL formatting profile',
-      filters: [{ name: 'Varia SQL Formatting Profile', extensions: ['json'] }],
-      properties: ['openFile']
-    }), { canceled: true, filePaths: [] })
-    if (selection.canceled || !selection.filePaths[0]) return null
-    return formattingProfiles.importProfileFromFile(selection.filePaths[0])
+  registerFormattingIpc(handle, {
+    formattingProfiles,
+    formattingTrust,
+    files,
+    smokeProfile,
+    documentsDir: () => app.getPath('documents'),
+    showSaveDialog: opts => pageDialog(window => dialog.showSaveDialog(window, opts), { canceled: true, filePath: '' }),
+    showOpenDialog: opts => pageDialog(window => dialog.showOpenDialog(window, opts), { canceled: true, filePaths: [] })
   })
   handle('varia:layout-import', async () => {
     const selection = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Load workspace layout', filters: [{ name: 'Varia layout', extensions: ['json'] }], properties: ['openFile'] }), { canceled: true, filePaths: [] })
@@ -2247,7 +2217,7 @@ app.whenReady().then(async () => {
       // An Object Explorer load, a script, an object action, an SSIS Catalog read or write, a session's Details, a waiting
       // language lookup/completion/hover with a requestId, or a connect with a requestId is registered before it is sent, so its cancel
       // channel can always find it.
-      const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' ? (validated as { requestId?: string }).requestId : undefined
+      const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' || method === 'language.formatSql' ? (validated as { requestId?: string }).requestId : undefined
       const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests, queryStore: queryStoreRequests }, prepared.context?.requestId, languageRequestId)
       const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details' | 'activity.sessionPlan' | 'activity.bufferPoolSnapshot' | 'deadlocks.list' | 'deadlocks.get' | 'queryStore.query']['params']).requestId)
       // A long action's STATS progress goes back only to the window that sent it (varia:actions-progress).

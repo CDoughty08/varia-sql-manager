@@ -747,15 +747,18 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
     {
         IfPred,
         IfThenSimple,
+        IfThenParen,
         IfThenNested,
         IfThenBlock,
         IfThenDone,
         IfElseExpectStmt,
         IfElseSimple,
+        IfElseParen,
         IfElseNested,
         IfElseBlock,
         WhilePred,
         WhileBodySimple,
+        WhileBodyParen,
         WhileBodyNested,
         WhileBodyBlock
     }
@@ -768,7 +771,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         Case
     }
 
-    private readonly record struct CfFrame(CfPhase Phase, int BlockDepth, int ParenDepth, string? SimpleStarter = null, int ElseIfCount = 0);
+    private readonly record struct CfFrame(CfPhase Phase, int BlockDepth, int ParenDepth, string? SimpleStarter = null);
 
     internal static string? CheckNestingDepth(string sql, int baseLine, CancellationToken cancellationToken)
     {
@@ -778,7 +781,10 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var consecutiveUnary = 0;
         var cfStack = new List<CfFrame>(16);
         var blockKindStack = new List<DepthBlockKind>(16);
-        var unattachedElseIfByBlock = new int[MaxParseBlockDepth + 2];
+        // Authoritative per-block ELSE IF counter; PopCfFrame never decrements this so mid-statement
+        // keywords cannot reset the ELSE IF budget. Released only when the block closes or a genuine
+        // unnested sibling control-flow/block statement begins.
+        var elseIfChainByBlock = new int[MaxParseBlockDepth + 2];
         var activeElseIfDepth = 0;
         var opChainByParen = new int[MaxParseParenDepth + 2];
         var maxOpChainByParen = new int[MaxParseParenDepth + 2];
@@ -806,10 +812,18 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
         void PopCfFrame()
         {
-            var popped = cfStack[^1];
             cfStack.RemoveAt(cfStack.Count - 1);
-            if (popped.ElseIfCount > 0)
-                activeElseIfDepth = Math.Max(0, activeElseIfDepth - popped.ElseIfCount);
+        }
+
+        void ReleaseBlockElseIfIfUnnested()
+        {
+            if (parenDepth != 0 || elseIfChainByBlock[blockDepth] == 0) return;
+            for (var k = cfStack.Count - 1; k >= 0; k--)
+            {
+                if (cfStack[k].BlockDepth == blockDepth) return;
+            }
+            activeElseIfDepth = Math.Max(0, activeElseIfDepth - elseIfChainByBlock[blockDepth]);
+            elseIfChainByBlock[blockDepth] = 0;
         }
 
         void CascadePopCompleted(int curBlockDepth, int curParenDepth, bool stopAtIfThenDone)
@@ -863,6 +877,27 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 consecutiveUnary = 0;
                 if (t.Text == "(")
                 {
+                    if (cfStack.Count > 0)
+                    {
+                        var top = cfStack[^1];
+                        if (top.BlockDepth == blockDepth && top.ParenDepth == parenDepth)
+                        {
+                            if (top.Phase == CfPhase.IfElseExpectStmt)
+                            {
+                                cfStack[^1] = top with { Phase = CfPhase.IfElseParen, SimpleStarter = null };
+                            }
+                            else if (top.Phase is CfPhase.IfPred or CfPhase.WhilePred
+                                && IsParenQueryBodyStart(tokens, i, prevSig))
+                            {
+                                cfStack[^1] = top with
+                                {
+                                    Phase = top.Phase == CfPhase.IfPred ? CfPhase.IfThenParen : CfPhase.WhileBodyParen,
+                                    SimpleStarter = null
+                                };
+                            }
+                        }
+                    }
+
                     var isRightNestedParenJoin = (prevSig is { Kind: SqlTokenKind.Word } jw && jw.Text.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
                         || (parenDepth > 0 && isParenJoinAtDepth[parenDepth] && prevSig is { Kind: SqlTokenKind.Punctuation, Text: "(" });
                     if (isRightNestedParenJoin)
@@ -912,6 +947,22 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         {
                             var line = baseLine + Math.Max(0, t.Line - 1);
                             return $"Line {line}, column {t.Column}: SQL chains operators deeper than {MaxParseOperatorChainLength}.";
+                        }
+                        if (cfStack.Count > 0)
+                        {
+                            var top = cfStack[^1];
+                            if (top.BlockDepth == blockDepth && top.ParenDepth == parenDepth)
+                            {
+                                if (top.Phase == CfPhase.IfThenParen)
+                                {
+                                    cfStack[^1] = top with { Phase = CfPhase.IfThenDone };
+                                }
+                                else if (top.Phase is CfPhase.WhileBodyParen or CfPhase.IfElseParen)
+                                {
+                                    PopCfFrame();
+                                    CascadePopCompleted(blockDepth, parenDepth, stopAtIfThenDone: true);
+                                }
+                            }
                         }
                     }
                 }
@@ -1109,11 +1160,15 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 {
                     var isBeginTry = nextWord is not null && nextWord.Equals("TRY", StringComparison.OrdinalIgnoreCase);
                     var isBeginCatch = nextWord is not null && nextWord.Equals("CATCH", StringComparison.OrdinalIgnoreCase);
+                    var prevWasElse = prevSig is { Kind: SqlTokenKind.Word } bElse
+                        && bElse.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase);
                     if (!isBeginCatch)
                     {
                         // `BEGIN CATCH` continues the composite `BEGIN TRY ... END TRY BEGIN CATCH ... END CATCH` statement;
                         // do NOT pop the enclosing IF/WHILE frame on `BEGIN CATCH`.
                         PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
+                        if (!prevWasElse)
+                            ReleaseBlockElseIfIfUnnested();
                         if (cfStack.Count > 0)
                         {
                             var top = cfStack[^1];
@@ -1131,7 +1186,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         return $"Line {line}, column {t.Column}: SQL nests blocks deeper than {MaxParseBlockDepth}.";
                     }
                     blockKindStack.Add(isBeginTry ? DepthBlockKind.BeginTry : (isBeginCatch ? DepthBlockKind.BeginCatch : DepthBlockKind.Begin));
-                    unattachedElseIfByBlock[blockDepth] = 0;
+                    elseIfChainByBlock[blockDepth] = 0;
                 }
                 else
                 {
@@ -1158,7 +1213,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     return $"Line {line}, column {t.Column}: SQL nests CASE/block expressions deeper than {MaxParseBlockDepth}.";
                 }
                 blockKindStack.Add(DepthBlockKind.Case);
-                unattachedElseIfByBlock[blockDepth] = 0;
+                elseIfChainByBlock[blockDepth] = 0;
                 // Do NOT reset opChainByParen[parenDepth] on `CASE`: `CASE ... END` is an expression operand
                 // and can sit inside a binary/boolean operator chain (`1 + 1 + ... + CASE WHEN 1=1 THEN 1 END + 1`).
                 methodChainByParen[parenDepth] = 0;
@@ -1179,8 +1234,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     {
                         if (blockDepth > 0)
                         {
-                            activeElseIfDepth = Math.Max(0, activeElseIfDepth - unattachedElseIfByBlock[blockDepth]);
-                            unattachedElseIfByBlock[blockDepth] = 0;
+                            activeElseIfDepth = Math.Max(0, activeElseIfDepth - elseIfChainByBlock[blockDepth]);
+                            elseIfChainByBlock[blockDepth] = 0;
                             blockDepth--;
                         }
                         // Never reset opChainByParen[parenDepth] or pop cfStack on a `CASE` expression's `END`.
@@ -1190,8 +1245,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
                         if (blockDepth > 0)
                         {
-                            activeElseIfDepth = Math.Max(0, activeElseIfDepth - unattachedElseIfByBlock[blockDepth]);
-                            unattachedElseIfByBlock[blockDepth] = 0;
+                            activeElseIfDepth = Math.Max(0, activeElseIfDepth - elseIfChainByBlock[blockDepth]);
+                            elseIfChainByBlock[blockDepth] = 0;
                             blockDepth--;
                         }
                         // Treat `BEGIN TRY ... END TRY BEGIN CATCH ... END CATCH` as ONE composite block:
@@ -1244,38 +1299,38 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 || t.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase)))
             {
                 var isIf = t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase);
+                if (isIf && IsDropIfExistsModifier(tokens, i))
+                {
+                    prevSig = t;
+                    continue;
+                }
                 var prevWasElse = prevSig is { Kind: SqlTokenKind.Word } ew
                     && ew.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase);
                 PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
 
-                if (isIf && cfStack.Count > 0
-                    && cfStack[^1].BlockDepth == blockDepth
-                    && cfStack[^1].ParenDepth == parenDepth
-                    && cfStack[^1].Phase == CfPhase.IfElseExpectStmt)
+                if (isIf && prevWasElse)
                 {
-                    // Flat `ELSE IF` ladder: keep the cumulative count on the open IF frame so popping the
-                    // frame releases its budget for sequential sibling blocks while nested BEGIN blocks stay bounded.
-                    var prevFrame = cfStack[^1];
-                    cfStack[^1] = new CfFrame(CfPhase.IfPred, blockDepth, parenDepth, ElseIfCount: prevFrame.ElseIfCount + 1);
+                    // Cumulative ELSE IF budget across all currently open blocks: never decremented by PopCfFrame
+                    // so mid-statement keywords inside a branch body cannot bypass the ScriptDom recursion cap.
+                    elseIfChainByBlock[blockDepth]++;
                     if (++activeElseIfDepth > MaxParseElseIfChainDepth)
                     {
                         var line = baseLine + Math.Max(0, t.Line - 1);
                         return $"Line {line}, column {t.Column}: SQL chains ELSE IF branches deeper than {MaxParseElseIfChainDepth}.";
                     }
                 }
+
+                if (isIf && cfStack.Count > 0
+                    && cfStack[^1].BlockDepth == blockDepth
+                    && cfStack[^1].ParenDepth == parenDepth
+                    && cfStack[^1].Phase == CfPhase.IfElseExpectStmt)
+                {
+                    cfStack[^1] = new CfFrame(CfPhase.IfPred, blockDepth, parenDepth);
+                }
                 else
                 {
-                    if (isIf && prevWasElse)
-                    {
-                        // Defense-in-depth: even if cfStack was empty or desynced on an unusual branch body,
-                        // still bound cumulative `ELSE IF` transitions across enclosing blocks.
-                        unattachedElseIfByBlock[blockDepth]++;
-                        if (++activeElseIfDepth > MaxParseElseIfChainDepth)
-                        {
-                            var line = baseLine + Math.Max(0, t.Line - 1);
-                            return $"Line {line}, column {t.Column}: SQL chains ELSE IF branches deeper than {MaxParseElseIfChainDepth}.";
-                        }
-                    }
+                    if (!prevWasElse)
+                        ReleaseBlockElseIfIfUnnested();
 
                     if (cfStack.Count > 0
                         && cfStack[^1].BlockDepth == blockDepth
@@ -1285,11 +1340,6 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         if (top.Phase == CfPhase.IfPred) cfStack[^1] = top with { Phase = CfPhase.IfThenNested, SimpleStarter = null };
                         else if (top.Phase == CfPhase.WhilePred) cfStack[^1] = top with { Phase = CfPhase.WhileBodyNested, SimpleStarter = null };
                         else if (top.Phase == CfPhase.IfElseExpectStmt) cfStack[^1] = top with { Phase = CfPhase.IfElseNested, SimpleStarter = null };
-                    }
-                    else if (isIf && !prevWasElse)
-                    {
-                        activeElseIfDepth = Math.Max(0, activeElseIfDepth - unattachedElseIfByBlock[blockDepth]);
-                        unattachedElseIfByBlock[blockDepth] = 0;
                     }
 
                     cfStack.Add(new CfFrame(isIf ? CfPhase.IfPred : CfPhase.WhilePred, blockDepth, parenDepth));
@@ -1336,7 +1386,9 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                             || pw.Text.Equals("FOR", StringComparison.OrdinalIgnoreCase));
 
                     // Also keep multi-keyword single statements intact inside IF/WHILE bodies:
-                    // `INSERT t SELECT ...`, `WITH c AS (...) SELECT/INSERT/UPDATE/DELETE/MERGE ...`
+                    // `UPDATE ... SET`, `INSERT ... SELECT/EXEC`, `MERGE ... UPDATE/DELETE/INSERT/SET`,
+                    // `DECLARE ... CURSOR FOR SELECT/UPDATE`, `ALTER ... SET`, `GRANT/DENY/REVOKE ... <perm>`,
+                    // `WITH c AS (...) SELECT/INSERT/UPDATE/DELETE/MERGE ...`
                     var isActiveSimpleContinuation = false;
                     if (!isSelectContinuation && cfStack.Count > 0)
                     {
@@ -1348,10 +1400,60 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         {
                             if (t.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
                                 && (top.SimpleStarter.Equals("INSERT", StringComparison.OrdinalIgnoreCase)
-                                    || top.SimpleStarter.Equals("WITH", StringComparison.OrdinalIgnoreCase)))
+                                    || top.SimpleStarter.Equals("WITH", StringComparison.OrdinalIgnoreCase)
+                                    || top.SimpleStarter.Equals("DECLARE", StringComparison.OrdinalIgnoreCase)))
                             {
                                 isActiveSimpleContinuation = true;
                                 cfStack[^1] = top with { SimpleStarter = t.Text };
+                            }
+                            else if (top.SimpleStarter.Equals("UPDATE", StringComparison.OrdinalIgnoreCase)
+                                && t.Text.Equals("SET", StringComparison.OrdinalIgnoreCase))
+                            {
+                                isActiveSimpleContinuation = true;
+                            }
+                            else if (top.SimpleStarter.Equals("INSERT", StringComparison.OrdinalIgnoreCase)
+                                && (t.Text.Equals("EXEC", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("EXECUTE", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                isActiveSimpleContinuation = true;
+                                cfStack[^1] = top with { SimpleStarter = t.Text };
+                            }
+                            else if (top.SimpleStarter.Equals("MERGE", StringComparison.OrdinalIgnoreCase)
+                                && (t.Text.Equals("UPDATE", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("DELETE", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("INSERT", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("SET", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                isActiveSimpleContinuation = true;
+                            }
+                            else if (top.SimpleStarter.Equals("DECLARE", StringComparison.OrdinalIgnoreCase)
+                                && t.Text.Equals("UPDATE", StringComparison.OrdinalIgnoreCase))
+                            {
+                                isActiveSimpleContinuation = true;
+                            }
+                            else if (top.SimpleStarter.Equals("ALTER", StringComparison.OrdinalIgnoreCase)
+                                && t.Text.Equals("SET", StringComparison.OrdinalIgnoreCase))
+                            {
+                                isActiveSimpleContinuation = true;
+                            }
+                            else if ((top.SimpleStarter.Equals("GRANT", StringComparison.OrdinalIgnoreCase)
+                                    || top.SimpleStarter.Equals("DENY", StringComparison.OrdinalIgnoreCase)
+                                    || top.SimpleStarter.Equals("REVOKE", StringComparison.OrdinalIgnoreCase))
+                                && (t.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("INSERT", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("UPDATE", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("DELETE", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("EXEC", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("EXECUTE", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("ALTER", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("CREATE", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("DROP", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("BACKUP", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("RESTORE", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("RECEIVE", StringComparison.OrdinalIgnoreCase)
+                                    || t.Text.Equals("SEND", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                isActiveSimpleContinuation = true;
                             }
                             else if (top.SimpleStarter.Equals("WITH", StringComparison.OrdinalIgnoreCase)
                                 && (t.Text.Equals("INSERT", StringComparison.OrdinalIgnoreCase)
@@ -1563,6 +1665,56 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         || word.Equals("VALUES", StringComparison.OrdinalIgnoreCase)
         || word.Equals("INTO", StringComparison.OrdinalIgnoreCase)
         || word.Equals("OPTION", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsDropIfExistsModifier(IReadOnlyList<SqlFormatToken> tokens, int ifIndex)
+    {
+        var existsIdx = -1;
+        for (var k = ifIndex + 1; k < tokens.Count; k++)
+        {
+            if (tokens[k].IsTrivia || tokens[k].IsComment) continue;
+            if (tokens[k].Kind == SqlTokenKind.Word && tokens[k].Text.Equals("EXISTS", StringComparison.OrdinalIgnoreCase))
+            {
+                existsIdx = k;
+                break;
+            }
+            return false;
+        }
+        if (existsIdx < 0) return false;
+        var afterExists = FindNextSignificantToken(tokens, existsIdx + 1);
+        // Real `IF EXISTS (SELECT ...)` always opens `(`; `DROP ... IF EXISTS <name>` never opens `(`.
+        return afterExists is not null && !(afterExists.Value.Kind == SqlTokenKind.Punctuation && afterExists.Value.Text == "(");
+    }
+
+    private static bool IsParenQueryBodyStart(IReadOnlyList<SqlFormatToken> tokens, int openParenIndex, SqlFormatToken? prevSig)
+    {
+        if (prevSig is null || !IsExpressionBoundaryAllowed(prevSig)) return false;
+        if (prevSig.Value.Kind == SqlTokenKind.Word
+            && (prevSig.Value.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
+                || prevSig.Value.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase)
+                || prevSig.Value.Text.Equals("EXISTS", StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+        var firstInside = FindNextSignificantToken(tokens, openParenIndex + 1);
+        if (firstInside is null) return false;
+        if (firstInside.Value.Kind == SqlTokenKind.Word && firstInside.Value.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase))
+            return true;
+        // Double-parenthesized query body `IF 1=1 ((SELECT 1))` when `prevSig` cannot be a function call name.
+        if (firstInside.Value.Kind == SqlTokenKind.Punctuation && firstInside.Value.Text == "(")
+        {
+            var prevCouldBeFn = prevSig.Value.Kind == SqlTokenKind.Word && !prevSig.Value.Text.StartsWith('@');
+            if (prevCouldBeFn) return false;
+            var k = openParenIndex + 1;
+            while (k < tokens.Count)
+            {
+                var tok = tokens[k++];
+                if (tok.IsTrivia || tok.IsComment) continue;
+                if (tok.Kind == SqlTokenKind.Punctuation && tok.Text == "(") continue;
+                return tok.Kind == SqlTokenKind.Word && tok.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        return false;
+    }
 
     private static SqlFormatToken? FindNextSignificantToken(IReadOnlyList<SqlFormatToken> tokens, int start)
     {

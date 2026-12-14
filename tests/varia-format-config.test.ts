@@ -25,6 +25,7 @@ import {
 import { requestSchemas } from '../src/main/validation'
 import { SqlFormatTrustStore } from '../src/main/sql-format-trust'
 import { SqlFormattingProfileStore } from '../src/main/sql-formatting-profiles'
+import { registerFormattingIpc } from '../src/main/formatting-ipc'
 import {
   checkJsonComplexity,
   formatFolderProfileName,
@@ -652,40 +653,116 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       const files: SessionFileResolver = { sessionFile: id => id === fileId ? { path: sqlPath } : undefined }
 
       // Schema validation checks for all formatting IPC payloads
+      // Nit 1: trustFolderRequestSchema preserves leading/trailing spaces in POSIX folder names while rejecting whitespace-only strings
       expect(resolveFolderConfigRequestSchema.safeParse({}).success).toBe(true)
       expect(resolveFolderConfigRequestSchema.safeParse({ fileId }).success).toBe(true)
       expect(resolveFolderConfigRequestSchema.safeParse({ fileId: 'not-a-uuid' }).success).toBe(false)
       expect(trustFolderRequestSchema.safeParse({ fileId, expectedConfigDir: repoDir }).success).toBe(true)
+      const spacedParsed = trustFolderRequestSchema.parse({ fileId, expectedConfigDir: '/var/work/proj ' })
+      expect(spacedParsed.expectedConfigDir).toBe('/var/work/proj ')
       expect(trustFolderRequestSchema.safeParse({ fileId }).success).toBe(false)
       expect(trustFolderRequestSchema.safeParse({ fileId, expectedConfigDir: '   ' }).success).toBe(false)
       expect(revokeFolderTrustRequestSchema.safeParse({ canonicalRoot: repoDir }).success).toBe(true)
       expect(revokeFolderTrustRequestSchema.safeParse({ canonicalRoot: '' }).success).toBe(false)
 
-      // Exercise the exact handler logic wired in src/main/index.ts for all formatting:* channels
-      const state0 = await store.listState()
+      // SF10: Register and invoke the REAL formatting:* IPC handlers via registerFormattingIpc with raw IPC payloads
+      const handlers = new Map<string, (value: unknown) => unknown | Promise<unknown>>()
+      const exportTarget = join(sandbox.dir, 'exported.varia-profile.json')
+      let saveDialogNext: { canceled: boolean; filePath?: string } = { canceled: true }
+      let openDialogNext: { canceled: boolean; filePaths: string[] } = { canceled: true, filePaths: [] }
+      const saveDialogCalls: Array<{ defaultPath: string }> = []
+
+      registerFormattingIpc(
+        (channel, fn) => { handlers.set(channel, fn) },
+        {
+          formattingProfiles: store,
+          formattingTrust: trust,
+          files,
+          smokeProfile: null,
+          folderDeps: sandbox.deps,
+          documentsDir: () => sandbox.dir,
+          showSaveDialog: async opts => { saveDialogCalls.push({ defaultPath: opts.defaultPath }); return saveDialogNext },
+          showOpenDialog: async () => openDialogNext
+        }
+      )
+
+      expect([...handlers.keys()].sort()).toEqual([
+        'formatting:deleteProfile',
+        'formatting:exportProfile',
+        'formatting:importProfile',
+        'formatting:listState',
+        'formatting:listTrustedFolders',
+        'formatting:resolveFolderConfig',
+        'formatting:revokeFolderTrust',
+        'formatting:saveProfile',
+        'formatting:setScopedDefault',
+        'formatting:trustFolder'
+      ])
+
+      const invoke = async <T>(channel: string, payload?: unknown): Promise<T> =>
+        await handlers.get(channel)!(payload) as T
+
+      const state0 = await invoke<{ customProfiles: unknown[] }>('formatting:listState')
       expect(state0.customProfiles).toEqual([])
 
-      const saved = await store.saveProfile({ id: 'ipc-prof', name: 'IPC Profile', baseVersion: 1, extends: 'varia-calm', overrides: { indentSize: 2 } })
+      const rawProfile = { id: 'ipc-prof', name: 'IPC Profile', baseVersion: 1, extends: 'varia-calm', overrides: { indentSize: 2 } }
+      const saved = await invoke<{ customProfiles: { id: string }[] }>('formatting:saveProfile', rawProfile)
       expect(saved.customProfiles.some(p => p.id === 'ipc-prof')).toBe(true)
 
-      const scoped = await store.setScopedDefault({ scope: 'dialect', dialect: 'tsql', profileId: 'ipc-prof' })
+      const scoped = await invoke<{ defaults: { dialect: { tsql: string | null } } }>('formatting:setScopedDefault', {
+        scope: 'dialect', dialect: 'tsql', profileId: 'ipc-prof'
+      })
       expect(scoped.defaults.dialect.tsql).toBe('ipc-prof')
 
-      const resolved = await resolveFolderFormatConfigForFileId(resolveFolderConfigRequestSchema.parse({ fileId }).fileId, files, trust, sandbox.deps)
-      expect(resolved?.ignoredReason).toBe('untrusted')
+      // Schema validation rejections through the real IPC closures
+      await expect(invoke('formatting:resolveFolderConfig', { fileId: 'not-a-uuid' })).rejects.toThrow()
+      await expect(invoke('formatting:trustFolder', { fileId })).rejects.toThrow()
+      await expect(invoke('formatting:trustFolder', { fileId, expectedConfigDir: '   ' })).rejects.toThrow()
+      await expect(invoke('formatting:revokeFolderTrust', { canonicalRoot: '' })).rejects.toThrow()
+      await expect(invoke('formatting:exportProfile', { id: 'bad id with spaces' })).rejects.toThrow()
 
-      const trustReq = trustFolderRequestSchema.parse({ fileId, expectedConfigDir: resolved!.configDir! })
-      const trusted = await trustFolderFormatConfigForFileId(trustReq.fileId, trustReq.expectedConfigDir, files, trust, sandbox.deps)
-      expect(trusted?.trusted).toBe(true)
-      expect(trusted?.profileId).toBe('river')
+      // Resolve + expectedConfigDir binding verification through real IPC closures
+      expect(await invoke<unknown>('formatting:resolveFolderConfig', undefined)).toBeNull()
+      const resolved = await invoke<{ found: boolean; trusted: boolean; ignoredReason?: string; configDir?: string }>('formatting:resolveFolderConfig', { fileId })
+      expect(resolved.found).toBe(true)
+      expect(resolved.ignoredReason).toBe('untrusted')
 
-      const listedTrust = await trust.list()
+      const wrongDir = await invoke<{ trusted: boolean; error?: string }>('formatting:trustFolder', {
+        fileId,
+        expectedConfigDir: join(sandbox.dir, 'other-dir')
+      })
+      expect(wrongDir.trusted).toBe(false)
+
+      const trusted = await invoke<{ trusted: boolean; profileId?: string }>('formatting:trustFolder', {
+        fileId,
+        expectedConfigDir: resolved.configDir!
+      })
+      expect(trusted.trusted).toBe(true)
+      expect(trusted.profileId).toBe('river')
+
+      const listedTrust = await invoke<{ canonicalRoot: string }[]>('formatting:listTrustedFolders')
       expect(listedTrust).toHaveLength(1)
 
-      const revokeReq = revokeFolderTrustRequestSchema.parse({ canonicalRoot: listedTrust[0].canonicalRoot })
-      expect(await trust.revoke(revokeReq.canonicalRoot)).toBe(true)
+      const revoked = await invoke<{ revoked: boolean }>('formatting:revokeFolderTrust', { canonicalRoot: listedTrust[0]!.canonicalRoot })
+      expect(revoked).toEqual({ revoked: true })
 
-      const afterDelete = await store.deleteProfile({ profileId: 'ipc-prof' })
+      // Export cancel + default `.varia-profile.json` path + export write + import cancel + import read
+      saveDialogNext = { canceled: true }
+      expect(await invoke<boolean>('formatting:exportProfile', rawProfile)).toBe(false)
+      expect(saveDialogCalls[0]?.defaultPath).toBe(join(sandbox.dir, 'ipc-prof.varia-profile.json'))
+
+      saveDialogNext = { canceled: false, filePath: exportTarget }
+      expect(await invoke<boolean>('formatting:exportProfile', rawProfile)).toBe(true)
+
+      openDialogNext = { canceled: true, filePaths: [] }
+      expect(await invoke<unknown>('formatting:importProfile')).toBeNull()
+
+      openDialogNext = { canceled: false, filePaths: [exportTarget] }
+      const imported = await invoke<{ id: string; name: string }>('formatting:importProfile')
+      expect(imported.id).toBe('ipc-prof')
+      expect(imported.name).toBe('IPC Profile')
+
+      const afterDelete = await invoke<{ customProfiles: unknown[]; defaults: { dialect: { tsql: string | null } } }>('formatting:deleteProfile', { profileId: 'ipc-prof' })
       expect(afterDelete.customProfiles).toEqual([])
       expect(afterDelete.defaults.dialect.tsql).toBeNull()
     } finally {
