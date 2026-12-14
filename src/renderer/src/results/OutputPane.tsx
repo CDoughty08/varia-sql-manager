@@ -17,7 +17,9 @@ import PlanHistoryButton from '../plans/PlanHistoryButton'
 import ClientStatisticsPane from '../statistics/ClientStatisticsPane'
 import EmptyState from '../kit/EmptyState'
 import CellPreviewPanel from './CellPreviewPanel'
-import ColumnProfilePanel, { profiledEntry, profileTarget } from './ColumnProfilePanel'
+import ColumnProfilePanel, { profiledEntry, profileTarget, profileWidthBounds } from './ColumnProfilePanel'
+import { cellPreviewWidthBounds } from './cell-preview'
+import FoldedPanels from './FoldedPanels'
 import PivotPanel from './PivotPanel'
 import ComparePopover from './ComparePopover'
 import CompareNotice from './CompareNotice'
@@ -252,17 +254,21 @@ export function useLayoutFocus(tabs: boolean, focused: () => string | undefined)
   return { mainRef, switching }
 }
 
-/** The output view's height, followed while it is mounted. */
-function useHeight(): [(element: HTMLDivElement | null) => void, number] {
+/** Measure the local split or popout, including after moving a query to another window. */
+function useOutputSize() {
   const [element, setElement] = useState<HTMLDivElement | null>(null)
-  const [height, setHeight] = useState(0)
+  const [size, setSize] = useState({ height: 0, width: 0 })
   useLayoutEffect(() => {
     if (!element) return
-    const observer = observeResize(element, () => setHeight(element.clientHeight))
-    setHeight(element.clientHeight)
+    const measure = () => {
+      const width = element.clientWidth, height = element.clientHeight
+      setSize(last => last.height === height && last.width === width ? last : { height, width })
+    }
+    const observer = observeResize(element, measure)
+    measure()
     return () => observer.dispose()
   }, [element])
-  return [setElement, height]
+  return { viewRef: setElement, viewHeight: size.height, viewWidth: size.width }
 }
 
 const viewNames: Record<OutputViewName, string> = { results: 'Results', messages: 'Messages', plan: 'Execution plan', statistics: 'Client Statistics' }
@@ -424,7 +430,7 @@ function OutputPane(props: Props) {
   // a Pivot or a comparison is a view of them, not one more, so with only comparisons left the badge hides.
   const sets = tab && tab.status !== 'closed' ? tab.groups.length : 0, messages = tab?.messages.length ?? 0
   const id = useId(), panelId = id + 'panel', tabIds: Record<OutputViewName, string> = { results: id + 'results', messages: id + 'messages', plan: id + 'plan', statistics: id + 'statistics' }
-  const [viewRef, viewHeight] = useHeight()
+  const { viewRef, viewHeight, viewWidth } = useOutputSize()
   const views = state.available
   // The strip line shows once there is something to read beyond row counts (or the user opened the strip); it opens itself
   // only when the stack keeps room for its sets at their floors.
@@ -469,8 +475,12 @@ function OutputPane(props: Props) {
   const view = tab ? results.viewState(tabId) : undefined
   const shownKey = tab && (tabs ? selectedEntry(tab)?.key : profiledEntry(tab.sets, view?.profiled)?.key)
   const drawersAllowed = !!tab && shown && tab.sets.length > 0 && (!tabs || !summaryActive)
+  const panelWidth = (profileOpen ? profileWidthBounds.minWidth : 0) + (previewOpen ? cellPreviewWidthBounds.minWidth : 0)
+    + (pivotOpen ? 280 : 0)
+  const folded = drawersAllowed && panelWidth > 0 && viewWidth < panelWidth + profileWidthBounds.minOtherWidth
+  const pivotPanel = drawersAllowed && pivotOpen ? <PivotPanel key={'pivot:' + tab.queryId} tabId={tabId} tab={tab} /> : null
   const profilePanel = drawersAllowed && profileOpen ? <ColumnProfilePanel key={'profile:' + tab.queryId} tabId={tabId} tab={tab}
-    shown={shownKey} pivotOpen={pivotOpen} paneVisible={resultsVisible} /> : null
+    shown={shownKey} pivotOpen={pivotOpen} previewOpen={previewOpen} paneVisible={resultsVisible} /> : null
   const previewPanel = drawersAllowed && previewOpen ? <CellPreviewPanel key={'preview:' + tab.queryId} tabId={tabId} tab={tab}
     shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={resultsVisible} /> : null
   const grids = !tab ? null : shown ? tabs ? <ResultsTabs visible={resultsVisible} key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack visible={resultsVisible} key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
@@ -503,8 +513,9 @@ function OutputPane(props: Props) {
             }
           }}>
             {/* One keyed list so flipping either drawer's side moves its DOM node in place; Column Profile stays closest to the grid. */}
-            {[previewLeft ? previewPanel : null, profileLeft ? profilePanel : null, <Fragment key="grids">{grids}</Fragment>, !profileLeft ? profilePanel : null, !previewLeft ? previewPanel : null]}
-            {pivotOpen && shown && tab.sets.length > 0 && (!tabs || !summaryActive) && <PivotPanel key={'pivot:' + tab.queryId} tabId={tabId} tab={tab} />}
+            {[!folded && previewLeft && previewPanel, !folded && profileLeft && profilePanel, <Fragment key="grids">{grids}</Fragment>,
+              !folded && !profileLeft && profilePanel, !folded && !previewLeft && previewPanel, !folded && pivotPanel]}
+            {folded && resultsVisible && <FoldedPanels key={tab.queryId} tabId={tabId} profile={profilePanel} preview={previewPanel} pivot={pivotPanel} />}
             {compareOpen && shown && tab.sets.length > 0 && resultsVisible && <ComparePopover key={'compare:' + tab.queryId} tabId={tabId} tab={tab} />}
           </div>
           {showStrip && <MessagesStrip name={name} tabId={tabId} tab={tab} fits={stripFits} maxHeight={stripMax} visible={resultsVisible} />}

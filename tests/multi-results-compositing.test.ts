@@ -2023,6 +2023,9 @@ describe('Round 3 adversarial regression fixes (R3-1 through R3-12)', () => {
   })
 
   it('R3-9: OutputPane hides PivotPanel when Summary is active in Tabs layout', async () => {
+    // A zero-width test DOM would fold Pivot even with the grid selected.
+    const widthSpy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800)
+    cleanups.add(() => widthSpy.mockRestore())
     const f = workbenchFixture()
     cleanups.add(f.dispose)
     await f.settings.choose('queryResults.grid.layout', 'tabs')

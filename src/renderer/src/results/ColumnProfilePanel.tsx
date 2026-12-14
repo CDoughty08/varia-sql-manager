@@ -16,6 +16,7 @@ import { isHiddenColumn, visibleColumnCount } from '../grid/hidden-columns'
 import { diffKeyFlags } from '../grid/diff-gutter'
 import { SplitSash } from '../kit/ResizableSplit'
 import { clampSplitWidth } from '../kit/resizable-split'
+import { cellPreviewWidthBounds } from './cell-preview'
 import { observeResize } from '../core/windows'
 import { useMenuTarget } from '../menus/useMenuTarget'
 
@@ -121,13 +122,14 @@ export const profiledRevision = (settled: string): string => settled.slice(0, se
 export const profileWidthBounds = { defaultWidth: 300, minWidth: 200, maxWidth: 800, minOtherWidth: 160, maxShare: 0.5 } as const
 /** The width the panel draws at: the one asked for, held to half of the room the results leave beside the panels next to
  *  it (Pivot), so a narrow pane draws the width its sash says. */
-export const profileWidthIn = (width: number, results: number | undefined, beside = 0): number =>
-  clampSplitWidth(width, profileWidthBounds, results === undefined ? undefined : Math.max(0, results - beside))
+const besidePreview = { ...profileWidthBounds, minOtherWidth: profileWidthBounds.minOtherWidth + cellPreviewWidthBounds.minWidth }
+export const profileWidthIn = (width: number, results: number | undefined, beside = 0, previewOpen = false): number =>
+  clampSplitWidth(width, previewOpen ? besidePreview : profileWidthBounds, results === undefined ? undefined : Math.max(0, results - beside))
 /** How long the width waits after the last arrow key (or drag) before it is saved, so a held key writes settings once. */
 const widthSaveDelay = 300
 
-export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivotOpen = false, paneVisible = true }: {
-  tabId: string; tab: TabResults; shown?: EntryKey; pivotOpen?: boolean; paneVisible?: boolean
+export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivotOpen = false, previewOpen = false, paneVisible = true }: {
+  tabId: string; tab: TabResults; shown?: EntryKey; pivotOpen?: boolean; previewOpen?: boolean; paneVisible?: boolean
 }) {
   const { results, commands, settings, profilePeek, gestures, compare } = useWorkbench()
   useServiceSnapshot(results)
@@ -175,7 +177,10 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     return () => watch.dispose()
   }, [pivotOpen, paneVisible])
   const containerWidth = room ? Math.max(0, room.results - room.beside) : undefined
-  const width = profileWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside)
+  // Reserve Preview's minimum first. Preview measures the actual Profile width, so the two
+  // sashes cannot chase each other and a constrained layout never writes back to preferences.
+  const bounds = previewOpen ? besidePreview : profileWidthBounds
+  const width = profileWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside, previewOpen)
   // Moving to the other side moves the panel's element or the grids' (React keeps one in place), and the page drops the
   // focus and scroll offsets of what it moved: they are read before the move and put back after it, the grids' included.
   const side = useRef(docksLeft), restore = useRef<{ focus: HTMLElement | null; scrolls: [Element, number, number][] } | undefined>(undefined)
@@ -437,7 +442,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   const toggleTitle = peekWords === 'off' ? 'Selected Columns Only' : `Selected Columns Only (${peekWords} the panel to peek)`
   const moveTo = docksLeft ? 'Right' : 'Left'
   // On the edge that faces the grid, and in Tab order where it is seen: first docked right, last docked left.
-  const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize column profile" value={width} bounds={profileWidthBounds}
+  const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize column profile" value={width} bounds={bounds}
     containerWidth={containerWidth} step={16} shiftStep={48} revertOnCancel
     // A drag that ends where it began, or is cancelled, falls back to a width still being saved, not the older saved one.
     onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }} onDragCancel={() => { dragging.current = false; setDragWidth(pendingSave.current?.width) }} onCommit={saveWidth}

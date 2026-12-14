@@ -18,14 +18,23 @@ print no user data, SQL text or values.
   hidden result is packed and times only `results.pivot`, which reads it fused. `ResultPivoter.Build` takes an optional
   `PivotStages` that records the ticks spent in sort keys, grouping, aggregation and distinct counts; the host passes
   none.
-- **End to end:** `node scripts/pivot-bench.mjs [--rows N] [--runs N] [--only name]` with `VARIA_TEST_SQL_SERVER` set.
-  The built app runs a query of numbers from a cross join of catalog views, opens the Pivot panel and builds. It times
-  the click to the answer (the panel stops being busy), to the pivot's grid being in the document, to its first cell
-  having text and to two frames later, with the renderer's long tasks, longest frame gap and main-thread task time.
+- **End to end** runs against `VARIA_TEST_SQL_SERVER` after `npm run build:smoke`. Run
+  `node scripts/pivot-bench.mjs [--rows N] [--runs N] [--only name]` on a display wide enough to keep the Show
+  buttons and the requested side panels visible. The app generates rows from a cross join of catalog views.
+  Before timing a build, the script checks the total rows returned and the rows stored in the first Table.
+  If a check fails, verify the login can see enough catalog objects and the query fits the result memory budget.
+  - The default is 20,463 rows per Table and seven builds. The `narrow200000`, `narrow1000000` and
+    `narrow5000000` cases use their fixed row counts. `--only repeat` times 40 builds that reuse one Pivot slot.
+    `--only stack` builds one Pivot among 41 Tables. `--only panel` runs the same stack and then times 40 draft changes.
+  - The panel response, grid mount and first cell with data are timed from the click. Two further frames
+    give an estimate of paint time. The report also shows the longest frame gap. Renderer long tasks and
+    main-thread task time cover a slightly wider interval that starts before the driver clicks.
+    The median and maximum include the first build, which is also recorded separately.
+    Find the report in `artifacts/bench/pivot-e2e.json`, or `pivot-e2e-<name>.json` there with `--only`.
 
 Machine for every figure: Intel Core Ultra 9 285K (24 cores: 8 fast, 16 slower), 64 GB, Windows 11 Pro, Release
 builds, 2 GiB global and 1 GiB a query unless a case says otherwise. Other sessions loaded the machine throughout:
-medians moved by about 15 % between runs and single cases by up to a factor of two. Tables give the median of the warm
+medians moved by about 15 % between runs and single cases by up to a factor of two. Backend tables give the median of the warm
 builds and, in brackets, the slowest.
 
 ## Threshold cases
