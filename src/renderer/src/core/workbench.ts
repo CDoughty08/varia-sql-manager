@@ -152,6 +152,7 @@ import { SsisExecutePackageService } from '../ssis/SsisExecutePackageService'
 import { SsisExplorerStatusService } from '../ssis/SsisExplorerStatusService'
 import { SsisWatchedService } from '../ssis/SsisWatchedService'
 import { JobActivityService } from '../agent/JobActivityService'
+import { AgentRunService } from '../agent/AgentRunService'
 import { FleetJobActivityService } from '../agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
 import { LogViewerService } from '../agent/LogViewerService'
@@ -383,6 +384,7 @@ export interface Workbench extends Disposable {
   readonly jobHistory: JobHistoryService
   /** SQL Server Agent's Job Activity Monitors (AG-3): one per connection, each a live view of its jobs. */
   readonly jobActivity: JobActivityService
+  readonly agentRuns: AgentRunService
   /** Multi-Server / Fleet SQL Server Agent Job Activity Monitor (QOL-19). */
   readonly fleetJobActivity: FleetJobActivityService
   /** Persisted Maintenance "Suspend & Restore" Snapshots for SQL Server Agent jobs (QOL-19). */
@@ -809,7 +811,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     focus: id => focusLater(() => findInWindows(`[data-restore="${CSS.escape(id)}"] .document-nav-item[tabindex="0"]`)?.focus())
   })
   // A database Delete or Detach removed: its Properties documents turn orphan and a toast counts the query windows left on it
-  // (D3 §8); a detached one's toast offers Copy paths for its files.
+  // (D3 `8); a detached one's toast offers Copy paths for its files.
   const databaseGone = databaseGoneHandler({
     documents, properties, notify: toast => { notifications.notify(toast) },
     copy: text => { void api.writeClipboardText(text).then(result => { if (!result.ok) commands.reportWarning(result.error) }, onUnexpectedError) }
@@ -887,6 +889,12 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
     focus: id => focusLater(() => findInWindows(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
+  })
+  const agentRuns = new AgentRunService({
+    api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
+    focus: id => focusLater(() => findInWindows(`[data-agent-run="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
+    notify: toast => { notifications.notify(toast) },
+    viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
   })
   const fleetJobActivity = new FleetJobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, settings, suspendSnapshots,
@@ -1283,6 +1291,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisWatched,
     jobHistory,
     jobActivity,
+    agentRuns,
     fleetJobActivity,
     suspendSnapshots,
     logViewer,
@@ -1374,6 +1383,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       ssisPlaces.dispose()
       ssisWatched.dispose()
       jobHistory.dispose()
+      agentRuns.dispose()
       jobActivity.dispose()
       fleetJobActivity.dispose()
       suspendSnapshots.dispose()

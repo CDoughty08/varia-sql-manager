@@ -438,6 +438,7 @@ describe('AP-6 8-rail ResizableSplit persistence & remount restoration', () => {
     {
       id: 'agent.jam.lastRunMessage', label: 'Resize last run message', defaultWidth: 440, customWidth: 500, key: 'ArrowLeft', expectedAfterKey: 512,
       mountComponent: async fixture => {
+        fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
         const id = fixture.jobActivity.open('c1')
         const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.probes.some(probe => probe.probe === 'agent.jobs.list'))!
         handle.tables.set('agent.jobs.list:1', liveTable(

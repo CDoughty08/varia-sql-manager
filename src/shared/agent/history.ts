@@ -49,9 +49,14 @@ export const agentHistoryArgsSchema = z.object({
   text: z.string().min(1).max(agentLimits.searchChars).optional(),
   step: z.number().int().min(0).max(historyMaxStep).optional(),
   run: historyRunKeySchema.optional(),
+  // A fixed view follows one observed history row through the arrival of its job outcome.
+  fixed: z.literal(true).optional(),
   // The job document's History (AG-6d): the fourth table, its one job's usual durations.
   usual: z.literal(true).optional()
 }).strict().refine(args => !args.usual || args.jobs?.length === 1, 'Usual durations are read for one checked job.')
+  .refine(args => !args.fixed || (args.jobs?.length === 1 && args.jobs[0].toLowerCase() === args.run?.job.toLowerCase()
+    && args.days === undefined && args.outcome === undefined && args.text === undefined && args.step === undefined),
+    'A fixed run requires one matching job and history instance without filters.')
 export type AgentHistoryArgs = z.infer<typeof agentHistoryArgsSchema>
 
 /** The viewer's filters as it holds them: checked jobs (undefined: All jobs), the window, outcome, search text, step and selected run. */

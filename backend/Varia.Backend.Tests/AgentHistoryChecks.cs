@@ -19,6 +19,7 @@ internal static class AgentHistoryChecks
         Lint(check);
         Validation(check);
         await ReaderAsync(check);
+        await FixedRunAsync(check);
         await CachingAndIdleAsync(check);
         await FailuresAsync(check);
         await UsualAsync(check);
@@ -72,6 +73,13 @@ internal static class AgentHistoryChecks
         }
         var id = Nightly.ToString();
         var many = Enumerable.Range(0, (int)catalog.Limit("historyJobs") + 1).Select(at => new Guid(at, 0, 0, new byte[8]).ToString()).ToArray();
+        var fixedRun = new AgentHistoryLiveArgs([id], Run: new(id, 3), Fixed: true);
+        check(!Refused(fixedRun) && !Refused(fixedRun with { Usual = true }) && Refused(fixedRun with { Fixed = false })
+            && Refused(fixedRun with { Jobs = null }) && Refused(fixedRun with { Jobs = [id, Backup.ToString()] })
+            && Refused(fixedRun with { Run = null }) && Refused(fixedRun with { Run = new(Backup.ToString(), 3) })
+            && Refused(fixedRun with { Outcome = "failed" }) && Refused(fixedRun with { Days = 7 })
+            && Refused(fixedRun with { Step = 1 }) && Refused(fixedRun with { Text = "search" }),
+            "fixed history requires the same single checked job and an observed row, without filters");
         check(!Refused(new()) && !Refused(new([], 7, "failed", "error", 2, new(id, 15))) && !Refused(new([id, Backup.ToString()], 3650, Step: 0))
             && Refused(new(["not-a-uuid"])) && Refused(new([id, id.ToUpperInvariant()])) && Refused(new(many)) && Refused(new(Days: 0)) && Refused(new(Days: 3651))
             && Refused(new(Outcome: "xpsOff")) && Refused(new(Text: "")) && Refused(new(Text: new string('x', (int)catalog.Limit("searchChars") + 1)))
@@ -238,6 +246,73 @@ internal static class AgentHistoryChecks
     private static LiveDue Due(bool refresh = false) => new(new LiveProbeState(LiveCatalog.Current.Probes[AgentHistoryReader.ListProbe], 15000), null, null, null, null, new Dictionary<int, LiveTrackArgs>(), Refresh: refresh);
     private static string[] Texts(LiveRow row) => [.. row.Cells.Select(cell => cell.Text ?? "NULL")];
 
+    private static async Task FixedRunAsync(Action<bool, string> check)
+    {
+        var job = Backup.ToString();
+        var args = new AgentHistoryLiveArgs([job], Run: new(job, 12), Fixed: true);
+        List<AgentHistoryRow> rows = [Row(Backup, 12, 1, 2, 9)];
+        var ran = new List<string>();
+        var cut = false;
+        var activity = true;
+        var reader = new AgentHistoryReader(args)
+        {
+            Reader = Fake(ran, statement => statement.Id switch
+            {
+                "history" => new(statement.Columns, [.. rows.Select(row => HistoryRow(statement, row))], cut),
+                "activities" when !activity => new(statement.Columns, [], false),
+                _ => null
+            }),
+            TestService = () => (1, 4)
+        };
+        Task<LiveReaderSample> Read() => reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        bool Owns(LiveReaderSample sample, string key, params string[] instances)
+        {
+            var runs = sample.Tables.Single(table => table.Table == 0);
+            var steps = sample.Tables.Single(table => table.Table == 1);
+            return runs.Rows.Count == 1 && runs.Rows[0].Cells[6].Text == job + ":" + key
+                && steps.Rows.Select(row => row.Cells[9].Text).SequenceEqual(instances)
+                && steps.Rows.All(row => row.Cells[11].Text == job + ":" + key);
+        }
+        static bool Missing(LiveReaderSample sample) => sample.Tables[0].Rows.Count == 0 && sample.Tables[1].Rows.Count == 0;
+        check(Owns(await Read(), "12", "12"), "the current first step owns the uncompleted fixed run");
+        rows.AddRange([Row(Backup, 13, 1, 1, 9), Row(Backup, 14, 0, 1, 9), Row(Backup, 15, 1, 1, 9)]);
+        check(Owns(await Read(), "14", "14", "12", "13"), "the same-second successor cannot claim a retry after the original job outcome arrives");
+        ran.Clear();
+        reader.Apply(args with { Run = new(job, 15) });
+        check(Owns(reader.Recompute(Due())!, "15", "15"), "a recomputed fixed sample also emits both the run and its members");
+        reader.Apply(args);
+        check(Owns(reader.Recompute(Due())!, "14", "14", "12", "13") && ran.Count == 0,
+            "the observed step promotes by membership on a cached read without SQL");
+        reader.Apply(args with { Fixed = null });
+        var regular = reader.Recompute(Due())!;
+        check(regular.Tables[0].Rows.Count == 2 && regular.Tables[1].Rows.Count == 0,
+            "leaving fixed mode restores the list and preserves the viewer's canonical-only step lookup");
+        reader.Apply(args);
+        rows.RemoveAt(0);
+        check(Missing(await Read()) && Missing(reader.Recompute(Due())!), "a deleted step never follows its neighbour or a same-time run");
+        rows = [Row(Backup, 12, 0, 1, 9)];
+        check(Owns(await Read(), "12", "12"), "an outcome-only run remains available by its own instance");
+        cut = true;
+        var truncated = await Read();
+        check(Missing(truncated) && truncated.Tables[0].More == 1 && Missing(reader.Recompute(Due())!), "a cut read gives no fixed identity");
+        cut = false;
+        rows.Add(Row(Backup, 12, 1, 1, 9));
+        check(Missing(await Read()), "duplicate membership is ambiguous");
+        rows = [Row(Nightly, 12, 0, 1, 9)];
+        check(Missing(await Read()), "a reused instance on a different job does not match");
+        rows = [Row(Backup, 12, 1, 1, 8)];
+        check(Missing(await Read()), "a pre-restart orphan is not the running job");
+        activity = false;
+        check(Missing(await Read()), "without a readable active start the viewer's best-effort orphan group cannot establish fixed ownership");
+        activity = true;
+        rows = [Row(Backup, 12, 1, 1, 9), Row(Backup, 13, 0, 1, 9) with { Started = null }];
+        check(Missing(await Read()), "a missing outcome start cannot attach a previously observed step to that outcome");
+        rows = [.. Enumerable.Range(12, LiveCatalog.Current.Probes[AgentHistoryReader.ListProbe].Tables[1].RowCap + 1)
+            .Select(instance => Row(Backup, instance, 1, 1, 9))];
+        var tooMany = await Read();
+        check(Missing(tooMany) && tooMany.Tables[0].More == 1, "do not publish a fixed run whose members would be cut at the step cap");
+    }
+
     private static async Task ReaderAsync(Action<bool, string> check)
     {
         var spec = LiveCatalog.Current.Probes[AgentHistoryReader.ListProbe];
@@ -259,7 +334,8 @@ internal static class AgentHistoryChecks
         var failed = reader.Recompute(Due())!;
         var steps = failed.Tables[1].Rows.Select(Texts).ToList();
         check(ran.Count == 0 && failed.Tables[0].Rows.Count == 1 && failed.Tables[0].Rows[0].Cells[6].Text!.EndsWith(":5", StringComparison.Ordinal)
-            && steps.Select(row => row[0]).SequenceEqual(["0", "1", "2"]) && steps[0][1] == AgentHistoryReader.OutcomeStepName && steps[2][2] == "Failed" && steps[2][11] == "error"
+            && steps.Select(row => row[0]).SequenceEqual(["0", "1", "2"]) && steps[0][1] == AgentHistoryReader.OutcomeStepName && steps[2][2] == "Failed" && steps[2][12] == "error"
+            && steps.All(row => row[11] == Nightly + ":5")
             && steps[2][8].Length == (int)AgentCatalog.Current.Limit("gridMessageChars") && steps[2][8].EndsWith('…') && steps[2][9] == "4",
             "an outcome filter and a selected run regroup the last read via Recompute without SQL; the steps table lists the run's outcome row first, then its steps, messages cut to gridMessageChars: "
             + string.Join(", ", ran) + " | " + string.Join(" | ", steps.Select(row => string.Join(",", row))));

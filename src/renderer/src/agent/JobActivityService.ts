@@ -11,6 +11,8 @@ import type { AgentSchedulesModel } from '../../../shared/actions/agent-schedule
 import { agentBulkText, attachPlan, ownerPlan, ownerUnavailable, type BulkJobPlan } from '../../../shared/agent/bulk'
 import { categoryPlan, categoryUnavailable, jobCategoriesDescribe, jobCategoryText, type AgentJobCategory } from '../../../shared/agent/categories'
 import { agentLimits } from '../../../shared/agent/catalog'
+import { agentHistoryProbe, agentHistorySource, type HistoryRunKey } from '../../../shared/agent/history'
+import { fixedJobHistoryArgs, jobHistoryArgs, sameRun } from '../../../shared/agent/job-history'
 import { environmentPreset } from '../../../shared/environments'
 import { agentSeesAllJobs, type AgentProfileState } from '../../../shared/agent/profile'
 import {
@@ -93,6 +95,16 @@ export interface ScheduleForm extends BulkFormBase { readonly verb: 'attachSched
 export interface CategoryForm extends BulkFormBase { readonly verb: 'changeCategory'; readonly category: string; readonly categories?: readonly AgentJobCategory[] }
 export type BulkForm = OwnerForm | ScheduleForm | CategoryForm
 
+/** Only identity survives hiding the drawer. An inspected run never follows a different occurrence. */
+export interface ExpandedJob {
+  readonly id: string
+  readonly name: string
+  readonly current?: boolean
+  readonly revision?: number
+  readonly run?: HistoryRunKey
+  readonly step?: number
+}
+
 export interface JobActivityState {
   readonly id: string
   readonly connectionId?: string
@@ -107,8 +119,8 @@ export interface JobActivityState {
   readonly view: AgentJobView
   readonly text: string
   readonly columnFilters: readonly AgentJobColumnFilter[]
-  /** The job whose last run shows below the grid (the rethink's chevron), by id, with its name for the panel's title. */
-  readonly expanded?: { readonly id: string; readonly name: string }
+  /** The job inspected below the grid, independent of the bulk selection. */
+  readonly expanded?: ExpandedJob
   /** The expanded job changed and no list sample has come since: the last run table is still another job's (or none). */
   readonly lastRunPending?: boolean
   readonly selected: readonly SelectedJob[]
@@ -135,7 +147,7 @@ export interface JobActivityServiceOptions extends CustomDocumentTargetOptions {
   readonly explorer?: Pick<ExplorerService, 'agentMenuNode'>
   /** The long-run registry: a start, stop or restart of Agent ending on a monitor's connection reads it again at once (AG-10). */
   readonly longRuns?: AgentLongRunSource
-  readonly api: Pick<VariaApi, 'executeObjectAction' | 'describeObject'> & Partial<Pick<VariaApi, 'agentHistoryMessage' | 'writeClipboardText' | 'agentProfile'>>
+  readonly api: Pick<VariaApi, 'executeObjectAction' | 'describeObject'> & Partial<Pick<VariaApi, 'agentHistoryMessage' | 'cancelObjectActions' | 'writeClipboardText' | 'agentProfile'>>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe'>
   readonly panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>
   readonly groups?: Pick<EditorGroupService, 'getSnapshot' | 'subscribe'>
@@ -329,14 +341,18 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       for (const sample of tick.samples) {
         if (sample.probe === agentJobsProbe) {
           // A real read only: a resorted sample re-sends the rows held from before the expand change.
-          if (!sample.resorted && this.get(state.id)?.lastRunPending) patch = { ...patch, lastRunPending: false }
+          const argsState = handle.argsState?.(agentJobsProbe)
+          if (!sample.resorted && this.get(state.id)?.lastRunPending && (!argsState || argsState.appliedSeq === argsState.seq)
+            && (!sample.tables || sample.tables.some(table => table.table === 1))
+            && !tick.errors?.some(error => error.probe === agentJobsProbe && (!error.tables || error.tables.includes(1)))) {
+            patch = { ...patch, lastRunPending: false }
+          }
           if (sample.metrics) patch = { ...patch, counts: [...sample.metrics] }
           const facets = sample.tables?.find(table => table.table === 0)?.facets
           if (facets?.length) patch = { ...patch, facets: { ...this.get(state.id)?.facets, ...patch.facets, ...Object.fromEntries(facets.map(facet => [facet.column, facet])) } }
           const nextSeq = (this.listSampleSeq.get(state.id) ?? 0) + 1
           this.listSampleSeq.set(state.id, nextSeq)
           const currentState = this.get(state.id)
-          const argsState = handle.argsState?.(agentJobsProbe)
           const requiredPendingSeq = this.listFilteredRequiredSeq.get(state.id) ?? 0
           const argsAppliedForPending = argsState === undefined || argsState.appliedSeq >= requiredPendingSeq
           if (currentState && activeFilters(currentState) === 0 && !sample.resorted && argsAppliedForPending) {
@@ -382,7 +398,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
           connectionId, targetId,
           ...(connection?.targetId ? { connectionTargetId: connection.targetId } : {}),
           ...(connection ? { server: connection.server } : {}),
-          profile: undefined, selected: [], overCap: false, form: undefined
+          profile: undefined, selected: [], overCap: false, form: undefined, lastRunPending: !!state.expanded
         })
         if (!connectionId) this.cancelUnfilteredWaiters(state.id)
         else void this.ensureProfile(state.id)
@@ -474,6 +490,37 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const requiredSeq = this.handles.get(id)?.argsState?.(agentJobsProbe).seq ?? 0
     this.listFilteredRequiredSeq.set(id, requiredSeq)
   }
+  /** An explicit activity link must not toggle an already visible job closed. */
+  viewRunActivity(connectionId: string, jobId: string, jobName: string): void {
+    const id = this.open(connectionId)
+    this.setState(id, { expanded: { id: jobId.toLowerCase(), name: jobName, current: true, revision: (this.get(id)?.expanded?.revision ?? 0) + 1 } })
+  }
+
+  showRun(id: string, current: boolean): void {
+    const job = this.get(id)?.expanded
+    if (job) this.patch(id, { expanded: { id: job.id, name: job.name, current, revision: (job.revision ?? 0) + 1 } })
+  }
+
+  inspectRun(id: string, job: ExpandedJob, run: HistoryRunKey, step?: number): void {
+    if (this.get(id)?.expanded !== job || run.job !== job.id || (sameRun(job.run, run) && job.step === step)) return
+    this.patch(id, { expanded: { ...job, run, step } })
+  }
+
+  drawerOwner(id: string) {
+    return documentOwner(id, this.options.documents, this.options.panes, this.options.groups)
+  }
+
+  /** Only a visible drawer can request history. The jobs list already supplies the latest finished run. */
+  openRunPreview(id: string, jobId: string, requested?: HistoryRunKey): LiveHandle | undefined {
+    const owner = this.drawerOwner(id), state = this.get(id)
+    if (!state?.connectionId || !this.live(id) || state.expanded?.id !== jobId || !owner.visible() || (requested && requested.job !== jobId)) return
+    return this.options.live.open({
+      connectionId: state.connectionId, source: agentHistorySource,
+      args: requested ? fixedJobHistoryArgs(requested) : jobHistoryArgs(jobId),
+      probes: [{ probe: agentHistoryProbe, intervalMs: liveProbes[agentHistoryProbe].intervalMs.default }]
+    }, { ...owner, key: 'agent-run-preview:' + id, connectionId: () => this.live(id) && owner.connectionId?.() === state.connectionId ? state.connectionId : undefined })
+  }
+
   /** The chevron: show (or, for the job shown, hide) a job's last run below the grid. */
   toggleExpanded(id: string, job: { readonly id: string; readonly name: string } | undefined): void {
     const state = this.get(id)
@@ -1242,14 +1289,16 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   refresh(id: string): void { if (this.live(id)) this.handles.get(id)?.refresh() }
 
   /** Reads the full untruncated message for a step row in the Last Run drawer when the grid preview was cut. */
-  async readLastRunMessage(connectionId: string, jobId: string, instanceId: number, filter?: { readonly stepId?: number; readonly runDate?: number }): Promise<string | undefined> {
-    if (!this.options.api.agentHistoryMessage) return undefined
-    const result = await this.options.api.agentHistoryMessage({
-      connectionId, requestId: this.newId(), jobId, instanceId,
-      ...filter?.stepId !== undefined ? { stepId: filter.stepId } : {},
-      ...filter?.runDate !== undefined ? { runDate: filter.runDate } : {}
-    })
-    return result.ok ? result.value.message : undefined
+  async readLastRunMessage(connectionId: string, jobId: string, instanceId: number,
+    filter: { readonly stepId: number; readonly runDate: number }, signal: AbortSignal): Promise<string | undefined> {
+    if (!this.options.api.agentHistoryMessage || signal.aborted) return undefined
+    const requestId = this.newId()
+    const cancel = () => { void this.options.api.cancelObjectActions?.([requestId]).catch(onUnexpectedError) }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const result = await this.options.api.agentHistoryMessage({ connectionId, requestId, jobId, instanceId, ...filter })
+      return !signal.aborted && result.ok && !result.value.error ? result.value.message : undefined
+    } finally { signal.removeEventListener('abort', cancel) }
   }
 
   /** Copies text to the clipboard via Varia's preload bridge. */

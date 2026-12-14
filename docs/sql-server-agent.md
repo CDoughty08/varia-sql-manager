@@ -91,6 +91,15 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   shows the selected job's last run in a resizable split pane (`agent.jam.lastRunMessage`, persisted in localStorage) with the steps grid beside an inline step message preview (fetching full truncated messages via `agent.historyMessage`, with Copy, Open Job, and Log File Viewer shortcuts; `args.expand` reads the job outcome and step rows from the newest
   `lastRunRows` rows of `sp_help_jobhistory`; when that read stops inside the run, the panel says only its newest steps
   show, or that no finished run is among those rows; a job that left the list says so).
+  Switch between **Current run** and **Last run** in the same drawer. The drawer keeps the inspected run and selected step
+  through refresh and completion. Use **View current run** to follow a newer start. In Fleet, select one job and choose
+  **View run** to inspect its activity on the correct connection.
+
+  Once history identifies the run, **Open in tab** and **Open beside** are available from the drawer and Job Properties
+  History. A run tab is read-only. It keeps the selected step, ignores newer runs and never stops a job when closed.
+  When a job has no recorded history row yet, keep watching its activity. When the recorded row is unavailable or
+  history is incomplete, use the activity link to check the job. Hidden tabs release their detail data.
+
   Start, Stop, Enable and Disable act on the selected jobs (at most `startJobs`), one AG-2 request per job in turn with
   the job's identity from the list, and list one result line per job; Stop on that list sends no more. A login msdb
   refuses sees "No access to SQL Server Agent" with the roles that grant it; Change owner… and Attach schedule… (AG-3b)

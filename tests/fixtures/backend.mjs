@@ -2077,7 +2077,8 @@ const agentJobs = [
 const agentRuns = new Map()
 const agentOutcomes = { 0: 'Failed', 1: 'Succeeded', 3: 'Canceled' }
 const agentStamp = text => Number(text.replace(/\D/g, ''))
-const agentRunning = job => agentRuns.has(job.id)
+const comparingBackup = () => !!controlDirectory && existsSync(join(controlDirectory, 'agent-backup-running'))
+const agentRunning = job => agentRuns.has(job.id) || (job === agentJobs[1] && comparingBackup())
 /** Each list or watched sample moves a started run on; after two it ends (Succeeded, or Canceled when stopped). */
 function agentAdvance(probeName) {
   for (const [id, run] of agentRuns) {
@@ -2117,7 +2118,11 @@ function agentJobsSample(live, probe) {
   const jobs = storeResult({ columns: agentTextColumns(0), rows: agentJobs.filter(kept).map(row) }, 0)
   const expanded = agentJobs.find(job => job.id === live.args.expand?.toLowerCase())
   const outcome = expanded && (agentOutcomes[expanded.outcome] ?? 'Unknown'), runTone = expanded?.outcome === 0 ? 'error' : null
-  const runs = storeResult({ columns: agentTextColumns(1), rows: expanded ? [['2', '1', 'Step 1', outcome, expanded.lastRun, '00:00:02', 'Executed as user: sa.', runTone], ['1', '0', '(Job outcome)', outcome, expanded.lastRun, '00:00:02', 'The job finished.', runTone]] : [] }, 0)
+  const backup = expanded === agentJobs[1] && comparingBackup() && historyRuns().find(run => run.job === expanded.id && !run.inProgress)
+  const runs = storeResult({ columns: agentTextColumns(1), rows: backup ? [
+    ...backup.steps.map(step => [String(step.instance), String(step.id), step.name, agentOutcomes[step.outcome], backup.date, '00:00:01', step.message, null]),
+    [String(backup.instance), '0', '(Job outcome)', agentOutcomes[backup.outcome], backup.date, '00:00:02', backup.message, null]
+  ] : expanded ? [['2', '1', 'Step 1', outcome, expanded.lastRun, '00:00:02', 'Executed as user: sa.', runTone], ['1', '0', '(Job outcome)', outcome, expanded.lastRun, '00:00:02', 'The job finished.', runTone]] : [] }, 0)
   live.revisions.push(jobs.resultId, runs.resultId)
   const retired = live.revisions.length > 4 ? live.revisions.splice(0, live.revisions.length - 4) : []
   for (const resultId of retired) stored.delete(resultId)
@@ -2404,7 +2409,17 @@ const historyTones = { 0: 'error', 2: 'warning', 3: 'muted' }
 // the window counted back from this fixture's clock.
 const retentionClock = '2026-11-15 10:00:00'
 const retentionOn = () => !!controlDirectory && existsSync(join(controlDirectory, 'agent-history-retention'))
-const historyRuns = () => retentionOn() ? agentHistory.filter(run => run.job !== agentJobs[1].id) : agentHistory
+function historyRuns() {
+  if (!comparingBackup()) return retentionOn() ? agentHistory.filter(run => run.job !== agentJobs[1].id) : agentHistory
+  // One step is recorded before the outcome. The next sample can already include its successor.
+  const next = existsSync(join(controlDirectory, 'agent-backup-next'))
+  const job = agentJobs[1].id
+  const first = { job, instance: 18, date: '2026-11-16 01:00:00', inProgress: !next, outcome: 1, message: next ? 'Backup complete.' : '',
+    steps: [{ instance: 17, id: 1, name: 'Copy files', outcome: 1, message: 'Copied the original backup.' }] }
+  if (!next) return [first, ...agentHistory]
+  return [{ job, instance: 20, date: '2026-11-16 01:01:00', inProgress: true, message: '',
+    steps: [{ instance: 19, id: 1, name: 'Copy files', outcome: 1, message: 'Copied the next backup.' }] }, first, ...agentHistory]
+}
 const removedMessage = "History deleted: SQL Server Agent's history limits or a history purge removed this run from msdb. Its start and outcome are what Agent keeps as the job's last run."
 function removedRuns(args, named, text) {
   if (!retentionOn() || args.usual || args.step !== undefined) return []
@@ -2429,15 +2444,17 @@ function agentHistorySample(live, probe) {
     .sort((a, b) => b.date.localeCompare(a.date) || b.instance - a.instance)
   const jobName = id => agentJobs.find(job => job.id === id)?.name ?? id
   const key = run => `${run.job}:${runKey(run)}`
-  const removed = removedRuns(args, named, text)
+  const removed = args.fixed ? [] : removedRuns(args, named, text)
+  const matches = args.run ? agentHistory.filter(run => run.job === args.run.job.toLowerCase() && named(run) && (!run.inProgress || run.steps.length)
+    && (runKey(run) === args.run.instance || (args.fixed && !run.inProgress && run.steps.some(step => step.instance === args.run.instance)))) : []
+  const selected = args.fixed && matches.length !== 1 ? undefined : matches[0]
   const clip = text => text.length > agentLimits.gridMessageChars ? `${text.slice(0, agentLimits.gridMessageChars - 1)}…` : text
   const runRows = [
-    ...kept.map(run => ({ date: run.date, row: [run.date, jobName(run.job), run.inProgress ? 'In progress' : agentOutcomes[run.outcome], run.inProgress ? null : run.duration ?? '00:00:02', String(run.steps.length), clip(run.message), key(run), run.job.toUpperCase(), run.inProgress ? 'running' : historyTones[run.outcome] ?? null] })),
+    ...kept.filter(run => !args.fixed || selected === run).map(run => ({ date: run.date, row: [run.date, jobName(run.job), run.inProgress ? 'In progress' : agentOutcomes[run.outcome], run.inProgress ? null : run.duration ?? '00:00:02', String(run.steps.length), clip(run.message), key(run), run.job.toUpperCase(), run.inProgress ? 'running' : historyTones[run.outcome] ?? null] })),
     ...removed.map(job => ({ date: job.lastRun, row: [job.lastRun, job.name, `${agentOutcomes[job.outcome] ?? 'Unknown'} · history deleted`, '', '', removedMessage, `${job.id}:0`, job.id.toUpperCase(), null] }))
   ].sort((a, b) => b.date.localeCompare(a.date))
   const runs = storeResult({ columns: historyColumns(0), rows: runRows.map(item => item.row) }, 0)
-  const selected = args.run && agentHistory.find(run => run.job === args.run.job.toLowerCase() && (!run.inProgress || run.steps.length) && runKey(run) === args.run.instance && named(run))
-  const stepRow = (step, run) => [String(step.id), step.name, step.outcome === 2 ? 'Retry' : agentOutcomes[step.outcome], step.started ?? run.date, step.seconds !== undefined ? flowDuration(step.seconds) : '00:00:01', '0', '0', String(step.retries ?? 0), clip(step.message), String(step.instance), run.job.toUpperCase(), historyTones[step.outcome] ?? null]
+  const stepRow = (step, run) => [String(step.id), step.name, step.outcome === 2 ? 'Retry' : agentOutcomes[step.outcome], step.started ?? run.date, step.seconds !== undefined ? flowDuration(step.seconds) : '00:00:01', '0', '0', String(step.retries ?? 0), clip(step.message), String(step.instance), run.job.toUpperCase(), key(run), historyTones[step.outcome] ?? null]
   const outcomeRow = run => run.inProgress ? [] : [stepRow({ id: 0, name: '(Job outcome)', outcome: run.outcome, message: run.message, instance: run.instance, ...run.seconds !== undefined ? { seconds: run.seconds } : {} }, run)]
   const steps = storeResult({ columns: historyColumns(1), rows: selected ? [...outcomeRow(selected), ...selected.steps.map(step => stepRow(step, selected))] : [] }, 0)
   const jobs = storeResult({ columns: historyColumns(2), rows: [...agentJobs].sort((a, b) => a.name.localeCompare(b.name)).map(job => [job.id.toUpperCase(), job.name, 'sa', agentRunning(job) ? 'Yes' : 'No', job.enabled ? 'Yes' : 'No']) }, 0)

@@ -7,8 +7,9 @@ using Varia.Backend.Live;
 namespace Varia.Backend.Agent;
 
 /// <summary>agent.history's args (src/shared/agent/history.ts agentHistoryArgsSchema): the checked jobs (null: every job; empty: none), the date
-/// window in days, a run outcome, a text (job, step or message), a step id, the selected run and, for the job document's History (AG-6d), whether to add the one checked job's usual durations.</summary>
-internal sealed record AgentHistoryLiveArgs(string[]? Jobs = null, int? Days = null, string? Outcome = null, string? Text = null, int? Step = null, AgentHistoryRunDto? Run = null, bool? Usual = null);
+/// window in days, a run outcome, a text (job, step or message), a step id, the selected run, whether to add one job's usual durations,
+/// and whether to restrict both detail tables to the exact run owning the requested row.</summary>
+internal sealed record AgentHistoryLiveArgs(string[]? Jobs = null, int? Days = null, string? Outcome = null, string? Text = null, int? Step = null, AgentHistoryRunDto? Run = null, bool? Usual = null, bool? Fixed = null);
 internal sealed record AgentHistoryRunDto(string? Job, int Instance);
 
 /// <summary>Checks agent.history's args as main's schema does.</summary>
@@ -30,6 +31,10 @@ internal static class AgentHistoryArgs
         if (args.Step is { } step && (step < 0 || step > MaxStep)) throw Invalid("The step is 0 to " + MaxStep + ".");
         if (args.Run is { } run && (!IsUuid(run.Job) || run.Instance < 1)) throw Invalid("The run names a job id and an instance.");
         if (args.Usual is { } usual && (!usual || args.Jobs is not { Length: 1 })) throw Invalid("Usual durations are read for one checked job.");
+        if (args.Fixed is { } fixedRun && (!fixedRun || args.Jobs is not [var job] || args.Run is null
+            || !string.Equals(job, args.Run.Job, StringComparison.OrdinalIgnoreCase) || args.Days is not null
+            || args.Outcome is not null || args.Text is not null || args.Step is not null))
+            throw Invalid("A fixed run requires one matching job and history instance without filters.");
         return args;
     }
 
@@ -265,7 +270,8 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
                 caps = (Long(read.Value(read.Rows[0], "jobhistory_max_rows")), Long(read.Value(read.Rows[0], "jobhistory_max_rows_per_job")));
         }
         var key = ReadKey(now);
-        var canReuse = !forceRefresh && reuseTicks < FullRereadEveryTicks - 1
+        // An idle job's last-run timestamp cannot prove that the rows for a fixed run are still present.
+        var canReuse = !forceRefresh && now.Fixed != true && reuseTicks < FullRereadEveryTicks - 1
             && prev is { Rows: not null, Runs: not null, HistoryError: null, Label: AgentOrphanLabel.Unknown }
             && prev.Key == key;
         if (canReuse && (checkedJobs is null || checkedJobs.Count > 0) && AllUnchanged(checkedJobs, prev!.Jobs, jobs))
@@ -421,6 +427,17 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
             return new(null, [new(0, []), new(1, []), jobsTable, new(3, [])], errors, Status: Status(read));
         }
         var maxChars = (int)catalog.Limit("gridMessageChars");
+        if (now.Fixed == true)
+        {
+            var match = !read.Truncated && now.Run is { } selected && Guid.TryParse(selected.Job, out var jobId) && names.ContainsKey(jobId)
+                ? FixedRun(runs, jobId, selected.Instance, read.States.GetValueOrDefault(jobId)?.Start) : null;
+            var cut = read.Truncated || match is not null && match.Rows.Count() > LiveCatalog.Current.Probes[ListProbe].Tables[1].RowCap;
+            if (cut) match = null;
+            return new(null, [
+                new(0, match is null ? [] : [RunRow(match, names, maxChars)], cut ? 1 : 0),
+                new(1, StepsFor(match, maxChars)), jobsTable, new(3, now.Usual == true ? UsualRows(runs) : [])
+            ], errors, Status: Status(read));
+        }
         // The runs and (not for the job document's History) the removed last runs that pass the filters, newest first.
         var removed = now.Usual == true ? [] : Removed(read, now.Days is not null, since).Where(job => PassesRemoved(job, now)).ToList();
         var kept = runs.Where(run => Passes(run, now, since, names.GetValueOrDefault(run.Job))).Select(run => (Started: run.Started, Key: (long)run.Key, Row: (Func<LiveRow>)(() => RunRow(run, names, maxChars))))
@@ -480,6 +497,9 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
 
     private LiveReaderSample BuildRecompute(Read read, AgentHistoryLiveArgs now, AgentHistoryLiveArgs? previous)
     {
+        // The key can change from a step to its outcome. Never combine a new steps table with a previous runs table,
+        // including on return to the regular history list.
+        if (now.Fixed == true || previous?.Fixed == true) return Build(read, now);
         var runs = read.Runs!;
         var maxChars = (int)catalog.Limit("gridMessageChars");
         var steps = StepsFor(runs, now.Run, maxChars);
@@ -502,10 +522,42 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     private static bool SameRunFilters(AgentHistoryLiveArgs a, AgentHistoryLiveArgs b) =>
         a.Outcome == b.Outcome && a.Text == b.Text && a.Step == b.Step;
 
+    // A run initially takes its first step's key. Once the outcome arrives, only membership of that exact
+    // instance in one grouped run may promote it. A crash gap has no trustworthy outcome or current start.
+    private static AgentHistoryRun? FixedRun(List<AgentHistoryRun> runs, Guid job, int instance, DateTime? currentStart)
+    {
+        AgentHistoryRun? match = null;
+        var seen = new HashSet<int>();
+        foreach (var run in runs)
+        {
+            if (run.Job != job) continue;
+            foreach (var row in run.Rows)
+            {
+                if (row.Job != job || row.Instance <= 0 || !seen.Add(row.Instance)) return null;
+                if (row.Instance == instance) match = run;
+            }
+        }
+        if (match is null || match.BeforeRead) return null;
+        // The ordinary viewer groups rows with missing timestamps permissively. An absent boundary cannot prove that
+        // an orphaned step belongs to this running job, or that a later outcome owns a previously observed step.
+        if (match.Outcome is { } outcome && outcome.Instance == instance) return match;
+        if (match.Steps.Any(row => row.Started is null)) return null;
+        if (match.Outcome is not null) return match.Outcome.Started is null ? null : match;
+        return currentStart is not null && match.OutcomeId == "inProgress" && match.Key == instance ? match : null;
+    }
+
     private List<LiveRow> StepsFor(List<AgentHistoryRun> runs, AgentHistoryRunDto? selected, int maxChars) =>
-        selected is not null && Guid.TryParse(selected.Job, out var job) && runs.FirstOrDefault(run => run.Job == job && run.Key == selected.Instance) is { } chosen
-            ? [.. chosen.Rows.Select(row => StepRow(row, maxChars))]
-            : [];
+        StepsFor(selected is not null && Guid.TryParse(selected.Job, out var job)
+            ? runs.FirstOrDefault(run => run.Job == job && run.Key == selected.Instance) : null, maxChars);
+
+    private List<LiveRow> StepsFor(AgentHistoryRun? chosen, int maxChars)
+    {
+        if (chosen is null) return [];
+        var key = RunKey(chosen);
+        return [.. chosen.Rows.Select(row => StepRow(row, key, maxChars))];
+    }
+
+    private static string RunKey(AgentHistoryRun run) => run.Job.ToString("D") + ":" + run.Key.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>How many of the newest succeeded runs the usual durations come from (docs/agent-ui-rethink.md, "usual 18 min").</summary>
     public const int UsualRuns = 10;
@@ -583,17 +635,17 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
         return new LiveRow([
             Time(run.Started), LiveCell.Of(names.TryGetValue(run.Job, out var name) ? name : run.Job.ToString("D")), LiveCell.Of(label),
             duration is { } seconds ? new LiveCell(seconds, AgentJobsReader.Duration(seconds)) : LiveCell.Null, LiveCell.Of((long)run.Steps.Count), LiveCell.Of(Cut(message, maxChars)),
-            LiveCell.Of(run.Job.ToString("D") + ":" + run.Key.ToString(CultureInfo.InvariantCulture)), LiveCell.Of(run.Job), tone is null ? LiveCell.Null : LiveCell.Of(tone)
+            LiveCell.Of(RunKey(run)), LiveCell.Of(run.Job), tone is null ? LiveCell.Null : LiveCell.Of(tone)
         ]);
     }
 
-    private LiveRow StepRow(AgentHistoryRow row, int maxChars)
+    private LiveRow StepRow(AgentHistoryRow row, string runKey, int maxChars)
     {
         var duration = AgentJobsReader.DecodeDuration(row.Duration);
         return new LiveRow([
             LiveCell.Of((long)row.Step), LiveCell.Of(row.Step == 0 ? OutcomeStepName : row.StepName), LiveCell.Of(Label(catalog.RunStatuses, row.Status) ?? row.Status.ToString(CultureInfo.InvariantCulture)),
             Time(row.Started), duration is { } seconds ? new LiveCell(seconds, AgentJobsReader.Duration(seconds)) : LiveCell.Null, LiveCell.Of((long?)row.Severity), LiveCell.Of((long?)row.MessageId),
-            LiveCell.Of((long?)row.Retries), LiveCell.Of(Cut(row.Message, maxChars)), LiveCell.Of((long)row.Instance), LiveCell.Of(row.Job),
+            LiveCell.Of((long?)row.Retries), LiveCell.Of(Cut(row.Message, maxChars)), LiveCell.Of((long)row.Instance), LiveCell.Of(row.Job), LiveCell.Of(runKey),
             catalog.RunStatusTones.TryGetValue(row.Status, out var tone) ? LiveCell.Of(tone) : LiveCell.Null
         ]);
     }

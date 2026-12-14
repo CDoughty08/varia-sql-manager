@@ -15,6 +15,11 @@ export function jobHistoryArgs(jobId: string, options: { readonly failedOnly?: b
   }
 }
 
+/** Request one exact run, including the outcome that owns a step observed while it was running. */
+export function fixedJobHistoryArgs(run: HistoryRunKey): AgentHistoryArgs {
+  return { ...jobHistoryArgs(run.job, { run }), fixed: true }
+}
+
 /** SSMS's duration text (HH:MM:SS, hours past 99 as they come) as seconds; undefined for anything else. */
 export function durationSeconds(text: string | undefined): number | undefined {
   const match = /^(\d{2,}):([0-5]\d):([0-5]\d)$/.exec(text?.trim() ?? '')

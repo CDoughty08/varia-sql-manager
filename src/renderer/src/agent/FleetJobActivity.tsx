@@ -679,6 +679,15 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           onClick={() => { if (singleSelected) handleActivate(singleSelected) }}>
           <Icon name="go-to-file" />Open Job
         </button>
+        <button type="button" className="activity-tool" disabled={!singleSelected}
+          title="Inspect current or last run in Job Activity Monitor"
+          onClick={() => {
+            if (!singleSelected) return
+            try { workbench.jobActivity.viewRunActivity(singleSelected.connectionId, singleSelected.jobId, singleSelected.name) }
+            catch (error) { workbench.commands.reportError(error instanceof Error ? error.message : 'Could not open job activity.') }
+          }}>
+          <Icon name="agent-activity" />View run
+        </button>
         <button type="button" className="activity-tool" disabled={!singleServerGroup}
           title={singleServerGroup ? `Open Log File Viewer on ${singleServerGroup.serverLabel}` : 'Select jobs from one server to view history'}
           onClick={openSelectedHistory}>

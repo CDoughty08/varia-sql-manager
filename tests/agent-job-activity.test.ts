@@ -624,6 +624,7 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
 describe('JobActivityMonitor UI (AP-3)', () => {
   it('renders 4 KPI tiles without duplicate View chips, a single grouped toolbar with portal menus, and a split Last Run drawer', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))
@@ -679,7 +680,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     // and Open Job / Log File Viewer open directly on state.expanded.
     await act(async () => { grid.select([row(nightly, 'Nightly')]); await settled() })
     const cutMessage = 'X'.repeat(agentLimits.gridMessageChars - 1) + '…'
-    const fullMessage = 'Full untruncated SQL Agent step failure message.'
+    const fullMessage = cutMessage.slice(0, -1) + 'Full untruncated SQL Agent step failure message.'
     fixture.api.agentHistoryMessage.mockResolvedValue({ ok: true, value: { message: fullMessage, elapsedMs: 1 } })
     const lastRunTable = {
       handle: {
@@ -768,6 +769,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
 
   it('clears LastRunDrawer rows and preview on a direct expanded job switch while lastRunPending is true', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))

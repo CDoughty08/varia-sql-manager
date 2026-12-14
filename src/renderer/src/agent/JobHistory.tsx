@@ -210,6 +210,17 @@ function RunningView({ state, model, rows, known, usual, service }: {
 /** The selected run: when and how long, who started it, its outcome, its steps, and the chosen step's whole message. */
 function RunDetail({ state, model, run, service }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly run: JobHistoryRun; readonly service: JobDocumentService }) {
   const history = service.history
+  const { agentRuns, documents, commands } = useWorkbench()
+  const connection = documents.get(state.id)?.connectionId
+  const valid = () => history.connected(state.id) && sameRun(run.key, history.get(state.id)?.selected)
+    && documents.get(state.id)?.connectionId === connection
+  const open = (beside: boolean) => {
+    if (!connection || !model.job || !valid()) return
+    try {
+      if (beside) agentRuns.openBeside(state.id, connection, run.key, model.job.name, valid, view.step)
+      else agentRuns.open(connection, run.key, model.job.name, view.step)
+    } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Could not open this run.') }
+  }
   const view = history.get(state.id)!
   // Rows read for another run (the one picked before) never describe this one.
   const rows = view.stepsFor === historyRunKeyText(run.key) ? view.steps : []
@@ -231,6 +242,8 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
           {by && <span className="field-note">· {by}</span>}
         </div>
         <div className="agent-job-history-actions">
+          <button type="button" className="link-button" disabled={!connection || !valid()} onClick={() => open(false)}>Open in tab</button>
+          <button type="button" className="link-button" disabled={!connection || !valid()} onClick={() => open(true)}>Open beside</button>
           <button type="button" className="link-button" onClick={() => service.showRunInFlow(state.id, run.key)}><Icon name="type-hierarchy" />Show in Flow</button>
           {current && <>
             <button type="button" onClick={() => service.editStep(state.id, `s${current.id}`)}><Icon name="edit" />Edit step {current.id}</button>

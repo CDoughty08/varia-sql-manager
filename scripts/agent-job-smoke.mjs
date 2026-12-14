@@ -89,6 +89,19 @@ try {
   expect((await calls('live.subscribe')).find(call => call.source === 'agent.history')).toMatchObject({ args: { jobs: ['a1b2c3d4-0000-4000-8000-000000000001'], usual: true } })
   await expect(history.getByRole('region', { name: 'Step 2 message', exact: true })).toContainText('Violation of PRIMARY KEY constraint.')
   await expect(history.getByRole('table', { name: 'Steps of the selected run', exact: true })).toContainText('Truncate')
+  // Opening from a selected, successful step of the failed run must preserve that exact step.
+  await history.getByRole('button', { name: '1 · Truncate', exact: true }).click()
+  await history.getByRole('button', { name: 'Open in tab', exact: true }).click()
+  const fixedNightly = documentFrame(page, 'Nightly')
+  await expect(fixedNightly).toContainText('Run #12')
+  await expect(liveGrid(fixedNightly, 'Run steps').locator(gridPart.cell, { hasText: /^Truncate$/ })).toBeVisible()
+  await expect(fixedNightly.getByRole('region', { name: 'Step 1 message', exact: true })).toContainText('The step succeeded.')
+  const nightlyId = 'a1b2c3d4-0000-4000-8000-000000000001'
+  expect((await calls('live.subscribe')).filter(call => call.source === 'agent.history').at(-1))
+    .toMatchObject({ args: { jobs: [nightlyId], run: { job: nightlyId, instance: 12 }, fixed: true } })
+  await closeDocumentButton(page, 'Nightly · 2026-11-15 02:30:00 · #12 - server-a').click()
+  await expect(history.getByRole('button', { name: '1 · Truncate', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await history.getByRole('button', { name: '2 · Load', exact: true }).click()
   await history.getByRole('button', { name: 'SSIS execution 48213', exact: true }).click()
   // The server's Integration Services document opens at that run's page.
   await expect(documentTab(page, 'Operations - server-a')).toHaveAttribute('aria-selected', 'true')

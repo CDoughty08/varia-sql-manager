@@ -2152,6 +2152,13 @@ is accepted only by main's test schemas (`ResultsPortHost` with `testSources`, u
 `VARIA_BACKEND_TEST_HOOKS=1`. Both methods are port methods (`PortMethods`), reachable only through the results port; a
 backend whose HELLO lacks either is refused.
 
+For a fixed SQL Server Agent run, `agent.history` takes `{ jobs: [job], run: { job, instance }, fixed: true }`
+with optional `usual: true` and no filters. The two job GUIDs must match. Full and recomputed samples return
+the single owning run in table 0 and its rows in table 1, including the requested history instance. The hidden
+`stepRunKey` on every member equals `runKey`. When an outcome arrives its instance becomes the run key and the
+original step stays in that sample. Missing, ambiguous or truncated membership leaves both tables empty. Check
+the argument revision and both tables from the same sample before adopting an outcome key.
+
 **Request** (strict at every level; the backend checks the same rules against the same catalogue):
 
 ```ts

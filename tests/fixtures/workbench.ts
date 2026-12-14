@@ -110,6 +110,7 @@ import { documentOwner, mainWindowPage } from '../../src/renderer/src/live/LiveS
 import { fakeLiveViews } from './live-views'
 import { SsisOperationsService } from '../../src/renderer/src/ssis/SsisOperationsService'
 import { JobActivityService } from '../../src/renderer/src/agent/JobActivityService'
+import { AgentRunService } from '../../src/renderer/src/agent/AgentRunService'
 import { FleetJobActivityService } from '../../src/renderer/src/agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../../src/renderer/src/agent/SuspendSnapshotService'
 import { upsertSnapshot, type SuspendSnapshot } from '../../src/shared/agent/suspend-snapshot'
@@ -553,6 +554,11 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const agentJobs = new AgentJobStatusService({ api, live, connections })
   const suspendSnapshots = new SuspendSnapshotService(api)
   const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt), categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
+  const agentRuns = new AgentRunService({
+    api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
+    notify: toast => { notifications.notify(toast) },
+    viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
+  })
   const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt) })
   const jobDocuments = new JobDocumentService({ api, documents, files, connections, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }, ...(options.timers ? { timers: options.timers } : {}) })
   const agentObjectOptions = { api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
@@ -774,6 +780,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     operations,
     jobHistory,
     jobActivity,
+    agentRuns,
     fleetJobActivity,
     suspendSnapshots,
     logViewer,
@@ -899,6 +906,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     operations.dispose()
     ssisPlaces.dispose()
     jobHistory.dispose()
+    agentRuns.dispose()
     jobActivity.dispose()
     fleetJobActivity.dispose()
     suspendSnapshots.dispose()
@@ -1002,6 +1010,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     operations,
     jobHistory,
     jobActivity,
+    agentRuns,
     fleetJobActivity,
     suspendSnapshots,
     jobDocuments,

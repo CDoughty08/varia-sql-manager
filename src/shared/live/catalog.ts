@@ -212,7 +212,7 @@ export const liveSources: { readonly [S in LiveSourceId]: LiveSourceSpec } = {
   },
   'agent.history': {
     id: 'agent.history', label: 'SQL Server Agent job history', scope: 'server', testOnly: false, probes: ['agent.history.list'], hidden: 'pause',
-    description: `SQL Server Agent's job history as the login may see it (docs/sql-server-agent.md, Log File Viewer), read on the server pool (" - Activity Monitor": READ UNCOMMITTED, LOCK_TIMEOUT 1000, DEADLOCK_PRIORITY LOW) opened in master, through msdb's own procedures (AgentReader, linted by AgentSql.LintRead), so every Agent role reads the history msdb shows it. The Log File Viewer opens one view per document; hidden views pause. Args: the checked jobs (jobs; absent every job, empty none), the date window in days, a run outcome, a message text, a step id, and the selected run whose steps the second table lists (run); the job document's History (AG-6d) checks its one job and asks for its usual durations (usual).`
+    description: `SQL Server Agent's job history as the login may see it (docs/sql-server-agent.md, Log File Viewer), read on the server pool (" - Activity Monitor": READ UNCOMMITTED, LOCK_TIMEOUT 1000, DEADLOCK_PRIORITY LOW) opened in master, through msdb's own procedures (AgentReader, linted by AgentSql.LintRead), so every Agent role reads the history msdb shows it. The Log File Viewer opens one view per document; hidden views pause. Args: the checked jobs (jobs; absent every job, empty none), the date window in days, a run outcome, a message text, a step id, and the selected run whose steps the second table lists (run); the job document's History (AG-6d) checks its one job and asks for its usual durations (usual). With fixed set to true, one checked job and an observed run instance are required, without filters. Both full and recomputed samples return only the exact run and its members together. Each step's hidden stepRunKey names that run, including after its outcome arrives. An ambiguous, missing or cut match leaves both tables empty.`
   },
   'agent.errorLog': {
     id: 'agent.errorLog', label: 'SQL Server Agent error logs', scope: 'server', testOnly: false, probes: ['agent.errorLog.read'], hidden: 'pause',
@@ -442,7 +442,8 @@ export const liveProbes: { readonly [P in LiveProbeId]: LiveProbeSpec } = {
           { id: 'stepId', name: 'Step ID', dataType: 'int' }, { id: 'stepName', name: 'Step Name', dataType: 'nvarchar' }, { id: 'stepOutcome', name: 'Outcome', dataType: 'nvarchar' },
           { id: 'stepStarted', name: 'Started', dataType: 'datetime2' }, { id: 'stepDuration', name: 'Duration', dataType: 'nvarchar' }, { id: 'stepSeverity', name: 'Sql Severity', dataType: 'int' },
           { id: 'stepMessageId', name: 'Sql Message ID', dataType: 'int' }, { id: 'stepRetries', name: 'Retries Attempted', dataType: 'int' }, { id: 'stepMessage', name: 'Message', dataType: 'nvarchar' },
-          { id: 'stepInstance', name: 'Instance', dataType: 'int' }, { id: 'stepJobId', name: 'Job ID', dataType: 'uniqueidentifier' }, { ...toneColumn, id: 'stepTone' }
+          { id: 'stepInstance', name: 'Instance', dataType: 'int' }, { id: 'stepJobId', name: 'Job ID', dataType: 'uniqueidentifier' },
+          { id: 'stepRunKey', name: 'Owning run', dataType: 'nvarchar', role: 'hidden' }, { ...toneColumn, id: 'stepTone' }
         ]
       },
       {
