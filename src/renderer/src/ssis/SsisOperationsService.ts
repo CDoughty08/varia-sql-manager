@@ -302,7 +302,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly generations = new Map<string, number>()
   private readonly pausedPlaces = new Set<string>()
   private readonly previews = new Map<string, Map<number, SsisExecutionPlace>>()
-  private readonly intent = new Map<string, { table?: object; key?: string; pendingRow?: number }>()
+  private readonly intent = new Map<string, { table?: object; key?: string; pending?: { row: number; delay: number } }>()
   private readonly choices = new Map<string, number>()
   private readonly selectionTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly savedGrids = new Map<string, SsisRunState['grids']>()
@@ -676,7 +676,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   }
 
   /** Capture a user gesture, never a grid's automatic first cell or replacement after a swap. */
-  choosePreview(id: string, open = true): void {
+  choosePreview(id: string, gesture: 'keyboard' | 'click' | 'context' = 'keyboard'): void {
     this.protect(id)
     const entry = this.grids.get(id)
     const table = entry?.grid.getSnapshot().table
@@ -691,12 +691,14 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       if (this.grids.get(id) !== entry || this.choices.get(id) !== serial || entry.grid.getSnapshot().table !== table) return
       const guard = this.intent.get(id)
       if (!guard || guard.table !== table) return
-      if (open && this.get(id)?.preset === 'executions') guard.pendingRow = entry.grid.getSnapshot().selection?.active.row
+      const row = entry.grid.getSnapshot().selection?.active.row
+      if (row !== undefined && gesture !== 'context' && this.get(id)?.preset === 'executions')
+        guard.pending = { row, delay: gesture === 'click' ? 90 : 350 }
       this.selectionChanged(id)
     }, 0))
   }
 
-  private schedulePreview(id: string, expected: string): void {
+  private schedulePreview(id: string, expected: string, delay: number): void {
     const entry = this.grids.get(id)
     const serial = this.choices.get(id)
     if (!entry || !serial) return
@@ -708,7 +710,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         if (target && String(target.executionId) === expected && this.choices.get(id) === serial && this.grids.get(id) === entry && this.get(id)?.preset === 'executions')
           this.preview(id, target.executionId)
       }).catch(onUnexpectedError)
-    }, 350))
+    }, delay))
   }
 
   preview(id: string, executionId: number, manual = true): void {
@@ -771,12 +773,16 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (place) this.releaseRun(place.key)
   }
 
-  private detachPreview(id: string): void {
+  private cancelPreviewChoice(id: string): void {
     this.choices.set(id, (this.choices.get(id) ?? 0) + 1)
     clearTimeout(this.selectionTimers.get(id))
     this.selectionTimers.delete(id)
     const gesture = this.intent.get(id)
-    if (gesture) gesture.pendingRow = undefined
+    if (gesture) gesture.pending = undefined
+  }
+
+  private detachPreview(id: string): void {
+    this.cancelPreviewChoice(id)
     const place = this.get(id)?.preview
     if (!place) return
     this.protect(id)
@@ -843,11 +849,20 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       }
       return
     }
+    let preview: SsisExecutionPlace | undefined
     if (target.kind === 'execution' && state.connectionId && this.live(id)) {
       const owner = this.fixedOwner(state.connectionId, target.executionId)
       if (owner) { this.options.documents.activate(owner.id); return }
+      // A new history entry can take ownership of the preview itself, including its in-flight read,
+      // grid state, filters and live stream. Back and Forward keep their own places.
+      if (state.preview?.executionId === target.executionId) {
+        const read = this.options.places.run(state.preview.key)
+        if (read?.connectionId === state.connectionId && read.generation === this.generations.get(id)
+          && read.executionId === target.executionId && !read.error && !read.gone
+          && (read.model ? read.model.overview.id === target.executionId : read.loading)) preview = state.preview
+      }
     }
-    const { trail } = pushPlace(state.trail, target, this.newId())
+    const { trail } = pushPlace(state.trail, preview ?? target, preview?.key ?? this.newId())
     if (trail === state.trail) { this.show(id); return }
     this.moved(id, trail)
   }
@@ -915,9 +930,17 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (!state) return
     this.clearPendingLastRun(id)
     this.protect(id)
-    if (state.preview) this.detachPreview(id)
+    const openingPreview = state.preview && currentPlace(trail).key === state.preview.key
+    if (state.preview) {
+      this.cancelPreviewChoice(id)
+      if (openingPreview) this.previews.get(id)?.delete(state.preview.executionId)
+    }
+    if (!openingPreview) this.closeLiveExecution(id)
     const before = state.trail.places.map(place => place.key)
-    this.patch(id, { trail, notice: undefined, confirm: undefined, liveExecution: undefined, failedStreamKey: undefined })
+    this.patch(id, {
+      trail, notice: undefined, confirm: undefined, preview: undefined, previewFocused: false, missingPreview: false,
+      ...openingPreview ? {} : { liveExecution: undefined, failedStreamKey: undefined }
+    })
     this.syncStops()
     // Places far from the shown one, or no longer in the history, give up what they read.
     this.options.places.keepOnly(keptKeys(trail), before)
@@ -927,10 +950,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.pausedPlaces.delete(key)
       this.execGridStates.delete(`${id}:${key}`)
     }
-    this.closeLiveExecution(id)
     // Compare synchronously seeds each finished side from the same generation before starting its reads.
     try { this.show(id) }
-    finally { if (state.preview) this.releaseRun(state.preview.key) }
+    finally { if (state.preview && !openingPreview) this.releaseRun(state.preview.key) }
   }
   /** The shown place reads what it needs: a package's runs or a run's page, unless its read is kept; the list is live. */
   private show(id: string): void {
@@ -1382,9 +1404,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       if (key && guard?.table !== table) this.intent.set(id, { key })
       if (guard?.table === table && key) {
         guard.key = key
-        if (guard.pendingRow !== undefined && guard.pendingRow === row) {
-          guard.pendingRow = undefined
-          this.schedulePreview(id, key)
+        if (guard.pending && guard.pending.row === row) {
+          this.schedulePreview(id, key, guard.pending.delay)
+          guard.pending = undefined
         }
       }
     }
@@ -1466,14 +1488,16 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   /** The selected execution once its cells are read, with the connection to read it on; an operation of another type says why
    *  in the document's notice instead. */
   async selectedExecution(id: string): Promise<{ readonly connectionId: string; readonly executionId: number; readonly folder?: string; readonly project?: string; readonly package?: string } | undefined> {
-    const grid = this.grids.get(id), read = grid?.read
+    const grid = this.grids.get(id)
     const before = this.get(id), place = this.actionPlace(id)
     if (!before?.connectionId || !before.selected || place?.kind !== 'list' || !this.live(id)) return
     const generation = this.generations.get(id)
-    await grid?.reading
+    // The duration changes every tick. Wait for the newest cells, then compare the operation, not the table revision.
+    let reading
+    do { reading = grid?.reading; await reading } while (grid?.reading !== reading && this.get(id)?.selected?.id === before.selected.id)
     const state = this.get(id), selected = state?.selected
     if (!selected || selected.pending || !state.connectionId || !this.live(id)
-      || this.grids.get(id) !== grid || grid?.read !== read || this.actionPlace(id)?.key !== place.key
+      || this.grids.get(id) !== grid || this.actionPlace(id)?.key !== place.key
       || selected.id !== before.selected.id || this.options.documents.getSnapshot().activeId !== id
       || (!before.selected.pending && !sameOperation(selected, before.selected))
       || this.generations.get(id) !== generation || state.connectionId !== before.connectionId) return
@@ -1486,12 +1510,13 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const place = this.actionPlace(id)
     if (!place || this.get(id)?.confirm) return
     if (place.kind === 'list') {
-      const entry = this.grids.get(id), read = entry?.read
-      const selected = this.get(id)?.selected, generation = this.generations.get(id)
-      if (!entry || !selected) return
-      await entry.reading
+      const entry = this.grids.get(id), before = this.get(id)
+      const selected = before?.selected, generation = this.generations.get(id)
+      if (!entry || !selected || !before?.connectionId) return
+      let reading
+      do { reading = entry.reading; await reading } while (entry.reading !== reading && this.get(id)?.selected?.id === selected.id)
       const current = this.get(id)?.selected
-      if (this.grids.get(id) !== entry || read !== entry.read || this.actionPlace(id)?.key !== place.key
+      if (this.grids.get(id) !== entry || this.get(id)?.connectionId !== before.connectionId || this.actionPlace(id)?.key !== place.key
         || this.generations.get(id) !== generation || !this.live(id) || current?.id !== selected.id
         || (!selected.pending && !sameOperation(current, selected))) {
         this.stopSkipped(id, selected.id)

@@ -417,11 +417,11 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
   useLayoutEffect(() => {
     if (state?.executing || state?.executeError || pending || state?.lastExecutionId) setPresetsOpen(false)
     setWarning(undefined)
-  }, [service, documentId, state?.executing, state?.executeError, pending?.requestId, state?.lastExecutionId])
+  }, [service, documentId, state?.executing, state?.executeError, pending?.requestId, pending?.failed, state?.lastExecutionId])
   // When the available actions change, keep held Enter on an inert target in the foreground tab.
   useLayoutEffect(() => {
     if (status.current && service.foreground(documentId)) status.current.focus()
-  }, [service, documentId, state?.executing, state?.executeError, state?.cancelRequested, pending?.requestId, state?.lastExecutionId, warning])
+  }, [service, documentId, state?.executing, state?.executeError, state?.cancelRequested, pending?.requestId, pending?.failed, state?.lastExecutionId, warning])
 
   if (!state) return null
 
@@ -443,9 +443,15 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
   }
 
   if (state.executing || pending || state.lastExecutionId) {
-    const title = pending ? 'Start unconfirmed' : state.executing ? state.cancelRequested ? 'Cancellation requested' : 'Starting package'
+    const title = pending?.failed ? `Execution #${pending.executionId} ended (Failed)`
+      : pending ? 'Start unconfirmed' : state.executing ? state.cancelRequested ? 'Cancellation requested' : 'Starting package'
       : `Started execution #${state.lastExecutionId}`
-    const warn = pending ? warning === pending.requestId : warning === 'leave'
+    const warn = pending ? !pending.failed && warning === pending.requestId : warning === 'leave'
+    const prepare = () => {
+      if (!pending) return service.leaveUnconfirmed(documentId)
+      service.prepareAnother(documentId, pending.requestId)
+      service.focus(documentId)
+    }
     return <DocumentFrame id={`ssis-execute-${documentId}`} title={displayText(state.package)} subtitle="Execute Package"
       crumbs={crumbs} attributes={{ 'data-ssis-execute': documentId }}>
       <div className="ssis-exec-launch">
@@ -454,10 +460,11 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
         {state.executing && <p>{state.cancelRequested
           ? 'Waiting for SQL Server to confirm cancellation. The package may still start.'
           : 'Waiting for SQL Server. The package may still run if you cancel this request.'}</p>}
-        {pending && <p>{pending.checked
+        {pending?.failed && <p>Review the execution before trying again. The package may have completed some work.</p>}
+        {pending && !pending.failed && <p>{pending.checked
           ? 'The catalog could not confirm the start. Check Operations before starting the package again.'
           : 'The package may have started. Check its status before starting it again.'}</p>}
-        {pending && state.executeError && state.executeError.message !== unconfirmedStartMessage &&
+        {pending && !pending.failed && state.executeError && state.executeError.message !== unconfirmedStartMessage &&
           <p className="ssis-exec-launch-detail">{state.executeError.message}</p>}
         {state.disconnected && <p>Reconnect to the original server to check the run.</p>}
         {warn && <p role="alert">{pending
@@ -467,7 +474,11 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
           {state.executing && !state.cancelRequested && <button type="button" className="ssis-tool" data-command="ssis.stopExecutePackage"
             onClick={() => void commands.execute('ssis.stopExecutePackage', { tabId: documentId }, 'toolbar')}>Cancel start request</button>}
           {state.cancelRequested && !warn && <button type="button" className="ssis-tool" onClick={() => setWarning('leave')}>Leave start unconfirmed…</button>}
-          {pending && !warn && <>
+          {pending?.failed && <>
+            <button type="button" className="primary" disabled={state.disconnected} onClick={() => openRun(pending.executionId)}>View run</button>
+            <button type="button" className="ssis-tool" disabled={state.disconnected} onClick={prepare}>Edit values</button>
+          </>}
+          {pending && !pending.failed && !warn && <>
             {pending.executionId && <button type="button" className="primary" disabled={state.disconnected || pending.checking}
               onClick={() => {
                 status.current?.focus()
@@ -479,12 +490,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
           </>}
           {warn && <>
             <button type="button" className="ssis-tool" onClick={() => setWarning(undefined)}>Go back</button>
-            <button type="button" className="ssis-tool" disabled={state.disconnected}
-              onClick={() => {
-                if (!pending) return service.leaveUnconfirmed(documentId)
-                service.prepareAnother(documentId, pending.requestId)
-                service.focus(documentId)
-              }}>
+            <button type="button" className="ssis-tool" disabled={state.disconnected} onClick={prepare}>
               {pending ? 'Discard values and prepare' : 'Leave start unconfirmed'}
             </button>
           </>}

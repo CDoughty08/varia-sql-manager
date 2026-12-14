@@ -509,10 +509,12 @@ try {
   await expect(frame()).toBeVisible()
   await selectOperation('103')
   await expect(preview).toContainText('Failed at Load facts')
+  const readsBeforeEnter = (await calls('ssis.execution')).length
   await grid().focus()
   await page.keyboard.press('Enter')
   await expect(preview).toHaveCount(0)
-  await expect(documentFrame(page, 'Execution 103')).toBeVisible()
+  await expect(documentFrame(page, 'Execution 103')).toContainText('Failed at Load facts')
+  expect((await calls('ssis.execution')).length).toBe(readsBeforeEnter)
   await history().getByRole('button', { name: 'Back', exact: true }).click()
   await selectOperation('103')
   await expect(preview).toBeVisible()

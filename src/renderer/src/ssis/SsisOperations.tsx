@@ -231,16 +231,9 @@ function ListPage({ documentId, state }: { readonly documentId: string; readonly
           onPointerDownCapture={event => {
             const root = (event.target as Element).closest('[role="grid"]')
             if (root && root.ownerDocument.elementsFromPoint(event.clientX, event.clientY).some(element => root.contains(element) && gridTarget(root, element).target?.row !== undefined))
-              service.choosePreview(documentId, event.button === 0)
+              service.choosePreview(documentId, event.button === 0 ? 'click' : 'context')
           }}
           onKeyDownCapture={event => {
-            if (event.key === 'Enter' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-              && !(event.target as Element).closest('input, textarea, button, [contenteditable="true"]')) {
-              event.preventDefault()
-              event.stopPropagation()
-              if (!event.repeat) void workbench.commands.execute('ssis.openExecution', { tabId: documentId }, 'toolbar')
-              return
-            }
             if (['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', ' '].includes(event.key)) service.choosePreview(documentId)
           }}
           onDoubleClick={event => {

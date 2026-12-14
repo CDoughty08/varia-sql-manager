@@ -17,13 +17,15 @@ references, below), which adds and removes a project's environment references; a
 
 In **All Executions**, select a row to inspect its run alongside the list. The preview keeps the execution ID
 when the list changes. In a narrow group, use **Choose another execution** to return to the list. Press Enter
-or choose **Open** for the full page. **Open in tab** and **Open beside** keep an execution available while
-you continue working. When a run already has its own tab, **Focus run** returns there.
+or choose **Open** for the full page. Opening the preview keeps the loaded messages, your place in the
+grid and any pause you set. **Open in tab** and **Open beside** keep an execution available while you
+continue working. When a run already has its own tab, **Focus run** returns there.
 
-Row selection waits 350 ms before loading a preview so stepping through the list skips intermediate reads.
-Each monitor keeps up to three recent preview models, including the selected run. Only completed runs
-are reused after selecting another row. Hidden run pages retain their last model. Live Data settings
-control when updates pause and resume. Switching tabs does not reload the full message log.
+A click loads a preview after 90 ms. Keyboard selection waits 350 ms so stepping through the list skips
+intermediate reads. Each monitor keeps up to three recent previews in memory, including the selected run.
+Only completed runs are reused after selecting another row. Cycling through four or more runs in order
+reloads each preview on every pass. Hidden run pages retain their last model. Live Data settings control
+when updates pause and resume. Switching tabs does not reload the full message log.
 
 A foreground start with monitoring enabled uses an untouched All Executions preview. If you have selected
 another run, adjusted the view or paused it, the new run opens in a separate tab. The status bar's **Watching**
@@ -35,9 +37,10 @@ that it stop. **Watching** and **Operations** both honor **Ask before Stop Opera
 pending stop request for that execution. Closing a view or choosing **Dismiss** leaves the execution running. Watches paused while
 the window is hidden resume when it returns. Reconnect to the same connection target to resume after a disconnect.
 
-SSIS and Agent share `fleetLimits.maxGridRows` slots per window. Unresolved starts take priority over displaced
-links. These include pending and unconfirmed requests and Agent starts still being followed. Confirmed SSIS
-starts release their slot immediately. When full, use **Review starts** to check either workload.
+SSIS and Agent share `fleetLimits.maxGridRows` slots per window. Pending and unconfirmed requests and Agent
+starts still being followed take priority over displaced links. A confirmed SSIS start releases its slot immediately.
+If **Check execution** verifies a failed run, its receipt keeps a slot until you choose **Edit values**.
+When the window runs out of slots, use **Review starts** to check either workload.
 
 When an Agent step mentions an execution, choose the connected server that hosts the catalog. **Inspect beside**
 shows a read-only snapshot alongside the step. Compare the package and time before relying on the messages.
@@ -78,11 +81,12 @@ package activity. These checks never resubmit. If you accept the risk of a dupli
 discards the submitted settings and opens a fresh review. Closing and reopening a package in the same window retains
 the warning. After restarting Varia, check Operations before retrying. If the original command has finished and
 **Check execution** confirms that the same catalog record remains Created with no start or end time, the form
-becomes editable again. A late confirmation after **Prepare another execution…** reports the original execution
-without replacing the new form.
+becomes editable again. If the check shows that the execution ended **Failed**, choose **View run** to inspect
+any work it did. **Edit values** returns to the settings in the open form without running the package.
+A late confirmation after **Prepare another execution…** reports the original execution without replacing the new form.
 
 - On SQL Server on-premises (`box`), SSISDB requires Windows authentication for `create_execution` / `start_execution` (error
-27123). Varia reports `WINDOWS_AUTH_REQUIRED` before connecting for SQL logins.
+  27123). Varia reports `WINDOWS_AUTH_REQUIRED` before connecting for SQL logins.
 
 ## Catalog Properties
 

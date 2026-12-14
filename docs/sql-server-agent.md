@@ -633,6 +633,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   main authenticates equivalent targets. After a window restart, check the server before repeating a request.
   A batch reserves space before dispatch. Agent and SSIS share `fleetLimits.maxGridRows` slots per window.
   Pending requests, unconfirmed starts and Agent starts still being followed take priority over displaced links.
+  A verified failed SSIS run also keeps a slot until you choose **Edit values** on its start screen.
   Each result stays in the original monitor independently of the live watch limit. The monitors distinguish requested,
   already running, failed, unconfirmed and unsent starts. If a selected server reconnects or changes environment
   during Fleet confirmation, Varia warns you and sends nothing. Review the selection before trying again.

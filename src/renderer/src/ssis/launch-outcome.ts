@@ -45,9 +45,15 @@ export function launchOutcome(reply: ApiResult<SsisExecuteResult>): LaunchOutcom
   return { kind: 'unknown', executionId, error, ...settled ? { settled: true } : {} }
 }
 
-export function verifiedStart(target: ExecutePackageTarget, executionId: number, record?: SsisExecutionOverview): boolean {
-  return !!record && record.id === executionId && samePackage(target, record) && typeof record.started === 'string'
-    && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(record.started)
-    && Number.isFinite(Date.parse(record.started))
-    && record.status !== 1 && record.status !== 5 && operationStatuses.some(item => item.code === record.status)
+const catalogTime = (value?: string) => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+  ? Date.parse(value) : NaN
+
+export function verifiedLaunch(target: ExecutePackageTarget, executionId: number, record?: SsisExecutionOverview): 'created' | 'failed' | 'started' | undefined {
+  if (!record || record.id !== executionId || !samePackage(target, record)) return
+  if (record.status === 1) return record.started === undefined && record.ended === undefined ? 'created' : undefined
+  const started = catalogTime(record.started)
+  if (!Number.isFinite(started) || record.status === 5 || !operationStatuses.some(item => item.code === record.status)) return
+  // SSISDB writes start_time during prepare, before the package can fail to launch.
+  if (record.status === 4) return catalogTime(record.ended) >= started ? 'failed' : undefined
+  return 'started'
 }

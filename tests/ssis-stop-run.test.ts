@@ -89,6 +89,35 @@ describe('Stop an exact SSIS execution', () => {
     expect(api.executeSsis).not.toHaveBeenCalled()
   })
 
+  it.each([path.project, 'Other'])('waits for the newest grid revision before Open and Stop on the same id (%s)', async project => {
+    const { operations, api } = setup(false)
+    const id = operations.open('source', 'executions')
+    const grid = new DelayedGrid({ newRows: 0, following: true, lost: false })
+    operations.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select('42', path.project)
+    await vi.waitFor(() => expect(operations.get(id)?.selected?.expectedExecution).toEqual(path))
+    const first = deferred<void>(), latest = deferred<void>()
+    grid.select('42', path.project, first.promise)
+    const open = operations.selectedExecution(id)
+    const stop = operations.requestStop(id)
+    grid.select('42', project, latest.promise)
+    first.resolve()
+    // Let the superseded read settle while its replacement is still outstanding.
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(api.executeSsis).not.toHaveBeenCalled()
+    latest.resolve()
+    await stop
+    if (project === path.project) {
+      expect(await open).toEqual({ connectionId: 'source', executionId: 42, ...path })
+      expect(api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({
+        connectionId: 'source', action: { verb: 'stopOperation', operationId: 42, expectedExecution: path }
+      }))
+    } else {
+      expect(await open).toBeUndefined()
+      expect(api.executeSsis).not.toHaveBeenCalled()
+    }
+  })
+
   it('refuses to retarget a click on an already loaded row while the same id is being reread', async () => {
     const { operations, api, notifications } = setup(false)
     const id = operations.open('source', 'executions')
