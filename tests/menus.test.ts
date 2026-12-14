@@ -462,8 +462,8 @@ describe('menu state', () => {
       'ssisCanvas.undo', 'ssisCanvas.redo', 'ssisCanvas.save', 'ssisCanvas.delete', 'ssisCanvas.selectAll', 'ssisCanvas.zoomFit', 'ssisCanvas.zoomIn', 'ssisCanvas.zoomOut', 'ssisCanvas.resetZoom', 'ssisCanvas.runPackage', 'ssisCanvas.stopExecution', 'ssisCanvas.nudgeUp', 'ssisCanvas.nudgeDown', 'ssisCanvas.nudgeLeft', 'ssisCanvas.nudgeRight', 'ssisCanvas.nudgeUpLarge', 'ssisCanvas.nudgeDownLarge', 'ssisCanvas.nudgeLeftLarge', 'ssisCanvas.nudgeRightLarge', 'ssisCanvas.rename', 'ssisCanvas.disable', 'ssisCanvas.enable', 'ssisCanvas.collapseContainer', 'ssisCanvas.expandContainer', 'ssisCanvas.openEventHandlers', 'ssisCanvas.autoLayout', 'ssisCanvas.constraintSuccess', 'ssisCanvas.constraintFailure', 'ssisCanvas.constraintCompletion', 'ssisCanvas.constraintLogicalOr', 'ssisCanvas.constraintLogicalAnd', 'ssisCanvas.editScript', 'ssisCanvas.edit', 'ssisCanvas.openWinFormsEditor', 'ssisCanvas.openProperties', 'ssisCanvas.saveAsBlueprint', 'ssisCanvas.insertBlueprint', 'ssisCanvas.detachScriptToLocalCopy', 'ssisCanvas.linkSharedScript', 'ssisCanvas.promoteScriptToShared', 'ssisCanvas.attachDataViewer',
       'ssis.findInSolution', 'ssis.findAllReferences', 'ssisDataViewer.find', 'ssisStudio.compareGitDiff', 'ssisStudio.checkBlueprintUpdates',
       'pane.tabWithSolutionExplorer', 'pane.tabWithSsisEditor', 'pane.tabWithVariables', 'pane.tabWithSearch', 'pane.tabWithProperties', 'pane.tabWithColumnLineage',
-      'ssis.newFolder', 'ssis.newEnvironment', 'ssis.cloneEnvironment', 'ssis.editParameterBinding',
-      'query.commitTransaction', 'query.rollbackTransaction', 'agent.manageSuspendSnapshots',
+      'ssis.newFolder', 'ssis.newEnvironment', 'ssis.cloneEnvironment', 'ssis.editParameterBinding', 'ssis.compareExecutions',
+      'query.commitTransaction', 'query.rollbackTransaction', 'agent.manageSuspendSnapshots', 'agent.compareJob', 'agent.copyJobToServer',
       'server.viewErrorLog', 'server.recycleErrorLog']
     expect(menuCommandIds).toEqual(commandIds.filter(id => ![...roles, ...unplaced].includes(id)))
     // Query › Connection is a native submenu too.

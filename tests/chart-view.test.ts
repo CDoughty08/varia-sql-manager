@@ -806,6 +806,87 @@ describe('ChartView', () => {
     expect(env.frames).toHaveLength(0)
     view.dispose()
   })
+  it('draws variant "bars" with theme colors, dense-column reduction, overlays, hit-testing, and skips unchanged setBars()', () => {
+    const ring = new MetricRing(1000, 1)
+    for (let i = 0; i < 1000; i++) ring.push(i, [10 + (i % 50)], 0)
+    const barsConfig = {
+      band: [20, 40] as const,
+      median: 30,
+      medianLabel: 'median 00:00:30',
+      selectedIndex: 999,
+      xLabels: [{ index: 0, text: 'Nov 1' }, { index: 999, text: 'Nov 20' }],
+      colorAt: (index: number) => (index === 500 ? 'charts.red' as const : 'charts.blue' as const),
+      priorityAt: (index: number) => (index === 500 ? 5 : 0),
+      revision: 'rev-1'
+    }
+    const { view, canvas, env } = chart({
+      ringValue: ring,
+      width: 300,
+      height: 104,
+      variant: 'bars',
+      labels: 'axes',
+      series: [{ index: 0, label: 'Duration', color: 'charts.blue' }],
+      scale: { unit: 'seconds', min: 0, max: 60 },
+      window: { spanMs: 999, end: 999 },
+      bars: barsConfig
+    })
+    env.flush()
+    expect(view.stats.draws).toBe(1)
+    // Status red for failed bar + blue for succeeded bars both came strictly from theme colors
+    expect(canvas.context.styles).toContain(dark['charts.red'])
+    expect(canvas.context.styles).toContain(dark['charts.blue'])
+    // Identical revision/selection/active skips redraws
+    view.setBars({ ...barsConfig })
+    env.flush()
+    expect(view.stats.draws).toBe(1)
+    // Changing activeIndex triggers redraw
+    view.setBars({ ...barsConfig, activeIndex: 500 })
+    env.flush()
+    expect(view.stats.draws).toBe(2)
+    // Hit testing resolves valid bar index and center
+    const center = view.barCenter(500)
+    expect(center).toBeDefined()
+    expect(center!.x).toBeGreaterThan(0)
+    const hit = view.barAtClientX(center!.x)
+    expect(hit).toBeDefined()
+    expect(hit!.index).toBeGreaterThanOrEqual(495)
+    expect(hit!.index).toBeLessThanOrEqual(505)
+    // M4: bars variant sets aria-roledescription and keyboard instructions aria-describedby
+    expect(canvas.getAttribute('aria-roledescription')).toBe('chart')
+    expect(canvas.getAttribute('aria-describedby')).toBe(view.keysId)
+    view.dispose()
+  })
+  it('M5: differentiates bar outcomes by pattern and draws surface backdrop halos under forced colors', () => {
+    const ring = new MetricRing(3, 1)
+    ring.push(0, [30], 0)
+    ring.push(1, [45], 0)
+    ring.push(2, [20], 0)
+    const { view, canvas, env } = chart({
+      ringValue: ring,
+      width: 240,
+      height: 104,
+      variant: 'bars',
+      labels: 'axes',
+      series: [{ index: 0, label: 'Duration', color: 'charts.blue' }],
+      scale: { unit: 'seconds', min: 0, max: 60 },
+      window: { spanMs: 2, end: 2 },
+      bars: {
+        median: 30,
+        medianLabel: 'median 00:00:30',
+        selectedIndex: 0,
+        colorAt: () => 'charts.blue',
+        patternAt: index => index === 0 ? 'solid' : index === 1 ? 'hatched' : 'hollow',
+        revision: 'fc-1'
+      }
+    })
+    env.forced = true
+    env.forcedListener?.()
+    env.flush()
+    // Surface ('Canvas') backdrop halo strokes drawn for selected bar & median line, plus diagonal hatch strokes for hatched bar
+    expect(canvas.context.strokes.some(stroke => stroke.style === env.palette.canvas && stroke.width >= 3)).toBe(true)
+    expect(canvas.context.strokes.some(stroke => stroke.style === env.palette.text && stroke.moves >= 2)).toBe(true)
+    view.dispose()
+  })
 })
 
 describe('chart smoke suite', () => {

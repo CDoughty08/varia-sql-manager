@@ -397,19 +397,32 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   `version_number` and `date_modified` (`sysschedules_localserver_view`, `UPDLOCK, HOLDLOCK`) and THROWs 50011 with the call's
   index, so a schedule changed since it was read is `STALE` on the Schedules field and nothing commits. A new job has nothing to
   compare: its attached schedules are read again and take the new versions, keeping your edits, and the next Save names them.
-- **History** (AG-6d; `src/shared/agent/job-history.ts` for the rules, `JobHistoryService` and `JobHistory.tsx` in the renderer). The job
-  document's last section shows the job's own runs beside a persisted resizable splitter (`agent.job.history`), as SSMS's View History shows them in the Log File Viewer: a bar per run for the
-  newest 14 finished runs with the job's **usual** time as a line ("usual 18 min": the median of its newest 10 succeeded runs, whatever
-  the filter), the runs newest first with All and Failed, and beside them the selected run (the newest until another is picked): its
-  start in server time, its duration against the usual one, who invoked it and its outcome (both from msdb's job outcome message),
-  and its steps with outcome, duration and retries. The run's last failed step opens with its whole message (agent.historyMessage
-  where the grid's copy was cut), with Copy, **Edit step** (the step of that name as the job is now) and **Start at step**. A step
-  whose complete message identifies a single SSIS Catalog execution offers **SSIS execution**. Choose the connected server
+- **History** (AG-6d & QOL-20; `src/shared/agent/job-history.ts` for the rules, `JobHistoryService` and `JobHistory.tsx` in the renderer). The job
+  document’s History tab shows run analytics above a resizable split pane. Varia remembers the divider position (`agent.job.history`).
+  - **KPI tiles** show the success rate, failures and last failure date, median duration, P90 duration, trend and current success streak.
+    The trend compares recent successful runs with a baseline of earlier successes and warns when the recent runs are more than 10% slower.
+    Running and unknown outcomes, including when Agent XPs is off, do not count toward the finished rate or streak.
+  - **Duration bar chart** uses `ChartView` (`variant: 'bars'`) with theme `charts.*` colors for Succeeded, Failed, Retry, Canceled,
+    Running and Unknown. The dashed line marks the median and the shaded band covers the middle 50% of durations (P25–P75).
+    Click a bar to select a run or use the arrow keys, Home, End, Enter and Escape. Hover or focus a bar to see details.
+    The canvas groups dense bars by pixel column and uses one focus and tooltip element.
+    Choose 20, 50, 100 or All (up to 1,000 runs). Each sample reads at most `max(window, 50)` rows and reuses unchanged runs,
+    skipping rendering on unchanged samples. The list shows up to 200 runs initially. **Show more** expands the list without
+    changing the chart or tiles. Under **Failed**, the header shows when **All** was last sampled for the chart and tiles
+    and flags any newer failure in the list.
+  - **Per-step duration breakdown** appears beside the runs list (**All** or **Failed**). Select a run to see its start in
+    server time, duration against the usual time, invoker and outcome message. Each step has a bar colored by outcome,
+    a dashed marker for its usual duration, a difference from that duration and a retry count. The summary identifies the slowest step.
+    The last failed step opens with its full message (`agent.historyMessage` retrieves text cut in the grid), **Copy**,
+    **Edit step** (the step of that name as the job is now) and **Start at step**.
+
+  A step whose complete message identifies a single SSIS Catalog execution offers **SSIS execution**. Choose the connected server
   that hosts the catalog, then **Inspect candidate** or **Inspect beside**. The same execution number can exist on different
   servers. Compare the package and time with the job step before relying on the messages. This read-only snapshot has no
   Stop or Re-run actions. You can also inspect a step from the activity drawer or a run tab. For an ambiguous or shortened
-  execution reference, use **Look up in Operations** to select a server and check the catalog manually.
-  While the job runs, the section starts with the run view: the elapsed time from the run's start and the server's clock
+  execution reference, use **Look up in Operations** to select a server and check the [catalog manually](integration-services.md#the-integration-services-document).
+
+  While the job runs, the section starts with the run view. It shows elapsed time from the run’s start and the server’s clock
   (the header's `agent.jobs.watched` probe; no elapsed time where the start is unreadable, never a guess) against the usual time as a
   bar, each step's state (finished steps as their rows say, the step Agent reports as current Executing or Between retries, the rest
   Waiting; with this run not selected under All, or its rows not read yet, the others show — rather than a guess) with this run's and
@@ -419,11 +432,10 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   disconnected); it runs while the document is the active one with History open, pauses while the document is hidden or the section
   collapsed, and runs nothing between samples: the backend schedules every read. The watched clock redraws the document only while
   History shows. A New Job has no History until it is
-  saved. All jobs' history in Log File Viewer opens the viewer with this job checked. The sparkline draws through ChartView like
-  every chart: a ring of the last 14 finished runs, evenly spaced oldest first (runs, not samples over time), their durations over
-  a faint fill and the usual time as a gray line. It is one image whose name (also its tooltip) says how many runs failed and the
-  usual time, since status colours are never a series; a sparkline has no crosshair, so each run's start, outcome and duration
-  are read in the runs list beside it.
+  saved. All jobs' history in Log File Viewer opens the viewer with this job checked.
+- **Cross-server Job Compare & Copy Job to Server** (QOL-20; `src/shared/agent/job-promote.ts`, `JobDiffService.ts`, `JobDiffDocument.tsx`, `JobDocumentService.ts`). Composes existing `actions.describe`, `actions.execute`, and `actions.script` with zero custom backend RPCs:
+  - **Compare Job Across Servers…** (`agent.compareJob`, available from Object Explorer's job menu, Job Activity Monitor, Fleet Job Activity Monitor — including direct 2-job comparison when two rows are selected — Job Properties, and the Command Palette) opens a Quick-Picker gated strictly via `agentPlatform()` (with bounded concurrency) that defaults to same-name jobs on other connected Agent-capable servers while letting you pick any job on any connected Agent server. The structured `JobDiffDocument` tab compares **General**, **Steps** (with step alignment, metadata diffs, truncation detection when either job exceeds 50 steps or any step command was cut so truncated jobs never report Identical, and an inline read-only Monaco Diff Editor for step command text), **Schedules**, and **Notifications & Alerts**, with **Swap Sides**, **Refresh**, **Copy Diff Summary**, and either **Update Right Job…** (when the same-name job already exists on the right server: matches steps by name onto destination step IDs, preserves the destination job's owner, enabled state, notification/cleanup settings, schedules, and matched step proxies when the source step has no proxy, notes proxy changes by name, flags destination-only steps that will be removed — blocking on Production until confirmed or kept, restoring predecessor flow when kept and blocking Production Save if a kept step remains unreachable, and naming removed steps and proxy changes in the Production confirmation modal — under the existing `ActionService` update and STALE guard) or **Copy Job to Right Server…** (when creating a new job on the right server, enabled whenever the left job is loaded including when the right job is missing).
+  - **Copy Job to Server…** (`agent.copyJobToServer`) opens a New Job draft bound to the destination server (disabled by default, remapping proxies by name and creating local copies of schedules) with a live **Destination Preflight** panel. Preflight strictly validates platform subsystem compatibility against `platformSubsystems` (flagging `PowerShell`/`CmdExec`/`SSIS` on Linux and `CmdExec`/`PowerShell`/proxies/alerts/CPU-idle on Azure SQL Managed Instance), destination job name collisions (offering Rename or **Update existing**), missing databases, missing/cleared/unsupported proxies (blocking Save on non-T-SQL steps — including Azure SQL Managed Instance — until mapped to an active destination proxy or explicitly confirmed to run under the Agent Service Account), destination-only step deletions in update mode (blocking on Production until confirmed or kept), operators, categories, and SSISDB packages (via `describeSsis`, cached per package path & connection with explicit **Re-check package**), respects the Script drawer (`actions.script`), and requires explicit confirmation before creating or updating a job on a Production-tagged server.
 - **Schedules document** (Manage Schedules on the Jobs folder's menu and the palette; New › Schedule… on the Agent node). One
   document per connection replaces SSMS's Manage Schedules dialog inside a `DocumentFrame` header with connection breadcrumbs, a shared-count pill, a `Grid | Timeline` switch, `Refresh`, and primary `New schedule`: a Calm Pro grid of the shared schedules (name, when, inline `Switch` Enabled toggle, tabular Jobs count, **Used by** with a **Shared** tag where more than one job uses it (the Jobs count, or the schedule's own jobs read when that lists more), the first job's name and how many more (or the count, below sysadmin, until the schedule is selected and its jobs read), all of them in its tooltip and hidden text for screen readers, monospace **Next Run**, owner) with All, Unused and Disabled views and a filter that matches schedule names, job names (sysadmin, whose read has the links) and when schedules run, and
   beside a persisted resizable splitter the selected schedule's editor (with a leading tinted summary bar, aligned form rows, and side-by-side **Next 5 runs** and **Jobs using it** cards), Detach and Attach a
@@ -859,9 +871,9 @@ refusal), Delete History's validation and lint with near misses, and `agent.hist
 with `VARIA_TEST_SQL_SCRATCH=1`, `AgentHistoryLiveChecks` reads the scratch job's run and its steps through `live.subscribe`,
 reads a message, and runs Delete History on it and a second scratch job (older than 30 days keeps the run, all deletes it).
 With args.usual the same checks cover the usual durations (the median, the newest 10 succeeded runs only, a retried step's
-rows added up, the table sent empty without it), and the live suite reads the scratch job's. `tests/agent-job-history.test.ts` covers the
-History section's rules (durations, the outcome message, the SSIS execution link, the sparkline's samples, each step's state while the job
-runs, the elapsed time) and its service against a fake view (opening once, following the newest run, a picked run kept, the failed
+rows added up, the table sent empty without it), and the live suite reads the scratch job's. `tests/agent-job-history.test.ts` and `tests/agent-history-analytics.test.ts` cover the
+History section's rules (durations, the outcome message, the SSIS execution link, Run History analytics KPIs, unknown outcomes, the ChartView duration bar chart, per-step duration breakdown, each step's state while the job
+runs, the elapsed time) and its service against a fake view (opening once, bounded per-window reads, unchanged-tick render skipping, following the newest run, a picked run kept, the failed
 step's whole message, Copy, Failed, refusals). The `agent-jobs` smoke suite opens the Log File Viewer from Job Activity Monitor and drives All jobs, the Failed outcome, a
 run's steps and message, and Delete History, then checks Current, selects a log row and runs Recycle (Enter on its
 confirmation cancels). The `agent-job` smoke suite opens a job's History section.

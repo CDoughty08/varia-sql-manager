@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (667)
+## Commands (670)
 
 ### File
 
@@ -505,6 +505,7 @@ keys it uses are listed below.
 | Open Execution | `ssis.openExecution` | — | — | — | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open |
 | Open Execution in Tab | `ssis.openRunTab` | — | — | — | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open in tab |
 | Open Execution Beside | `ssis.openRunBeside` | — | — | — | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open beside |
+| Compare Executions… | `ssis.compareExecutions` | — | — | — | `backendReady && hasConnection` | Integration Services Operations context menu › Compare With… |
 | Go Back | `ssis.goBack` | Alt+Left (`activeDocumentIsSsisOperations && !textInputFocus`) | Alt+Left (`activeDocumentIsSsisOperations && !textInputFocus`) | ⌘[ (`activeDocumentIsSsisOperations && !textInputFocus`) | `activeDocumentIsSsisOperations && ssisCanGoBack` | — |
 | Go Forward | `ssis.goForward` | Alt+Right (`activeDocumentIsSsisOperations && !textInputFocus`) | Alt+Right (`activeDocumentIsSsisOperations && !textInputFocus`) | ⌘] (`activeDocumentIsSsisOperations && !textInputFocus`) | `activeDocumentIsSsisOperations && ssisCanGoForward` | — |
 | Execute Package… | `ssis.executePackage` | — | — | — | `backendReady && (ssisVerbPackageProperties == 'enabled' \|\| activeDocumentIsSsis \|\| activeDocumentIsSsisOperations)` | Object Explorer context menu › Execute… |
@@ -709,6 +710,8 @@ keys it uses are listed below.
 | Refresh Schedules | `agentSchedules.refresh` | — | — | — | `backendReady && activeDocumentIsAgentSchedules` | — |
 | Delete Schedule | `agentSchedules.delete` | — | — | — | `backendReady && activeDocumentIsAgentSchedules` | — |
 | Create Job Like This… | `agent.createJobLike` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Create Job Like This…; Job Activity Monitor context menu › Create Job Like This… |
+| Compare Job Across Servers… | `agent.compareJob` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Compare Job…; Job Activity Monitor context menu › Compare Job… |
+| Copy Job to Server… | `agent.copyJobToServer` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Copy Job to Server…; Job Activity Monitor context menu › Copy Job to Server… |
 | Agent Overview | `agent.overview` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Agent Overview |
 | Refresh Agent Overview | `agent.refreshOverview` | — | — | — | `backendReady && activeDocumentIsAgentOverview` | — |
 
@@ -1105,6 +1108,8 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `2_job` | S**t**art Job at Step… | `explorer.startJob` | `explorerActionStartJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Stop **J**ob | `explorer.stopJob` | `explorerActionStopJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Chan**g**e Category… | `explorer.changeJobCategory` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
+| `2_job` | C**o**mpare Job… | `agent.compareJob` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
+| `2_job` | Cop**y** Job to Server… | `agent.copyJobToServer` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
 | `2_parameters` | Edit Parameter **B**inding… | `ssis.editParameterBinding` | `(explorerNode == 'ssisProject' \|\| explorerNode == 'ssisPackage') && !explorerServerLost` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_script` | View **D**ependencies | `explorer.viewDependencies` | `explorerNodeDependencies && !explorerServerLost` |
@@ -1467,6 +1472,7 @@ Right-click the Integration Services Operations grid (a right-click outside the 
 | --- | --- | --- | --- |
 | `1_operation` | **O**pen | `ssis.openExecution` | Always |
 | `1_operation` | Open in **t**ab | `ssis.openRunTab` | Always |
+| `1_operation` | Co**m**pare With… | `ssis.compareExecutions` | Always |
 | `1_operation` | Open **b**eside | `ssis.openRunBeside` | Always |
 | `1_operation` | **S**top Operation | `ssis.stopOperation` | Always |
 | `5_copy` | **C**opy | `ssis.copyOperations` | Always |
@@ -1694,6 +1700,8 @@ Right-click a job in Job Activity Monitor's list (a right-click outside the sele
 | --- | --- | --- | --- |
 | `1_open` | **O**pen | `agent.openJob` | Always |
 | `1_open` | **C**reate Job Like This… | `agent.createJobLike` | Always |
+| `1_open` | Co**m**pare Job… | `agent.compareJob` | Always |
+| `1_open` | Cop**y** Job to Server… | `agent.copyJobToServer` | Always |
 | `2_run` | **S**tart Job | `agent.startJobs` | Always |
 | `2_run` | S**t**op Job | `agent.stopJobs` | Always |
 | `3_state` | **E**nable Job | `agent.enableJobs` | Always |
@@ -1821,7 +1829,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `activeDocumentIsSsisExecute` | boolean | state | The active document is Execute Package for an SSIS Catalog package. |
 | `ssisPackageRunning` | boolean | state | The selected SSIS Catalog package in Object Explorer currently has a running or pending execution. |
 | `activeDocumentIsSsisOperations` | boolean | state | The active document is Integration Services: the catalog's operations, a package's runs or a run's page. |
-| `ssisPlace` | `'list'`, `'package'`, `'execution'`, `''` | state | What the active Integration Services document shows: list, package or execution (empty outside it). |
+| `ssisPlace` | `'list'`, `'package'`, `'execution'`, `'compare'`, `''` | state | What the active Integration Services document shows: list, package, execution or compare (empty outside it). |
 | `ssisCanGoBack` | boolean | state | The active Integration Services document has a place to go Back to. |
 | `ssisCanGoForward` | boolean | state | The active Integration Services document has a place to go Forward to. |
 | `activeDocumentIsJobActivity` | boolean | state | The active document is SQL Server Agent's Job Activity Monitor. |

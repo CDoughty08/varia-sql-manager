@@ -530,7 +530,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   findAllReferences(input: SsisFindReferencesInput) { return this.searchLibCtrl.findAllReferences(input) }
   runSolutionSearch(options?: { readonly forceRefresh?: boolean; readonly query?: string }) { return this.searchLibCtrl.runSolutionSearch(options) }
   runFindAllReferences(symbolName: string, symbolKind: SsisSymbolKind = 'auto') { return this.searchLibCtrl.runFindAllReferences(symbolName, symbolKind) }
-  navigateToSearchTarget(target: SsisSearchJumpTarget, match?: SsisSolutionSearchMatch) { this.searchLibCtrl.navigateToSearchTarget(target, match) }
+  navigateToSearchTarget(target: SsisSearchJumpTarget, match?: SsisSolutionSearchMatch, options?: { readonly openTimeline?: boolean }) { this.searchLibCtrl.navigateToSearchTarget(target, match, options) }
   openScriptTargetSettings(opts: { readonly projectId?: string; readonly packageId: string; readonly targetId: string; readonly kind: 'scriptTask' | 'scriptComponent'; readonly dataFlowTaskId?: string }) { this.searchLibCtrl.openScriptTargetSettings(opts) }
   refreshSharedScripts(solutionId?: string) { return this.searchLibCtrl.refreshSharedScripts(solutionId) }
   scanScriptContract(input: SsisScriptScanContractInput) { return this.searchLibCtrl.scanScriptContract(input) }

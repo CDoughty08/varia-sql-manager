@@ -115,4 +115,19 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
       expect(rule?.[1], `${selector} must set flex-wrap: nowrap`).toMatch(/\bflex-wrap:\s*nowrap\b/)
     }
   })
+
+  it('keeps Run History compare controls in a fixed single-row non-wrapping slot without conditional button mounts', () => {
+    const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
+    const rule = css.match(/^\.ssis-history-compare-controls \{([^}]*)\}/m)
+    expect(rule?.[1], '.ssis-history-compare-controls rule').toBeDefined()
+    expect(rule?.[1]).toMatch(/\bflex-wrap:\s*nowrap\b/)
+    expect(rule?.[1]).toMatch(/\bheight:\s*30px\b/)
+    expect(rule?.[1]).toMatch(/\boverflow:\s*visible\b/)
+    const toolRule = css.match(/^\.ssis-history-compare-controls > \.ssis-tool \{([^}]*)\}/m)
+    expect(toolRule?.[1]).toMatch(/\bheight:\s*24px\b/)
+    const runHistorySrc = read('src', 'renderer', 'src', 'ssis', 'RunHistory.tsx')
+    const controls = sliceBetween(runHistorySrc, 'className="ssis-history-compare-controls"', '</div>}', 'RunHistory.tsx')
+    expect(controls).not.toMatch(/compareSelection\.length\s*===\s*2\s*&&/)
+    expect(controls).not.toMatch(/compareSelection\.length\s*>\s*0\s*&&/)
+  })
 })

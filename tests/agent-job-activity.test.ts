@@ -735,8 +735,10 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     const moreMenu = document.body.querySelector<HTMLElement>('[role="menu"][aria-label="More actions"]')!
     expect(moreMenu).not.toBeNull()
     const menuItems = Array.from(moreMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
-    expect(menuItems.map(item => item.textContent)).toEqual(['Change owner…', 'Attach schedule…', 'Change category…', 'View history', 'Create Job Like This…'])
+    expect(menuItems.map(item => item.textContent)).toEqual(['Change owner…', 'Attach schedule…', 'Change category…', 'View history', 'Create Job Like This…', 'Compare Job…', 'Copy Job to Server…'])
     expect(menuItems[4]!.disabled).toBe(true)
+    expect(menuItems[5]!.disabled).toBe(true)
+    expect(menuItems[6]!.disabled).toBe(true)
     await act(async () => { moreMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(document.body.querySelector('[role="menu"][aria-label="More actions"]')).toBeNull()
 

@@ -835,7 +835,7 @@ export const formatSqlConflictSchema = z.object({
 }).strict()
 
 export const formatSqlSkippedSpanSchema = z.object({
-  kind: z.enum(['fmtOff', 'fmtSkip', 'parseError', 'unsupportedConstruct']),
+  kind: z.enum(['fmtOff', 'fmtSkip', 'parseError', 'unsupportedConstruct', 'commentFallback']),
   startLine: z.number().int().min(1),
   endLine: z.number().int().min(1),
   reason: z.string().min(1).max(512)

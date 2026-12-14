@@ -4,7 +4,7 @@ import { uncategorizedCategory } from '../src/shared/actions/agent-job'
 import { agentLimits } from '../src/shared/agent/catalog'
 import { agentHistoryArgsSchema } from '../src/shared/agent/history'
 import {
-  durationSeconds, durationText, durationWords, elapsedSeconds, failedStep, invokedBy, jobHistoryArgs, lastStepOf, runningSteps, runProgress, runSummary, sparkSamples, sparkStepMs, ssisExecutionId,
+  computeJobHistoryAnalytics, durationSeconds, durationText, durationWords, elapsedSeconds, failedStep, invokedBy, jobHistoryArgs, lastStepOf, runningSteps, runProgress, runSummary, ssisExecutionId,
   type JobHistoryRun, type JobHistoryStep
 } from '../src/shared/agent/job-history'
 import { liveProbes } from '../src/shared/live/catalog'
@@ -61,15 +61,19 @@ describe("the job document's History rules", () => {
     expect(ssisExecutionId('Execution ID: 0')).toBeUndefined()
     expect(ssisExecutionId('The step succeeded.')).toBeUndefined()
   })
-  it('samples the newest finished runs oldest first for ChartView, evenly spaced, with the usual time as a second series (AG-10)', () => {
-    const runs = [run(5, { tone: 'running', outcome: 'In progress', seconds: undefined, duration: '' }), run(4, { seconds: 120, tone: 'error' }), run(3, { seconds: 60 }), run(2, { seconds: undefined })]
-    const { samples, top, label } = sparkSamples(runs, 90)
-    expect(samples).toEqual([{ time: 0, values: [60, 90] }, { time: sparkStepMs, values: [120, 90] }])
-    expect(top).toBe(120)
-    expect(label).toBe(`Durations of the last 2 runs, 1 failed; usual ${durationWords(90)}`)
-    expect(sparkSamples(runs).samples.map(sample => sample.values)).toEqual([[60, null], [120, null]])
-    expect(sparkSamples(Array.from({ length: 30 }, (_, at) => run(at + 1))).samples).toHaveLength(14)
-    expect(sparkSamples([])).toEqual({ samples: [], top: 1, label: '' })
+  it('computes oldest-first duration bars and outcome counts for ChartView (AG-10 & QOL-20)', () => {
+    const runs = [run(5, { tone: 'running', outcome: 'In progress', seconds: undefined, duration: '' }), run(4, { seconds: 120, outcome: 'Failed', tone: 'error' }), run(3, { seconds: 60 }), run(2, { seconds: undefined })]
+    const analytics = computeJobHistoryAnalytics(runs, 50)
+    expect(analytics.bars.map(bar => [bar.key.instance, bar.seconds, bar.outcome])).toEqual([
+      [2, undefined, 'succeeded'],
+      [3, 60, 'succeeded'],
+      [4, 120, 'failed'],
+      [5, undefined, 'running']
+    ])
+    expect(analytics.top).toBe(120)
+    expect(analytics.failed).toBe(1)
+    expect(analytics.running).toBe(1)
+    expect(computeJobHistoryAnalytics([], 50).bars).toEqual([])
   })
   it("opens a run's detail on its last failed step", () => {
     expect(failedStep([step(1, 0, { tone: 'error' }), step(2, 1, { tone: 'error' }), step(3, 2, { tone: 'error' }), step(4, 3)])?.instance).toBe(3)
@@ -282,17 +286,23 @@ describe("the History section's service on its own", () => {
   function service() {
     const live = fakeLive(), listeners = new Set<() => void>()
     let connection: string | undefined
+    let generation = 1
     const api = { agentHistoryMessage: vi.fn(), writeClipboardText: vi.fn(async () => ({ ok: true as const, value: undefined })) }
     const history = new JobHistoryService({
-      api, live, connectionOf: () => connection, visible: () => true, newId: () => 'r1',
+      api, live, connectionOf: () => connection, generationOf: () => generation, visible: () => true, newId: () => 'r1',
       subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }
     })
     cleanups.push(() => history.dispose())
-    const connect = (id: string | undefined) => { connection = id; for (const listener of [...listeners]) listener() }
+    const connect = (id: string | undefined, nextGeneration = generation) => {
+      connection = id
+      generation = nextGeneration
+      for (const listener of [...listeners]) listener()
+    }
     const deliver = async (tables: Record<number, LiveTable>) => {
       const handle = live.handles.at(-1)!
       for (const [index, value] of Object.entries(tables)) handle.tables.set(`agent.history.list:${index}`, value)
-      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      const updates = Object.keys(tables).map(index => ({ table: Number(index) }))
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: updates as never }] })
       await settled()
     }
     return { history, live, api, connect, deliver, listeners }
@@ -378,6 +388,31 @@ describe("the History section's service on its own", () => {
     connect(undefined)
     expect(history.hasCurrentRows('d1')).toBe(false)
     expect(history.get('d1')?.message).toEqual({ instance: 18, state: 'ready', text: 'Short failure.' })
+  })
+  it.each(['reconnected', 'new generation'])('keeps cached rows unverified until a fresh step sample arrives (%s)', async change => {
+    const { history, connect, deliver } = service()
+    connect('c1')
+    history.attach('d1', job)
+    const runs = table(0, Array.from({ length: 51 }, (_, index) => runRow(100 - index)))
+    const steps = table(1, [stepRow(100, 0), stepRow(99, 1, { stepTone: 'error', stepMessage: 'Short failure.' })])
+    await deliver({ 0: runs, 1: table(1, []), 3: table(3, []) })
+    await deliver({ 1: steps })
+    expect(history.get('d1')?.more).toBe(true)
+    expect(history.hasCurrentRows('d1')).toBe(true)
+    if (change === 'reconnected') {
+      connect(undefined)
+      connect('c1')
+    } else connect('c1', 2)
+    history.setWindow('d1', 'all')
+    await settled()
+    expect(history.hasCurrentRows('d1')).toBe(false)
+    await deliver({ 0: runs })
+    await deliver({})
+    expect(history.hasCurrentRows('d1')).toBe(false)
+    expect(history.messageText('d1')).toBe('Short failure.')
+    await deliver({ 0: runs, 1: steps, 3: table(3, []) })
+    expect(history.hasCurrentRows('d1')).toBe(true)
+    expect(history.get('d1')?.runs).toHaveLength(51)
   })
   it('invalidates a pending message on disconnect and retries only from a new sample', async () => {
     const { history, connect, deliver, api } = service()
