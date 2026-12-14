@@ -2011,6 +2011,12 @@ function ssisSample(live, probe, n) {
 /** ssis.execute's stopOperation against the fake catalog, as SsisActionService's preflight and the catalog answer. */
 function ssisExecute(params) {
   const action = params.action
+  if (action.verb === 'executePackage') {
+    return {
+      steps: [{ title: 'Create the execution', status: 'done' }, { title: 'Start the execution', status: 'done' }],
+      startDisposition: 'started', executionId: 48215, elapsedMs: 1
+    }
+  }
   if (action.verb === 'addReference') {
     ssisReferences.push({ id: Math.max(0, ...ssisReferences.map(item => item.id)) + 1, type: action.type, ...action.type === 'A' ? { folder: action.environmentFolder } : {}, environment: action.environment, validationStatus: 'N' })
     return { steps: [{ status: 'done', title: 'Add the environment reference' }], elapsedMs: 1 }
@@ -2122,10 +2128,11 @@ function agentJobsSample(live, probe) {
   const jobs = storeResult({ columns: agentTextColumns(0), rows: agentJobs.filter(kept).map(row) }, 0)
   const expanded = agentJobs.find(job => job.id === live.args.expand?.toLowerCase())
   const outcome = expanded && (agentOutcomes[expanded.outcome] ?? 'Unknown'), runTone = expanded?.outcome === 0 ? 'error' : null
-  const backup = expanded === agentJobs[1] && comparingBackup() && historyRuns().find(run => run.job === expanded.id && !run.inProgress)
-  const runs = storeResult({ columns: agentTextColumns(1), rows: backup ? [
-    ...backup.steps.map(step => [String(step.instance), String(step.id), step.name, agentOutcomes[step.outcome], backup.date, '00:00:01', step.message, null]),
-    [String(backup.instance), '0', '(Job outcome)', agentOutcomes[backup.outcome], backup.date, '00:00:02', backup.message, null]
+  const inspect = (expanded === agentJobs[1] && comparingBackup()) || (expanded === agentJobs[0] && expanded.outcome === 0)
+  const recorded = inspect && historyRuns().find(run => run.job === expanded.id && !run.inProgress)
+  const runs = storeResult({ columns: agentTextColumns(1), rows: recorded ? [
+    ...recorded.steps.map(step => [String(step.instance), String(step.id), step.name, agentOutcomes[step.outcome], recorded.date, '00:00:01', step.message, historyTones[step.outcome] ?? null]),
+    [String(recorded.instance), '0', '(Job outcome)', agentOutcomes[recorded.outcome], recorded.date, '00:00:02', recorded.message, historyTones[recorded.outcome] ?? null]
   ] : expanded ? [['2', '1', 'Step 1', outcome, expanded.lastRun, '00:00:02', 'Executed as user: sa.', runTone], ['1', '0', '(Job outcome)', outcome, expanded.lastRun, '00:00:02', 'The job finished.', runTone]] : [] }, 0)
   live.revisions.push(jobs.resultId, runs.resultId)
   const retired = live.revisions.length > 4 ? live.revisions.splice(0, live.revisions.length - 4) : []
@@ -2687,6 +2694,11 @@ const ssisParameter = (name, fields = {}) => ({ name, dataType: 'String', requir
 /** The project's environment references, which Add Reference and Remove Reference (ssis.execute) change for the process's life. */
 const ssisReferences = [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }]
 const ssisModels = {
+  packageExecute: target => ({
+    view: 'packageExecute', id: 42, folder: target.ssisFolder, project: target.ssisProject, name: target.name,
+    entryPoint: true, auth: 'integrated', cloud: false, scaleOutSupported: false,
+    projectParameters: [], packageParameters: [], references: [], environmentVariables: [], customizedLoggingLevels: [], truncated: false
+  }),
   folder: target => ({ view: 'folder', id: 1, name: target.name, description: 'Nightly finance loads', createdBy: 'CONTOSO\\etl', created: ssisTime, projects: 1, environments: 1 }),
   project: target => ({
     view: 'project', id: 3, folder: target.ssisFolder, name: target.name, description: 'Loads the ledger', formatVersion: 1, deployedBy: 'CONTOSO\\etl', deployed: ssisTime, created: ssisTime,

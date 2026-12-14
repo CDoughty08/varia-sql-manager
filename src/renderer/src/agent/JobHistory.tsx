@@ -1,3 +1,4 @@
+import SsisExecutionLink from './SsisExecutionLink'
 // The job document's History section (AG-6d, docs/sql-server-agent.md › Job document › History; mocks rx-job-history and rx-job-running):
 // the run durations' sparkline with the usual time, the runs (All or Failed), and the selected run's detail: who started it, its outcome,
 // its steps with an SSIS execution link, and the failed step's whole message with Copy, Edit step and Start at step. While the job runs,
@@ -7,7 +8,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { AgentJobDocumentModel } from '../../../shared/actions/agent-job.ts'
 import { agentHistoryProbe, historyRunKeyText } from '../../../shared/agent/history.ts'
 import {
-  durationText, durationWords, elapsedSeconds, invokedBy, jobHistoryLimits, lastStepOf, runIsInProgress, runningSteps, runProgress, runSummary, sameRun, sparkSamples, ssisExecutionId,
+  durationText, durationWords, elapsedSeconds, invokedBy, jobHistoryLimits, lastStepOf, runIsInProgress, runningSteps, runProgress, runSummary, sameRun, sparkSamples,
   type JobHistoryRun, type JobHistoryStep, type JobUsual
 } from '../../../shared/agent/job-history.ts'
 import { stampText } from '../../../shared/agent/jobs.ts'
@@ -34,7 +35,6 @@ export const jobHistoryCopy = {
   intro: 'The usual time is the median of the last 10 successful runs. It is a guide, not a promise.',
   running: (since?: string) => `Running${since ? ` since ${since} (server time)` : ''}. You can keep editing: saved changes apply from the next run.`,
   stopHint: 'Stop sends sp_stop_job; the current step is cancelled and the run is recorded as Canceled.',
-  ssisHint: 'For an SSIS step, its execution link opens that execution\'s overview and catalog messages, where the real error usually is. It reads the SSIS Catalog of this job\'s server.',
   none: 'This job has no history yet. Runs show here as SQL Server Agent records them.',
   noneFailed: 'No failed runs in the history SQL Server Agent keeps.',
   logViewer: "All jobs' history in Log File Viewer",
@@ -253,21 +253,17 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
       </div>
       <p className="agent-job-history-outcome" data-tone={run.tone || undefined}>{outcomeRow?.message || run.message || run.outcome}</p>
       {view.stepsFor === historyRunKeyText(run.key) ? steps.length > 0 && <div className="agent-job-history-steps-wrap"><table className="agent-table agent-job-history-steps" aria-label="Steps of the selected run">
-        <thead><tr><th scope="col">Step</th><th scope="col">Outcome</th><th scope="col" className="num">Duration</th><th scope="col" className="num">Retries</th><th scope="col">Details</th></tr></thead>
+        <thead><tr><th scope="col">Step</th><th scope="col">Outcome</th><th scope="col" className="num">Duration</th><th scope="col" className="num">Retries</th></tr></thead>
         <tbody>{steps.map(step => {
-          const execution = ssisExecutionId(step.message)
           return <tr key={step.instance} aria-selected={step.instance === view.step}>
             <td><button type="button" className="link-button" aria-pressed={step.instance === view.step} onClick={() => history.selectStep(state.id, step.instance)}>{step.stepId} · {step.name}</button></td>
             <td><StatusPill tone={runTone(step.tone)} label={step.outcome} size="small" /></td>
             <td className="mono num">{step.duration}</td>
             <td className="mono num">{step.retries}</td>
-            <td>{execution !== undefined && <button type="button" className="link-button" disabled={!history.canOpenSsisExecution(state.id)} title={jobHistoryCopy.ssisHint}
-              onClick={() => history.openSsisExecution(state.id, execution)}><Icon name="link" />SSIS execution {execution}</button>}</td>
           </tr>
         })}</tbody>
       </table></div> : <Skeleton rows={2} label="Reading the run's steps" />}
       {rows.length > 0 && view.stepsCut && <p className="field-note">{jobHistoryCopy.stepsCut(rows.length)}</p>}
-      {steps.some(step => ssisExecutionId(step.message) !== undefined) && <p className="field-note">{jobHistoryCopy.ssisHint}</p>}
     </div>
     {chosen && <section className="agent-job-history-message" aria-label={`Step ${chosen.stepId} message`}>
       <div className="agent-job-history-message-head">
@@ -275,6 +271,9 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
         <span className="field-note">{chosen.name}{chosen.retries ? ` · ${chosen.retries} ${chosen.retries === 1 ? 'retry' : 'retries'}` : ''}</span>
         <button type="button" disabled={text === undefined} onClick={() => void history.copyMessage(state.id)}><Icon name="copy" />Copy</button>
       </div>
+      {chosen.stepId > 0 && text && history.hasCurrentRows(state.id) && <SsisExecutionLink key={chosen.instance} sourceId={state.id}
+        message={text} complete={!view.stepsCut && view.message?.state !== 'reading' && view.message?.state !== 'failed'}
+        stillSelected={() => valid() && history.hasCurrentRows(state.id) && history.get(state.id)?.step === chosen.instance && history.messageText(state.id) === text} />}
       {view.message?.state === 'reading' && <p className="document-status" role="status"><Icon name="loading" spin />Reading the whole message…</p>}
       {view.message?.state === 'failed' && <p className="field-note"><Icon name="warning" />{jobHistoryText.messageFailed}</p>}
       <pre className="agent-job-history-message-text">{text}</pre>

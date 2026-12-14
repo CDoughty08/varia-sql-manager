@@ -1,3 +1,4 @@
+import SsisExecutionLink from './SsisExecutionLink'
 // Job Activity Monitor (AG-3, docs/sql-server-agent.md): the header (where, the live pill and Refresh), Agent's banner while it
 // cannot run jobs, slim 52px clickable KPI tiles, the single grouped toolbar (FilterBox, Clear filters, selection count, Start, Stop,
 // Enable / Disable ▾, More actions ▾, and right-pinned Last run), the live grid of jobs, the split Last Run drawer with inline
@@ -443,6 +444,12 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
               <Icon name="copy" />{copied ? 'Copied' : 'Copy'}
             </button>
           </div>
+          {run && activeRow && activeRow.stepId > 0 && previewText && <SsisExecutionLink key={cacheKey} sourceId={documentId}
+            message={previewText} complete={!error && !isHistoryMessageCut(previewText)}
+            stillSelected={() => {
+              const current = service.get(documentId)?.expanded
+              return service.isLive(documentId) && current?.id === expanded.id && current.step === instance && sameRun(current.run, run)
+            }} />}
           <pre className="agent-last-run-message agent-mono">{previewText || 'No message recorded for this step.'}</pre>
         </div>}>
         <div className="agent-last-run-grid">

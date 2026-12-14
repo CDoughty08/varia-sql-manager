@@ -1465,6 +1465,7 @@ internal sealed record SsisCloneVariableDto(string Name, string DataType, bool S
         return true;
     }
 }
+internal sealed record SsisExpectedExecution(string Folder, string Project, string Package);
 /// <summary>ssis.execute's action (src/shared/ssis/schema.ts SsisAction): the verb and its own members, null for other verbs'.
 /// SsisActionService.Validate refuses a member its verb does not take.
 /// Sensitive fields (Password, Value, PropertyValue, Parameters, PropertyOverrides, Variables) are never printed.</summary>
@@ -1475,7 +1476,8 @@ internal sealed record SsisActionDto(string Verb, long? OperationId = null, stri
     List<SsisExecuteParameterDto>? Parameters = null, List<SsisPropertyOverrideDto>? PropertyOverrides = null,
     string? Description = null, string? VariableName = null, string? DataType = null, bool? Sensitive = null, string? Value = null,
     string? PropertyName = null, string? PropertyValue = null, string? TargetFolder = null, string? TargetEnvironment = null,
-    List<SsisCloneVariableDto>? Variables = null, int? ObjectType = null, string? ParameterName = null, string? ValueType = null)
+    List<SsisCloneVariableDto>? Variables = null, int? ObjectType = null, string? ParameterName = null, string? ValueType = null,
+    SsisExpectedExecution? ExpectedExecution = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -1491,15 +1493,23 @@ internal sealed record SsisActionDto(string Verb, long? OperationId = null, stri
 }
 /// <summary>ssis.execute: Revision is a describe's, only for a verb that takes one.</summary>
 internal sealed record SsisExecuteArgs(string ConnectionId, string RequestId, SsisActionDto Action, string? Revision = null);
-/// <summary>The steps the write ran, in order (none when it was refused first), optional ExecutionId for executePackage, or Error.</summary>
-internal sealed record SsisExecuteResult(List<ActionStepDto> Steps, long ElapsedMs, SsisError? Error = null, long? ExecutionId = null);
+/// <summary>Evidence from executePackage's call to catalog.start_execution, independent of which optional steps ran.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<SsisStartDisposition>))]
+internal enum SsisStartDisposition
+{
+    [JsonStringEnumMemberName("notStarted")] NotStarted,
+    [JsonStringEnumMemberName("started")] Started,
+    [JsonStringEnumMemberName("unknown")] Unknown
+}
+/// <summary>The steps the write ran, in order (none when it was refused first). Only executePackage supplies StartDisposition and a known ExecutionId.</summary>
+internal sealed record SsisExecuteResult(List<ActionStepDto> Steps, long ElapsedMs, SsisError? Error = null, long? ExecutionId = null, SsisStartDisposition? StartDisposition = null);
 /// <summary>ssis.catalogSetup (src/shared/ssis/schema.ts): what Create Catalog's dialog reads.</summary>
 internal sealed record SsisCatalogSetupArgs(string ConnectionId, string RequestId);
 /// <summary>What Create Catalog will do on the server: SsisCatalogSetup in src/shared/ssis/schema.ts.</summary>
 internal sealed record SsisCatalogSetupDto(string Catalog, bool ClrEnabled, bool StartupDefault, string BackupFile, string DataFile, string LogFile);
 internal sealed record SsisCatalogSetupResult(SsisCatalogSetupDto? Setup, long ElapsedMs, SsisError? Error = null);
 /// <summary>ssis.execution (src/shared/ssis/schema.ts SsisExecutionRequest): one execution's run page; Types null keeps every type, Source null every task.</summary>
-internal sealed record SsisExecutionArgs(string ConnectionId, string RequestId, long ExecutionId, List<int>? Types = null, string? Source = null);
+internal sealed record SsisExecutionArgs(string ConnectionId, string RequestId, long ExecutionId, List<int>? Types = null, string? Source = null, bool VerifyStart = false);
 /// <summary>SsisExecutionOverview in src/shared/ssis/schema.ts.</summary>
 internal sealed record SsisExecutionOverviewDto(long Id, string Folder, string Project, string Package, string? EnvironmentFolder, string? Environment, string ExecutedAs, string Caller,
     bool Use32bit, int Status, string? Created, string? Started, string? Ended, string? StoppedBy, string? Server, string? Machine, string Now);
@@ -1517,7 +1527,7 @@ internal sealed record SsisPackageRunDto(long Id, int Status, string? Created, s
 internal sealed record SsisExecutionModel(SsisExecutionOverviewDto Overview, List<SsisMessageCountDto> Counts, List<int>? Types, string? Source, List<SsisExecutionMessageDto> Messages, bool Truncated,
     List<SsisExecutionTaskDto> Tasks, bool TasksTruncated, List<SsisExecutionParameterDto> Parameters, List<SsisPackageRunDto> Runs, long? Newer, SsisExecutionMessageDto? FirstError = null,
     List<SsisExecutionDataFlowDto>? DataFlows = null);
-internal sealed record SsisExecutionResult(SsisExecutionModel? Model, long ElapsedMs, SsisError? Error = null);
+internal sealed record SsisExecutionResult(SsisExecutionModel? Model, long ElapsedMs, SsisError? Error = null, SsisExecutionOverviewDto? Verification = null);
 /// <summary>ssis.packageRuns (src/shared/ssis/schema.ts SsisPackageRunsRequest): one package's newest runs.</summary>
 internal sealed record SsisPackageRunsArgs(string ConnectionId, string RequestId, string Folder, string Project, string Package);
 internal sealed record SsisPackageRunsModel(string Folder, string Project, string Package, List<SsisPackageRunDto> Runs, bool Truncated, string Now);

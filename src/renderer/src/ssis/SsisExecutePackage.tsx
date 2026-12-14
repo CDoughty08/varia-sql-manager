@@ -19,6 +19,7 @@ import PropertyField from '../kit/PropertyField'
 import Skeleton from '../kit/Skeleton'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
+import { samePackage } from './launch-outcome'
 import { referenceFolder, sensitiveMask } from './properties-view'
 import type { ExecutePackageDraft, ExecutePackageTab, SsisExecutePackageService, SsisExecutePackageState } from './SsisExecutePackageService'
 
@@ -345,7 +346,8 @@ function AdvancedTab({ state, model, service }: {
  * and property overrides with a docked SSMS-style T-SQL ScriptDrawer.
  */
 export default function SsisExecutePackage({ documentId }: { readonly documentId: string }) {
-  const { ssisExecute: service, operations, commands } = useWorkbench()
+  const { ssisExecute: service, operations, commands, ssisWatched } = useWorkbench()
+  const { runs } = useServiceSnapshot(ssisWatched)
   const { documents } = useServiceSnapshot(service)
   const state = documents[documentId]
   const model = state?.model
@@ -408,6 +410,17 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     if (missingPresetSecretCount === 0 && !state?.droppedPresetEnvironment) setPresetAlertOpen(false)
   }, [missingPresetSecretCount, state?.droppedPresetEnvironment])
 
+  const [warning, setWarning] = useState<string>()
+  const status = useRef<HTMLSpanElement>(null)
+  const pending = state?.unconfirmed
+  useLayoutEffect(() => {
+    if (state?.executing || state?.executeError || pending || state?.lastExecutionId) {
+      if (service.foreground(documentId)) status.current?.focus()
+      setPresetsOpen(false)
+    }
+    setWarning(undefined)
+  }, [service, documentId, state?.executing, state?.executeError, pending?.requestId, state?.lastExecutionId])
+
   if (!state) return null
 
   const activePreset = state.presets.find(item => item.id === state.activePresetId)
@@ -418,18 +431,69 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
   const crumbs: Crumb[] = [state.serverLabel, 'Integration Services Catalogs', catalogDatabase, state.folder, state.project]
     .map(label => ({ label: displayText(label), title: label }))
 
-  const verbs: Verb[] = state.executing
-    ? [{ command: 'ssis.stopExecutePackage', args: { tabId: documentId }, label: 'Stop', emphasis: 'danger' }]
-    : [
-        { command: 'ssis.runExecutePackage', args: { tabId: documentId }, label: 'Execute', emphasis: 'primary' },
-        { command: 'ssis.refreshExecutePackage', args: { tabId: documentId }, label: 'Refresh' }
-      ]
+  const openRun = (executionId?: number) => {
+    try {
+      if (executionId) operations.openExecution(state.connectionId, executionId)
+      else operations.openPackage(state.connectionId, state.folder, state.project, state.package)
+    } catch (error) {
+      commands.reportError(error instanceof Error ? error.message : 'Could not open Operations.')
+    }
+  }
 
-  const headerState = state.executing ? <StatusPill tone="running" label="Starting" />
+  if (state.executing || pending || state.lastExecutionId) {
+    const title = pending ? 'Start unconfirmed' : state.executing ? state.cancelRequested ? 'Cancellation requested' : 'Starting package'
+      : `Started execution #${state.lastExecutionId}`
+    const warn = pending ? warning === pending.requestId : warning === 'leave'
+    return <DocumentFrame id={`ssis-execute-${documentId}`} title={displayText(state.package)} subtitle="Execute Package"
+      crumbs={crumbs} attributes={{ 'data-ssis-execute': documentId }}>
+      <span ref={status} tabIndex={-1} role="status" data-launch-status="true">{title}</span>
+      {state.executing && <p>Waiting for SQL Server. Cancelling this request may still leave a running execution.</p>}
+      {pending && <p>{pending.checked ? 'The catalog could not confirm that the package started. ' : ''}
+        The original request may have started the package. Check its status before starting another execution.</p>}
+      {pending && state.executeError && <p>{state.executeError.message}</p>}
+      {state.disconnected && <p>Reconnect to the original server to check the run.</p>}
+      {warn && <p role="alert">{pending
+        ? 'Starting the package again may run it twice. Preparing a new form will discard the submitted values.'
+        : 'SQL Server may continue processing this request. Check Operations before trying again.'}</p>}
+      <div className="ssis-exec-quickbar">
+        {state.executing && !state.cancelRequested && <button type="button" className="ssis-tool" data-command="ssis.stopExecutePackage"
+          onClick={() => void commands.execute('ssis.stopExecutePackage', { tabId: documentId }, 'toolbar')}>Cancel start request</button>}
+        {state.cancelRequested && !warn && <button type="button" className="ssis-tool" onClick={() => setWarning('leave')}>Leave start unconfirmed…</button>}
+        {pending && !warn && <>
+          {pending.executionId && <button type="button" className="ssis-tool" disabled={state.disconnected || pending.checking}
+            onClick={() => void service.verifyStart(documentId)}>{pending.checking ? 'Checking…' : `Check execution #${pending.executionId}`}</button>}
+          <button type="button" className="ssis-tool" disabled={state.disconnected} onClick={() => openRun()}>Check Operations</button>
+          <button type="button" className="ssis-tool" disabled={state.disconnected || pending.checking}
+            onClick={() => setWarning(pending.requestId)}>Prepare another execution…</button>
+        </>}
+        {warn && <>
+          <button type="button" className="ssis-tool" onClick={() => setWarning(undefined)}>Go back</button>
+          <button type="button" className="ssis-tool" disabled={state.disconnected}
+            onClick={() => pending ? service.prepareAnother(documentId, pending.requestId) : service.leaveUnconfirmed(documentId)}>
+            {pending ? 'Discard values and prepare' : 'Leave start unconfirmed'}
+          </button>
+        </>}
+        {state.lastExecutionId && <button type="button" className="ssis-tool" disabled={state.disconnected}
+          onClick={() => openRun(state.lastExecutionId)}>View run</button>}
+        {!state.executing && !warn && <button type="button" className="ssis-tool"
+          onClick={() => void commands.execute('file.close', { tabId: documentId }, 'toolbar')}>Close</button>}
+      </div>
+    </DocumentFrame>
+  }
+
+  const running = runs.find(run => run.phase === 'running' && run.connectionId === state.connectionId && samePackage(run, state))
+  const verbs: Verb[] = [
+    { command: 'ssis.runExecutePackage', args: { tabId: documentId }, label: running ? 'Start another execution' : 'Execute', emphasis: 'primary' },
+    { command: 'ssis.refreshExecutePackage', args: { tabId: documentId }, label: 'Refresh' }
+  ]
+
+  const headerState = state.executeError ? <span ref={status} role="alert" tabIndex={-1} data-launch-status="true">
+    <StatusPill tone="critical" label="Start failed" title={state.executeError.message} /></span>
     : state.loading ? <StatusPill tone="running" label={model ? 'Refreshing' : 'Loading'} />
     : state.gone ? <StatusPill tone="critical" label={state.error?.code === 'CATALOG_MISSING' ? 'Catalog missing' : 'Not found'} title={state.error?.message} />
     : state.disconnected ? <StatusPill tone="warning" label="Disconnected" />
     : state.error ? <StatusPill tone="critical" label="Failed" title={state.error.message} />
+    : state.draft.useEnvironment && !reference ? <StatusPill tone="warning" label="Choose or clear Environment" />
     : missingPresetSecretCount > 0 ? <StatusPill tone="warning" label={`${missingPresetSecretCount} secret${missingPresetSecretCount === 1 ? '' : 's'} needed`} title="Enter sensitive or scrubbed secret values omitted from the loaded preset before executing." />
     : missing.length > 0 ? <StatusPill tone="warning" label={`${missing.length} required`} title="Provide values for required parameters before executing." />
     : <StatusPill tone="neutral" label="Ready" />
@@ -449,9 +513,6 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     {state.error && <InlineError message={state.error.message} code={state.error.code} details={state.error.details}
       context={`Reading Execute Package details for ${state.package} on ${state.serverLabel}`}
       actions={state.gone ? [closeAction] : state.error.retryable && !state.disconnected ? [retryAction] : []} />}
-    {state.executeError && <InlineError message={state.executeError.message} code={state.executeError.code} details={state.executeError.details}
-      role={state.executeError.code === 'CANCELLED' ? 'status' : 'alert'}
-      context={`Executing ${state.package} on ${state.serverLabel}`} />}
     {state.disconnected && !state.gone && <p className="ssis-properties-note" role="status">{state.serverLabel} is not connected. Reconnect to execute this package.</p>}
     {model && model.auth === 'sql' && !model.cloud && <div className="ssis-notice" role="status">
       <Icon name="warning" />
@@ -460,17 +521,6 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     {missing.length > 0 && <div className="ssis-notice" role="status">
       <Icon name="warning" />
       <span className="ssis-notice-text">Required parameter{missing.length === 1 ? '' : 's'} without a value: {missing.slice(0, 4).map(name => displayText(name)).join(', ')}{missing.length > 4 ? ` (+${missing.length - 4} more)` : ''}.</span>
-    </div>}
-    {state.lastExecutionId !== undefined && !state.executing && <div className="ssis-notice" role="status">
-      <Icon name="pass" />
-      <span className="ssis-notice-text">Started execution {state.lastExecutionId}.</span>
-      <button type="button" className="ssis-tool" disabled={state.disconnected} onClick={() => {
-        try {
-          operations.openExecution(state.connectionId, state.lastExecutionId!)
-        } catch (error) {
-          commands.reportError(error instanceof Error ? error.message : 'Could not open SSIS execution.')
-        }
-      }}>Open live monitor</button>
     </div>}
   </>
 
@@ -486,12 +536,13 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     { id: 'advanced', label: 'Advanced' }
   ]
 
+  const missingEnvironment = state.draft.useEnvironment && !reference
   const envId = `${documentId}-env-select`
-  const body = <div className="ssis-exec-body" data-ssis-execute={documentId}>
+  const body = <div className="ssis-exec-body" tabIndex={-1} aria-label="Package settings" data-ssis-execute={documentId}>
     {!model ? (state.loading ? <Skeleton rows={8} label={`Loading ${state.package}`} /> : <EmptyState icon="play" title="Package details unavailable" detail={state.error?.message ?? 'Refresh to load package parameters.'} />) : <>
       <div className="ssis-exec-quickbar" role="group" aria-label="Execution options">
         <label className="checkbox-label">
-          <input type="checkbox" disabled={state.executing || model.references.length === 0} checked={state.draft.useEnvironment}
+          <input type="checkbox" disabled={state.executing || (!state.draft.useEnvironment && model.references.length === 0)} checked={state.draft.useEnvironment}
             onChange={event => service.updateDraft(documentId, { useEnvironment: event.target.checked })} />
           Environment
         </label>
@@ -499,6 +550,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
           disabled={state.executing || !state.draft.useEnvironment || model.references.length === 0}
           value={state.draft.referenceId ?? ''}
           onChange={event => service.updateDraft(documentId, { referenceId: event.target.value ? Number(event.target.value) : null })}>
+          {state.draft.useEnvironment && !reference && model.references.length > 0 && <option value="" disabled>Choose an environment</option>}
           {model.references.length === 0
             ? <option value="">No environment references</option>
             : model.references.map(ref => <option key={ref.id} value={ref.id}>{`${displayText(referenceFolder(ref.folder))}\\${displayText(ref.environment)}`}</option>)}
@@ -528,17 +580,17 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
                   placeholder="New preset name…" aria-label="Preset name" value={presetNameInput}
                   onChange={event => setPresetNameInput(event.target.value)}
                   onKeyDown={event => {
-                    if (event.key === 'Enter' && presetNameInput.trim().length > 0) {
+                    if (event.key === 'Enter' && !missingEnvironment && presetNameInput.trim().length > 0) {
                       event.preventDefault()
                       void service.savePreset(documentId, presetNameInput).then(ok => { if (ok) { setPresetNameInput(''); closePresets(true) } })
                     }
                   }} />
-                <button type="button" className="primary" disabled={presetNameInput.trim().length === 0}
+                <button type="button" className="primary" disabled={missingEnvironment || presetNameInput.trim().length === 0}
                   onClick={() => void service.savePreset(documentId, presetNameInput).then(ok => { if (ok) { setPresetNameInput(''); closePresets(true) } })}>
                   Save Preset
                 </button>
               </div>
-              <p className="field-note">Sensitive values and connection secrets are never written to disk.</p>
+              <p className="field-note">{missingEnvironment ? 'Choose or clear Environment before saving.' : 'Sensitive values and connection secrets are never written to disk.'}</p>
               <div className="ssis-exec-presets-list" role="list" aria-label="Saved presets">
                 {state.presets.length === 0
                   ? <p className="field-note">No saved presets for this package yet.</p>
@@ -634,10 +686,14 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
   </div>
 
   return <DocumentFrame id={`ssis-execute-${documentId}`} title={displayText(state.package)} subtitle="Execute Package"
+    tools={service.hasOtherStart(state)
+      ? <button type="button" className="ssis-tool" onClick={() => service.open(state)}>Review previous start</button>
+      : running && <button type="button" className="ssis-tool" onClick={() => openRun(running.executionId)}>Running #{running.executionId}</button>}
     crumbs={crumbs} state={headerState} verbs={verbs} facts={facts} banner={banner} body={body}
     frame={frame} onFrame={onFrame} attributes={{ 'data-ssis-execute': documentId }}
     script={{
-      content: model ? { state: 'ready', text: scriptText } : state.loading ? { state: 'loading' } : { state: 'idle', message: 'Load the package to generate the T-SQL execution script.' },
+      content: model && scriptText ? { state: 'ready', text: scriptText } : state.loading ? { state: 'loading' }
+        : { state: 'idle', message: missingEnvironment ? 'Choose or clear Environment before generating a script.' : 'Load the package to generate the T-SQL execution script.' },
       onDeliver: destination => void service.deliverScript(documentId, destination),
       notice: state.scriptNotice
     }} />

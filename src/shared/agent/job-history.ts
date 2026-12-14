@@ -109,7 +109,8 @@ export function runSummary(run: JobHistoryRun): string {
 
 /** The SSIS Catalog execution an SSIS step's message names ("Execution ID: 48213"); a failed catalog step names it, a successful one may not. */
 export function ssisExecutionId(message: string): number | undefined {
-  const match = /Execution ID:\s*(\d{1,19})\b/i.exec(message)
+  if (message.match(/\bexecution\s+id\b/gi)?.length !== 1) return
+  const match = /\bPackage execution on IS Server (?:failed|succeeded|canceled|cancelled)\.\s+Execution ID:[ \t]*([1-9]\d{0,15}),\s*Execution Status:\s*\d+\b/i.exec(message)
   const id = match ? Number(match[1]) : NaN
   return Number.isSafeInteger(id) && id > 0 ? id : undefined
 }

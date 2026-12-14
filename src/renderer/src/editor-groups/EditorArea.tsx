@@ -45,6 +45,7 @@ import QueryHistoryPanel from '../history/QueryHistoryPanel'
 import type { EditorStatusService } from '../services/editor-status'
 import CatalogProperties from '../ssis/CatalogProperties'
 import SsisExecutePackage from '../ssis/SsisExecutePackage'
+import SsisCandidate from '../agent/SsisCandidate'
 import SsisOperations from '../ssis/SsisOperations'
 import SsisProperties from '../ssis/SsisProperties'
 import { EditorAreaController } from './EditorAreaController'
@@ -137,9 +138,10 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     {kind === 'bigQueryJobs' && <JobHistory documentId={id} />}
     {kind === 'releaseNotes' && <ReleaseNotes documentId={id} />}
     {kind === 'help' && <HelpDocument documentId={id} />}
-    {kind === 'ssisOperations' && <SsisOperations documentId={id} />}
+    {(kind === 'ssisOperations' || kind === 'ssisExecution') && <SsisOperations documentId={id} />}
     {kind === 'ssisExecutePackage' && <SsisExecutePackage documentId={id} />}
     {kind === 'agentJobActivity' && <JobActivityMonitor documentId={id} />}
+    {kind === 'ssisCandidate' && <SsisCandidate documentId={id} />}
     {kind === 'agentRun' && <AgentRun documentId={id} />}
     {kind === 'agentFleetJobActivity' && <FleetJobActivity documentId={id} />}
     {kind === 'agentJob' && <JobDocument documentId={id} />}

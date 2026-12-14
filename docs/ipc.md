@@ -613,12 +613,16 @@ the SSIS read pool (program name + " - Integration Services", Initial Catalog th
 - The SSIS profile is read once per connection (role checks `LOCK_TIMEOUT 1000`). `result.error` codes:
   `CATALOG_MISSING`, `NO_DB_ACCESS`, `DATABASE_UNAVAILABLE`, `BLOCKED`, `TIMEOUT`, `PERMISSION_DENIED`, `NOT_FOUND`,
   `NOT_SUPPORTED` (before 2016, Linux), `CONNECTION_LOST`, `AUTH_KERBEROS`, `AUTH_UNSUPPORTED`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `SQL_ERROR`.
-- `ssis.execution { connectionId, requestId, executionId: 1 – 2^53 − 1, types?: message type codes [1..all, distinct], source?: task name ≤ 4,000 }`
-  answers `{ model?, elapsedMs, error? }` on the same pool and prologue as `ssis.describe`: the execution's overview, its
+- `ssis.execution { connectionId, requestId, executionId: 1 – 2^53 − 1, types?: message type codes [1..all, distinct], source?: task name ≤ 4,000, verifyStart?: boolean }`
+  normally answers `{ model?, elapsedMs, error? }` on the same pool and prologue as `ssis.describe`: the execution's overview, its
   messages counted by type, the newest ≤ 5,000 of the chosen types and task (all when left out), each message and path
   ≤ 4,000 characters (a longer one ends in "…"; past the row bound or about 4,000,000 bytes, `truncated`), its tasks
   (≤ 1,000), the parameter values it used (≤ 1,000, never a sensitive value), the package's runs up to this one (≤ 16)
   and its next run. A missing (purged) execution is `NOT_FOUND`; the other codes are describe's.
+  With `verifyStart: true`, omit both message filters. The response is `{ verification?: SsisExecutionOverview, elapsedMs, error? }`.
+  This reads only the requested execution at READ COMMITTED even without RCSI, with a 5-second lock timeout and
+  the existing read budget. Confirmation requires the original connection, execution ID and full package path, a start
+  time and a status consistent with Start. A Created row, failed read or regular monitoring update leaves Start unconfirmed.
 - `ssis.packageRuns { connectionId, requestId, folder, project ≤ 128, package ≤ 260 }` answers `{ model?, elapsedMs, error? }`:
   one package's runs, newest first (≤ 1,000, then `truncated`), each with its error and warning counts; the codes are describe's.
 - **SSIS cancellation** is `varia:ssis-cancel`: an attention, answered `CANCELLED`.
@@ -628,7 +632,14 @@ revision? }` (`revision` 64 lowercase hex, only for verbs that take one; verbs i
 `src/shared/ssis/catalog.ts`, covering Stop Operation, Configure Catalog, Create Catalog, Add/Remove Reference, Execute Package,
 Create Folder, Create/Delete/Clone Environment, Create/Set Value/Set Property/Set Protection/Delete Environment Variable, and Set/Clear Object
 Parameter Value) answers `{ steps: { status: done | failed | skipped | cancelled, message? }[], elapsedMs,
-executionId?, error? }`. Sensitive (request wire frames are zeroed on both sides).
+executionId?, startDisposition?, error? }`. Sensitive (request wire frames are zeroed on both sides).
+
+- **Execute Package** supplies `startDisposition`. Only `started` with a positive safe `executionId` and no error confirms
+  that `catalog.start_execution` returned success. A `notStarted` refusal with an error means Start was never dispatched.
+  This includes parameter validation (`INVALID_PARAMS`) and capacity or gate refusals (`BUSY`). A prior Create may
+  still have returned an ID. After dispatch, cancellation or an error can leave the outcome `unknown`. Preserve any
+  known ID, check it with `verifyStart` and never retry automatically. A missing or inconsistent reply also leaves
+  the outcome unknown. Step counts vary with the package's overrides and cannot identify this boundary.
 
 - **Execute Package presets (main-only Electron IPC, no backend RPC):** `varia:ssis-presets-list`, `varia:ssis-presets-save`,
   and `varia:ssis-presets-delete` persist saved Execute Package presets atomically in `<userData>/ssis-execute-presets.json`
@@ -639,7 +650,10 @@ executionId?, error? }`. Sensitive (request wire frames are zeroed on both sides
 - SSIS write gates (1 per connection, 2 in all; 64 registered); own unpooled, unretried connection, no command timeout,
   program name + " - Integration Services Actions". Preflight READ COMMITTED, `LOCK_TIMEOUT 10000` (`BLOCKED`), 25 s
   (`TIMEOUT`); steps are constant `SsisSql` templates, `LOCK_TIMEOUT -1`, no outer transaction.
-- Stop Operation: no row `NOT_FOUND`; type not 200, 300 or 301 `NOT_SUPPORTED`; ended or stopping `ALREADY_FINAL`
+- Stop Operation accepts `operationId` and optional `expectedExecution: { folder, project, package }`. An execution
+  stop supplies the full path. Preflight requires a readable execution of type 200 at that ID with an exact path
+  match. A missing or mismatched row returns `NOT_FOUND`. Only running and pending operations can be stopped.
+  Unsupported operation types return `NOT_SUPPORTED`. Ended or stopping operations return `ALREADY_FINAL`
   (information); a created execution nobody started (it never runs) `NOT_STARTED` (not retryable). On 27124 or 27126 it re-reads: `ALREADY_FINAL`, `NOT_RUNNING` (retryable)
   if pending, else the refusal. Permission errors `PERMISSION_DENIED`; a lost connection `CONNECTION_LOST` (before the
   step: nothing changed; during: unknown).

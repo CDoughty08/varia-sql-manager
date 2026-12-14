@@ -1,0 +1,10 @@
+.watching-status .state-chip-trigger { flex-shrink: 1; min-width: 0; }
+.state-chip-popover.watching-popover { width: min(470px, calc(100vw - 16px)); max-width: calc(100vw - 16px); box-sizing: border-box; overflow-wrap: anywhere; }
+.watching-popover :is(p, h3) { margin: 0; }
+.watching-popover h3 { font-size: var(--varia-size-sm); border-top: 1px solid var(--varia-panel-border); padding-block: var(--varia-space-2); }
+.watching-workload { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--varia-space-1); }
+.watching-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); padding: var(--varia-space-2) 0; }
+.watching-entry .link-button { text-align: start; white-space: normal; overflow-wrap: anywhere; justify-self: start; }
+.watching-entry > span { grid-column: 1; color: var(--varia-descriptionForeground); }
+.watching-entry[data-displaced="true"] > span { color: var(--varia-notificationsWarningIcon-foreground); }
+.watching-entry > :last-child { grid-column: 2; grid-row: 1 / span 2; }

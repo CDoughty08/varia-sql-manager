@@ -110,12 +110,12 @@ export const messageColumns: readonly { readonly title: string; readonly value: 
   { title: 'Package', value: message => message.package ?? '' }
 ]
 
-export type ExecutionCommandId = 'ssis.openExecution' | 'ssis.goBack' | 'ssis.goForward' | 'ssis.executePackage' | 'ssis.runExecutePackage' | 'ssis.stopExecutePackage' | 'ssis.refreshExecutePackage' | 'ssis.packageExecutions' | 'ssis.lastRun' | 'ssis.currentExecution'
+export type ExecutionCommandId = 'ssis.openExecution' | 'ssis.openRunTab' | 'ssis.openRunBeside' | 'ssis.goBack' | 'ssis.goForward' | 'ssis.executePackage' | 'ssis.runExecutePackage' | 'ssis.stopExecutePackage' | 'ssis.refreshExecutePackage' | 'ssis.packageExecutions' | 'ssis.lastRun' | 'ssis.currentExecution'
 /** A command catalogue entry, in the shape of `CommandDescriptor`. */
 export interface ExecutionCommandEntry {
   readonly title: string
   readonly category: 'Integration Services'
-  readonly icon: 'output' | 'arrow-left' | 'arrow-right' | 'history' | 'go-to-file' | 'play' | 'pulse' | 'refresh' | 'debug-stop'
+  readonly icon: 'output' | 'arrow-left' | 'arrow-right' | 'history' | 'go-to-file' | 'play' | 'pulse' | 'refresh' | 'debug-stop' | 'split-horizontal'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -139,6 +139,16 @@ export function executionCommandEntries(): { readonly [K in ExecutionCommandId]:
       precondition: 'backendReady && activeDocumentIsSsisOperations', unavailableHint: 'Select an execution in Integration Services.',
       menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 1, title: 'Open', mnemonic: 'o' }]
     },
+    'ssis.openRunTab': {
+      title: 'Open Execution in Tab', category: 'Integration Services', icon: 'go-to-file', keywords: ['ssis', 'run', 'monitor'],
+      precondition: 'backendReady && activeDocumentIsSsisOperations', unavailableHint: 'Select an execution in Operations.',
+      menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 2, title: 'Open in tab', mnemonic: 't' }]
+    },
+    'ssis.openRunBeside': {
+      title: 'Open Execution Beside', category: 'Integration Services', icon: 'split-horizontal', keywords: ['ssis', 'run', 'monitor', 'compare'],
+      precondition: 'backendReady && activeDocumentIsSsisOperations', unavailableHint: 'Select an execution in Operations.',
+      menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 3, title: 'Open beside', mnemonic: 'b' }]
+    },
     'ssis.goBack': {
       title: 'Go Back', category: 'Integration Services', icon: 'arrow-left', keywords: ['ssis', 'back', 'previous', 'history', 'navigate'],
       precondition: 'activeDocumentIsSsisOperations && ssisCanGoBack', unavailableHint: 'Open a package or an execution in Integration Services first.',
@@ -160,7 +170,7 @@ export function executionCommandEntries(): { readonly [K in ExecutionCommandId]:
     },
     // No backendReady: Stop must work while the backend is busy with the Execute Package request it stops.
     'ssis.stopExecutePackage': {
-      title: 'Stop Executing Package', category: 'Integration Services', icon: 'debug-stop', keywords: ['ssis', 'stop', 'cancel', 'execute', 'package'],
+      title: 'Cancel Package Start Request', category: 'Integration Services', icon: 'debug-stop', keywords: ['ssis', 'stop', 'cancel', 'execute', 'package'],
       precondition: 'activeDocumentIsSsisExecute', unavailableHint: 'The package is not currently starting.'
     },
     'ssis.refreshExecutePackage': {

@@ -477,7 +477,7 @@ describe("The status bar's running job", () => {
     expect(handles().length).toBe(views + 1)
     expect(handles().at(-1)!.disposed).toBe(true)
     agentJobs.dismiss(key)
-    expect(agentJobs.getSnapshot()).toEqual({ jobs: [], agent: {} })
+    expect(agentJobs.getSnapshot()).toEqual({ jobs: [], agent: {}, overflow: [] })
   })
   it("dates the Start by the first sample's server clock, so a run that ended just before it is not taken for its outcome", () => {
     // The hand-over and the first sample at the same client time: the Start is the clock less a second for rounding.

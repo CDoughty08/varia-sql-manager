@@ -68,6 +68,13 @@ internal sealed class SsisActionService : IDisposable
         {
             case "stopOperation":
                 if (action.OperationId is not (>= 1 and <= MaxSafeInteger)) throw Invalid("operationId.");
+                if (action.ExpectedExecution is { } expected)
+                {
+                    WellFormedName(expected.Folder, "expectedExecution.folder");
+                    WellFormedName(expected.Project, "expectedExecution.project");
+                    if (string.IsNullOrEmpty(expected.Package) || expected.Package.Length > catalog.Limit("packageName")
+                        || expected.Package.Contains('\0') || !SsisCreate.WellFormed(expected.Package)) throw Invalid("expectedExecution.package.");
+                }
                 RejectUnexpectedFields(action, "Stop Operation", operationId: true);
                 break;
             case "addReference":
@@ -201,7 +208,7 @@ internal sealed class SsisActionService : IDisposable
         bool valueType = false)
     {
         var unexpected =
-            (!operationId && action.OperationId is not null)
+            (!operationId && (action.OperationId is not null || action.ExpectedExecution is not null))
             || (!password && action.Password is not null)
             || (!enableClr && action.EnableClr is not null)
             || (!startupProcedure && action.StartupProcedure is not null)
@@ -316,6 +323,38 @@ internal sealed class SsisActionService : IDisposable
     public async Task<SsisExecuteResult> ExecuteAsync(SsisExecuteArgs args, CancellationToken token)
     {
         var watch = Stopwatch.StartNew();
+        var progress = new JobProgress();
+        if (args.Action?.Verb != "executePackage") return await ExecuteCoreAsync(args, progress, watch, token);
+
+        // Classify the whole request, including a refused preflight and the race between Stop and the job's reply.
+        SsisExecuteResult result;
+        try { result = await ExecuteCoreAsync(args, progress, watch, token); }
+        // Validation and registration or gate refusals precede all steps. A duplicate request may already be running,
+        // so never translate DUPLICATE_REQUEST into an editable refusal. The dispatch flag still wins below.
+        catch (RequestException error) when (error.Code is "INVALID_PARAMS" or "BUSY")
+        {
+            result = new([], watch.ElapsedMilliseconds, Error(error.Code, error.Message));
+        }
+        catch (RequestException error) when (error.Code == "NOT_CONNECTED" && !progress.Dispatched)
+        {
+            // Resolving the profile, authentication or write connection lost its handle before SQL could run.
+            result = new([], watch.ElapsedMilliseconds, Error("CONNECTION_LOST", "The connection closed before Start. Reconnect to the server."));
+        }
+        catch (Exception error) when (error is OperationCanceledException or RequestException { Code: "CANCELLED" })
+        {
+            // The job may still be running after a disconnect or the Stop grace. Its flags are not a final answer yet.
+            return UnconfirmedStart(new([], watch.ElapsedMilliseconds, Error("CANCELLED", "The request was cancelled.")), progress.ExecutionId);
+        }
+        catch (Exception) when (progress.ExecutionId.HasValue)
+        {
+            // Even a failure disposing the connection must retain a known id without exposing exception details.
+            result = new([], watch.ElapsedMilliseconds, Error("BACKEND_ERROR", "The execution request failed."));
+        }
+        return FinalizeExecutePackageResult(result, progress);
+    }
+
+    private async Task<SsisExecuteResult> ExecuteCoreAsync(SsisExecuteArgs args, JobProgress progress, Stopwatch watch, CancellationToken token)
+    {
         var spec = Validate(args);
         var server = host.Profile(args.ConnectionId);
         var served = server.Explorer(explorer);
@@ -337,11 +376,14 @@ internal sealed class SsisActionService : IDisposable
             return Failed(Error("WINDOWS_AUTH_REQUIRED", SsisErrors.WindowsAuthRequired));
         using var source = CancellationTokenSource.CreateLinkedTokenSource(token);
         var entry = running.Register(args.RequestId, args.ConnectionId, source);
-        var progress = new JobProgress();
         try
         {
             // A request cancelled before it ran (a CANCEL frame read right after its REQUEST) takes no gate.
-            token.ThrowIfCancellationRequested();
+            if (token.IsCancellationRequested)
+            {
+                if (args.Action.Verb == "executePackage") return Failed(Error("CANCELLED", "The request was cancelled before creating the execution."));
+                token.ThrowIfCancellationRequested();
+            }
             var jobSource = CancellationTokenSource.CreateLinkedTokenSource(source.Token);
             var job = Task.Run(() => JobAsync(args, spec, jobSource, progress), CancellationToken.None);
             _ = job.ContinueWith(done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
@@ -404,6 +446,27 @@ internal sealed class SsisActionService : IDisposable
         private int committed;
         public bool Committed => Volatile.Read(ref committed) == 1;
         public void Commit() => Volatile.Write(ref committed, 1);
+
+        // Execute Package. Only the id can be read before the job has settled (on a disconnected or timed-out Stop).
+        private long created;
+        public long? ExecutionId => Volatile.Read(ref created) is > 0 and var id ? id : null;
+        public bool Dispatched { get; private set; }
+        public bool Acknowledged { get; private set; }
+
+        public void Created(long id)
+        {
+            if (id is < 1 or > MaxSafeInteger) throw new InvalidOperationException("Invalid catalog execution ID.");
+            Volatile.Write(ref created, id);
+        }
+
+        public async Task StartAsync(Func<Task<int?>> send, CancellationToken token)
+        {
+            if (ExecutionId is null || Dispatched) throw new InvalidOperationException("Invalid execution start.");
+            token.ThrowIfCancellationRequested();
+            Dispatched = true;
+            if (await send() != 0) throw new InvalidOperationException("Start did not return success.");
+            Acknowledged = true;
+        }
     }
 
     /// <summary>The jobs that are running, so a backend that is shutting down can wait for those that must not end half done.</summary>
@@ -464,11 +527,11 @@ internal sealed class SsisActionService : IDisposable
                         await RunAsync(connection, SsisSql.ActionPrologue, token);
                         return args.Action.Verb switch
                         {
-                            "stopOperation" => await StopOperationAsync(connection, args.Action.OperationId!.Value, spec, token),
+                            "stopOperation" => await StopOperationAsync(connection, args.Action, spec, token),
                             "createCatalog" => await CreateCatalogAsync(connection, args.ConnectionId, args.Action, spec, progress, token),
                             "configureCatalog" => await ConfigureCatalogAsync(connection, args.Action.Properties!, args.Revision!, spec, token),
                             "addReference" or "removeReference" => await ReferenceAsync(connection, args.Action, spec, token),
-                            "executePackage" => await ExecutePackageAsync(connection, args.Action, spec, token),
+                            "executePackage" => await ExecutePackageAsync(connection, args.Action, spec, progress, token),
                             "createFolder" => await CreateFolderAsync(connection, args.Action, spec, token),
                             "createEnvironment" => await CreateEnvironmentAsync(connection, args.Action, spec, token),
                             "deleteEnvironment" => await DeleteEnvironmentAsync(connection, args.Action, spec, token),
@@ -610,7 +673,7 @@ internal sealed class SsisActionService : IDisposable
         };
     }
 
-    private async Task<SsisExecuteResult> ExecutePackageAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    private async Task<SsisExecuteResult> ExecutePackageAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, JobProgress progress, CancellationToken token)
     {
         // Convert all user parameters up front before creating an execution so malformed types never leave a dangling Created row.
         var convertedParams = new List<(short ObjectType, string Name, object Value)>(action.Parameters!.Count + 5);
@@ -677,6 +740,7 @@ internal sealed class SsisActionService : IDisposable
                 cmd.Parameters.Add(outId);
                 await cmd.ExecuteNonQueryAsync(token);
                 executionId = Convert.ToInt64(outId.Value, CultureInfo.InvariantCulture);
+                progress.Created(executionId);
             })
         };
 
@@ -726,26 +790,55 @@ internal sealed class SsisActionService : IDisposable
             cmd.CommandTimeout = 0;
             cmd.Parameters.Add(new SqlParameter("@execution_id", SqlDbType.BigInt) { Value = executionId });
             if (hasRetry) cmd.Parameters.Add(new SqlParameter("@retry_count", SqlDbType.Int) { Value = action.RetryCount!.Value });
-            await cmd.ExecuteNonQueryAsync(token);
+            var outcome = cmd.Parameters.Add("@start_result", SqlDbType.Int);
+            outcome.Direction = ParameterDirection.Output;
+            await progress.StartAsync(async () =>
+            {
+                await cmd.ExecuteNonQueryAsync(token);
+                return outcome.Value as int?;
+            }, token);
         }));
 
-        var result = await RunStepsAsync(connection, plan, _ => Task.FromResult<SsisError?>(null), "execute the package", "", token);
-        return FinalizeExecutePackageResult(result, executionId);
+        return await RunStepsAsync(connection, plan, _ => Task.FromResult<SsisError?>(null), "execute the package", "", token);
     }
 
     internal const string StoppedCreateNote = " If Create the execution already ran, its Created execution remains in the catalog.";
 
-    internal SsisExecuteResult FinalizeExecutePackageResult(SsisExecuteResult result, long executionId)
+    internal SsisExecuteResult FinalizeExecutePackageResult(SsisExecuteResult result, JobProgress progress)
     {
-        if (result.Error is null) return executionId > 0 ? result with { ExecutionId = executionId } : result;
-        if (executionId > 0)
+        var id = progress.ExecutionId;
+        if (progress.Acknowledged && id.HasValue && result.Error is null)
+            return result with { ExecutionId = id, StartDisposition = SsisStartDisposition.Started };
+        if (progress.Dispatched || result.Error is null) return UnconfirmedStart(result, id);
+
+        var error = result.Error;
+        if (id is long created)
         {
-            var note = " Execution " + executionId.ToString(CultureInfo.InvariantCulture) + " was created in the catalog but was not started.";
-            return result with { ExecutionId = executionId, Error = Error(result.Error.Code, result.Error.Message + note) };
+            var note = "Execution " + created.ToString(CultureInfo.InvariantCulture) + " was created in the catalog but was not started. ";
+            // SQL conversion and truncation failures can quote a parameter or property value in both copies of the error.
+            if (result.Steps.FirstOrDefault(step => step.Status == "failed") is { } failure)
+            {
+                var message = "Could not complete the step \"" + failure.Title + "\". Check the package settings and supplied values.";
+                error = Error(error.Code, message + Completed(result.Steps.ToList(), "the failure"));
+                result = result with { Steps = [.. result.Steps.Select(step => step with { Message = step.Status == "failed" ? message : null, Detail = null })] };
+            }
+            error = Error(error.Code, note + error.Message);
         }
-        if (result.Error.Code == "CANCELLED")
-            return result with { Error = Error(result.Error.Code, result.Error.Message + StoppedCreateNote) };
-        return result;
+        else if (error.Code == "CANCELLED" && result.Steps.Count > 0)
+            error = Error(error.Code, error.Message + StoppedCreateNote);
+        return result with { ExecutionId = id, StartDisposition = SsisStartDisposition.NotStarted, Error = error };
+    }
+
+    private SsisExecuteResult UnconfirmedStart(SsisExecuteResult result, long? id)
+    {
+        // A cancelled SQL call can still have started the package. Never repeat the generic cancellation or retry advice.
+        var subject = id is long created ? "execution " + created.ToString(CultureInfo.InvariantCulture) : "the package";
+        var error = Error(result.Error?.Code ?? "BACKEND_ERROR", "Could not confirm whether " + subject + " started. Check Operations before starting another run.");
+        return result with
+        {
+            ExecutionId = id, StartDisposition = SsisStartDisposition.Unknown, Error = error with { Retryable = false },
+            Steps = [.. result.Steps.Select(step => step with { Message = null, Detail = null })]
+        };
     }
 
     private static RequestException Busy() => new("BUSY", "Other Integration Services actions are running on this server. Retry after they finish.");
@@ -764,16 +857,22 @@ internal sealed class SsisActionService : IDisposable
     private static string Subject(long operationId) => "Operation " + operationId.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>The operation's type and status in this connection, or null when it does not exist or the login may not read it.</summary>
-    private static async Task<(int Type, int Status)?> OperationAsync(SqlConnection connection, long operationId, CancellationToken token)
+    private static async Task<(int Type, int Status)?> OperationAsync(SqlConnection connection, SsisActionDto action, CancellationToken token)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = SsisSql.OperationPreflight;
+        command.CommandText = action.ExpectedExecution is null ? SsisSql.OperationPreflight : SsisSql.StopExecutionPreflight;
         command.CommandTimeout = 0;
-        command.Parameters.Add(new SqlParameter("@operation_id", SqlDbType.BigInt) { Value = operationId });
+        command.Parameters.Add(new SqlParameter("@operation_id", SqlDbType.BigInt) { Value = action.OperationId!.Value });
         await using var reader = await command.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token)) return null;
-        return (Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture));
+        var type = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
+        if (action.ExpectedExecution is { } expected && (reader.IsDBNull(2) || reader.IsDBNull(3) || reader.IsDBNull(4)
+            || !MatchesExecution(expected, type, reader.GetString(2), reader.GetString(3), reader.GetString(4)))) return null;
+        return (type, Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture));
     }
+
+    internal static bool MatchesExecution(SsisExpectedExecution expected, int type, string folder, string project, string package) =>
+        type == 200 && expected.Folder == folder && expected.Project == project && expected.Package == package;
 
     /// <summary>Why an operation cannot be stopped as it stands, or null when the catalog should be asked. A created execution
     /// that nobody started (a failed start, a script, another tool) never runs, so there is nothing to stop and no retry helps;
@@ -787,6 +886,7 @@ internal sealed class SsisActionService : IDisposable
         if (catalog.FinalStatuses.Contains(found.Status)) return Error("ALREADY_FINAL", subject + " has already ended (" + Label(found.Status) + ").");
         if (found.Status == 8) return Error("ALREADY_FINAL", subject + " is already stopping.");
         if (found.Status == 1) return Error("NOT_STARTED", subject + " was created but has not been started, so there is nothing to stop.");
+        if (found.Status is not (2 or 5)) return Error("NOT_SUPPORTED", subject + " has an unrecognized status. Refresh and check the operation.");
         return null;
     }
 
@@ -797,13 +897,14 @@ internal sealed class SsisActionService : IDisposable
 
     private string Label(int status) => catalog.OperationStatuses.GetValueOrDefault(status, "status " + status);
 
-    private async Task<SsisExecuteResult> StopOperationAsync(SqlConnection connection, long operationId, SsisActionSpec spec, CancellationToken token)
+    private async Task<SsisExecuteResult> StopOperationAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
     {
+        var operationId = action.OperationId!.Value;
         using (var preflight = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
             preflight.CancelAfter(Options.PreflightBudget);
             (int Type, int Status)? row;
-            try { row = await OperationAsync(connection, operationId, preflight.Token); }
+            try { row = await OperationAsync(connection, action, preflight.Token); }
             catch (Exception error) when (error is OperationCanceledException or SqlException && preflight.IsCancellationRequested && !token.IsCancellationRequested)
             {
                 return new([], 0, Error("TIMEOUT", "Checking " + Subject(operationId).ToLowerInvariant() + " took longer than " + (int)Options.PreflightBudget.TotalSeconds + " seconds. Try again."));
@@ -827,7 +928,7 @@ internal sealed class SsisActionService : IDisposable
             try
             {
                 if (Options.BeforeReread is { } hook) await hook(token);
-                now = await OperationAsync(connection, operationId, token);
+                now = await OperationAsync(connection, action, token);
             }
             // The catalog's refusal stands when the second look fails (a lock, a lost connection, Stop): the step still failed.
             catch (Exception failure) when (failure is SqlException or OperationCanceledException) { return null; }

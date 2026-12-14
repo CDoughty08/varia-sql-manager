@@ -53,6 +53,11 @@ describe("the job document's History rules", () => {
     expect(runSummary(run(1))).toBe('Succeeded')
     const ssis = 'Executed as user: NT SERVICE\\SQLSERVERAGENT. Package execution on IS Server failed. Execution ID: 48213, Execution Status:4.  To view the details…'
     expect(ssisExecutionId(ssis)).toBe(48213)
+    for (const unrelated of [
+      'Arbitrary output. Execution ID: 48213',
+      ssis + ' Execution ID: 48213', ssis + ' Execution ID: 1',
+      ...['1.2', '-1', '2e3', '0', '9007199254740992', '1abc', '0003'].map(id => ssis.replace('48213', id))
+    ]) expect(ssisExecutionId(unrelated)).toBeUndefined()
     expect(ssisExecutionId('Execution ID: 0')).toBeUndefined()
     expect(ssisExecutionId('The step succeeded.')).toBeUndefined()
   })
@@ -193,8 +198,8 @@ describe("the job document's History section", () => {
     expect(api.agentHistoryMessage).not.toHaveBeenCalled()
     expect(jobDocuments.history.messageText(id)).toBe('ok')
   })
-  it('keeps a picked run, sends the Failed filter, and opens an SSIS execution in a query window', async () => {
-    const { jobDocuments, history, deliver, documents, operations } = opened()
+  it('keeps a picked run and sends the Failed filter without opening Operations', async () => {
+    const { jobDocuments, history, deliver, documents } = opened()
     const id = jobDocuments.openJob('c1', 'Nightly load')
     await settled()
     jobDocuments.openHistory(id)
@@ -220,10 +225,7 @@ describe("the job document's History section", () => {
     await deliver({ 0: table(0, [runRow(18, { runOutcome: 'Failed', runTone: 'error' })]) })
     expect(jobDocuments.history.get(id)).toMatchObject({ selected: { instance: 18 }, pinned: false })
     expect(jobDocuments.history.get(id)?.spark.map(item => item.key.instance)).toEqual([21, 20, 19])
-    // The step's SSIS execution link opens its run page in the connection's Integration Services document, not a query window.
-    jobDocuments.history.openSsisExecution(id, 48213)
-    expect(documents.active).toMatchObject({ connectionId: 'c1', kind: 'ssisOperations', database: 'SSISDB' })
-    expect(operations.place(documents.active!.id)).toMatchObject({ kind: 'execution', executionId: 48213 })
+    expect(documents.active?.id).toBe(id)
   })
   it('says why the history cannot be read, and closes its view with the document', async () => {
     const { jobDocuments, history, documents } = opened()
@@ -332,6 +334,64 @@ describe("the History section's service on its own", () => {
     expect(history.messageText('d1')).toBe(cut)
     expect(api.agentHistoryMessage).not.toHaveBeenCalled()
   })
+  it('replaces ready and pending messages atomically when a history instance changes', async () => {
+    const { history, connect, deliver, api } = service()
+    connect('c1')
+    history.attach('d1', job)
+    await deliver({ 0: table(0, [runRow(20)]), 1: table(1, []), 3: table(3, []) })
+    const row = (stepMessage: string, stepStarted = '2026-11-20 02:30:00') =>
+      deliver({ 1: table(1, [stepRow(20, 0), stepRow(18, 1, { stepMessage, stepStarted, stepTone: 'error', stepOutcome: 'Failed' })]) })
+    const snapshots: string[] = []
+    const stop = history.subscribe(() => { snapshots.push(history.messageText('d1') ?? '') })
+    const hint = 'Package execution on IS Server failed. Execution ID: 12, Execution Status:4.'
+    await row(hint)
+    await history.copyMessage('d1')
+    snapshots.length = 0
+    let reply!: () => void
+    const prefix = 'x'.repeat(agentLimits.gridMessageChars - 1)
+    api.agentHistoryMessage.mockImplementationOnce(() => new Promise(resolve => {
+      reply = () => resolve({ ok: true, value: { message: prefix + hint } })
+    }))
+    await row(prefix + '…')
+    expect(history.get('d1')?.message?.state).toBe('reading')
+    expect(history.get('d1')?.notice).toBeUndefined()
+    api.agentHistoryMessage.mockResolvedValueOnce({ ok: true, value: { message: prefix + ' Changed' } })
+    await row(prefix + '…', '2026-11-21 02:30:00')
+    reply()
+    await settled()
+    expect(history.messageText('d1')).toBe(prefix + ' Changed')
+    expect(snapshots.some(text => text.includes(hint))).toBe(false)
+    await row(prefix + '…', '')
+    expect(history.get('d1')?.message?.state).toBe('failed')
+    expect(api.agentHistoryMessage).toHaveBeenCalledTimes(2)
+    api.agentHistoryMessage.mockResolvedValueOnce({ ok: true, value: { message: prefix + hint, error: { message: 'denied' } } })
+    await row(prefix + '…')
+    expect(history.get('d1')?.message?.state).toBe('failed')
+    stop()
+  })
+  it('invalidates a pending message on disconnect and retries only from a new sample', async () => {
+    const { history, connect, deliver, api } = service()
+    connect('c1')
+    history.attach('d1', job)
+    await deliver({ 0: table(0, [runRow(20)]), 1: table(1, []), 3: table(3, []) })
+    const prefix = 'x'.repeat(agentLimits.gridMessageChars - 1)
+    const sample = { 1: table(1, [stepRow(20, 0), stepRow(18, 1, { stepTone: 'error', stepMessage: prefix + '…' })]) }
+    let reply!: () => void
+    api.agentHistoryMessage.mockImplementationOnce(() => new Promise(resolve => {
+      reply = () => resolve({ ok: true, value: { message: prefix + ' old' } })
+    }))
+    await deliver(sample)
+    connect(undefined)
+    reply()
+    await settled()
+    expect(history.get('d1')?.message?.state).toBe('failed')
+    connect('c2')
+    expect(history.hasCurrentRows('d1')).toBe(false)
+    api.agentHistoryMessage.mockResolvedValueOnce({ ok: true, value: { message: prefix + ' new' } })
+    await deliver(sample)
+    expect(history.hasCurrentRows('d1')).toBe(true)
+    expect(history.messageText('d1')).toBe(prefix + ' new')
+  })
   it('reads no sample taken with the filter before as one taken with the new filter', async () => {
     const { history, connect, deliver } = service()
     connect('c1')
@@ -392,6 +452,9 @@ describe("the History section's service on its own", () => {
     expect(history.get('d1')?.steps).toHaveLength(200)
     await deliver({ 1: table(1, many.slice(0, 3)) })
     expect(history.get('d1')?.stepsCut).toBe(false)
+    const partial = table(1, many.slice(0, 3))
+    await deliver({ 1: { ...partial, descriptor: { ...partial.descriptor, truncated: 'rowLimit' } } })
+    expect(history.get('d1')?.stepsCut).toBe(true)
   })
   it('says a Copy is done only under the message it copied', async () => {
     const { history, connect, deliver, api } = service()

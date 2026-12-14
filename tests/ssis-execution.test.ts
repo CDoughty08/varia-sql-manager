@@ -68,6 +68,7 @@ class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
 
 function document() {
   const fixture = workbenchFixture()
+  fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
   cleanups.push(() => fixture.dispose())
   fixture.api.push(readyBackend())
   fixture.api.executionSsis.mockImplementation(async params => answer({ model: model(params.executionId, { ...params.types ? { types: params.types } : {}, ...params.source ? { source: params.source } : {} }), elapsedMs: 1 }))

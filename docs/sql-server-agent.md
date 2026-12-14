@@ -404,9 +404,12 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   start in server time, its duration against the usual one, who invoked it and its outcome (both from msdb's job outcome message),
   and its steps with outcome, duration and retries. The run's last failed step opens with its whole message (agent.historyMessage
   where the grid's copy was cut), with Copy, **Edit step** (the step of that name as the job is now) and **Start at step**. A step
-  whose message names an SSIS Catalog execution ("Execution ID: 48213", which a failed catalog step writes) has an **SSIS execution**
-  link that opens that run's page in the server's Integration Services document ([Integration Services](integration-services.md#the-integration-services-document)):
-  where it failed, its task timeline and its catalog messages, where the real error usually is. While the job runs, the section starts with the run view: the elapsed time from the run's start and the server's clock
+  whose complete message identifies a single SSIS Catalog execution offers **SSIS execution**. Choose the connected server
+  that hosts the catalog, then **Inspect candidate** or **Inspect beside**. The same execution number can exist on different
+  servers. Compare the package and time with the job step before relying on the messages. This read-only snapshot has no
+  Stop or Re-run actions. You can also inspect a step from the activity drawer or a run tab. For an ambiguous or shortened
+  execution reference, use **Look up in Operations** to select a server and check the catalog manually.
+  While the job runs, the section starts with the run view: the elapsed time from the run's start and the server's clock
   (the header's `agent.jobs.watched` probe; no elapsed time where the start is unreadable, never a guess) against the usual time as a
   bar, each step's state (finished steps as their rows say, the step Agent reports as current Executing or Between retries, the rest
   Waiting; with this run not selected under All, or its rows not read yet, the others show — rather than a guess) with this run's and
@@ -730,7 +733,6 @@ docs/agent-plan.md (AG-10 to AG-16) or to its Later row.
 | Gap | Where it goes |
 | --- | --- |
 | Job-state chips on job nodes, and reloading the Agent node when Agent XPs flips | AG-12 |
-| An SSIS execution messages view for the job history's SSIS link (a query window today) | AG-13 |
 | Schedules timeline; schedule occurrences across midnight and for every N months; an Agent live suite for schedules | AG-14 |
 | Activity Monitor sessions that link to the job they run | AG-16 |
 | Manage Job Categories; multi-server targets (MSX/TSX); Script Action to Job; output file and table log viewers; Database Mail in the Log File Viewer; Agent Properties' Advanced, Alert System, Job System and Connection pages and the fail-safe operator; the operator's History page; Error Logs' Configure; WMI alert editing; Copy to another server; New Job templates; Elastic Jobs | Later |

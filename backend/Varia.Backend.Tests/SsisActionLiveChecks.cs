@@ -50,6 +50,7 @@ internal static class SsisActionLiveChecks
                 options.IgnoreSqlAuthentication = true;
             }
             await StopsAsync(check, service, info, db, Exec, sql, close);
+            await LaunchAsync(check, service, info, Exec);
             await ReferencesAsync(check, service, info, Exec);
             await CatalogWritesAsync(check, service, info, Exec);
             await LockedAsync(check, service, info, db, Exec, sql, close);
@@ -165,6 +166,18 @@ internal static class SsisActionLiveChecks
         _ = exec;
     }
 
+    private static async Task LaunchAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, Func<string, string?, Task<SqlRun>> exec)
+    {
+        Task<SsisExecuteResult> Run(string package) => service.SsisActions.ExecuteAsync(new(info.Id, Guid.NewGuid().ToString(),
+            new("executePackage", Folder: Folder, Project: "Project", Package: package, Use32bit: false, Parameters: [], PropertyOverrides: [])), CancellationToken.None);
+        var refused = await Run("Missing.dtsx");
+        var started = await Run("Package.dtsx");
+        check(refused is { StartDisposition: SsisStartDisposition.NotStarted, Error.Code: "NOT_FOUND", ExecutionId: null, Steps: [] }
+            && started is { StartDisposition: SsisStartDisposition.Started, Error: null, Steps.Count: 2 }
+            && started.ExecutionId is long id && await StatusAsync(exec, id) == "2 2",
+            "Execute Package returns a preflight refusal or the exact id acknowledged by start_execution without overrides: " + Dump(started));
+    }
+
     private static async Task<long> ExecutionAsync(Func<string, string?, Task<SqlRun>> exec, bool start)
     {
         var id = long.Parse((await exec("DECLARE @id bigint; EXEC [catalog].[create_execution] @folder_name = " + Literal(Folder) + ", @project_name = N'Project', @package_name = N'Package.dtsx', "
@@ -213,7 +226,12 @@ internal static class SsisActionLiveChecks
         // A running execution stops: the catalog records its own stop operation (202, Succeeded), and the execution is Stopping
         // until the package ends.
         var running = await ExecutionAsync(exec, start: true);
-        var stopped = await StopAsync(service, info.Id, running);
+        Task<SsisExecuteResult> GuardedStop(string package) => service.SsisActions.ExecuteAsync(new(info.Id, Guid.NewGuid().ToString(),
+            new SsisActionDto("stopOperation", running, ExpectedExecution: new(Folder, "Project", package))), CancellationToken.None);
+        var mismatched = await GuardedStop("package.dtsx");
+        check(mismatched is { Steps: [], Error.Code: "NOT_FOUND" } && await StatusAsync(exec, running) == "2 2",
+            "a different package name cannot stop this execution, even on a case-insensitive server");
+        var stopped = await GuardedStop("Package.dtsx");
         var stop = (await exec("SELECT TOP (1) CONCAT(operation_id, ' ', status, ' ', object_id) FROM [catalog].[operations] WHERE operation_type = 202 ORDER BY operation_id DESC;", null)).Scalar!.Split(' ');
         check(stopped is { Error: null, Steps: [{ Status: "done", Title: "Stop the operation" }] } && await StatusAsync(exec, running) == "8 8" && stop[1] == "7" && stop[2].Length > 0,
             "Stop Operation stops a running execution: one step done, the execution Stopping (8), and the catalog's own stop operation Succeeded: " + Dump(stopped));
@@ -294,6 +312,18 @@ internal static class SsisActionLiveChecks
                 await close(holder);
             }
         }
+
+        // Even with RCSI off the verifier must wait on an uncommitted change. A dirty overview would return the holder's name.
+        var budget = options.Budget;
+        try
+        {
+            options.Budget = TimeSpan.FromMilliseconds(750);
+            var verification = await Holding("executions", "execution_id", _ =>
+                service.Ssis.ExecutionAsync(new(info.Id, Guid.NewGuid().ToString(), target, VerifyStart: true), CancellationToken.None));
+            check(verification is { Error.Code: "TIMEOUT" or "BLOCKED", Verification: null, Model: null },
+                "an uncommitted execution update cannot confirm a start: " + Dump(verification));
+        }
+        finally { options.Budget = budget; }
 
         // The stop's UPDATE of the execution waits on the held row, without a lock timeout, until Stop. The catalog has already
         // committed its own Stop operation (202, Running) by then, and a cancelled statement never reaches the procedure's error

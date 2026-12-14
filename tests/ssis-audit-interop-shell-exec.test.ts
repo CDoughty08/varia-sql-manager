@@ -724,6 +724,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
           elapsedMs: 1
         }
       })
+      fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
       const execDocId = fixture.operations.openExecution('c1', 501)
       await flush()
       const execHandle = fixture.live.handles.find(h => h.spec.source === 'ssis.execution') as FakeLiveHandle | undefined
@@ -1257,8 +1258,9 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
 
     const appSrc = readFileSync(resolve('src/renderer/src/App.tsx'), 'utf8')
     expect(appSrc).toContain('initialSql')
-    expect(appSrc).toContain('<SsisExecutionStatus />')
-    expect(appSrc).toContain('<AgentJobStatus />')
+    // The shared Watching chooser is mounted in both workspaces.
+    expect(appSrc.match(/<AgentJobStatus \/>/g)).toHaveLength(2)
+    expect(readFileSync(resolve('src/renderer/src/agent/AgentJobStatus.tsx'), 'utf8')).toContain('<WatchingStatus />')
 
     const shellContrib = readFileSync(resolve('src/renderer/src/contributions/shell.ts'), 'utf8')
     expect(shellContrib).toContain('monaco?.editor?.getEditors?.()')

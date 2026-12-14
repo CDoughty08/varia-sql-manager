@@ -1,7 +1,8 @@
 // A Start is a request, not an occurrence. Keep its guard independently of any dialog, monitor or status-bar slot.
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { ActionExecuteResult, StartJobRequest } from '../../../shared/actions/schema'
-import { fleetLimits } from '../../../shared/agent/fleet'
+import { displayText } from '../../../shared/explorer/refs'
+import { LaunchCapacity, type LaunchReview } from '../services/launch-capacity'
 import type { NotificationService } from '../core/notifications'
 import type { ExternalStore } from '../core/types'
 import { isLiveConnection } from '../services/connection-availability'
@@ -25,6 +26,7 @@ export function agentBinding(connections: Connections, connectionId: string) {
   const { generation, targetId } = connection
   return {
     connectionId, generation, target: targetId ?? `legacy:${generation}:${connectionId}`,
+    serverLabel: displayText(connection.displayName || connection.server),
     current: () => connections.getSnapshot().some(item => item.id === connectionId && item.generation === generation
       && item.targetId === targetId && isLiveConnection(item))
   }
@@ -83,15 +85,20 @@ interface Options {
   readonly workspace: Pick<WorkspaceService, 'active' | 'switchTo'>
   readonly view: (connectionId: string, job: { readonly id: string; readonly name: string }) => boolean
   readonly capacity?: number
+  readonly launchCapacity?: LaunchCapacity
 }
 
 /** One instance per workbench. No parameters, credentials, draft steps or action replies are retained here. */
 export class AgentJobStarts {
   private readonly receipts = new Set<Receipt>()
+  private readonly capacity: LaunchCapacity
+  private readonly releaseCapacity: () => void
   private readonly stopStatus: () => void
   private readonly stopConnections: () => void
 
   constructor(private readonly options: Options) {
+    this.capacity = options.launchCapacity ?? new LaunchCapacity(options.capacity)
+    this.releaseCapacity = this.capacity.register({ size: () => this.receipts.size, review: () => this.reviewPending() })
     this.stopStatus = options.status.subscribe(() => this.observe())
     this.stopConnections = options.connections.subscribe(() => {
       for (const receipt of this.receipts) {
@@ -130,7 +137,7 @@ export class AgentJobStarts {
     const { connections, notifications } = this.options
     const current = this.connectionOf(receipt)
     if (!current) {
-      notifications.notify({ severity: 'warning', message: 'Reconnect to the original server and login to check activity.' })
+      notifications.notify({ severity: 'warning', message: `Reconnect to ${receipt.binding.serverLabel} with the original login to check activity.` })
       return
     }
     const { workspace } = this.options
@@ -151,6 +158,22 @@ export class AgentJobStarts {
         if (receipt.state === 'review' && workspace.active === 'sql' && binding.current() && receipt.target === binding.target) this.receipts.delete(receipt)
       } }]
     })
+  }
+
+  private reviewPending(): LaunchReview | undefined {
+    const pending = [...this.receipts]
+    const receipt = pending.find(item => item.state === 'review' && this.connectionOf(item))
+      ?? pending.find(item => this.connectionOf(item)) ?? pending[0]
+    if (!receipt) return
+    const connection = this.connectionOf(receipt)
+    return {
+      target: `${displayText(receipt.job.name)} on ${connection ? displayText(connection.displayName || connection.server) : receipt.binding.serverLabel}`,
+      blocked: !connection ? 'offline' : receipt.state === 'review' ? undefined : 'pending',
+      run: () => {
+        if (this.receipts.has(receipt)) this.view(receipt)
+        else this.options.notifications.notify({ severity: 'info', message: 'This start was already resolved.' })
+      }
+    }
   }
 
   private result(receipt: Receipt, outcome: StartResult): StartResult {
@@ -179,15 +202,13 @@ export class AgentJobStarts {
       reservations.push(receipt)
       fresh.push(receipt)
     }
-    if (this.receipts.size + fresh.length <= (this.options.capacity ?? fleetLimits.maxGridRows)) {
+    if (this.capacity.reserve(fresh.length, () => {
       for (const item of fresh) this.receipts.add(item)
-      return reservations
-    }
-    const review = [...this.receipts].find(item => item.state === 'review' && this.connectionOf(item))
-    const connection = review && this.connectionOf(review)
-    const target = review && connection ? `${review.job.name} on ${connection.displayName || connection.server}` : undefined
+    })) return reservations
+    const review = this.capacity.review()
+    const target = review?.target
     return jobs.map(() => ({ state: 'skipped', message: target ? `${full} Check ${target}.` : full,
-      ...review ? { activity: { label: 'Review starts', target, run: () => this.view(review) } } : {} }))
+      ...review ? { activity: { label: 'Review starts', target, run: review.run } } : {} }))
   }
 
   /** A single request uses the exact step and job ID the caller reviewed. Acknowledgment never replays it. */
@@ -253,6 +274,7 @@ export class AgentJobStarts {
   }
 
   dispose(): void {
+    this.releaseCapacity()
     this.stopConnections()
     this.stopStatus()
     this.receipts.clear()

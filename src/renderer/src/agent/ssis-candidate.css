@@ -1,0 +1,50 @@
+.agent-ssis-link, .agent-ssis-choice, .ssis-candidate-body { font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
+.agent-ssis-link { flex: none; padding: var(--varia-space-1) var(--varia-space-2); }
+.agent-ssis-choice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); max-width: 40ch; }
+.agent-ssis-choice p { margin: 0; }
+.agent-ssis-choice label { display: flex; flex: 1 0 100%; min-width: 0; flex-direction: column; gap: var(--varia-space-1); }
+.agent-ssis-choice select { min-width: 0; width: 100%; }
+[data-ssis-candidate] .document-header { flex-wrap: wrap; }
+.ssis-candidate-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  gap: var(--varia-space-2);
+  overflow: auto;
+  padding: var(--varia-space-3);
+}
+.ssis-candidate-source, .ssis-candidate-path {
+  display: flex;
+  flex-direction: column;
+  gap: var(--varia-space-1);
+  overflow-wrap: anywhere;
+}
+.ssis-candidate-source {
+  border-inline-start: 2px solid var(--varia-panel-border);
+  padding-inline-start: var(--varia-space-2);
+}
+.ssis-candidate-grid {
+  display: flex;
+  flex: 2 1 0;
+  position: relative;
+  min-width: 0;
+  min-height: 160px;
+  border: 1px solid var(--varia-panel-border);
+}
+.ssis-candidate-body .field-note { margin: 0; }
+.ssis-candidate-message {
+  flex: 1 1 0;
+  min-height: 96px;
+  overflow: auto;
+  padding: var(--varia-space-2);
+  border: 1px solid var(--varia-panel-border);
+  user-select: text;
+}
+.ssis-candidate-message pre {
+  margin: 0;
+  font: var(--varia-size-sm)/var(--varia-line-md) var(--varia-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
