@@ -29,7 +29,7 @@ import {
   solutionForPackage,
   solutionForProject
 } from '../services/workspace-collection'
-import { findControlFlowExecutableMatchByCandidates } from '../services/ssisdb-bridge'
+import { collectPerfFallbackCandidates, findControlFlowExecutableMatchByCandidates } from '../services/ssisdb-bridge'
 import {
   CONTAINER_HEADER_HEIGHT,
   ControlFlowHistory,
@@ -2219,34 +2219,27 @@ export default function PackageDesignerTab({
     if (!nodeId.trim() && !(fallbackCandidates && fallbackCandidates.length > 0)) return
 
     if (surface === 'dataFlow') {
-      if (dataFlowTaskId) {
-        const matchedTask = findControlFlowExecutableMatchByCandidates(model.executables, [dataFlowTaskId])
-        if (matchedTask) setActiveDataFlowId(matchedTask.id)
-      }
+      const dfTasks = collectDataFlowTasks(model.executables, model.eventHandlers)
+      const scopedTaskPrefix = nodeId.includes('::') ? nodeId.slice(0, nodeId.lastIndexOf('::')) : undefined
+      const parentKey = dataFlowTaskId ?? scopedTaskPrefix
+      const parentCandidates = [
+        dataFlowTaskId,
+        scopedTaskPrefix,
+        ...(fallbackCandidates ?? []),
+        ...collectPerfFallbackCandidates(perfSnapshot, parentKey)
+      ]
+      const matchedTask = findControlFlowExecutableMatchByCandidates(dfTasks, parentCandidates)
+      if (matchedTask) setActiveDataFlowId(matchedTask.id)
       const componentId = nodeId.includes('::') ? nodeId.slice(nodeId.lastIndexOf('::') + 2) : nodeId
       setSubTab('dataFlow')
       setDfFocusTarget(prev => ({ componentId, seq: (prev?.seq ?? 0) + 1 }))
       return
     }
 
-    const lowered = nodeId.trim().toLowerCase()
-    const metricFallback = perfSnapshot?.nodeMetrics.find(m =>
-      m.nodeId.toLowerCase() === lowered || m.matchedNodeId?.toLowerCase() === lowered
-    )
-    const spanFallback = perfSnapshot?.spans.find(s =>
-      s.nodeId.toLowerCase() === lowered || s.matchedNodeId?.toLowerCase() === lowered
-    )
     const matched = findControlFlowExecutableMatchByCandidates(model.executables, [
       nodeId,
       ...(fallbackCandidates ?? []),
-      metricFallback?.matchedNodeId,
-      metricFallback?.nodeId,
-      metricFallback?.executablePath,
-      metricFallback?.executableName,
-      spanFallback?.matchedNodeId,
-      spanFallback?.nodeId,
-      spanFallback?.executablePath,
-      spanFallback?.executableName
+      ...collectPerfFallbackCandidates(perfSnapshot, nodeId)
     ])
     if (matched) {
       setSubTab('controlFlow')
@@ -3540,7 +3533,7 @@ export default function PackageDesignerTab({
       </>}
 
       <div className="ssis-designer-stage">
-        {(subTab === 'controlFlow' || subTab === 'dataFlow') && perfSnapshot?.source === 'ssisdb' && perfSnapshot.executionId !== undefined && heatMapEnabled && (
+        {subTab === 'controlFlow' && perfSnapshot?.source === 'ssisdb' && perfSnapshot.executionId !== undefined && heatMapEnabled && (
           <SsisDbOverlayChip
             executionId={perfSnapshot.executionId}
             statusLabel={perfSnapshot.statusLabel}
@@ -3672,7 +3665,15 @@ export default function PackageDesignerTab({
             externalReloadSeq: winFormsReloadSeq,
             onRunPackage: () => { void handleStartExecution('package') },
             onStopExecution: () => { void handleStopExecution() },
-            ...(durableStore ? { sessionStore: durableStore } : {})
+            ...(durableStore ? { sessionStore: durableStore } : {}),
+            overlayChip: subTab === 'dataFlow' && perfSnapshot?.source === 'ssisdb' && perfSnapshot.executionId !== undefined && heatMapEnabled
+              ? <SsisDbOverlayChip
+                  executionId={perfSnapshot.executionId}
+                  statusLabel={perfSnapshot.statusLabel}
+                  onOpenTimeline={() => { setActiveDockTab('timeline'); setOutputOpen(true) }}
+                  onDismiss={() => ssisStudio.setPerfSnapshot(packageId, null)}
+                />
+              : null
           }) : <div className="ssis-eh-empty">
             <div className="ssis-eh-empty-card">
               <div className="ssis-eh-empty-icon" aria-hidden="true">

@@ -318,6 +318,35 @@ export function findControlFlowExecutableMatch<T extends SsisExecutableMatchNode
 }
 
 /**
+ * Extracts ordered fallback candidates (`[matchedNodeId, nodeId, executablePath, executableName]`)
+ * from a `SsisPerfSnapshot` for a clicked timeline node or Data Flow parent task so canvas panning
+ * still succeeds when the local `.dtsx` has a different DTSID than SSISDB.
+ */
+export function collectPerfFallbackCandidates(
+  perfSnapshot: Pick<SsisPerfSnapshot, 'nodeMetrics' | 'spans'> | null | undefined,
+  key: string | undefined
+): readonly string[] {
+  const lowered = key?.trim().toLowerCase()
+  if (!lowered || !perfSnapshot) return []
+  const metric = perfSnapshot.nodeMetrics.find(m =>
+    m.nodeId.toLowerCase() === lowered || m.matchedNodeId?.toLowerCase() === lowered
+  )
+  const span = perfSnapshot.spans.find(s =>
+    s.nodeId.toLowerCase() === lowered || s.matchedNodeId?.toLowerCase() === lowered
+  )
+  return dedupeCandidates([
+    metric?.matchedNodeId,
+    metric?.nodeId,
+    metric?.executablePath,
+    metric?.executableName,
+    span?.matchedNodeId,
+    span?.nodeId,
+    span?.executablePath,
+    span?.executableName
+  ])
+}
+
+/**
  * Tries ordered executable match candidates (`[dtsId, path, name]`) in priority order, returning the first
  * Control Flow match. Ensures deep links and timeline clicks fall back cleanly to normalized path/name when a
  * local `.dtsx` has a different DTSID than SSISDB.

@@ -5573,9 +5573,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-task-studio { display: flex; align-items: center; justify-content: center; }
 .ssis-task-studio-btn { display: inline-flex; align-items: center; justify-content: center; padding: 0 var(--varia-space-1); height: 16px; border: none; background: transparent; color: var(--varia-descriptionForeground); }
 .ssis-task-studio-btn:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
-.ssis-history-compare-controls { flex: 1 0 100%; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); height: 24px; min-width: 0; overflow: hidden; }
-.ssis-history-compare-controls > .ssis-tool { flex: none; white-space: nowrap; }
+.ssis-history-compare-controls { flex: 1 0 100%; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); height: 30px; padding: 3px 0; min-width: 0; overflow: visible; }
+.ssis-history-compare-controls > .ssis-tool { flex: none; height: 24px; padding: 0 var(--varia-space-2); line-height: 22px; white-space: nowrap; }
 .ssis-history-compare-pick { min-width: 108px; justify-content: center; }
+.ssis-history-compare-controls > .ssis-history-compare-run { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.ssis-history-compare-run-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-history-compare-clear.is-hidden { visibility: hidden; pointer-events: none; }
 .ssis-history-compare-hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .ssis-history-compare-hint.is-hidden { visibility: hidden; }

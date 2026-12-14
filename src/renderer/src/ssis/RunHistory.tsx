@@ -327,7 +327,7 @@ export function PackageRunHistory({ runs, now, packageName, selected, onOpen, on
         </button>
         <button
           type="button"
-          className={`ssis-tool${compareReady ? ' ssis-cmp-studio-primary' : ''}`}
+          className={`ssis-tool ssis-history-compare-run${compareReady ? ' ssis-cmp-studio-primary' : ''}`}
           disabled={!compareReady}
           title={orderedPair ? `Compare Execution #${orderedPair[0]} vs #${orderedPair[1]}` : 'Select two runs in the chart (or Shift+Click any two bars) to compare'}
           onClick={() => {
@@ -336,7 +336,9 @@ export function PackageRunHistory({ runs, now, packageName, selected, onOpen, on
           }}
         >
           <Icon name="git-compare" />
-          {orderedPair ? `Compare Executions (#${orderedPair[0]} vs #${orderedPair[1]})` : 'Compare Executions'}
+          <span className="ssis-history-compare-run-label">
+            {orderedPair ? `Compare Executions (#${orderedPair[0]} vs #${orderedPair[1]})` : 'Compare Executions'}
+          </span>
         </button>
         <button
           type="button"

@@ -12,6 +12,7 @@ import { SsisDbOverlayChip } from '../src/renderer/src/ssis-studio/canvas/Packag
 import { initialSsisStudioSnapshot, type SsisStudioSnapshot } from '../src/renderer/src/ssis-studio/services/types'
 import {
   buildPerfSnapshotFromSsisExecution,
+  collectPerfFallbackCandidates,
   findControlFlowExecutableMatch,
   findControlFlowExecutableMatchByCandidates,
   findMatchingStudioPackage,
@@ -688,6 +689,26 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
       '\\OtherRoot\\MovedContainer\\Load facts',
       'Load facts'
     ])?.id).toBe('n1')
+
+    // Data Flow timeline click fallback: mismatched parent DTSID (`{BBBB...}`) resolves local Data Flow task via perfSnapshot path/name.
+    const dfPerf = buildPerfSnapshotFromSsisExecution('pkg-1', {
+      ...makeExecutionModel(),
+      tasks: [{
+        path: '\\Package\\DFT Load Sales',
+        name: 'DFT Load Sales',
+        started: '2026-12-11T02:00:08.600+00:00',
+        ended: '2026-12-11T02:00:44.600+00:00',
+        durationMs: 36_000,
+        runs: 1,
+        failed: false,
+        executableGuid: '{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}'
+      }]
+    })
+    const localDfTasks: readonly SsisExecutableMatchNode[] = [
+      { id: 'df-1', dtsId: '{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}', refId: 'Package\\DFT Load Sales', objectName: 'DFT Load Sales', executables: [] }
+    ]
+    const dfCandidates = collectPerfFallbackCandidates(dfPerf, 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')
+    expect(findControlFlowExecutableMatchByCandidates(localDfTasks, ['bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', ...dfCandidates])?.id).toBe('df-1')
   })
 
   it('M6: ssis.compareExecutions disables on non-execution context menu rows and bails out cleanly without opening QuickPick', async () => {
@@ -881,6 +902,24 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
     await Promise.resolve()
     expect(s3.quickInput.getSnapshot().visible).toBe(false)
     s3.cleanup()
+
+    // 4. On QuickInputService's 30 s load timeout, signal aborts while the picker stays open and answerBusy clears cleanly.
+    vi.useFakeTimers()
+    try {
+      const apiHang = vi.fn(() => new Promise(() => {}))
+      const s4 = setup(apiHang)
+      await s4.commands.run('ssis.compareExecutions', { tabId: docId, target: { kind: 'output' } } as never)
+      expect(s4.quickInput.getSnapshot().visible).toBe(true)
+      expect(s4.quickInput.getSnapshot().busy).toBe(true)
+      await vi.advanceTimersByTimeAsync(30_001)
+      expect(s4.quickInput.getSnapshot().visible).toBe(true)
+      expect(s4.quickInput.getSnapshot().loading).toBe(false)
+      expect(s4.quickInput.getSnapshot().busy).toBe(false)
+      expect(s4.quickInput.getSnapshot().message?.severity).toBe('error')
+      s4.cleanup()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('SsisStudioLinkDialog studio-disabled prompt shows the exact settings catalogue path and opens Options at ssisStudio.enabled', () => {

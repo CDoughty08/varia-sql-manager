@@ -608,8 +608,8 @@ export function compareExecutionTasks(
 function regressionPriority(row: TaskCompareRow): number {
   if (row.classification === 'regression' && row.rightStatus === 'failed' && row.leftStatus !== 'failed') return 0
   if (row.classification === 'regression') return 1
-  if (row.statusChanged) return 2
   if (row.classification === 'added' || row.classification === 'removed') return 3
+  if (row.statusChanged) return 2
   if (row.classification === 'unchanged') return 4
   return 5
 }
@@ -881,9 +881,15 @@ export function formatComparisonSummaryMarkdown(comparison: SsisExecutionCompari
     lines.push('')
   }
 
+  const MARKDOWN_MAX_TASKS = 15
   const statusChangedTasks = sortTaskCompareRows(tasks.filter(t => t.statusChanged), 'regressionFirst')
   const remainingTasks = sortTaskCompareRows(tasks.filter(t => !t.statusChanged), 'absDelta')
-  const topTasks = [...statusChangedTasks, ...remainingTasks.slice(0, Math.max(0, 15 - statusChangedTasks.length))]
+  const shownStatusChanged = statusChangedTasks.slice(0, MARKDOWN_MAX_TASKS)
+  const hiddenStatusChangedCount = statusChangedTasks.length - shownStatusChanged.length
+  const topTasks = [
+    ...shownStatusChanged,
+    ...remainingTasks.slice(0, Math.max(0, MARKDOWN_MAX_TASKS - shownStatusChanged.length))
+  ]
   if (topTasks.length > 0) {
     lines.push(`## Top Task Duration Deltas (${tasks.length} total)`)
     lines.push('| Task | Baseline | Target | Delta | Status |')
@@ -891,6 +897,10 @@ export function formatComparisonSummaryMarkdown(comparison: SsisExecutionCompari
     for (const t of topTasks) {
       const statusStr = t.statusChanged ? `${t.leftStatus} -> ${t.rightStatus}` : t.rightStatus
       lines.push(`| ${esc(t.name)} | ${esc(formatCompareDuration(t.leftDurationMs))} | ${esc(formatCompareDuration(t.rightDurationMs))} | ${esc(t.deltaText)} | ${esc(statusStr)} |`)
+    }
+    if (hiddenStatusChangedCount > 0) {
+      lines.push('')
+      lines.push(`_… and ${hiddenStatusChangedCount.toLocaleString('en-US')} more status-changed tasks._`)
     }
     lines.push('')
   }

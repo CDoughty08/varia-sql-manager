@@ -198,7 +198,8 @@ export default function DataFlowView({
   externalReloadSeq = 0,
   onRunPackage,
   onStopExecution,
-  sessionStore
+  sessionStore,
+  overlayChip
 }: SsisDataFlowSlotProps) {
   const { platform, gestures, ssisStudio, ssisDocuments, ssisPanes, connections, commands, notifications } = useWorkbench()
   const durableStore = sessionStore ?? ssisDocuments?.packages
@@ -3582,6 +3583,7 @@ export default function DataFlowView({
             <span>Drag Sources, Transforms, or Destinations from the Data Flow Toolbox onto the canvas.</span>
           </div>}
 
+          {overlayChip}
           {/* Bottom-left Calm Pro Zoom & Mode HUD */}
           <div className="ssis-canvas-hud-bl" role="toolbar" aria-label="Data Flow canvas navigation">
             <button

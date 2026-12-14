@@ -399,6 +399,14 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
 
           const items: readonly QuickPickItem[] | ((signal: AbortSignal) => Promise<readonly QuickPickItem[]>) = loadRuns
             ? async (signal: AbortSignal) => {
+                const clearBusy = () => {
+                  if (!loading) return
+                  loading = false
+                  if (pickerOpen && typeof quickInput.setAnswer === 'function') {
+                    quickInput.setAnswer({ items: manualItemsFor(latestQuery), busy: false })
+                  }
+                }
+                signal.addEventListener('abort', clearBusy, { once: true })
                 try {
                   const runs = await loadRuns!(signal)
                   if (signal.aborted || !pickerOpen) return []
@@ -406,10 +414,8 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
                   loadedItems = runs.filter(r => r.id !== excludeId).map(runItem)
                   return loadedItems
                 } finally {
-                  loading = false
-                  if (!signal.aborted && pickerOpen && typeof quickInput.setAnswer === 'function') {
-                    quickInput.setAnswer({ items: manualItemsFor(latestQuery), busy: false })
-                  }
+                  signal.removeEventListener('abort', clearBusy)
+                  clearBusy()
                 }
               }
             : loadedItems

@@ -448,6 +448,71 @@ describe('SSISDB execution compare engine', () => {
     const md = formatComparisonSummaryMarkdown(manyComparison)
     expect(md).toContain('| Extract |')
     expect(md).toContain('succeeded -> failed')
+
+    // Paired status changes (tier 2) rank ahead of added/removed (tier 3), which rank ahead of unchanged (4) and improvements (5).
+    const tierLeft = makeExecution({
+      id: 605,
+      status: 7,
+      tasks: [
+        { path: '\\Package\\FailedTask', name: 'FailedTask', durationMs: 2_000, runs: 1, failed: false },
+        { path: '\\Package\\SlowerTask', name: 'SlowerTask', durationMs: 1_000, runs: 1, failed: false },
+        { path: '\\Package\\SkippedTask', name: 'SkippedTask', durationMs: 500, runs: 1, failed: false },
+        { path: '\\Package\\RemovedTask', name: 'RemovedTask', durationMs: 500, runs: 1, failed: false },
+        { path: '\\Package\\SteadyTask', name: 'SteadyTask', durationMs: 1_000, runs: 1, failed: false },
+        { path: '\\Package\\FasterTask', name: 'FasterTask', durationMs: 5_000, runs: 1, failed: false }
+      ]
+    })
+    const tierRight = makeExecution({
+      id: 606,
+      status: 4,
+      tasks: [
+        { path: '\\Package\\FailedTask', name: 'FailedTask', durationMs: 400, runs: 1, failed: true },
+        { path: '\\Package\\SlowerTask', name: 'SlowerTask', durationMs: 3_000, runs: 1, failed: false },
+        { path: '\\Package\\SkippedTask', name: 'SkippedTask', runs: 0, failed: false },
+        { path: '\\Package\\AddedTask', name: 'AddedTask', durationMs: 200, runs: 1, failed: false },
+        { path: '\\Package\\SteadyTask', name: 'SteadyTask', durationMs: 1_020, runs: 1, failed: false },
+        { path: '\\Package\\FasterTask', name: 'FasterTask', durationMs: 1_000, runs: 1, failed: false }
+      ]
+    })
+    const tierSorted = sortTaskCompareRows(compareSsisExecutions(tierLeft, tierRight).tasks, 'regressionFirst')
+    expect(tierSorted.map(r => r.name)).toEqual([
+      'FailedTask',
+      'SlowerTask',
+      'SkippedTask',
+      'AddedTask',
+      'RemovedTask',
+      'SteadyTask',
+      'FasterTask'
+    ])
+
+    // 1,000-task early failure: Markdown task table stays bounded at 15 rows (failed tasks first) with an overflow note.
+    const bulkLeft = makeExecution({
+      id: 607,
+      status: 7,
+      tasks: Array.from({ length: 1000 }, (_, i) => ({
+        path: `\\Package\\Step_${i}`,
+        name: `Step_${i}`,
+        durationMs: 1_000,
+        runs: 1,
+        failed: false
+      }))
+    })
+    const bulkRight = makeExecution({
+      id: 608,
+      status: 4,
+      tasks: Array.from({ length: 1000 }, (_, i) => (
+        i < 2
+          ? { path: `\\Package\\Step_${i}`, name: `Step_${i}`, durationMs: 300, runs: 1, failed: true }
+          : { path: `\\Package\\Step_${i}`, name: `Step_${i}`, runs: 0, failed: false }
+      ))
+    })
+    const bulkMd = formatComparisonSummaryMarkdown(compareSsisExecutions(bulkLeft, bulkRight))
+    const taskSection = bulkMd.slice(bulkMd.indexOf('## Top Task Duration Deltas'))
+    const tableDataRows = taskSection.split('\n').filter(line => line.startsWith('| Step_'))
+    expect(tableDataRows).toHaveLength(15)
+    expect(tableDataRows[0]).toContain('| Step_0 |')
+    expect(tableDataRows[1]).toContain('| Step_1 |')
+    expect(taskSection).toContain('_… and 985 more status-changed tasks._')
   })
 
   it('propagates tasksTruncated and avoids phantom added/removed classifications when capped 1,000-task lists are offset', () => {
