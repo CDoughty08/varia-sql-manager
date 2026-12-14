@@ -114,13 +114,13 @@ function stripTriviaPerLine(sql: string, dialect: SqlFormatDialect): {
       continue
     }
 
-    // Inside triple-quoted BigQuery string
+    // Inside triple-quoted BigQuery string (never swallow \r or \n on a trailing backslash)
     if (tripleQuote) {
       if (sql.startsWith(tripleQuote, i)) {
         tripleQuote = null
         codeBuf += '   '
         i += 3
-      } else if (ch === '\\' && i + 1 < len) {
+      } else if (ch === '\\' && i + 1 < len && next !== '\r' && next !== '\n') {
         codeBuf += '  '
         i += 2
       } else {
@@ -147,9 +147,9 @@ function stripTriviaPerLine(sql: string, dialect: SqlFormatDialect): {
       continue
     }
 
-    // Inside single-quoted string
+    // Inside single-quoted string (guard \ before \r/\n so line breaks still flushLine)
     if (inSingle) {
-      if (dialect === 'bigquery' && ch === '\\' && i + 1 < len) {
+      if (dialect === 'bigquery' && ch === '\\' && i + 1 < len && next !== '\r' && next !== '\n') {
         codeBuf += '  '
         i += 2
       } else if (ch === "'" && next === "'") {
@@ -166,9 +166,9 @@ function stripTriviaPerLine(sql: string, dialect: SqlFormatDialect): {
       continue
     }
 
-    // Inside double-quoted string/identifier
+    // Inside double-quoted string/identifier (guard \ before \r/\n)
     if (inDouble) {
-      if (dialect === 'bigquery' && ch === '\\' && i + 1 < len) {
+      if (dialect === 'bigquery' && ch === '\\' && i + 1 < len && next !== '\r' && next !== '\n') {
         codeBuf += '  '
         i += 2
       } else if (ch === '"' && next === '"') {
@@ -211,9 +211,16 @@ function stripTriviaPerLine(sql: string, dialect: SqlFormatDialect): {
       continue
     }
 
-    // BigQuery raw/bytes triple-quoted strings (r'''...''', b"""...""", '''...''', """...""")
+    // BigQuery raw/bytes strings (r'...', b'...', rb'...', br'...', and triple-quoted variants), with preceding non-word boundary check
     if (dialect === 'bigquery') {
-      const prefix = (ch === 'r' || ch === 'R' || ch === 'b' || ch === 'B') && i + 1 < len ? 1 : 0
+      const prevChar = i > 0 ? sql[i - 1] : ''
+      const atWordStart = !prevChar || !/[A-Za-z0-9_$]/.test(prevChar)
+      let prefix = 0
+      if (atWordStart) {
+        const two = sql.slice(i, i + 2).toLowerCase()
+        if (two === 'rb' || two === 'br') prefix = 2
+        else if (ch === 'r' || ch === 'R' || ch === 'b' || ch === 'B') prefix = 1
+      }
       const qStart = i + prefix
       if (sql.startsWith("'''", qStart)) {
         tripleQuote = "'''"
@@ -227,11 +234,11 @@ function stripTriviaPerLine(sql: string, dialect: SqlFormatDialect): {
         i = qStart + 3
         continue
       }
-      if (prefix === 1 && (sql[qStart] === "'" || sql[qStart] === '"')) {
+      if (prefix > 0 && (sql[qStart] === "'" || sql[qStart] === '"')) {
         if (sql[qStart] === "'") inSingle = true
         else inDouble = true
-        codeBuf += '  '
-        i += 2
+        codeBuf += ' '.repeat(prefix + 1)
+        i = qStart + 1
         continue
       }
     }
@@ -366,11 +373,17 @@ export function detectStyleFromSql(sql: string, dialect: SqlFormatDialect): Dete
   if (tabLines > 0 && tabLines >= spaceIndents.length) {
     addOverride('indentStyle', 'tabs', tabLines, `Detected tab indentation on ${tabLines} line(s).`)
   } else if (spaceIndents.length > 0) {
-    // Minimum positive space indent accurately captures 2-space vs 4-space vs 3-space styles.
-    const minPositive = Math.min(...spaceIndents.filter(n => n > 0))
-    const clamped = Math.max(1, Math.min(8, minPositive))
-    addOverride('indentStyle', 'spaces', spaceIndents.length, `Detected space indentation on ${spaceIndents.length} line(s).`)
-    addOverride('indentSize', clamped, spaceIndents.length, `Minimum positive space indent is ${clamped} space(s).`)
+    // O(n) scan without Math.min(...spread) so 150k+ line scripts never overflow the JS call stack.
+    let minPositive = Infinity
+    for (let idx = 0; idx < spaceIndents.length; idx++) {
+      const indent = spaceIndents[idx]
+      if (indent > 0 && indent < minPositive) minPositive = indent
+    }
+    if (Number.isFinite(minPositive)) {
+      const clamped = Math.max(1, Math.min(8, minPositive))
+      addOverride('indentStyle', 'spaces', spaceIndents.length, `Detected space indentation on ${spaceIndents.length} line(s).`)
+      addOverride('indentSize', clamped, spaceIndents.length, `Minimum positive space indent is ${clamped} space(s).`)
+    }
   }
 
   // 2. Keyword, Type, Function, and GO casing
@@ -502,9 +515,16 @@ export function detectStyleFromSql(sql: string, dialect: SqlFormatDialect): Dete
     addOverride('inequalityOp', best, Math.max(angleNeq, bangNeq), `Inequality operator prefers '${best}'.`)
   }
 
-  // INNER JOIN vs bare JOIN
-  const explicitInner = (joinedCode.match(/\binner\s+join\b/gi) ?? []).length
-  const bareJoin = (joinedCode.match(/(?<!\b(?:inner|left|right|full|cross|outer)\s+)\bjoin\b/gi) ?? []).length
+  // INNER JOIN vs bare JOIN (linear scan, no variable-length lookbehind)
+  let explicitInner = 0
+  let bareJoin = 0
+  const joinRe = /\b(?:(inner|left|right|full|cross|outer)\s+)?join\b/gi
+  let joinMatch: RegExpExecArray | null
+  while ((joinMatch = joinRe.exec(joinedCode)) !== null) {
+    const modifier = joinMatch[1]?.toLowerCase()
+    if (modifier === 'inner') explicitInner++
+    else if (!modifier) bareJoin++
+  }
   if (explicitInner + bareJoin >= 1) {
     const best = explicitInner >= bareJoin ? 'explicit' : 'implicit'
     addOverride('joinInner', best, Math.max(explicitInner, bareJoin), best === 'explicit' ? 'Uses explicit INNER JOIN.' : 'Uses bare JOIN.')

@@ -54,6 +54,7 @@ const seededFindRules = (platform: Platform): ResolvedRule[] => defaultRules(pla
 export function editingContribution(workbench: Pick<Workbench, 'commands' | 'documents' | 'editorOptions' | 'bookmarks' | 'editorDialogs' | 'quickInput' | 'platform' | 'keybindings'> & Partial<Pick<Workbench, 'sqlFormatting' | 'settings'>>, monaco: BridgeMonaco): Disposable {
   const { commands, documents, editorOptions, bookmarks, editorDialogs, quickInput, sqlFormatting, settings } = workbench
   let activeProfileWidget: FormatProfileWidget | undefined
+  let profilePickerSeq = 0
   const withEditor = (run: (target: editor.IStandaloneCodeEditor, model: editor.ITextModel) => void) => () => {
     const target = focusedEditor(documents), model = target?.getModel()
     if (target && model) run(target, model)
@@ -152,10 +153,12 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
   }
   const openFormatWithProfile = async () => {
     const target = focusedEditor(documents), model = target?.getModel()
-    if (!target || !model || !sqlFormatting) return
+    if (!target || !model || !sqlFormatting || model.isDisposed()) return
+    const seq = ++profilePickerSeq
     activeProfileWidget?.dispose()
     const doc = documents.active
     const resolution = await sqlFormatting.resolveForDocument(model, doc)
+    if (seq !== profilePickerSeq || model.isDisposed() || target.getModel() !== model) return
     const profiles = sqlFormatting.allProfiles()
     const hasSelection = !(target.getSelection()?.isEmpty() ?? true)
     const widget = new FormatProfileWidget(target, {
@@ -211,5 +214,5 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
     commands.register('edit.insertSnippet', { run: pickSnippet('expansion') }),
     commands.register('edit.surroundWith', { run: pickSnippet('surround') })
   ]
-  return { dispose: () => { activeProfileWidget?.dispose(); registrations.forEach(registration => registration.dispose()) } }
+  return { dispose: () => { profilePickerSeq++; activeProfileWidget?.dispose(); registrations.forEach(registration => registration.dispose()) } }
 }

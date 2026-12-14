@@ -104,4 +104,45 @@ END;
     // Previous kwCase='lower' is replaced cleanly, not merged stale!
     expect(p2.overrides.kwCase).toBeUndefined()
   })
+
+  it('handles 150,000-line (~1M-char) SQL scripts without stack overflow (H4)', () => {
+    const lines: string[] = ['SELECT']
+    for (let i = 0; i < 150_000; i++) {
+      lines.push('  c,')
+    }
+    lines.push('FROM dbo.BigTable;')
+    const hugeSql = lines.join('\n')
+    expect(hugeSql.length).toBeGreaterThan(750_000)
+
+    const result = detectStyleFromSql(hugeSql, 'tsql')
+    expect(result.overrides.indentStyle).toBe('spaces')
+    expect(result.overrides.indentSize).toBe(2)
+    expect(result.overrides.kwCase).toBe('upper')
+  })
+
+  it('handles BigQuery rb/br prefixes, word boundaries, backslash-before-newline, and linear JOIN scanning (M6)', () => {
+    // 1. BigQuery rb"""...""" / BR'''...''' with embedded lowercase keywords + escaped newline inside single-quoted string
+    const bqRawBytes = [
+      'SELECT',
+      '  rb"""select from where != 1""" AS raw_bytes,',
+      "  BR'''select from where != 2''' AS raw_bytes_2,",
+      "  'line1\\",
+      "line2' AS escaped_nl,",
+      '  bar AS col_after_word',
+      'FROM `proj.ds.t`',
+      'INNER JOIN `proj.ds.u` ON u.id = t.id',
+      'LEFT JOIN `proj.ds.v` ON v.id = t.id;'
+    ].join('\n')
+
+    const res = detectStyleFromSql(bqRawBytes, 'bigquery')
+    // Lowercase keywords inside rb"""...""" and BR'''...''' must NOT pollute kwCase!
+    expect(res.overrides.kwCase).toBe('upper')
+    // Trailing backslash before \n must NOT swallow the line break / indent scan
+    expect(res.overrides.indentSize).toBe(2)
+    expect(res.overrides.joinInner).toBe('explicit')
+
+    // 2. Bare JOIN vs INNER JOIN (linear regex without variable-length lookbehind)
+    const bareJoinSql = 'SELECT a\nFROM dbo.A\nJOIN dbo.B ON B.id = A.id\nJOIN dbo.C ON C.id = B.id;'
+    expect(detectStyleFromSql(bareJoinSql, 'tsql').overrides.joinInner).toBe('implicit')
+  })
 })

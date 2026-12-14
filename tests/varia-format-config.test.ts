@@ -10,6 +10,7 @@ import {
   resolveScopedProfile
 } from '../src/shared/formatting'
 import { SqlFormatTrustStore } from '../src/main/sql-format-trust'
+import { SqlFormattingProfileStore } from '../src/main/sql-formatting-profiles'
 import {
   checkJsonComplexity,
   loadVariaFormatConfigForScriptPath,
@@ -377,6 +378,94 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       expect(res.found).toBe(true)
       expect(res.trusted).toBe(false)
       expect(res.ignoredReason).toBe('unsafePath')
+    } finally {
+      await sandbox.cleanup()
+    }
+  })
+
+  it('hardens SqlFormatTrustStore against smoke canonicalization, unreadable stores, and non-sticky world-writable dirs (M2)', async () => {
+    const sandbox = await createProjectSandbox('trust-hardening')
+    try {
+      const trustFile = join(sandbox.dir, 'trust.json')
+
+      // 1. Smoke mode refuses BEFORE calling canonicalization / realpath
+      const realpathSpy = vi.fn(async (p: string) => p)
+      const smokeTrust = new SqlFormatTrustStore(trustFile, {
+        smokeProfile: '/tmp/smoke-profile',
+        realpath: realpathSpy
+      })
+      await expect(smokeTrust.trust('\\\\attacker\\share\\repo')).rejects.toThrow(/smoke/i)
+      expect(realpathSpy).not.toHaveBeenCalled()
+
+      // 2. Unreadable trust store (e.g., store path is a directory -> EISDIR -> unreadable = true) throws in BOTH trust() and revoke()
+      const unreadableTrustDir = join(sandbox.dir, 'unreadable-trust.json')
+      await mkdir(unreadableTrustDir, { recursive: true })
+      const repoDir = join(sandbox.dir, 'repo')
+      await mkdir(repoDir, { recursive: true })
+      const corruptTrust = new SqlFormatTrustStore(unreadableTrustDir)
+      expect(await corruptTrust.list()).toEqual([])
+      await expect(corruptTrust.trust(repoDir)).rejects.toThrow(/unreadable|could not be read/i)
+      await expect(corruptTrust.revoke(repoDir)).rejects.toThrow(/unreadable|could not be read/i)
+
+      // 3. POSIX world-writable NON-sticky directory (mode 0o040777) must also be rejected!
+      const wwRes = await loadVariaFormatConfigForScriptPath('/shared/worldwrite/q.sql', { isTrusted: async () => true }, {
+        platform: 'linux',
+        tmpdir: () => '/other/tmp',
+        homedir: () => '/home/tester',
+        realpath: async p => p,
+        lstat: async () => ({ isSymbolicLink: () => false, isDirectory: () => true }),
+        stat: async () => ({ isDirectory: () => true, isFile: () => false }),
+        statMode: async () => ({ isDirectory: () => true, mode: 0o040777 })
+      })
+      expect(wwRes.found).toBe(false)
+      expect(wwRes.ignoredReason).toBe('unsafePath')
+    } finally {
+      await sandbox.cleanup()
+    }
+  })
+
+  it('SqlFormattingProfileStore exportProfileToFile & importProfileFromFile enforce regular-file, symlink, and smoke guards (M1)', async () => {
+    const sandbox = await createProjectSandbox('profile-io')
+    try {
+      const storePath = join(sandbox.dir, 'sql-formatting-profiles.json')
+      const store = new SqlFormattingProfileStore(storePath)
+      const exportPath = join(sandbox.dir, 'team-profile.json')
+
+      const sampleProfile = {
+        id: 'team-custom',
+        name: 'Team Custom',
+        baseVersion: 1,
+        extends: 'varia-calm',
+        overrides: { indentSize: 2 }
+      }
+
+      // Export writes valid JSON and import reads it back
+      await store.exportProfileToFile(exportPath, sampleProfile)
+      const imported = await store.importProfileFromFile(exportPath)
+      expect(imported.id).toBe('team-custom')
+      expect(imported.name).toBe('Team Custom')
+      expect(imported.overrides.indentSize).toBe(2)
+
+      // Reject directory path (non-file)
+      await expect(store.importProfileFromFile(sandbox.dir)).rejects.toThrow(/regular file|symlink/i)
+
+      // Reject symlink if OS allows creating one
+      const linkPath = join(sandbox.dir, 'link-profile.json')
+      let createdLink = false
+      try {
+        await symlink(exportPath, linkPath)
+        createdLink = true
+      } catch {
+        // Windows without Developer Mode may disallow unprivileged symlinks.
+      }
+      if (createdLink) {
+        await expect(store.importProfileFromFile(linkPath)).rejects.toThrow(/symlink/i)
+      }
+
+      // Smoke mode refuses both export and import
+      const smokeStore = new SqlFormattingProfileStore(storePath, { smokeProfile: '/tmp/smoke' })
+      await expect(smokeStore.exportProfileToFile(exportPath, sampleProfile)).rejects.toThrow(/smoke/i)
+      await expect(smokeStore.importProfileFromFile(exportPath)).rejects.toThrow(/smoke/i)
     } finally {
       await sandbox.cleanup()
     }

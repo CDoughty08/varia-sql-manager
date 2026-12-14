@@ -31,6 +31,7 @@ export interface SqlFormattingPreviewProps {
   readonly profileName: string
   readonly hoveredRule: SqlFormatRuleKey | null
   readonly currentEditorSql?: string
+  readonly editorRulerColumn?: number
   readonly theme?: ThemeState['active']
   readonly onApplyToEditor?: (formattedSql: string) => void
   readonly onResultChange?: (result: FormatSqlResult | null, sourceSql: string) => void
@@ -48,6 +49,7 @@ export default function SqlFormattingPreview({
   profileName,
   hoveredRule,
   currentEditorSql,
+  editorRulerColumn,
   theme,
   onApplyToEditor,
   onResultChange
@@ -62,6 +64,11 @@ export default function SqlFormattingPreview({
   const [copied, setCopied] = useState(false)
   const [selectedDiffLine, setSelectedDiffLine] = useState<number | null>(null)
   const seqRef = useRef(0)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+  }, [])
 
   // Keep sample aligned when user switches preview dialect while on canned sample.
   useEffect(() => {
@@ -76,13 +83,17 @@ export default function SqlFormattingPreview({
     return customSql
   }, [sourceMode, currentEditorSql, customSql])
 
+  const effectiveEditorRuler = editorRulerColumn !== undefined && Number.isFinite(editorRulerColumn) && editorRulerColumn >= 40 && editorRulerColumn <= 240
+    ? Math.trunc(editorRulerColumn)
+    : 100
+
   // Debounced live call to real backend `language.formatSql`.
   useEffect(() => {
     const seq = ++seqRef.current
     const formatApi = window.varia?.formatSql
     if (!formatApi) {
       setBackendStatus('Formatter backend unavailable in this environment.')
-      return
+      return () => { seqRef.current += 1 }
     }
     setLoading(true)
     const timer = window.setTimeout(() => {
@@ -93,7 +104,8 @@ export default function SqlFormattingPreview({
         options,
         behavior: { ...behavior, lintOnlyMode: false },
         baseVersion,
-        profileName
+        profileName,
+        editorRulerColumn: effectiveEditorRuler
       }).then(response => {
         if (seq !== seqRef.current) return
         setLoading(false)
@@ -110,8 +122,11 @@ export default function SqlFormattingPreview({
         setBackendStatus('Formatter backend is restarting… showing last output.')
       })
     }, DEBOUNCE_MS)
-    return () => window.clearTimeout(timer)
-  }, [sourceSql, dialect, enabledClasses, options, behavior, baseVersion, profileName, onResultChange])
+    return () => {
+      window.clearTimeout(timer)
+      seqRef.current += 1
+    }
+  }, [sourceSql, dialect, enabledClasses, options, behavior, baseVersion, profileName, effectiveEditorRuler, onResultChange])
 
   const effectiveOutput = result?.aborted ? sourceSql : (result?.formattedSql ?? sourceSql)
   const report = result?.report
@@ -119,8 +134,14 @@ export default function SqlFormattingPreview({
   const badgeCount = formattingReportBadgeCount(report)
 
   const maxLineWidthMode = resolveDialectValue(options.maxLineWidthMode, dialect)
-  const maxLineWidth = resolveDialectValue(options.maxLineWidth, dialect)
-  const showRuler = maxLineWidthMode === 'fixed' && maxLineWidth >= 40 && maxLineWidth <= 240
+  const configuredWidth = resolveDialectValue(options.maxLineWidth, dialect)
+  const effectiveWidth = maxLineWidthMode === 'editorRuler' ? effectiveEditorRuler : configuredWidth
+  const showRuler = (maxLineWidthMode === 'fixed' || maxLineWidthMode === 'editorRuler') && effectiveWidth >= 40 && effectiveWidth <= 240
+  const rulerLabel = maxLineWidthMode === 'editorRuler'
+    ? `Ruler ${effectiveWidth} cols (editor)`
+    : showRuler
+      ? `Ruler ${effectiveWidth} cols`
+      : 'Ruler off'
 
   const highlightedLines = useMemo(
     () => previewLinesMatchingRule(effectiveOutput, hoveredRule),
@@ -128,11 +149,12 @@ export default function SqlFormattingPreview({
   )
 
   const diffLines = useMemo(
-    () => viewMode === 'diff' ? buildAttributedDiff(sourceSql, effectiveOutput, options, dialect, report) : [],
-    [viewMode, sourceSql, effectiveOutput, options, dialect, report]
+    () => viewMode === 'diff' ? buildAttributedDiff(sourceSql, effectiveOutput, options, dialect, report, enabledClasses) : [],
+    [viewMode, sourceSql, effectiveOutput, options, dialect, report, enabledClasses]
   )
 
   const hoveredUi = hoveredRule ? FORMAT_RULE_UI_BY_KEY[hoveredRule] : null
+  const canApplyToEditor = sourceMode === 'currentEditor' && !aborted && Boolean(currentEditorSql?.trim())
 
   const handleCopy = useCallback(async () => {
     if (aborted) return
@@ -140,7 +162,11 @@ export default function SqlFormattingPreview({
       const res = await window.varia?.writeClipboardText(effectiveOutput)
       if (res?.ok) {
         setCopied(true)
-        window.setTimeout(() => setCopied(false), 1500)
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null
+          setCopied(false)
+        }, 1500)
       }
     } catch { /* ignore */ }
   }, [aborted, effectiveOutput])
@@ -225,7 +251,7 @@ export default function SqlFormattingPreview({
             )}
             {report && report.linesOverWidth > 0 && (
               <div className="sql-fmt-report-section">
-                <span className="sql-fmt-report-label">Lines over width ({maxLineWidth} cols): {report.linesOverWidth}</span>
+                <span className="sql-fmt-report-label">Lines over width ({effectiveWidth} cols): {report.linesOverWidth}</span>
               </div>
             )}
             {report && report.conflicts.length > 0 && (
@@ -292,9 +318,17 @@ export default function SqlFormattingPreview({
               className="ui-button"
               data-control-variant="secondary"
               data-control-size="dense"
-              disabled={aborted || !currentEditorSql}
-              title={aborted ? 'Apply blocked: verification failed.' : 'Apply formatted output to active editor'}
-              onClick={() => onApplyToEditor(effectiveOutput)}
+              disabled={!canApplyToEditor}
+              title={
+                aborted
+                  ? 'Apply blocked: verification failed.'
+                  : sourceMode !== 'currentEditor'
+                    ? 'Switch preview source to Current Editor SQL to apply'
+                    : !currentEditorSql?.trim()
+                      ? 'Active editor has no SQL to apply'
+                      : 'Apply formatted output to active editor'
+              }
+              onClick={() => { if (canApplyToEditor) onApplyToEditor(effectiveOutput) }}
             >
               Apply
             </button>
@@ -311,72 +345,74 @@ export default function SqlFormattingPreview({
               ? backendStatus
               : loading
                 ? 'Formatting preview…'
-                : `${dialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} · ${showRuler ? `Ruler ${maxLineWidth} cols` : 'Ruler off'} · ${report?.changed ? 'Formatted' : 'Matches source'}`}
+                : `${dialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} · ${rulerLabel} · ${report?.changed ? 'Formatted' : 'Matches source'}`}
         </span>
       </div>
 
-      {sourceMode === 'custom' && (
-        <textarea
-          className="ui-field sql-fmt-custom-input"
-          aria-label="Custom SQL input for live preview"
-          spellCheck={false}
-          value={customSql}
-          onChange={event => setCustomSql(event.target.value)}
-          placeholder="Paste T-SQL or BigQuery SQL here to preview formatting live…"
-        />
-      )}
-
-      <div className="sql-fmt-preview-viewport" role="region" aria-label="SQL formatting live preview output">
-        {viewMode === 'formatted' ? (
-          <div className="sql-fmt-code-surface">
-            {showRuler && (
-              <div
-                className="sql-fmt-width-ruler"
-                data-ruler-col={maxLineWidth}
-                style={{ left: `calc(40px + ${maxLineWidth}ch)` }}
-                title={`Max line width: ${maxLineWidth} columns`}
-                aria-hidden="true"
-              />
-            )}
-            {outputLines.map((line, index) => {
-              const lineNo = index + 1
-              const overWidth = showRuler && line.length > maxLineWidth
-              const highlighted = highlightedLines.has(lineNo)
-              return (
-                <div
-                  key={lineNo}
-                  className={'sql-fmt-code-line' + (highlighted ? ' is-rule-hl' : '') + (overWidth ? ' is-over-width' : '')}
-                  data-line={lineNo}
-                >
-                  <span className="sql-fmt-code-ln">{lineNo}</span>
-                  <span className="sql-fmt-code-text">{line || ' '}</span>
-                </div>
-              )
-            })}
-          </div>
-        ) : (
-          <div className="sql-fmt-diff-surface" role="list" aria-label="Formatting diff with rule attribution">
-            {diffLines.map((entry, idx) => (
-              <div
-                key={idx}
-                role="listitem"
-                className={`sql-fmt-diff-line is-${entry.kind}` + (selectedDiffLine === idx ? ' is-selected' : '')}
-                onClick={() => setSelectedDiffLine(current => current === idx ? null : idx)}
-              >
-                <span className="sql-fmt-diff-sign">{entry.kind === 'added' ? '+' : entry.kind === 'removed' ? '-' : ' '}</span>
-                <span className="sql-fmt-diff-ln">{entry.newLine ?? entry.oldLine ?? ''}</span>
-                <span className="sql-fmt-diff-text">{entry.text || ' '}</span>
-                {entry.attributedRules.length > 0 && (
-                  <span className="sql-fmt-diff-attrs" title="Why did this line change?">
-                    {entry.attributedRules.slice(0, 2).map(ruleKey => (
-                      <span key={ruleKey} className="sql-fmt-diff-tag">{FORMAT_RULE_UI_BY_KEY[ruleKey].label}</span>
-                    ))}
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
+      <div className="sql-fmt-preview-body">
+        {sourceMode === 'custom' && (
+          <textarea
+            className="ui-field sql-fmt-custom-input"
+            aria-label="Custom SQL input for live preview"
+            spellCheck={false}
+            value={customSql}
+            onChange={event => setCustomSql(event.target.value)}
+            placeholder="Paste T-SQL or BigQuery SQL here to preview formatting live…"
+          />
         )}
+
+        <div className="sql-fmt-preview-viewport" role="region" aria-label="SQL formatting live preview output">
+          {viewMode === 'formatted' ? (
+            <div className="sql-fmt-code-surface">
+              {showRuler && (
+                <div
+                  className="sql-fmt-width-ruler"
+                  data-ruler-col={effectiveWidth}
+                  style={{ left: `calc(40px + ${effectiveWidth}ch)` }}
+                  title={`Max line width: ${effectiveWidth} columns`}
+                  aria-hidden="true"
+                />
+              )}
+              {outputLines.map((line, index) => {
+                const lineNo = index + 1
+                const overWidth = showRuler && line.length > effectiveWidth
+                const highlighted = highlightedLines.has(lineNo)
+                return (
+                  <div
+                    key={lineNo}
+                    className={'sql-fmt-code-line' + (highlighted ? ' is-rule-hl' : '') + (overWidth ? ' is-over-width' : '')}
+                    data-line={lineNo}
+                  >
+                    <span className="sql-fmt-code-ln">{lineNo}</span>
+                    <span className="sql-fmt-code-text">{line || ' '}</span>
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="sql-fmt-diff-surface" role="list" aria-label="Formatting diff with rule attribution">
+              {diffLines.map((entry, idx) => (
+                <div
+                  key={idx}
+                  role="listitem"
+                  className={`sql-fmt-diff-line is-${entry.kind}` + (selectedDiffLine === idx ? ' is-selected' : '')}
+                  onClick={() => setSelectedDiffLine(current => current === idx ? null : idx)}
+                >
+                  <span className="sql-fmt-diff-sign">{entry.kind === 'added' ? '+' : entry.kind === 'removed' ? '-' : ' '}</span>
+                  <span className="sql-fmt-diff-ln">{entry.newLine ?? entry.oldLine ?? ''}</span>
+                  <span className="sql-fmt-diff-text">{entry.text || ' '}</span>
+                  {entry.attributedRules.length > 0 && (
+                    <span className="sql-fmt-diff-attrs" title="Why did this line change?">
+                      {entry.attributedRules.slice(0, 2).map(ruleKey => (
+                        <span key={ruleKey} className="sql-fmt-diff-tag">{FORMAT_RULE_UI_BY_KEY[ruleKey].label}</span>
+                      ))}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Fixed-height hover mini-snippet slot (zero layout shift!) */}

@@ -14153,6 +14153,8 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .sql-fmt-profile-subrow { padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-panel-border); }
 .sql-fmt-profile-picker { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .sql-fmt-profile-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
+.sql-fmt-profile-actions .state-chip-trigger.ui-button { height: 24px; padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); background: transparent; color: var(--varia-button-secondaryForeground); }
+.sql-fmt-profile-actions .state-chip-trigger.ui-button:disabled { opacity: 0.45; cursor: default; }
 .sql-fmt-field-label { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .sql-fmt-profile-select { min-width: 180px; }
 .sql-fmt-meta-pill { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); background: var(--varia-badge-background); color: var(--varia-badge-foreground); white-space: nowrap; }
@@ -14224,8 +14226,9 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .sql-fmt-preview-status { flex: none; height: 24px; display: flex; align-items: center; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sql-fmt-preview-status[data-tone="error"] { color: var(--varia-errorForeground); }
 .sql-fmt-preview-status[data-tone="warning"] { color: var(--varia-warningForeground); }
-.sql-fmt-custom-input { flex: none; height: 96px; resize: vertical; border: 0; border-bottom: 1px solid var(--varia-panel-border); border-radius: 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: var(--varia-space-2); }
-.sql-fmt-preview-viewport { flex: 1 1 0; min-height: 180px; overflow: auto; background: var(--varia-editor-background); }
+.sql-fmt-preview-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.sql-fmt-custom-input { flex: 0 0 84px; resize: none; border: 0; border-bottom: 1px solid var(--varia-panel-border); border-radius: 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: var(--varia-space-2); }
+.sql-fmt-preview-viewport { flex: 1 1 0; min-height: 0; overflow: auto; background: var(--varia-editor-background); }
 .sql-fmt-code-surface { position: relative; min-width: max-content; padding: var(--varia-space-1) 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); color: var(--varia-foreground); }
 .sql-fmt-width-ruler { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--varia-panel-border); pointer-events: none; opacity: 0.75; }
 .sql-fmt-code-line { display: flex; align-items: baseline; white-space: pre; padding-right: var(--varia-space-3); }
@@ -14259,6 +14262,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 /* Formatting Report & Folder Trust Popovers (inside StateChipPopover) */
 .state-chip-popover.sql-fmt-report-popover,
 .state-chip-popover.sql-fmt-trust-popover { width: min(400px, calc(100vw - 16px)); max-width: min(400px, calc(100vw - 16px)); font-size: var(--varia-size-xs); gap: var(--varia-space-2); }
+.state-chip-popover.sql-fmt-name-popover { width: min(360px, calc(100vw - 16px)); max-width: min(360px, calc(100vw - 16px)); padding: var(--varia-space-2); }
 .sql-fmt-report-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-sm); color: var(--varia-foreground); }
 .sql-fmt-report-status { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .sql-fmt-report-status[data-tone="error"] { color: var(--varia-errorForeground); }
@@ -14279,7 +14283,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .sql-fmt-trust-path { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── Caret-Anchored SQL Format Profile Picker Widget (Ctrl+K F) ── */
-.format-profile-widget { width: 372px; max-width: min(400px, calc(100vw - 24px)); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); display: flex; flex-direction: column; overflow: hidden; outline: none; }
+.format-profile-widget { width: 396px; max-width: min(420px, calc(100vw - 24px)); max-height: min(380px, calc(100vh - 24px)); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); display: flex; flex-direction: column; overflow: hidden; outline: none; }
 .format-profile-widget:focus-visible { border-color: var(--varia-focusBorder); }
 .format-profile-widget-head { padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .format-profile-widget-title-wrap { display: flex; flex-direction: column; gap: 2px; }

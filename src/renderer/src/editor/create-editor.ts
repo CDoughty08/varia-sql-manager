@@ -124,7 +124,14 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   // inside the card, whose Esc closes it and puts focus back where the peek came from.
   const card = workbench.editorPeek && !use.contextKey ? bindPeekCardKey(instance, workbench.editorPeek) : undefined
   const preview = workbench.statementPreview && !readOnly && !use.contextKey ? workbench.statementPreview.bindEditor(instance) : undefined
-  const pasteFormat = workbench.sqlFormatting && !readOnly && !use.contextKey ? workbench.sqlFormatting.bindEditor(instance, () => workbench.documents?.active) : undefined
+  const pasteFormat = workbench.sqlFormatting && !readOnly && !use.contextKey
+    ? workbench.sqlFormatting.bindEditor(instance, currentModel =>
+      workbench.documents?.getSnapshot().documents.find(doc =>
+        workbench.documents?.ownsModel
+          ? workbench.documents.ownsModel(doc.id, currentModel)
+          : workbench.documents?.getModel(doc.id) === currentModel
+      ))
+    : undefined
   return { instance, contains: target => container.contains(target) || overflow.contains(target), setVisible: value => { visible = value; syncVisibility() },
     dispose: () => { visibility?.(); pasteFormat?.dispose(); preview?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); overflow.remove() } }
 }

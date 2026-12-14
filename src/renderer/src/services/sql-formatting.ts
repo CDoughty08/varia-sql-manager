@@ -1,8 +1,10 @@
 import type { editor, IRange } from 'monaco-editor'
 import {
   allProfilesWithBuiltIns,
+  buildAttributedDiff,
   BUILT_IN_FORMAT_PROFILES,
   defaultScopedDefaults,
+  FORMAT_RULE_UI_BY_KEY,
   resolveProfile,
   resolveScopedProfile,
   type FolderFormatResolution,
@@ -18,10 +20,10 @@ import type { ApiResult, ConnectionInfo, VariaApi } from '../../../shared/contra
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { QueryDocument } from '../documents'
-import { applyTextOp } from '../editor/text-ops'
+import { applyTextOp, type TextSelection } from '../editor/text-ops'
 import { googleSqlLanguageId } from '../languages/googlesql'
 import type { NotificationService } from '../core/notifications'
-import type { QuickInputService } from '../quickinput/QuickInputService'
+import type { QuickInputService, QuickPickItem } from '../quickinput/QuickInputService'
 import type { SettingsService } from '../settings/SettingsService'
 
 export type SqlFormattingApi = Partial<Pick<VariaApi, 'formatSql' | 'formattingProfiles' | 'resolveStatement'>>
@@ -69,6 +71,48 @@ function dialectOfModel(model: editor.ITextModel, connection?: ConnectionInfo): 
   return 'tsql'
 }
 
+/** Clamps editor selections safely into the formatted text's line/column bounds (L3). */
+export function clampSelectionsToText(
+  selections: readonly TextSelection[] | null | undefined,
+  formattedText: string
+): TextSelection[] {
+  const lines = formattedText.split(/\r\n|\r|\n/)
+  const maxLine = Math.max(1, lines.length)
+  const clampLine = (line: number) => Math.max(1, Math.min(maxLine, Math.trunc(line)))
+  const clampCol = (line: number, col: number) => {
+    const maxCol = (lines[line - 1]?.length ?? 0) + 1
+    return Math.max(1, Math.min(maxCol, Math.trunc(col)))
+  }
+  if (!selections || selections.length === 0) {
+    return [{ selectionStartLineNumber: 1, selectionStartColumn: 1, positionLineNumber: 1, positionColumn: 1 }]
+  }
+  return selections.map(sel => {
+    const startLine = clampLine(sel.selectionStartLineNumber)
+    const endLine = clampLine(sel.positionLineNumber)
+    return {
+      selectionStartLineNumber: startLine,
+      selectionStartColumn: clampCol(startLine, sel.selectionStartColumn),
+      positionLineNumber: endLine,
+      positionColumn: clampCol(endLine, sel.positionColumn)
+    }
+  })
+}
+
+/** Checks whether a Monaco editor instance is read-only (H3). */
+export function isReadOnlyEditor(
+  target: editor.IStandaloneCodeEditor | undefined,
+  readOnlyOptionId?: number
+): boolean {
+  if (!target) return false
+  if (target.getRawOptions?.()?.readOnly === true) return true
+  if (readOnlyOptionId !== undefined && typeof target.getOption === 'function') {
+    try {
+      if ((target.getOption as (id: number) => unknown)(readOnlyOptionId) === true) return true
+    } catch { /* ignore in partial mocks */ }
+  }
+  return false
+}
+
 /**
  * Renderer service coordinating SQL formatting profiles, scoped defaults, hardened `.varia-format.json`
  * folder lookup, Format Document / Selection / Statement at Caret, and Engine Behavior hooks
@@ -84,7 +128,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     private readonly settings: Pick<SettingsService, 'getSnapshot'>,
     private readonly notifications?: Pick<NotificationService, 'notify'>,
     private readonly quickInput?: Pick<QuickInputService, 'pick'>,
-    private readonly connectionOf?: (connectionId: string | undefined) => ConnectionInfo | undefined
+    private readonly connectionOf?: (connectionId: string | undefined) => ConnectionInfo | undefined,
+    private readonly readOnlyOptionId?: number
   ) {
     super({
       state: {
@@ -206,7 +251,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   }
 
   private async runFormat(
-    target: editor.IStandaloneCodeEditor,
+    target: editor.IStandaloneCodeEditor | undefined,
     model: editor.ITextModel,
     doc: QueryDocument | undefined,
     opts: {
@@ -222,8 +267,20 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       this.notifications?.notify({ severity: 'error', message: 'SQL formatting is unavailable.' })
       return false
     }
+    if (this.disposed || model.isDisposed()) return false
+    if (target && target.getModel() !== model) return false
+    if (isReadOnlyEditor(target, this.readOnlyOptionId)) return false
+
+    const versionBefore = model.getAlternativeVersionId()
+    const isStale = () =>
+      this.disposed
+      || model.isDisposed()
+      || (target !== undefined && target.getModel() !== model)
+      || model.getAlternativeVersionId() !== versionBefore
 
     const resolution = await this.resolveForDocument(model, doc)
+    if (isStale()) return false
+
     const all = this.allProfiles()
     let resolved = resolution.resolved
     if (opts.overrideProfileId && opts.overrideProfileId !== resolution.profileId) {
@@ -241,7 +298,6 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const editorRulerColumn = Number.isFinite(rawRuler) && rawRuler >= 40 && rawRuler <= 240 ? Math.trunc(rawRuler) : undefined
 
     const sql = model.getValue()
-    const versionBefore = model.getAlternativeVersionId()
     const res = await this.api.formatSql({
       sql,
       dialect: resolution.dialect === 'bigquery' ? 'bigquery' : 'sqlserver',
@@ -263,6 +319,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       editorInsertSpaces: modelOptions.insertSpaces,
       ...editorRulerColumn ? { editorRulerColumn } : {}
     })
+    if (isStale()) return false
 
     if (!res.ok) {
       this.notifications?.notify({ severity: 'error', message: res.error })
@@ -298,32 +355,87 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     }
 
     // Confirm Rewrite diff before applying when Rewrite tokens fired and confirmRewriteDiff is enabled.
-    if (!opts.skipRewriteConfirm && effectiveBehavior.confirmRewriteDiff && formatted.report.changedTokensByClass.rewrite > 0 && this.quickInput) {
+    if (!opts.skipRewriteConfirm && effectiveBehavior.confirmRewriteDiff && formatted.report.changedTokensByClass.rewrite > 0) {
+      if (!this.quickInput) {
+        // Fail closed when confirmation UI is unavailable.
+        this.notifications?.notify({
+          severity: 'warning',
+          message: 'SQL formatting cancelled: Rewrite confirmation UI is unavailable.'
+        })
+        return false
+      }
       const rewriteCount = formatted.report.changedTokensByClass.rewrite
+      const diffLines = buildAttributedDiff(
+        sql,
+        formatted.formattedSql,
+        resolved.options,
+        resolution.dialect,
+        formatted.report,
+        resolved.enabledClasses
+      )
+      const changedHunks = diffLines.filter(entry => entry.kind !== 'same')
+      const previewItems: QuickPickItem[] = changedHunks.slice(0, 6).map((entry, idx) => {
+        const lineNo = entry.newLine ?? entry.oldLine ?? 0
+        const sign = entry.kind === 'added' ? '+' : '-'
+        const ruleSummary = entry.attributedRules
+          .slice(0, 2)
+          .map(k => FORMAT_RULE_UI_BY_KEY[k]?.label ?? k)
+          .join(', ')
+        const trimmed = entry.text.trim()
+        const snippet = trimmed.length > 72 ? `${trimmed.slice(0, 71)}…` : trimmed
+        return {
+          id: `preview-${idx}`,
+          label: `L${lineNo} ${sign} ${snippet || '(blank)'}`,
+          ...ruleSummary ? { description: ruleSummary } : {},
+          group: 'Rewrite diff preview',
+          disabled: true,
+          disabledHint: 'Choose Apply or Cancel above.'
+        }
+      })
+      const extraHunks = Math.max(0, changedHunks.length - previewItems.length)
       const choice = await this.quickInput.pick({
         ariaLabel: 'Confirm SQL formatting Rewrite changes',
         title: `Apply ${rewriteCount} Rewrite change${rewriteCount === 1 ? '' : 's'}?`,
-        placeholder: `Profile "${resolved.name}" includes Rewrite rules — choose whether to apply`,
+        placeholder: `Profile "${resolved.name}" includes Rewrite rules — inspect preview below and confirm`,
         noun: 'actions',
         sort: 'none',
         items: [
-          { id: 'apply', label: 'Apply formatting with Rewrite changes', description: `${rewriteCount} rewrite token(s)`, icon: 'check' },
-          { id: 'cancel', label: 'Cancel (keep source unchanged)', icon: 'close' }
+          {
+            id: 'apply',
+            label: 'Apply formatting with Rewrite changes',
+            description: `${rewriteCount} rewrite token(s)${extraHunks > 0 ? ` · +${extraHunks} more changed line(s)` : ''}`,
+            icon: 'check',
+            group: 'Action'
+          },
+          {
+            id: 'cancel',
+            label: 'Cancel (keep source unchanged)',
+            icon: 'close',
+            group: 'Action'
+          },
+          ...previewItems
         ]
       })
       if (!choice || choice.id !== 'apply') return false
     }
 
-    // Stale-edit guard: abort silently if the document changed while formatting was in flight.
-    if (model.isDisposed() || model.getAlternativeVersionId() !== versionBefore) return false
+    // Stale-edit & read-only guard right before mutation (C1 / H3).
+    if (isStale() || isReadOnlyEditor(target, this.readOnlyOptionId)) return false
 
     this.formattingPaste = true
     try {
-      const selections = target.getSelections() ?? [{ selectionStartLineNumber: 1, selectionStartColumn: 1, positionLineNumber: 1, positionColumn: 1 }]
-      applyTextOp(target, opts.sourceLabel, {
-        edits: [{ range: model.getFullModelRange(), text: formatted.formattedSql }],
-        selections
-      })
+      if (target) {
+        const selections = clampSelectionsToText(target.getSelections(), formatted.formattedSql)
+        applyTextOp(target, opts.sourceLabel, {
+          edits: [{ range: model.getFullModelRange(), text: formatted.formattedSql }],
+          selections
+        })
+      } else {
+        // Direct model formatting for unmounted background tabs (e.g., File › Save All).
+        model.pushStackElement?.()
+        model.pushEditOperations([], [{ range: model.getFullModelRange(), text: formatted.formattedSql }], () => null)
+        model.pushStackElement?.()
+      }
     } finally {
       this.formattingPaste = false
     }
@@ -349,10 +461,12 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   async formatStatementAtCaret(target: editor.IStandaloneCodeEditor, doc: QueryDocument | undefined, overrideProfileId?: string): Promise<boolean> {
     const model = target.getModel()
     const pos = target.getPosition()
-    if (!model || !pos) return false
+    if (!model || !pos || model.isDisposed()) return false
+    if (isReadOnlyEditor(target, this.readOnlyOptionId)) return false
     if (!this.api.resolveStatement) {
       return this.formatSelection(target, doc, overrideProfileId)
     }
+    const versionBefore = model.getAlternativeVersionId()
     const connection = this.connectionOf?.(doc?.connectionId)
     const dialect = dialectOfModel(model, connection)
     const resolvedStmt = await this.api.resolveStatement({
@@ -362,6 +476,9 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       dialect: dialect === 'bigquery' ? 'bigquery' : 'sqlserver',
       includeBatchSetPreamble: false
     })
+    if (this.disposed || model.isDisposed() || target.getModel() !== model || model.getAlternativeVersionId() !== versionBefore) {
+      return false
+    }
     if (!resolvedStmt.ok || !resolvedStmt.value.primaryRange) {
       this.notifications?.notify({ severity: 'warning', message: resolvedStmt.ok ? 'No statement found at caret.' : resolvedStmt.error })
       return false
@@ -374,44 +491,62 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     })
   }
 
-  /** Hook for `formatOnSave` (called right before saving a SQL query document). */
-  async maybeFormatOnSave(target: editor.IStandaloneCodeEditor | undefined, doc: QueryDocument | undefined): Promise<void> {
-    if (!target || !doc || doc.kind) return
+  /**
+   * Hook for `formatOnSave` (called right before saving a SQL query document).
+   * Supports both mounted editors (`target.getModel() === model`) and unmounted background tabs (`Save All`).
+   */
+  async maybeFormatOnSave(
+    doc: QueryDocument | undefined,
+    model: editor.ITextModel | undefined,
+    target?: editor.IStandaloneCodeEditor
+  ): Promise<void> {
+    if (!doc || doc.kind || !model || model.isDisposed()) return
     const behavior = sqlFormatBehaviorFromSettings(this.settings.getSnapshot().values)
     if (!behavior.formatOnSave || behavior.lintOnlyMode) return
-    const model = target.getModel()
-    if (!model) return
-    await this.runFormat(target, model, doc, {
+    const mountedTarget = target && target.getModel() === model ? target : undefined
+    if (isReadOnlyEditor(mountedTarget, this.readOnlyOptionId)) return
+    await this.runFormat(mountedTarget, model, doc, {
       sourceLabel: 'varia.formatOnSave',
       silentNoChange: true,
       skipLintOnly: true
     }).catch(() => {})
   }
 
-  /** Hook for `formatOnExecute` (called right before executing a single-server SQL query). */
-  async maybeFormatOnExecute(target: editor.IStandaloneCodeEditor | undefined, doc: QueryDocument | undefined): Promise<void> {
-    if (!target || !doc || doc.kind || doc.multiMode) return
+  /**
+   * Hook for `formatOnExecute` (called right before executing a single-server SQL query or statement at caret).
+   * If verification hard-aborts, `runFormat` preserves the buffer untouched and emits an error toast.
+   */
+  async maybeFormatOnExecute(
+    doc: QueryDocument | undefined,
+    model: editor.ITextModel | undefined,
+    target?: editor.IStandaloneCodeEditor
+  ): Promise<boolean> {
+    if (!doc || doc.kind || doc.multiMode || !model || model.isDisposed()) return false
     const behavior = sqlFormatBehaviorFromSettings(this.settings.getSnapshot().values)
-    if (!behavior.formatOnExecute || behavior.lintOnlyMode) return
-    const model = target.getModel()
-    if (!model) return
-    await this.runFormat(target, model, doc, {
+    if (!behavior.formatOnExecute || behavior.lintOnlyMode) return false
+    const mountedTarget = target && target.getModel() === model ? target : undefined
+    if (isReadOnlyEditor(mountedTarget, this.readOnlyOptionId)) return false
+    return this.runFormat(mountedTarget, model, doc, {
       sourceLabel: 'varia.formatOnExecute',
       silentNoChange: true,
       skipLintOnly: true,
       skipRewriteConfirm: true
-    }).catch(() => {})
+    }).catch(() => false)
   }
 
   /** Binds `formatOnPaste` onto a query editor instance. */
-  bindEditor(instance: editor.IStandaloneCodeEditor, activeDoc: () => QueryDocument | undefined): Disposable {
+  bindEditor(
+    instance: editor.IStandaloneCodeEditor,
+    docForModel: (model: editor.ITextModel) => QueryDocument | undefined
+  ): Disposable {
     const pasteSub = instance.onDidPaste(event => {
       if (this.disposed || this.formattingPaste) return
+      if (isReadOnlyEditor(instance, this.readOnlyOptionId)) return
       const behavior = sqlFormatBehaviorFromSettings(this.settings.getSnapshot().values)
       if (!behavior.formatOnPaste || behavior.lintOnlyMode) return
       const model = instance.getModel()
-      if (!model) return
-      const doc = activeDoc()
+      if (!model || model.isDisposed()) return
+      const doc = docForModel(model)
       if (doc?.kind) return
       void this.runFormat(instance, model, doc, {
         range: event.range,

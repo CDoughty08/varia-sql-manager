@@ -63,11 +63,11 @@ export async function isUnsafeTempOrStickyDirectory(
   const getTmp = deps.tmpdir ?? tmpdir
   const rp = deps.realpath ?? nativeRealpath
 
-  // 1. Check POSIX world-writable sticky bit (mode & 0o1002 === 0o1002, e.g. /tmp).
+  // 1. Check POSIX world-writable bit (mode & 0o0002 !== 0 — rejects /tmp, /var/tmp, and any world-writable dir).
   if (platform !== 'win32') {
     try {
       const info = await statMode(canonicalDir)
-      if ((info.mode & 0o1002) === 0o1002) return true
+      if ((info.mode & 0o0002) !== 0) return true
     } catch {
       return true
     }
@@ -229,19 +229,22 @@ export class SqlFormatTrustStore {
 
   /** Explicitly marks the canonical directory as trusted for `.varia-format.json`. */
   async trust(dirPath: string): Promise<string> {
-    const canonical = await canonicalizeSqlFormatDirectory(dirPath, this.deps)
     if (this.refused) {
       throw new Error('SQL folder trust changes are disabled in smoke profile mode.')
     }
+    const canonical = await canonicalizeSqlFormatDirectory(dirPath, this.deps)
     await this.load()
     await this.serial(async () => {
+      if (this.unreadable) {
+        throw new Error('SQL folder trust store could not be read safely; refusing to overwrite.')
+      }
       const targetKey = normalizeCanonicalComparison(canonical, this.platform)
       const now = (this.options.now?.() ?? new Date()).toISOString()
       const filtered = this.entries.filter(entry => normalizeCanonicalComparison(entry.canonicalRoot, this.platform) !== targetKey)
-      this.entries = [{ canonicalRoot: canonical, trustedAt: now }, ...filtered].slice(0, maxTrustedFolders)
-      if (this.unreadable) return
-      const payload: TrustFile = { version: 1, entries: this.entries }
+      const nextEntries = [{ canonicalRoot: canonical, trustedAt: now }, ...filtered].slice(0, maxTrustedFolders)
+      const payload: TrustFile = { version: 1, entries: nextEntries }
       await writeJsonAtomic(this.filePath, payload, trustFileLimit, 'Too many trusted SQL formatting folders.')
+      this.entries = nextEntries
     })
     return canonical
   }
@@ -251,14 +254,15 @@ export class SqlFormatTrustStore {
     if (this.refused) return false
     await this.load()
     return this.serial(async () => {
+      if (this.unreadable) {
+        throw new Error('SQL folder trust store could not be read safely; refusing to modify.')
+      }
       const targetKey = normalizeCanonicalComparison(canonicalRoot, this.platform)
       const next = this.entries.filter(entry => normalizeCanonicalComparison(entry.canonicalRoot, this.platform) !== targetKey)
       if (next.length === this.entries.length) return false
+      const payload: TrustFile = { version: 1, entries: next }
+      await writeJsonAtomic(this.filePath, payload, trustFileLimit, 'Too many trusted SQL formatting folders.')
       this.entries = next
-      if (!this.unreadable) {
-        const payload: TrustFile = { version: 1, entries: this.entries }
-        await writeJsonAtomic(this.filePath, payload, trustFileLimit, 'Too many trusted SQL formatting folders.')
-      }
       return true
     })
   }

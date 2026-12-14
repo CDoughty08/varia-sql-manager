@@ -99,7 +99,9 @@ export function queryContribution(
         }
         if (executesAttached(tab.id)) {
           if (sqlFormatting && settings?.getSnapshot().values['textEditor.sqlFormatting.formatOnExecute']) {
-            return sqlFormatting.maybeFormatOnExecute(documents.boundEditor, tab).then(() => queries.execute(tab.id))
+            const model = documents.getModel(tab.id)
+            const editor = documents.editorOf?.(tab.id)
+            return sqlFormatting.maybeFormatOnExecute(tab, model, editor).then(() => executesAttached(tab.id) ? queries.execute(tab.id) : undefined)
           }
           return queries.execute(tab.id)
         }
@@ -121,6 +123,12 @@ export function queryContribution(
         if (!statementPreview) {
           notifications?.notify({ severity: 'error', message: 'Statement resolution is unavailable.' })
           return
+        }
+        if (sqlFormatting && settings?.getSnapshot().values['textEditor.sqlFormatting.formatOnExecute']) {
+          const model = documents.getModel(tab.id)
+          const editor = documents.editorOf?.(tab.id)
+          await sqlFormatting.maybeFormatOnExecute(tab, model, editor)
+          if (!executesAttached(tab.id)) return
         }
         statementPreview.clear()
         const version = queries.executionVersion(tab.id)

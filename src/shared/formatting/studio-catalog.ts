@@ -1085,11 +1085,16 @@ function attributeLineChange(
   removedText: string | undefined,
   addedText: string,
   options: SqlFormatStyleOptions,
-  dialect: SqlFormatDialect
+  dialect: SqlFormatDialect,
+  enabledClasses?: EnabledStyleClasses
 ): SqlFormatRuleKey[] {
   const reasons = new Set<SqlFormatRuleKey>()
   const addedTrim = addedText.trim()
   const removedTrim = removedText?.trim() ?? ''
+  const casingEnabled = enabledClasses ? enabledClasses.casing : true
+  const kwCase = resolveDialectValue(options.kwCase, dialect)
+  const typeCase = resolveDialectValue(options.typeCase, dialect)
+  const fnCase = resolveDialectValue(options.fnCase, dialect)
 
   if (/^WHERE\s+(1\s*=\s*1|TRUE)\b/i.test(addedTrim) && !/^WHERE\s+(1\s*=\s*1|TRUE)\b/i.test(removedTrim)) {
     reasons.add('whereAnchor')
@@ -1099,6 +1104,9 @@ function attributeLineChange(
   }
   if (/^QUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(addedTrim) && !/^QUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(removedTrim)) {
     reasons.add('qualifyAnchor')
+  }
+  if (dialect === 'tsql' && /^(BEGIN|END;?)\b/i.test(addedTrim) && !/^(BEGIN|END;?)\b/i.test(removedTrim)) {
+    reasons.add('forceBeginEnd')
   }
   if (addedTrim.startsWith(',') && !removedTrim.startsWith(',')) {
     reasons.add('commaPos')
@@ -1140,19 +1148,40 @@ function attributeLineChange(
   if (dialect === 'bigquery' && addedTrim.startsWith('--') && removedTrim.startsWith('#')) {
     reasons.add('bqHashComments')
   }
+  if (dialect === 'bigquery' && options.bqStringQuotes !== 'preserve' && (addedTrim.includes("'") !== removedTrim.includes("'") || addedTrim.includes('"') !== removedTrim.includes('"'))) {
+    reasons.add('bqStringQuotes')
+  }
+  if (dialect === 'bigquery' && options.bqTypeAliases === 'canonical' && /\b(INT64|BOOL|NUMERIC|BIGNUMERIC)\b/i.test(addedTrim) && !/\b(INT64|BOOL|NUMERIC|BIGNUMERIC)\b/i.test(removedTrim)) {
+    reasons.add('bqTypeAliases')
+  }
   if (/^\s*(SELECT|FROM|WHERE|JOIN|GROUP BY|ORDER BY|HAVING|QUALIFY|LIMIT)\b/i.test(addedText)) {
     const align = resolveDialectValue(options.clauseAlign, dialect)
     if (align === 'river' || align === 'riverIndent') reasons.add('clauseAlign')
   }
-  if (removedTrim && addedTrim.toLowerCase() === removedTrim.toLowerCase() && addedTrim !== removedTrim) {
-    reasons.add('kwCase')
+  if (removedTrim && addedTrim.replace(/\s+/g, '') === removedTrim.replace(/\s+/g, '') && addedTrim !== removedTrim) {
+    if (/[=<>!+\-*/]/.test(addedTrim)) reasons.add('opSpacing')
+    else if (addedTrim.includes(',')) reasons.add('commaSpacing')
+  }
+  if (removedTrim && addedTrim.toLowerCase() === removedTrim.toLowerCase() && addedTrim !== removedTrim && casingEnabled) {
+    if (typeCase !== 'preserve' && /\b(int|bigint|decimal|numeric|varchar|nvarchar|int64|string|bool|date|timestamp)\b/i.test(addedTrim)) {
+      reasons.add('typeCase')
+    }
+    if (fnCase !== 'preserve' && /\b[A-Za-z_][A-Za-z0-9_]*\s*\(/.test(addedTrim)) {
+      reasons.add('fnCase')
+    }
+    if (kwCase !== 'preserve') {
+      reasons.add('kwCase')
+    }
   }
   if (removedText !== undefined && addedText.trimStart() === removedText.trimStart() && addedText !== removedText) {
     reasons.add('indentSize')
   }
   if (reasons.size === 0) {
-    if (/\b(SELECT|FROM|WHERE|JOIN|GROUP|ORDER|CASE|WITH)\b/i.test(addedTrim)) reasons.add('kwCase')
-    else reasons.add('colLayout')
+    if (casingEnabled && kwCase !== 'preserve' && /\b(SELECT|FROM|WHERE|JOIN|GROUP|ORDER|CASE|WITH)\b/i.test(addedTrim)) {
+      reasons.add('kwCase')
+    } else {
+      reasons.add('colLayout')
+    }
   }
   return [...reasons]
 }
@@ -1166,7 +1195,8 @@ export function buildAttributedDiff(
   formattedSql: string,
   options: SqlFormatStyleOptions,
   dialect: SqlFormatDialect,
-  _report?: FormatSqlResult['report']
+  _report?: FormatSqlResult['report'],
+  enabledClasses?: EnabledStyleClasses
 ): AttributedDiffLine[] {
   const oldLines = sourceSql.replace(/\r\n/g, '\n').split('\n')
   const newLines = formattedSql.replace(/\r\n/g, '\n').split('\n')
@@ -1184,7 +1214,7 @@ export function buildAttributedDiff(
         result.push({ kind: 'same', oldLine: i + 1, newLine: i + 1, text: b, attributedRules: [] })
       } else {
         if (a !== undefined) result.push({ kind: 'removed', oldLine: i + 1, text: a, attributedRules: [] })
-        if (b !== undefined) result.push({ kind: 'added', newLine: i + 1, text: b, attributedRules: attributeLineChange(a, b, options, dialect) })
+        if (b !== undefined) result.push({ kind: 'added', newLine: i + 1, text: b, attributedRules: attributeLineChange(a, b, options, dialect, enabledClasses) })
       }
     }
     return result
@@ -1217,7 +1247,7 @@ export function buildAttributedDiff(
         kind: 'added',
         newLine: j + 1,
         text,
-        attributedRules: attributeLineChange(lastRemoved, text, options, dialect)
+        attributedRules: attributeLineChange(lastRemoved, text, options, dialect, enabledClasses)
       })
       j++
     }

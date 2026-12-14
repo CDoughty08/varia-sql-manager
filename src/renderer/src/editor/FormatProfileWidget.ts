@@ -46,6 +46,9 @@ export class FormatProfileWidget implements editor.IContentWidget {
   private readonly position: { readonly lineNumber: number; readonly column: number }
   private disposed = false
   private blurSub?: { dispose(): void }
+  private modelSub?: { dispose(): void }
+  private disposeSub?: { dispose(): void }
+  private widgetBlurSub?: { dispose(): void }
   private editorKeySub?: { dispose(): void }
   private outsidePointerHandler?: (event: PointerEvent) => void
 
@@ -153,17 +156,18 @@ export class FormatProfileWidget implements editor.IContentWidget {
 
     const hint = doc.createElement('span')
     hint.className = 'format-profile-widget-hint'
-    hint.textContent = 'Enter Format · Shift+Enter Default · Tab Scope · Esc'
+    hint.textContent = 'Enter Format · Shift+Enter Default · Tab Scope · S Studio · Esc'
 
     const studioBtn = doc.createElement('button')
     studioBtn.type = 'button'
     studioBtn.className = 'format-profile-widget-studio-link'
     studioBtn.textContent = 'Studio…'
+    studioBtn.title = 'Open Formatter Studio (S)'
+    studioBtn.setAttribute('aria-keyshortcuts', 'S')
     studioBtn.onclick = event => {
       event.preventDefault()
       event.stopPropagation()
-      this.dispose()
-      this.options.onOpenStudio()
+      this.openStudio()
     }
     footer.append(hint, studioBtn)
 
@@ -174,17 +178,31 @@ export class FormatProfileWidget implements editor.IContentWidget {
     this.syncScopeButtons()
 
     this.codeEditor.addContentWidget(this)
-    this.blurSub = this.codeEditor.onDidChangeCursorPosition(() => {
+    this.blurSub = this.codeEditor.onDidChangeCursorPosition?.(() => {
       // Keep open while keyboard-navigating inside widget; only close if editor cursor moves externally.
       if (doc.activeElement && !this.domNode.contains(doc.activeElement)) this.dispose()
     })
+    this.modelSub = this.codeEditor.onDidChangeModel?.(() => {
+      this.dispose()
+    })
+    this.disposeSub = this.codeEditor.onDidDispose?.(() => {
+      this.dispose()
+    })
+    this.widgetBlurSub = this.codeEditor.onDidBlurEditorWidget?.(() => {
+      queueMicrotask(() => {
+        if (this.disposed) return
+        if (!doc.activeElement || !this.domNode.contains(doc.activeElement)) this.dispose()
+      })
+    })
     this.editorKeySub = this.codeEditor.onKeyDown?.(monacoEvent => {
       if (this.disposed) return
-      const key = monacoEvent.browserEvent?.key
-      if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End' || key === 'Tab' || key === 'Enter' || key === 'Escape') {
+      const browserEvent = monacoEvent.browserEvent
+      const key = browserEvent?.key
+      const isStudioShortcut = (key === 's' || key === 'S') && !browserEvent.ctrlKey && !browserEvent.metaKey && !browserEvent.altKey
+      if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End' || key === 'Tab' || key === 'Enter' || key === 'Escape' || isStudioShortcut) {
         monacoEvent.preventDefault()
         monacoEvent.stopPropagation()
-        this.handleKeyDown(monacoEvent.browserEvent)
+        this.handleKeyDown(browserEvent)
       }
     })
 
@@ -194,10 +212,43 @@ export class FormatProfileWidget implements editor.IContentWidget {
     }
     doc.addEventListener('pointerdown', this.outsidePointerHandler, true)
 
-    // Focus widget after layout so arrow keys / Enter / Shift+Enter / Escape work immediately.
-    const focusWidget = () => { if (!this.disposed) this.domNode.focus() }
-    queueMicrotask(focusWidget)
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusWidget)
+    // Focus widget and clamp viewport bounds after layout so arrow keys / Enter / Shift+Enter / Escape work immediately.
+    const focusAndClamp = () => {
+      if (this.disposed) return
+      this.clampToViewport()
+      this.domNode.focus()
+    }
+    queueMicrotask(focusAndClamp)
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusAndClamp)
+  }
+
+  private clampToViewport(): void {
+    const win = this.domNode.ownerDocument.defaultView
+    if (!win || typeof this.domNode.getBoundingClientRect !== 'function') return
+    this.domNode.style.transform = ''
+    const rect = this.domNode.getBoundingClientRect()
+    if (!rect || (rect.width === 0 && rect.height === 0)) return
+    const margin = 12
+    const vw = win.innerWidth
+    const vh = win.innerHeight
+    let dx = 0
+    let dy = 0
+    if (vw > 0) {
+      if (rect.right > vw - margin) dx = (vw - margin) - rect.right
+      if (rect.left + dx < margin) dx = margin - rect.left
+    }
+    if (vh > 0) {
+      if (rect.bottom > vh - margin) dy = (vh - margin) - rect.bottom
+      if (rect.top + dy < margin) dy = margin - rect.top
+    }
+    if (dx !== 0 || dy !== 0) {
+      this.domNode.style.transform = `translate(${Math.round(dx)}px, ${Math.round(dy)}px)`
+    }
+  }
+
+  private openStudio(): void {
+    this.dispose()
+    this.options.onOpenStudio()
   }
 
   private scopeLabel(scope: PickerDefaultScope, dialect: SqlFormatDialect): string {
@@ -318,6 +369,10 @@ export class FormatProfileWidget implements editor.IContentWidget {
       event.stopPropagation()
       if (event.shiftKey) this.acceptSetDefault()
       else this.acceptFormat()
+    } else if ((event.key === 's' || event.key === 'S') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault()
+      event.stopPropagation()
+      this.openStudio()
     } else if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -366,6 +421,9 @@ export class FormatProfileWidget implements editor.IContentWidget {
     if (this.disposed) return
     this.disposed = true
     this.blurSub?.dispose()
+    this.modelSub?.dispose()
+    this.disposeSub?.dispose()
+    this.widgetBlurSub?.dispose()
     this.editorKeySub?.dispose()
     if (this.outsidePointerHandler) {
       this.domNode.ownerDocument.removeEventListener('pointerdown', this.outsidePointerHandler, true)
