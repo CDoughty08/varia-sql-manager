@@ -1329,7 +1329,7 @@ export interface RpcMethods {
   'activity.bufferPoolSnapshot': { params: ActivityBufferPoolSnapshotRequest; result: ActivityBufferPoolSnapshotResult }
   /** Lists recent deadlocks from SQL Server system_health Extended Events (ring_buffer + bounded latest .xel rollover file; gated off on Azure SQL DB). */
   'deadlocks.list': { params: DeadlocksListRequest; result: DeadlocksListResult }
-  /** Fetches and parses a specific deadlock graph XML from system_health (XXE-hardened, bounded). */
+  /** Fetches a specific deadlock graph XML from system_health (XML only; the renderer parses it). */
   'deadlocks.get': { params: DeadlocksGetRequest; result: DeadlocksGetResult }
   /** What this login may do with SQL Server Agent (roles, permissions, Agent XPs, platform), read in msdb on the Object Explorer pool. */
   'agent.profile': { params: AgentProfileRequest; result: AgentProfileResult }
@@ -1723,7 +1723,7 @@ export interface VariaApi {
   activityKill(params: ActivityKillRequest): Promise<ApiResult<ActivityKillResult>>
   /** Lists recent deadlocks from system_health Extended Events (SQL Server 2016+ / MI; gated off on Azure SQL DB). */
   deadlocksList(params: DeadlocksListRequest): Promise<ApiResult<DeadlocksListResult>>
-  /** Fetches a deadlock graph XML and parsed graph from system_health (XXE-hardened). */
+  /** Fetches a deadlock graph XML from system_health (XML only; the renderer parses it). */
   deadlocksGet(params: DeadlocksGetRequest): Promise<ApiResult<DeadlocksGetResult>>
   /** Fetches a session's live or cached Showplan XML (up to 16 MiB), strictly bound against SPID reuse. */
   activitySessionPlan(params: ActivitySessionPlanRequest): Promise<ApiResult<ActivitySessionPlanResult>>

@@ -978,9 +978,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   monitor's connection pool (`MonitorConnection`) under the live gates with `DeadlockSql.Prologue`
   (`SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;`) and
   `OPTION (MAXDOP 1);`. `RingBuffer` shreds `xml_deadlock_report` events on the server via
-  `CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml)))` and `OUTER APPLY x.doc.nodes(...)` (falling back to bounded
-  linear raw-text salvage on 4 MB NULL/9400 truncation), and `XelFileList`/`XelFileSingle` read only the single active
-  rollover `.xel` file (never `*.xel` wildcards, never SQL 2017+ `timestamp_utc`). Offline `DeadlockSql.Lint`
+  `CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml)))` and `OUTER APPLY x.doc.nodes(...)`, detecting both
+  valid-XML `<RingBufferTarget truncated="1">` output capping (`output_truncated`) and invalid-XML NULL/9400
+  truncation (falling back to bounded linear raw-text salvage). `XelFileList`/`XelFileSingle` read only the single active
+  rollover `.xel` file (never `*.xel` wildcards, never SQL 2017+ `timestamp_utc`), and each `deadlocks.list` call
+  enforces a 16 Mi-character cumulative read budget across rows. Offline `DeadlockSql.Lint`
   (`DeadlockChecks`) enforces read-only safety, prologue, `TRY_CAST`, parameter hygiene, and `OPTION (MAXDOP 1);`.
   Azure SQL Database (`EngineEdition == 5`) and SQL Server < 2016 are gated off before opening a connection, and both
   C# (`DeadlockXmlParser`) and TS (`src/shared/deadlocks/parser.ts`) parsers prohibit DTD/XXE and enforce shared caps.

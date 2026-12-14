@@ -29,6 +29,9 @@ import { fileKinds, saveFileSchema, SqlFileStore } from '../src/main/sql-files'
 import { droppedFileExtensions } from '../src/main/launch-files'
 import { recoveryWriteSchema } from '../src/main/recovery-store'
 import { layoutDeadlockGraph } from '../src/renderer/src/deadlocks/layout'
+import { DeadlockCanvas, deadlockCanvasColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
+import { fit, viewport } from '../src/renderer/src/plans/geometry'
+import { resolveBuiltin } from '../src/shared/theme/resolve'
 import DeadlockDocument from '../src/renderer/src/deadlocks/DeadlockDocument'
 import { DeadlockService } from '../src/renderer/src/deadlocks/DeadlockService'
 import DeadlockViewer from '../src/renderer/src/deadlocks/DeadlockViewer'
@@ -177,6 +180,67 @@ describe('deadlock graph layout geometry', () => {
     const res0 = layout.nodes.find(n => n.id === 'res-0')!
     expect(victim.x).toBeLessThan(res0.x)
     expect(res0.x).toBeLessThan(survivor.x)
+  })
+
+  it('fits a 24-process intra-query parallelism graph completely and centered inside a 950x600 viewport', () => {
+    const n = 24
+    const processes = Array.from({ length: n }, (_, i) => ({
+      id: `proc${i}`,
+      spid: 50 + i,
+      ecid: i,
+      isVictim: i === 0,
+      frames: []
+    }))
+    const resources = Array.from({ length: n }, (_, i) => ({
+      id: `res-${i}`,
+      kind: 'exchangelock' as const,
+      rawKind: 'exchangeEvent',
+      displayName: `Exchange Node ${i}`
+    }))
+    const edges = Array.from({ length: n }, (_, i) => ([
+      { id: `e-own-${i}`, kind: 'owner' as const, processId: `proc${i}`, resourceId: `res-${i}`, mode: 'X' },
+      { id: `e-wait-${i}`, kind: 'waiter' as const, processId: `proc${(i + 1) % n}`, resourceId: `res-${i}`, mode: 'S' }
+    ])).flat()
+    const graph = { victimIds: ['proc0'], processes, resources, edges, notices: [] }
+    const layout = layoutDeadlockGraph(graph)
+
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 950, configurable: true })
+    Object.defineProperty(root, 'clientHeight', { value: 600, configurable: true })
+    document.body.append(root)
+
+    const canvas = new DeadlockCanvas({
+      root,
+      graph,
+      layout,
+      colors: deadlockCanvasColors(resolveBuiltin('dark').colors),
+      select: () => {},
+      cameraChanged: () => {},
+      failed: () => {}
+    })
+    try {
+      canvas.fit()
+      const cam = canvas.getCamera()
+      const expected = fit(layout.bounds, 950, 600)
+      expect(cam.scale).toBeCloseTo(expected.scale, 6)
+      expect(cam.scale).toBeLessThan(0.15)
+
+      const view = viewport(cam, 950, 600)
+      for (const node of layout.nodes) {
+        expect(node.x).toBeGreaterThanOrEqual(view.x - 1)
+        expect(node.x + node.width).toBeLessThanOrEqual(view.x + view.width + 1)
+        expect(node.y).toBeGreaterThanOrEqual(view.y - 1)
+        expect(node.y + node.height).toBeLessThanOrEqual(view.y + view.height + 1)
+      }
+
+      const centerX = (layout.bounds.x + layout.bounds.width / 2) * cam.scale + cam.x
+      const centerY = (layout.bounds.y + layout.bounds.height / 2) * cam.scale + cam.y
+      expect(centerX).toBeCloseTo(950 / 2, 1)
+      expect(centerY).toBeCloseTo(600 / 2, 1)
+    } finally {
+      canvas.dispose()
+      root.remove()
+    }
   })
 })
 
@@ -588,5 +652,109 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
     if (!third.ok) return
     expect(third.deadlockIndex).toBe(2)
     expect(third.graph.processes.map(p => p.spid)).toEqual([73])
+  })
+
+  it('parses an 800-deadlock <deadlock-list> with >20,000 total elements across siblings while enforcing the 20k cap per selected deadlock and XXE across all siblings', () => {
+    // Each <deadlock> has ~25 elements (deadlock, victim-list, victimProcess, process-list, 2x process + executionStack + 3 frames + inputbuf, resource-list, keylock, owner-list, owner, waiter-list, waiter = ~19 elements -> add 6 frames => 25 elements).
+    // 800 * 25 = 20,000+ elements total, ~0.95M chars (well under 4 MiB character cap).
+    const parts: string[] = ['<deadlock-list>']
+    for (let i = 0; i < 800; i++) {
+      parts.push(
+        `<deadlock><victim-list><victimProcess id="p${i}a"/></victim-list>` +
+        `<process-list>` +
+        `<process id="p${i}a" spid="${1000 + i}" loginname="u${i}"><executionStack>` +
+        `<frame line="1">SELECT ${i};</frame><frame line="2">SELECT ${i};</frame><frame line="3">SELECT ${i};</frame>` +
+        `<frame line="4">SELECT ${i};</frame><frame line="5">SELECT ${i};</frame><frame line="6">SELECT ${i};</frame>` +
+        `<frame line="7">SELECT ${i};</frame><frame line="8">SELECT ${i};</frame>` +
+        `</executionStack><inputbuf>EXEC dbo.p${i};</inputbuf></process>` +
+        `<process id="p${i}b" spid="${2000 + i}"><executionStack><frame line="1">UPDATE t SET x=${i};</frame></executionStack><inputbuf>UPDATE t SET x=${i};</inputbuf></process>` +
+        `</process-list>` +
+        `<resource-list><keylock objectname="dbo.T${i}" mode="X"><owner-list><owner id="p${i}b" mode="X"/></owner-list><waiter-list><waiter id="p${i}a" mode="U"/></waiter-list></keylock></resource-list>` +
+        `</deadlock>`
+      )
+    }
+    parts.push('</deadlock-list>')
+    const xml = parts.join('')
+    expect(xml.length).toBeLessThan(deadlockLimits.xmlChars)
+
+    const first = parseDeadlockXml(xml, 0)
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    expect(first.deadlockCount).toBe(800)
+    expect(first.deadlockIndex).toBe(0)
+    expect(first.graph.processes[0].spid).toBe(1000)
+
+    const last = parseDeadlockXml(xml, 799)
+    expect(last.ok).toBe(true)
+    if (!last.ok) return
+    expect(last.deadlockCount).toBe(800)
+    expect(last.deadlockIndex).toBe(799)
+    expect(last.graph.processes[0].spid).toBe(1799)
+
+    const clamped = parseDeadlockXml(xml, 9999)
+    expect(clamped.ok).toBe(true)
+    if (!clamped.ok) return
+    expect(clamped.deadlockCount).toBe(800)
+    expect(clamped.deadlockIndex).toBe(799)
+    expect(clamped.graph.processes[0].spid).toBe(1799)
+
+    // Single deadlock exceeding 20,000 elements is still rejected.
+    const overSingle = `<deadlock-list><deadlock><process-list><process id="p1"><executionStack>${'<frame/>'.repeat(deadlockLimits.maxElements + 5)}</executionStack></process></process-list><resource-list/></deadlock></deadlock-list>`
+    const overRes = parseDeadlockXml(overSingle, 0)
+    expect(overRes.ok).toBe(false)
+    if (!overRes.ok) expect(overRes.error).toMatch(/20,000-element/i)
+
+    // XXE inside a skipped sibling is still rejected.
+    const xxeSibling = `<deadlock-list><deadlock><process-list><process id="p1" spid="51"/></process-list><resource-list/></deadlock><deadlock><!ENTITY bad "x"/><process-list/></deadlock></deadlock-list>`
+    expect(parseDeadlockXml(xxeSibling, 0).ok).toBe(false)
+  })
+
+  it('renders the 2,048-edge Lock Matrix at the caps cleanly and records React render time', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const processes = Array.from({ length: deadlockLimits.maxProcesses }, (_, i) => ({
+      id: `proc${i}`,
+      spid: 50 + i,
+      isVictim: i === 0,
+      loginName: `login_${i}`,
+      frames: []
+    }))
+    const resources = Array.from({ length: deadlockLimits.maxResources }, (_, r) => ({
+      id: `res-${r}`,
+      kind: 'keylock' as const,
+      rawKind: 'keylock',
+      displayName: `SalesDb.dbo.Table_${r} (PK_Table_${r})`
+    }))
+    const edges = Array.from({ length: deadlockLimits.maxResources }, (_, r) => ([
+      { id: `edge-${r * 4}`, kind: 'owner' as const, processId: `proc${r % deadlockLimits.maxProcesses}`, resourceId: `res-${r}`, mode: 'X' },
+      { id: `edge-${r * 4 + 1}`, kind: 'owner' as const, processId: `proc${(r + 1) % deadlockLimits.maxProcesses}`, resourceId: `res-${r}`, mode: 'IX' },
+      { id: `edge-${r * 4 + 2}`, kind: 'waiter' as const, processId: `proc${(r + 2) % deadlockLimits.maxProcesses}`, resourceId: `res-${r}`, mode: 'U', requestType: 'wait' },
+      { id: `edge-${r * 4 + 3}`, kind: 'waiter' as const, processId: `proc${(r + 3) % deadlockLimits.maxProcesses}`, resourceId: `res-${r}`, mode: 'S', requestType: 'wait' }
+    ])).flat()
+    expect(edges).toHaveLength(deadlockLimits.maxEdges)
+
+    const graph = { victimIds: ['proc0'], processes, resources, edges, notices: [] }
+    const fixture = workbenchFixture()
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: fixture as unknown as Workbench,
+          children: createElement(DeadlockViewer, { graph })
+        }))
+      })
+      const matrixTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Lock Matrix'))!
+      const t0 = performance.now()
+      await act(async () => { matrixTab.click() })
+      const renderMs = performance.now() - t0
+      const rows = container.querySelectorAll('.deadlock-matrix tbody tr')
+      expect(rows).toHaveLength(deadlockLimits.maxEdges)
+      console.log(`Lock Matrix React render (happy-dom, 2,048 rows): ${renderMs.toFixed(1)} ms`)
+    } finally {
+      await act(async () => { root.unmount() })
+      container.remove()
+      fixture.dispose()
+    }
   })
 })

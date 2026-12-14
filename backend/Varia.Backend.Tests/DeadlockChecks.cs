@@ -104,15 +104,17 @@ internal static class DeadlockChecks
             && DeadlockSql.All.All(stmt => DeadlockSql.Lint(stmt).Count == 0),
             "all five DeadlockSql templates pass strict read-only, MAXDOP 1, LOCK_TIMEOUT, and TRY_CAST lint");
 
-        // Server-side .nodes() shredding, single CROSS APPLY TRY_CAST, newest-first XelFileList, and TOP (16) XelFileSingle
+        // Server-side .nodes() shredding, single CROSS APPLY TRY_CAST, output_truncated detection, newest-first XelFileList, and TOP (16) XelFileSingle
         check(DeadlockSql.RingBuffer.Text.Contains("CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml))) AS x(doc)", StringComparison.Ordinal)
             && DeadlockSql.RingBuffer.Text.Contains("OUTER APPLY x.doc.nodes('/RingBufferTarget/event[@name=\"xml_deadlock_report\"]') AS e(node)", StringComparison.Ordinal)
             && DeadlockSql.RingBuffer.Text.Contains("LEFT(CONVERT(nvarchar(max), e.node.query('.')), @max_chars) AS event_xml", StringComparison.Ordinal)
             && DeadlockSql.RingBuffer.Text.Contains("ORDER BY e.node.value('(@timestamp)[1]', 'nvarchar(64)') DESC", StringComparison.Ordinal)
             && DeadlockSql.RingBuffer.Text.Contains("CASE WHEN x.doc IS NULL THEN LEFT(t.target_data, @max_chars) END", StringComparison.Ordinal)
+            && DeadlockSql.RingBuffer.Text.Contains("CONVERT(bit, ISNULL(x.doc.value('(/RingBufferTarget/@truncated)[1]', 'int'), 0)) AS output_truncated", StringComparison.Ordinal)
+            && DeadlockSql.RingBuffer.Columns.SequenceEqual(["event_xml", "was_truncated", "raw_target_data", "output_truncated"])
             && DeadlockSql.XelFileList.Text.Contains("ORDER BY f.file_offset DESC", StringComparison.Ordinal)
             && DeadlockSql.XelFileSingle.Text.Contains("SELECT TOP (16)", StringComparison.Ordinal),
-            "DeadlockSql uses server-side .nodes() shredding with single CROSS APPLY TRY_CAST, newest-first XelFileList, and TOP (16) XelFileSingle");
+            "DeadlockSql uses server-side .nodes() shredding with single CROSS APPLY TRY_CAST, output_truncated detection, newest-first XelFileList, and TOP (16) XelFileSingle");
 
         // Negative lint checks
         var badRawCast = DeadlockSql.RingBuffer with { Text = DeadlockSql.RingBuffer.Text.Replace("TRY_CAST(t.target_data AS xml)", "CAST(t.target_data AS xml)", StringComparison.Ordinal) };
@@ -181,7 +183,7 @@ internal static class DeadlockChecks
         }
         check(allRejected
             && DeadlockXmlParser.ExtractEventFilePath("""<!DOCTYPE x><EventFileTarget><File name="C:\a.xel"/></EventFileTarget>""") is null
-            && DeadlockXmlParser.ExtractRingBufferEvents("""<!DOCTYPE x><RingBufferTarget/>""", false, 10).Events.Count == 0
+            && DeadlockXmlParser.SalvageRingBufferEvents("""<!DOCTYPE x><RingBufferTarget/>""", 10).Count == 0
             && DeadlockXmlParser.ExtractDeadlockFromEventXml("""<!DOCTYPE x><event name="xml_deadlock_report"/>""") is null,
             "DeadlockXmlParser prohibits DOCTYPE and ENTITY declarations across every XML entry point (XXE hardened)");
 
@@ -202,75 +204,100 @@ internal static class DeadlockChecks
         var rejectedHuge = false;
         try { DeadlockXmlParser.ParseGraph(new string('a', DeadlockXmlParser.MaxXmlChars + 1)); }
         catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { rejectedHuge = true; }
-        var rejectedHugeRing = DeadlockXmlParser.ExtractRingBufferEvents(new string('a', DeadlockXmlParser.MaxXmlChars + 1), true, 10);
-        check(rejectedDeep && rejectedNestedDeep && rejectedHuge && rejectedHugeRing.Events.Count == 0 && rejectedHugeRing.Truncated,
+        var rejectedHugeRing = DeadlockXmlParser.SalvageRingBufferEvents(new string('a', DeadlockXmlParser.MaxXmlChars + 1), 10);
+        check(rejectedDeep && rejectedNestedDeep && rejectedHuge && rejectedHugeRing.Count == 0,
             "DeadlockXmlParser rejects excessive nesting depth (outer & nested) and > 4 MiB payloads (M1)");
 
         // Round 2 H2 / M1: Strictly O(N) ring_buffer salvage resists O(N^2) on 20,000 unclosed <event> tags before a trailing </event>,
         // and preserves valid events containing <event_data>/<event_log> substrings.
         var redosPayload = string.Concat(Enumerable.Repeat("""<event name="xml_deadlock_report" timestamp="2026-12-13T10:00:00Z"><data name="xml_report"><value>""", 20_000)) + "</event>";
         var sw = Stopwatch.StartNew();
-        var redosResult = DeadlockXmlParser.ExtractRingBufferEvents(redosPayload, allowTruncatedSalvage: true, maxEvents: 10);
+        var redosResult = DeadlockXmlParser.SalvageRingBufferEvents(redosPayload, maxEvents: 10);
         sw.Stop();
         var eventWithEventDataTag = """<RingBufferTarget><event name="xml_deadlock_report" timestamp="2026-12-13T12:00:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="p1"/></victim-list><process-list><process id="p1" spid="77"><inputbuf>SELECT * FROM &lt;event_data&gt; -- <event_log/></inputbuf></process></process-list><resource-list/></deadlock></value></data></event><truncated""";
-        var salvagedWithEventData = DeadlockXmlParser.ExtractRingBufferEvents(eventWithEventDataTag, allowTruncatedSalvage: true, maxEvents: 10);
-        check(redosResult.Events.Count == 0 && sw.ElapsedMilliseconds < 250 && salvagedWithEventData.Events.Count == 1,
+        var salvagedWithEventData = DeadlockXmlParser.SalvageRingBufferEvents(eventWithEventDataTag, maxEvents: 10);
+        check(redosResult.Count == 0 && sw.ElapsedMilliseconds < 250 && salvagedWithEventData.Count == 1,
             "Round 2 H2: ScanCompleteDeadlockEvents is strictly O(N) with trailing </event> (20k repeats in <250ms) and preserves events containing <event_data>/<event_log>");
 
-        // Round 2 H1: Compact zero-whitespace adjacent </event><event> blocks must NOT skip every even event after ReadOuterXml(),
-        // and non-truncated ring_buffer must retain the newest maxEvents deadlocks newest-first.
+        // Compact zero-whitespace adjacent </event><event> blocks must NOT skip events during salvage and must retain the newest maxEvents newest-first.
         var compactAdjacent = "<RingBufferTarget>"
             + string.Concat(Enumerable.Range(1, 5).Select(i =>
                 $"""<event name="xml_deadlock_report" timestamp="2026-12-13T10:0{i}:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="p{i}"/></victim-list><process-list><process id="p{i}" spid="{50 + i}"/></process-list><resource-list/></deadlock></value></data></event>"""))
-            + "</RingBufferTarget>";
-        var allFive = DeadlockXmlParser.ExtractRingBufferEvents(compactAdjacent, allowTruncatedSalvage: false, maxEvents: 10);
-        var newestTwoRing = DeadlockXmlParser.ExtractRingBufferEvents(compactAdjacent, allowTruncatedSalvage: false, maxEvents: 2);
-        check(allFive.Events.Count == 5 && !allFive.Truncated
-            && newestTwoRing.Events.Count == 2 && !newestTwoRing.Truncated
-            && newestTwoRing.Events[0].TimestampUtc == "2026-12-13T10:05:00Z"
-            && newestTwoRing.Events[1].TimestampUtc == "2026-12-13T10:04:00Z",
-            "Round 2 H1: ExtractRingBufferEvents parses all adjacent zero-whitespace </event><event> blocks without skipping and keeps the newest maxEvents");
+            + "<event name=\"xml_deadlock_report\"><truncated";
+        var allFive = DeadlockXmlParser.SalvageRingBufferEvents(compactAdjacent, maxEvents: 10);
+        var newestTwoRing = DeadlockXmlParser.SalvageRingBufferEvents(compactAdjacent, maxEvents: 2);
+        check(allFive.Count == 5
+            && newestTwoRing.Count == 2
+            && newestTwoRing[0].TimestampUtc == "2026-12-13T10:05:00Z"
+            && newestTwoRing[1].TimestampUtc == "2026-12-13T10:04:00Z",
+            "SalvageRingBufferEvents parses all adjacent zero-whitespace </event><event> blocks without skipping and keeps the newest maxEvents");
 
-        // Must fix #1 + Performance: Realistic ~3.9M-char, ~120k-element system_health ring_buffer with 2 older deadlocks,
-        // ~2,800 non-deadlock diagnostics events (~43 elements each => >120k filler elements, compact zero-whitespace),
-        // followed by 5 newer deadlocks. Must NOT hit any element cap or drop newer deadlocks; newest timestamp returns first!
+        // Performance (real production paths):
+        // 1) SalvageRingBufferEvents on ~3.95M chars of truncated raw ring_buffer text (~2,800 non-deadlock filler events + 7 complete deadlocks + truncated tail).
         var fillerEvent = new StringBuilder(1_450);
         fillerEvent.Append("""<event name="sp_server_diagnostics_component_result" package="sqlserver" timestamp="2026-12-13T10:05:00.000Z">""");
         for (var f = 0; f < 14; f++)
             fillerEvent.Append($"""<data name="d{f}"><type name="s" package="p0"/><value>diagnostics_metric_val_{f:D2}</value></data>""");
         fillerEvent.Append("</event>");
-        var fillerChunk = fillerEvent.ToString(); // 1 + 14*3 = 43 elements, ~1,405 chars per event => ~3.95M chars, >120k elements
-        var realisticRing = new StringBuilder(4_100_000);
-        realisticRing.Append("<RingBufferTarget>");
+        var fillerChunk = fillerEvent.ToString(); // ~1,405 chars per event => ~3.95M chars total
+        var realisticRaw = new StringBuilder(4_100_000);
+        realisticRaw.Append("<RingBufferTarget>");
         for (var i = 1; i <= 2; i++)
-            realisticRing.Append($"""<event name="xml_deadlock_report" timestamp="2026-12-13T10:00:0{i}.000Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="old{i}"/></victim-list><process-list><process id="old{i}" spid="{10 + i}"/></process-list><resource-list/></deadlock></value></data></event>""");
+            realisticRaw.Append($"""<event name="xml_deadlock_report" timestamp="2026-12-13T10:00:0{i}.000Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="old{i}"/></victim-list><process-list><process id="old{i}" spid="{10 + i}"/></process-list><resource-list/></deadlock></value></data></event>""");
         for (var i = 0; i < 2_800; i++)
-            realisticRing.Append(fillerChunk); // 2,800 * 43 = 120,400 filler elements (~3.95M chars, under 4 MiB cap)
+            realisticRaw.Append(fillerChunk);
         for (var i = 1; i <= 5; i++)
-            realisticRing.Append($"""<event name="xml_deadlock_report" timestamp="2026-12-13T10:30:0{i}.000Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="new{i}"/></victim-list><process-list><process id="new{i}" spid="{200 + i}"/></process-list><resource-list/></deadlock></value></data></event>""");
-        realisticRing.Append("</RingBufferTarget>");
-        var realisticXml = realisticRing.ToString();
-        // Warmup + timed runs (generous floor for contended CI runners; typical local ~20-60 ms).
-        var realisticResult = DeadlockXmlParser.ExtractRingBufferEvents(realisticXml, allowTruncatedSalvage: false, maxEvents: 10);
-        var ringTimings = new long[3];
-        for (var r = 0; r < ringTimings.Length; r++)
+            realisticRaw.Append($"""<event name="xml_deadlock_report" timestamp="2026-12-13T10:30:0{i}.000Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="new{i}"/></victim-list><process-list><process id="new{i}" spid="{200 + i}"/></process-list><resource-list/></deadlock></value></data></event>""");
+        realisticRaw.Append("""<event name="xml_deadlock_report" timestamp="2026-12-13T10:35:00.000Z"><data name="xml_report"><value><deadlock><truncated""");
+        var realisticRawText = realisticRaw.ToString();
+        var salvageResult = DeadlockXmlParser.SalvageRingBufferEvents(realisticRawText, maxEvents: 10);
+        var salvageTimings = new long[3];
+        for (var r = 0; r < salvageTimings.Length; r++)
         {
             var ringSw = Stopwatch.StartNew();
-            realisticResult = DeadlockXmlParser.ExtractRingBufferEvents(realisticXml, allowTruncatedSalvage: false, maxEvents: 10);
+            salvageResult = DeadlockXmlParser.SalvageRingBufferEvents(realisticRawText, maxEvents: 10);
             ringSw.Stop();
-            ringTimings[r] = ringSw.ElapsedMilliseconds;
+            salvageTimings[r] = ringSw.ElapsedMilliseconds;
         }
-        Array.Sort(ringTimings);
-        var medianRingMs = ringTimings[1];
-        Console.WriteLine($"DeadlockChecks: ExtractRingBufferEvents on {realisticXml.Length:N0} chars / ~120k elements: median {medianRingMs} ms ({string.Join(", ", ringTimings)} ms)");
-        check(!realisticResult.Truncated
-            && realisticResult.Events.Count == 7
-            && realisticResult.Events[0].TimestampUtc == "2026-12-13T10:30:05.000Z"
-            && realisticResult.Events[4].TimestampUtc == "2026-12-13T10:30:01.000Z"
-            && realisticResult.Events[5].TimestampUtc == "2026-12-13T10:00:02.000Z"
-            && realisticResult.Events[6].TimestampUtc == "2026-12-13T10:00:01.000Z"
-            && medianRingMs < 2_000,
-            $"ExtractRingBufferEvents skips >120k filler elements (~3.9M chars) without truncation, returns newest deadlocks first, and finishes in {medianRingMs} ms (< 2000 ms floor)");
+        Array.Sort(salvageTimings);
+        var medianSalvageMs = salvageTimings[1];
+        Console.WriteLine($"DeadlockChecks: SalvageRingBufferEvents on {realisticRawText.Length:N0} chars raw text: median {medianSalvageMs} ms ({string.Join(", ", salvageTimings)} ms)");
+        check(salvageResult.Count == 7
+            && salvageResult[0].TimestampUtc == "2026-12-13T10:30:05.000Z"
+            && salvageResult[4].TimestampUtc == "2026-12-13T10:30:01.000Z"
+            && salvageResult[5].TimestampUtc == "2026-12-13T10:00:02.000Z"
+            && salvageResult[6].TimestampUtc == "2026-12-13T10:00:01.000Z"
+            && medianSalvageMs < 2_000,
+            $"SalvageRingBufferEvents salvages 7 complete deadlocks newest-first from ~3.95M-char raw text in {medianSalvageMs} ms (< 2000 ms floor)");
+
+        // 2) Normal server-shredded event rows: ExtractDeadlockFromEventXml + ParseGraph on 26 rows (TOP (defaultLimit + 1)).
+        var shreddedRows = Enumerable.Range(1, 26).Select(i =>
+            $"""<event name="xml_deadlock_report" timestamp="2026-12-13T10:{i:D2}:00.000Z"><data name="xml_report"><value>{ComplexDeadlockXml}</value></data></event>""").ToList();
+        var parsedRowsCount = 0;
+        var rowTimings = new long[3];
+        // Warmup
+        foreach (var ev in shreddedRows)
+            if (DeadlockXmlParser.ExtractDeadlockFromEventXml(ev) is { } ex) _ = DeadlockXmlParser.ParseGraph(ex.DeadlockXml);
+        for (var r = 0; r < rowTimings.Length; r++)
+        {
+            parsedRowsCount = 0;
+            var rowSw = Stopwatch.StartNew();
+            foreach (var ev in shreddedRows)
+            {
+                if (DeadlockXmlParser.ExtractDeadlockFromEventXml(ev) is { } ex)
+                {
+                    var g = DeadlockXmlParser.ParseGraph(ex.DeadlockXml);
+                    if (g.Processes.Count == 3) parsedRowsCount++;
+                }
+            }
+            rowSw.Stop();
+            rowTimings[r] = rowSw.ElapsedMilliseconds;
+        }
+        Array.Sort(rowTimings);
+        var medianRowsMs = rowTimings[1];
+        Console.WriteLine($"DeadlockChecks: ExtractDeadlockFromEventXml + ParseGraph on 26 shredded event rows: median {medianRowsMs} ms ({string.Join(", ", rowTimings)} ms)");
+        check(parsedRowsCount == 26 && medianRowsMs < 2_000,
+            $"ExtractDeadlockFromEventXml + ParseGraph parses 26 server-shredded event rows in {medianRowsMs} ms (< 2000 ms floor)");
 
         // Multi-deadlock <deadlock-list> emits an informational notice (without marking truncated)
         var multiDeadlockList = """
@@ -414,7 +441,7 @@ internal static class DeadlockChecks
         {
             queriesSeen.Add(stmt.Id);
             if (stmt.Id == "ringBuffer")
-                return Task.FromResult(new List<object?[]> { new object?[] { null, true, truncatedRing } });
+                return Task.FromResult(new List<object?[]> { new object?[] { null, true, truncatedRing, false } });
             if (stmt.Id == "eventFileTarget")
                 return Task.FromResult(new List<object?[]> { new object?[] { $"""<EventFileTarget><File name="{longXelFileName}"/></EventFileTarget>""" } });
             if (stmt.Id == "xelFileList")
@@ -556,7 +583,7 @@ internal static class DeadlockChecks
             {
                 host.SetConnected(false);
                 reader.Forget(connId);
-                return Task.FromResult(new List<object?[]> { new object?[] { event1, false, null } });
+                return Task.FromResult(new List<object?[]> { new object?[] { event1, false, null, false } });
             }
             return Task.FromResult(new List<object?[]>());
         };
@@ -576,7 +603,7 @@ internal static class DeadlockChecks
             if (stmt.Id == "ringBuffer")
             {
                 // OUTER APPLY returns 1 row with NULL event_xml when ring_buffer has 0 deadlocks
-                return Task.FromResult(new List<object?[]> { new object?[] { null, false, null } });
+                return Task.FromResult(new List<object?[]> { new object?[] { null, false, null, false } });
             }
             return Task.FromResult(new List<object?[]>());
         };
@@ -584,26 +611,64 @@ internal static class DeadlockChecks
         check(emptyRing.State == "empty" && emptyRing.SourceUsed == "ring_buffer" && emptyRing.RingBufferTruncated is null,
             "DeadlockReader handles OUTER APPLY 0-deadlock ring_buffer placeholder row cleanly as state=empty");
 
-        // 11. Ring-buffer scan cap hit sets ringBufferTruncated=true, ALWAYS runs .xel supplement even when >= limit ring events exist, and surfaces a note.
+        // 11. Must fix 1: Valid-XML ring_buffer with output_truncated = 1 (truncated="1") ALWAYS runs XelFileList even when
+        // 26+ older deadlock rows already exist in ring_buffer; newest .xel deadlock sorts first and RingBufferTruncated == true.
         queriesSeen.Clear();
-        var cappedRing = "<RingBufferTarget>" + event1 + event2A + string.Concat(Enumerable.Repeat("<a>", DeadlockXmlParser.MaxDepth + 5)) + string.Concat(Enumerable.Repeat("</a>", DeadlockXmlParser.MaxDepth + 5)) + "</RingBufferTarget>";
+        var olderRingRows = Enumerable.Range(1, 26).Reverse().Select(i =>
+        {
+            var xml = $"""<event name="xml_deadlock_report" timestamp="2026-12-13T08:{i:D2}:00.000Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="old{i}"/></victim-list><process-list><process id="old{i}" spid="{500 + i}"/></process-list><resource-list/></deadlock></value></data></event>""";
+            return new object?[] { xml, false, null, true };
+        }).ToList();
+        var newerXelA = """<event name="xml_deadlock_report" timestamp="2026-12-13T09:58:00.000Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="newA"/></victim-list><process-list><process id="newA" spid="701"/></process-list><resource-list/></deadlock></value></data></event>""";
+        var newerXelB = """<event name="xml_deadlock_report" timestamp="2026-12-13T09:59:00.000Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="newB"/></victim-list><process-list><process id="newB" spid="702"/></process-list><resource-list/></deadlock></value></data></event>""";
         reader.TestReadAsync = (stmt, _, _) =>
         {
             queriesSeen.Add(stmt.Id);
             if (stmt.Id == "ringBuffer")
-                return Task.FromResult(new List<object?[]> { new object?[] { cappedRing, false, null } });
+                return Task.FromResult(olderRingRows);
             if (stmt.Id == "eventFileTarget")
                 return Task.FromResult(new List<object?[]> { new object?[] { """<EventFileTarget><File name="C:\SQL\Log\system_health_0_1337.xel"/></EventFileTarget>""" } });
             if (stmt.Id == "xelFileList")
-                return Task.FromResult(new List<object?[]> { new object?[] { @"C:\SQL\Log\system_health_0_1337.xel", 99999L, event2B } });
+                return Task.FromResult(new List<object?[]>
+                {
+                    new object?[] { @"C:\SQL\Log\system_health_0_1337.xel", 204800L, newerXelB },
+                    new object?[] { @"C:\SQL\Log\system_health_0_1337.xel", 196608L, newerXelA }
+                });
             return Task.FromResult(new List<object?[]>());
         };
-        var capHitList = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 2), CancellationToken.None).ConfigureAwait(false);
-        check(capHitList.RingBufferTruncated == true
-            && capHitList.Note is not null && capHitList.Note.Contains("truncated", StringComparison.OrdinalIgnoreCase)
+        var outputTruncatedList = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 25), CancellationToken.None).ConfigureAwait(false);
+        check(outputTruncatedList.State == "ok"
+            && outputTruncatedList.RingBufferTruncated == true
+            && outputTruncatedList.SourceUsed == "both"
+            && outputTruncatedList.Truncated == true
             && queriesSeen.Contains("xelFileList")
-            && capHitList.SourceUsed == "both",
-            "Hitting a ring_buffer parser cap sets ringBufferTruncated, always runs the .xel supplement even with >= limit entries, and shows a truncation note");
+            && outputTruncatedList.Entries.Count == 25
+            && outputTruncatedList.Entries[0].VictimSpid == 702
+            && outputTruncatedList.Entries[0].Source == "xel"
+            && outputTruncatedList.Entries[1].VictimSpid == 701
+            && outputTruncatedList.Note is not null
+            && outputTruncatedList.Note.Contains("truncated=\"1\"", StringComparison.Ordinal)
+            && outputTruncatedList.Note.Contains(".xel", StringComparison.OrdinalIgnoreCase),
+            "output_truncated=1 (valid-XML truncated=\"1\") sets RingBufferTruncated, always runs XelFileList even with 26+ ring rows, sorts newest .xel first, and shows truncation note");
+
+        // 11b. When output_truncated = 1 and the .xel read fails, the note clearly says the newest ring_buffer events were left out.
+        reader.TestReadAsync = (stmt, _, _) =>
+        {
+            if (stmt.Id == "ringBuffer")
+                return Task.FromResult(olderRingRows);
+            if (stmt.Id == "eventFileTarget")
+                return Task.FromResult(new List<object?[]> { new object?[] { """<EventFileTarget><File name="C:\SQL\Log\system_health_0_1337.xel"/></EventFileTarget>""" } });
+            if (stmt.Id == "xelFileList")
+                throw CreateSqlException(297, "The user does not have permission to perform this action.");
+            return Task.FromResult(new List<object?[]>());
+        };
+        var outputTruncatedNoXel = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 25), CancellationToken.None).ConfigureAwait(false);
+        check(outputTruncatedNoXel.State == "ok"
+            && outputTruncatedNoXel.RingBufferTruncated == true
+            && outputTruncatedNoXel.SourceUsed == "ring_buffer"
+            && outputTruncatedNoXel.Note is not null
+            && outputTruncatedNoXel.Note.Contains("newest ring_buffer events were left out", StringComparison.OrdinalIgnoreCase),
+            "output_truncated=1 with inaccessible .xel sets RingBufferTruncated and clearly notes that the newest ring_buffer events were left out");
 
         // 12. Honest UTF-16 8 MiB cache budget: uncacheable rb: entries are omitted monotonically in order (never skipping
         // a newer large rb: entry to include an older tiny rb: entry), truncated=true and a budget note are set, and every
@@ -616,8 +681,8 @@ internal static class DeadlockChecks
         {
             if (stmt.Id == "ringBuffer")
             {
-                var rows = bigRbEvents.AsEnumerable().Reverse().Select(ev => new object?[] { ev, false, null }).ToList();
-                rows.Add([olderTinyRbEvent, false, null]);
+                var rows = bigRbEvents.AsEnumerable().Reverse().Select(ev => new object?[] { ev, false, null, false }).ToList();
+                rows.Add([olderTinyRbEvent, false, null, false]);
                 return Task.FromResult(rows);
             }
             return Task.FromResult(new List<object?[]>());
@@ -636,6 +701,34 @@ internal static class DeadlockChecks
             && budgetedList.Note is not null && budgetedList.Note.Contains("8 MiB", StringComparison.Ordinal)
             && allBudgetedPresent,
             "ConnectionDeadlockCache counts UTF-16 memory against 8 MiB, omits older rb: entries monotonically without skipping newer large ones, and serves every listed rb: entry");
+
+        // 13. Hardening: cumulative 16 Mi-character per-refresh read budget stops reading additional rows, marks truncated=true, and adds a note.
+        var largeXelPad = new string('B', 3_600_000); // ~3.6M chars per row => 4 rows (~14.4M) accepted, 5th (~18M > 16 Mi) stops reading
+        var hugeXelRows = Enumerable.Range(1, 6).Reverse().Select(i =>
+        {
+            var ev = $"""<event name="xml_deadlock_report" timestamp="2026-12-13T12:0{i}:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="xp{i}"/></victim-list><process-list><process id="xp{i}" spid="{600 + i}"><inputbuf>{largeXelPad}{i}</inputbuf></process></process-list><resource-list/></deadlock></value></data></event>""";
+            return new object?[] { @"C:\SQL\Log\system_health_0_1337.xel", (long)(i * 8192), ev };
+        }).ToList();
+        reader.TestReadAsync = (stmt, _, _) =>
+        {
+            if (stmt.Id == "ringBuffer") return Task.FromResult(new List<object?[]>());
+            if (stmt.Id == "eventFileTarget")
+                return Task.FromResult(new List<object?[]> { new object?[] { """<EventFileTarget><File name="C:\SQL\Log\system_health_0_1337.xel"/></EventFileTarget>""" } });
+            if (stmt.Id == "xelFileList") return Task.FromResult(hugeXelRows);
+            return Task.FromResult(new List<object?[]>());
+        };
+        var readBudgeted = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 10), CancellationToken.None).ConfigureAwait(false);
+        check(readBudgeted.State == "ok"
+            && readBudgeted.Truncated == true
+            && readBudgeted.Entries.Count == 4
+            && readBudgeted.Note is not null
+            && readBudgeted.Note.Contains("16 Mi-character", StringComparison.Ordinal),
+            "DeadlockReader stops reading rows past the 16 Mi-character per-refresh read budget, sets truncated=true, and explains in Note");
+
+        // 14. Scratch database suffix _dl is sweepable by ScratchDatabase.SweepAsync.
+        check(ScratchDatabase.Sweepable("VariaScratch_20261018120000_0123abcd_dl")
+            && !ScratchDatabase.Sweepable("VariaScratch_20261018120000_0123abcd_dlx"),
+            "Deadlocks live scratch database suffix (_dl) matches ScratchDatabase.Sweepable");
     }
 
     /// <summary>Live SQL Server checks for QOL-17 (deadlocks.list / deadlocks.get): runs deadlocks.list on the live
@@ -666,6 +759,42 @@ internal static class DeadlockChecks
 
         check(initial.State is "ok" or "empty" or "unavailable",
             $"Deadlocks live: deadlocks.list returned {initial.State} (error: {initial.Error?.Code} {initial.Error?.Message})");
+
+        // Verify RingBufferTruncated matches SQL Server's actual /RingBufferTarget/@truncated (or invalid-XML truncation).
+        if (initial.State is "ok" or "empty")
+        {
+            var activityHost = (IActivityHost)service;
+            var expectedRbTruncated = false;
+            try
+            {
+                await using var probeConn = activityHost.MonitorConnection(info.Id);
+                await activityHost.OpenAsync(probeConn, CancellationToken.None).ConfigureAwait(false);
+                await using var probeCmd = probeConn.CreateCommand();
+                probeCmd.CommandText = DeadlockSql.Prologue
+                    + "SELECT TOP (1)\n"
+                    + "       CONVERT(bit, CASE WHEN x.doc IS NULL AND t.target_data IS NOT NULL THEN 1 ELSE 0 END) AS was_truncated,\n"
+                    + "       CONVERT(bit, ISNULL(x.doc.value('(/RingBufferTarget/@truncated)[1]', 'int'), 0)) AS output_truncated\n"
+                    + "FROM sys.dm_xe_sessions AS s\n"
+                    + "JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = s.address\n"
+                    + "CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml))) AS x(doc)\n"
+                    + "WHERE s.name = N'system_health'\n"
+                    + "  AND t.target_name = N'ring_buffer'\n"
+                    + "OPTION (MAXDOP 1);";
+                await using var probeReader = await probeCmd.ExecuteReaderAsync(CancellationToken.None).ConfigureAwait(false);
+                if (await probeReader.ReadAsync(CancellationToken.None).ConfigureAwait(false))
+                {
+                    var wasTrunc = !probeReader.IsDBNull(0) && probeReader.GetBoolean(0);
+                    var outTrunc = !probeReader.IsDBNull(1) && probeReader.GetBoolean(1);
+                    expectedRbTruncated = wasTrunc || outTrunc;
+                }
+            }
+            catch (SqlException ex) when (ex.Number == 9400)
+            {
+                expectedRbTruncated = true;
+            }
+            check((initial.RingBufferTruncated ?? false) == expectedRbTruncated,
+                $"Deadlocks live: RingBufferTruncated ({initial.RingBufferTruncated ?? false}) matches /RingBufferTarget/@truncated ({expectedRbTruncated})");
+        }
 
         if (initial.State == "ok" && initial.Entries.Count > 0)
         {

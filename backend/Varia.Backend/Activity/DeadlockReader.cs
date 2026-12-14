@@ -21,6 +21,7 @@ internal sealed class DeadlockReader
     public const int MaxLimit = 50;
     public const int MaxCacheEntriesPerConnection = 50;
     public const long MaxCacheBytesPerConnection = 8L * 1024 * 1024;
+    public const long MaxListReadChars = 16L * 1024 * 1024;
     public const int SingleOffsetMaxRows = 16;
     public const string AzureSqlDbNote =
         "Server-level system_health Extended Events are not available on Azure SQL Database. Inspect deadlocks using master.sys.event_log (WHERE event_type = 'deadlock') or a database-scoped Extended Events session, or open a saved .xdl file.";
@@ -33,6 +34,7 @@ internal sealed class DeadlockReader
 
     internal int ListBudgetMs { get; set; } = 15_000;
     internal int GetBudgetMs { get; set; } = 15_000;
+    internal long ListReadCharBudget { get; set; } = MaxListReadChars;
 
     /// <summary>Optional offline statement runner for unit checks (exercises full validation, edition gating,
     /// ring_buffer truncation fallback, bounded .xel reads, and XML parsing without opening a live SqlConnection).</summary>
@@ -122,9 +124,11 @@ internal sealed class DeadlockReader
     {
         var candidates = new List<CachedDeadlock>();
         var ringBufferTruncated = false;
+        var ringBufferSalvaged = false;
         var usedRingBuffer = false;
         var usedXel = false;
         var truncatedList = false;
+        var readBudget = new ReadCharBudget(ListReadCharBudget);
         string? note = null;
 
         SqlConnection? connection = null;
@@ -147,7 +151,8 @@ internal sealed class DeadlockReader
                 }
             }
 
-            // 1. Read system_health ring_buffer first via server-side .nodes() shredding (fast, in-memory, handles 4 MB XML truncation cleanly).
+            // 1. Read system_health ring_buffer first via server-side .nodes() shredding (fast, in-memory; detects both
+            // valid-XML truncated="1" output capping and invalid-XML NULL / error 9400 truncation).
             try
             {
                 var ringRows = await QueryAsync(connection, DeadlockSql.RingBuffer,
@@ -155,33 +160,31 @@ internal sealed class DeadlockReader
                     {
                         ["@row_cap"] = limit + 1,
                         ["@max_chars"] = DeadlockXmlParser.MaxXmlChars
-                    }, limit + 1, token).ConfigureAwait(false);
+                    }, limit + 1, token, readBudget).ConfigureAwait(false);
                 if (ringRows.Count > 0)
                 {
                     usedRingBuffer = true;
                     if (ringRows.Count > limit) truncatedList = true;
                     var firstRow = ringRows[0];
                     var wasTruncated = firstRow[1] is true or 1;
+                    var outputTruncated = firstRow.Length > 3 && firstRow[3] is true or 1;
                     if (wasTruncated)
                     {
                         ringBufferTruncated = true;
+                        ringBufferSalvaged = true;
                         var rawTarget = firstRow[2] as string;
-                        var salvaged = DeadlockXmlParser.ExtractRingBufferEvents(rawTarget, allowTruncatedSalvage: true, MaxLimit);
-                        AddParsedCandidates(candidates, salvaged.Events, "ring_buffer", fileName: null, fileOffset: null);
+                        var salvaged = DeadlockXmlParser.SalvageRingBufferEvents(rawTarget, MaxLimit);
+                        AddParsedCandidates(candidates, salvaged, "ring_buffer", fileName: null, fileOffset: null);
                     }
                     else
                     {
+                        if (outputTruncated)
+                            ringBufferTruncated = true;
                         foreach (var row in ringRows.Take(limit))
                         {
                             var eventXml = row[0] as string;
                             if (string.IsNullOrWhiteSpace(eventXml)) continue;
-                            if (eventXml.TrimStart().StartsWith("<RingBufferTarget", StringComparison.OrdinalIgnoreCase))
-                            {
-                                var parsed = DeadlockXmlParser.ExtractRingBufferEvents(eventXml, allowTruncatedSalvage: false, MaxLimit);
-                                if (parsed.Truncated) ringBufferTruncated = true;
-                                AddParsedCandidates(candidates, parsed.Events, "ring_buffer", fileName: null, fileOffset: null);
-                            }
-                            else if (DeadlockXmlParser.ExtractDeadlockFromEventXml(eventXml) is { } extracted)
+                            if (DeadlockXmlParser.ExtractDeadlockFromEventXml(eventXml) is { } extracted)
                             {
                                 AddParsedCandidates(candidates, [extracted], "ring_buffer", fileName: null, fileOffset: null);
                             }
@@ -191,17 +194,18 @@ internal sealed class DeadlockReader
             }
             catch (SqlException error) when (error.Number == 9400)
             {
-                // SQL Server 4 MB ring_buffer XML truncation fallback: read raw text and salvage complete events.
+                // SQL Server invalid-XML ring_buffer truncation fallback: read raw text and salvage complete events.
                 ringBufferTruncated = true;
+                ringBufferSalvaged = true;
                 usedRingBuffer = true;
                 try
                 {
                     var rawRows = await QueryAsync(connection, DeadlockSql.RingBufferRawFallback,
-                        new Dictionary<string, object?> { ["@max_chars"] = DeadlockXmlParser.MaxXmlChars }, 1, token).ConfigureAwait(false);
+                        new Dictionary<string, object?> { ["@max_chars"] = DeadlockXmlParser.MaxXmlChars }, 1, token, readBudget).ConfigureAwait(false);
                     if (rawRows.Count > 0 && rawRows[0][0] is string raw)
                     {
-                        var salvaged = DeadlockXmlParser.ExtractRingBufferEvents(raw, allowTruncatedSalvage: true, MaxLimit);
-                        AddParsedCandidates(candidates, salvaged.Events, "ring_buffer", fileName: null, fileOffset: null);
+                        var salvaged = DeadlockXmlParser.SalvageRingBufferEvents(raw, MaxLimit);
+                        AddParsedCandidates(candidates, salvaged, "ring_buffer", fileName: null, fileOffset: null);
                     }
                 }
                 catch (SqlException fallbackError) when (IsPermissionError(fallbackError))
@@ -226,8 +230,9 @@ internal sealed class DeadlockReader
                 return new DeadlocksListResult("error", [], watch.ElapsedMilliseconds, Error: ActivityErrors.From(error, permission));
             }
 
-            // 2. If ring_buffer was truncated or returned fewer than limit entries, also read the single latest rollover .xel file newest-first.
-            if (ringBufferTruncated || candidates.Count < limit)
+            // 2. If ring_buffer was truncated (output_truncated="1" or salvage) or returned fewer than limit entries,
+            // also read the single latest rollover .xel file newest-first (unless the per-refresh char read budget was reached).
+            if ((ringBufferTruncated || candidates.Count < limit) && !readBudget.Exceeded)
             {
                 try
                 {
@@ -244,7 +249,7 @@ internal sealed class DeadlockReader
                                 ["@xel_file"] = xelPath,
                                 ["@initial_file"] = DBNull.Value,
                                 ["@initial_offset"] = DBNull.Value
-                            }, limit + 1, token).ConfigureAwait(false);
+                            }, limit + 1, token, readBudget).ConfigureAwait(false);
                         usedXel = true;
                         if (xelRows.Count > limit) truncatedList = true;
                         foreach (var row in xelRows.Take(limit))
@@ -354,12 +359,35 @@ internal sealed class DeadlockReader
                 caches.TryRemove(connectionId, out _);
         }
 
+        if (readBudget.Exceeded)
+            truncatedList = true;
+
         var sourceUsed = usedRingBuffer && usedXel ? "both" : usedXel ? "xel" : "ring_buffer";
         if (ringBufferTruncated)
         {
-            note = note is null
-                ? "The system_health ring_buffer was truncated; complete events were salvaged and supplemented from the latest .xel rollover file."
-                : $"The system_health ring_buffer was truncated; complete events were salvaged. {note}";
+            if (usedXel)
+            {
+                note = ringBufferSalvaged
+                    ? "The system_health ring_buffer XML was truncated; complete events were salvaged and supplemented from the latest .xel rollover file."
+                    : "The system_health ring_buffer hit SQL Server's output cap (truncated=\"1\"), omitting its newest events; results were supplemented from the latest .xel rollover file.";
+            }
+            else if (note is not null)
+            {
+                note = ringBufferSalvaged
+                    ? $"The system_health ring_buffer XML was truncated and the newest ring_buffer events were left out; complete events were salvaged. {note}"
+                    : $"The system_health ring_buffer hit SQL Server's output cap (truncated=\"1\"), so the newest ring_buffer events were left out. {note}";
+            }
+            else
+            {
+                note = ringBufferSalvaged
+                    ? "The system_health ring_buffer XML was truncated and no event_file target was available; complete events were salvaged, and the newest ring_buffer events were left out."
+                    : "The system_health ring_buffer hit SQL Server's output cap (truncated=\"1\") and no event_file target was available, so the newest ring_buffer events were left out.";
+            }
+        }
+        if (readBudget.Exceeded)
+        {
+            var readBudgetNote = "Stopped reading additional deadlock events after reaching the 16 Mi-character per-refresh read budget.";
+            note = note is null ? readBudgetNote : $"{note} {readBudgetNote}";
         }
         if (rbBudgetExhausted)
         {
@@ -641,10 +669,22 @@ internal sealed class DeadlockReader
         DeadlockStatement statement,
         IReadOnlyDictionary<string, object?> values,
         int rowCap,
-        CancellationToken token)
+        CancellationToken token,
+        ReadCharBudget? readBudget = null)
     {
         if (TestReadAsync is not null)
-            return await TestReadAsync(statement, values, token).ConfigureAwait(false);
+        {
+            var testRows = await TestReadAsync(statement, values, token).ConfigureAwait(false);
+            if (readBudget is null) return testRows;
+            var bounded = new List<object?[]>(Math.Min(testRows.Count, rowCap));
+            foreach (var row in testRows)
+            {
+                if (bounded.Count >= rowCap) break;
+                if (!readBudget.TryAccept(row)) break;
+                bounded.Add(row);
+            }
+            return bounded;
+        }
 
         await using var command = connection!.CreateCommand();
         command.CommandText = statement.Text;
@@ -665,9 +705,35 @@ internal sealed class DeadlockReader
             var row = new object?[reader.FieldCount];
             for (var i = 0; i < row.Length; i++)
                 row[i] = await reader.IsDBNullAsync(i, token).ConfigureAwait(false) ? null : reader.GetValue(i);
+            if (readBudget is not null && !readBudget.TryAccept(row)) break;
             rows.Add(row);
         }
         return rows;
+    }
+
+    private sealed class ReadCharBudget(long maxChars)
+    {
+        private int rowsAccepted;
+        public long MaxChars { get; } = maxChars;
+        public long CharsRead { get; private set; }
+        public bool Exceeded { get; private set; }
+
+        public bool TryAccept(object?[] row)
+        {
+            long rowChars = 0;
+            for (var i = 0; i < row.Length; i++)
+            {
+                if (row[i] is string s) rowChars += s.Length;
+            }
+            if (rowsAccepted > 0 && CharsRead + rowChars > MaxChars)
+            {
+                Exceeded = true;
+                return false;
+            }
+            CharsRead += rowChars;
+            rowsAccepted++;
+            return true;
+        }
     }
 
     private sealed record CachedDeadlock(string DedupeKey, DeadlockListEntryDto Entry, string Xml, long XmlBytes, long MemoryBytes);

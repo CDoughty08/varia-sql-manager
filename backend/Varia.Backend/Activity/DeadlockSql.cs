@@ -32,15 +32,18 @@ internal static partial class DeadlockSql
 
     /// <summary>Shreds <c>xml_deadlock_report</c> events from <c>system_health</c>'s <c>ring_buffer</c> target on the
     /// server via <c>TRY_CAST</c> + <c>OUTER APPLY x.doc.nodes(...)</c>, ordered newest-first up to <c>@row_cap</c>.
-    /// Preserves a single row when 0 deadlocks exist or when 4 MB truncation makes <c>TRY_CAST</c> return NULL
-    /// (<c>was_truncated = 1</c> with bounded <c>raw_target_data</c> for linear salvage).</summary>
+    /// Preserves a single row when 0 deadlocks exist or when invalid-XML truncation makes <c>TRY_CAST</c> return NULL
+    /// (<c>was_truncated = 1</c> with bounded <c>raw_target_data</c> for linear salvage), and reports
+    /// <c>output_truncated = 1</c> when SQL Server returns valid XML marked <c>truncated="1"</c> (which omits the
+    /// newest ring-buffer events).</summary>
     public static readonly DeadlockStatement RingBuffer = new(
         "ringBuffer",
         Prologue
         + "SELECT TOP (@row_cap)\n"
         + "       LEFT(CONVERT(nvarchar(max), e.node.query('.')), @max_chars) AS event_xml,\n"
         + "       CONVERT(bit, CASE WHEN x.doc IS NULL AND t.target_data IS NOT NULL THEN 1 ELSE 0 END) AS was_truncated,\n"
-        + "       CASE WHEN x.doc IS NULL THEN LEFT(t.target_data, @max_chars) END AS raw_target_data\n"
+        + "       CASE WHEN x.doc IS NULL THEN LEFT(t.target_data, @max_chars) END AS raw_target_data,\n"
+        + "       CONVERT(bit, ISNULL(x.doc.value('(/RingBufferTarget/@truncated)[1]', 'int'), 0)) AS output_truncated\n"
         + "FROM sys.dm_xe_sessions AS s\n"
         + "JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = s.address\n"
         + "CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml))) AS x(doc)\n"
@@ -49,7 +52,7 @@ internal static partial class DeadlockSql
         + "  AND t.target_name = N'ring_buffer'\n"
         + "ORDER BY e.node.value('(@timestamp)[1]', 'nvarchar(64)') DESC\n"
         + "OPTION (MAXDOP 1);",
-        ["event_xml", "was_truncated", "raw_target_data"],
+        ["event_xml", "was_truncated", "raw_target_data", "output_truncated"],
         [Int("@row_cap"), Int("@max_chars")]);
 
     /// <summary>Fallback query if SQL Server raises XML error 9400 while reading ring_buffer; fetches bounded raw text only.</summary>

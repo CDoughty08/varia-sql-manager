@@ -22,7 +22,6 @@ export function deadlocksContribution({
   const live = (id: string | undefined) => id !== undefined && connections.isLiveSqlServer(id) ? id : undefined
 
   const targetOf = (args?: CommandArgs): string | undefined => {
-    if (args?.connectionId) return live(args.connectionId)
     const node = explorerNodeOf(args)
     if (node) return node.kind === 'server' && !node.lost ? live(node.connectionId) : undefined
     return live(documents.active?.connectionId) ?? live(explorer.menuNode(explorer.getSnapshot().selected)?.connectionId)
@@ -43,6 +42,18 @@ export function deadlocksContribution({
         return !node || (node.kind === 'server' && !node.lost && connections.isLiveSqlServer(node.connectionId))
       },
       run: args => {
+        if (args?.connectionId) {
+          const explicit = live(args.connectionId)
+          if (explicit) return openFor(explicit)
+          const existing = connections.get(args.connectionId)
+          if (existing && connections.isLive(args.connectionId)) {
+            commands.reportError('Recent deadlocks are only available on SQL Server connections.')
+            return
+          }
+          const label = existing?.displayName || existing?.server || 'this server'
+          commands.reportError(`Reconnect to ${label} to view its recent deadlocks.`)
+          return
+        }
         const connectionId = targetOf(args)
         if (connectionId) return openFor(connectionId)
         const choices = connections.liveSqlServer()

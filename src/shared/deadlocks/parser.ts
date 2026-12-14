@@ -69,12 +69,55 @@ function parseIntOpt(value: string | undefined, min = -2_147_483_648, max = 2_14
   return Number.isSafeInteger(n) && n >= min && n <= max ? n : undefined
 }
 
+interface XmlSpan {
+  readonly start: number
+  end: number
+}
+
+type SafeXmlParseResult =
+  | {
+    readonly ok: true
+    readonly root: XmlElement
+    readonly deadlockListElem?: XmlElement
+    readonly deadlockSpans?: readonly XmlSpan[]
+    readonly materializedDeadlockIndex?: number
+  }
+  | { readonly ok: false; readonly error: string }
+
+function skipXmlTagAttributes(xml: string, start: number): { ok: true; pos: number; selfClosing: boolean } | { ok: false; error: string } {
+  const len = xml.length
+  let pos = start
+  while (pos < len) {
+    while (pos < len && /\s/.test(xml[pos])) pos++
+    if (pos >= len) return { ok: false, error: 'Unexpected end of XML inside opening tag.' }
+    if (xml[pos] === '>') return { ok: true, pos: pos + 1, selfClosing: false }
+    if (xml[pos] === '/' && xml[pos + 1] === '>') return { ok: true, pos: pos + 2, selfClosing: true }
+    const attrStart = pos
+    while (pos < len && !/[\s=/>]/.test(xml[pos])) pos++
+    if (pos === attrStart) return { ok: false, error: 'Malformed XML attribute.' }
+    while (pos < len && /\s/.test(xml[pos])) pos++
+    if (xml[pos] !== '=') return { ok: false, error: `Expected '=' after attribute ${xml.slice(attrStart, pos)}.` }
+    pos++
+    while (pos < len && /\s/.test(xml[pos])) pos++
+    const quote = xml[pos]
+    if (quote !== '"' && quote !== '\'') return { ok: false, error: `Expected quoted value for attribute ${xml.slice(attrStart, pos)}.` }
+    pos++
+    const valEnd = xml.indexOf(quote, pos)
+    if (valEnd < 0) return { ok: false, error: 'Unterminated attribute value.' }
+    pos = valEnd + 1
+  }
+  return { ok: false, error: 'Unexpected end of XML inside opening tag.' }
+}
+
 /**
  * Safe, bounded, XXE-hardened XML parser for SQL Server deadlock graphs.
  * Prohibits DOCTYPE/ENTITY declarations, never resolves external resources, enforces
  * character/depth/element caps, and expands only the 5 standard XML predefined/numeric entities.
+ * When `targetDeadlockIndex` is set and a `<deadlock-list>` is encountered, skips non-selected
+ * `<deadlock>` siblings without allocating elements or charging them against the 20,000-element cap
+ * (still validating DTD/XXE prohibition, tag balance, and nesting depth across the entire document).
  */
-function parseSafeXml(xml: string): { ok: true; root: XmlElement } | { ok: false; error: string } {
+function parseSafeXml(xml: string, targetDeadlockIndex?: number): SafeXmlParseResult {
   if (xml.length === 0) return { ok: false, error: 'The deadlock XML is empty.' }
   if (xml.length > deadlockLimits.xmlChars) {
     return { ok: false, error: `Deadlock XML exceeds the ${deadlockLimits.xmlChars.toLocaleString('en-US')}-character limit.` }
@@ -85,22 +128,28 @@ function parseSafeXml(xml: string): { ok: true; root: XmlElement } | { ok: false
 
   let pos = xml.charCodeAt(0) === 0xfeff ? 1 : 0
   const len = xml.length
-  const stack: XmlElement[] = []
+  const depthStack: string[] = []
+  const elemStack: XmlElement[] = []
   let root: XmlElement | undefined
   let elementCount = 0
+  let deadlockListDepth = -1
+  let deadlockListElem: XmlElement | undefined
+  let skipDepth = -1
+  const deadlockSpans: XmlSpan[] = []
+  let materializedDeadlockIndex: number | undefined
 
   while (pos < len) {
     const lt = xml.indexOf('<', pos)
     if (lt < 0) {
-      if (stack.length > 0) {
+      if (skipDepth < 0 && elemStack.length > 0) {
         const chunk = xml.slice(pos)
-        if (chunk.trim()) stack[stack.length - 1].text += decodeXmlEntities(chunk)
+        if (chunk.trim()) elemStack[elemStack.length - 1].text += decodeXmlEntities(chunk)
       }
       break
     }
-    if (lt > pos && stack.length > 0) {
+    if (lt > pos && skipDepth < 0 && elemStack.length > 0) {
       const chunk = xml.slice(pos, lt)
-      if (chunk) stack[stack.length - 1].text += decodeXmlEntities(chunk)
+      if (chunk) elemStack[elemStack.length - 1].text += decodeXmlEntities(chunk)
     }
     pos = lt
     if (xml.startsWith('<!--', pos)) {
@@ -118,7 +167,7 @@ function parseSafeXml(xml: string): { ok: true; root: XmlElement } | { ok: false
     if (xml.startsWith('<![CDATA[', pos)) {
       const end = xml.indexOf(']]>', pos + 9)
       if (end < 0) return { ok: false, error: 'Unterminated CDATA section.' }
-      if (stack.length > 0) stack[stack.length - 1].text += xml.slice(pos + 9, end)
+      if (skipDepth < 0 && elemStack.length > 0) elemStack[elemStack.length - 1].text += xml.slice(pos + 9, end)
       pos = end + 3
       continue
     }
@@ -129,15 +178,27 @@ function parseSafeXml(xml: string): { ok: true; root: XmlElement } | { ok: false
       const gt = xml.indexOf('>', pos + 2)
       if (gt < 0) return { ok: false, error: 'Malformed closing XML tag.' }
       const closeName = xml.slice(pos + 2, gt).trim()
-      const current = stack.pop()
-      if (!current || current.name !== closeName) {
+      const expected = depthStack.pop()
+      if (!expected || expected !== closeName) {
         return { ok: false, error: `Mismatched XML closing tag </${closeName}>.` }
       }
       pos = gt + 1
+      if (skipDepth >= 0) {
+        if (depthStack.length < skipDepth) {
+          deadlockSpans[deadlockSpans.length - 1].end = pos
+          skipDepth = -1
+        }
+      } else {
+        elemStack.pop()
+        if (deadlockListDepth >= 0 && depthStack.length < deadlockListDepth) {
+          deadlockListDepth = -1
+        }
+      }
       continue
     }
 
     // Opening or self-closing tag
+    const tagStart = pos
     pos++ // skip '<'
     const nameStart = pos
     while (pos < len && !/[\s/>]/.test(xml[pos])) pos++
@@ -145,11 +206,42 @@ function parseSafeXml(xml: string): { ok: true; root: XmlElement } | { ok: false
     if (!tagName || !/^[A-Za-z_][\w.:-]*$/.test(tagName)) {
       return { ok: false, error: 'Malformed XML element name.' }
     }
+    if (depthStack.length >= deadlockLimits.maxDepth) {
+      return { ok: false, error: `Deadlock XML exceeds the ${deadlockLimits.maxDepth}-level nesting depth limit.` }
+    }
+
+    if (skipDepth >= 0) {
+      const skipped = skipXmlTagAttributes(xml, pos)
+      if (!skipped.ok) return skipped
+      pos = skipped.pos
+      if (!skipped.selfClosing) depthStack.push(tagName)
+      continue
+    }
+
+    if (targetDeadlockIndex !== undefined
+      && deadlockListDepth >= 0
+      && depthStack.length === deadlockListDepth
+      && localName(tagName) === 'deadlock') {
+      const siblingIndex = deadlockSpans.length
+      if (siblingIndex !== targetDeadlockIndex) {
+        const skipped = skipXmlTagAttributes(xml, pos)
+        if (!skipped.ok) return skipped
+        pos = skipped.pos
+        if (skipped.selfClosing) {
+          deadlockSpans.push({ start: tagStart, end: pos })
+        } else {
+          depthStack.push(tagName)
+          skipDepth = depthStack.length
+          deadlockSpans.push({ start: tagStart, end: -1 })
+        }
+        continue
+      }
+      deadlockSpans.push({ start: tagStart, end: -1 })
+      materializedDeadlockIndex = siblingIndex
+    }
+
     if (++elementCount > deadlockLimits.maxElements) {
       return { ok: false, error: `Deadlock XML exceeds the ${deadlockLimits.maxElements.toLocaleString('en-US')}-element limit.` }
-    }
-    if (stack.length >= deadlockLimits.maxDepth) {
-      return { ok: false, error: `Deadlock XML exceeds the ${deadlockLimits.maxDepth}-level nesting depth limit.` }
     }
 
     const attrs: Record<string, string> = Object.create(null)
@@ -178,18 +270,29 @@ function parseSafeXml(xml: string): { ok: true; root: XmlElement } | { ok: false
     }
 
     const elem: XmlElement = { name: tagName, attrs, children: [], text: '' }
-    if (stack.length === 0) {
+    if (depthStack.length === 0) {
       if (root) return { ok: false, error: 'Multiple root elements in deadlock XML.' }
       root = elem
     } else {
-      stack[stack.length - 1].children.push(elem)
+      elemStack[elemStack.length - 1].children.push(elem)
     }
-    if (!selfClosing) stack.push(elem)
+    if (!selfClosing) {
+      depthStack.push(tagName)
+      elemStack.push(elem)
+      if (targetDeadlockIndex !== undefined && deadlockListDepth < 0 && localName(tagName) === 'deadlock-list') {
+        deadlockListDepth = depthStack.length
+        deadlockListElem = elem
+      }
+    }
   }
 
-  if (stack.length > 0) return { ok: false, error: `Unclosed XML element <${stack[stack.length - 1].name}>.` }
+  if (depthStack.length > 0) return { ok: false, error: `Unclosed XML element <${depthStack[depthStack.length - 1]}>.` }
   if (!root) return { ok: false, error: 'No XML root element found.' }
-  return { ok: true, root }
+  return {
+    ok: true,
+    root,
+    ...(deadlockListElem && deadlockSpans.length > 0 ? { deadlockListElem, deadlockSpans, materializedDeadlockIndex } : {})
+  }
 }
 
 function localName(name: string): string {
@@ -198,15 +301,32 @@ function localName(name: string): string {
 }
 
 type DeadlockLocateResult =
-  | { readonly kind: 'elements'; readonly deadlocks: readonly XmlElement[] }
+  | { readonly kind: 'element'; readonly deadlock: XmlElement; readonly deadlockCount: number; readonly selectedIndex: number }
+  | { readonly kind: 'span'; readonly span: XmlSpan; readonly deadlockCount: number; readonly selectedIndex: number }
   | { readonly kind: 'xml'; readonly xml: string }
 
-function findDeadlockRoots(root: XmlElement, allowUnwrap: boolean): DeadlockLocateResult | undefined {
+function findDeadlockRoot(
+  root: XmlElement,
+  allowUnwrap: boolean,
+  requestedIndex: number,
+  parsed: Extract<SafeXmlParseResult, { ok: true }>
+): DeadlockLocateResult | undefined {
   const name = localName(root.name)
-  if (name === 'deadlock') return { kind: 'elements', deadlocks: [root] }
+  if (name === 'deadlock') return { kind: 'element', deadlock: root, deadlockCount: 1, selectedIndex: 0 }
   if (name === 'deadlock-list') {
+    if (parsed.deadlockListElem === root && parsed.deadlockSpans && parsed.deadlockSpans.length > 0) {
+      const total = parsed.deadlockSpans.length
+      if (parsed.materializedDeadlockIndex !== undefined) {
+        const chosen = root.children.find(child => localName(child.name) === 'deadlock')
+        if (chosen) return { kind: 'element', deadlock: chosen, deadlockCount: total, selectedIndex: parsed.materializedDeadlockIndex }
+      }
+      const clamped = Math.max(0, Math.min(requestedIndex, total - 1))
+      return { kind: 'span', span: parsed.deadlockSpans[clamped], deadlockCount: total, selectedIndex: clamped }
+    }
     const deadlocks = root.children.filter(child => localName(child.name) === 'deadlock')
-    return deadlocks.length > 0 ? { kind: 'elements', deadlocks } : undefined
+    if (deadlocks.length === 0) return undefined
+    const clamped = Math.max(0, Math.min(requestedIndex, deadlocks.length - 1))
+    return { kind: 'element', deadlock: deadlocks[clamped], deadlockCount: deadlocks.length, selectedIndex: clamped }
   }
   // XE xml_deadlock_report event wrapper: <event name="xml_deadlock_report"><data name="xml_report"><value><deadlock>...
   if (allowUnwrap && name === 'event') {
@@ -217,7 +337,7 @@ function findDeadlockRoots(root: XmlElement, allowUnwrap: boolean): DeadlockLoca
       const val = data.children.find(c => localName(c.name) === 'value')
       if (!val) continue
       const nested = val.children.find(c => localName(c.name) === 'deadlock' || localName(c.name) === 'deadlock-list')
-      if (nested) return findDeadlockRoots(nested, false)
+      if (nested) return findDeadlockRoot(nested, false, requestedIndex, parsed)
       const trimmed = val.text.trim()
       if (trimmed.startsWith('<') && /<deadlock(?:-list)?(?=[\s/>])/i.test(trimmed)) return { kind: 'xml', xml: trimmed }
     }
@@ -292,20 +412,29 @@ export function parseDeadlockXml(xml: string, deadlockIndex = 0): DeadlockParseR
 }
 
 function parseDeadlockXmlInternal(xml: string, allowUnwrap: boolean, requestedIndex: number): DeadlockParseResult {
-  const parsed = parseSafeXml(xml)
+  const normalizedIndex = Math.max(0, Math.trunc(requestedIndex) || 0)
+  const parsed = parseSafeXml(xml, normalizedIndex)
   if (!parsed.ok) return parsed
 
-  const located = findDeadlockRoots(parsed.root, allowUnwrap)
+  const located = findDeadlockRoot(parsed.root, allowUnwrap, normalizedIndex, parsed)
   if (!located) {
     return { ok: false, error: 'XML does not contain a <deadlock> or <deadlock-list> element.' }
   }
   if (located.kind === 'xml') {
-    return parseDeadlockXmlInternal(located.xml, false, requestedIndex)
+    return parseDeadlockXmlInternal(located.xml, false, normalizedIndex)
   }
 
-  const deadlockCount = located.deadlocks.length
-  const selectedIndex = Math.max(0, Math.min(Math.trunc(requestedIndex) || 0, deadlockCount - 1))
-  const deadlock = located.deadlocks[selectedIndex]
+  let deadlock: XmlElement
+  if (located.kind === 'span') {
+    const sub = parseSafeXml(xml.slice(located.span.start, located.span.end))
+    if (!sub.ok) return sub
+    deadlock = sub.root
+  } else {
+    deadlock = located.deadlock
+  }
+
+  const deadlockCount = located.deadlockCount
+  const selectedIndex = located.selectedIndex
   const notices: string[] = []
   let truncated = false
   const addInfoNotice = (msg: string) => {

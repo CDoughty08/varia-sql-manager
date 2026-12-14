@@ -21,7 +21,8 @@ export interface DeadlockViewerProps {
 const fallbackColors: DeadlockCanvasColors = deadlockCanvasColors(resolveBuiltin('dark').colors)
 
 function formatZoom(scale: number): string {
-  return `${Math.round(scale * 100)}%`
+  const pct = scale * 100
+  return pct > 0 && pct < 1 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`
 }
 
 function formatProcessTitle(proc: DeadlockProcess): string {

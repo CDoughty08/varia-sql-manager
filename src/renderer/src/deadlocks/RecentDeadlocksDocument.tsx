@@ -153,7 +153,9 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
     }
     if (entries.length === 0) {
       const searched = state.listResult?.sourceUsed === 'ring_buffer'
-        ? 'the system_health ring buffer (the event_file target was not read)'
+        ? state.listResult.ringBufferTruncated
+          ? 'the truncated system_health ring buffer (its newest events were omitted and the event_file target was not read)'
+          : 'the system_health ring buffer (the event_file target was not read)'
         : state.listResult?.sourceUsed === 'xel'
           ? 'the current system_health rollover .xel file'
           : 'the system_health ring buffer or the current system_health rollover .xel file'

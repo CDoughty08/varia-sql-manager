@@ -91,7 +91,7 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
         <div className="activity-body">
           <Banner snapshot={snapshot} documentId={documentId} login={connection?.login} version={connection?.productVersion ?? connection?.serverVersion} edition={connection?.engineEdition} />
           <KillReportBanner state={state} />
-          <Tiles documentId={documentId} connectionId={tabConnectionId} state={state} handle={handle} readings={readings} snapshot={snapshot} />
+          <Tiles documentId={documentId} connectionId={tabConnectionId} server={server} state={state} handle={handle} readings={readings} snapshot={snapshot} />
           {state.expanded.length > 0 && <Charts count={state.expanded.length}>
             {state.expanded.map(index => <ExpandedChart key={index} index={index} handle={handle} state={state} link={link} />)}
           </Charts>}
@@ -152,8 +152,9 @@ function Banner({ snapshot, documentId, login, version, edition }: { readonly sn
 }
 
 /** The eight tiles: SSMS's four charts first. Activating one expands its chart below. */
-function Tiles({ documentId, connectionId, state, handle, readings, snapshot }: { readonly documentId: string; readonly connectionId?: string; readonly state: MonitorState; readonly handle: LiveHandle; readonly readings: readonly TileReading[]; readonly snapshot: LiveSnapshot }) {
-  const { activity, commands } = useWorkbench()
+function Tiles({ documentId, connectionId, server, state, handle, readings, snapshot }: { readonly documentId: string; readonly connectionId?: string; readonly server: string; readonly state: MonitorState; readonly handle: LiveHandle; readonly readings: readonly TileReading[]; readonly snapshot: LiveSnapshot }) {
+  const { activity, commands, connections } = useWorkbench()
+  const connectionLive = useServiceSelector(connections, () => !!connectionId && connections.isLiveSqlServer(connectionId))
   const [announcement, setAnnouncement] = useState<Announcement>()
   // A crossing is said once, when it happens; a tile that calms down or stays says nothing. The service keeps the tones
   // last shown, so a tab switch, which remounts this view, says nothing again.
@@ -177,7 +178,8 @@ function Tiles({ documentId, connectionId, state, handle, readings, snapshot }: 
             type="button"
             className="activity-tile-deadlocks"
             aria-label="View Recent Deadlocks"
-            title="View recent deadlocks from system_health"
+            disabled={!connectionLive}
+            title={connectionLive ? 'View recent deadlocks from system_health' : `Reconnect to ${server} to view its recent deadlocks`}
             onClick={event => {
               event.stopPropagation()
               void commands.execute('deadlocks.recent', { connectionId }, 'toolbar')

@@ -143,6 +143,8 @@ function sameColors(a: DeadlockCanvasColors, b: DeadlockCanvasColors): boolean {
     && a.gridDot === b.gridDot
 }
 
+export const deadlockCanvasScaleLimits = { min: 0.00001, max: 3 } as const
+
 export class DeadlockCanvas {
   private readonly host: PixiCanvasHost
   private world?: Container
@@ -208,14 +210,13 @@ export class DeadlockCanvas {
     })
   }
 
-  private get width(): number { return this.host.width }
-  private get height(): number { return this.host.height }
+  private get width(): number { return this.host.width > 1 ? this.host.width : Math.max(1, this.options.root.clientWidth) }
+  private get height(): number { return this.host.height > 1 ? this.host.height : Math.max(1, this.options.root.clientHeight) }
 
   getCamera(): Camera { return { ...this.camera } }
 
   fit(): void {
-    const next = fit(this.options.layout.bounds, Math.max(1, this.width), Math.max(1, this.height))
-    this.setCamera({ ...next, scale: Math.min(1.15, Math.max(0.2, next.scale)) })
+    this.setCamera(fit(this.options.layout.bounds, Math.max(1, this.width), Math.max(1, this.height)))
   }
 
   zoom(factor: number): void {
@@ -228,7 +229,7 @@ export class DeadlockCanvas {
 
   setCamera(camera: Camera): void {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return
-    this.camera = { x: camera.x, y: camera.y, scale: Math.max(0.15, Math.min(3, camera.scale)) }
+    this.camera = { x: camera.x, y: camera.y, scale: Math.max(deadlockCanvasScaleLimits.min, Math.min(deadlockCanvasScaleLimits.max, camera.scale)) }
     this.options.cameraChanged({ ...this.camera })
     this.host.requestRehydrate()
     this.host.invalidate()

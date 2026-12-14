@@ -13,7 +13,7 @@ import { DeadlockService } from '../src/renderer/src/deadlocks/DeadlockService'
 import RecentDeadlocksDocument from '../src/renderer/src/deadlocks/RecentDeadlocksDocument'
 import { deadlocksGetResultSchema, type DeadlocksGetResult, type DeadlocksListResult } from '../src/shared/deadlocks/schema'
 import { liveErrorCodes } from '../src/shared/live/schema'
-import { connectionInfo, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const sampleDeadlockXml = `<deadlock-list>
   <deadlock victim="p1">
@@ -402,5 +402,51 @@ describe('DeadlockReader error codes align with liveErrorCodes', () => {
       elapsedMs: 1,
       error: { code: 'QUERY_FAILED', message: 'Bad code', retryable: true }
     }).success).toBe(false)
+  })
+})
+
+describe('deadlocks.recent command contribution targeting', () => {
+  it('never falls back to another live server when an explicit connectionId is lost or closed', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend(1))
+    const connA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const connB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const connC = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    // Connect only B (A is closed/missing)
+    fixture.connect({ ...connectionInfo(connB, 1), server: 'SERVER-B' })
+
+    const openSpy = vi.spyOn(fixture.deadlocks, 'open')
+    const errorSpy = vi.spyOn(fixture.commands, 'reportError')
+    const pickerSpy = vi.spyOn(fixture.quickInput, 'show')
+
+    await fixture.commands.execute('deadlocks.recent', { connectionId: connA }, 'toolbar')
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(pickerSpy).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringMatching(/Reconnect to .* to view its recent deadlocks/i))
+
+    // Also when multiple servers (B and C) are live and A is explicitly requested: still error, never open picker or B/C.
+    fixture.connect({ ...connectionInfo(connC, 1), server: 'SERVER-C' })
+    errorSpy.mockClear()
+    await fixture.commands.execute('deadlocks.recent', { connectionId: connA }, 'toolbar')
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(pickerSpy).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringMatching(/Reconnect to .* to view its recent deadlocks/i))
+
+    // When A is present in connections but marked lost, reports A's server name and still does not open B.
+    const connB2 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    fixture.connect({ ...connectionInfo(connA, 1), server: 'SERVER-A' })
+    fixture.api.push(readyBackend(2))
+    fixture.connect({ ...connectionInfo(connB2, 2), server: 'SERVER-B' })
+    errorSpy.mockClear()
+    await fixture.commands.execute('deadlocks.recent', { connectionId: connA }, 'toolbar')
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith('Reconnect to SERVER-A to view its recent deadlocks.')
+
+    // Explicit live connectionId B2 still opens B2 directly.
+    vi.spyOn(fixture.api, 'deadlocksList').mockResolvedValue({ ok: true, value: { state: 'empty', entries: [], elapsedMs: 1 } })
+    await fixture.commands.execute('deadlocks.recent', { connectionId: connB2 }, 'toolbar')
+    expect(openSpy).toHaveBeenCalledWith(connB2)
+
+    fixture.dispose()
   })
 })

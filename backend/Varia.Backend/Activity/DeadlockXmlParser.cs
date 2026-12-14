@@ -14,7 +14,6 @@ internal static partial class DeadlockXmlParser
     public const int MaxXmlChars = 4_194_304;
     public const int MaxDepth = 128;
     public const int MaxElements = 20_000;
-    public const int MaxRingBufferEvents = 100_000;
     public const int MaxProcesses = 256;
     public const int MaxResources = 512;
     public const int MaxEdges = 2_048;
@@ -103,91 +102,17 @@ internal static partial class DeadlockXmlParser
         return null;
     }
 
-    public readonly record struct RingBufferExtractResult(
-        List<(string TimestampUtc, string DeadlockXml)> Events,
-        bool Truncated);
-
-    /// <summary>Extracts (timestampUtc, deadlockXml) pairs from system_health's ring_buffer XML. Non-deadlock
-    /// <c>&lt;event&gt;</c> subtrees are skipped via <see cref="XmlReader.Skip"/> without counting their child
-    /// elements; hitting any safety cap returns <c>Truncated = true</c> so the caller always supplements from
-    /// <c>.xel</c> and surfaces a truncation note. When <paramref name="allowTruncatedSalvage"/> is true (after SQL
-    /// Server's 4 MB XML truncation), salvages every complete <c>&lt;event name="xml_deadlock_report"&gt;...&lt;/event&gt;</c>
-    /// block individually in linear O(N) time.</summary>
-    public static RingBufferExtractResult ExtractRingBufferEvents(string? ringXml, bool allowTruncatedSalvage, int maxEvents)
+    /// <summary>Salvages complete <c>&lt;event name="xml_deadlock_report"&gt;...&lt;/event&gt;</c> blocks in linear
+    /// O(N) time (zero regex backtracking) from raw <c>ring_buffer</c> text after invalid-XML / error 9400 truncation,
+    /// returning at most <paramref name="maxEvents"/> newest-first.</summary>
+    public static List<(string TimestampUtc, string DeadlockXml)> SalvageRingBufferEvents(string? rawRingText, int maxEvents)
     {
         var results = new List<(string TimestampUtc, string DeadlockXml)>();
-        if (string.IsNullOrWhiteSpace(ringXml) || maxEvents <= 0) return new(results, false);
-        if (ringXml.Length > MaxXmlChars) return new(results, true);
-        if (DtdPattern().IsMatch(ringXml)) return new(results, false);
+        if (string.IsNullOrWhiteSpace(rawRingText) || maxEvents <= 0) return results;
+        if (rawRingText.Length > MaxXmlChars) return results;
+        if (DtdPattern().IsMatch(rawRingText)) return results;
 
-        if (!allowTruncatedSalvage)
-        {
-            try
-            {
-                using var sr = new StringReader(ringXml);
-                using var reader = XmlReader.Create(sr, CreateSafeSettings(MaxXmlChars));
-                var eventCount = 0;
-                var structuralElements = 0;
-                var walkTruncated = false;
-                var window = new Queue<(string TimestampUtc, string DeadlockXml)>(Math.Min(maxEvents, 64));
-                var hasNode = reader.Read();
-                while (hasNode)
-                {
-                    if (reader.Depth > MaxDepth)
-                    {
-                        walkTruncated = true;
-                        break;
-                    }
-                    if (reader.NodeType == XmlNodeType.Element)
-                    {
-                        if (string.Equals(reader.LocalName, "event", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (++eventCount > MaxRingBufferEvents)
-                            {
-                                walkTruncated = true;
-                                break;
-                            }
-                            if (string.Equals(reader.GetAttribute("name"), "xml_deadlock_report", StringComparison.OrdinalIgnoreCase))
-                            {
-                                // ReadOuterXml() advances the reader directly onto the next sibling node (e.g., the next
-                                // <event> in compact zero-whitespace SQL Server XML), so do NOT call reader.Read() again.
-                                var eventXml = reader.ReadOuterXml();
-                                if (ExtractDeadlockFromEventXml(eventXml) is { } extracted)
-                                {
-                                    if (window.Count >= maxEvents) window.Dequeue();
-                                    window.Enqueue(extracted);
-                                }
-                            }
-                            else
-                            {
-                                // Skip non-deadlock events whole without walking or counting their child elements.
-                                // Like ReadOuterXml(), Skip() positions the reader on the next sibling node.
-                                reader.Skip();
-                            }
-                            hasNode = !reader.EOF;
-                            continue;
-                        }
-                        if (++structuralElements > MaxElements)
-                        {
-                            walkTruncated = true;
-                            break;
-                        }
-                    }
-                    hasNode = reader.Read();
-                }
-                results.AddRange(window);
-                results.Reverse();
-                return new(results, walkTruncated);
-            }
-            catch (XmlException)
-            {
-                // Discard partial state and fall through to linear bounded complete-event salvage.
-                results.Clear();
-            }
-        }
-
-        // Linear O(N) salvage of complete <event name="xml_deadlock_report">...</event> blocks (zero backtracking).
-        var chunks = ScanCompleteDeadlockEvents(ringXml);
+        var chunks = ScanCompleteDeadlockEvents(rawRingText);
         for (var i = chunks.Count - 1; i >= 0 && results.Count < maxEvents; i--)
         {
             var chunk = chunks[i];
@@ -195,7 +120,7 @@ internal static partial class DeadlockXmlParser
             if (ExtractDeadlockFromEventXml(chunk) is { } extracted)
                 results.Add(extracted);
         }
-        return new(results, true);
+        return results;
     }
 
     /// <summary>Finds the next opening <c>&lt;event</c> tag (followed strictly by whitespace or <c>&gt;</c>,
