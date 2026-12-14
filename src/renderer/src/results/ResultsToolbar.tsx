@@ -661,10 +661,10 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     <div className="results-segments results-show" role="group" aria-label="Show">
       <button type="button" className="results-icon-toggle" aria-label="Cell Preview" aria-pressed={cellPreview} tabIndex={-1} disabled={gridDisabled}
         title={gridDisabled ? 'Cell preview: unavailable on Summary' : 'Cell preview: inspect full strings, JSON, XML, structs and arrays in a read-only Monaco editor'}
-        onClick={() => void commands.execute('output.toggleCellPreview', undefined, 'toolbar')}><Icon name="eye" /></button>
+        onClick={() => void commands.execute('output.toggleCellPreview', closeArgs, 'toolbar')}><Icon name="eye" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Profile" aria-pressed={profile} tabIndex={-1} disabled={gridDisabled}
         title={gridDisabled ? 'Column profile: unavailable on Summary' : 'Column profile: NULLs, distinct values, lowest and highest, lengths and a histogram for each column'}
-        onClick={() => void commands.execute('output.toggleColumnProfile', undefined, 'toolbar')}><Icon name="graph" /></button>
+        onClick={() => void commands.execute('output.toggleColumnProfile', closeArgs, 'toolbar')}><Icon name="graph" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Row size" aria-pressed={rowSize} tabIndex={-1} disabled={gridDisabled}
         title={gridDisabled ? 'Row size: unavailable on Summary' : 'Row size: a bar behind each row number; hover it for the exact bytes'}
         onClick={() => void commands.execute('output.toggleRowSize', undefined, 'toolbar')}><Icon name="list-flat" /></button>

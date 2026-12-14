@@ -38,7 +38,7 @@ describe('menu model', () => {
         'edit.moveLinesUp', 'edit.moveLinesDown', 'edit.copyLinesUp', 'edit.copyLinesDown', '-', 'edit.addSelectionToNextMatch', 'edit.changeAllOccurrences'])
       expect(outline('edit.bookmarks', platform)).toEqual(['edit.toggleBookmark', '-', 'edit.previousBookmark', 'edit.nextBookmark', '-', 'edit.clearBookmarks', '-', 'edit.previousBookmarkInDocument', 'edit.nextBookmarkInDocument'])
       expect(outline('edit.intellisense', platform)).toEqual(['edit.insertSnippet', 'edit.surroundWith', '-', 'edit.refreshIntelliSense', '-', 'edit.nextSqlIssue', 'edit.previousSqlIssue'])
-      expect(outline('view', platform)).toEqual(['workbench.showCommands', 'workbench.quickOpen', 'workbench.search', 'explorer.searchObjects', 'view.queryHistory', '-', 'workspace.switchSql', 'workspace.switchSsis', '-', 'layout.save', 'layout.load', 'layout.reset', '-', 'activity.open', 'ssis.allOperations', 'agent.jobActivity', 'agent.fleetJobActivity', '-', 'submenu:view.theme', '-',
+      expect(outline('view', platform)).toEqual(['workbench.showCommands', 'workbench.quickOpen', 'workbench.search', 'explorer.searchObjects', 'view.queryHistory', '-', 'workspace.switchSql', 'workspace.switchSsis', '-', 'layout.save', 'layout.load', 'layout.reset', '-', 'activity.open', 'ssis.allOperations', 'deadlocks.recent', 'agent.jobActivity', 'agent.fleetJobActivity', '-', 'submenu:view.theme', '-',
         'view.zoomIn', 'view.zoomOut', 'view.resetZoom', 'view.toggleFullScreen', '-', 'developer.reloadWindow', 'developer.toggleDevTools'])
       expect(outline('query', platform)).toEqual(['submenu:query.connection', 'query.changeDatabase', '-', 'query.execute', 'query.executeStatementAtCaret', 'query.cancel', 'query.parse', 'query.includeActualPlan', 'query.includeLivePlan', 'query.estimatePlan', 'query.estimateSessionPlan', 'query.includeClientStatistics', 'query.resetClientStatistics', '-', 'query.askBeforeCostlyQueries'])
       expect(raw('query', platform)).toEqual(outline('query', platform))
@@ -464,7 +464,7 @@ describe('menu state', () => {
       'pane.tabWithSolutionExplorer', 'pane.tabWithSsisEditor', 'pane.tabWithVariables', 'pane.tabWithSearch', 'pane.tabWithProperties', 'pane.tabWithColumnLineage',
       'ssis.newFolder', 'ssis.newEnvironment', 'ssis.cloneEnvironment', 'ssis.editParameterBinding', 'ssis.compareExecutions',
       'query.commitTransaction', 'query.rollbackTransaction', 'agent.manageSuspendSnapshots', 'agent.compareJob', 'agent.copyJobToServer',
-      'server.viewErrorLog', 'server.recycleErrorLog']
+      'server.viewErrorLog', 'server.recycleErrorLog', 'queryStore.open', 'deadlocks.openFile']
     expect(menuCommandIds).toEqual(commandIds.filter(id => ![...roles, ...unplaced].includes(id)))
     // Query › Connection is a native submenu too.
     for (const id of ['preferences.colorTheme', 'connection.connect', 'query.disconnect', 'query.disconnectAll', 'query.changeConnection', 'file.closeAll', 'view.toggleResultsPane'] as const) expect(menuCommandIds).toContain(id)

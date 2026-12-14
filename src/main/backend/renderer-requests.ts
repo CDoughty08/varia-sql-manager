@@ -92,17 +92,18 @@ export class RendererRequests {
  *  Buffer Pool Snapshot (`activity.bufferPoolSnapshot`) are cancellable; Kill carries no requestId. */
 export function cancellableRequests<T>(
   method: string,
-  channels: { readonly explorer: T; readonly scripting: T; readonly actions: T; readonly ssis: T; readonly activity: T; readonly connections: T; readonly language?: T },
+  channels: { readonly explorer: T; readonly scripting: T; readonly actions: T; readonly ssis: T; readonly activity: T; readonly connections: T; readonly language?: T; readonly queryStore?: T },
   connectRequestId?: string,
   languageRequestId?: string
 ): T | undefined {
   if (method === 'connections.connect' || method === 'connections.databases' || method === 'connections.changePassword') return connectRequestId ? channels.connections : undefined
   if (method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement') return languageRequestId ? channels.language : undefined
+  if (method === 'queryStore.query') return channels.queryStore
   // explorer.indexStatus carries no requestId: it is a quick read with nothing to stop. explorer.search.more and
   // explorer.search.close are driven by searchId (closed explicitly via explorer.search.close, never varia:explorer-cancel).
   // The saved index's and index limit methods are main's own. bigquery.properties shares varia:explorer-cancel with Peek/Details.
   return (method === 'bigquery.properties' || (method.startsWith('explorer.') && method !== 'explorer.indexStatus' && method !== 'explorer.search.more' && method !== 'explorer.search.close' && method !== 'explorer.index.setMemoryLimit' && !method.startsWith('explorer.indexStore.'))) ? channels.explorer : method === 'scripting.script' ? channels.scripting : method.startsWith('actions.') ? channels.actions
-    : method.startsWith('ssis.') ? channels.ssis : (method === 'activity.details' || method === 'activity.sessionPlan' || method === 'activity.bufferPoolSnapshot') ? channels.activity : undefined
+    : method.startsWith('ssis.') ? channels.ssis : (method === 'activity.details' || method === 'activity.sessionPlan' || method === 'activity.bufferPoolSnapshot' || method === 'deadlocks.list' || method === 'deadlocks.get') ? channels.activity : undefined
 }
 
 /** The Connect dialog's requests: few run at once (one connect and one Load databases per dialog). */
