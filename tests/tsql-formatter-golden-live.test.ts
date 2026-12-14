@@ -374,7 +374,7 @@ describe('T-SQL CST/Doc-IR formatter golden vectors over real backend (QOL-07b)'
       'SELECT',
       '    a,',
       '    b',
-      'FROM dbo.t'
+      'FROM dbo.t;'
     ].join('\n'))
 
     // Sub-statement range formatting must never inject a semicolon inside a SELECT list

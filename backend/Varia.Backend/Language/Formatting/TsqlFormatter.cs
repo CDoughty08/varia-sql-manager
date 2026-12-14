@@ -54,7 +54,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         SqlFormatCatalogMetadata? metadata,
         QuotedIdentifierState initialQuotedIdentifiers,
         IReadOnlySet<string>? sqlCmdIncludeSentinels = null,
-        bool suppressFinalSemicolon = false)
+        bool suppressFinalSemicolon = false,
+        bool initialCatalogInvalidatedByUse = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -78,7 +79,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 metadata,
                 initialQuotedIdentifiers,
                 sqlCmdIncludeSentinels,
-                suppressFinalSemicolon),
+                suppressFinalSemicolon,
+                initialCatalogInvalidatedByUse),
             cancellationToken);
     }
 
@@ -94,7 +96,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         SqlFormatCatalogMetadata? metadata,
         QuotedIdentifierState initialQuotedIdentifiers,
         IReadOnlySet<string>? sqlCmdIncludeSentinels,
-        bool suppressFinalSemicolon)
+        bool suppressFinalSemicolon,
+        bool initialCatalogInvalidatedByUse)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -106,7 +109,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var extraInactive = new List<FormatSqlInactiveRule>();
         var qualifyDefaultSchemaUnresolved = false;
         var qualifyColumnsPartialMetadata = false;
-        var catalogInvalidatedByUse = false;
+        var catalogInvalidatedByUse = initialCatalogInvalidatedByUse;
 
         if (metadata is { IsCaseSensitiveOrBinary: true }
             && enabledClasses.Rewrite
@@ -211,14 +214,24 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             prevWasGo = false;
         }
 
+        void AddExtraInactive(string rule, string reason)
+        {
+            for (var k = 0; k < extraInactive.Count; k++)
+            {
+                if (string.Equals(extraInactive[k].Rule, rule, StringComparison.Ordinal))
+                    return;
+            }
+            extraInactive.Add(new FormatSqlInactiveRule(rule, reason));
+        }
+
         if (qualifyDefaultSchemaUnresolved)
         {
-            extraInactive.Add(new FormatSqlInactiveRule("qualifyDefaultSchema", "requiresMetadata"));
+            AddExtraInactive("qualifyDefaultSchema", "requiresMetadata");
         }
 
         if (qualifyColumnsPartialMetadata)
         {
-            extraInactive.Add(new FormatSqlInactiveRule("qualifyColumns", "requiresMetadata"));
+            AddExtraInactive("qualifyColumns", "requiresMetadata");
             conflicts.Add(new FormatSqlConflict(
                 "qualifyColumns",
                 "Catalog column metadata reached the 131,072-column cap; columns on truncated tables were left unqualified."));
@@ -227,13 +240,13 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         if (catalogInvalidatedByUse && enabledClasses.Rewrite)
         {
             if (options.QualifyColumns == "qualify" && !disabledRules.Contains("qualifyColumns"))
-                extraInactive.Add(new FormatSqlInactiveRule("qualifyColumns", "requiresMetadata"));
+                AddExtraInactive("qualifyColumns", "requiresMetadata");
             if (options.AutoGenAliases != "preserve" && !disabledRules.Contains("autoGenAliases"))
-                extraInactive.Add(new FormatSqlInactiveRule("autoGenAliases", "requiresMetadata"));
+                AddExtraInactive("autoGenAliases", "requiresMetadata");
             if (options.QualifyDefaultSchema == "connectionDefault" && !disabledRules.Contains("qualifyDefaultSchema"))
-                extraInactive.Add(new FormatSqlInactiveRule("qualifyDefaultSchema", "requiresMetadata"));
+                AddExtraInactive("qualifyDefaultSchema", "requiresMetadata");
             if (options.IdentCase != "preserve" && !disabledRules.Contains("identCase"))
-                extraInactive.Add(new FormatSqlInactiveRule("identCase", "requiresMetadata"));
+                AddExtraInactive("identCase", "requiresMetadata");
         }
 
         if (rootParts.Count == 0)
@@ -311,11 +324,19 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 ambiguous,
                 ambiguousSeen,
                 ref qualifyDefaultSchemaUnresolved,
+                ref qualifyColumnsPartialMetadata,
+                ref catalogInvalidatedByUse,
                 out var recoveredQi,
                 cancellationToken);
             if (recoveredDeep is not null)
                 return new BatchFormatOutcome(recoveredDeep, null, recoveredQi);
 
+            if (metadata is not null && !catalogInvalidatedByUse)
+            {
+                var skippedDb = ScanLastUseDatabaseFromText(batchText, cancellationToken);
+                if (!string.IsNullOrEmpty(skippedDb) && !string.Equals(skippedDb, metadata.DatabaseName, StringComparison.OrdinalIgnoreCase))
+                    catalogInvalidatedByUse = true;
+            }
             var deepEndLine = batchStartLine + CountNewlines(batchText);
             skippedSpans.Add(new FormatSqlSkippedSpan("parseError", batchStartLine, deepEndLine, depthError));
             return new BatchFormatOutcome(Doc.Verbatim(TrimOuterBlankLines(batchText)), null, nextQiFromTokens);
@@ -362,6 +383,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 ambiguous,
                 ambiguousSeen,
                 ref qualifyDefaultSchemaUnresolved,
+                ref qualifyColumnsPartialMetadata,
+                ref catalogInvalidatedByUse,
                 out var recoveredQi,
                 cancellationToken);
             if (recovered is not null)
@@ -369,6 +392,12 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 return new BatchFormatOutcome(recovered, null, recoveredQi);
             }
 
+            if (metadata is not null && !catalogInvalidatedByUse)
+            {
+                var skippedDb = ScanLastUseDatabaseFromText(batchText, cancellationToken);
+                if (!string.IsNullOrEmpty(skippedDb) && !string.Equals(skippedDb, metadata.DatabaseName, StringComparison.OrdinalIgnoreCase))
+                    catalogInvalidatedByUse = true;
+            }
             var endLine = batchStartLine + CountNewlines(batchText);
             skippedSpans.Add(new FormatSqlSkippedSpan("parseError", batchStartLine, endLine, errMsg));
             return new BatchFormatOutcome(Doc.Verbatim(TrimOuterBlankLines(batchText)), null, fallbackNextQi);
@@ -456,6 +485,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         List<string> ambiguous,
         HashSet<string> ambiguousSeen,
         ref bool qualifyDefaultSchemaUnresolved,
+        ref bool qualifyColumnsPartialMetadata,
+        ref bool catalogInvalidatedByUse,
         out QuotedIdentifierState finalQiState,
         CancellationToken cancellationToken)
     {
@@ -547,6 +578,12 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 skippedSpans.Add(new FormatSqlSkippedSpan("parseError", startLine, endLine, sliceDepthErr));
                 parts.Add(Doc.Verbatim(TrimOuterBlankLines(sliceText)));
                 sliceQi = ScanQuotedIdentifierStateFromText(sliceText, sliceQi, sqlCmdIncludeSentinels, cancellationToken);
+                if (metadata is not null && !catalogInvalidatedByUse)
+                {
+                    var skippedDb = ScanLastUseDatabaseFromText(sliceText, cancellationToken);
+                    if (!string.IsNullOrEmpty(skippedDb) && !string.Equals(skippedDb, metadata.DatabaseName, StringComparison.OrdinalIgnoreCase))
+                        catalogInvalidatedByUse = true;
+                }
                 continue;
             }
 
@@ -559,6 +596,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             if (errs.Count == 0 && frag is TSqlScript script)
             {
                 anyParsed = true;
+                var effectiveSliceMeta = catalogInvalidatedByUse ? null : metadata;
                 var qiTimeline = BuildQuotedIdentifierTimeline(frag, sliceQi, sqlCmdIncludeSentinels, out var nextSliceQi);
                 var streamList = frag.ScriptTokenStream ?? [];
                 var stream = new TsqlTokenStream(streamList, options, enabledClasses, disabledRules, sentinelPrefix, declaredEdits);
@@ -569,19 +607,23 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     enabledClasses,
                     disabledRules,
                     sentinelPrefix,
-                    metadata,
+                    effectiveSliceMeta,
                     casing,
                     declaredEdits,
                     streamList,
                     tokIdx => ResolveQuotedIdentifierStateAt(qiTimeline, startSliceQi, tokIdx));
-                var scopeRules = new TsqlScopeAndRewriteRules(options, enabledClasses, disabledRules, metadata, frag);
-                var ctx = new TsqlDocContext(stream, options, enabledClasses, behavior, disabledRules, printConfig, sentinelPrefix, metadata, casing, identifiers, scopeRules, declaredEdits, conflicts, skippedSpans, cancellationToken);
+                var scopeRules = new TsqlScopeAndRewriteRules(options, enabledClasses, disabledRules, effectiveSliceMeta, frag);
+                var ctx = new TsqlDocContext(stream, options, enabledClasses, behavior, disabledRules, printConfig, sentinelPrefix, effectiveSliceMeta, casing, identifiers, scopeRules, declaredEdits, conflicts, skippedSpans, cancellationToken);
                 var printer = new TsqlStatementPrinter(ctx);
                 var stmts = new List<TSqlStatement>();
                 foreach (var b in script.Batches) stmts.AddRange(b.Statements);
                 parts.Add(printer.FormatBatchStatements(stmts));
                 if (scopeRules.QualifyDefaultSchemaUnresolved)
                     qualifyDefaultSchemaUnresolved = true;
+                if (scopeRules.QualifyColumnsPartialMetadata)
+                    qualifyColumnsPartialMetadata = true;
+                if (ctx.CatalogInvalidatedByUse)
+                    catalogInvalidatedByUse = true;
                 foreach (var col in scopeRules.AmbiguousColumns)
                 {
                     if (ambiguousSeen.Add(col)) ambiguous.Add(col);
@@ -597,6 +639,12 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 skippedSpans.Add(new FormatSqlSkippedSpan("parseError", startLine, endLine, msg));
                 parts.Add(Doc.Verbatim(TrimOuterBlankLines(sliceText)));
                 sliceQi = ScanQuotedIdentifierStateFromText(sliceText, sliceQi, sqlCmdIncludeSentinels, cancellationToken);
+                if (metadata is not null && !catalogInvalidatedByUse)
+                {
+                    var skippedDb = ScanLastUseDatabaseFromText(sliceText, cancellationToken);
+                    if (!string.IsNullOrEmpty(skippedDb) && !string.Equals(skippedDb, metadata.DatabaseName, StringComparison.OrdinalIgnoreCase))
+                        catalogInvalidatedByUse = true;
+                }
             }
         }
 
@@ -652,7 +700,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
             if (t.Kind == SqlTokenKind.Operator)
             {
-                if (t.Text is "+" or "-" or "*" or "/" or "%" or "&" or "|" or "^")
+                if (t.Text is "+" or "-" or "*" or "/" or "%" or "&" or "|" or "^" or "||")
                 {
                     if (++opChainByParen[parenDepth] > MaxParseOperatorChainLength)
                     {
@@ -679,12 +727,10 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             if (t.Text.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
             {
                 var prevWord = FindPrevWord(tokens, i - 1);
+                // Only `CROSS JOIN` omits an `ON` clause; `INNER/LEFT/RIGHT/FULL/HASH/LOOP/MERGE/REMOTE JOIN`
+                // all require `ON` and can form deeply right-nested join trees in ScriptDom.
                 var isNoOnJoin = prevWord is not null
-                    && (prevWord.Equals("CROSS", StringComparison.OrdinalIgnoreCase)
-                        || prevWord.Equals("HASH", StringComparison.OrdinalIgnoreCase)
-                        || prevWord.Equals("LOOP", StringComparison.OrdinalIgnoreCase)
-                        || prevWord.Equals("MERGE", StringComparison.OrdinalIgnoreCase)
-                        || prevWord.Equals("REMOTE", StringComparison.OrdinalIgnoreCase));
+                    && prevWord.Equals("CROSS", StringComparison.OrdinalIgnoreCase);
                 if (!isNoOnJoin)
                 {
                     if (++pendingJoinByParen[parenDepth] > MaxParsePendingJoinDepth)
@@ -772,6 +818,19 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             }
             else if (IsStatementStarterKeyword(t.Text))
             {
+                // Table hints (`JOIN t1 WITH (NOLOCK)`) and join hints (`INNER MERGE JOIN`) are NOT statement boundaries!
+                if (t.Text.Equals("WITH", StringComparison.OrdinalIgnoreCase))
+                {
+                    var nextSig = FindNextSignificantToken(tokens, i + 1);
+                    if (nextSig is { Kind: SqlTokenKind.Punctuation, Text: "(" })
+                        continue;
+                }
+                else if (t.Text.Equals("MERGE", StringComparison.OrdinalIgnoreCase))
+                {
+                    var nextWord = FindNextWord(tokens, i + 1);
+                    if (nextWord is not null && nextWord.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                }
                 if (parenDepth == 0) consecutiveIfWhile = 0;
                 opChainByParen[parenDepth] = 0;
                 pendingJoinByParen[parenDepth] = 0;
@@ -860,6 +919,16 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         || word.Equals("ELSE", StringComparison.OrdinalIgnoreCase)
         || word.Equals("OPTION", StringComparison.OrdinalIgnoreCase);
 
+    private static SqlFormatToken? FindNextSignificantToken(IReadOnlyList<SqlFormatToken> tokens, int start)
+    {
+        for (var i = start; i < tokens.Count; i++)
+        {
+            if (tokens[i].IsTrivia || tokens[i].IsComment) continue;
+            return tokens[i];
+        }
+        return null;
+    }
+
     private static string? FindPrevWord(IReadOnlyList<SqlFormatToken> tokens, int start)
     {
         for (var i = start; i >= 0; i--)
@@ -868,6 +937,64 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             return tokens[i].Kind == SqlTokenKind.Word ? tokens[i].Text : null;
         }
         return null;
+    }
+
+    internal static string? ScanLastUseDatabaseFromText(string sql, CancellationToken cancellationToken)
+    {
+        var tokens = SqlFormatLexer.Tokenize(sql, SqlFormatDialect.Tsql, cancellationToken);
+        return ScanLastUseDatabaseFromTokens(tokens, 0, sql.Length);
+    }
+
+    internal static string? ScanLastUseDatabaseFromTokens(
+        IReadOnlyList<SqlFormatToken> tokens,
+        int startOffset,
+        int endOffset)
+    {
+        string? lastDb = null;
+        var parenDepth = 0;
+        SqlFormatToken? prevSig = null;
+
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var t = tokens[i];
+            if (t.Start >= endOffset) break;
+            if (t.Start + t.Length <= startOffset || t.IsTrivia || t.IsComment) continue;
+
+            if (t.Kind == SqlTokenKind.Punctuation)
+            {
+                if (t.Text == "(") parenDepth++;
+                else if (t.Text == ")" && parenDepth > 0) parenDepth--;
+                prevSig = t;
+                continue;
+            }
+
+            if (parenDepth == 0
+                && t.Kind == SqlTokenKind.Word
+                && t.Text.Equals("USE", StringComparison.OrdinalIgnoreCase)
+                && prevSig is not { Kind: SqlTokenKind.Punctuation, Text: "." })
+            {
+                var next = FindNextSignificantToken(tokens, i + 1);
+                if (next is { Start: var nextStart } && nextStart < endOffset)
+                {
+                    if (next.Value.Kind == SqlTokenKind.Word)
+                    {
+                        lastDb = next.Value.Text;
+                    }
+                    else if (next.Value.Kind == SqlTokenKind.QuotedIdentifier && next.Value.Text.Length >= 2)
+                    {
+                        var raw = next.Value.Text;
+                        if (raw[0] == '[' && raw[^1] == ']')
+                            lastDb = raw[1..^1].Replace("]]", "]", StringComparison.Ordinal);
+                        else if (raw[0] == '"' && raw[^1] == '"')
+                            lastDb = raw[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal);
+                    }
+                }
+            }
+
+            prevSig = t;
+        }
+
+        return lastDb;
     }
 
     private static List<(int AfterTokIdx, QuotedIdentifierState State)> BuildQuotedIdentifierTimeline(

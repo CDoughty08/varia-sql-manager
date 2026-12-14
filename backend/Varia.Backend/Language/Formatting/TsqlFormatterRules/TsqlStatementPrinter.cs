@@ -25,10 +25,14 @@ internal sealed class TsqlStatementPrinter
     {
         if (statements.Count == 0)
         {
-            var onlyComments = ctx.Stream.TakeCommentsInRange(0, ctx.Stream.Count);
-            // Account for any standalone empty `;` tokens in a semicolon-only batch
             var extraOnlySemis = CountStandaloneSemicolonsInRange(0, ctx.Stream.Count);
-            if (extraOnlySemis > 0 && ctx.Classes.Normalize && ctx.IsRuleEnabled("semicolons") && ctx.Options.Semicolons != "preserve")
+            var stripEmptySemis = ctx.Classes.Normalize && ctx.IsRuleEnabled("semicolons") && ctx.Options.Semicolons != "preserve";
+            if (extraOnlySemis > 0 && !stripEmptySemis)
+            {
+                return ctx.EmitTokenRangePreserving(0, ctx.Stream.Count - 1, preserveOriginalLineBreaks: true, preserveOriginalIndent: true);
+            }
+            var onlyComments = ctx.Stream.TakeCommentsInRange(0, ctx.Stream.Count);
+            if (extraOnlySemis > 0)
             {
                 for (var s = 0; s < extraOnlySemis; s++)
                     ctx.DeclaredEdits.Add(new DeclaredTokenEdit("normalize", "semicolons", ";", null));
@@ -78,6 +82,9 @@ internal sealed class TsqlStatementPrinter
 
         // Count any redundant/empty `;` tokens in the gaps of this statement list (e.g. `;;SELECT 1;;`)
         // as well as consecutive trailing `;` tokens absorbed into a statement's LastTokenIndex by ScriptDom.
+        var stripEmptySemis = ctx.Classes.Normalize && ctx.IsRuleEnabled("semicolons") && ctx.Options.Semicolons != "preserve";
+        var gapExtraSemis = new int[count + 1];
+        var stmtExtraTrailingSemis = new int[count];
         var extraEmptySemis = 0;
         for (var i = 0; i <= count; i++)
         {
@@ -92,11 +99,17 @@ internal sealed class TsqlStatementPrinter
                 // Subtract 1 if next statement consumed a leading `;` before WITH
                 if (i < count && origLeadingSemiBeforeWith[i])
                     gapSemis--;
-                if (gapSemis > 0) extraEmptySemis += gapSemis;
+                if (gapSemis > 0)
+                {
+                    gapExtraSemis[i] = gapSemis;
+                    extraEmptySemis += gapSemis;
+                }
             }
             if (i < count && origTrailingSemi[i] && HasOwnEndingSemicolon(statements[i]))
             {
-                extraEmptySemis += CountExtraTrailingSemicolonsInStmt(statements[i]);
+                var stmtExtra = CountExtraTrailingSemicolonsInStmt(statements[i]);
+                stmtExtraTrailingSemis[i] = stmtExtra;
+                extraEmptySemis += stmtExtra;
             }
         }
 
@@ -111,7 +124,7 @@ internal sealed class TsqlStatementPrinter
             requireFinalSemicolon,
             transferredFinalSemicolon,
             suppressFinalSemicolon,
-            extraEmptySemis);
+            stripEmptySemis ? extraEmptySemis : 0);
 
         List<TsqlCommentInfo>? carriedStrayComments = null;
 
@@ -146,6 +159,11 @@ internal sealed class TsqlStatementPrinter
             if (leadingComments.Count > 0)
             {
                 parts.Add(ctx.RenderLeadingComments(leadingComments));
+            }
+
+            if (!stripEmptySemis && gapExtraSemis[i] > 0)
+            {
+                parts.Add(Doc.Text(new string(';', gapExtraSemis[i])));
             }
 
             var nextStmt = i + 1 < count ? statements[i + 1] : null;
@@ -225,6 +243,12 @@ internal sealed class TsqlStatementPrinter
                 stmtDoc = Doc.Concat(preParts);
             }
 
+            // Preserve any extra absorbed trailing `;` tokens (e.g. `SELECT 1;;`) when semicolons are preserved or Normalize is off.
+            if (!stripEmptySemis && stmtExtraTrailingSemis[i] > 0)
+            {
+                stmtDoc = Doc.Concat(stmtDoc, Doc.Text(new string(';', stmtExtraTrailingSemis[i])));
+            }
+
             // Attach trailing line comment on same line as statement end (after optional semicolon).
             var trailingCheckStart = semiIdx > stmt.LastTokenIndex ? semiIdx : stmt.LastTokenIndex;
             var trail = ctx.Stream.TryTakeTrailingLineComment(trailingCheckStart, nextStart);
@@ -246,6 +270,11 @@ internal sealed class TsqlStatementPrinter
 
             parts.Add(stmtDoc);
             cursorTok = Math.Max(stmt.LastTokenIndex + 1, semiAfter >= 0 ? semiAfter + 1 : stmt.LastTokenIndex + 1);
+        }
+
+        if (!stripEmptySemis && gapExtraSemis[count] > 0)
+        {
+            parts.Add(Doc.Text(new string(';', gapExtraSemis[count])));
         }
 
         // Emit any trailing comments at end of batch/block
@@ -461,9 +490,10 @@ internal sealed class TsqlStatementPrinter
         IfStatement ifStmt => (requiredAfter || (origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"))) && FinalControlFlowBranchEndsWithBlock(ifStmt),
         WhileStatement whileStmt => (requiredAfter || (origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"))) && FinalControlFlowBranchEndsWithBlock(whileStmt),
         CreateProcedureStatement or AlterProcedureStatement or CreateOrAlterProcedureStatement => origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"),
-        CreateViewStatement or AlterViewStatement or CreateOrAlterViewStatement => origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"),
-        CreateFunctionStatement or AlterFunctionStatement or CreateOrAlterFunctionStatement => origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"),
-        CreateTriggerStatement or AlterTriggerStatement or CreateOrAlterTriggerStatement => origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"),
+        ViewStatementBody => true,
+        FunctionStatementBody { ReturnType: SelectFunctionReturnType } => true,
+        FunctionStatementBody => origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"),
+        TriggerStatementBody => origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"),
         _ => true
     };
 
@@ -890,7 +920,7 @@ internal sealed class TsqlStatementPrinter
                     parts.Add(Doc.Text(opKw));
                     parts.Add(sep);
                     parts.Add(FormatQueryExpression(bin.SecondQueryExpression, outerScope, isCteOrSubquery, cteColumns));
-                    AppendQueryTrailingClauses(parts, bin.OrderByClause, bin.OffsetClause, bin.ForClause, outerScope, CollectSelectListAliases(bin.FirstQueryExpression));
+                    AppendQueryTrailingClauses(parts, bin.OrderByClause, bin.OffsetClause, bin.ForClause, outerScope, bin.OrderByClause is not null ? CollectSelectListAliases(cur) : null);
                 }
                 return Doc.Concat(parts);
             }

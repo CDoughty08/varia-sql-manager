@@ -103,24 +103,29 @@ internal sealed class TsqlScopeAndRewriteRules
 
     public void SuppressMetadata() => metadataSuppressed = true;
 
-    // Explicit aliases declared anywhere inside the current statement (including descendant subqueries),
-    // populated only when CanAutoGenAliases is active so outer auto-generated aliases never collide with
-    // explicit aliases in correlated subqueries.
-    private HashSet<string>? activeStatementExplicitAliases;
+    internal readonly record struct StatementAliasState(
+        HashSet<string>? ExplicitAliases,
+        HashSet<string>? OpaqueQualifiers);
 
-    public HashSet<string>? PushStatementExplicitAliases(TSqlFragment stmt)
+    // Explicit aliases and opaque table-source dot-qualifiers declared anywhere inside the current statement
+    // (including descendant derived tables and subqueries), populated only when CanAutoGenAliases is active
+    // so outer auto-generated aliases never collide with inner aliases or break opaque APPLY/TVF/VALUES references.
+    private HashSet<string>? activeStatementExplicitAliases;
+    private HashSet<string>? activeStatementOpaqueQualifiers;
+
+    public StatementAliasState? PushStatementExplicitAliases(TSqlFragment stmt)
     {
-        var previous = activeStatementExplicitAliases;
+        var previous = new StatementAliasState(activeStatementExplicitAliases, activeStatementOpaqueQualifiers);
         if (!CanAutoGenAliases)
             return previous;
 
-        var collector = new ExplicitAliasCollector();
+        var collector = new ExplicitAliasCollector(tokenStream);
         stmt.Accept(collector);
         if (collector.Aliases.Count > 0)
         {
-            if (previous is { Count: > 0 })
+            if (previous.ExplicitAliases is { Count: > 0 })
             {
-                var merged = new HashSet<string>(previous, StringComparer.OrdinalIgnoreCase);
+                var merged = new HashSet<string>(previous.ExplicitAliases, StringComparer.OrdinalIgnoreCase);
                 merged.UnionWith(collector.Aliases);
                 activeStatementExplicitAliases = merged;
             }
@@ -129,15 +134,42 @@ internal sealed class TsqlScopeAndRewriteRules
                 activeStatementExplicitAliases = collector.Aliases;
             }
         }
+        if (collector.OpaqueQualifiers.Count > 0)
+        {
+            if (previous.OpaqueQualifiers is { Count: > 0 })
+            {
+                var mergedOpaque = new HashSet<string>(previous.OpaqueQualifiers, StringComparer.OrdinalIgnoreCase);
+                mergedOpaque.UnionWith(collector.OpaqueQualifiers);
+                activeStatementOpaqueQualifiers = mergedOpaque;
+            }
+            else
+            {
+                activeStatementOpaqueQualifiers = collector.OpaqueQualifiers;
+            }
+        }
         return previous;
     }
 
-    public void PopStatementExplicitAliases(HashSet<string>? previous) =>
-        activeStatementExplicitAliases = previous;
+    public void PopStatementExplicitAliases(StatementAliasState? previous)
+    {
+        if (previous is { } prev)
+        {
+            activeStatementExplicitAliases = prev.ExplicitAliases;
+            activeStatementOpaqueQualifiers = prev.OpaqueQualifiers;
+        }
+    }
 
-    private sealed class ExplicitAliasCollector : TSqlFragmentVisitor
+    private sealed class ExplicitAliasCollector(IList<TSqlParserToken>? tokenStream = null) : TSqlFragmentVisitor
     {
         public HashSet<string> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> OpaqueQualifiers { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public override void Visit(TableReference node)
+        {
+            if (tokenStream is not null && IsOpaqueTableReference(node))
+                CollectDotQualifiersInRange(tokenStream, node.FirstTokenIndex, node.LastTokenIndex, OpaqueQualifiers);
+            base.Visit(node);
+        }
 
         public override void Visit(TableReferenceWithAlias node)
         {
@@ -217,6 +249,25 @@ internal sealed class TsqlScopeAndRewriteRules
                     if (qj.SearchCondition is not null) stack.Push(qj.SearchCondition);
                     if (qj.SecondTableReference is not null) stack.Push(qj.SecondTableReference);
                     if (qj.FirstTableReference is not null) stack.Push(qj.FirstTableReference);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
+
+        public override void ExplicitVisit(UnqualifiedJoin node)
+        {
+            var stack = new Stack<TSqlFragment>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                var cur = stack.Pop();
+                if (cur is UnqualifiedJoin uj)
+                {
+                    if (uj.SecondTableReference is not null) stack.Push(uj.SecondTableReference);
+                    if (uj.FirstTableReference is not null) stack.Push(uj.FirstTableReference);
                 }
                 else
                 {
@@ -360,7 +411,9 @@ internal sealed class TsqlScopeAndRewriteRules
                 usedAliases.Add(twa.Alias.Value);
         }
 
-        HashSet<string>? opaqueReferencedQualifiers = null;
+        HashSet<string>? opaqueReferencedQualifiers = activeStatementOpaqueQualifiers is { Count: > 0 }
+            ? new HashSet<string>(activeStatementOpaqueQualifiers, StringComparer.OrdinalIgnoreCase)
+            : null;
         if (CanAutoGenAliases && tokenStream is not null)
         {
             foreach (var tr in flatRefs)

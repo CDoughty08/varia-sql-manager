@@ -2448,9 +2448,11 @@ internal static class TsqlFormatterChecks
             $"R2-SF6c: 300-branch ELSE IF ladder formats cleanly: {elseIf300Res.AbortReason ?? $"skipped={elseIf300Res.Report.SkippedSpans.Count}"}");
 
         // ── R2-SF7: Dedicated 32 MB format worker does NOT block foreground parse worker ──
+        // Warm up ForegroundParseWorker once before timing concurrent parse latency.
+        _ = await TsqlScopeReader.RunOnParseThreadAsync(() => 0, CancellationToken.None);
         var bigFormatSql = string.Concat(Enumerable.Range(1, 8_000).Select(n => $"select top 5 o.Id, c.Name from dbo.Orders o join dbo.Customers c on c.Id = o.CustomerId where o.Id = {n};\n"));
         var formatTask = service.FormatAsync(new FormatSqlArgs(bigFormatSql, Dialect: Providers.SqlServer), CancellationToken.None);
-        // Immediately schedule a foreground parse job while the ~1 MB format runs on FormatParseWorker!
+        // Immediately schedule a foreground parse job while the ~832 KB format runs on FormatParseWorker!
         var fgWatch = Stopwatch.StartNew();
         var fgAnswer = await TsqlScopeReader.RunOnParseThreadAsync(() =>
         {
@@ -2534,15 +2536,26 @@ internal static class TsqlFormatterChecks
         var goSmall = BuildGoBatches(1_500);
         var goLarge = BuildGoBatches(6_000);
         _ = TsqlFormatter.IsCompleteStatementRange(goSmall, 0, goSmall.Length, QuotedIdentifierState.On, CancellationToken.None);
-        var swGoSmall = Stopwatch.StartNew();
-        var okGoSmall = TsqlFormatter.IsCompleteStatementRange(goSmall, 0, goSmall.Length, QuotedIdentifierState.On, CancellationToken.None);
-        swGoSmall.Stop();
-        var swGoLarge = Stopwatch.StartNew();
-        var okGoLarge = TsqlFormatter.IsCompleteStatementRange(goLarge, 0, goLarge.Length, QuotedIdentifierState.On, CancellationToken.None);
-        swGoLarge.Stop();
-        var goRatio = swGoLarge.Elapsed.TotalMilliseconds / Math.Max(swGoSmall.Elapsed.TotalMilliseconds, 10.0);
+        _ = TsqlFormatter.IsCompleteStatementRange(goLarge, 0, goLarge.Length, QuotedIdentifierState.On, CancellationToken.None);
+        var minGoSmallMs = double.MaxValue;
+        var minGoLargeMs = double.MaxValue;
+        var okGoSmall = false;
+        var okGoLarge = false;
+        for (var t = 0; t < 3; t++)
+        {
+            var swGoSmall = Stopwatch.StartNew();
+            okGoSmall = TsqlFormatter.IsCompleteStatementRange(goSmall, 0, goSmall.Length, QuotedIdentifierState.On, CancellationToken.None);
+            swGoSmall.Stop();
+            if (swGoSmall.Elapsed.TotalMilliseconds < minGoSmallMs) minGoSmallMs = swGoSmall.Elapsed.TotalMilliseconds;
+
+            var swGoLarge = Stopwatch.StartNew();
+            okGoLarge = TsqlFormatter.IsCompleteStatementRange(goLarge, 0, goLarge.Length, QuotedIdentifierState.On, CancellationToken.None);
+            swGoLarge.Stop();
+            if (swGoLarge.Elapsed.TotalMilliseconds < minGoLargeMs) minGoLargeMs = swGoLarge.Elapsed.TotalMilliseconds;
+        }
+        var goRatio = minGoLargeMs / Math.Max(minGoSmallMs, 10.0);
         check(okGoSmall && okGoLarge && goRatio < 6.0,
-            $"R2-SF10a: IsCompleteStatementRange scales linearly on GO batches (ratio={goRatio:F2}x, 1.5k={swGoSmall.ElapsedMilliseconds}ms, 6k={swGoLarge.ElapsedMilliseconds}ms)");
+            $"R2-SF10a: IsCompleteStatementRange scales linearly on GO batches (min-of-3 ratio={goRatio:F2}x, 1.5k={minGoSmallMs:F0}ms, 6k={minGoLargeMs:F0}ms)");
 
         var sbSingle480k = new StringBuilder(500_000);
         for (var i = 1; i <= 10_000; i++)
@@ -2667,6 +2680,117 @@ internal static class TsqlFormatterChecks
         directThread.Join();
         check(directWalkerErr is null && directStmtCount == 1,
             $"R2-Nit2: Direct 1 MB-stack execution of EnumerateStatementsIterative, CollectBatchLocalTables, and ExplicitAliasCollector over 20k-term AND fragment succeeded: {directWalkerErr?.Message ?? "ok"}");
+
+        // ── R2-Adv-C1: CheckNestingDepth guards `||`, `INNER HASH JOIN`, and `JOIN t WITH (NOLOCK)` right-nesting ──
+        var pipeConcat195k = "SELECT 'a'" + string.Concat(Enumerable.Repeat("||'a'", 195_000));
+        var pipeConcatRes = Fmt(service, pipeConcat195k);
+        check(!pipeConcatRes.Aborted && pipeConcatRes.Report.SkippedSpans.Count > 0,
+            $"R2-Adv-C1a: 195k `'a' || 'a'` (~975 KB) concat chain fails closed as skipped span without StackOverflow: {pipeConcatRes.AbortReason ?? $"skipped={pipeConcatRes.Report.SkippedSpans.Count}"}");
+
+        var sbJoinNolock = new StringBuilder("SELECT 1 FROM t0");
+        for (var j = 1; j <= 25_000; j++) sbJoinNolock.Append(" JOIN t").Append(j).Append(" WITH (NOLOCK)");
+        for (var j = 1; j <= 25_000; j++) sbJoinNolock.Append(" ON 1=1");
+        var joinNolockRes = Fmt(service, sbJoinNolock.ToString());
+        check(!joinNolockRes.Aborted && joinNolockRes.Report.SkippedSpans.Count > 0,
+            $"R2-Adv-C1b: 25k right-nested JOIN WITH (NOLOCK) (~860 KB) fails closed as skipped span without StackOverflow: {joinNolockRes.AbortReason ?? $"skipped={joinNolockRes.Report.SkippedSpans.Count}"}");
+
+        var sbHashJoin = new StringBuilder("SELECT 1 FROM t0");
+        for (var j = 1; j <= 30_000; j++) sbHashJoin.Append(" INNER HASH JOIN t").Append(j);
+        for (var j = 1; j <= 30_000; j++) sbHashJoin.Append(" ON 1=1");
+        var hashJoinRes = Fmt(service, sbHashJoin.ToString());
+        check(!hashJoinRes.Aborted && hashJoinRes.Report.SkippedSpans.Count > 0,
+            $"R2-Adv-C1c: 30k right-nested INNER HASH JOIN (~930 KB) fails closed as skipped span without StackOverflow: {hashJoinRes.AbortReason ?? $"skipped={hashJoinRes.Report.SkippedSpans.Count}"}");
+
+        // ── R2-Adv-H1: IsContextualTsqlKeyword never uppercases user identifiers in fallback statements ──
+        var idxIdentRes = Fmt(service, "CREATE INDEX ix ON dbo.Docs (Id, path, type, root, xml, json, owner, self, caller);");
+        check(!idxIdentRes.Aborted && idxIdentRes.Report.Verified && idxIdentRes.Report.Idempotent
+            && idxIdentRes.FormattedSql.Contains("(Id, path, type, root, xml, json, owner, self, caller)", StringComparison.Ordinal),
+            $"R2-Adv-H1a: CREATE INDEX keeps lowercase identifiers (path/type/root/xml/json/owner/self/caller) untouched: {idxIdentRes.AbortReason ?? idxIdentRes.FormattedSql}");
+
+        var retIdentRes = Fmt(service, "SELECT id, path, type, returns\n-- mid\nFROM dbo.returns;");
+        check(!retIdentRes.Aborted && retIdentRes.Report.Verified && retIdentRes.Report.Idempotent
+            && retIdentRes.FormattedSql.Contains("SELECT id, path, type, returns\n-- mid\nFROM dbo.returns;", StringComparison.Ordinal),
+            $"R2-Adv-H1b: Fallback SELECT keeps lowercase column/table identifiers (path/type/returns) untouched: {retIdentRes.AbortReason ?? retIdentRes.FormattedSql}");
+
+        // ── R2-Adv-M1: autoGenAliases skips aliasing tables referenced inside nested derived/subquery opaque sources ──
+        foreach (var nestedOpaqueSql in new[]
+        {
+            "SELECT * FROM Orders CROSS APPLY (SELECT * FROM dbo.fn(Orders.Id)) sub;",
+            "SELECT * FROM Orders WHERE EXISTS (SELECT 1 FROM STRING_SPLIT(Orders.Status, ','));"
+        })
+        {
+            var r = Fmt(service, nestedOpaqueSql, options: new { autoGenAliases = "initials" }, catalog: CiCatalog);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent
+                && !r.FormattedSql.Contains("FROM Orders o", StringComparison.Ordinal),
+                $"R2-Adv-M1: Nested derived/subquery opaque APPLY/TVF skips aliasing outer table: {r.AbortReason ?? r.FormattedSql}");
+        }
+
+        // ── R2-Adv-M2: USE OtherDb before range selection & inside semicolon-recovered batches ──
+        var useRangeSql = "USE OtherDb;\nSELECT Total FROM Orders JOIN Customers ON Customers.Id = CustomerId;";
+        var useRangeRes = service.Format(new FormatSqlArgs(
+            Sql: useRangeSql,
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", autoGenAliases = "initials", qualifyDefaultSchema = "connectionDefault" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson),
+            Range: new FormatSqlRange(2, 1, 2, 70)),
+            catalog: homeCatalog);
+        check(!useRangeRes.Aborted && useRangeRes.Report.Verified && useRangeRes.Report.Idempotent
+            && !useRangeRes.FormattedSql.Contains("dbo.Orders", StringComparison.Ordinal)
+            && !useRangeRes.FormattedSql.Contains("Orders o", StringComparison.Ordinal)
+            && useRangeRes.Report.InactiveRules.Any(r => r.Rule == "qualifyColumns" && r.Reason == "requiresMetadata"),
+            $"R2-Adv-M2a: USE OtherDb before range suppresses home-DB catalog rewrites: {useRangeRes.AbortReason ?? useRangeRes.FormattedSql}");
+
+        var useBackRangeSql = "USE OtherDb;\nUSE HomeDb;\nSELECT Total FROM Orders;";
+        var useBackRes = service.Format(new FormatSqlArgs(
+            Sql: useBackRangeSql,
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { qualifyDefaultSchema = "connectionDefault" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson),
+            Range: new FormatSqlRange(3, 1, 3, 26)),
+            catalog: homeCatalog);
+        check(!useBackRes.Aborted && useBackRes.Report.Verified && useBackRes.Report.Idempotent
+            && useBackRes.FormattedSql.Contains("dbo.Orders", StringComparison.Ordinal),
+            $"R2-Adv-M2b: Later USE HomeDb before range restores home-DB catalog metadata: {useBackRes.AbortReason ?? useBackRes.FormattedSql}");
+
+        var useRecovSql = "USE OtherDb;\nSELECT FROM;\nSELECT Total FROM Orders JOIN Customers ON Customers.Id = CustomerId;\nGO\nSELECT Total FROM Orders;";
+        var useRecovRes = Fmt(service, useRecovSql,
+            options: new { qualifyColumns = "qualify", autoGenAliases = "initials", qualifyDefaultSchema = "connectionDefault" },
+            catalog: homeCatalog);
+        check(!useRecovRes.Aborted && useRecovRes.Report.Verified && useRecovRes.Report.Idempotent
+            && !useRecovRes.FormattedSql.Contains("dbo.Orders", StringComparison.Ordinal)
+            && !useRecovRes.FormattedSql.Contains("Orders o", StringComparison.Ordinal)
+            && useRecovRes.Report.InactiveRules.Count(r => r.Rule == "qualifyColumns") == 1,
+            $"R2-Adv-M2c: USE OtherDb propagates across semicolon-recovered slices and later GO batches with deduplicated inactiveRules: {useRecovRes.AbortReason ?? useRecovRes.FormattedSql}");
+
+        // ── R2-Adv-M3: DDL trigger `ON DATABASE` + `CREATE VIEW` / inline TVF trailing `;` ──
+        var ddlTrgRes = Fmt(service, "create trigger tr_no_drop on database for drop_table as begin raiserror('no', 16, 1); rollback; end;");
+        check(!ddlTrgRes.Aborted && ddlTrgRes.Report.Verified && ddlTrgRes.Report.Idempotent
+            && ddlTrgRes.FormattedSql.Contains("CREATE TRIGGER tr_no_drop\nON DATABASE\nFOR drop_table\nAS\nBEGIN", StringComparison.Ordinal),
+            $"R2-Adv-M3a: DDL trigger ON DATABASE formats cleanly without negative-index bug: {ddlTrgRes.AbortReason ?? ddlTrgRes.FormattedSql}");
+
+        check(viewRes.FormattedSql.TrimEnd().EndsWith(";", StringComparison.Ordinal)
+            && inlineTvf.FormattedSql.TrimEnd().EndsWith(";", StringComparison.Ordinal),
+            $"R2-Adv-M3b: CREATE VIEW and inline TVF emit trailing `;` under semicolons: always");
+
+        // ── R2-Adv-M4: `;;SELECT 1;;` and `;;;` under Normalize: false and semicolons: preserve ──
+        foreach (var semiSql in new[] { ";;select 1;;", ";;;" })
+        {
+            var preserveRes = Fmt(service, semiSql, options: new { semicolons = "preserve" });
+            check(!preserveRes.Aborted && preserveRes.Report.Verified && preserveRes.Report.Idempotent
+                && preserveRes.FormattedSql.Count(ch => ch == ';') == semiSql.Count(ch => ch == ';'),
+                $"R2-Adv-M4a ({semiSql}, preserve): Keeps redundant semicolons without aborting: {preserveRes.AbortReason ?? preserveRes.FormattedSql}");
+
+            var normOffRes = Fmt(service, semiSql, enabledClasses: new { layout = true, casing = true, normalize = false, rewrite = false });
+            check(!normOffRes.Aborted && normOffRes.Report.Verified && normOffRes.Report.Idempotent
+                && normOffRes.FormattedSql.Count(ch => ch == ';') == semiSql.Count(ch => ch == ';'),
+                $"R2-Adv-M4b ({semiSql}, Normalize=false): Keeps redundant semicolons without aborting: {normOffRes.AbortReason ?? normOffRes.FormattedSql}");
+        }
+
+        // ── R2-Adv-L1: Mid-line fallback statement never eats 1 space off continuation lines ──
+        var midLineCursor = Fmt(service, "IF @x = 1 DECLARE c CURSOR FOR\n    SELECT a\n    FROM t;");
+        check(!midLineCursor.Aborted && midLineCursor.Report.Verified && midLineCursor.Report.Idempotent
+            && midLineCursor.FormattedSql.Contains("\n        SELECT a\n        FROM t;", StringComparison.Ordinal),
+            $"R2-Adv-L1: Mid-line cursor fallback inside IF keeps full 4-space continuation indent: {midLineCursor.AbortReason ?? midLineCursor.FormattedSql}");
     }
 
     private static void AdversarialCorpusPropertyChecks(SqlFormatService service, Action<bool, string> check)

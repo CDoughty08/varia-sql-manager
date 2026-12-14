@@ -417,6 +417,9 @@ internal sealed class SqlFormatService
             }
 
             var suppressFinalSemi = isRange && boundary.TrailingNextSig is { Kind: SqlTokenKind.Punctuation, Text: ";" };
+            var initialCatalogInvalidatedByUse = catalog is not null
+                && !string.IsNullOrEmpty(boundary.InitialUseDatabase)
+                && !string.Equals(boundary.InitialUseDatabase, catalog.DatabaseName, StringComparison.OrdinalIgnoreCase);
             var astResult = astFormatter is TsqlFormatter tsqlFmt
                 ? tsqlFmt.Format(
                     mask.MaskedSql,
@@ -430,7 +433,8 @@ internal sealed class SqlFormatService
                     catalog,
                     boundary.InitialQuotedIdentifiers,
                     sqlCmdIncludeSentinels,
-                    suppressFinalSemi)
+                    suppressFinalSemi,
+                    initialCatalogInvalidatedByUse)
                 : astFormatter.Format(
                     mask.MaskedSql,
                     mask.Prefix,
@@ -1740,7 +1744,8 @@ internal sealed class SqlFormatService
         ExecArgState InitialExecState = ExecArgState.None,
         bool StartsAtBatchStart = true,
         bool AfterGoCountPending = false,
-        QuotedIdentifierState InitialQuotedIdentifiers = QuotedIdentifierState.On)
+        QuotedIdentifierState InitialQuotedIdentifiers = QuotedIdentifierState.On,
+        string? InitialUseDatabase = null)
     {
         public static RangeBoundaryContext FullDocument => new(
             LineOffset: 0,
@@ -1757,7 +1762,8 @@ internal sealed class SqlFormatService
             InitialExecState: ExecArgState.None,
             StartsAtBatchStart: true,
             AfterGoCountPending: false,
-            InitialQuotedIdentifiers: QuotedIdentifierState.On);
+            InitialQuotedIdentifiers: QuotedIdentifierState.On,
+            InitialUseDatabase: null);
     }
 
     internal sealed record RangeSlice(
@@ -2108,6 +2114,7 @@ internal sealed class SqlFormatService
         var sliceStartsAtLineStart = (startOffset - lineStart) == existingLine1IndentLen;
 
         var initialQi = QuotedIdentifierState.On;
+        string? initialUseDb = null;
         if (dialect == SqlFormatDialect.Tsql && startOffset > 0)
         {
             List<int>? includeOffsets = null;
@@ -2125,6 +2132,7 @@ internal sealed class SqlFormatService
                 startOffset,
                 QuotedIdentifierState.On,
                 sqlCmdIncludeOffsets: includeOffsets);
+            initialUseDb = TsqlFormatter.ScanLastUseDatabaseFromTokens(fullTokens, 0, startOffset);
         }
 
         // Map original [startOffset, endOffset) into fullMask.MaskedSql offsets so IsCompleteStatementRange
@@ -2149,7 +2157,8 @@ internal sealed class SqlFormatService
             InitialExecState: leadingParenDepth == 0 ? leadingExecState : ExecArgState.None,
             StartsAtBatchStart: leadingParenDepth == 0 && leadingAtBatchStart,
             AfterGoCountPending: leadingParenDepth == 0 && leadingAfterGoCountPending,
-            InitialQuotedIdentifiers: initialQi);
+            InitialQuotedIdentifiers: initialQi,
+            InitialUseDatabase: initialUseDb);
 
         return new RangeSlice(
             sql[..startOffset],

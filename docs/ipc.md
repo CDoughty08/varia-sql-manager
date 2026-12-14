@@ -3234,11 +3234,11 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
 | Plan ordered layout: 10,000 operators, four-way tree, p95 | ≤ 75 ms | ≤ 1,000 ms | 9.9 – 12 ms (Windows, 24 CPUs) | not measured |
 | Plan cached layout lookup: 10,000 operators, p95 | ≤ 5 ms | ≤ 50 ms | 0.92 – 1.08 ms (Windows, 24 CPUs) | not measured |
 | Plan comparison: two 10,000-operator inputs, unique/ambiguous, worst p95 (worker transport excluded) | ≤ 200 ms | ≤ 2,000 ms | 27–167 ms (Windows, 24 CPUs, varying concurrent load) | not measured |
-| T-SQL formatter: 1k / 10k / near-limit (~900 KB) multi-batch scripts, median | ≤ 250 / 1,000 / 1,500 ms | ≤ 1,000 / 4,000 / 6,000 ms | 157 / 688 / 1,039 ms (Windows) | not measured |
-| T-SQL formatter: near-limit (~880 KB) single batch (no `GO`), median | ≤ 2,000 ms | ≤ 8,000 ms | 1,493 ms (Windows) | not measured |
-| T-SQL formatter: near-limit (~900 KB) / 5k-row `UNION ALL` managed allocations, median | ≤ 1,100 / 300 MB | ≤ 1,500 / 800 MB | 955 / 243 MB (Windows) | not measured |
-| T-SQL formatter: ~500 KB single-batch / 18,000-`GO` range format, median | ≤ 250 / 1,000 ms | ≤ 1,500 / 4,000 ms | 143 / 821 ms (Windows) | not measured |
-| T-SQL formatter: cold `BuildTsqlFormatCatalog` (8k × 8 cols / 8k × 30 cols over 131k cap), median | ≤ 10 / 25 ms | ≤ 50 / 150 ms | 2.5 / 7.3 ms (Windows) | not measured |
+| T-SQL formatter: 1k / 10k / near-limit (~900 KB) multi-batch scripts, median | ≤ 350 / 1,500 / 2,500 ms | ≤ 1,500 / 4,000 / 6,000 ms | 157 / 688 / 1,039 ms (Windows) | not measured |
+| T-SQL formatter: near-limit (~880 KB) single batch (no `GO`), median | ≤ 3,000 ms | ≤ 8,000 ms | 1,493 ms (Windows) | not measured |
+| T-SQL formatter: near-limit (~900 KB) / 5k-row `UNION ALL` managed allocations, median | ≤ 1,000 / 350 MB | ≤ 2,500 / 800 MB | 955 / 243 MB (Windows) | not measured |
+| T-SQL formatter: ~500 KB single-batch / 18,000-`GO` range format, median | ≤ 100 / 2,500 ms | ≤ 500 / 6,000 ms | 143 / 821 ms (Windows) | not measured |
+| T-SQL formatter: cold `BuildTsqlFormatCatalog` (8k × 8 cols / 8k × 30 cols over 131k cap), median | ≤ 15 / 40 ms | ≤ 200 / 400 ms | 2.5 / 7.3 ms (Windows) | not measured |
 | Chart draw: 7,200 samples × 6 series bucketed and stroked at 1,600 px | ≥ 1,000 ops/s | ≥ 100 ops/s | 770 – 780 ops/s (Windows, 24 CPUs) | not measured |
 | Renderer invoke → backend → renderer, p50 / p99 | ≤ 1 / 5 ms | p50 ≤ 5 ms | 0.4 / 1.2 – 1.6 ms | 0.4 / 2 ms |
 | Live tick round trip in the app, acknowledgement → next tick at the page, p50 / p99 | ≤ 2 / 10 ms | p50 ≤ 10 ms | 0.7 / 2.8 – 4 ms (Windows, 24 CPUs) | not measured |

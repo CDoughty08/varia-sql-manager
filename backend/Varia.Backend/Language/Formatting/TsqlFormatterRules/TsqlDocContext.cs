@@ -641,7 +641,17 @@ internal sealed class TsqlDocContext
             if (prevTok.TokenType == TSqlTokenType.WhiteSpace && prevTok.Text is { Length: > 0 } prevWs)
             {
                 var prevLf = prevWs.LastIndexOf('\n');
-                baseIndentLen = prevLf >= 0 ? prevWs.Length - prevLf - 1 : prevWs.Length;
+                if (prevLf >= 0)
+                {
+                    baseIndentLen = prevWs.Length - prevLf - 1;
+                }
+                else if (startIdx == 1
+                    || (Stream[startIdx - 2].TokenType == TSqlTokenType.WhiteSpace
+                        && (Stream[startIdx - 2].Text?.EndsWith('\n') ?? false))
+                    || Stream[startIdx - 2].TokenType == TSqlTokenType.SingleLineComment)
+                {
+                    baseIndentLen = prevWs.Length;
+                }
             }
         }
 
@@ -915,9 +925,15 @@ internal sealed class TsqlDocContext
         var nextType = nextTok?.TokenType ?? TSqlTokenType.None;
         var nextText = nextTok?.Text;
 
-        // `RETURNS <type>`
+        // `RETURNS <type>` / `RETURNS @var TABLE` / `RETURNS TABLE` / `RETURNS NULL ON NULL INPUT`
+        // Restrict strictly to function-header context (after `)`) so column/table identifiers named `returns` stay untouched.
         if (text.Equals("RETURNS", StringComparison.OrdinalIgnoreCase))
-            return true;
+        {
+            return prevType == TSqlTokenType.RightParenthesis
+                && (nextType is TSqlTokenType.Variable or TSqlTokenType.Table or TSqlTokenType.Null
+                    or TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier
+                    || (nextTok is not null && IsScriptDomKeyword(nextType)));
+        }
 
         // `AFTER INSERT/UPDATE/DELETE`, `INSTEAD OF`
         if (text.Equals("AFTER", StringComparison.OrdinalIgnoreCase)
@@ -985,16 +1001,121 @@ internal sealed class TsqlDocContext
             return true;
 
         // `FOR XML PATH` / `FOR JSON AUTO` / `FOR SYSTEM_TIME`
-        if (ForXmlJsonKeywords.Contains(text)
-            && (prevType is TSqlTokenType.For or TSqlTokenType.Comma
-                || (prevText is not null && ForXmlJsonKeywords.Contains(prevText))))
-            return true;
+        if (ForXmlJsonKeywords.Contains(text))
+        {
+            if (prevType == TSqlTokenType.For)
+            {
+                return text.Equals("XML", StringComparison.OrdinalIgnoreCase)
+                    || text.Equals("JSON", StringComparison.OrdinalIgnoreCase)
+                    || text.Equals("SYSTEM_TIME", StringComparison.OrdinalIgnoreCase);
+            }
+            if (IsInsideForXmlJsonClause(idx))
+                return true;
+        }
 
-        // `WITH NOWAIT` / `WITH XMLNAMESPACES` / `WITH SCHEMABINDING`
-        if (WithOptionKeywords.Contains(text)
-            && (prevType is TSqlTokenType.With or TSqlTokenType.Comma or TSqlTokenType.LeftParenthesis))
-            return true;
+        // `WITH NOWAIT` / `WITH XMLNAMESPACES` / `WITH SCHEMABINDING` / `WITH (NOLOCK)` / `EXECUTE AS OWNER`
+        if (WithOptionKeywords.Contains(text))
+        {
+            if (prevType == TSqlTokenType.With)
+                return true;
+            if ((text.Equals("CALLER", StringComparison.OrdinalIgnoreCase)
+                    || text.Equals("SELF", StringComparison.OrdinalIgnoreCase)
+                    || text.Equals("OWNER", StringComparison.OrdinalIgnoreCase))
+                && prevType == TSqlTokenType.As)
+            {
+                var beforeAs = Stream.FindPrevCodeToken(idx - 1);
+                var beforeExec = beforeAs >= 0 ? Stream.FindPrevCodeToken(beforeAs - 1) : -1;
+                if (beforeExec >= 0 && Stream[beforeExec].TokenType is TSqlTokenType.Execute or TSqlTokenType.Exec)
+                    return true;
+            }
+            if (IsInsideWithOptionClause(idx))
+                return true;
+        }
 
+        return false;
+    }
+
+    private bool IsInsideForXmlJsonClause(int idx)
+    {
+        var depth = 0;
+        var steps = 0;
+        for (var k = idx - 1; k >= 0 && steps < 32; k--)
+        {
+            var tok = Stream[k];
+            if (TsqlTokenStream.IsTrivia(tok.TokenType) || TsqlTokenStream.IsComment(tok.TokenType)) continue;
+            steps++;
+
+            if (tok.TokenType == TSqlTokenType.RightParenthesis)
+            {
+                depth++;
+                continue;
+            }
+            if (tok.TokenType == TSqlTokenType.LeftParenthesis)
+            {
+                if (depth > 0) { depth--; continue; }
+                return false;
+            }
+            if (depth > 0) continue;
+
+            if (tok.TokenType == TSqlTokenType.For)
+            {
+                var afterFor = Stream.FindNextCodeToken(k + 1, idx + 1);
+                if (afterFor >= 0 && Stream[afterFor].Text is { } aft)
+                {
+                    return aft.Equals("XML", StringComparison.OrdinalIgnoreCase)
+                        || aft.Equals("JSON", StringComparison.OrdinalIgnoreCase)
+                        || aft.Equals("SYSTEM_TIME", StringComparison.OrdinalIgnoreCase);
+                }
+                return false;
+            }
+
+            if (tok.TokenType is TSqlTokenType.Semicolon or TSqlTokenType.Select or TSqlTokenType.From
+                or TSqlTokenType.Where or TSqlTokenType.Group or TSqlTokenType.Order or TSqlTokenType.Having
+                or TSqlTokenType.Join or TSqlTokenType.Create or TSqlTokenType.Alter or TSqlTokenType.Index
+                or TSqlTokenType.On or TSqlTokenType.Declare or TSqlTokenType.Set or TSqlTokenType.Update
+                or TSqlTokenType.Insert or TSqlTokenType.Delete or TSqlTokenType.Union)
+            {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private bool IsInsideWithOptionClause(int idx)
+    {
+        var depth = 0;
+        var steps = 0;
+        for (var k = idx - 1; k >= 0 && steps < 32; k--)
+        {
+            var tok = Stream[k];
+            if (TsqlTokenStream.IsTrivia(tok.TokenType) || TsqlTokenStream.IsComment(tok.TokenType)) continue;
+            steps++;
+
+            if (tok.TokenType == TSqlTokenType.RightParenthesis)
+            {
+                depth++;
+                continue;
+            }
+            if (tok.TokenType == TSqlTokenType.LeftParenthesis)
+            {
+                if (depth > 0) { depth--; continue; }
+                var beforeOpen = Stream.FindPrevCodeToken(k - 1);
+                return beforeOpen >= 0 && Stream[beforeOpen].TokenType == TSqlTokenType.With;
+            }
+            if (depth > 0) continue;
+
+            if (tok.TokenType == TSqlTokenType.With)
+                return true;
+
+            if (tok.TokenType is TSqlTokenType.Semicolon or TSqlTokenType.Select or TSqlTokenType.From
+                or TSqlTokenType.Where or TSqlTokenType.Group or TSqlTokenType.Order or TSqlTokenType.Having
+                or TSqlTokenType.Join or TSqlTokenType.Create or TSqlTokenType.Alter or TSqlTokenType.Index
+                or TSqlTokenType.On or TSqlTokenType.Declare or TSqlTokenType.Set or TSqlTokenType.Update
+                or TSqlTokenType.Insert or TSqlTokenType.Delete or TSqlTokenType.Union or TSqlTokenType.For)
+            {
+                return false;
+            }
+        }
         return false;
     }
 

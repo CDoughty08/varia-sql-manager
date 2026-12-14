@@ -1890,16 +1890,50 @@ internal sealed class TsqlDmlAndDdlPrinter
             if (ctx.Stream[k].TokenType == TSqlTokenType.As) { asIdx = k; break; }
         }
 
-        var onIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.On, trg.Name.LastTokenIndex + 1, trg.TriggerObject.FirstTokenIndex - 1);
+        var preAsEnd = asIdx >= 0 ? asIdx - 1 : bodyStartLimit - 1;
+        var onSearchHi = trg.TriggerObject.FirstTokenIndex >= 0 ? trg.TriggerObject.FirstTokenIndex - 1 : preAsEnd;
+        var onIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.On, trg.Name.LastTokenIndex + 1, onSearchHi);
         var onKw = onIdx >= 0 ? ctx.KwAt(onIdx, "ON") : ctx.Casing.Keyword("ON");
-        var targetDoc = trg.TriggerObject.Name is not null
-            ? Doc.Text(stmt.FormatSchemaObjectName(trg.TriggerObject.Name, isDdl: false, scope: null))
-            : ctx.EmitFragmentTokensPreserving(trg.TriggerObject, preserveOriginalLineBreaks: false);
+
+        Doc targetDoc;
+        int afterTargetIdx;
+        if (trg.TriggerObject.Name is not null)
+        {
+            targetDoc = Doc.Text(stmt.FormatSchemaObjectName(trg.TriggerObject.Name, isDdl: false, scope: null));
+            afterTargetIdx = trg.TriggerObject.LastTokenIndex >= 0
+                ? trg.TriggerObject.LastTokenIndex
+                : trg.TriggerObject.Name.LastTokenIndex;
+        }
+        else if (trg.TriggerObject.FirstTokenIndex >= 0 && trg.TriggerObject.LastTokenIndex >= trg.TriggerObject.FirstTokenIndex)
+        {
+            targetDoc = ctx.EmitFragmentTokensPreserving(trg.TriggerObject, preserveOriginalLineBreaks: false);
+            afterTargetIdx = trg.TriggerObject.LastTokenIndex;
+        }
+        else
+        {
+            // ScriptDom leaves TriggerObject.FirstTokenIndex/LastTokenIndex as -1 for DDL triggers
+            // (`ON DATABASE` / `ON ALL SERVER`). Locate the scope tokens immediately after `ON`.
+            var targetStart = onIdx >= 0 ? ctx.Stream.FindNextCodeToken(onIdx + 1, preAsEnd + 1) : -1;
+            var targetEnd = targetStart;
+            if (targetStart >= 0 && ctx.Stream[targetStart].TokenType == TSqlTokenType.All)
+            {
+                var serverIdx = ctx.Stream.FindNextCodeToken(targetStart + 1, preAsEnd + 1);
+                if (serverIdx >= 0) targetEnd = serverIdx;
+            }
+            if (targetStart >= 0 && targetEnd >= targetStart)
+            {
+                targetDoc = ctx.EmitTokenRangePreserving(targetStart, targetEnd, preserveOriginalLineBreaks: false);
+                afterTargetIdx = targetEnd;
+            }
+            else
+            {
+                targetDoc = Doc.Empty;
+                afterTargetIdx = onIdx >= 0 ? onIdx : trg.Name.LastTokenIndex;
+            }
+        }
         parts.Add(Doc.HardLine);
         parts.Add(Doc.Concat(Doc.Text(onKw + " "), targetDoc));
 
-        var afterTargetIdx = trg.TriggerObject.LastTokenIndex;
-        var preAsEnd = asIdx >= 0 ? asIdx - 1 : bodyStartLimit - 1;
         if (afterTargetIdx + 1 <= preAsEnd && ctx.Stream.FindNextCodeToken(afterTargetIdx + 1, preAsEnd + 1) >= 0)
         {
             parts.Add(Doc.HardLine);
