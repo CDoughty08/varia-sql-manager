@@ -501,40 +501,6 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             }
         }
 
-        void WalkTableExprForAliases(GoogleSqlTableExpression expr)
-        {
-            var tStack = new Stack<GoogleSqlTableExpression>();
-            tStack.Push(expr);
-            while (tStack.Count > 0)
-            {
-                ctx.Tick();
-                var cur = tStack.Pop();
-                switch (cur)
-                {
-                    case GoogleSqlJoinTableExpression join:
-                        tStack.Push(join.Right);
-                        tStack.Push(join.Left);
-                        break;
-                    case GoogleSqlParenthesizedTableExpression par:
-                        RecordAliasEdit(par.Alias, tblAsMode, "tableAliasAs");
-                        tStack.Push(par.Inner);
-                        break;
-                    case GoogleSqlTableReference tr:
-                        RecordAliasEdit(tr.Alias, tblAsMode, "tableAliasAs");
-                        break;
-                    case GoogleSqlSubqueryTableExpression sub:
-                        RecordAliasEdit(sub.Alias, tblAsMode, "tableAliasAs");
-                        break;
-                    case GoogleSqlUnnestTableExpression un:
-                        RecordAliasEdit(un.Alias, tblAsMode, "tableAliasAs");
-                        break;
-                    case GoogleSqlTableFunctionExpression tvf:
-                        RecordAliasEdit(tvf.Alias, tblAsMode, "tableAliasAs");
-                        break;
-                }
-            }
-        }
-
         var stack = new Stack<LayoutOffWorkItem>();
         var savedCteFrames = new Stack<List<(string Name, bool Existed, HashSet<string>? Prev)>>();
 
@@ -604,9 +570,6 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                                 RecordAliasEdit(exprItem.Alias, colAsMode, "colAliasAs");
                         }
                     }
-                    if (tblAsMode != "preserve" && sel.FromClause is not null)
-                        WalkTableExprForAliases(sel.FromClause.Source);
-
                     var nextScope = doQualify ? BqRewriteRules.BuildSelectScope(ctx, sel) : null;
                     buf.Clear();
                     sel.CollectChildren(buf);
@@ -616,6 +579,37 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                             stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, child, nextScope, AllowQualify: true));
                     }
                     continue;
+                }
+
+                if (tblAsMode != "preserve")
+                {
+                    switch (node)
+                    {
+                        case GoogleSqlTableReference tr:
+                            RecordAliasEdit(tr.Alias, tblAsMode, "tableAliasAs");
+                            break;
+                        case GoogleSqlSubqueryTableExpression sub:
+                            RecordAliasEdit(sub.Alias, tblAsMode, "tableAliasAs");
+                            break;
+                        case GoogleSqlParenthesizedTableExpression par:
+                            RecordAliasEdit(par.Alias, tblAsMode, "tableAliasAs");
+                            break;
+                        case GoogleSqlUnnestTableExpression un:
+                            RecordAliasEdit(un.Alias, tblAsMode, "tableAliasAs");
+                            break;
+                        case GoogleSqlTableFunctionExpression tvf:
+                            RecordAliasEdit(tvf.Alias, tblAsMode, "tableAliasAs");
+                            break;
+                        case GoogleSqlMergeStatement mergeStmt:
+                            RecordAliasEdit(mergeStmt.TargetAlias, tblAsMode, "tableAliasAs");
+                            break;
+                        case GoogleSqlUpdateStatement updateStmt:
+                            RecordAliasEdit(updateStmt.Alias, tblAsMode, "tableAliasAs");
+                            break;
+                        case GoogleSqlDeleteStatement deleteStmt:
+                            RecordAliasEdit(deleteStmt.Alias, tblAsMode, "tableAliasAs");
+                            break;
+                    }
                 }
 
                 var activeScope = item.Scope;
@@ -649,17 +643,6 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     {
                         continue;
                     }
-                }
-                else if (tblAsMode != "preserve")
-                {
-                    if (node is GoogleSqlTableExpression dmlTableExpr)
-                        WalkTableExprForAliases(dmlTableExpr);
-                    else if (node is GoogleSqlMergeStatement mergeStmt)
-                        RecordAliasEdit(mergeStmt.TargetAlias, tblAsMode, "tableAliasAs");
-                    else if (node is GoogleSqlUpdateStatement updateStmt)
-                        RecordAliasEdit(updateStmt.Alias, tblAsMode, "tableAliasAs");
-                    else if (node is GoogleSqlDeleteStatement deleteStmt)
-                        RecordAliasEdit(deleteStmt.Alias, tblAsMode, "tableAliasAs");
                 }
 
                 buf.Clear();
