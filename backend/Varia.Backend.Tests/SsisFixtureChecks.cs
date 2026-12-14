@@ -126,6 +126,7 @@ internal static partial class SsisFixtureChecks
         {
             ("packageExecute", Varia.Backend.Ssis.SsisSql.Describe("packageExecute", new Varia.Backend.Ssis.SsisRender(17, allFeatures))),
             ("execution", string.Join("\n", Varia.Backend.Ssis.SsisSql.Execution(catalog).Select(s => s.Text))),
+            ("executionSummary", string.Join("\n", Varia.Backend.Ssis.SsisSql.ExecutionSummary(catalog).Select(s => s.Text))),
             ("executionLive", Varia.Backend.Live.LiveSql.ExecutionLive(catalog)),
             ("ssisExplorerStatus", Varia.Backend.Live.LiveSql.SsisExplorerStatus()),
             ("ssisWatchedRuns", Varia.Backend.Live.LiveSql.SsisWatchedRuns(catalog))

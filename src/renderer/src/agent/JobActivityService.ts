@@ -371,7 +371,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
           // A real read only: a resorted sample re-sends the rows held from before the expand change.
           const argsState = handle.argsState?.(agentJobsProbe)
           if (!sample.resorted && this.get(state.id)?.lastRunPending && (!argsState || argsState.appliedSeq === argsState.seq)
-            && (!sample.tables || sample.tables.some(table => table.table === 1))
+            && sample.tables?.some(table => table.table === 1)
             && !tick.errors?.some(error => error.probe === agentJobsProbe && (!error.tables || error.tables.includes(1)))) {
             patch = { ...patch, lastRunPending: false }
           }

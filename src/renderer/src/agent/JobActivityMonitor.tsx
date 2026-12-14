@@ -587,6 +587,16 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
       id: 'createJobLike', label: 'Create Job Like This…', icon: 'copy', disabled: !one,
       title: one ? `Create a job like ${one.name}` : 'Select one job to create a job like it',
       onSelect: () => void workbench.commands.execute('agent.createJobLike', { tabId: documentId }, 'toolbar')
+    },
+    {
+      id: 'compareJob', label: 'Compare Job…', icon: 'git-compare', disabled: !one,
+      title: one ? `Compare ${one.name} across connected Agent servers` : 'Select one job to compare it across servers',
+      onSelect: () => void workbench.commands.execute('agent.compareJob', { tabId: documentId }, 'toolbar')
+    },
+    {
+      id: 'copyJobToServer', label: 'Copy Job to Server…', icon: 'export', disabled: !one,
+      title: one ? `Copy ${one.name} to another Agent server with destination preflight` : 'Select one job to copy to another server',
+      onSelect: () => void workbench.commands.execute('agent.copyJobToServer', { tabId: documentId }, 'toolbar')
     }
   ]
   return <DocumentFrame id={`agent-jobs-${documentId}`} title={jobActivityTitle} subtitle="SQL Server Agent"

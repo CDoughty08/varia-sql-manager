@@ -1,29 +1,36 @@
-// The job document's History section (AG-6d, docs/sql-server-agent.md › Job document › History; mocks rx-job-history and rx-job-running):
-// the run durations' sparkline with the usual time, the runs (All or Failed), and the selected run's detail: who started it, its outcome,
-// its steps with an SSIS execution link, and the failed step's whole message with Copy, Edit step and Start at step. While the job runs,
-// the run view comes first: this run against the usual time and each step's state, with Stop. JobHistoryService and JobDocumentService
-// keep every state; this only draws it.
-import { useEffect, useLayoutEffect, useRef } from 'react'
+// The job document's History section (AG-6d & QOL-20, docs/sql-server-agent.md › Job document › History):
+// Full Run History Analytics matching SSISDB RunHistory's Calm Pro visual language:
+// - 6 KPI tiles (Success Rate %, Failures, Median, P90, Trend Delta, Succeeded Streak)
+// - ChartView-backed outcome-colored Duration Bar Chart (<canvas>) with dashed Median line, shaded IQR band,
+//   single DOM focus/tooltip proxy, keyboard navigation, window selector (20 / 50 / 100 / All), and click-to-select run
+// - Per-Step Duration Breakdown inside the selected run detail (proportional step bars, usual markers, deltas,
+//   SSIS execution link, and whole step message viewer with Copy, Edit step, and Start at step).
+// JobHistoryService and JobDocumentService keep every state; this only draws it.
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
 import type { AgentJobDocumentModel } from '../../../shared/actions/agent-job.ts'
-import { agentHistoryProbe, historyRunKeyText } from '../../../shared/agent/history.ts'
+import { agentHistoryProbe, historyRunKeyText, type HistoryRunKey } from '../../../shared/agent/history.ts'
 import {
-  durationText, durationWords, elapsedSeconds, invokedBy, jobHistoryLimits, lastStepOf, runIsInProgress, runningSteps, runProgress, runSummary, sameRun, sparkSamples, ssisExecutionId,
-  type JobHistoryRun, type JobHistoryStep, type JobUsual
+  computeJobHistoryAnalytics, computeStepBreakdown, durationText, durationWords, elapsedSeconds, formatHistoryDelta, formatHistoryPercent, invokedBy,
+  jobHistoryLimits, jobHistoryTrendMinimum, jobHistoryTrendRuns, jobHistoryTrendWarning, jobHistoryWindows, lastStepOf, runIsInProgress, runningSteps, runProgress,
+  runSummary, sameRun, sliceHistoryWindow,
+  type JobHistoryAnalytics, type JobHistoryBar, type JobHistoryOutcomeKind, type JobHistoryRun, type JobHistoryStep, type JobHistoryWindow, type JobUsual
 } from '../../../shared/agent/job-history.ts'
 import { stampText } from '../../../shared/agent/jobs.ts'
+import type { ChartSeriesColor, ChartStatusColor } from '../../../shared/theme/charts'
 import type { StatusTone } from '../../../shared/theme/tones'
 import type { ExternalStore } from '../core/types'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { ChartView, type ChartSeries } from '../live/ChartView'
+import { ChartView, chartColor, type ChartBarsConfig, type ChartSeries } from '../live/ChartView'
+import { formatClock } from '../live/chart-format'
 import type { LiveSnapshot } from '../live/LiveService'
 import { MetricRing, type RingReader } from '../live/ring'
-import { chartCategorical, chartSeriesColors } from '../../../shared/theme/charts'
 import InlineError from '../kit/InlineError'
 import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
+import Tile from '../kit/Tile'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 import { jobHistoryText } from './JobHistoryService'
 
@@ -43,9 +50,6 @@ export const jobHistoryCopy = {
   stepsCut: (rows: number) => `Showing this run's first ${rows} rows.`
 } as const
 
-/** The sparkline's series (AG-10): each run's duration over a faint fill, and the usual time as a gray line. */
-const sparkSeries: readonly ChartSeries[] = [{ index: 0, label: 'Duration', color: chartCategorical[0], style: 'area' }, { index: 1, label: 'Usual', color: chartSeriesColors.at(-1)! }]
-
 const noLiveStore: ExternalStore<LiveSnapshot | undefined> = { subscribe: () => () => {}, getSnapshot: () => undefined }
 /** Primitive key of the live handle fields `JobHistory` renders (stream failure/end only), so routine ticks do not re-render it. */
 function liveEndKey(snapshot: LiveSnapshot | undefined): string {
@@ -57,21 +61,20 @@ function liveEndKey(snapshot: LiveSnapshot | undefined): string {
   return `${code ?? ''}|${probe?.message ?? snapshot.ended?.message ?? snapshot.error?.message ?? ''}`
 }
 
-/** Fixed-capacity ring updated in place across sparkline refreshes so ChartView never reallocates typed arrays per tick. */
-export class SparkRing implements RingReader {
+/** Fixed-capacity ring updated in place across history refreshes so ChartView never reallocates typed arrays per tick. */
+export class HistoryBarRing implements RingReader {
   readonly capacity: number
-  readonly series: number
+  readonly series = 1
   private readonly times: Float64Array
   private readonly values: Float64Array
   private readonly flagsData: Uint8Array
   private lengthValue = 0
   private revisionValue = 0
 
-  constructor(capacity: number, series: number) {
+  constructor(capacity: number = jobHistoryLimits.maxRuns) {
     this.capacity = MetricRing.clampCapacity(capacity)
-    this.series = series
     this.times = new Float64Array(this.capacity)
-    this.values = new Float64Array(this.capacity * series)
+    this.values = new Float64Array(this.capacity)
     this.flagsData = new Uint8Array(this.capacity)
   }
 
@@ -79,28 +82,21 @@ export class SparkRing implements RingReader {
   get revision(): number { return this.revisionValue }
   get lastTime(): number | undefined { return this.lengthValue === 0 ? undefined : this.times[this.lengthValue - 1] }
 
-  replace(samples: readonly { readonly time: number; readonly values: readonly (number | null)[] }[]): void {
-    const start = Math.max(0, samples.length - this.capacity)
-    const count = samples.length - start
-    let last = Number.NEGATIVE_INFINITY
+  replace(bars: readonly JobHistoryBar[]): void {
+    const start = Math.max(0, bars.length - this.capacity)
+    const count = bars.length - start
     for (let i = 0; i < count; i++) {
-      const sample = samples[start + i]!
-      const time = sample.time >= last ? sample.time : last
-      last = time
-      this.times[i] = time
+      const bar = bars[start + i]!
+      this.times[i] = i
       this.flagsData[i] = 0
-      const base = i * this.series
-      for (let s = 0; s < this.series; s++) {
-        const value = sample.values[s]
-        this.values[base + s] = typeof value === 'number' && Number.isFinite(value) ? value : Number.NaN
-      }
+      this.values[i] = bar.seconds !== undefined && Number.isFinite(bar.seconds) ? bar.seconds : 0
     }
     this.lengthValue = count
     this.revisionValue++
   }
 
   time(index: number): number { return this.times[index]! }
-  value(index: number, series: number): number { return this.values[index * this.series + series]! }
+  value(index: number, _series: number): number { return this.values[index]! }
   flags(index: number): number { return this.flagsData[index]! }
 
   indexAt(time: number): number { return this.search(time, false) }
@@ -111,11 +107,11 @@ export class SparkRing implements RingReader {
     return { first, count: Math.max(0, end - first) }
   }
 
-  minMax(series: number, first: number, count: number): [number, number] {
+  minMax(_series: number, first: number, count: number): [number, number] {
     let min = Number.POSITIVE_INFINITY, max = Number.NEGATIVE_INFINITY
     const end = Math.min(this.lengthValue, first + count)
     for (let index = Math.max(0, first); index < end; index++) {
-      const value = this.values[index * this.series + series]!
+      const value = this.values[index]!
       if (value < min) min = value
       if (value > max) max = value
     }
@@ -133,44 +129,323 @@ export class SparkRing implements RingReader {
   }
 }
 
-/** The run durations, newest last, with the usual time as a line, drawn through ChartView like every chart (AG-10), from a ring of the runs
- *  the view read; it redraws when they change, with no timer of its own. */
-function Sparkline({ runs, usual }: { readonly runs: readonly JobHistoryRun[]; readonly usual?: number }) {
+// --- Run History Analytics (KPI Tiles + ChartView Outcome-Colored Duration Bar Chart) --------------------------------------
+
+const durationBarSeries: readonly ChartSeries[] = [{ index: 0, label: 'Duration', color: chartColor(0) }]
+const outcomeLabels: Readonly<Record<JobHistoryOutcomeKind, string>> = {
+  succeeded: 'Succeeded',
+  failed: 'Failed',
+  retry: 'Retry',
+  canceled: 'Canceled',
+  running: 'Running',
+  unknown: 'Unknown'
+}
+const outcomeChartColor: Readonly<Record<JobHistoryOutcomeKind, ChartSeriesColor | ChartStatusColor>> = {
+  succeeded: 'charts.blue',
+  failed: 'charts.red',
+  retry: 'charts.orange',
+  canceled: 'charts.gray',
+  running: 'charts.yellow',
+  unknown: 'charts.purple'
+}
+const outcomePriority: Readonly<Record<JobHistoryOutcomeKind, number>> = {
+  succeeded: 0,
+  canceled: 1,
+  unknown: 2,
+  retry: 3,
+  running: 4,
+  failed: 5
+}
+const outcomePattern: Readonly<Record<JobHistoryOutcomeKind, 'solid' | 'hatched' | 'hollow'>> = {
+  succeeded: 'solid',
+  failed: 'hatched',
+  retry: 'hatched',
+  canceled: 'hollow',
+  running: 'hollow',
+  unknown: 'hollow'
+}
+const dayOfStamp = (stamp?: string) => stamp ? stamp.trim().slice(0, 10) : ''
+
+/** Six Calm Pro KPI tiles matching SSISDB RunHistory: Success Rate, Failures, Median, P90, Trend Delta, Succeeded Streak. */
+export function AgentHistoryTiles({ analytics }: { readonly analytics: JobHistoryAnalytics }) {
+  const { rate, finished, succeeded, failed, median, p90, trend, baselineMedian, streak, lastFailed, trendRecentCount, trendBaselineCount } = analytics
+  const hasTrendWindows = trendRecentCount >= jobHistoryTrendMinimum && trendBaselineCount >= jobHistoryTrendMinimum
+  const trendContext = trend !== undefined
+    ? `last ${trendRecentCount} against ${trendBaselineCount} before`
+    : hasTrendWindows && baselineMedian === 0
+      ? 'baseline median is 00:00:00'
+      : `needs ${jobHistoryTrendRuns + jobHistoryTrendMinimum} succeeded runs`
+  return <div className="agent-job-history-tiles" role="group" aria-label="Run history metrics">
+    <Tile
+      caption="Success rate"
+      value={rate === undefined ? undefined : formatHistoryPercent(rate)}
+      context={finished > 0 ? `${succeeded.toLocaleString('en-US')} of ${finished.toLocaleString('en-US')} finished` : 'no finished runs'}
+    />
+    <Tile
+      caption="Failures"
+      value={failed.toLocaleString('en-US')}
+      context={lastFailed ? `last ${dayOfStamp(lastFailed.started)}` : 'none'}
+      {...(failed > 0 ? { tone: 'critical' as const } : {})}
+    />
+    <Tile
+      caption="Median"
+      value={median === undefined ? undefined : durationText(median)}
+      context="usual duration of succeeded runs"
+    />
+    <Tile
+      caption="P90"
+      value={p90 === undefined ? undefined : durationText(p90)}
+      context="9 in 10 succeeded runs within"
+    />
+    <Tile
+      caption="Trend"
+      value={trend === undefined ? undefined : formatHistoryDelta(trend)}
+      context={trendContext}
+      {...(trend !== undefined && trend > jobHistoryTrendWarning ? { tone: 'warning' as const } : {})}
+    />
+    <Tile
+      caption="Streak"
+      value={streak.toLocaleString('en-US')}
+      context="succeeded in a row"
+    />
+  </div>
+}
+
+export function AgentHistoryLegend({ analytics }: { readonly analytics: JobHistoryAnalytics }) {
+  const outcomes: JobHistoryOutcomeKind[] = ['succeeded', 'failed', 'retry', 'canceled']
+  if (analytics.running > 0) outcomes.push('running')
+  if (analytics.unknown > 0) outcomes.push('unknown')
+  return <span className="agent-job-history-legend" aria-hidden="true">
+    {outcomes.map(outcome => <span key={outcome}><i data-outcome={outcome} />{outcomeLabels[outcome]}</span>)}
+    {analytics.median !== undefined && <span><i className="agent-job-history-key-median" />Median</span>}
+    {analytics.band && <span><i className="agent-job-history-key-band" />IQR</span>}
+  </span>
+}
+
+interface ActiveBar { readonly index: number; readonly x: number; readonly width: number }
+
+function HistoryRunCard({ bar, at, id }: { readonly bar: JobHistoryBar; readonly at: ActiveBar; readonly id: string }) {
+  const share = at.width > 0 ? at.x / at.width : 0.5
+  const align = share < 0.2 ? 'start' : share > 0.8 ? 'end' : 'center'
+  const rows: [string, ReactNode][] = [
+    ['Started', bar.started || 'Unknown'],
+    ['Duration', bar.seconds === undefined ? (bar.outcome === 'running' ? 'In progress' : '—') : <>
+      {durationText(bar.seconds)}
+      {bar.delta !== undefined && <span data-tone={bar.delta > jobHistoryTrendWarning ? 'warning' : undefined}> ({formatHistoryDelta(bar.delta)} vs median)</span>}
+    </>],
+    ...(bar.invokedBy ? [['Invoked by', bar.invokedBy] as [string, ReactNode]] : []),
+    ...(bar.lastStep ? [['Last step', `Step ${bar.lastStep.id} (${bar.lastStep.name})`] as [string, ReactNode]] : [])
+  ]
+  return <div className="agent-job-history-card" role="tooltip" id={id} data-align={align} style={{ left: `${Math.round(at.x)}px` }}>
+    <div className="agent-job-history-card-head">
+      <span>{bar.started || 'Run'}</span>
+      <span className="agent-job-history-card-status" data-outcome={bar.outcome}>{bar.outcomeLabel}</span>
+    </div>
+    <dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    <p>Click or press Enter to inspect this run.</p>
+  </div>
+}
+
+/**
+ * Interactive outcome-colored duration bar chart drawn strictly through `ChartView` (canvas, max 1 draw/frame, theme
+ * `charts.*` tokens, pixel-column reduction for dense windows), keeping DOM strictly to a single focus/tooltip proxy.
+ */
+export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, selected, height = 104, label, onSelect }: {
+  readonly analytics: JobHistoryAnalytics
+  readonly selected?: HistoryRunKey
+  readonly height?: number
+  readonly label: string
+  readonly onSelect: (key: HistoryRunKey) => void
+}) {
   const { theme, live } = useWorkbench()
-  const rootRef = useRef<HTMLDivElement>(null), canvasRef = useRef<HTMLCanvasElement>(null), viewRef = useRef<ChartView | undefined>(undefined)
-  const ringRef = useRef<SparkRing | undefined>(undefined)
-  const { samples, top, label } = sparkSamples(runs, usual)
-  const shown = samples.length > 0
+  const { bars, top, median, band, axis } = analytics
+  const cardId = `agent-history-card-${useId()}`
+  const rootRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const viewRef = useRef<ChartView | undefined>(undefined)
+  const ringRef = useRef<HistoryBarRing | undefined>(undefined)
+  const selectRef = useRef(onSelect)
+  selectRef.current = onSelect
+
+  const [active, setActive] = useState<ActiveBar | undefined>(undefined)
+  const [keysId, setKeysId] = useState<string | undefined>(undefined)
+  const shown = bars.length > 0
+
+  const selectedKeyText = selected ? historyRunKeyText(selected) : undefined
+  const selectedIdx = useMemo(
+    () => selectedKeyText ? bars.findIndex(bar => bar.keyText === selectedKeyText) : -1,
+    [bars, selectedKeyText]
+  )
+
+  const dataSig = useMemo(
+    () => `${top}|${median ?? ''}|${band ? `${band[0]},${band[1]}` : ''}|${bars.map(b => `${b.keyText}:${b.seconds ?? ''}:${b.outcome}`).join(';')}`,
+    [bars, top, median, band]
+  )
+
+  const barsConfig = useMemo<ChartBarsConfig>(() => ({
+    ...(band ? { band } : {}),
+    ...(median !== undefined ? { median, medianLabel: `median ${durationText(median)}` } : {}),
+    ...(selectedIdx >= 0 ? { selectedIndex: selectedIdx } : {}),
+    ...(active ? { activeIndex: active.index } : {}),
+    xLabels: axis,
+    colorAt: index => outcomeChartColor[bars[index]?.outcome ?? 'succeeded'],
+    priorityAt: index => outcomePriority[bars[index]?.outcome ?? 'succeeded'],
+    stripedAt: index => bars[index]?.outcome === 'running',
+    patternAt: index => outcomePattern[bars[index]?.outcome ?? 'succeeded'],
+    revision: dataSig
+  }), [bars, band, median, selectedIdx, active, axis, dataSig])
+
+  useEffect(() => {
+    setActive(undefined)
+  }, [dataSig])
+
   useLayoutEffect(() => {
     if (!shown) return
     const view = new ChartView({
-      canvas: canvasRef.current!, root: rootRef.current!, ring: () => ringRef.current, title: label, series: sparkSeries,
-      scale: { unit: 'seconds', min: 0, max: top }, window: { spanMs: 1, end: 0 }, colors: theme.getSnapshot().active.colors, current: false,
-      variant: 'sparkline', labels: 'none', surface: 'editor.background', page: live.page
+      canvas: canvasRef.current!,
+      root: rootRef.current!,
+      ring: () => ringRef.current,
+      title: label,
+      series: durationBarSeries,
+      scale: { unit: 'seconds', min: 0, max: top },
+      window: { spanMs: Math.max(1, bars.length - 1), end: Math.max(0, bars.length - 1) },
+      colors: theme.getSnapshot().active.colors,
+      current: false,
+      variant: 'bars',
+      bars: barsConfig,
+      labels: 'axes',
+      surface: 'editor.background',
+      page: live.page
     })
     viewRef.current = view
+    setKeysId(view.keysId)
     const themed = theme.subscribe(() => view.setTheme(theme.getSnapshot().active.colors))
-    return () => { themed(); view.dispose(); viewRef.current = undefined }
-    // The view is made once while the sparkline shows (its first title and scale); the effect below hands it each change.
+    return () => { themed(); view.dispose(); viewRef.current = undefined; setKeysId(undefined) }
+    // The ChartView instance stays alive while the chart shows; the effects below update ring/scale/overlays in place.
   }, [shown, theme, live])
-  // What the runs draw, so a render that changed none of it leaves the chart alone.
-  const drawn = `${label}|${top}|${samples.map(sample => sample.values.join(',')).join(';')}`
+
   useLayoutEffect(() => {
     const view = viewRef.current
-    if (!view) return
-    const ring = ringRef.current ?? (ringRef.current = new SparkRing(jobHistoryLimits.sparkRuns, sparkSeries.length))
-    ring.replace(samples)
-    const last = samples.at(-1)?.time ?? 0
+    if (!view || !shown) return
+    const ring = ringRef.current ?? (ringRef.current = new HistoryBarRing(jobHistoryLimits.maxRuns))
+    ring.replace(bars)
+    const last = Math.max(0, bars.length - 1)
     view.setTitle(label)
-    view.setSeries(sparkSeries, { unit: 'seconds', min: 0, max: top })
+    view.setSeries(durationBarSeries, { unit: 'seconds', min: 0, max: top })
     view.setWindow({ spanMs: Math.max(1, last), end: last })
+    view.setBars(barsConfig)
     view.ringChanged()
-  }, [drawn, shown])
+  }, [dataSig, label, shown, theme, live])
+
+  useLayoutEffect(() => {
+    const view = viewRef.current
+    if (!view || !shown) return
+    view.setBars(barsConfig)
+  }, [barsConfig, shown, theme, live])
+
+  const focusBar = useCallback((index: number) => {
+    const clamped = Math.max(0, Math.min(bars.length - 1, index))
+    const bar = bars[clamped]
+    if (!bar) return
+    const pos = viewRef.current?.barCenter(clamped) ?? { x: 0, width: 0 }
+    setActive({ index: clamped, x: pos.x, width: pos.width })
+    viewRef.current?.announce(bar.label)
+  }, [bars])
+
+  const handlePointerMove = useCallback((event: PointerEvent<HTMLCanvasElement>) => {
+    const hit = viewRef.current?.barAtClientX(event.clientX)
+    if (!hit) { setActive(undefined); return }
+    setActive(prev => prev && prev.index === hit.index && Math.round(prev.x) === Math.round(hit.x) ? prev : hit)
+  }, [])
+
+  const handleClick = useCallback((event: MouseEvent<HTMLCanvasElement>) => {
+    const hit = viewRef.current?.barAtClientX(event.clientX)
+    if (hit) {
+      const bar = bars[hit.index]
+      if (!bar) return
+      setActive(hit)
+      viewRef.current?.announce(bar.label)
+      selectRef.current(bar.key)
+      return
+    }
+    // Only fall back to active index for keyboard-synthesized clicks (detail === 0), never pointer clicks outside plot bars.
+    if (event.detail === 0 && active !== undefined) {
+      const bar = bars[active.index]
+      if (bar) selectRef.current(bar.key)
+    }
+  }, [bars, active])
+
+  const handleKeyDown = useCallback((event: KeyboardEvent<HTMLCanvasElement>) => {
+    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || bars.length === 0) return
+    if (event.key === 'Escape') {
+      if (!active) return
+      event.preventDefault()
+      event.stopPropagation()
+      setActive(undefined)
+      return
+    }
+    const current = active?.index ?? (selectedIdx >= 0 ? selectedIdx : bars.length - 1)
+    if (event.key === 'Enter' || event.key === ' ') {
+      const bar = bars[current]
+      if (!bar) return
+      event.preventDefault()
+      event.stopPropagation()
+      selectRef.current(bar.key)
+      return
+    }
+    const next = event.key === 'ArrowLeft' ? current - 1
+      : event.key === 'ArrowRight' ? current + 1
+      : event.key === 'Home' ? 0
+      : event.key === 'End' ? bars.length - 1
+      : undefined
+    if (next === undefined) return
+    // Always consume navigation keys on the focused chart even at boundary indices so they do not scroll the page.
+    event.preventDefault()
+    event.stopPropagation()
+    if (next >= 0 && next < bars.length) focusBar(next)
+  }, [bars, active, selectedIdx, focusBar])
+
   if (!shown) return null
-  // One image named by the summary (its children, ChartView's canvas among them, are presentational), which the pointer shows too: a
-  // sparkline has no crosshair, and each run's start, outcome and duration are in the list beside it.
-  return <div ref={rootRef} className="live-chart agent-job-history-spark" data-variant="sparkline" role="img" aria-label={label} title={label}><canvas ref={canvasRef} className="live-chart-canvas" /></div>
-}
+  const card = active ? bars[active.index] : undefined
+  const describedBy = [keysId, card ? cardId : undefined].filter(Boolean).join(' ') || undefined
+
+  return <div className="agent-job-history-chart" role="group" aria-label={label} style={{ height: `${height}px` }}>
+    <div ref={rootRef} className="live-chart agent-job-history-canvas-wrap">
+      <canvas
+        ref={canvasRef}
+        className="live-chart-canvas agent-job-history-canvas"
+        tabIndex={0}
+        aria-roledescription="chart"
+        aria-describedby={describedBy}
+        onPointerMove={handlePointerMove}
+        onPointerLeave={() => setActive(undefined)}
+        onClick={handleClick}
+        onFocus={() => focusBar(active?.index ?? (selectedIdx >= 0 ? selectedIdx : bars.length - 1))}
+        onBlur={() => setActive(undefined)}
+        onKeyDown={handleKeyDown}
+      />
+      {card && active && <HistoryRunCard key={card.keyText} bar={card} at={active} id={cardId} />}
+    </div>
+  </div>
+})
+
+export const HistoryRunRow = memo(function HistoryRunRow({ run, selected, onSelect, onRender }: {
+  readonly run: JobHistoryRun
+  readonly selected: boolean
+  readonly onSelect: (key: HistoryRunKey) => void
+  readonly onRender?: () => void
+}) {
+  onRender?.()
+  const by = invokedBy(run.message), last = lastStepOf(run.message)
+  return <li>
+    <button type="button" aria-pressed={selected} onClick={() => onSelect(run.key)}
+      aria-label={`${run.started}, ${runSummary(run)}${run.duration ? `, ${run.duration}` : ''}`}>
+      <Icon name={runGlyph(run)} /><span className="agent-job-history-run-when">{runIsInProgress(run) ? `${run.started} · in progress` : run.started}</span>
+      <span className="agent-job-history-run-tag mono">{run.duration}</span>
+      <span className="agent-job-history-run-note">{runSummary(run)}{by ? ` · ${by}` : last && run.tone !== 'error' ? ` · last step ${last.id}` : ''}</span>
+    </button>
+  </li>
+})
 
 /** The running job's view: this run against the usual time, each step's state, and Stop. */
 function RunningView({ state, model, rows, known, usual, service }: {
@@ -207,7 +482,14 @@ function RunningView({ state, model, rows, known, usual, service }: {
   </div>
 }
 
-/** The selected run: when and how long, who started it, its outcome, its steps, and the chosen step's whole message. */
+/** Formats a step delta in seconds (`+14 s`, `−5 s`, or `0 s`). */
+function stepDeltaText(deltaSeconds: number): string {
+  if (deltaSeconds === 0) return '0 s'
+  const sign = deltaSeconds > 0 ? '+' : '−'
+  return `${sign}${durationWords(Math.abs(deltaSeconds))}`
+}
+
+/** The selected run: summary, per-step duration breakdown bars & table, and the chosen step's whole message. */
 function RunDetail({ state, model, run, service }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly run: JobHistoryRun; readonly service: JobDocumentService }) {
   const history = service.history
   const { agentRuns, documents, commands } = useWorkbench()
@@ -224,7 +506,7 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
   const view = history.get(state.id)!
   // Rows read for another run (the one picked before) never describe this one.
   const rows = view.stepsFor === historyRunKeyText(run.key) ? view.steps : []
-  const steps = rows.filter(step => step.stepId > 0)
+  const breakdown = useMemo(() => computeStepBreakdown(rows, view.usual), [rows, view.usual])
   const outcomeRow = rows.find(step => step.stepId === 0)
   const openReason = !connection || !valid() ? 'Connect to the server first.'
     : !outcomeRow && !runIsInProgress(run) ? 'A recorded outcome or a run in progress is required.' : undefined
@@ -234,6 +516,8 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
   const text = history.messageText(state.id)
   // Edit and Start at step act on the job as it is now: the step with the name history recorded, which a reorder may have moved.
   const current = chosen ? model.steps.find(step => step.name === chosen.name) : undefined
+  const hasSsisLink = breakdown.items.some(item => item.ssisExecutionId !== undefined)
+
   return <div className="agent-job-history-detail" role="group" aria-label={`Run of ${run.started}`}>
     <div className="agent-job-history-detail-top">
       <div className="agent-job-history-detail-head">
@@ -254,22 +538,51 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
         </div>
       </div>
       <p className="agent-job-history-outcome" data-tone={run.tone || undefined}>{outcomeRow?.message || run.message || run.outcome}</p>
-      {view.stepsFor === historyRunKeyText(run.key) ? steps.length > 0 && <div className="agent-job-history-steps-wrap"><table className="agent-table agent-job-history-steps" aria-label="Steps of the selected run">
-        <thead><tr><th scope="col">Step</th><th scope="col">Outcome</th><th scope="col" className="num">Duration</th><th scope="col" className="num">Retries</th><th scope="col">Details</th></tr></thead>
-        <tbody>{steps.map(step => {
-          const execution = ssisExecutionId(step.message)
-          return <tr key={step.instance} aria-selected={step.instance === view.step}>
-            <td><button type="button" className="link-button" aria-pressed={step.instance === view.step} onClick={() => history.selectStep(state.id, step.instance)}>{step.stepId} · {step.name}</button></td>
-            <td><StatusPill tone={runTone(step.tone)} label={step.outcome} size="small" /></td>
-            <td className="mono num">{step.duration}</td>
-            <td className="mono num">{step.retries}</td>
-            <td>{execution !== undefined && <button type="button" className="link-button" disabled={!history.canOpenSsisExecution(state.id)} title={jobHistoryCopy.ssisHint}
-              onClick={() => history.openSsisExecution(state.id, execution)}><Icon name="link" />SSIS execution {execution}</button>}</td>
-          </tr>
-        })}</tbody>
-      </table></div> : <Skeleton rows={2} label="Reading the run's steps" />}
+      {view.stepsFor === historyRunKeyText(run.key) ? breakdown.items.length > 0 && <div className="agent-job-history-steps-wrap">
+        <div className="agent-step-breakdown-head">
+          <strong>Per-step duration breakdown</strong>
+          <span className="field-note mono">
+            {breakdown.items.length} {breakdown.items.length === 1 ? 'step' : 'steps'} · total {durationText(breakdown.totalSeconds)}
+            {breakdown.slowest ? ` · slowest: step ${breakdown.slowest.step.stepId} (${formatHistoryPercent(breakdown.slowest.share)})` : ''}
+          </span>
+        </div>
+        <table className="agent-table agent-job-history-steps" aria-label="Steps of the selected run">
+          <thead>
+            <tr>
+              <th scope="col">Step</th>
+              <th scope="col">Outcome</th>
+              <th scope="col">Breakdown</th>
+              <th scope="col" className="num">Duration</th>
+              <th scope="col" className="num">vs Usual</th>
+              <th scope="col" className="num">Retries</th>
+              {hasSsisLink && <th scope="col">Details</th>}
+            </tr>
+          </thead>
+          <tbody>{breakdown.items.map(item => {
+            const { step } = item
+            const barTitle = `${step.name}: ${step.duration || '—'}${breakdown.totalSeconds > 0 ? ` (${formatHistoryPercent(item.share)} of run)` : ''}${item.usualSeconds !== undefined ? ` · usual ${durationText(item.usualSeconds)}` : ''}`
+            return <tr key={step.instance} aria-selected={step.instance === view.step}>
+              <td><button type="button" className="link-button" aria-pressed={step.instance === view.step} onClick={() => history.selectStep(state.id, step.instance)}>{step.stepId} · {step.name}</button></td>
+              <td><StatusPill tone={runTone(step.tone)} label={step.outcome} size="small" /></td>
+              <td className="agent-step-track-cell">
+                <div className="agent-step-track" title={barTitle} aria-hidden="true">
+                  <i data-outcome={item.outcome} style={{ width: `${Math.max(item.barWidth > 0 ? 3 : 0, item.barWidth * 100).toFixed(1)}%` }} />
+                  {item.usualAt !== undefined && <b style={{ left: `${(item.usualAt * 100).toFixed(1)}%` }} />}
+                </div>
+              </td>
+              <td className="mono num">{step.duration}</td>
+              <td className="mono num agent-step-delta" data-tone={item.slower ? 'warning' : undefined}>
+                {item.deltaSeconds !== undefined ? stepDeltaText(item.deltaSeconds) : '—'}
+              </td>
+              <td className="mono num">{step.retries}</td>
+              {hasSsisLink && <td>{item.ssisExecutionId !== undefined && <button type="button" className="link-button" disabled={!history.canOpenSsisExecution(state.id)} title={jobHistoryCopy.ssisHint}
+                onClick={() => history.openSsisExecution(state.id, item.ssisExecutionId!)}><Icon name="link" />SSIS execution {item.ssisExecutionId}</button>}</td>}
+            </tr>
+          })}</tbody>
+        </table>
+      </div> : <Skeleton rows={2} label="Reading the run's steps" />}
       {rows.length > 0 && view.stepsCut && <p className="field-note">{jobHistoryCopy.stepsCut(rows.length)}</p>}
-      {steps.some(step => ssisExecutionId(step.message) !== undefined) && <p className="field-note">{jobHistoryCopy.ssisHint}</p>}
+      {hasSsisLink && <p className="field-note">{jobHistoryCopy.ssisHint}</p>}
     </div>
     {chosen && <section className="agent-job-history-message" aria-label={`Step ${chosen.stepId} message`}>
       <div className="agent-job-history-message-head">
@@ -285,8 +598,19 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
   </div>
 }
 
-/** The History section: opens its live view when it first shows, then draws what the view read. */
-export default function JobHistory({ state, model, service }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly service: JobDocumentService }) {
+const windowSegments = jobHistoryWindows.map(value => ({
+  value: String(value),
+  label: value === 'all' ? 'All runs' : String(value)
+}))
+const railPageSize = 200
+
+/** The History section: opens its live view when it first shows, then draws Run History analytics + run inspector. */
+export default function JobHistory({ state, model, service, onRowRender }: {
+  readonly state: JobDocumentState
+  readonly model: AgentJobDocumentModel
+  readonly service: JobDocumentService
+  readonly onRowRender?: () => void
+}) {
   const { logViewer, commands, documents: tabs } = useWorkbench()
   const history = service.history
   const view = useServiceSelector(history, snap => snap.documents[state.id])
@@ -295,38 +619,87 @@ export default function JobHistory({ state, model, service }: { readonly state: 
   const handle = history.handle(state.id)
   // Re-render on live handle updates only when the stream failure/end state changes, not on every periodic tick.
   useServiceSelector(handle ?? noLiveStore, liveEndKey)
+
+  const windowValue: JobHistoryWindow = view?.window ?? 50
+  const analyticsSource = view?.spark.length ? view.spark : (view?.runs ?? [])
+  const analytics = useMemo(() => computeJobHistoryAnalytics(analyticsSource, windowValue), [analyticsSource, windowValue])
+  const visibleRuns = useMemo(() => view ? sliceHistoryWindow(view.runs, windowValue) : [], [view, windowValue])
+  const railKey = `${state.id}:${jobId ?? ''}:${windowValue}:${view?.failedOnly ? 1 : 0}`
+  const [railState, setRailState] = useState<{ readonly key: string; readonly limit: number }>(() => ({ key: railKey, limit: railPageSize }))
+  useEffect(() => {
+    setRailState(prev => prev.key === railKey ? prev : { key: railKey, limit: railPageSize })
+  }, [railKey])
+  const baseRailLimit = railState.key === railKey ? railState.limit : railPageSize
+  const selectedIndex = view?.selected ? visibleRuns.findIndex(run => sameRun(run.key, view.selected)) : -1
+  const effectiveRailLimit = selectedIndex >= baseRailLimit ? Math.ceil((selectedIndex + 1) / railPageSize) * railPageSize : baseRailLimit
+  const railRuns = useMemo(() => visibleRuns.length > effectiveRailLimit ? visibleRuns.slice(0, effectiveRailLimit) : visibleRuns, [visibleRuns, effectiveRailLimit])
+  const railHasMore = visibleRuns.length > railRuns.length
+  const handleSelectRun = useCallback((key: HistoryRunKey) => history.selectRun(state.id, key), [history, state.id])
+  const handleSelectRunFromChart = useCallback((key: HistoryRunKey) => history.selectRunFromChart(state.id, key), [history, state.id])
+
   if (!jobId) return null
   if (!history.available()) return <p className="field-note">History is not available here.</p>
   const ended = history.ended(state.id)
   const running = !!state.live?.running
-  const selected = view?.runs.find(run => sameRun(run.key, view.selected))
-  const spanned = view ? Math.min(jobHistoryLimits.sparkRuns, view.spark.filter(run => run.seconds !== undefined && !runIsInProgress(run)).length) : 0
+  const selected = visibleRuns.find(run => sameRun(run.key, view?.selected)) ?? view?.runs.find(run => sameRun(run.key, view?.selected))
   const { rows: runningRows, known: runningKnown } = history.running(state.id, state.live?.step)
   const openViewer = () => {
     const connectionId = tabs.get(state.id)?.connectionId
     try { if (connectionId) logViewer.open(connectionId, { jobs: [jobId] }) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Log File Viewer could not open.') }
   }
   const filterLabelId = `agent-job-history-${state.id}-filter`
+  const windowLabelId = `agent-job-history-${state.id}-window`
+  const hiddenCount = view ? view.runs.length - visibleRuns.length : 0
+  const analyticsCapped = !!(view?.sparkMore || (!view?.failedOnly && view?.more))
+  const runCountLabel = analytics.totalRuns === 0
+    ? 'No runs recorded'
+    : windowValue === 'all'
+      ? `${analyticsCapped ? 'Newest' : 'All'} ${analytics.totalRuns.toLocaleString('en-US')} ${analytics.totalRuns === 1 ? 'run' : 'runs'}`
+      : `Last ${analytics.totalRuns.toLocaleString('en-US')} ${analytics.totalRuns === 1 ? 'run' : 'runs'}`
+  const failedSampleNote = view?.failedOnly && view.sparkSampledAt !== undefined
+    ? ` · from All at ${formatClock(view.sparkSampledAt)}${view.sparkHasNewerFailure ? ' (newer failure in list)' : ''}`
+    : ''
+
   return <div className="agent-job-history agent-job-history-fill" data-agent-job-history={state.id}>
     {running && <RunningView state={state} model={model} rows={runningRows} known={runningKnown} usual={view?.usual} service={service} />}
     {ended && <InlineError message={ended.message} code={ended.code} context={`History of ${model.job!.name} on ${state.server}`} actions={ended.code === 'PERMISSION_DENIED' ? [] : [{ label: 'Retry', run: () => history.refresh(state.id) }]} />}
     {!view?.loaded ? !ended && (history.connected(state.id) ? <Skeleton rows={3} label="Reading the job's history" /> : <p className="field-note">{jobHistoryCopy.disconnected}</p>) : <>
-      <div className="agent-job-history-topbar">
-        <div className="agent-job-history-summary">
-          <Sparkline runs={view.spark} usual={view.usual?.job} />
-          <div className="agent-job-history-summary-text">
-            <strong>{spanned ? `Duration · last ${spanned} ${spanned === 1 ? 'run' : 'runs'}` : 'Duration'}</strong>
-            <span className="field-note">{view.usual?.job !== undefined ? `usual ${durationWords(view.usual.job)}` : 'no usual time yet: no successful run'}</span>
+      <section className="agent-job-history-analytics" aria-label="Run history analytics">
+        <div className="agent-job-history-head">
+          <div className="agent-job-history-title-group">
+            <h3 className="agent-job-history-title">Run history</h3>
+            <span className="agent-job-history-sub">{runCountLabel}{failedSampleNote}</span>
+            <AgentHistoryLegend analytics={analytics} />
+          </div>
+          <div className="agent-job-history-controls">
+            <span id={windowLabelId} className="visually-hidden">Run history window</span>
+            <Segmented
+              id={`agent-job-history-${state.id}-window-seg`}
+              labelledBy={windowLabelId}
+              segments={windowSegments}
+              value={String(windowValue)}
+              onChange={next => history.setWindow(state.id, next === 'all' ? 'all' : Number(next) as 20 | 50 | 100)}
+            />
+            <span id={filterLabelId} className="visually-hidden">Runs to list</span>
+            <Segmented
+              id={`agent-job-history-${state.id}-runs`}
+              labelledBy={filterLabelId}
+              segments={[{ value: 'all', label: 'All' }, { value: 'failed', label: 'Failed' }]}
+              value={view.failedOnly ? 'failed' : 'all'}
+              onChange={next => history.setFailedOnly(state.id, next === 'failed')}
+            />
+            <button type="button" className="link-button" onClick={openViewer}><Icon name="history" />{jobHistoryCopy.logViewer}</button>
           </div>
         </div>
-        <div className="agent-job-history-controls">
-          <span id={filterLabelId} className="visually-hidden">Runs to list</span>
-          <Segmented id={`agent-job-history-${state.id}-runs`} labelledBy={filterLabelId}
-            segments={[{ value: 'all', label: 'All' }, { value: 'failed', label: 'Failed' }]}
-            value={view.failedOnly ? 'failed' : 'all'} onChange={next => history.setFailedOnly(state.id, next === 'failed')} />
-          <button type="button" className="link-button" onClick={openViewer}><Icon name="history" />{jobHistoryCopy.logViewer}</button>
-        </div>
-      </div>
+        <AgentHistoryTiles analytics={analytics} />
+        <AgentHistoryChart
+          analytics={analytics}
+          selected={view.selected}
+          height={104}
+          label={`Duration of the last ${analytics.totalRuns} runs of ${model.job!.name}`}
+          onSelect={handleSelectRunFromChart}
+        />
+      </section>
       <ResizableSplit
         className="agent-job-history-split"
         railClassName="agent-job-history-rail"
@@ -340,19 +713,29 @@ export default function JobHistory({ state, model, service }: { readonly state: 
         label="Resize history runs list"
         railLabel="Runs"
         rail={<>
-          {view.runs.length === 0 ? !ended && (view.filtering ? <Skeleton rows={3} label="Reading failed runs" /> : <p className="field-note agent-job-history-empty">{view.failedOnly ? jobHistoryCopy.noneFailed : jobHistoryCopy.none}</p>)
-            : <ul className="agent-job-history-runs" aria-label="Runs">{view.runs.map(run => {
-              const by = invokedBy(run.message), last = lastStepOf(run.message)
-              return <li key={historyRunKeyText(run.key)}>
-                <button type="button" aria-pressed={sameRun(run.key, view.selected)} onClick={() => history.selectRun(state.id, run.key)}
-                  aria-label={`${run.started}, ${runSummary(run)}${run.duration ? `, ${run.duration}` : ''}`}>
-                  <Icon name={runGlyph(run)} /><span className="agent-job-history-run-when">{runIsInProgress(run) ? `${run.started} · in progress` : run.started}</span>
-                  <span className="agent-job-history-run-tag mono">{run.duration}</span>
-                  <span className="agent-job-history-run-note">{runSummary(run)}{by ? ` · ${by}` : last && run.tone !== 'error' ? ` · last step ${last.id}` : ''}</span>
-                </button>
-              </li>
-            })}</ul>}
-          {view.more && !view.filtering && view.runs.length > 0 && <p className="field-note agent-job-history-more">Showing the newest {view.runs.length} runs.</p>}
+          {visibleRuns.length === 0 ? !ended && (view.filtering ? <Skeleton rows={3} label="Reading failed runs" /> : <p className="field-note agent-job-history-empty">{view.failedOnly ? jobHistoryCopy.noneFailed : jobHistoryCopy.none}</p>)
+            : <ul className="agent-job-history-runs" aria-label="Runs">{railRuns.map(run => (
+              <HistoryRunRow
+                key={historyRunKeyText(run.key)}
+                run={run}
+                selected={sameRun(run.key, view.selected)}
+                onSelect={handleSelectRun}
+                onRender={onRowRender}
+              />
+            ))}</ul>}
+          {railHasMore && !view.filtering && (
+            <p className="field-note agent-job-history-more">
+              Showing {railRuns.length.toLocaleString('en-US')} of {visibleRuns.length.toLocaleString('en-US')} runs.{' '}
+              <button type="button" className="link-button" onClick={() => setRailState({ key: railKey, limit: effectiveRailLimit + railPageSize })}>
+                Show more
+              </button>
+            </p>
+          )}
+          {!railHasMore && (view.more || hiddenCount > 0) && !view.filtering && visibleRuns.length > 0 && (
+            <p className="field-note agent-job-history-more">
+              Showing the newest {visibleRuns.length.toLocaleString('en-US')} runs.
+            </p>
+          )}
         </>}
       >
         {selected ? <RunDetail state={state} model={model} run={selected} service={service} /> : <p className="field-note agent-job-history-empty">Choose a run to inspect its steps and message.</p>}

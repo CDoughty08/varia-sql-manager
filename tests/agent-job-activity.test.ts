@@ -240,6 +240,8 @@ describe('Job Activity Monitor', () => {
     handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 0, effectiveIntervalMs: 5000, resorted: true, tables: [] }] })
     expect(jobActivity.get(id)?.lastRunPending).toBe(true)
     handle().deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] })
+    expect(jobActivity.get(id)?.lastRunPending).toBe(true)
+    handle().deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, tables: [{ table: 1, descriptor: {} as never, revision: 1 }] }] })
     expect(jobActivity.get(id)?.lastRunPending).toBe(false)
     // The list failing whole (Agent XPs off) reads no last run: no longer reading.
     jobActivity.toggleExpanded(id, { id: backup, name: 'Backup' })
@@ -776,8 +778,10 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     const moreMenu = document.body.querySelector<HTMLElement>('[role="menu"][aria-label="More actions"]')!
     expect(moreMenu).not.toBeNull()
     const menuItems = Array.from(moreMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
-    expect(menuItems.map(item => item.textContent)).toEqual(['Change owner…', 'Attach schedule…', 'Change category…', 'View history', 'Create Job Like This…'])
+    expect(menuItems.map(item => item.textContent)).toEqual(['Change owner…', 'Attach schedule…', 'Change category…', 'View history', 'Create Job Like This…', 'Compare Job…', 'Copy Job to Server…'])
     expect(menuItems[4]!.disabled).toBe(true)
+    expect(menuItems[5]!.disabled).toBe(true)
+    expect(menuItems[6]!.disabled).toBe(true)
     await act(async () => { moreMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(document.body.querySelector('[role="menu"][aria-label="More actions"]')).toBeNull()
 
@@ -808,7 +812,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     handle.tables.set('agent.jobs.list:1', lastRunTable as never)
     await act(async () => {
       lastRunTrigger.click()
-      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 1, 0, 0, 0] }] } as never)
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 1, 0, 0, 0], tables: [{ table: 1, revision: 1 }] }] } as never)
       await settled()
     })
     const lastRunSection = host.querySelector('section.agent-last-run')!
@@ -904,7 +908,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     })) as never)
     await act(async () => {
       fixture.jobActivity.toggleExpanded(id, { id: nightly, name: 'Nightly' })
-      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0], tables: [{ table: 1, revision: 1 }] }] } as never)
       await settled()
     })
     expect(host.querySelector('[role="region"][aria-label="Step message preview"]')!.textContent).toContain('Nightly step 1 message.')
@@ -914,14 +918,17 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     const backupWindowPromise = new Promise(resolve => { resolveBackupWindow = resolve })
     await act(async () => {
       fixture.jobActivity.toggleExpanded(id, { id: backup, name: 'Backup' })
+      // A metrics-only update leaves Nightly's cached table in the handle.
+      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
       await settled()
     })
     expect(fixture.jobActivity.get(id)?.lastRunPending).toBe(true)
+    expect(host.querySelector('section.agent-last-run')!.textContent).not.toContain('Nightly step 1 message.')
     expect(host.querySelector('section.agent-last-run')!.textContent).toContain('Reading the last run…')
 
     handle.tables.set('agent.jobs.list:1', makeLastRunTable(2, () => backupWindowPromise) as never)
     await act(async () => {
-      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
+      handle.deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0], tables: [{ table: 1, revision: 2 }] }] } as never)
       await settled()
     })
     const previewBeforeResolve = host.querySelector('[role="region"][aria-label="Step message preview"]')!

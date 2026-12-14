@@ -33,6 +33,8 @@ export class FakeContext {
   set strokeStyle(value: string) { this.strokeValue = value; this.styles.push(value) }
   setTransform(): void { this.calls++ }
   clearRect(): void { this.calls++ }
+  fillRect(): void { this.calls++; this.fills.push({ style: this.fillValue, alpha: this.globalAlpha, vertices: 4 }) }
+  strokeRect(): void { this.calls++; this.strokes.push({ style: this.strokeValue, vertices: 4, moves: 1, dash: this.dash, width: this.lineWidth, points: [] }) }
   setLineDash(dash: number[]): void { this.calls++; this.dash = [...dash] }
   beginPath(): void { this.calls++; this.path = []; this.moves = 0; this.count = 0 }
   moveTo(x: number, y: number): void { this.calls++; this.count++; this.moves++; if (this.keepPoints) this.path.push([x, y]) }

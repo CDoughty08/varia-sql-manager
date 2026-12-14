@@ -5111,7 +5111,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-job-history { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-job-history-head { display: flex; align-items: baseline; gap: var(--varia-space-2); font-size: var(--varia-size-sm); }
 .agent-job-history-head > :last-child { margin-left: auto; }
-.agent-job-history-spark { height: 40px; max-width: 360px; }
 .agent-job-history-filter { display: inline-flex; border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); overflow: hidden; }
 .agent-job-history-filter > button { padding: 0 var(--varia-space-2); border: 0; border-radius: 0; background: none; font-size: var(--varia-size-xs); }
 .agent-job-history-filter > button[aria-checked="true"] { transition: none; background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
@@ -5459,9 +5458,13 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-run-section-toggle:hover > span { text-decoration: underline; }
 .ssis-run-section-folded { flex: 1; min-width: 0; overflow: hidden; color: var(--varia-descriptionForeground); text-overflow: ellipsis; white-space: nowrap; }
 .ssis-run-section-tool { margin-left: auto; }
+.ssis-run-section-tools { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-1); margin-left: auto; }
+.ssis-run-section-tools > .ssis-tool { padding: var(--varia-space-1) var(--varia-space-2); }
+.ssis-run-history .ssis-history-chart { margin-top: var(--varia-space-1); }
 .ssis-run-section[data-expanded] > .ssis-run-section-head { margin-bottom: var(--varia-space-1); }
 /* The Task column takes what its names need up to almost half the width; a longer name ends in an ellipsis. */
 .ssis-run-summary .ssis-timeline { grid-template-columns: fit-content(45%) minmax(200px, 1fr) max-content max-content; }
+.ssis-run-summary .ssis-timeline.has-studio-col { grid-template-columns: fit-content(42%) minmax(180px, 1fr) max-content max-content max-content; }
 .ssis-run-summary .ssis-task-cell { overflow: hidden; }
 .ssis-timeline-more { margin-top: var(--varia-space-1); padding: 0; border: 0; background: none; color: var(--varia-list-highlightForeground); font: inherit; font-size: var(--varia-size-sm); cursor: pointer; }
 .ssis-timeline-more:hover { text-decoration: underline; }
@@ -5575,6 +5578,21 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-history-this[data-beside] { top: 0; right: calc(100% + 4px); bottom: auto; }
 .ssis-history-median[data-start] > span { right: auto; left: 0; }
 .ssis-timeline { display: grid; grid-template-columns: minmax(140px, max-content) minmax(160px, 1fr) max-content max-content; column-gap: var(--varia-space-3); row-gap: 1px; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-timeline.has-studio-col { grid-template-columns: minmax(140px, max-content) minmax(160px, 1fr) max-content max-content max-content; }
+.ssis-timeline-studio-head { text-align: center; }
+.ssis-task-studio { display: flex; align-items: center; justify-content: center; }
+.ssis-task-studio-btn { display: inline-flex; align-items: center; justify-content: center; padding: 0 var(--varia-space-1); height: 16px; border: none; background: transparent; color: var(--varia-descriptionForeground); }
+.ssis-task-studio-btn:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.ssis-history-compare-controls { flex: 1 0 100%; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); height: 30px; padding: 3px 0; min-width: 0; overflow: visible; }
+.ssis-history-compare-controls > .ssis-tool { flex: none; height: 24px; padding: 0 var(--varia-space-2); line-height: 22px; white-space: nowrap; }
+.ssis-history-compare-pick { min-width: 108px; justify-content: center; }
+.ssis-history-compare-controls > .ssis-history-compare-run { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.ssis-history-compare-run-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-history-compare-clear.is-hidden { visibility: hidden; pointer-events: none; }
+.ssis-history-compare-hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.ssis-history-compare-hint.is-hidden { visibility: hidden; }
+.ssis-history-bar[data-compare-selected="left"] { outline: 2px solid var(--varia-list-highlightForeground); outline-offset: 1px; }
+.ssis-history-bar[data-compare-selected="right"] { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; }
 .ssis-timeline-head, .ssis-timeline-row { display: contents; }
 .ssis-timeline-head > span { color: var(--varia-descriptionForeground); padding-bottom: var(--varia-space-1); }
 .ssis-timeline-head > span:nth-child(n+3), .ssis-task-duration, .ssis-task-delta { text-align: right; font-variant-numeric: tabular-nums; }
@@ -5597,6 +5615,92 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-interval-select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); }
 .ssis-run-dataflows { display: flex; flex-direction: column; min-width: 0; }
 .ssis-run-dataflows > .ssis-fill-grid { flex: 1; }
+
+/* SSISDB Execution Comparison document (QOL-22) */
+.ssis-compare-page { overflow-y: auto; }
+.ssis-compare-doc { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-1) 0 var(--varia-space-3); min-width: 0; }
+.ssis-cmp-header-strip { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); }
+.ssis-cmp-header-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.ssis-cmp-identity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); min-width: 0; }
+.ssis-cmp-title { margin: 0; display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); }
+.ssis-cmp-path { font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-cmp-toolbar { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
+.ssis-cmp-studio-primary { border-color: var(--varia-focusBorder); color: var(--varia-list-highlightForeground); font-weight: 500; }
+.ssis-cmp-sides { display: grid; grid-template-columns: minmax(0, 1fr) minmax(190px, auto) minmax(0, 1fr); gap: var(--varia-space-3); align-items: stretch; }
+@media (max-width: 960px) { .ssis-cmp-sides { grid-template-columns: minmax(0, 1fr); } }
+.ssis-cmp-side-card { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); min-width: 0; }
+.ssis-cmp-side-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
+.ssis-cmp-side-role { padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); text-transform: uppercase; letter-spacing: 0.03em; }
+.ssis-cmp-exec-link, .ssis-cmp-exec-id { font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-foreground); }
+.ssis-cmp-side-meta { display: flex; flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-3); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.ssis-cmp-side-meta strong { color: var(--varia-foreground); font-weight: 600; }
+.ssis-cmp-delta-hero { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); text-align: center; }
+.ssis-cmp-delta-hero[data-direction="regression"] { border-color: var(--varia-warningForeground); background: var(--varia-statusPill-warningBackground); }
+.ssis-cmp-delta-hero[data-direction="improvement"] { border-color: var(--varia-notificationsSuccessIcon-foreground); background: var(--varia-statusPill-successBackground); }
+.ssis-cmp-delta-hero-caption { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); text-transform: uppercase; letter-spacing: 0.04em; }
+.ssis-cmp-delta-hero-value { font-size: var(--varia-size-lg); line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--varia-foreground); }
+.ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-delta-hero-value,
+.ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-delta-hero-caption,
+.ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-mini-pill:not(.is-warning):not(.is-info) { color: var(--varia-statusPill-warningForeground); }
+.ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-delta-hero-value,
+.ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-delta-hero-caption,
+.ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-mini-pill:not(.is-warning):not(.is-info) { color: var(--varia-statusPill-successForeground); }
+.ssis-cmp-delta-hero-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--varia-space-1); }
+.ssis-cmp-mini-pill { padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.ssis-cmp-mini-pill.is-warning { border-color: var(--varia-warningForeground); color: var(--varia-warningForeground); }
+.ssis-cmp-mini-pill.is-info { border-color: var(--varia-focusBorder); color: var(--varia-list-highlightForeground); }
+
+.ssis-cmp-section { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-editor-background); min-width: 0; }
+.ssis-cmp-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.ssis-cmp-section-title-group { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--varia-space-2); }
+.ssis-cmp-section-title { margin: 0; font-size: var(--varia-size-md); font-weight: 600; color: var(--varia-foreground); }
+.ssis-cmp-section-count { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.ssis-cmp-section-controls { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-3); }
+.ssis-cmp-toggle { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
+.ssis-cmp-table-wrap { overflow-x: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
+.ssis-cmp-table { width: 100%; border-collapse: collapse; font-size: var(--varia-size-sm); }
+.ssis-cmp-table th { text-align: left; padding: var(--varia-space-1) var(--varia-space-2); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); background: var(--varia-editorWidget-background); border-bottom: 1px solid var(--varia-panel-border); white-space: nowrap; }
+.ssis-cmp-table td { padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); color: var(--varia-foreground); vertical-align: middle; }
+.ssis-cmp-table tbody tr:last-child td { border-bottom: none; }
+.ssis-cmp-table tbody tr:hover { background: var(--varia-list-hoverBackground); }
+.ssis-cmp-table .ssis-cmp-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ssis-cmp-badge { display: inline-flex; align-items: center; padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
+.ssis-cmp-badge.is-warning { border-color: var(--varia-warningForeground); color: var(--varia-warningForeground); }
+
+.ssis-cmp-task-name { max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ssis-cmp-task-title { font-weight: 500; }
+.ssis-cmp-runs-chip { margin-left: var(--varia-space-1); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.ssis-cmp-task-bars { min-width: 180px; width: 28%; }
+.ssis-cmp-bar-stack { display: flex; flex-direction: column; gap: 3px; }
+.ssis-cmp-bar-track { height: 7px; border-radius: var(--varia-radius-sm); background: var(--varia-editorWidget-background); overflow: hidden; }
+.ssis-cmp-bar { display: block; height: 100%; border-radius: var(--varia-radius-sm); }
+.ssis-cmp-bar.is-left { background: var(--varia-descriptionForeground); opacity: 0.55; }
+.ssis-cmp-bar.is-right { background: var(--varia-list-highlightForeground); }
+.ssis-cmp-bar.is-right.is-regression { background: var(--varia-warningForeground); }
+.ssis-cmp-bar.is-right.is-improvement { background: var(--varia-notificationsSuccessIcon-foreground); }
+.ssis-cmp-delta { font-weight: 600; }
+.ssis-cmp-delta[data-class="regression"] { color: var(--varia-warningForeground); }
+.ssis-cmp-delta[data-class="improvement"] { color: var(--varia-notificationsSuccessIcon-foreground); }
+.ssis-cmp-status-change { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-cmp-status-tag { display: inline-flex; align-items: center; padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); white-space: nowrap; }
+.ssis-cmp-status-tag[data-tone="error"] { border-color: var(--varia-errorForeground); color: var(--varia-errorForeground); }
+.ssis-cmp-status-tag[data-tone="warning"] { border-color: var(--varia-warningForeground); color: var(--varia-warningForeground); }
+.ssis-cmp-status-tag[data-tone="success"] { border-color: var(--varia-notificationsSuccessIcon-foreground); color: var(--varia-notificationsSuccessIcon-foreground); }
+.ssis-cmp-status-tag[data-tone="muted"] { color: var(--varia-descriptionForeground); }
+.ssis-cmp-action-col, .ssis-cmp-action-cell { width: 42px; text-align: center; }
+.ssis-cmp-studio-btn { padding: 0 var(--varia-space-1); height: 22px; }
+
+/* Floating SSISDB execution telemetry chip in SSIS Studio canvas (0px layout shift, clear of .ssis-canvas-hud-bl) */
+.ssis-ssisdb-overlay-chip { position: absolute; bottom: 50px; left: 10px; z-index: 8; display: inline-flex; align-items: center; gap: var(--varia-space-2); padding: 4px var(--varia-space-2) 4px var(--varia-space-3); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); background: var(--varia-editorWidget-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); box-shadow: var(--varia-shadow-glow) var(--varia-widget-shadow); pointer-events: auto; }
+.ssis-ssisdb-overlay-label { font-weight: 500; white-space: nowrap; }
+.ssis-ssisdb-overlay-action { padding: 1px var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; }
+.ssis-ssisdb-overlay-action:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.ssis-ssisdb-overlay-dismiss { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: none; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); cursor: pointer; }
+.ssis-ssisdb-overlay-dismiss:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+
+/* Open Package in SSIS Studio missing-package dialog */
+.ssis-studio-link-modal { width: 520px; max-width: calc(100vw - 32px); }
+.ssis-studio-link-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); margin-top: var(--varia-space-3); }
 
 /* Execute Package document tab */
 .ssis-exec-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); overflow: hidden; }
@@ -6231,7 +6335,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-history-fill .agent-job-history-running { flex: none; padding: var(--varia-space-2) var(--varia-space-4); max-height: 180px; overflow-y: auto; }
 .agent-job-history-fill .agent-job-history-topbar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-3); flex-wrap: wrap; padding: var(--varia-space-2) var(--varia-space-4); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .agent-job-history-fill .agent-job-history-summary { display: flex; align-items: center; gap: var(--varia-space-3); min-width: 0; }
-.agent-job-history-fill .agent-job-history-spark { width: 170px; height: 28px; flex: none; }
 .agent-job-history-fill .agent-job-history-summary-text { display: flex; flex-direction: column; gap: 1px; font-size: var(--varia-size-sm); }
 .agent-job-history-fill .agent-job-history-summary-text .field-note { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .agent-job-history-fill .agent-job-history-controls { display: flex; align-items: center; gap: var(--varia-space-3); flex-wrap: wrap; }
@@ -7039,7 +7142,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 .ssis-designer-headers { flex: none; display: flex; flex-direction: column; min-width: 0; }
 .ssis-designer-body { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
-.ssis-designer-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ssis-designer-stage { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 
 /* Categorized SSIS Toolbox sidebar */
 .ssis-toolbox { flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--varia-sideBar-background); }
@@ -14056,3 +14159,111 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 @media (forced-colors: active) {
   .qh-item.is-selected { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
 }
+
+/* === QOL-20: Agent Run History Analytics, Cross-Server Job Compare & Destination Preflight === */
+.agent-job-history-analytics { position: relative; z-index: 3; container-type: inline-size; container-name: agent-job-history-analytics; flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
+.agent-job-history-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; }
+.agent-job-history-title-group { display: flex; align-items: baseline; gap: var(--varia-space-2); flex-wrap: wrap; min-width: 0; }
+.agent-job-history-title { margin: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); }
+.agent-job-history-sub { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
+.agent-job-history-legend { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
+.agent-job-history-legend > span { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.agent-job-history-legend i { display: inline-block; width: 8px; height: 8px; border-radius: var(--varia-radius-sm); }
+.agent-job-history-legend i[data-outcome="succeeded"], .agent-step-track > i[data-outcome="succeeded"] { background: var(--varia-charts-blue); }
+.agent-job-history-legend i[data-outcome="failed"], .agent-step-track > i[data-outcome="failed"] { background: var(--varia-errorForeground); }
+.agent-job-history-legend i[data-outcome="retry"], .agent-step-track > i[data-outcome="retry"] { background: var(--varia-charts-orange); }
+.agent-job-history-legend i[data-outcome="canceled"], .agent-step-track > i[data-outcome="canceled"] { background: var(--varia-descriptionForeground); }
+.agent-job-history-legend i[data-outcome="running"], .agent-step-track > i[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-charts-yellow) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-charts-yellow); }
+.agent-job-history-legend i[data-outcome="unknown"], .agent-step-track > i[data-outcome="unknown"] { background: var(--varia-charts-purple); }
+.agent-job-history-legend .agent-job-history-key-median { width: 12px; height: 0; border-top: 1px dashed var(--varia-charts-foreground); border-radius: 0; }
+.agent-job-history-legend .agent-job-history-key-band { background: var(--varia-charts-blue); opacity: .28; }
+.agent-job-history-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--varia-space-2); }
+@container agent-job-history-analytics (max-width: 820px) { .agent-job-history-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container agent-job-history-analytics (max-width: 440px) { .agent-job-history-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.agent-job-history-tiles > .tile { padding: var(--varia-space-2) var(--varia-space-3); }
+.agent-job-history-chart { position: relative; display: flex; flex-direction: column; width: 100%; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.agent-job-history-canvas-wrap { position: relative; flex: 1; width: 100%; height: 100%; min-height: 0; }
+.agent-job-history-canvas { width: 100%; height: 100%; display: block; cursor: pointer; }
+.agent-job-history-canvas:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; border-radius: var(--varia-radius-sm); }
+.agent-job-history-card { position: absolute; z-index: 4; top: calc(100% + 6px); min-width: 240px; max-width: 340px; padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); color: var(--varia-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); pointer-events: none; transform: translateX(-50%); }
+.agent-job-history-card[data-align="start"] { transform: translateX(-12px); }
+.agent-job-history-card[data-align="end"] { transform: translateX(calc(-100% + 12px)); }
+.agent-job-history-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); margin-bottom: var(--varia-space-1); font-weight: 600; font-variant-numeric: tabular-nums; }
+.agent-job-history-card-status { padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); font-size: var(--varia-size-xs); }
+.agent-job-history-card-status[data-outcome="failed"] { color: var(--varia-errorForeground); }
+.agent-job-history-card-status[data-outcome="retry"], .agent-job-history-card-status[data-outcome="running"], .agent-job-history-card-status[data-outcome="unknown"] { color: var(--varia-warningForeground); }
+.agent-job-history-card dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 var(--varia-space-3); margin: 0; }
+.agent-job-history-card dl > div { display: contents; }
+.agent-job-history-card dt { color: var(--varia-descriptionForeground); }
+.agent-job-history-card dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.agent-job-history-card [data-tone="warning"] { color: var(--varia-warningForeground); }
+.agent-job-history-card p { margin: var(--varia-space-1) 0 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+
+.agent-step-breakdown-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; margin: var(--varia-space-1) 0; font-size: var(--varia-size-xs); }
+.agent-step-track-cell { width: 140px; min-width: 96px; }
+.agent-step-track { position: relative; height: 10px; border-radius: var(--varia-radius-sm); background: var(--varia-panel-border); overflow: visible; }
+.agent-step-track > i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: var(--varia-radius-sm); }
+.agent-step-track > b { position: absolute; top: -2px; bottom: -2px; width: 0; border-left: 1px dashed var(--varia-foreground); }
+.agent-step-delta { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.agent-step-delta[data-tone="warning"] { color: var(--varia-warningForeground); font-weight: 600; }
+
+/* Cross-Server Job Compare (JobDiffDocument) */
+.agent-job-diff-ver { font-weight: 400; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.agent-job-diff-promote-btn { color: var(--varia-list-highlightForeground); font-weight: 500; }
+.agent-job-diff-subbar { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: var(--varia-bar); flex-shrink: 0; padding: 0 var(--varia-space-2); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-editorGroup-border); overflow-x: auto; overflow-y: hidden; }
+.agent-job-diff-tabs { display: flex; align-items: center; gap: var(--varia-space-1); height: 100%; }
+.agent-job-diff-tab { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 100%; padding: 0 var(--varia-space-2); border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; white-space: nowrap; cursor: pointer; }
+.agent-job-diff-tab:hover:not(:disabled) { color: var(--varia-foreground); }
+.agent-job-diff-tab:disabled { opacity: 0.45; cursor: default; }
+.agent-job-diff-tab[aria-selected="true"] { color: var(--varia-foreground); border-bottom-color: var(--varia-focusBorder); }
+.agent-job-diff-badge { padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
+.agent-job-diff-subtools { display: flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
+.agent-job-diff-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--varia-space-3) var(--varia-space-4); display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.agent-job-diff-same { margin: 0; padding: var(--varia-space-3); }
+.agent-job-diff-table tr[data-changed] { background: var(--varia-list-hoverBackground); }
+.agent-job-diff-val { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); overflow-wrap: anywhere; }
+.agent-job-diff-section-eyebrow { margin-top: var(--varia-space-3); }
+.agent-job-diff-cards { display: flex; flex-direction: column; gap: var(--varia-space-3); }
+.agent-job-diff-card { border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); padding: var(--varia-space-2) var(--varia-space-3); display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.agent-job-diff-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.agent-job-diff-steps-split { flex: 1; min-width: 0; min-height: 0; }
+.agent-job-diff-steps-rail { background: var(--varia-sideBar-background); overflow-y: auto; }
+.agent-job-diff-step-list { list-style: none; margin: 0; padding: var(--varia-space-1); display: flex; flex-direction: column; gap: 2px; }
+.agent-job-diff-step-btn { width: 100%; display: flex; flex-direction: column; gap: 3px; text-align: left; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); cursor: pointer; font-size: var(--varia-size-sm); }
+.agent-job-diff-step-btn:hover { background: var(--varia-list-hoverBackground); }
+.agent-job-diff-step-btn[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
+.agent-job-diff-step-btn[aria-pressed="true"] .field-note { color: var(--varia-list-activeSelectionForeground); }
+.agent-job-diff-step-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-job-diff-step-meta { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; font-size: var(--varia-size-xs); }
+.agent-job-diff-steps-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.agent-job-diff-step-detail { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.agent-job-diff-step-meta-wrap { flex: 0 1 auto; max-height: 44%; overflow: auto; padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.agent-job-diff-step-detail-head { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
+.agent-job-diff-command-pane { flex: 1 1 0; min-height: 160px; display: flex; flex-direction: column; overflow: hidden; }
+.agent-job-diff-command-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: var(--varia-space-1) var(--varia-space-3); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
+.agent-job-diff-monaco { flex: 1 1 0; min-height: 120px; position: relative; overflow: clip; }
+.agent-job-diff-command-fallback { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); overflow: auto; }
+.agent-job-diff-command-col { padding: var(--varia-space-2) var(--varia-space-3); display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.agent-job-diff-command-col + .agent-job-diff-command-col { border-left: 1px solid var(--varia-panel-border); }
+.agent-job-diff-code { margin: 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Copy Job to Server Destination Preflight */
+.agent-preflight { border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); padding: var(--varia-space-3); display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.agent-preflight-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; }
+.agent-preflight-title { display: flex; flex-direction: column; gap: 2px; }
+.agent-preflight-title h3 { margin: 0; }
+.agent-preflight-pills { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.agent-preflight-ok { margin: 0; display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
+.agent-preflight-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.agent-preflight-item { padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.agent-preflight-item[data-severity="error"] { border-color: var(--varia-errorForeground); }
+.agent-preflight-item[data-severity="warning"] { border-color: var(--varia-warningForeground); }
+.agent-preflight-item-head { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; font-size: var(--varia-size-sm); }
+.agent-preflight-item[data-severity="error"] .agent-preflight-item-head > .codicon,
+.agent-preflight-item[data-severity="error"] .agent-preflight-item-head > svg { color: var(--varia-errorForeground); }
+.agent-preflight-item[data-severity="warning"] .agent-preflight-item-head > .codicon,
+.agent-preflight-item[data-severity="warning"] .agent-preflight-item-head > svg { color: var(--varia-warningForeground); }
+.agent-preflight-msg { margin: 0; font-size: var(--varia-size-sm); color: var(--varia-foreground); }
+.agent-preflight-remediation { margin: 0; }
+.agent-preflight-actions { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; margin-top: var(--varia-space-1); }
+.agent-preflight-select { max-width: 260px; }
