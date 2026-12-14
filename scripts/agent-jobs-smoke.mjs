@@ -152,7 +152,7 @@ try {
     { name: 'Nightly', kind: 'agentJob', jobId: 'a1b2c3d4-0000-4000-8000-000000000001' }, { name: 'Backup', kind: 'agentJob', jobId: 'a1b2c3d4-0000-4000-8000-000000000002' }
   ])
   // Both watches stay addressable while their phases change, including jobs that already finished.
-  const watching = statusBar(page).getByRole('button', { name: /^Watching [0-2]$/ })
+  const watching = statusBar(page).getByRole('button', { name: /^Watching [0-2](?: · |$)/ })
   await watching.click()
   const item = page.getByRole('dialog', { name: 'Watched runs', exact: true })
   await expect(item.getByRole('button', { name: /^View job activity for Backup on / })).toBeVisible()
@@ -164,6 +164,7 @@ try {
   await item.getByRole('button', { name: /^Dismiss Backup on / }).click()
   await expect(item.getByRole('button', { name: /^Dismiss Backup on / })).toHaveCount(0)
   await expect(item.getByRole('button', { name: /^Dismiss Nightly on / })).toBeVisible()
+  await expect(watching).toHaveAccessibleName(/^Watching 0 · Nightly: Succeeded/, { timeout: 45000 })
   await watching.click()
   await expect(item).toHaveCount(0)
   await frame().getByRole('region', { name: 'Start Jobs', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
