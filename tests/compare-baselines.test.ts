@@ -899,6 +899,13 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     expect(posted.some(msg => msg.type === 'forget' && msg.generation === 1 && msg.resultIds.includes(701))).toBe(true)
     expect(posted.some(msg => msg.type === 'close')).toBe(false)
 
+    // Unpinning a non-baseline / unknown ID returning { unpinned: false } must NOT call forget or untrack live results.
+    const forgetCountBefore = posted.filter(msg => msg.type === 'forget').length
+    unpinBaseline.mockResolvedValueOnce({ ok: true, value: { unpinned: false, usedBytes: 0, baselineUsedBytes: 0, baselineLimitBytes: 64 * 1024 * 1024 } })
+    expect(await compare.unpinBaseline(1, 1)).toBe(false)
+    expect(realClient.trackedResults).toBe(beforeTracked)
+    expect(posted.filter(msg => msg.type === 'forget')).toHaveLength(forgetCountBefore)
+
     compare.dispose()
     realClient.dispose()
   })

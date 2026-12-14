@@ -154,7 +154,7 @@ internal static class ResultWorkBench
         // Cross-budget out-of-order compare: packed pinned baseline on the left, shuffled right in another query budget
         // with 2% of rows changed. Reports both packed and raw visible (PagePacking.Off) pin latency & store-charge delta
         // (making the conservative double-charge visible), plus direct and end-to-end results.diff RPC timings.
-        if (only is null || only.Any(name => "diff-baseline-shuffled".Contains(name, StringComparison.OrdinalIgnoreCase)))
+        if (only is null || only.Any(name => "diff-baseline-shuffled".Contains(name, StringComparison.OrdinalIgnoreCase) || "diff-baseline-shuffled-rpc".Contains(name, StringComparison.OrdinalIgnoreCase)))
         {
             Column[] columns = [Id(), Int("a", 1_000), Text("t", 100_000)];
 
@@ -197,6 +197,7 @@ internal static class ResultWorkBench
                 managedHeapDeltaBytes = rawHeapDelta
             }));
             rawStore.Release([rawSource.ResultId]);
+            rawStore.Collection.GetAwaiter().GetResult();
 
             // 2. Packed source (PagePacking.EveryComplete): median pin timing + baseline kept for shuffled diff.
             var packedStore = new ResultStore(16L << 30, 16L << 30) { Packing = PagePacking.EveryComplete };
@@ -260,8 +261,10 @@ internal static class ResultWorkBench
             long lastUnpacks = 0;
             bool lastStillPacked = false;
             long lastBaseDelta = 0;
+            var ranDirect = false;
             Case("diff-baseline-shuffled", $"{count} packed baseline rows (left) against {count} shuffled rows (right, 2% changed, cross-budget)", () =>
             {
+                ranDirect = true;
                 var stages = new DiffStages();
                 var unpacksBefore = packedStore.PackingSnapshot().PagesUnpacked;
                 var started = Stopwatch.GetTimestamp();
@@ -286,16 +289,19 @@ internal static class ResultWorkBench
                     ["pages"] = (leftPages.Length + rightPages.Length) * Stopwatch.Frequency / 1000
                 };
             });
-            Console.WriteLine(JsonSerializer.Serialize(new
+            if (ranDirect)
             {
-                id = "diff-baseline-shuffled-meta",
-                leftPages = leftPages.Length,
-                rightPages = rightPages.Length,
-                lastUnpacks,
-                unpacksPerPage = Math.Round((double)lastUnpacks / Math.Max(1, leftPages.Length + rightPages.Length), 2),
-                baselineStillPacked = lastStillPacked,
-                baselineBudgetDeltaBytes = lastBaseDelta
-            }));
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id = "diff-baseline-shuffled-meta",
+                    leftPages = leftPages.Length,
+                    rightPages = rightPages.Length,
+                    lastUnpacks,
+                    unpacksPerPage = Math.Round((double)lastUnpacks / Math.Max(1, leftPages.Length + rightPages.Length), 2),
+                    baselineStillPacked = lastStillPacked,
+                    baselineBudgetDeltaBytes = lastBaseDelta
+                }));
+            }
 
             // 3. End-to-end results.diff RPC path through SqlService (exercises DiffWritten's owner reservation,
             // WorkSteps, DiffIndex.Builder, and refusal mapping).
@@ -305,8 +311,10 @@ internal static class ResultWorkBench
             bool rpcStillPacked = false;
             long rpcBaseDelta = 0;
             long rpcChanged = 0;
+            var ranRpc = false;
             Case("diff-baseline-shuffled-rpc", $"{count} packed baseline rows vs {count} shuffled rows via results.diff RPC (owner reservation + index)", () =>
             {
+                ranRpc = true;
                 var unpacksBefore = packedStore.PackingSnapshot().PagesUnpacked;
                 var started = Stopwatch.GetTimestamp();
                 var rpcResult = (ResultsDiffResult)diffService.DispatchAsync("results.diff", rpcArgs, HostChecks.Json).GetAwaiter().GetResult()!;
@@ -323,17 +331,20 @@ internal static class ResultWorkBench
                     ["pages"] = (leftPages.Length + rightPages.Length) * Stopwatch.Frequency / 1000
                 };
             });
-            Console.WriteLine(JsonSerializer.Serialize(new
+            if (ranRpc)
             {
-                id = "diff-baseline-shuffled-rpc-meta",
-                leftPages = leftPages.Length,
-                rightPages = rightPages.Length,
-                lastUnpacks = rpcUnpacks,
-                unpacksPerPage = Math.Round((double)rpcUnpacks / Math.Max(1, leftPages.Length + rightPages.Length), 2),
-                changed = rpcChanged,
-                baselineStillPacked = rpcStillPacked,
-                baselineBudgetDeltaBytes = rpcBaseDelta
-            }));
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id = "diff-baseline-shuffled-rpc-meta",
+                    leftPages = leftPages.Length,
+                    rightPages = rightPages.Length,
+                    lastUnpacks = rpcUnpacks,
+                    unpacksPerPage = Math.Round((double)rpcUnpacks / Math.Max(1, leftPages.Length + rightPages.Length), 2),
+                    changed = rpcChanged,
+                    baselineStillPacked = rpcStillPacked,
+                    baselineBudgetDeltaBytes = rpcBaseDelta
+                }));
+            }
 
             packedStore.UnpinBaseline(baseline.ResultId);
             packedStore.Release([source.ResultId, right.ResultId]);

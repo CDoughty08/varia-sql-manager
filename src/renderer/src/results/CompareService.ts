@@ -556,14 +556,15 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (!this.api?.unpinBaseline || gen === undefined) return { error: 'Baseline unpin is not available.' }
     const res = await this.api.unpinBaseline({ generation: gen, resultId })
     if (!res.ok) return { error: res.error || 'Could not unpin baseline.' }
-    if (existing) {
-      existing.handle.dispose()
+    const current = this.baselineById(resultId)
+    if (current) {
+      current.handle.dispose()
       const baselines = this.getSnapshot().baselines.filter(item => item.resultId !== resultId)
       this.publish({ ...this.getSnapshot(), baselines })
       this.results.refreshComparing?.()
       this.sync()
     }
-    this.client?.forget?.([{ generation: gen, resultId }])
+    if (current || res.value.unpinned) this.client?.forget?.([{ generation: gen, resultId }])
     return { unpinned: res.value.unpinned }
   }
 
