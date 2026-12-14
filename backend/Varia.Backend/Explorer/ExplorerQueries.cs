@@ -562,6 +562,11 @@ internal static class ExplorerQueries
         + "JOIN sys.tables AS h ON h.object_id = " + r.Col(13, "t.history_table_id", "CONVERT(int, NULL)") + " JOIN sys.schemas AS hs ON hs.schema_id = h.schema_id "
         + "WHERE ts.name = @object_schema AND t.name = @object_name;";
 
-    /// <summary>Whether a database can be expanded: its state, user access and the login's access (server scope).</summary>
-    public const string DatabaseState = "SELECT d.state, d.user_access, CONVERT(bit, ISNULL(HAS_DBACCESS(d.name), 0)) FROM sys.databases AS d WHERE d.name = @object_name;";
+    /// <summary>Whether a database can be expanded: its state, user access, the login's access, database_id,
+    /// and (on SQL Server 2016+) Query Store enabled/read-only state from sys.databases on the server pool (no per-DB connection open).</summary>
+    public static string DatabaseState(SqlRender render) =>
+        "SELECT d.state, d.user_access, CONVERT(bit, ISNULL(HAS_DBACCESS(d.name), 0)), d.database_id, "
+        + render.Col(13, "CONVERT(bit, ISNULL(d.is_query_store_on, 0))", "CONVERT(bit, 0)")
+        + ", CONVERT(bit, ISNULL(d.is_read_only, 0)) "
+        + "FROM sys.databases AS d WHERE d.name = @object_name;";
 }

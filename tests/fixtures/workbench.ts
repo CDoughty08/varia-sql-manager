@@ -107,6 +107,8 @@ import { RestoreService } from '../../src/renderer/src/restore/RestoreService'
 import { ActionProgressService } from '../../src/renderer/src/actions/ActionProgressService'
 import { ActivityMonitorService } from '../../src/renderer/src/activity/ActivityMonitorService'
 import { activityContribution } from '../../src/renderer/src/contributions/activity'
+import { QueryStoreService } from '../../src/renderer/src/query-store/QueryStoreService'
+import { queryStoreContribution } from '../../src/renderer/src/contributions/query-store'
 import { DeadlockService } from '../../src/renderer/src/deadlocks/DeadlockService'
 import { deadlocksContribution } from '../../src/renderer/src/contributions/deadlocks'
 import { searchContribution } from '../../src/renderer/src/contributions/search'
@@ -397,6 +399,8 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     deadlocksList: vi.fn<VariaApi['deadlocksList']>(async () => ({ ok: true, value: { state: 'empty', entries: [], elapsedMs: 1 } })),
     deadlocksGet: vi.fn<VariaApi['deadlocksGet']>(async params => ({ ok: true, value: { state: 'notFound', deadlockId: params.deadlockId, elapsedMs: 1 } })),
     cancelActivity: vi.fn<VariaApi['cancelActivity']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
+    queryStoreQuery: vi.fn<VariaApi['queryStoreQuery']>(async params => ({ ok: true, value: { operation: params.operation, database: params.database, elapsedMs: 1 } })),
+    cancelQueryStore: vi.fn<VariaApi['cancelQueryStore']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
     revealSqlFile: vi.fn<VariaApi['revealSqlFile']>(async () => ({ ok: true, value: undefined })),
     tableColumns: vi.fn<VariaApi['tableColumns']>(async () => ({ ok: true, value: { columns: [{ name: 'Id', dataType: 'int' }, { name: 'CustomerName', dataType: 'nvarchar' }], truncated: false } })),
     explorerChildren: vi.fn<VariaApi['explorerChildren']>(async params => ({ ok: true, value: explorerAnswer(params) })),
@@ -723,6 +727,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   // BigQuery's estimate chip: no estimates (the cost service's own tests cover it).
   const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {}, beforeScript: vi.fn(async (_connectionId: string, _estimate: unknown, _signal?: AbortSignal) => ({ run: true })) }
   const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
+  const queryStore = new QueryStoreService({ documents, connections, notifications, files, api })
   const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
   const workbench = {
     retainedPlans,
@@ -805,6 +810,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     help,
     gestures,
     activity,
+    queryStore,
     deadlocks,
     operations,
     jobHistory,
@@ -864,6 +870,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     designerContribution(workbench),
     ssisContribution(workbench),
     activityContribution(workbench),
+    queryStoreContribution(workbench),
     deadlocksContribution(workbench),
     agentContribution(workbench),
     jobCategoryContribution({ commands, explorer, jobActivity: workbench.jobActivity, quickInput: workbench.quickInput, categories: jobCategories }),
@@ -932,6 +939,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     ssisProperties.dispose()
     ssisCatalogProperties.dispose()
     activity.dispose()
+    queryStore.dispose()
     deadlocks.dispose()
     properties.dispose()
     tableProperties.dispose()
@@ -1046,6 +1054,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     restore,
     actionProgress,
     activity,
+    queryStore,
     deadlocks,
     liveViews,
     operations,

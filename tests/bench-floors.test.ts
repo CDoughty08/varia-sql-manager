@@ -34,12 +34,9 @@ describe('benchmark floors', () => {
     }
     expect(floors.metrics['e2e.copy64MiB.eventLoopP99Ms'].floor).toBeNull()
     const outputs = Object.keys(floors.metrics).filter(id => id.startsWith('grid.output.'))
-    expect(outputs).toHaveLength(13)
-    expect(floors.metrics['grid.output.firstRevealMs'].floor).toBeNull()
+    expect(outputs).toHaveLength(14)
+    expect(outputs.filter(id => floors.metrics[id].floor === null).sort()).toEqual(['grid.output.firstRevealMs', 'grid.output.foldedJumpP95Ms'])
     expect(floors.metrics['grid.output.remountMs'].floor).toBe(500)
-    for (const id of outputs) {
-      if (id !== 'grid.output.firstRevealMs') expect(floors.metrics[id].floor, id).not.toBeNull()
-    }
     expect(floors.metrics['grid.output.readPeak'].floor).toBe(20)
   })
 

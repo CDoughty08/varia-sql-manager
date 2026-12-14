@@ -3,7 +3,8 @@ import { expect, within } from './smoke.mjs'
 import {
   activeDocument, columnProfile, dockQueryPopoutBack, documentTabId, editorGroupForDocument, editorGroups, editorTextbox,
   gridCell, gridCellSelector, gridPart, hideOutput, messages, moreResultsTools, moveQueryToWindow, newQueryInGroupButton,
-  outputPane, outputStatus, outputView, part, resultGrid, resultGridSelector, resultsToolsMenu, showOutput
+  outputPane, outputPosition, outputSash, outputStatus, outputView, part, pivotPanel, resultGrid, resultGridSelector,
+  resultsToolbar, resultsToolsMenu, showOutput
 } from './ui.mjs'
 import { sizeOutput } from './results-pane.mjs'
 
@@ -168,9 +169,11 @@ async function simultaneous(page, ids, popoutId) {
     const attempts = []
     // With one active sample per jump, p95 needs at least 20 jumps to exclude a single outlier.
     const fractions = [0.7, 0.2, 0.85, 0.4, 0.05, 0.62, 0.33, 0.94]
-    if (ids.length === 4) fractions.push(0.25, 0.75, 0.11, 0.51, 0.3, 0.9, 0.16, 0.66, 0.46, 0.8, 0.56, 0.02)
-    // Two blocks give 40 active samples. Rotate dispatch without changing the result indices.
-    if (ids.length === 4) fractions.push(...fractions)
+    if (ids.length === 1 || ids.length === 4) {
+      // Use the same 40 active jumps for a folded output and the four-way split.
+      fractions.push(0.25, 0.75, 0.11, 0.51, 0.3, 0.9, 0.16, 0.66, 0.46, 0.8, 0.56, 0.02)
+      fractions.push(...fractions)
+    }
     if (ids.length === 5) fractions.push(0.25, 0.75)
     for (const fraction of fractions) {
       let started
@@ -232,9 +235,8 @@ async function lastStackPaint(page, ids) {
   }, { ids, output: part.outputPanel, stack: part.resultStack, last: resultGridSelector('Result 1000'), cell: gridCellSelector(0, 0) })
 }
 
-export async function measureOutputs({ app, page, stats, resetStats, heapBytes, segment, stress = false }) {
-  const begin = performance.now()
-  // Only these split workloads use a fixed viewport. A small desktop cannot fit four usable grids.
+async function withOutputViewport(page, measure) {
+  // Give four groups and the Right split enough space even on a small desktop.
   const screen = await page.context().newCDPSession(page)
   const size = async (width, height) => {
     await screen.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
@@ -243,17 +245,69 @@ export async function measureOutputs({ app, page, stats, resetStats, heapBytes, 
   }
   try {
     await size(1600, 1000)
-    return await splitWorkload({ app, page, stats, resetStats, heapBytes, segment, stress, size, begin })
+    return await measure(size)
   } finally {
     await screen.send('Emulation.clearDeviceMetricsOverride')
     await screen.detach()
   }
 }
 
+const sql = '-- varia-fake: sets=W1*100000 messages=1'
+
+export async function measureOutputs({ app, page, stats, resetStats, heapBytes, segment, stress = false }) {
+  const begin = performance.now()
+  return withOutputViewport(page, size => splitWorkload({ app, page, stats, resetStats, heapBytes, segment, stress, size, begin }))
+}
+
+// Use the one remaining query after the split workload and its final heap, cache and long-task samples.
+export async function measureFoldedOutput(page) {
+  return withOutputViewport(page, async () => {
+    await expect(editorGroups(page)).toHaveCount(1)
+    const id = await documentTabId(activeDocument(page)), output = pane(page, id)
+    await execute(page, id, sql)
+    const toggle = name => resultsToolbar(output).getByRole('button', { name, exact: true })
+    await toggle('Profile').click()
+    await expect(columnProfile(output)).toContainText('100,000 rows', { timeout: 30000 })
+    await toggle('Pivot').click()
+    await expect(pivotPanel(output)).toBeVisible()
+    await outputPosition(output).click()
+    await expect(outputSash(output)).toHaveAttribute('aria-orientation', 'vertical')
+    await sizeOutput(output, 360)
+
+    const checkRail = async () => {
+      const rail = output.getByRole('group', { name: 'Result panels', exact: true })
+      await expect(rail.getByRole('button')).toHaveCount(2)
+      for (const name of ['Column Profile', 'Pivot']) {
+        const button = rail.getByRole('button', { name: 'Show ' + name, exact: true })
+        await expect(button).toBeInViewport()
+        await expect(button).toHaveAttribute('aria-expanded', 'false')
+      }
+      await expect(columnProfile(output)).toHaveCount(0)
+      await expect(pivotPanel(output)).toHaveCount(0)
+      expect((await grid(output).boundingBox()).width).toBeGreaterThanOrEqual(160)
+      const width = (await output.boundingBox()).width
+      expect(width).toBeLessThan(440)
+      return width
+    }
+    await usable(output)
+    await settle(page)
+    const width = await checkRail()
+    const jumps = (await simultaneous(page, [id])).flat()
+    expect(jumps).toHaveLength(40)
+    expect(await checkRail()).toBe(width)
+    // Restore the saved settings before the optional live run reuses the profile.
+    await outputPosition(output).click()
+    await expect(outputSash(output)).toHaveAttribute('aria-orientation', 'horizontal')
+    await toggle('Pivot').click()
+    await toggle('Profile').click()
+    await expect(toggle('Profile')).toHaveAttribute('aria-pressed', 'false')
+    return { width, jumps }
+  })
+}
+
 async function splitWorkload({ app, page, stats, resetStats, heapBytes, segment, stress, size, begin }) {
   await segment('four visible query outputs')
   const one = await documentTabId(activeDocument(page))
-  const sql = '-- varia-fake: sets=W1*100000 messages=1'
   await installMeter(page)
   await execute(page, one, sql)
   await settle(page)

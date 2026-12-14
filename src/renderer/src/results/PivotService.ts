@@ -61,7 +61,7 @@ export interface PivotSnapshot {
   readonly building: Readonly<Record<string, readonly number[]>>
 }
 
-type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'discard' | 'sortOf' | 'holdView' | 'notify' | 'copyingEntry' | 'operations'> & Partial<Pick<ResultsService, 'viewState'>>
+type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'discard' | 'sortOf' | 'holdView' | 'notify' | 'copyingEntry' | 'operations'> & Partial<Pick<ResultsService, 'viewState' | 'panelRequests'>>
 /** How the window lays results out (queryResults.grid.layout) and whether the Results panel shows, for whether a Pivot is shown. Without one no Pivot follows its
  *  Table's filters by itself (the checks that do not ask for it). */
 export interface PivotFollowHost {
@@ -209,6 +209,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
     this.runs.set(tabId, tab.queryId)
     this.focus.set(tabId, tab.focused)
     this.setTab(tabId, this.tabOf(tabId, tab, ordinal, true))
+    this.results.panelRequests?.emit({ tabId, queryId: tab.queryId, panel: 'pivot' })
   }
 
   close(tabId: string): void {

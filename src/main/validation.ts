@@ -28,6 +28,7 @@ import { scriptRequestSchema } from '../shared/scripting/schema.ts'
 import { actionDescribeSchema, actionExecuteRequestSchema, actionExecuteResultSchema, actionScriptRequestSchema } from '../shared/actions/schema.ts'
 import { ssisCatalogSetupSchema, ssisDescribeSchema, ssisExecuteSchema, ssisExecutionSchema, ssisPackageRunsSchema } from '../shared/ssis/schema.ts'
 import { activityBufferPoolSnapshotRequestSchema, activityDetailsRequestSchema, activityKillRequestSchema, activitySessionPlanRequestSchema } from '../shared/activity/schema.ts'
+import { queryStoreQueryRequestSchema } from '../shared/query-store/schema.ts'
 import { deadlocksGetRequestSchema, deadlocksGetResultSchema, deadlocksListRequestSchema, deadlocksListResultSchema } from '../shared/deadlocks/schema.ts'
 import { agentProfileResultSchema, agentProfileSchema } from '../shared/agent/profile.ts'
 import { agentHistoryMessageResultSchema, agentHistoryMessageSchema } from '../shared/agent/history.ts'
@@ -208,6 +209,7 @@ export const requestSchemas = {
   'activity.kill': activityKillRequestSchema,
   'activity.sessionPlan': activitySessionPlanRequestSchema,
   'activity.bufferPoolSnapshot': activityBufferPoolSnapshotRequestSchema,
+  'queryStore.query': queryStoreQueryRequestSchema,
   'deadlocks.list': deadlocksListRequestSchema,
   'deadlocks.get': deadlocksGetRequestSchema,
   'agent.profile': agentProfileSchema,

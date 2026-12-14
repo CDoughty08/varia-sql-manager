@@ -119,6 +119,7 @@ import { actionCancelSchema } from '../shared/actions/schema.ts'
 import { ssisCancelSchema } from '../shared/ssis/schema.ts'
 import { ssisLaunch } from './ssis-launch'
 import { activityCancelSchema } from '../shared/activity/schema.ts'
+import { queryStoreCancelSchema } from '../shared/query-store/schema.ts'
 import { languageCancelSchema } from '../shared/language-service'
 import type { CommandId } from '../shared/commands/catalog'
 import { sanitizeLabel } from '../shared/theme/format'
@@ -1334,6 +1335,7 @@ app.whenReady().then(async () => {
   const actionRequests = new ActionRequests(backend)
   const ssisRequests = new SsisRequests(backend)
   const activityRequests = new ActivityRequests(backend)
+  const queryStoreRequests = new RendererRequests(backend, { tombstones: 128, tombstoneMs: 60_000, running: 32, cancelBatch: 16 }, 'Query Store')
   const languageRequests = new LanguageRequests(backend)
   // The Connect dialog's connect and Load databases, which its Stop cancels (a Microsoft Entra sign-in waits for the browser).
   const connectionRequests = new RendererRequests(backend, connectionRequestLimits, 'connection')
@@ -2208,8 +2210,8 @@ app.whenReady().then(async () => {
       // language lookup/completion/hover with a requestId, or a connect with a requestId is registered before it is sent, so its cancel
       // channel can always find it.
       const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' ? (validated as { requestId?: string }).requestId : undefined
-      const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests }, prepared.context?.requestId, languageRequestId)
-      const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details' | 'activity.sessionPlan' | 'activity.bufferPoolSnapshot' | 'deadlocks.list' | 'deadlocks.get']['params']).requestId)
+      const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests, queryStore: queryStoreRequests }, prepared.context?.requestId, languageRequestId)
+      const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details' | 'activity.sessionPlan' | 'activity.bufferPoolSnapshot' | 'deadlocks.list' | 'deadlocks.get' | 'queryStore.query']['params']).requestId)
       // A long action's STATS progress goes back only to the window that sent it (varia:actions-progress).
       const progress = method === 'actions.execute' ? actionProgressRelay((validated as RpcMethods['actions.execute']['params']).requestId, event.sender) : undefined
       // An object index build's progress goes back only to the window that started it (varia:explorer-index-progress).
@@ -2279,6 +2281,7 @@ app.whenReady().then(async () => {
   handle('varia:ssis-cancel', value => ({ cancelled: ssisRequests.cancel(ssisCancelSchema.parse(value).requestIds) }))
   // Closing an Activity Monitor session's Details: its read stops in SQL Server (an attention) and answers CANCELLED.
   handle('varia:activity-cancel', value => ({ cancelled: activityRequests.cancel(activityCancelSchema.parse(value).requestIds) }))
+  handle('varia:query-store-cancel', value => ({ cancelled: queryStoreRequests.cancel(queryStoreCancelSchema.parse(value).requestIds) }))
   // Cancelling a waiting language completion, hover or lookup stops its backend wait at once while any cold load in flight continues.
   handle('varia:language-cancel', value => ({ cancelled: languageRequests.cancel(languageCancelSchema.parse(value).requestIds) }))
   // The Connect dialog's Stop: a connect waiting for SQL Server or for a Microsoft Entra sign-in in the browser ends at once.

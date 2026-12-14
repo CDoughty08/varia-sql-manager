@@ -11,6 +11,7 @@ import type { ErrorCode } from '../src/shared/ipc/wire/protocol'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import ColumnProfilePanel, { profiledEntry, profiledRevision, profiledRows, profileTarget } from '../src/renderer/src/results/ColumnProfilePanel'
+import FoldedPanels from '../src/renderer/src/results/FoldedPanels'
 import * as profileMotion from '../src/renderer/src/results/profile-motion'
 import type { ResultSnapshot } from '../src/renderer/src/results/ResultClient'
 import type { ResultSetEntry, TabResults } from '../src/renderer/src/results/ResultsService'
@@ -35,7 +36,9 @@ function panelServices(results: object, compared?: object) {
   let selection: GridSelection | undefined, revision = 0
   const setOnly = (on: boolean) => { settings = { values: { 'queryResults.grid.columnProfileSelectedOnly': on } }; for (const listener of listeners.settings) listener() }
   const selectColumn = vi.fn()
+  const viewState = {}
   Object.assign(results, {
+    viewState: () => viewState,
     selections: { subscribe: (listener: () => void) => { listeners.selection.add(listener); return () => listeners.selection.delete(listener) }, getSnapshot: () => revision },
     selection: (_tab: string, key: string) => selection?.entry === key ? selection : undefined,
     columnLayouts: { subscribe: () => () => {}, getSnapshot: () => 0 },
@@ -66,7 +69,7 @@ interface Asked { columns: number[]; signal?: AbortSignal; progress?: OperationP
 
 function fixture(columns = 40, shown: string | null = 'e1', name?: string, derived?: { readonly kind: 'diff' | 'pivot'; readonly label: string; readonly number: number }, compared?: object, visible = true) {
   const listeners = new Set<() => void>()
-  let snapshot = { state: 'open', rowsAvailable: 1000 }
+  let snapshot: { state: string; rowsAvailable: number; revision?: number } = { state: 'open', rowsAvailable: 1000 }
   const asked: Asked[] = []
   const handle = {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
@@ -118,7 +121,7 @@ function fixture(columns = 40, shown: string | null = 'e1', name?: string, deriv
   }
 }
 /** A complete result of two columns and 1000 rows whose grid's view the test changes, as ResultsService would on a sort. */
-function sortFixture() {
+function sortFixture(folded = false) {
   // Each request with the handle it went through (the result's own, or a view).
   const asked: (Asked & { by: object })[] = []
   const handleOf = (rows: number) => {
@@ -147,8 +150,10 @@ function sortFixture() {
   const workbench = { results, ...panelServices(results).services } as unknown as Workbench
   const container = document.createElement('div')
   const root = createRoot(container)
-  const render = (paneVisible: boolean) => act(() => {
-    root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ColumnProfilePanel, { tabId: 't', tab, shown: 'e1', paneVisible }) }))
+  const render = (paneVisible: boolean, narrow = folded) => act(() => {
+    const profile = createElement(ColumnProfilePanel, { tabId: 't', tab, shown: 'e1', paneVisible })
+    const children = narrow ? createElement(FoldedPanels, { tabId: 't', profile, pivot: null, preview: null }) : profile
+    root.render(createElement(WorkbenchProvider, { workbench, children }))
   })
   render(true)
   const sorted = (keys: ViewSortKey[], filters: ResolvedViewFilter[] = [], built: { complete: boolean; baseRows: number } = { complete: true, baseRows: 1000 }) =>
@@ -156,6 +161,7 @@ function sortFixture() {
   const card = (name: string) => container.querySelector(`section[aria-label="${name}"]`)
   return {
     sorted, card, handle, render,
+    toggle: () => act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Show Column Profile"]')!.click() }),
     reveal: (view: ResultView) => { shown = view; version++; render(true) },
     show: (view: ResultView | undefined) => act(() => { shown = view; version++; for (const listener of listeners) listener() }),
     asked: () => asked.length,
@@ -178,6 +184,122 @@ function sortFixture() {
 const profileOf = (column: number, rows: number, nulls: number): ColumnProfile => ({ column, values: rows - nulls, nulls, distinct: rows - nulls, distinctExact: true, approximate: false })
 
 describe('column profile panel', () => {
+  it('reuses a finished profile across five folded opens and a fold width change, matching filters independently of sort', async () => {
+    const view = sortFixture(true)
+    expect(view.asked()).toBe(0)
+    view.toggle()
+    await view.answerLast(1000, 100)
+    for (let i = 0; i < 5; i++) {
+      view.toggle()
+      expect(view.card('c0')).toBeNull()
+      view.toggle()
+      if (view.busy()) await view.answerLast(1000, 100)
+    }
+    expect(view.asked()).toBe(1)
+    expect(view.nulls('c0')).toBe('100 (10%)')
+    view.render(true, false)
+    expect(view.asked()).toBe(1)
+    view.render(true, true)
+    const filtered = view.sorted([], [{ op: 'in', column: 0, rows: [1], nulls: false }])
+    view.show(filtered)
+    expect(view.asked()).toBe(1)
+    view.toggle()
+    expect(view.asked()).toBe(2)
+    expect(view.nulls('c0')).toBeUndefined()
+    await view.answerLast(400, 40)
+    view.toggle()
+    view.show(view.sorted([{ column: 1, descending: true, mode: 'value' }], [...filtered.filters]))
+    view.toggle()
+    expect(view.asked()).toBe(2)
+    expect(view.holds()).toBe(0)
+    expect(view.nulls('c0')).toBe('40 (10%)')
+    view.toggle()
+    view.show(view.sorted([], [{ op: 'in', column: 0, rows: [2], nulls: false }]))
+    view.toggle()
+    expect(view.asked()).toBe(3)
+    expect(view.nulls('c0')).toBeUndefined()
+    view.unmount()
+  })
+
+  it('treats a rerun remote view as a different result even with the same filter and row count', async () => {
+    const view = sortFixture(true)
+    const remote = () => Object.assign(view.sorted([], [{ op: 'in', column: 0, rows: [1], nulls: false }]), { remote: true })
+    view.show(remote())
+    view.toggle()
+    await view.answerLast(400, 40)
+    view.toggle()
+    view.toggle()
+    expect(view.asked()).toBe(1)
+    expect(view.nulls('c0')).toBe('40 (10%)')
+    view.toggle()
+    const next = remote()
+    view.show(next)
+    view.toggle()
+    expect(view.request(1).by).toBe(next)
+    expect(view.nulls('c0')).toBeUndefined()
+    view.unmount()
+  })
+
+  it('keeps a streaming scan on reveal but never caches it across mounts', async () => {
+    const view = fixture()
+    await view.answer(0, 1000, 100)
+    await view.answer(1, 1000, 100)
+    view.render(false)
+    view.render(true)
+    expect(view.asked).toHaveLength(2)
+    view.remount()
+    expect(view.asked).toHaveLength(3)
+    expect(view.nulls('c0')).toBeUndefined()
+    view.unmount()
+  })
+
+  it.each(['reveal', 'remount'])('retries an inconsistent scan of a completed result on %s', async action => {
+    const view = fixture(40, 'e1', undefined, undefined, undefined, false)
+    view.setSnapshot({ state: 'complete', rowsAvailable: 1000 })
+    view.render(true)
+    await view.answer(0, 500, 100)
+    await view.answer(1, 1000, 100)
+    view.render(false)
+    if (action === 'remount') view.remount()
+    else view.render(true)
+    expect(view.asked).toHaveLength(3)
+    await view.answer(2, 1000, 100)
+    await view.answer(3, 1000, 100)
+    expect(view.nulls('c0')).toBe('100 (10%)')
+    view.unmount()
+  })
+
+  it('never reuses a partial scan, a late chunk, or figures from an earlier revision or replaced handle', async () => {
+    const view = fixture(40, 'e1', undefined, undefined, undefined, false)
+    view.setSnapshot({ state: 'complete', rowsAvailable: 1000 })
+    view.render(true)
+    await view.answer(0, 1000, 100)
+    view.remount()
+    expect(view.asked[1].signal?.aborted).toBe(true)
+    expect(view.asked).toHaveLength(3)
+    await view.answer(1, 1000, 100)
+    // Check before a successful scan could overwrite a stale cache entry from the aborted chunk.
+    view.remount()
+    expect(view.asked).toHaveLength(4)
+    expect(view.nulls('c0')).toBeUndefined()
+    await view.answer(3, 1000, 200)
+    await view.answer(4, 1000, 200)
+    view.remount()
+    expect(view.asked).toHaveLength(5)
+    expect(view.nulls('c39')).toBe('200 (20%)')
+    view.render(false)
+    view.setSnapshot({ state: 'complete', rowsAvailable: 1000, revision: 1 })
+    view.remount()
+    expect(view.asked).toHaveLength(6)
+    expect(view.nulls('c0')).toBeUndefined()
+    await view.answer(5, 1000, 300)
+    await view.answer(6, 1000, 300)
+    view.replace()
+    expect(view.asked).toHaveLength(8)
+    expect(view.nulls('c0')).toBeUndefined()
+    view.unmount()
+  })
+
   it('shows a width from its sash at once, and saves it once the arrow keys pause', async () => {
     vi.useFakeTimers()
     try {
@@ -293,7 +415,7 @@ describe('column profile panel', () => {
     await view.answer(0, 1000, 100)
     await view.answer(1, 1000, 100)
     expect(view.nulls('c39')).toBe('100 (10%)')
-    view.setSnapshot({ state: 'complete', rowsAvailable: 1000, revision: 1 } as { state: string; rowsAvailable: number })
+    view.setSnapshot({ state: 'complete', rowsAvailable: 1000, revision: 1 })
     expect(view.nulls('c39')).toBeUndefined()
     view.unmount()
   })

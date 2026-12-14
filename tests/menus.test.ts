@@ -464,7 +464,7 @@ describe('menu state', () => {
       'pane.tabWithSolutionExplorer', 'pane.tabWithSsisEditor', 'pane.tabWithVariables', 'pane.tabWithSearch', 'pane.tabWithProperties', 'pane.tabWithColumnLineage',
       'ssis.newFolder', 'ssis.newEnvironment', 'ssis.cloneEnvironment', 'ssis.editParameterBinding', 'ssis.compareExecutions',
       'query.commitTransaction', 'query.rollbackTransaction', 'agent.manageSuspendSnapshots', 'agent.compareJob', 'agent.copyJobToServer',
-      'server.viewErrorLog', 'server.recycleErrorLog', 'deadlocks.openFile']
+      'server.viewErrorLog', 'server.recycleErrorLog', 'queryStore.open', 'deadlocks.openFile']
     expect(menuCommandIds).toEqual(commandIds.filter(id => ![...roles, ...unplaced].includes(id)))
     // Query › Connection is a native submenu too.
     for (const id of ['preferences.colorTheme', 'connection.connect', 'query.disconnect', 'query.disconnectAll', 'query.changeConnection', 'file.closeAll', 'view.toggleResultsPane'] as const) expect(menuCommandIds).toContain(id)

@@ -117,6 +117,7 @@
     "grid.output.longTasks": { "title": "Grid: UI long tasks over 50 ms during remounts and split outputs", "unit": "tasks", "better": "lower", "target": 0, "floor": 50 },
     "grid.output.remountMs": { "title": "Grid: F5 with output hidden to the first visible data cell, median of 5 warm runs", "unit": "ms", "better": "lower", "target": 250, "floor": 500 },
     "grid.output.activeJumpP95Ms": { "title": "Grid: Active query paint latency with three other grids jumping, p95", "unit": "ms", "better": "lower", "target": 100, "floor": 300 },
+    "grid.output.foldedJumpP95Ms": { "title": "Grid: Jump to paint with Column Profile and Pivot folded below 440 px, p95", "unit": "ms", "better": "lower", "target": 100, "floor": null },
     "grid.output.peerJumpP95Ms": { "title": "Grid: Peer paint latency during those jumps, p95", "unit": "ms", "better": "lower", "target": 100, "floor": 300 },
     "grid.output.frameP95Ms": { "title": "Grid: Grid frame time with four queries jumping, p95", "unit": "ms", "better": "lower", "target": 4, "floor": 8 },
     "grid.output.messagesMs": { "title": "Grid: Close a covering query tab to first paint of Messages, median of 5", "unit": "ms", "better": "lower", "target": 100, "floor": 400 },

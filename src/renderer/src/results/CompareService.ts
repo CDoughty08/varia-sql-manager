@@ -82,6 +82,7 @@ export type CompareAnchor = 'toolbar' | 'grid'
  * its Table closes. The groups' numbers (`ordinal`, `targetOrdinal`) are what the tab remembers for the next open.
  */
 export interface ComparePicker {
+  readonly id: number
   readonly queryId: string
   readonly anchor: CompareAnchor
   readonly ordinal: number
@@ -134,12 +135,12 @@ export interface CompareRemoteOtherTabTarget { readonly id: EntryKey; readonly t
 
 /** Floating Pin as Baseline popover state for a tab's result. */
 export interface PinBaselinePicker {
+  readonly id: number
   readonly tabId: string
   readonly queryId: string
   readonly entryKey: EntryKey
   readonly anchor: CompareAnchor
   readonly defaultLabel: string
-  readonly error?: string
 }
 
 /** A comparison's latest announcement (its live region): the sentence and a counter that only grows, so the same sentence
@@ -306,6 +307,8 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   private readonly carry: CarryHighlights | undefined
   /** The announcements' counter. */
   private announced = 0
+  /** Fresh local form state per opening, including two commands batched in one render. */
+  private nextPicker = 0
   /** The rows a new comparison keeps (`queryResults.compare.rows`). */
   private readonly rows: () => CompareRows
   /** Per tab, for the session: the last match applied per ordered pair of input names, most recent last (D3). */
@@ -490,17 +493,18 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const check = this.canPinBaseline(tabId, key)
     const tab = this.results.getSnapshot()[tabId]
     if (!tab || !check.ok) return
-    this.close(tabId)
+    const pickers = { ...this.getSnapshot().pickers }
+    delete pickers[tabId]
     this.publish({
-      ...this.getSnapshot(),
-      pinPicker: { tabId, queryId: tab.queryId, entryKey: key, anchor, defaultLabel: this.defaultBaselineLabel(tabId, check.entry) }
+      ...this.getSnapshot(), pickers,
+      pinPicker: { id: ++this.nextPicker, tabId, queryId: tab.queryId, entryKey: key, anchor, defaultLabel: this.defaultBaselineLabel(tabId, check.entry) }
     })
   }
 
-  closePinPicker(): void {
-    if (!this.getSnapshot().pinPicker) return
+  closePinPicker(picker = this.getSnapshot().pinPicker): void {
+    if (!picker || this.getSnapshot().pinPicker !== picker) return
     const next = { ...this.getSnapshot() }
-    delete (next as { pinPicker?: PinBaselinePicker }).pinPicker
+    delete next.pinPicker
     this.publish(next)
   }
 
@@ -513,21 +517,12 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (!this.api?.pinBaseline || !this.client) return { error: 'Baseline pinning is not available.' }
     const trimmed = label?.trim()
     const res = await this.api.pinBaseline({ generation: entry.descriptor.generation, resultId: entry.descriptor.resultId, ...trimmed ? { label: trimmed } : {} })
-    if (!res.ok) {
-      if (this.getSnapshot().pinPicker?.entryKey === key) {
-        this.publish({ ...this.getSnapshot(), pinPicker: { ...this.getSnapshot().pinPicker!, error: res.error } })
-      }
-      return { error: res.error, ...res.code ? { code: res.code } : {} }
-    }
+    if (!res.ok) return { error: res.error, ...res.code ? { code: res.code } : {} }
     const { descriptor, label: resolvedLabel, createdAt, sourceResultId } = res.value
     const handle = this.client.open(descriptor)
     if (handle.getSnapshot().state === 'lost') {
       handle.dispose()
-      const error = 'The SQL backend restarted.'
-      if (this.getSnapshot().pinPicker?.entryKey === key) {
-        this.publish({ ...this.getSnapshot(), pinPicker: { ...this.getSnapshot().pinPicker!, error } })
-      }
-      return { error }
+      return { error: 'The SQL backend restarted.' }
     }
     const baseline: PinnedBaseline = {
       resultId: descriptor.resultId,
@@ -542,9 +537,8 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       handle
     }
     const baselines = [...this.getSnapshot().baselines.filter(item => item.resultId !== baseline.resultId), baseline]
-    const next = { ...this.getSnapshot(), baselines }
-    if (next.pinPicker?.entryKey === key) delete (next as { pinPicker?: PinBaselinePicker }).pinPicker
-    this.publish(next)
+    // The pin survives its form. Only the submitting form can dismiss itself or show an error.
+    this.publish({ ...this.getSnapshot(), baselines })
     this.results.refreshComparing?.()
     return { baseline }
   }
@@ -853,7 +847,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       const targetOrdinal = slotOf(tab, pair.old.key)?.group
       if (ordinal === undefined) return
       this.setPicker(tabId, {
-        queryId: tab.queryId, anchor, ordinal, active: pair.neu.key,
+        id: ++this.nextPicker, queryId: tab.queryId, anchor, ordinal, active: pair.neu.key,
         target: pair.old.key, ...targetOrdinal === undefined ? {} : { targetOrdinal },
         swapped: false, exact: memory?.exact ?? isCrossEnginePair(tab, pair.old, pair.neu)
       })
@@ -871,7 +865,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const targetOrdinal = localTarget ? slotOf(tab, localTarget.key)?.group : undefined
     const exactDefault = entry ? this.isCrossEngineTarget(tabId, tab, entry, targetId) : false
     this.setPicker(tabId, {
-      queryId: tab.queryId, anchor, ordinal, active: key,
+      id: ++this.nextPicker, queryId: tab.queryId, anchor, ordinal, active: key,
       ...targetId === undefined ? {} : { target: targetId }, ...targetOrdinal === undefined ? {} : { targetOrdinal },
       swapped: again ? chosen!.swapped : false, exact: memory?.exact ?? exactDefault
     })
@@ -1602,7 +1596,9 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (picker.target !== undefined && picker.targetOrdinal !== undefined) memory.groups.set(picker.ordinal, { targetOrdinal: picker.targetOrdinal, swapped: picker.swapped })
   }
   private setPicker(tabId: string, picker: ComparePicker): void {
-    this.publish({ ...this.getSnapshot(), pickers: { ...this.getSnapshot().pickers, [tabId]: picker } })
+    const next = { ...this.getSnapshot(), pickers: { ...this.getSnapshot().pickers, [tabId]: picker } }
+    if (next.pinPicker?.tabId === tabId) delete next.pinPicker
+    this.publish(next)
   }
   private update(tabId: string, change: Partial<ComparePicker>): void {
     const picker = this.getSnapshot().pickers[tabId]

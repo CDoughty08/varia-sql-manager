@@ -45,6 +45,7 @@ const database17 = [
   '  Database Triggers', '  Assemblies',
   '  Types', '    User-Defined Data Types', '    User-Defined Table Types', '    User-Defined Types', '    XML Schema Collections',
   '  Rules', '  Defaults', '  Plan Guides', '  Sequences',
+  'Query Store',
   'Storage', '  Full Text Catalogs', '  Partition Schemes', '  Partition Functions', '  Full Text Stoplists', '  Search Property Lists',
   'Security', '  Users', '  Roles', '    Database Roles', '    Application Roles', '  Schemas', '  Asymmetric Keys', '  Certificates', '  Symmetric Keys',
   '  Always Encrypted Keys', '    Column Master Keys', '    Column Encryption Keys', '  Database Audit Specifications', '  Security Policies'
@@ -52,7 +53,7 @@ const database17 = [
 const database16 = database17
 const database14 = without(database16, ['  Dropped Ledger Tables', '  Dropped Ledger Views'])
 const database13 = without(database14, ['  Graph Tables'])
-const database12 = without(database13, ['  External Tables', 'External Resources', '  External Data Sources', '  External File Formats', '  Always Encrypted Keys',
+const database12 = without(database13, ['  External Tables', 'External Resources', '  External Data Sources', '  External File Formats', 'Query Store', '  Always Encrypted Keys',
   '    Column Master Keys', '    Column Encryption Keys', '  Security Policies'])
 
 describe('Object Explorer catalogue', () => {
@@ -60,8 +61,8 @@ describe('Object Explorer catalogue', () => {
     for (const [name, values] of Object.entries({ nodeKinds, folderIds, nodeSubtypes, queryIds, explorerIcons, kindScopes, parentKinds, filterProperties })) {
       expect(unique(values), name).toBe(true)
     }
-    expect(nodeKinds).toHaveLength(74)
-    expect(folderIds).toHaveLength(91)
+    expect(nodeKinds).toHaveLength(75)
+    expect(folderIds).toHaveLength(92)
     for (const id of folderIds) expect(folderSpecs[id].id).toBe(id)
     for (const kind of nodeKinds) expect(kindSpecs[kind].kind).toBe(kind)
     expect(Object.keys(folderSpecs)).toEqual([...folderIds])
@@ -186,10 +187,10 @@ describe('Object Explorer catalogue', () => {
     const agentKinds = ['agent', 'agentJobActivity', 'agentProxySubsystem', 'agentErrorLog']
     const bqKinds = ['bqProject', 'bqDataset', 'bqTable', 'bqView', 'bqMaterializedView', 'bqExternalTable', 'bqRoutine', 'bqModel', 'bqColumn'] as const
     // BigQuery scripts tables, views and routines; projects, datasets, models and columns have no script.
-    expect(nodeKinds.filter(kind => !kindSpecs[kind].scriptable)).toEqual(['server', 'serverErrorLog', 'column', 'parameter', 'returnValue', ...ssisKinds, ...agentKinds, 'bqProject', 'bqDataset', 'bqModel', 'bqColumn'])
+    expect(nodeKinds.filter(kind => !kindSpecs[kind].scriptable)).toEqual(['server', 'serverErrorLog', 'queryStoreView', 'column', 'parameter', 'returnValue', ...ssisKinds, ...agentKinds, 'bqProject', 'bqDataset', 'bqModel', 'bqColumn'])
     // Schema-scoped objects insert [schema].[name]; the rest a one-part name, except parameters, the server and return values.
     for (const kind of nodeKinds) expect(kindSpecs[kind].insert === 'twoPart', kind).toBe(kindSpecs[kind].scope === 'schemaObject')
-    expect(nodeKinds.filter(kind => kindSpecs[kind].insert === 'none')).toEqual(['server', 'serverErrorLog', 'returnValue', ...ssisKinds, 'agent', 'agentJobActivity', 'agentProxySubsystem', 'agentErrorLog'])
+    expect(nodeKinds.filter(kind => kindSpecs[kind].insert === 'none')).toEqual(['server', 'serverErrorLog', 'queryStoreView', 'returnValue', ...ssisKinds, 'agent', 'agentJobActivity', 'agentProxySubsystem', 'agentErrorLog'])
     expect(nodeKinds.filter(kind => kindSpecs[kind].scope.startsWith('ssis'))).toEqual(ssisKinds)
     expect(nodeKinds.filter(kind => kindSpecs[kind].insert === 'raw')).toEqual(['parameter', 'agentJob', 'agentAlert', 'agentOperator', 'agentProxy'])
     // BigQuery's kinds insert their backtick-quoted path, and only they do; each declares BigQuery alone.
@@ -226,7 +227,7 @@ describe('Object Explorer catalogue', () => {
     // The tree each side shows, on the newest box server.
     const newest = box(maxBand)
     expect(schemaGroupFolders(newest)).toEqual(['tables', 'views', 'synonyms', 'programmability'])
-    expect(kindSpecs.database.folders.filter(belowGroupedDatabase)).toEqual(['externalResources', 'programmability', 'storage', 'databaseSecurity'])
+    expect(kindSpecs.database.folders.filter(belowGroupedDatabase)).toEqual(['externalResources', 'programmability', 'queryStore', 'storage', 'databaseSecurity'])
     expect(ownedSubfolders('programmability', 'schema', false)).toEqual(['storedProcedures', 'functions', 'types', 'rules', 'defaults', 'sequences'])
     expect(ownedSubfolders('programmability', 'database', true)).toEqual(['databaseTriggers', 'assemblies', 'planGuides'])
     expect(ownedSubfolders('programmability', 'database', false)).toEqual(subfolders('programmability'))
@@ -389,7 +390,7 @@ describe('Object Explorer catalogue', () => {
     expect(singletonOwners('agentJobActivity')).toEqual(['agent'])
     // Only leaves open a document, and each document is opened by one kind.
     const opens = nodeKinds.filter(kind => kindSpecs[kind].opens)
-    expect(opens).toEqual(['agentJobActivity'])
+    expect(opens).toEqual(['queryStoreView', 'agentJobActivity'])
     for (const kind of opens) expect(kindSpecs[kind].folders.length + (kindSpecs[kind].singletons?.length ?? 0) + (kindSpecs[kind].list ? 1 : 0), kind).toBe(0)
     expect(opens.map(kind => kindSpecs[kind].opens).sort()).toEqual([...explorerDocuments].sort())
     // Unassigned Proxies follows the subsystem rows, as SSMS lists it.
