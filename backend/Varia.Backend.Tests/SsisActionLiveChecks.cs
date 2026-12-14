@@ -229,7 +229,9 @@ internal static class SsisActionLiveChecks
         Task<SsisExecuteResult> GuardedStop(string package) => service.SsisActions.ExecuteAsync(new(info.Id, Guid.NewGuid().ToString(),
             new SsisActionDto("stopOperation", running, ExpectedExecution: new(Folder, "Project", package))), CancellationToken.None);
         var mismatched = await GuardedStop("package.dtsx");
-        check(mismatched is { Steps: [], Error.Code: "NOT_FOUND" } && await StatusAsync(exec, running) == "2 2",
+        check(mismatched is { Steps: [], Error.Code: "NOT_FOUND" }
+            && mismatched.Error.Message.Contains("no longer the execution you selected", StringComparison.Ordinal)
+            && await StatusAsync(exec, running) == "2 2",
             "a different package name cannot stop this execution, even on a case-insensitive server");
         var stopped = await GuardedStop("Package.dtsx");
         var stop = (await exec("SELECT TOP (1) CONCAT(operation_id, ' ', status, ' ', object_id) FROM [catalog].[operations] WHERE operation_type = 202 ORDER BY operation_id DESC;", null)).Scalar!.Split(' ');

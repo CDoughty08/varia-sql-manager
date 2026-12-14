@@ -48,8 +48,66 @@ describe('Stop an exact SSIS execution', () => {
     }
   })
 
+  it('keeps a guarded Stop during a refresh and after a timeout with the last good run', async () => {
+    const { operations, api, ssisPlaces } = setup(false)
+    const tab = operations.openExecution('source', 11)
+    const key = operations.place(tab)!.key
+    await vi.waitFor(() => expect(operations.stoppable(tab)).toBe(true))
+    const pending = deferred<Awaited<ReturnType<typeof api.executionSsis>>>()
+    api.executionSsis.mockReturnValueOnce(pending.promise)
+    operations.refreshPlace(tab)
+    expect(ssisPlaces.run(key)?.loading).toBe(true)
+    expect(operations.stoppable(tab)).toBe(true)
+    pending.resolve({ ok: false, code: 'TIMEOUT', error: 'Timed out' })
+    await vi.waitFor(() => expect(ssisPlaces.run(key)?.error?.code).toBe('TIMEOUT'))
+    expect(operations.stoppable(tab)).toBe(true)
+    await operations.requestStop(tab)
+    expect(api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: 'source', action: { verb: 'stopOperation', operationId: 11, expectedExecution: path }
+    }))
+  })
+
+  it('withdraws an unanswered Stop after a contradictory read and never revives it on retry', async () => {
+    const { operations, api, ssisPlaces, notifications } = setup()
+    const tab = operations.openRunTab('source', 11)
+    const key = operations.place(tab)!.key
+    await vi.waitFor(() => expect(operations.stoppable(tab)).toBe(true))
+    await operations.requestStop(tab)
+    const question = operations.get(tab)?.confirm
+    expect(question?.id).toBe(11)
+    api.executionSsis.mockResolvedValueOnce({ ok: true, value: { model: run(12), elapsedMs: 1 } })
+    operations.refreshPlace(tab)
+    await vi.waitFor(() => expect(ssisPlaces.run(key)).toMatchObject({ gone: false, error: { retryable: true } }))
+    expect(ssisPlaces.run(key)?.model).toBeUndefined()
+    expect(operations.get(tab)?.confirm).toBeUndefined()
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain('Stop Operation was not sent for #11')
+    expect(operations.stoppable(tab)).toBe(false)
+    operations.refreshPlace(tab)
+    await vi.waitFor(() => expect(operations.stoppable(tab)).toBe(true))
+    expect(operations.get(tab)?.confirm).toBeUndefined()
+    operations.answerStop(tab, true, question)
+    expect(api.executeSsis).not.toHaveBeenCalled()
+  })
+
+  it('refuses to retarget a click on an already loaded row while the same id is being reread', async () => {
+    const { operations, api, notifications } = setup(false)
+    const id = operations.open('source', 'executions')
+    const grid = new DelayedGrid({ newRows: 0, following: true, lost: false })
+    operations.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select('42', 'Original')
+    await vi.waitFor(() => expect(operations.get(id)?.selected?.expectedExecution?.project).toBe('Original'))
+    const held = deferred<void>()
+    grid.select('42', 'Other', held.promise)
+    const pending = operations.requestStop(id)
+    held.resolve()
+    await pending
+    expect(operations.get(id)?.selected?.expectedExecution?.project).toBe('Other')
+    expect(api.executeSsis).not.toHaveBeenCalled()
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain('Stop Operation was not sent for #42')
+  })
+
   it('rejects a stale menu click and a changed package path while a confirmation is open', async () => {
-    const { operations, api } = setup()
+    const { operations, api, notifications } = setup()
     const id = operations.open('source', 'executions')
     const grid = new DelayedGrid({ newRows: 0, following: true, lost: false })
     operations.attachGrid(id, grid as unknown as LiveGrid)
@@ -60,37 +118,60 @@ describe('Stop an exact SSIS execution', () => {
     held.resolve()
     await pending
     expect(operations.get(id)?.confirm).toBeUndefined()
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain('Stop Operation was not sent for #41')
     await operations.requestStop(id)
     const question = operations.get(id)?.confirm
     expect(question?.id).toBe(42)
     grid.select('42', 'Other')
     await vi.waitFor(() => expect(operations.get(id)?.selected?.expectedExecution?.project).toBe('Other'))
+    expect(operations.get(id)?.confirm).toBeUndefined()
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain('Stop Operation was not sent for #42')
     operations.answerStop(id, true, question)
     expect(api.executeSsis).not.toHaveBeenCalled()
+    await operations.requestStop(id)
+    expect(operations.get(id)?.confirm?.id).toBe(42)
     grid.select('43', '')
+    expect(operations.get(id)?.confirm).toBeUndefined()
     await operations.requestStop(id)
     expect(operations.stoppable(id)).toBe(false)
     expect(operations.get(id)?.confirm).toBeUndefined()
   })
 
   it('confirms the captured run even with another run open and refuses a newly terminal status', async () => {
-    const { operations, api } = setup()
+    const { operations, api, notifications, ssisPlaces } = setup()
     const first = operations.openRunTab('source', 11)
     const second = operations.openRunTab('source', 12)
     await vi.waitFor(() => expect(operations.stoppable(first) && operations.stoppable(second)).toBe(true))
+    const siblingKeys = operations.context.getSnapshot().byDocument[second]
     await operations.requestStop(first)
+    expect(operations.context.getSnapshot().byDocument[second]).toBe(siblingKeys)
     const question = operations.get(first)?.confirm
     expect(question).toMatchObject({ id: 11, expectedExecution: path, connectionId: 'source' })
     api.executionSsis.mockResolvedValueOnce({ ok: true, value: { model: run(11, 7), elapsedMs: 1 } })
     operations.refreshPlace(first)
-    await vi.waitFor(() => expect(api.executionSsis).toHaveBeenCalledTimes(3))
+    await vi.waitFor(() => expect(ssisPlaces.run(operations.place(first)!.key)?.model?.overview.status).toBe(7))
     operations.answerStop(first, true, question)
     expect(api.executeSsis).not.toHaveBeenCalled()
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain('Stop Operation was not sent for #11')
     await operations.requestStop(second)
     operations.answerStop(second, true)
     expect(api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({
       connectionId: 'source', action: { verb: 'stopOperation', operationId: 12, expectedExecution: path }
     }))
+  })
+
+  it('withdraws an unanswered Stop when leaving the run page', async () => {
+    const { operations, api, notifications } = setup()
+    const tab = operations.openExecution('source', 11)
+    await vi.waitFor(() => expect(operations.stoppable(tab)).toBe(true))
+    await operations.requestStop(tab)
+    const question = operations.get(tab)?.confirm
+    expect(question?.id).toBe(11)
+    operations.go(tab, { kind: 'list' })
+    expect(operations.get(tab)?.confirm).toBeUndefined()
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain('Stop Operation was not sent for #11')
+    operations.answerStop(tab, true, question)
+    expect(api.executeSsis).not.toHaveBeenCalled()
   })
 
   it('keeps the pending stop on close and reopen, without blocking unrelated executions or servers', async () => {

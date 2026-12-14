@@ -105,6 +105,32 @@ describe('The shared Watching chooser', () => {
     }))
   })
 
+  it.each(['dismissed', 'displaced'] as const)('reports a pending Stop on the original execution after its watch is %s', async mode => {
+    const { f, run } = setup()
+    run(21)
+    const watch = f.ssisWatched.getSnapshot().runs[0]
+    let finish!: () => void
+    f.api.executeSsis.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(mode === 'dismissed' ? { ok: false, error: 'Permission denied' }
+        : { ok: true, value: { steps: [], elapsedMs: 1 } })
+    }))
+    const pending = f.ssisWatched.stop(watch.key, watch)
+    if (mode === 'dismissed') f.ssisWatched.dismiss(watch.key)
+    else for (const id of [22, 23, 24]) run(id)
+    expect(f.operations.stopPending(watch.connectionId, watch.generation, watch.executionId)).toBe(true)
+    expect(f.ssisWatched.getSnapshot().runs.some(item => item.key === watch.key)).toBe(false)
+    finish()
+    await pending
+    expect(f.operations.stopPending(watch.connectionId, watch.generation, watch.executionId)).toBe(false)
+    expect(f.notifications.getSnapshot().visible.at(-1)).toMatchObject({
+      severity: mode === 'dismissed' ? 'error' : 'info',
+      message: expect.stringContaining(mode === 'dismissed' ? 'east · #21 · Stop Operation failed: Permission denied'
+        : 'east · #21 · Stop Operation sent for operation 21.')
+    })
+    expect(f.api.executeSsis).toHaveBeenCalledOnce()
+    expect(f.ssisWatched.getSnapshot().runs.some(item => item.key === watch.key)).toBe(false)
+  })
+
   it.each(['watch', 'tab'])('shares one in-flight Stop when the first request comes from %s', async first => {
     const { f, run, render } = setup(first === 'watch')
     run(21)

@@ -66,8 +66,12 @@ editable. A created execution number by itself does not prove the package starte
 For **Start unconfirmed**, choose **Check execution** when an ID is available or **Check Operations** to inspect
 package activity. These checks never resubmit. If you accept the risk of a duplicate, **Prepare another execution…**
 discards the submitted settings and opens a fresh review. Closing and reopening a package in the same window retains
-the warning. After restarting Varia, check Operations before retrying.
-On SQL Server on-premises (`box`), SSISDB requires Windows authentication for `create_execution` / `start_execution` (error
+the warning. After restarting Varia, check Operations before retrying. If the original command has finished and
+**Check execution** confirms that the same catalog record remains Created with no start or end time, the form
+becomes editable again. A late confirmation after **Prepare another execution…** reports the original execution
+without replacing the new form.
+
+- On SQL Server on-premises (`box`), SSISDB requires Windows authentication for `create_execution` / `start_execution` (error
 27123). Varia reports `WINDOWS_AUTH_REQUIRED` before connecting for SQL logins.
 
 ## Catalog Properties
@@ -114,7 +118,10 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 - **Operations** (SSISDB's Active Operations, All Executions, All Validations and All Operations): the live list described
   under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. While a
   **Stop Operation** request is in flight (for example, waiting on SSISDB locks), an inline **Cancel** button lets you
-  cancel it from the UI.
+  cancel it from the UI. Stop results appear in a toast. Changing the selection or navigating to another page
+  dismisses an unanswered confirmation and tells you which operation was left alone. During refresh or after a
+  timeout you can still stop a running execution using the last known package path. The catalog check verifies
+  the path before sending the request.
 - **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
   grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
   a row goes to that run, and the grid's selected run is outlined in the chart. `ssis.packageRuns` reads it.
@@ -627,10 +634,13 @@ Windows authentication answers `WINDOWS_AUTH_REQUIRED` before it connects. Nothi
 | `setObjectParameterValue` | Set Parameter Value | The catalog's database | Set the parameter value | `catalog.set_object_parameter_value` | No | Windows authentication only |
 | `clearObjectParameterValue` | Clear Parameter Value | The catalog's database | Clear the parameter value | `catalog.clear_object_parameter_value` | No | Windows authentication only |
 
-Stop Operation's preflight reads the operation from `catalog.operations`: one this login cannot see, or that no longer exists,
-answers `NOT_FOUND`; one that is not an execution or validation (types `200`, `300`, `301`), `NOT_SUPPORTED`; one that has
-ended or is already stopping, `ALREADY_FINAL`; an execution that was created and never started (it never runs), `NOT_STARTED`. Otherwise
-it calls `catalog.stop_operation`, which records a stop operation (type 202) of its own and makes the operation Stopping (8) until
+Stop Operation reads `catalog.operations`. When `expectedExecution` is supplied, the preflight joins `catalog.executions`
+and requires type 200 and an exact ordinal match in C# on folder, project and package. Missing, unreadable and
+mismatched executions return `NOT_FOUND`. A path mismatch asks the user to refresh and select the execution again.
+Only executions and validations (types `200`, `300`, `301`) can be stopped. Unsupported types and unrecognized
+statuses return `NOT_SUPPORTED`. Ended or stopping operations return `ALREADY_FINAL`. A created execution that nobody
+started returns `NOT_STARTED`. Only Running (2) and Pending (5) reach `catalog.stop_operation`, which records
+a stop operation (type 202) of its own and makes the operation Stopping (8) until
 the package ends (Canceled, 3). When the catalog refuses because the operation is not running (27124) or already stopping (27126),
 the operation is read again: `ALREADY_FINAL` if it ended or is stopping, `NOT_RUNNING` (retry once it runs) if it is pending, and
 the catalog's own refusal if that second look fails. A lost connection before the stop is sent says nothing changed; after, that
@@ -999,5 +1009,6 @@ Environment reference types: `R` Relative, `A` Absolute. Parameter value types: 
 | `propertyPath` | 1,024 | Maximum UTF-16 code units in an Execute Package property override path |
 | `executionDataFlows` | 1,000 | Maximum data flow component rows read from `catalog.execution_data_statistics` for one run |
 | `watchedExecutions` | 3 | Maximum active SSIS executions watched by the status bar at once per connection |
+| `pendingStarts` | 10,000 | Maximum pending and unconfirmed package start receipts per window |
 | `explorerPackages` | 2,000 | Maximum package status rows returned by the Object Explorer live status probe |
 | `cloneVariables` | 512 | Maximum variables copied in a single Clone Environment request |

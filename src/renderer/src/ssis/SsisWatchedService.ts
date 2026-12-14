@@ -8,13 +8,14 @@ import { durationText, executionOperationType, executionRunning, statusLabel } f
 import { operationStoppable } from '../../../shared/ssis/operations'
 import type { SsisExecuteResult } from '../../../shared/ssis/schema'
 import { onUnexpectedError } from '../core/errors'
+import type { ToastInput } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveHandle, LiveService } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import { watchIdentity, watchOverflowLimit, type WatchIdentity } from '../services/watch-overflow'
 import type { StartedExecution } from './SsisExecutePackageService'
-import type { SsisOperationsService } from './SsisOperationsService'
+import { stopNotice, type SsisOperationsService } from './SsisOperationsService'
 
 export const ssisWatchedSource = 'ssis.watched' as const
 export const ssisWatchedProbe = 'ssis.watched.runs' as const
@@ -54,6 +55,7 @@ export interface SsisWatchedServiceOptions {
   readonly live: Pick<LiveService, 'open'>
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly operations?: Pick<SsisOperationsService, 'reserveStop'>
+  readonly notify?: (toast: ToastInput) => void
   readonly newId?: () => string
 }
 
@@ -165,8 +167,7 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
     const requestId = this.newId()
     const release = this.options.operations?.reserveStop(entry.connectionId, entry.generation, entry.executionId, requestId)
     if (this.options.operations && !release) return
-    let result: ApiResult<SsisExecuteResult> | undefined
-    let failure: string | undefined
+    let result: ApiResult<SsisExecuteResult>
     try {
       this.update(key, { stopping: true, error: undefined })
       if (this.disposed || !this.bound(entry) || !this.getSnapshot().runs.some(item => item.key === key && canStopWatchedSsis(item))) {
@@ -179,13 +180,19 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
         action: { verb: 'stopOperation', operationId: entry.executionId, expectedExecution: { folder: entry.folder, project: entry.project, package: entry.package } }
       })
     } catch (thrown) {
-      failure = thrown instanceof Error ? thrown.message : String(thrown)
+      result = { ok: false, error: thrown instanceof Error ? thrown.message : String(thrown), code: 'BACKEND_ERROR' }
     } finally {
       release?.()
     }
+    if (this.disposed) return
     const current = this.getSnapshot().runs.find(item => item.key === key)
-    if (this.disposed || !current) return
-    if (!failure && result && !result.ok) failure = result.error
+    // Dismissing or displacing a watch removes the row that would have shown this request's outcome.
+    if (!current) {
+      const notice = stopNotice({ id: entry.executionId, name: entry.package }, result)
+      this.options.notify?.({ severity: notice.tone, message: `${entry.label} · #${entry.executionId} · ${notice.text}` })
+      return
+    }
+    let failure = result && !result.ok ? result.error : undefined
     if (!failure && result?.ok && result.value.error && result.value.error.code !== 'ALREADY_FINAL') {
       failure = result.value.error.message
     }

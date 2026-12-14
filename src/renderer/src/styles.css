@@ -5548,6 +5548,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-history-bar { position: relative; z-index: 1; flex: 1 1 0; min-width: 0; max-width: 48px; padding: 0; border: none; border-top-left-radius: var(--varia-radius-sm); border-top-right-radius: var(--varia-radius-sm); opacity: .75; cursor: pointer; }
 .ssis-history-plot[data-dense] .ssis-history-bar { min-width: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
 .ssis-history-bar:hover, .ssis-history-bar:focus-visible { opacity: 1; }
+.ssis-history-bar[aria-disabled="true"] { cursor: default; }
 .ssis-history-bar[data-outcome="failed"] { opacity: .9; }
 /* A run with warnings: a dot above its bar. */
 .ssis-history-bar[data-warnings]::after { content: ''; position: absolute; left: 50%; bottom: calc(100% + 2px); width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--varia-warningForeground); }

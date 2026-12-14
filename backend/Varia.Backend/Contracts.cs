@@ -1502,7 +1502,8 @@ internal enum SsisStartDisposition
     [JsonStringEnumMemberName("unknown")] Unknown
 }
 /// <summary>The steps the write ran, in order (none when it was refused first). Only executePackage supplies StartDisposition and a known ExecutionId.</summary>
-internal sealed record SsisExecuteResult(List<ActionStepDto> Steps, long ElapsedMs, SsisError? Error = null, long? ExecutionId = null, SsisStartDisposition? StartDisposition = null);
+internal sealed record SsisExecuteResult(List<ActionStepDto> Steps, long ElapsedMs, SsisError? Error = null, long? ExecutionId = null,
+    SsisStartDisposition? StartDisposition = null, bool? StartSettled = null);
 /// <summary>ssis.catalogSetup (src/shared/ssis/schema.ts): what Create Catalog's dialog reads.</summary>
 internal sealed record SsisCatalogSetupArgs(string ConnectionId, string RequestId);
 /// <summary>What Create Catalog will do on the server: SsisCatalogSetup in src/shared/ssis/schema.ts.</summary>

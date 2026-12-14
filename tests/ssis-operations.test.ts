@@ -20,6 +20,7 @@ import {
 } from '../src/renderer/src/ssis/SsisOperationsService'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { SsisOperationsArgs } from '../src/shared/ssis/schema'
+import { deferred } from './fixtures/documents'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
@@ -228,6 +229,53 @@ describe('Integration Services Operations documents', () => {
     await vi.waitFor(() => expect(service.get(id)?.selected?.id).toBe(43))
   })
 
+  it('keeps a list Stop through an unrelated preview failure and withdraws a preview Stop on contradictory identity', async () => {
+    const { operations: service, api, panes, ssisPlaces, notifications } = operations({ 'integrationServices.confirmStop': true })
+    panes.set({ ...panes.getSnapshot(), editor: true })
+    const pending = deferred<Awaited<ReturnType<typeof api.executionSsis>>>()
+    api.executionSsis.mockReturnValueOnce(pending.promise)
+    const id = service.open('c1', 'executions')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select('42', ['42', 'Create and start execution', 'Running', 'Finance', 'Loads', 'Daily.dtsx', ''])
+    service.preview(id, 81)
+    const key = service.detailPlace(id)!.key
+    expect(ssisPlaces.run(key)?.loading).toBe(true)
+    await service.requestStop(id)
+    const listQuestion = service.get(id)?.confirm
+    const expectedExecution = { folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' }
+    expect(listQuestion).toMatchObject({ id: 42, expectedExecution })
+    pending.resolve({ ok: false, code: 'TIMEOUT', error: 'Preview timed out' })
+    await vi.waitFor(() => expect(ssisPlaces.run(key)?.error?.code).toBe('TIMEOUT'))
+    expect(service.get(id)?.confirm).toBe(listQuestion)
+    service.answerStop(id, true, listQuestion)
+    expect(api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: 'c1', action: { verb: 'stopOperation', operationId: 42, expectedExecution }
+    }))
+    await vi.waitFor(() => expect(service.get(id)?.stopping).toEqual([]))
+
+    const previewPath = { folder: 'Sales', project: 'Reports', package: 'Weekly.dtsx' }
+    const run = (executionId: number) => ({
+      overview: { id: executionId, status: 2, ...previewPath, now: '2026-05-01T10:00:05Z', caller: 'etl', executedAs: 'etl', use32bit: false },
+      counts: [], messages: [], truncated: false, tasks: [], tasksTruncated: false, parameters: [], runs: [], dataFlows: []
+    })
+    service.focusPreview(id, true)
+    api.executionSsis.mockResolvedValueOnce({ ok: true, value: { model: run(81), elapsedMs: 1 } })
+    service.refreshPlace(id)
+    await vi.waitFor(() => expect(ssisPlaces.run(key)?.model?.overview.id).toBe(81))
+    await service.requestStop(id)
+    const previewQuestion = service.get(id)?.confirm
+    expect(previewQuestion).toMatchObject({ id: 81, expectedExecution: previewPath })
+    api.executionSsis.mockResolvedValueOnce({ ok: true, value: { model: run(82), elapsedMs: 1 } })
+    service.refreshPlace(id)
+    await vi.waitFor(() => expect(service.get(id)?.confirm).toBeUndefined())
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain(operationsText.stopSkipped(81))
+    expect(service.get(id)?.selected?.id).toBe(42)
+    expect(service.stoppable(id)).toBe(false)
+    service.answerStop(id, true, previewQuestion)
+    expect(api.executeSsis).toHaveBeenCalledTimes(1)
+  })
+
   it('reads the selected operation from the grid and stops it after asking, saying what the catalog answered', async () => {
     const { operations: service, handle, api, context, commands, notifications } = operations()
     const id = service.open('c1', 'active')
@@ -285,7 +333,7 @@ describe('Integration Services Operations documents', () => {
     expect(stopNotice(operation, { ok: false, error: 'The backend restarted.', code: 'BACKEND_LOST' })).toEqual({ tone: 'error', text: 'Stop Operation failed: The backend restarted.', code: 'BACKEND_LOST' })
   })
   it('offers Stop Operation while the chosen row is read, and decides once its cells are there', async () => {
-    const { operations: service, context, api } = operations()
+    const { operations: service, context, api, notifications } = operations()
     const id = service.open('c1', 'operations')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
@@ -298,7 +346,8 @@ describe('Integration Services Operations documents', () => {
     release()
     await asked
     // Canceled: nothing to stop, said as information; nothing is asked or sent.
-    expect(service.get(id)).toMatchObject({ selected: { id: 105, status: 3 }, notice: { tone: 'info', text: operationsText.notStoppable(105) } })
+    expect(service.get(id)?.selected).toMatchObject({ id: 105, status: 3 })
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain(operationsText.notStoppable(105))
     expect(service.get(id)?.confirm).toBeUndefined()
     expect(api.executeSsis).not.toHaveBeenCalled()
     expect(context.getState().ssisOperationStoppable).toBe(false)
