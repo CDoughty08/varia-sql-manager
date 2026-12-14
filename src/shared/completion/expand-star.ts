@@ -704,7 +704,7 @@ function skipTableSuffixes(
     if (isWord(tokens[i], 'TABLESAMPLE')) {
       i++
       let caseDepth = 0
-      while (i < end && !JOIN_START_WORDS.has(tokens[i].upper) && !isPunct(tokens[i], ',', ')') && !isWord(tokens[i], 'ON', 'USING')
+      while (i < end && !JOIN_START_WORDS.has(tokens[i].upper) && !isPunct(tokens[i], ',', ')') && !isWord(tokens[i], 'ON', 'USING', 'PIVOT', 'UNPIVOT')
         && !isFromClauseEnd(tokens, i, end, dialect, caseDepth)) {
         if (isPunct(tokens[i], '(')) { i = match[i] >= 0 ? match[i] + 1 : end; continue }
         if (isWord(tokens[i], 'CASE')) caseDepth++
@@ -1946,7 +1946,9 @@ function resolveBlockColumns(
       if (!resolved.columns) return resolved
       resolvedList.push(resolved.columns)
       blockColsSoFar += resolved.columns.length
-      if (blockColsSoFar > budget.maxColumns && exceptSet.size === 0 && !useUsingPlan) {
+      if ((blockColsSoFar > budget.maxColumns && exceptSet.size === 0 && !useUsingPlan)
+        || blockColsSoFar > budget.maxWorkColumns
+        || budget.workColumns > budget.maxWorkColumns) {
         budget.exceeded = true
         return { unresolvedReason: 'budgetExceeded' }
       }
@@ -2081,7 +2083,13 @@ function resolveSourceColumns(
         detailMessage: `Table '${sourceDisplayName(source)}' defines a sparse COLUMN_SET; SELECT * returns its XML column set instead of individual sparse columns.`
       }
     }
-    return extracted.columns.length ? { columns: extracted.columns } : { unresolvedReason: 'loading' }
+    if (!extracted.columns.length) return { unresolvedReason: 'loading' }
+    activeBudget.workColumns += extracted.columns.length
+    if (activeBudget.workColumns > activeBudget.maxWorkColumns) {
+      activeBudget.exceeded = true
+      return { unresolvedReason: 'budgetExceeded' }
+    }
+    return { columns: extracted.columns }
   }
   if (!answer.object) return { unresolvedReason: 'absent' }
   if (answer.object.columnsCut === true || isAnswerTruncated) return { unresolvedReason: 'truncated' }
@@ -2094,6 +2102,11 @@ function resolveSourceColumns(
     }
   }
   if (!extracted.columns.length) return { unresolvedReason: 'noColumns' }
+  activeBudget.workColumns += extracted.columns.length
+  if (activeBudget.workColumns > activeBudget.maxWorkColumns) {
+    activeBudget.exceeded = true
+    return { unresolvedReason: 'budgetExceeded' }
+  }
   return { columns: extracted.columns }
 }
 
@@ -2375,7 +2388,9 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
       continue
     }
     resolvedColumnsSoFar += resolved.columns.length
-    if (resolvedColumnsSoFar > maxColumnsBudget && exceptSet.size === 0 && !target.block.usingJoins?.length) {
+    if ((resolvedColumnsSoFar > maxColumnsBudget && exceptSet.size === 0 && !target.block.usingJoins?.length)
+      || resolvedColumnsSoFar > budget.maxWorkColumns
+      || budget.workColumns > budget.maxWorkColumns) {
       return budgetExceededResult(resolvedColumnsSoFar)
     }
     resolvedPerSource.push({ src, columns: resolved.columns })

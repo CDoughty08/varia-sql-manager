@@ -1007,6 +1007,13 @@ static class StatementScopeChecks
             && !big300kFmt.Notes.Any(n => n.Contains("execute", StringComparison.OrdinalIgnoreCase)),
             $"PR1001 R2 SF2 tsql: 300K GO-less batch resolves line 2 in format mode (execFound={big300kExec.Found}, fmtFound={big300kFmt.Found}, range={big300kFmt.PrimaryRange})");
 
+        // PR #1001 R2 Audit Medium: oversized GO-less script starting with BEGIN TRANSACTION does not get stuck in beginDepth > 0
+        var big300kBeginTran = "BEGIN TRANSACTION;\nSELECT a b FROM dbo.T x;\n" + string.Concat(Enumerable.Repeat("SELECT 1234567890 AS col_value;\n", 10_000));
+        var big300kTranFmt = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(big300kBeginTran, Line: 2, Column: 8, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(big300kTranFmt.Found && big300kTranFmt.PrimaryRange is { StartLine: 2, EndLine: 2 },
+            $"PR1001 R2 Audit M2: 300K GO-less script starting with BEGIN TRANSACTION resolves line 2 cleanly (found={big300kTranFmt.Found}, range={big300kTranFmt.PrimaryRange})");
+
         // PR #1001 R2 SF2: T-SQL nesting depth limit in format mode uses formatting wording, never execution wording
         var deepParensTsql = "SELECT " + new string('(', 140) + "1" + new string(')', 140) + ";";
         var deepFmt = await StatementScopeResolver.ResolveAsync(

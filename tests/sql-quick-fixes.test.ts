@@ -2111,6 +2111,17 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     })
     expect(joinPivotQualRes.status).toBe('unresolvedSource')
     expect(joinPivotQualRes.canRefresh).toBe(false)
+
+    // Audit Low: TABLESAMPLE followed by PIVOT must NOT swallow PIVOT
+    const samplePivotSql = 'SELECT * FROM orders TABLESAMPLE SYSTEM (10 PERCENT) PIVOT (SUM(amount) FOR region IN ([E],[W])) p'
+    const samplePivotRes = await expandStarAtOffset(samplePivotSql, samplePivotSql.indexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppDb', defaultSchema: 'dbo' },
+      lookup,
+      indexState: 'ready'
+    })
+    expect(samplePivotRes.status).toBe('unresolvedSource')
+    expect(samplePivotRes.canRefresh).toBe(false)
   })
 
   it('PR1001 R2 MF2: bounds nested CTE cross-join expansion width (w=16) in < 50 ms and never attaches over-limit replacement', async () => {
@@ -2164,6 +2175,26 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(list.actions[0].command?.id).toBe(quickFixExpandStarAdvisoryCommand)
     expect(JSON.stringify(list.actions[0].command?.arguments)).not.toContain('c999')
     setup.service.dispose()
+
+    // Audit Medium: repeated catalog table joins with BigQuery `SELECT * EXCEPT (x)` still enforce workColumns budget in < 50 ms
+    const bqCols1000 = Array.from({ length: 1000 }, (_, i) => bqCol(`c${i}`))
+    const { lookup: bqRepeatLookup } = makeTableLookup({
+      'proj.ds.t': makeAnswer(['proj', 'ds', 't'], bqCols1000)
+    })
+    const repeatedJoins = Array.from({ length: 30 }, (_, i) => `ds.t a${i}`).join(', ')
+    const exceptRepeatSql = `SELECT * EXCEPT (c0) FROM ${repeatedJoins}`
+    const t2 = performance.now()
+    const exceptRepeatRes = await expandStarAtOffset(exceptRepeatSql, exceptRepeatSql.indexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'proj', dataset: 'ds' },
+      lookup: bqRepeatLookup,
+      indexState: 'ready'
+    })
+    const exceptElapsed = performance.now() - t2
+    expect(exceptRepeatRes.status).toBe('capExceeded')
+    expect(exceptRepeatRes.budgetExceeded).toBe(true)
+    expect(exceptRepeatRes.replacement).toBeUndefined()
+    expect(exceptElapsed).toBeLessThan(50)
   })
 
   it('PR1001 R2 MF3: fails closed when BigQuery JOIN ... USING is followed by an ON-join exposing the same key', async () => {
@@ -2329,6 +2360,53 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     })).toBe('unchanged')
     expect(partialNoResolve.notifications.at(-1)?.message).toBe('Select complete statements.')
     partialNoResolve.service.dispose()
+
+    // 4. Audit Low: Multi-statement selection ending on a trailing comment line falls back to raw selection when starting at a complete statement start
+    const trailingCommentSql = 'SELECT a b FROM dbo.T x;\nSELECT c d FROM dbo.U y;\n-- trailing comment'
+    const seenTrailingRanges: unknown[] = []
+    const trailingCommentSetup = setupService({
+      text: trailingCommentSql,
+      resolveStatement: async params => {
+        if (params.line === 1) {
+          return {
+            ok: true,
+            value: {
+              dialect: 'sqlserver', found: true,
+              primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 25 },
+              preambleRanges: [], effectiveSql: '', lineMap: [], summary: '', notes: []
+            }
+          }
+        }
+        return {
+          ok: true,
+          value: { dialect: 'sqlserver', found: false, preambleRanges: [], effectiveSql: '', lineMap: [], summary: '', notes: ['No statement at the caret.'] }
+        }
+      },
+      formatSql: async params => {
+        seenTrailingRanges.push(params.range)
+        return {
+          ok: true,
+          value: {
+            dialect: 'sqlserver',
+            formattedSql: 'SELECT a AS b FROM dbo.T AS x;\nSELECT c AS d FROM dbo.U AS y;\n-- trailing comment',
+            changed: true, wouldChange: true, aborted: false,
+            report: {
+              verified: true, idempotent: true, changed: true, wouldChange: true, lintOnly: false, aborted: false,
+              linesOverWidth: 0, changedTokensByClass: { layout: 0, casing: 0, normalize: 4, rewrite: 0 },
+              inactiveRules: [], conflicts: [], skippedSpans: [], ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
+            }
+          }
+        }
+      }
+    })
+    const trailingOutcome = await trailingCommentSetup.service.runNormalizeAs({
+      uri: trailingCommentSetup.model.uri.toString(),
+      version: 1,
+      range: { startLineNumber: 1, startColumn: 1, endLineNumber: 3, endColumn: 20 }
+    })
+    expect(trailingOutcome).toBe('applied')
+    expect(seenTrailingRanges[0]).toEqual({ startLine: 1, startColumn: 1, endLine: 3, endColumn: 20 })
+    trailingCommentSetup.service.dispose()
   })
 
   it('PR1001 R2 SF8 & EXISTS nit: token-aware Auto pre-check skips COUNT(*), a * b, comments/strings with 0 getValue() at 250K after edit, and EXISTS (SELECT *) is not preferred', async () => {
@@ -2349,6 +2427,8 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(lineMayHaveWildcardStar('SELECT o.* FROM dbo.Orders o', 'sqlserver')).toBe(true)
     expect(lineMayHaveWildcardStar('SELECT a, * FROM dbo.Orders', 'sqlserver')).toBe(true)
     expect(lineMayHaveWildcardStar('  *', 'sqlserver')).toBe(true)
+    // Audit Low: closing `*/` from earlier-line block comment resets prev so following `*` is recognized
+    expect(lineMayHaveWildcardStar('*/ * FROM dbo.Orders', 'sqlserver')).toBe(true)
 
     // 250K timing & 0-getValue guard with caret on COUNT(*) line AND an edit between Auto calls!
     const { token } = makeToken()

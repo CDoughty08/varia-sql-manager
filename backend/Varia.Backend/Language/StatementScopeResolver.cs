@@ -726,6 +726,19 @@ internal static class StatementScopeResolver
             segCodeEnd = -1;
         }
 
+        static string? FindNextWord(IReadOnlyList<SqlFormatToken> list, int from)
+        {
+            for (var k = from; k < list.Count; k++)
+            {
+                var tok = list[k];
+                if (tok.IsTrivia || tok.IsComment) continue;
+                return tok.Kind == SqlTokenKind.Word ? tok.Text : null;
+            }
+            return null;
+        }
+
+        SqlFormatToken? prevSig = null;
+
         for (var i = 0; i < tokens.Count; i++)
         {
             if ((i & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
@@ -748,20 +761,35 @@ internal static class StatementScopeResolver
             {
                 if (t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
                 {
-                    beginDepth++;
-                    blockStack.Push(true);
+                    var nextWord = FindNextWord(tokens, i + 1);
+                    if (nextWord is null
+                        || (!nextWord.Equals("TRAN", StringComparison.OrdinalIgnoreCase)
+                            && !nextWord.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase)
+                            && !nextWord.Equals("DISTRIBUTED", StringComparison.OrdinalIgnoreCase)
+                            && !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase)
+                            && !nextWord.Equals("DIALOG", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        beginDepth++;
+                        blockStack.Push(true);
+                    }
                 }
-                else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+                else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase)
+                    && prevSig is not { Kind: SqlTokenKind.Punctuation, Text: "." })
                 {
                     caseDepth++;
                     blockStack.Push(false);
                 }
                 else if (t.Text.Equals("END", StringComparison.OrdinalIgnoreCase) && blockStack.Count > 0)
                 {
-                    if (blockStack.Pop()) beginDepth = Math.Max(0, beginDepth - 1);
-                    else caseDepth = Math.Max(0, caseDepth - 1);
+                    var nextWord = FindNextWord(tokens, i + 1);
+                    if (nextWord is null || !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (blockStack.Pop()) beginDepth = Math.Max(0, beginDepth - 1);
+                        else caseDepth = Math.Max(0, caseDepth - 1);
+                    }
                 }
             }
+            prevSig = t;
         }
         FinalizeSegment();
 

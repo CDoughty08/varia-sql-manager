@@ -416,6 +416,13 @@ export function lineMayHaveWildcardStar(line: string, dialect: ExpandStarDialect
       continue
     }
 
+    // Closing delimiter `*/` from a block comment opened on an earlier line: reset context so a following `*` is checked cleanly.
+    if (ch === 42 && i + 1 < len && line.charCodeAt(i + 1) === 47) {
+      i += 2
+      prev = 'none'
+      continue
+    }
+
     if (ch === 42) { // '*'
       // Skip whitespace and inline block comments to peek at the next token.
       let j = i + 1
@@ -1234,6 +1241,9 @@ export class SqlQuickFixService implements Disposable {
     const endNote = endResolved?.ok ? endResolved.value.notes.join(' ') : ''
     if (/syntax error/i.test(endNote)) {
       return { kind: 'noStatement', message: 'Fix the syntax error in this batch first.' }
+    }
+    if (compareLineCol(primary.startLine, primary.startColumn, trimmed.startLineNumber, trimmed.startColumn) === 0) {
+      return { kind: 'range', range: toFormatRange(selection) }
     }
     return { kind: 'noStatement', message: 'Select complete statements.' }
   }
