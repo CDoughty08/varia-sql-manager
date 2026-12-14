@@ -2045,5 +2045,23 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(cachedAuto.actions).toHaveLength(0)
     expect(starCommentSetup.model.getValueCalls).toBe(0)
     starCommentSetup.service.dispose()
+
+    // Adv R3 M2: single-line `SELECT * FROM dbo.Orders|` keeps offering `Expand SELECT *` on warm starCache
+    const warmLineSetup = setupService({ text: 'SELECT * FROM dbo.Orders' })
+    const coldHit = await warmLineSetup.service.provideCodeActions(
+      warmLineSetup.model as never,
+      { startLineNumber: 1, startColumn: 25, endLineNumber: 1, endColumn: 25 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    expect(coldHit.actions.map(a => a.title)).toEqual(['Expand SELECT *'])
+    const warmHit = await warmLineSetup.service.provideCodeActions(
+      warmLineSetup.model as never,
+      { startLineNumber: 1, startColumn: 25, endLineNumber: 1, endColumn: 25 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    expect(warmHit.actions.map(a => a.title)).toEqual(['Expand SELECT *'])
+    warmLineSetup.service.dispose()
   })
 })

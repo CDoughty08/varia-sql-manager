@@ -479,9 +479,15 @@ export class SqlQuickFixService implements Disposable {
       let starTarget: StarTarget | undefined
       if (cachedStars && cachedStars.version === version && cachedStars.dialect === targetCtx.dialect) {
         // Cached version: skip `model.getValue()` completely when there are no stars or the caret is outside every star clause.
+        const lo = Math.min(startOffset, endOffset)
+        const hi = Math.max(startOffset, endOffset)
         const mayMatchCached = cachedStars.stars.some(s =>
-          (startOffset <= s.span.end && endOffset >= s.span.start)
-          || (startOffset >= s.selectClauseSpan.start && endOffset <= s.selectClauseSpan.end)
+          (lo <= s.span.end && hi >= s.span.start)
+          || (lo >= s.selectClauseSpan.start && hi <= s.selectClauseSpan.end)
+          || (lo >= s.blockSpan.start && hi <= s.blockSpan.end
+            && range.startLineNumber === range.endLineNumber
+            && (model.getPositionAt(s.span.start).lineNumber === range.startLineNumber
+              || model.getPositionAt(s.span.end).lineNumber === range.startLineNumber))
         )
         if (mayMatchCached) {
           const text = model.getValue()

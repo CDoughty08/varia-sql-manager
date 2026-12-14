@@ -3087,6 +3087,14 @@ internal static class BigQueryFormatterChecks
                 && BigQueryFormatter.IsCompleteStatementRange(unbalancedIfSql, innerSelStart, unbalancedIfSql.IndexOf("o;", StringComparison.Ordinal) + 2, CancellationToken.None),
                 "PR1001 Adv M4: IsCompleteStatementRange rejects unbalanced ranges crossing END IF; while accepting complete inner statement");
 
+            // Adversarial R3 M1: CREATE PROCEDURE ... BEGIN ... END; inner statements remain valid complete statement ranges
+            const string procSql = "CREATE PROCEDURE ds.p()\nBEGIN\n  SELECT total FROM ds.orders o;\nEND;";
+            var procInnerStart = procSql.IndexOf("SELECT total", StringComparison.Ordinal);
+            var procInnerEnd = procSql.IndexOf("o;", StringComparison.Ordinal) + 2;
+            check(BigQueryFormatter.IsCompleteStatementRange(procSql, procInnerStart, procInnerEnd, CancellationToken.None)
+                && !BigQueryFormatter.IsCompleteStatementRange(procSql, procInnerStart, procSql.Length, CancellationToken.None),
+                "PR1001 Adv R3 M1: IsCompleteStatementRange accepts inner statement inside CREATE PROCEDURE BEGIN..END and rejects slice across END;");
+
             search.Forget(connId);
         }
 

@@ -1315,6 +1315,10 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                 }
                 if (caseStmt.ElseClause is { Statements.Count: > 0 } caseElse) listStack.Push(caseElse.Statements);
                 break;
+            case GoogleSqlCreateStatement createStmt when createStmt.ProcedureBody is { } procBody:
+                if (procBody.Statements.Count > 0) listStack.Push(procBody.Statements);
+                if (procBody.ExceptionClause is { Statements.Count: > 0 } procExc) listStack.Push(procExc.Statements);
+                break;
         }
     }
 }
