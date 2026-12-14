@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import type { MemoryFeature } from '../../../shared/ipc/port-messages'
 import { SnapshotStore } from '../core/store'
@@ -7,8 +7,9 @@ import { modalOpen } from '../core/modal'
 import { watchModals } from '../core/windows'
 import Icon from '../Icon'
 import { memoryLevel, memoryTotalLabel, type MemoryUsage, type MemoryUsageService } from './memory'
-import { anyCompressed, indexNerdMetrics, indexStoreLine, nerdMetrics, panelBytes, resultNames, resultTargets, type ResultTarget } from './memory-details'
-import { IndexDetails, NerdDetails, NerdMetrics } from './NerdMetrics'
+import { anyCompressed, formatBaselineTime, indexNerdMetrics, indexStoreLine, nerdMetrics, panelBytes, resultNames, resultTargets, type BaselineRow, type ResultTarget } from './memory-details'
+import { IndexDetails, NerdDetails, NerdMetrics, PinnedBaselinesSection } from './NerdMetrics'
+import { formatBytes, formatCount } from './status'
 import { SavedTrend } from './SavedTrend'
 
 // Fallback store for isolated unit tests that mount MemoryIndicator without a QueriesService.
@@ -160,10 +161,73 @@ function OpenNerdBody({ memory, pinned, onFocusFallback }: { memory: MemoryUsage
     }
   }, [results, tabs, generation, isTabRunning])
   return <>
-    {model ? <NerdDetails model={model} pinned={pinned} targets={targets} onRemove={targets ? handleRemove : undefined} canCloseAll={canCloseAll} onCloseAll={canCloseAll ? handleCloseAll : undefined} onFocusFallback={onFocusFallback} />
+    {model ? <NerdDetails model={model} pinned={pinned} targets={targets} onRemove={targets ? handleRemove : undefined} canCloseAll={canCloseAll} onCloseAll={canCloseAll ? handleCloseAll : undefined} onFocusFallback={onFocusFallback} hideBaselines />
       : <p className="memory-nerd-empty">Waiting for the backend's first report.</p>}
     {indexModel && <IndexDetails model={indexModel} />}
   </>
+}
+
+const baselineStateLabels = { raw: 'Raw', partial: 'Partly packed', packed: 'Packed', unpacking: 'Unpacking' } as const
+
+function MemoryBaselines({ memory, pinned, onFocusFallback }: { memory: MemoryUsage; pinned: boolean; onFocusFallback: () => void }) {
+  const { compare } = useWorkbench()
+  const [released, setReleased] = useState<ReadonlySet<string>>(() => new Set())
+  const [renamed, setRenamed] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const { detail, generation } = memory
+  useEffect(() => {
+    setRenamed(current => current.size > 0 ? new Map() : current)
+  }, [detail?.baselines])
+  const rows: BaselineRow[] = useMemo(() => {
+    const raw = detail?.baselines ?? []
+    return raw
+      .filter(item => generation === undefined || !released.has(`${generation}:${item.resultId}`))
+      .map(item => {
+        const key = generation !== undefined ? `${generation}:${item.resultId}` : undefined
+        const label = (key && renamed.get(key)) ?? item.label
+        return {
+          resultId: item.resultId,
+          label,
+          rows: `${formatCount(item.rows)} ${item.rows === 1 ? 'row' : 'rows'}`,
+          logical: formatBytes(item.logicalBytes),
+          stored: formatBytes(item.storedBytes),
+          state: item.state,
+          stateLabel: baselineStateLabels[item.state],
+          createdAt: item.createdAt,
+          createdLabel: formatBaselineTime(item.createdAt)
+        }
+      })
+  }, [detail?.baselines, generation, released, renamed])
+  const usage = `${rows.length} / 8${detail?.baselineLimitBytes ? ` · ${formatBytes(detail.baselineUsedBytes ?? 0)} / ${formatBytes(detail.baselineLimitBytes)}` : ''}`
+  const onRename = async (resultId: number, label: string) => {
+    if (!compare || typeof compare.renameBaseline !== 'function') return { error: 'Baseline rename is not available.' }
+    const res = await compare.renameBaseline(resultId, label, generation)
+    if ('label' in res && generation !== undefined) {
+      setRenamed(current => new Map(current).set(`${generation}:${resultId}`, res.label))
+    }
+    return res
+  }
+  const onRelease = async (resultId: number): Promise<boolean> => {
+    if (!compare || typeof compare.unpinBaseline !== 'function') return false
+    const ok = await compare.unpinBaseline(resultId, generation)
+    if (ok && generation !== undefined) setReleased(current => new Set(current).add(`${generation}:${resultId}`))
+    return ok
+  }
+  const onReleaseAll = async (ids: readonly number[]): Promise<boolean> => {
+    if (!compare || typeof compare.unpinAllBaselines !== 'function') return false
+    const removedIds = await compare.unpinAllBaselines(ids, generation)
+    if (generation !== undefined && removedIds.length > 0) {
+      setReleased(current => {
+        const next = new Set(current)
+        for (const id of removedIds) next.add(`${generation}:${id}`)
+        return next
+      })
+    }
+    return ids.length > 0 && removedIds.length === ids.length
+  }
+  return <PinnedBaselinesSection baselines={rows} usage={usage} pinned={pinned} onFocusFallback={onFocusFallback}
+    onRename={compare && typeof compare.renameBaseline === 'function' ? onRename : undefined}
+    onRelease={compare && typeof compare.unpinBaseline === 'function' ? onRelease : undefined}
+    onReleaseAll={compare && typeof compare.unpinAllBaselines === 'function' ? onReleaseAll : undefined} />
 }
 
 const tabbableSelector = 'button, input, select, textarea, a[href], [tabindex], [contenteditable="true"]'
@@ -245,7 +309,10 @@ export default function MemoryIndicator() {
     {/* The panel is portaled to the end of the page, so while it is pinned these stops carry Tab into it right after the
         Memory control, and out of it back to what follows the control. Each only hands focus on: no key listener. */}
     {mode === 'pinned' && <span ref={enter} tabIndex={0} className="visually-hidden"
-      onFocus={() => panel.current?.querySelector<HTMLElement>('.memory-nerd-toggle')?.focus({ preventScroll: true })} />}
+      onFocus={() => {
+        const first = [...panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)') ?? []].find(element => element.tabIndex >= 0)
+        ;(first ?? panel.current?.querySelector<HTMLElement>('.memory-nerd-toggle'))?.focus({ preventScroll: true })
+      }} />}
     {/* Escape the footer's clipping while letting other workbench surfaces take priority. */}
     {/* A press inside a preview pins it: the pointer leaving no longer closes what the user is working in. */}
     {createPortal(<section ref={panel} id={id} className="memory-details" hidden={!open} aria-labelledby={heading}
@@ -262,6 +329,7 @@ export default function MemoryIndicator() {
       }} />}
       <div className="memory-heading"><h2 id={heading}>Memory usage</h2><span>SQL backend</span></div>
       {readings.map(item => <MemoryRow key={item.feature} item={item} />)}
+      {open && <MemoryBaselines memory={resultUsage} pinned={mode === 'pinned'} onFocusFallback={focusPanelHeader} />}
       {open && <NerdSection memory={resultUsage} service={resultMemory} pinned={mode === 'pinned'} onFocusFallback={focusPanelHeader} />}
       {mode === 'pinned' && <span tabIndex={0} className="visually-hidden" onFocus={event => {
         const from = event.relatedTarget, details = panel.current!, leaving = from === null ? pressed.current : from instanceof Node && details.contains(from)

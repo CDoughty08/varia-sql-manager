@@ -20,6 +20,7 @@ import { platformLineEnding } from '../../../shared/files/encoding'
 import { blockPrimaryPaste } from './primary-selection'
 import { guardNumberWheel } from './number-wheel'
 import { guardModals } from './modal-guard'
+import { documentProvider, isQueryDocument } from '../documents'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
 import { QueryService } from '../services/queries'
 import { QueryHistoryService } from '../services/query-history'
@@ -583,7 +584,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // Each counts the other's new results in flight against a run's 1,000.
   // A new comparison takes the layout setting; a change of one carries its highlights over (D15).
   const compare: CompareService = new CompareService(results, {
-    jobs: derivedJobs, adding: tabId => pivot.adding(tabId), layout: () => settings.get('queryResults.compare.layout'), rows: () => settings.get('queryResults.compare.rows'), carry: (tabId, key, o) => highlights.carry(tabId, key, o)
+    jobs: derivedJobs, adding: tabId => pivot.adding(tabId), layout: () => settings.get('queryResults.compare.layout'), rows: () => settings.get('queryResults.compare.rows'), carry: (tabId, key, o) => highlights.carry(tabId, key, o),
+    api, client: resultClient,
+    documentName: tabId => documents.getSnapshot().documents.find(doc => doc.id === tabId)?.name,
+    documentProvider: tabId => { const doc = documents.get(tabId); const p = doc && isQueryDocument(doc) ? documentProvider(doc) : undefined; return p || undefined }
   })
   // A shown Pivot rebuilds by itself when its Table's filters change; what is shown depends on the results' layout.
   const output = new QueryOutputService()

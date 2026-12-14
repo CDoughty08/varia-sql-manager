@@ -32,11 +32,26 @@ internal sealed partial class ResultStore
             var at = largest.FindIndex(entry => entry.LogicalBytes < bytes);
             // Packed once a whole pass ended; a pass stopped by a read, a pin or a lease leaves it partial until the next one.
             var state = figures.Unpacking is not null ? "unpacking" : figures.PackedLogical == 0 ? "raw" : figures.Whole ? "packed" : "partial";
-            largest.Insert(at < 0 ? largest.Count : at, new ResultMemoryEntry(set.ResultId, bytes, figures.StoredBytes, state, figures.Unpacking, Live: set.Budget.Live is null ? null : true));
+            largest.Insert(at < 0 ? largest.Count : at, new ResultMemoryEntry(set.ResultId, bytes, figures.StoredBytes, state, figures.Unpacking,
+                Live: set.Budget.Live is null ? null : true, Baseline: set.Budget.Baseline is null ? null : true));
             if (largest.Count > MaxLargest) largest.RemoveAt(MaxLargest);
         }
+        var baselineEntries = BaselineEntries();
+        List<ResultMemoryBaseline>? baselineList = null;
+        if (baselineEntries.Length > 0)
+        {
+            baselineList = new List<ResultMemoryBaseline>(Math.Min(baselineEntries.Length, MaxBaselines));
+            foreach (var (info, set) in baselineEntries)
+            {
+                if (baselineList.Count >= MaxBaselines) break;
+                var figures = set.Memory();
+                var state = figures.Unpacking is not null ? "unpacking" : figures.PackedLogical == 0 ? "raw" : figures.Whole ? "packed" : "partial";
+                baselineList.Add(new ResultMemoryBaseline(info.ResultId, info.Label, info.Rows, figures.Logical, figures.StoredBytes, state, info.CreatedAt));
+            }
+        }
         var heap = GC.GetGCMemoryInfo();
-        return new ResultMemoryDetail(logical, stored, packed, packedLogical, cache, largest, Codec(), new ManagedHeap(heap.TotalCommittedBytes, heap.FragmentedBytes), WindowCacheBytes);
+        return new ResultMemoryDetail(logical, stored, packed, packedLogical, cache, largest, Codec(), new ManagedHeap(heap.TotalCommittedBytes, heap.FragmentedBytes),
+            WindowCacheBytes, baselineList, BaselineUsedBytes, BaselineBytes);
     }
 
     /// <summary>The codec's counters since the store began, times in microseconds.</summary>

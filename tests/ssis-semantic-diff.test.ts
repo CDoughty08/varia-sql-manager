@@ -1298,6 +1298,11 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     // 2. MonacoDiffField preserves wordWrap='on' and current renderSideBySide when editorOptionsService notifies
     const listeners: (() => void)[] = []
     const updateOptionsSpy = vi.fn()
+    const teardownOrder: string[] = []
+    const viewModel = { dispose: () => { teardownOrder.push('view.dispose') } }
+    const setModel = vi.fn((model: unknown) => {
+      if (model === null) teardownOrder.push('detach')
+    })
     const fakeMonaco = {
       Uri: { parse: (s: string) => ({ toString: () => s }) },
       editor: {
@@ -1305,14 +1310,15 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
           getValue: () => v,
           setValue: () => {},
           isDisposed: () => false,
-          dispose: () => {}
+          dispose: () => { teardownOrder.push(v) }
         }),
         setModelLanguage: vi.fn(),
         createDiffEditor: vi.fn(() => ({
-          setModel: vi.fn(),
+          createViewModel: () => viewModel,
+          setModel,
           updateOptions: updateOptionsSpy,
           layout: vi.fn(),
-          dispose: vi.fn()
+          dispose: () => { teardownOrder.push('editor.dispose') }
         }))
       }
     }
@@ -1348,5 +1354,11 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
       wordWrap: 'on',
       renderSideBySide: false
     }))
+    expect(setModel).toHaveBeenCalledTimes(1)
+    expect(setModel.mock.calls[0]![0]).toBe(viewModel)
+    expect(teardownOrder).toEqual([])
+
+    act(() => { activeRoots.pop()!.unmount() })
+    expect(teardownOrder).toEqual(['detach', 'editor.dispose', 'view.dispose', 'SELECT 1', 'SELECT 2'])
   })
 })

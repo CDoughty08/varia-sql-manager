@@ -269,6 +269,7 @@ function makeFakeMonaco() {
       createDiffEditor: (_container: HTMLElement, options: Record<string, unknown>) => {
         createCalls.push({ container: _container, options })
         return {
+          createViewModel: () => ({ dispose: () => {} }),
           setModel: () => {},
           updateOptions: () => {},
           layout: layoutSpy,
