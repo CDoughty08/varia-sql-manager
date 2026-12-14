@@ -25,6 +25,7 @@ import {
 import { liveProbes } from '../../../shared/live/catalog'
 import type { SettingsService } from '../settings/SettingsService'
 import { onUnexpectedError } from '../core/errors'
+import type { NotificationService } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { documentOwner, isTransientResultError, type LiveHandle, type LiveService } from '../live/LiveService'
@@ -88,6 +89,7 @@ export interface FleetJobActivityState {
 
 export interface FleetJobActivityServiceOptions {
   readonly starts?: AgentJobStarts
+  readonly notifications?: Pick<NotificationService, 'notify'>
   readonly api: Pick<VariaApi, 'executeObjectAction'>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe'>
   readonly panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>
@@ -200,7 +202,7 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   private readonly stopSettings?: () => void
   private readonly slots = new Map<string, ServerSlot>()
   private batch?: BulkOwner
-  private pending?: { readonly current: () => boolean }
+  private pending?: { readonly current: () => boolean; invalidated: boolean }
   private readonly gridStates = new Map<string, GridViewState>()
   private readonly staggerWaveMs: number
   private rowsRevision = 0
@@ -413,17 +415,22 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   /** Capture the reviewed rows AND their original live slots before a Production confirmation can yield. */
   prepareBulk(verb: AgentBulkVerb, rows: readonly FleetJobRow[]) {
     const reviewed = rows.map(row => ({ ...row }))
-    const pending = { current: this.ownerOf(reviewed, true) }
+    const pending = { current: this.ownerOf(reviewed, true), invalidated: false }
     this.pending = pending
     const cancel = () => { if (this.pending === pending) this.pending = undefined }
     return {
       cancel,
       confirm: async () => {
-        if (this.pending !== pending || !pending.current()) { cancel(); return }
+        if (this.pending !== pending) return
         cancel()
+        if (pending.invalidated || !pending.current()) { this.selectionChanged(); return }
         await this.executeBulk(verb, reviewed)
       }
     }
+  }
+
+  private selectionChanged(): void {
+    this.options.notifications?.notify({ severity: 'warning', message: 'Nothing was sent. The selected servers changed. Review the selection and try again.' })
   }
 
   private ownerOf(rows: readonly FleetJobRow[], reviewed = false): () => boolean {
@@ -455,6 +462,7 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
     const owners = new Map(plan.groups.map(group => [group.connectionId, this.ownerOf(group.jobs)]))
     if ([...owners.values()].some(owns => !owns())) {
       for (const row of orderedRows) onSettled?.(row, 'skipped')
+      if (!this.disposed && snap.documentId) this.selectionChanged()
       return
     }
     this.pending = undefined
@@ -897,7 +905,7 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
     }
 
     if (this.batch && !this.batch.current()) this.batch.invalidate()
-    if (this.pending && !this.pending.current()) this.pending = undefined
+    if (this.pending && !this.pending.current()) this.pending.invalidated = true
 
     // Open handles for newly admitted active servers in staggered waves of `staggerWaveSize` (3 servers = <= 6
     // statements) so initial opens and aligned ticks stay under `limits.live.statements = 8`.

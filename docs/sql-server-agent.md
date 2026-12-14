@@ -584,15 +584,19 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   and after the previous run. This also works for fast jobs and jobs outside the status bar’s watch limit.
   An active row can still show the previous run. If the watch ended before it read the server time, use
   **View activity** to get a fresh reading in Job Properties.
-  **Review starts** lists unresolved requests by connection target, including lost replies and accepted starts
-  whose watch ended without a result. Check activity before choosing **Acknowledge** for one job or
+  When a newer job takes a watch slot, the earlier job stays protected against duplicate starts. It appears
+  in **Review starts** only if the connection changes or five minutes pass without evidence of activity or completion.
+  **Review starts** groups these requests by connection target, along with lost replies and watches that ended
+  without a result. Check activity before choosing **Acknowledge** for one job or
   **Acknowledge all for this server** for the selected target. When that target clears, select another to continue.
   A lost reply always needs acknowledgment.
   No action automatically resends the earlier request. Closing a tab or reconnecting keeps the guard, including when
   main authenticates equivalent targets. After a window restart, check the server before repeating a request.
   A batch reserves space for its new requests before dispatch, up to `fleetLimits.maxGridRows` unresolved starts.
   Each result stays in the original monitor independently of the live watch limit. The monitors distinguish requested,
-  already running, failed, unconfirmed and unsent starts. Closing the monitor cancels the remainder. Replacing a
+  already running, failed, unconfirmed and unsent starts. If a selected server reconnects or changes environment
+  during Fleet confirmation, Varia warns you and sends nothing. Review the selection before trying again.
+  Closing the monitor cancels the remainder. Replacing a
   connection skips that server’s remaining jobs while other servers continue. A request already sent to Agent may still run.
 - **Status bar.** Accepted job starts are followed in the status bar ("Nightly: running step 1
   of 3", then its outcome and start in server time) with Stop and Dismiss, and +N for more; at most `watchedJobs` per

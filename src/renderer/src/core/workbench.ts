@@ -908,7 +908,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
   })
   const fleetJobActivity = new FleetJobActivityService({
-    api, documents, panes, groups: editorGroups, live, connections, settings, suspendSnapshots,
+    api, documents, panes, groups: editorGroups, live, connections, settings, suspendSnapshots, notifications,
     starts,
     focus: id => focusLater(() => findInWindows(`[data-agent-fleet="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })

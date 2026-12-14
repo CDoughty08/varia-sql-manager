@@ -66,6 +66,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
   private readonly lastKnown = new Map<string, AgentAvailability>()
   private readonly stopConnections: () => void
   private readonly clocks = new Set<(connectionId: string, stamp: number) => void>()
+  private readonly displacements = new Set<(key: string) => void>()
   private disposed = false
 
   constructor(private readonly options: AgentJobStatusServiceOptions) {
@@ -83,6 +84,12 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
     return () => { this.clocks.delete(listener) }
   }
 
+  /** An accepted job giving up its slot is distinct from a dismissed or failed watch. */
+  onDisplaced(listener: (key: string) => void): () => void {
+    this.displacements.add(listener)
+    return () => { this.displacements.delete(listener) }
+  }
+
   /** A job Job Activity Monitor started: followed from its last run before the start (a run counts only above it). */
   watch(connectionId: string, job: { readonly id: string; readonly name: string; readonly lastRun: string }, sentAt?: number): string | undefined {
     if (this.disposed) return
@@ -98,7 +105,9 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
     const followed = others.filter(item => item.connectionId === connectionId && active(item))
     // As many ended items are kept, so the list and its +N tooltip stay bounded: the oldest ended goes.
     const ended = others.filter(item => item.connectionId === connectionId && !active(item))
-    const dropped = new Set([...followed.slice(agentLimits.watchedJobs - 1), ...ended.slice(agentLimits.watchedJobs)].map(item => item.key))
+    const displaced = followed.slice(agentLimits.watchedJobs - 1)
+    const dropped = new Set([...displaced, ...ended.slice(agentLimits.watchedJobs)].map(item => item.key))
+    for (const item of displaced) for (const listener of this.displacements) listener(item.key)
     // Lost while the Start was answered: nothing can follow it, so its outcome is unknown from the start.
     const live = this.isLive(connectionId)
     this.publish({ ...this.getSnapshot(), jobs: [live ? entry : { ...entry, phase: { phase: 'unknown', reason: 'gone' } }, ...others.filter(item => !dropped.has(item.key))] })
@@ -268,6 +277,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
     this.views.clear()
     this.stopConnections()
     this.clocks.clear()
+    this.displacements.clear()
     this.clearListeners()
   }
 }

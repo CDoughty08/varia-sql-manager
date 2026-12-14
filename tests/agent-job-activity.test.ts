@@ -346,7 +346,7 @@ describe('Job Activity Monitor', () => {
     expect(jobActivity.get(id)?.bulk).toBeUndefined()
   })
   it('allows five successful starts again after a fresh list and clock, including the two displaced watches', async () => {
-    const { jobActivity, api, handle, handles, starts } = monitor()
+    const { jobActivity, api, handle, handles, starts, agentJobs } = monitor()
     const id = jobActivity.open('c1')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     jobActivity.attachGrid(id, grid as unknown as LiveGrid)
@@ -355,7 +355,19 @@ describe('Job Activity Monitor', () => {
     api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
     await jobActivity.runBulk(id, 'startJob')
     expect(api.executeObjectAction).toHaveBeenCalledTimes(5)
-    expect(starts.unresolvedCount).toBe(2)
+    const watcher = handles().filter(item => item.spec.probes.some(probe => probe.probe === 'agent.jobs.watched')).at(-1)!
+    const metrics = Array.from({ length: 3 }, () => [1, 1, 2, 20261115140000, 1, 20261115023000]).flat()
+    watcher.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [
+      { probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 5000, metrics }
+    ] })
+    expect(agentJobs.getSnapshot().jobs.map(entry => entry.phase.phase)).toEqual(['running', 'running', 'running'])
+    expect(starts.unresolvedCount).toBe(0)
+    grid.select(jobs.slice(0, 2).map(job => row(job.id, job.name)))
+    await jobActivity.runBulk(id, 'startJob')
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(5)
+    expect(jobActivity.get(id)?.bulk?.lines.map(line => [line.state, line.activity?.label])).toEqual([
+      ['skipped', 'View activity'], ['skipped', 'View activity']
+    ])
     const finished = jobs.map(job => row(job.id, job.name, 'Idle', '2026-11-15 14:00:00'))
     let sample = jobs.map(job => row(job.id, job.name, 'Executing', ''))
     const getWindow = vi.fn(async (first: number, count: number, { colStart, colEnd }: { colStart: number; colEnd: number }) => ({
@@ -370,22 +382,56 @@ describe('Job Activity Monitor', () => {
     expect(getWindow).not.toHaveBeenCalled()
     list(2, false)
     await settled()
+    expect(getWindow.mock.calls.map(([, , options]) => [options.colStart, options.colEnd])).toEqual([[2, 3], [5, 6], [12, 13]])
+    list(2, false)
+    await settled()
+    expect(getWindow).toHaveBeenCalledTimes(3)
     sample = jobs.map(job => row(job.id, job.name, 'Completing', '2026-11-15 14:00:00'))
     list(3, false)
     await settled()
     sample = finished
     list(4, false)
     await settled()
-    expect(starts.unresolvedCount).toBe(2)
-    handles().filter(item => item.spec.probes.some(probe => probe.probe === 'agent.jobs.watched')).at(-1)!.deliver({
-      type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 5000,
-        metrics: [...Array(18).fill(null), 20261115140000] }]
+    expect(starts.unresolvedCount).toBe(0)
+    watcher.deliver({
+      type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 5000,
+        metrics: [...metrics, 20261115140000] }]
     })
     expect(starts.unresolvedCount).toBe(0)
     grid.select(finished)
     await jobActivity.runBulk(id, 'startJob')
     expect(api.executeObjectAction).toHaveBeenCalledTimes(10)
     expect(jobActivity.get(id)?.bulk?.lines.every(line => line.state === 'done')).toBe(true)
+  })
+  it('serializes completion reads and uses only the latest queued list, without mixing revisions', async () => {
+    const { jobActivity, starts, api, handle } = monitor()
+    jobActivity.open('c1')
+    api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    await starts.batch([{ connectionId: 'c1', id: nightly, name: 'Nightly' }]).send(0, crypto.randomUUID())
+    starts.serverClock('c1', 20261115140000)
+    const list = (seq: number, getWindow: unknown, revision = seq) => {
+      handle().tables.set('agent.jobs.list:0', { descriptor: { rowsAvailable: 1 }, handle: { getWindow } } as never)
+      handle().deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [
+        { probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, tables: [{ table: 0, descriptor: {} as never, revision }] }
+      ] })
+    }
+    let finish!: () => void
+    const first = vi.fn(() => new Promise(resolve => { finish = () => resolve({ count: 1, text: ['Idle'] }) }))
+    const skipped = vi.fn()
+    const newest = vi.fn(async (_first: number, _count: number, { colStart }: { colStart: number }) =>
+      ({ count: 1, text: [row(nightly, 'Nightly', 'Idle', '2026-11-15 14:00:00')[colStart]] }))
+    list(1, first)
+    list(2, skipped)
+    list(3, newest)
+    list(4, skipped, 3)
+    expect(first).toHaveBeenCalledOnce()
+    expect(newest).not.toHaveBeenCalled()
+    finish()
+    await settled()
+    expect(first).toHaveBeenCalledOnce()
+    expect(skipped).not.toHaveBeenCalled()
+    expect(newest).toHaveBeenCalledTimes(3)
+    expect(starts.completions('c1')).toBeUndefined()
   })
   it.each(['error', 'missing'] as const)('refuses stale or incomplete selections when a replacement table read returns %s', async failure => {
     const { jobActivity, api } = monitor()
