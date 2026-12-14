@@ -11,6 +11,8 @@ import type { AgentSchedulesModel } from '../../../shared/actions/agent-schedule
 import { agentBulkText, attachPlan, ownerPlan, ownerUnavailable, type BulkJobPlan } from '../../../shared/agent/bulk'
 import { categoryPlan, categoryUnavailable, jobCategoriesDescribe, jobCategoryText, type AgentJobCategory } from '../../../shared/agent/categories'
 import { agentLimits } from '../../../shared/agent/catalog'
+import { agentHistoryProbe, agentHistorySource, type HistoryRunKey } from '../../../shared/agent/history'
+import { sameRun } from '../../../shared/agent/job-history'
 import { environmentPreset } from '../../../shared/environments'
 import { agentSeesAllJobs, type AgentProfileState } from '../../../shared/agent/profile'
 import {
@@ -33,12 +35,13 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { blockRange, type GridSelection } from '../grid/selection'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
-import { documentOwner, isTransientResultError, type LiveHandle, type LiveProbeSnapshot, type LiveService } from '../live/LiveService'
+import { documentOwner, isTransientResultError, type LiveHandle, type LiveProbeSnapshot, type LiveService, type LiveTable } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { EditorGroupService } from '../services/editor-groups'
 import type { PaneService } from '../services/panes'
+import { agentBinding, freshStartEvidence, noStarts, startResult, type AgentJobStarts, type StartBatch, type StartResult } from './AgentJobStarts'
 
 /** The list's stored columns the service reads back from a selected row (catalogue order, src/shared/live/catalog.ts). */
 const columnIndex = Object.fromEntries(liveProbes[agentJobsProbe].tables![0].columns.map((column, index) => [column.id, index])) as Record<string, number>
@@ -56,14 +59,16 @@ async function readJobs(table: GridTable, rows: readonly number[]): Promise<Sele
     let end = at
     while (end + 1 < rows.length && rows[end + 1] === rows[end] + 1) end++
     const window = await table.handle.getWindow(rows[at], end - at + 1, { colStart: 0, colEnd: readColumns, display: false })
+    if (window.count <= 0 || window.count > end - at + 1) return []
     for (let row = 0; row < window.count; row++) {
       const cell = (column: string) => window.text[row * readColumns + columnIndex[column]] ?? ''
-      if (cell('jobId')) selected.push({ id: cell('jobId').toLowerCase(), name: cell('name'), enabled: cell('enabled') === 'Yes', status: cell('status'), lastRun: cell('lastRun'), owner: cell('owner'), category: cell('category') })
+      if (!cell('jobId') || !cell('name')) return []
+      selected.push({ id: cell('jobId').toLowerCase(), name: cell('name'), enabled: cell('enabled') === 'Yes', status: cell('status'), lastRun: cell('lastRun'), owner: cell('owner'), category: cell('category') })
     }
-    // A clamped window leaves the rest of its run for the next read; an empty one (rows gone) skips the run.
-    at += window.count > 0 ? window.count : end - at + 1
+    // A clamped window leaves the rest for the next read. Missing or duplicated identities invalidate the selection.
+    at += window.count
   }
-  return selected
+  return new Set(selected.map(job => job.id)).size === rows.length ? selected : []
 }
 
 /** A job selected in the grid, as its cells read: what a bulk verb sends (its name and the identity msdb listed) and shows. */
@@ -80,8 +85,32 @@ export interface SelectedJob {
   /** Its category as the grid (or Object Explorer's listing) shows it; Change category skips a job already in the one chosen. */
   readonly category?: string
 }
-export type BulkLineState = 'waiting' | 'running' | 'done' | 'failed' | 'skipped'
-export interface BulkLine { readonly id: string; readonly name: string; readonly state: BulkLineState; readonly message?: string }
+export type BulkLineState = 'waiting' | 'running' | StartResult['state']
+export interface BulkLine { readonly id: string; readonly name: string; readonly state: BulkLineState; readonly message?: string; readonly activity?: StartResult['activity'] }
+export interface BulkOwner {
+  readonly current: () => boolean
+  readonly starts?: StartBatch
+  readonly invalidate: () => void
+  cancelled: boolean
+}
+export const bulkWords: Readonly<Record<BulkLineState, string>> = {
+  waiting: 'Waiting', running: 'Sending…', done: 'Done', failed: 'Failed', skipped: 'Not sent', alreadyRunning: 'Already running', unconfirmed: 'Unconfirmed'
+}
+export function bulkSummary(bulk: Pick<BulkRun, 'running' | 'verb'> & { readonly lines: readonly { readonly state: BulkLineState }[] }): string {
+  const count = (state: BulkLineState) => bulk.lines.filter(line => line.state === state).length
+  if (bulk.running) return `${bulk.lines.length - count('waiting') - count('running')} of ${bulk.lines.length}`
+  const parts = [`${count('done')} ${bulk.verb === 'startJob' ? 'requested' : 'done'}`]
+  for (const state of ['alreadyRunning', 'unconfirmed', 'failed', 'skipped'] as const)
+    if (count(state)) parts.push(`${count(state)} ${bulkWords[state].toLowerCase()}`)
+  return parts.join(', ')
+}
+
+/** Only the original owner may end its queue on disconnect. A send in progress may have reached SQL Server. */
+export function endBulk<T extends { readonly state: BulkLineState }>(lines: readonly T[], verb: BulkRunVerb): T[] {
+  const message = verb === 'startJob' ? 'The connection changed. Check activity.' : 'The connection changed. Check the job state.'
+  return lines.map(line => line.state === 'waiting' ? { ...line, state: 'skipped', message: 'The connection changed.' }
+    : line.state === 'running' ? { ...line, state: 'unconfirmed', message } : line)
+}
 /** A bulk verb's run: one line per job, in the order they go; Stop sends no more after the one on its way. */
 export interface BulkRun { readonly verb: BulkRunVerb; readonly lines: readonly BulkLine[]; readonly running: boolean; readonly stopping: boolean }
 export type BulkRunVerb = AgentBulkVerb | AgentBulkFormVerb
@@ -93,9 +122,21 @@ export interface ScheduleForm extends BulkFormBase { readonly verb: 'attachSched
 export interface CategoryForm extends BulkFormBase { readonly verb: 'changeCategory'; readonly category: string; readonly categories?: readonly AgentJobCategory[] }
 export type BulkForm = OwnerForm | ScheduleForm | CategoryForm
 
+/** Only identity survives hiding the drawer. An inspected run never follows a different occurrence. */
+export interface ExpandedJob {
+  readonly id: string
+  readonly name: string
+  readonly current?: boolean
+  readonly revision?: number
+  readonly run?: HistoryRunKey
+  readonly step?: number
+}
+
 export interface JobActivityState {
   readonly id: string
   readonly connectionId?: string
+  /** The drawer's live binding. A reconnect can reuse the previous connection ID. */
+  readonly connectionGeneration?: number
   /** Durable server target identity preserved across disconnects so offline Maintenance Suspend snapshots remain inspectable/dismissible. */
   readonly targetId: string
   /** Optional connection-target UUID preserved for matching legacy targetId-keyed snapshots. */
@@ -107,9 +148,9 @@ export interface JobActivityState {
   readonly view: AgentJobView
   readonly text: string
   readonly columnFilters: readonly AgentJobColumnFilter[]
-  /** The job whose last run shows below the grid (the rethink's chevron), by id, with its name for the panel's title. */
-  readonly expanded?: { readonly id: string; readonly name: string }
-  /** The expanded job changed and no list sample has come since: the last run table is still another job's (or none). */
+  /** The job inspected below the grid, independent of the bulk selection. */
+  readonly expanded?: ExpandedJob
+  /** The expanded job or its connection changed. Wait for a fresh last-run table before using the retained rows. */
   readonly lastRunPending?: boolean
   readonly selected: readonly SelectedJob[]
   /** The selection holds more jobs than most bulk verbs take (agentLimits.startJobs); only Change category (bulkCap) takes them all. */
@@ -131,18 +172,17 @@ export interface JobActivitySnapshot { readonly documents: Readonly<Record<strin
 export interface JobActivityEnd { readonly code?: string; readonly message: string; readonly denied: boolean }
 
 export interface JobActivityServiceOptions extends CustomDocumentTargetOptions {
+  readonly starts?: AgentJobStarts
   /** The Agent node's service verbs (AG-10): Start in the Agent-stopped banner runs explorer.startAgent on this node. */
   readonly explorer?: Pick<ExplorerService, 'agentMenuNode'>
   /** The long-run registry: a start, stop or restart of Agent ending on a monitor's connection reads it again at once (AG-10). */
   readonly longRuns?: AgentLongRunSource
-  readonly api: Pick<VariaApi, 'executeObjectAction' | 'describeObject'> & Partial<Pick<VariaApi, 'agentHistoryMessage' | 'writeClipboardText' | 'agentProfile'>>
+  readonly api: Pick<VariaApi, 'executeObjectAction' | 'describeObject'> & Partial<Pick<VariaApi, 'agentHistoryMessage' | 'cancelObjectActions' | 'writeClipboardText' | 'agentProfile'>>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe'>
   readonly panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>
   readonly groups?: Pick<EditorGroupService, 'getSnapshot' | 'subscribe'>
   readonly live: Pick<LiveService, 'open'>
   readonly connections: ExternalStore<readonly LiveConnection[]>
-  /** A Start that went through: the status bar follows the job from here (AgentJobStatusService.watch). */
-  readonly started?: (connectionId: string, job: SelectedJob, sentAt: number) => void
   readonly focus?: (id: string) => void
   /** A Change category run that changed at least one job (or found it already there): its connection's listed categories are read again. */
   readonly categoriesChanged?: (connectionId: string) => void
@@ -159,7 +199,7 @@ export const jobActivityText = {
   failed: 'Job Activity Monitor stopped reading the jobs.',
   bulkDone: (verb: BulkRunVerb, done: number, total: number) => `${agentBulkTitles[verb].line}: ${done} of ${total} ${total === 1 ? 'job' : 'jobs'} done.`,
   lineDone: { startJob: 'Start requested', stopJob: 'Stop requested', enable: 'Enabled', disable: 'Disabled', changeOwner: 'Owner changed', attachSchedule: 'Attached', changeCategory: 'Category changed' } satisfies { readonly [V in BulkRunVerb]: string },
-  skipped: 'Not sent: Stop',
+  skipped: 'Canceled.',
   lost: 'The connection closed; the outcome is unknown.'
 } as const
 
@@ -169,7 +209,7 @@ export function jobActivityArgs(state: Pick<JobActivityState, 'expanded' | 'colu
   const filters = state.columnFilters.filter(filter => (filter.values?.length || filter.blanks || filter.nonBlanks) && !(filter.exclude && (!filter.values?.length || filter.nonBlanks))).map(filter => ({
     ...filter, ...filter.values ? { values: filter.values.slice(0, agentJobFilterLimits.values).map(value => value.slice(0, agentJobFilterLimits.chars)) } : {}
   }))
-  return { ...state.expanded ? { expand: state.expanded.id } : {}, ...filters.length ? { filters } : {} }
+  return { ...state.expanded && !state.expanded.current ? { expand: state.expanded.id } : {}, ...filters.length ? { filters } : {} }
 }
 /** How many filters Clear filters clears: the view chip, the filter box and each column's. */
 export const activeFilters = (state: Pick<JobActivityState, 'view' | 'text' | 'columnFilters'>): number => (state.view === 'all' ? 0 : 1) + (state.text.trim() ? 1 : 0) + state.columnFilters.length
@@ -192,6 +232,7 @@ export function pillNote(availability: AgentAvailability, end: JobActivityEnd | 
 
 /** A result line's words for one job's verb. */
 export function bulkLine(verb: BulkRunVerb, result: ApiResult<ActionExecuteResult> | undefined, thrown?: unknown): Pick<BulkLine, 'state' | 'message'> {
+  if (verb === 'startJob') return startResult(result)
   if (thrown !== undefined) return { state: 'failed', message: thrown instanceof Error ? thrown.message : String(thrown) }
   if (!result) return { state: 'failed', message: jobActivityText.lost }
   if (!result.ok) return { state: 'failed', message: result.code === 'BACKEND_LOST' || result.code === 'CONNECTION_LOST' ? jobActivityText.lost : result.error }
@@ -226,12 +267,14 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   private readonly gridStates = new Map<string, LiveGridState>()
   private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
   private readonly watches = new Map<string, () => void>()
+  private readonly drawerAnnouncements = new Map<string, string>()
   private readonly listSampleSeq = new Map<string, number>()
   private readonly listFilteredPending = new Map<string, boolean>()
   private readonly listFilteredRequiredSeq = new Map<string, number>()
   private readonly unfilteredWaiters = new Map<string, Set<{ readonly minSeq: number; readonly requiredSeq: number; readonly resolve: (ok: boolean) => void }>>()
   private readonly profileReads = new Map<string, { readonly connectionId: string; readonly promise: Promise<AgentProfileState | undefined> }>()
   private readonly targetBindings: CustomDocumentTargets
+  private readonly batches = new Map<string, BulkOwner>()
   private disposed = false
 
   constructor(private readonly options: JobActivityServiceOptions) {
@@ -308,7 +351,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const document = this.options.documents.openCustom('agentJobActivity', jobActivityTabName(label), connection.id, 'msdb')
     this.targetBindings.bind(document.id, connection.id)
     const state: JobActivityState = {
-      id: document.id, connectionId: connection.id, targetId: durableServerTargetId(connection), ...connection.targetId ? { connectionTargetId: connection.targetId } : {}, server: connection.server, label, linux: !!connection.linux, view: 'all', text: '', columnFilters: [], selected: [], overCap: false, facets: {}
+      id: document.id, connectionId: connection.id, connectionGeneration: connection.generation, targetId: durableServerTargetId(connection), ...connection.targetId ? { connectionTargetId: connection.targetId } : {}, server: connection.server, label, linux: !!connection.linux, view: 'all', text: '', columnFilters: [], selected: [], overCap: false, facets: {}
     }
     this.put(state)
     this.subscribeLive(state)
@@ -322,21 +365,60 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const handle = this.options.live.open({
       connectionId: state.connectionId!, source: agentJobsSource, args: jobActivityArgs(state),
       probes: [{ probe: agentJobsProbe, intervalMs: liveProbes[agentJobsProbe].intervalMs.default }, { probe: agentServiceProbe, intervalMs: liveProbes[agentServiceProbe].intervalMs.default }]
-    }, { ...owner, connectionId: () => this.live(state.id) ? this.options.documents.get(state.id)?.connectionId : undefined })
+    }, {
+      ...owner,
+      connectionId: () => this.live(state.id) ? this.options.documents.get(state.id)?.connectionId : undefined,
+      connectionGeneration: () => this.get(state.id)?.connectionGeneration,
+      subscribe: listener => {
+        const stopOwner = owner.subscribe(listener), stopConnections = this.options.connections.subscribe(listener)
+        return () => { stopOwner(); stopConnections() }
+      }
+    })
     this.handles.set(state.id, handle)
+    // Capture the eligible requests with the sample, even when an older read is still in flight.
+    let version: string | undefined, reading = false
+    let queued: (() => Promise<void>) | undefined
+    const readLatest = async () => {
+      if (reading) return
+      reading = true
+      try {
+        while (queued && this.handles.get(state.id) === handle) {
+          const read = queued
+          queued = undefined
+          await read()
+        }
+      } finally { reading = false }
+    }
     const ticks = handle.onTick(({ tick }) => {
       let patch: Partial<JobActivityState> = {}
       for (const sample of tick.samples) {
         if (sample.probe === agentJobsProbe) {
           // A real read only: a resorted sample re-sends the rows held from before the expand change.
-          if (!sample.resorted && this.get(state.id)?.lastRunPending) patch = { ...patch, lastRunPending: false }
+          const argsState = handle.argsState?.(agentJobsProbe)
+          if (!sample.resorted && this.get(state.id)?.lastRunPending && this.live(state.id) && (!argsState || argsState.appliedSeq === argsState.seq)
+            && sample.tables?.some(table => table.table === 1)
+            && !tick.errors?.some(error => error.probe === agentJobsProbe && (!error.tables || error.tables.includes(1)))) {
+            patch = { ...patch, lastRunPending: false }
+          }
           if (sample.metrics) patch = { ...patch, counts: [...sample.metrics] }
-          const facets = sample.tables?.find(table => table.table === 0)?.facets
+          const list = sample.tables?.find(table => table.table === 0)
+          const facets = list?.facets
           if (facets?.length) patch = { ...patch, facets: { ...this.get(state.id)?.facets, ...patch.facets, ...Object.fromEntries(facets.map(facet => [facet.column, facet])) } }
           const nextSeq = (this.listSampleSeq.get(state.id) ?? 0) + 1
           this.listSampleSeq.set(state.id, nextSeq)
           const currentState = this.get(state.id)
-          const argsState = handle.argsState?.(agentJobsProbe)
+          if (list && currentState?.connectionId && freshStartEvidence(tick, sample)) {
+            const next = `${list.descriptor.generation}:${list.descriptor.resultId}:${list.revision}`
+            if (version !== next) {
+              version = next
+              const table = handle.table(agentJobsProbe, 0)
+              const completed = this.options.starts?.completions(currentState.connectionId)
+              // A repeated tick can wrap the very same revision in a new LiveTable.
+              const current = () => this.handles.get(state.id) === handle && version === next
+              queued = table && completed ? () => this.matchCompletions(table, completed, current) : undefined
+              if (queued) void readLatest()
+            }
+          }
           const requiredPendingSeq = this.listFilteredRequiredSeq.get(state.id) ?? 0
           const argsAppliedForPending = argsState === undefined || argsState.appliedSeq >= requiredPendingSeq
           if (currentState && activeFilters(currentState) === 0 && !sample.resorted && argsAppliedForPending) {
@@ -370,9 +452,46 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     this.watches.set(state.id, () => ticks.dispose())
   }
 
+  /** Read three columns from the same snapshot, even for jobs outside the watch cap. */
+  private async matchCompletions(table: LiveTable, completed: import('./AgentJobStarts').CompletedJob, current: () => boolean): Promise<void> {
+    const total = Math.min(table.descriptor.rowsAvailable, agentLimits.listRows)
+    try {
+      for (let first = 0; first < total && current();) {
+        let count = total - first
+        const read = async (colStart: number) => {
+          const page = await table.handle.getWindow(first, count, { colStart, colEnd: colStart + 1, display: false })
+          count = Math.min(count, page.count)
+          return page.text
+        }
+        const status = await read(columnIndex.status)
+        if (!current() || count <= 0) return
+        const lastRun = await read(columnIndex.lastRun)
+        if (!current() || count <= 0) return
+        const jobs = await read(columnIndex.jobId)
+        if (!current() || count <= 0) return
+        for (let row = 0; row < count; row++) {
+          if (jobs[row] && status[row]) completed(jobs[row], lastRun[row] ?? '', status[row] !== 'Idle')
+        }
+        first += count
+      }
+    } catch (error) {
+      if (current() && !isTransientResultError(error)) onUnexpectedError(error)
+    }
+  }
+
   private following(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
       const connectionId = this.options.documents.get(state.id)?.connectionId
+      const batch = this.batches.get(state.id)
+      if (batch && !batch.current()) batch.invalidate()
+      const connectionGeneration = this.liveConnection(state.id, connectionId)?.generation
+      if (connectionId === state.connectionId && connectionGeneration === state.connectionGeneration) continue
+      // Keep the inspected identity, but never its snapshot or message across loss, even if React batches the reconnect.
+      const drawer = {
+        connectionGeneration,
+        expanded: state.expanded && { ...state.expanded, revision: (state.expanded.revision ?? 0) + 1 },
+        lastRunPending: !!jobActivityArgs(state).expand
+      }
       if (connectionId !== state.connectionId) {
         const connection = connectionId ? this.options.connections.getSnapshot().find(item => item.id === connectionId) : undefined
         // Preserve durable targetId across disconnects so offline snapshots stay accessible.
@@ -382,11 +501,11 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
           connectionId, targetId,
           ...(connection?.targetId ? { connectionTargetId: connection.targetId } : {}),
           ...(connection ? { server: connection.server } : {}),
-          profile: undefined, selected: [], overCap: false, form: undefined
+          profile: undefined, selected: [], overCap: false, form: undefined, ...drawer
         })
         if (!connectionId) this.cancelUnfilteredWaiters(state.id)
         else void this.ensureProfile(state.id)
-      }
+      } else this.patch(state.id, drawer)
     }
   }
 
@@ -474,6 +593,48 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const requiredSeq = this.handles.get(id)?.argsState?.(agentJobsProbe).seq ?? 0
     this.listFilteredRequiredSeq.set(id, requiredSeq)
   }
+  /** An explicit activity link must not toggle an already visible job closed. */
+  viewRunActivity(connectionId: string, jobId: string, jobName: string): string {
+    const id = this.open(connectionId)
+    this.setState(id, { expanded: { id: jobId.toLowerCase(), name: jobName, current: true, revision: (this.get(id)?.expanded?.revision ?? 0) + 1 } })
+    return id
+  }
+
+  showRun(id: string, current: boolean): void {
+    const job = this.get(id)?.expanded
+    if (job) this.setState(id, { expanded: { id: job.id, name: job.name, current, revision: (job.revision ?? 0) + 1 } })
+  }
+
+  inspectRun(id: string, job: ExpandedJob, run: HistoryRunKey, step?: number): void {
+    if (this.get(id)?.expanded !== job || run.job !== job.id || (sameRun(job.run, run) && job.step === step)) return
+    this.patch(id, { expanded: { ...job, run, step } })
+  }
+
+  drawerOwner(id: string) {
+    return documentOwner(id, this.options.documents, this.options.panes, this.options.groups)
+  }
+
+  /** The drawer remounts on tab switches and connection renewal. Only a different inspected run or event can announce again. */
+  claimRunNotice(id: string, run: HistoryRunKey, event: 'finished' | 'newer'): string | undefined {
+    const state = this.get(id)
+    if (!state || !sameRun(state.expanded?.run, run)) return
+    const key = JSON.stringify(['agent.drawer', id, state.targetId, run.job, run.instance, event])
+    if (this.drawerAnnouncements.get(id) === key) return
+    this.drawerAnnouncements.set(id, key)
+    return key
+  }
+
+  /** Only a visible drawer can request history. The jobs list already supplies the latest finished run. */
+  openRunPreview(id: string, jobId: string, requested?: HistoryRunKey): LiveHandle | undefined {
+    const owner = this.drawerOwner(id), state = this.get(id)
+    if (!state?.connectionId || !this.live(id) || state.expanded?.id !== jobId || !owner.visible() || (requested && requested.job !== jobId)) return
+    return this.options.live.open({
+      connectionId: state.connectionId, source: agentHistorySource,
+      args: { jobs: [jobId], ...requested ? { run: requested, fixed: true } : { discover: true } },
+      probes: [{ probe: agentHistoryProbe, intervalMs: liveProbes[agentHistoryProbe].intervalMs.default }]
+    }, { ...owner, key: 'agent-run-preview:' + id, connectionId: () => this.live(id) && owner.connectionId?.() === state.connectionId ? state.connectionId : undefined })
+  }
+
   /** The chevron: show (or, for the job shown, hide) a job's last run below the grid. */
   toggleExpanded(id: string, job: { readonly id: string; readonly name: string } | undefined): void {
     const state = this.get(id)
@@ -486,8 +647,8 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const before = this.get(id)
     if (!before) return
     const next = { ...before, ...patch }
-    const changed = before.expanded?.id !== next.expanded?.id
-    this.patch(id, { ...'expanded' in patch && !patch.expanded ? { ...patch, expanded: undefined } : patch, ...changed ? { lastRunPending: !!next.expanded } : {} })
+    const changed = jobActivityArgs(before).expand !== jobActivityArgs(next).expand
+    this.patch(id, { ...'expanded' in patch && !patch.expanded ? { ...patch, expanded: undefined } : patch, ...changed ? { lastRunPending: !!jobActivityArgs(next).expand } : {} })
     if (JSON.stringify(jobActivityArgs(next)) === JSON.stringify(jobActivityArgs(before))) return
     const handle = this.handles.get(id)
     if (!handle) return
@@ -566,7 +727,11 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       const before = this.get(id)
       if (!before || (before.overCap === overCap && JSON.stringify(before.selected) === JSON.stringify(kept))) return
       this.patch(id, { selected: kept, overCap })
-    })().catch(error => { if (this.grids.get(id) === entry && entry.read === read && !this.disposed && !isTransientResultError(error)) onUnexpectedError(error) })
+    })().catch(error => {
+      if (this.grids.get(id) !== entry || entry.read !== read || this.disposed) return
+      this.patch(id, { selected: [], overCap: false })
+      if (!isTransientResultError(error)) onUnexpectedError(error)
+    })
   }
 
   // --- Bulk verbs ----------------------------------------------------------------------------------------------------------
@@ -582,33 +747,49 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
 
   /** One AG-2 verb per selected job, one after another; each job's result is its own line. */
   async runBulk(id: string, verb: AgentBulkVerb): Promise<void> {
-    await this.grids.get(id)?.reading
+    // Bind even the pending selection read to this document, grid revision and live generation.
+    const entry = this.grids.get(id), read = entry?.read, handle = this.handles.get(id)
+    const before = this.get(id)?.connectionId
+    const binding = before && agentBinding(this.options.connections, before)
+    await entry?.reading
     const state = this.get(id)
-    if (!state?.connectionId || !this.canBulk(id, verb)) return
+    if (!binding || !binding.current() || state?.connectionId !== binding.connectionId || handle !== this.handles.get(id)
+      || this.grids.get(id) !== entry || entry?.read !== read || !this.canBulk(id, verb)
+      || !state.selected.length || state.selected.length !== this.selectedCount(id, verb)) return
     const connectionId = state.connectionId
-    await this.runLines(id, verb, connectionId, [...state.selected], async job => {
+    const jobs = [...state.selected]
+    const starts = verb === 'startJob' ? this.options.starts?.batch(jobs.map(({ id, name, lastRun }) => ({ connectionId, id, name, lastRun }))) ?? noStarts : undefined
+    await this.runLines(id, verb, connectionId, jobs, async (job, index) => {
       const requestId = this.newId()
+      if (verb === 'startJob') return starts!.send(index, requestId)
       const target = { kind: 'agentJob' as const, name: job.name }
       const agentIdentity = { jobId: job.id }
-      // When the request left (monotonic): the status bar dates the Start in server time from it.
-      const sentAt = performance.now()
-      const result = await this.options.api.executeObjectAction(verb === 'startJob' ? { action: 'startJob', connectionId, requestId, target, agentIdentity }
-        : verb === 'stopJob' ? { action: 'stopJob', connectionId, requestId, target, agentIdentity }
-        : { action: verb, connectionId, requestId, target, agentIdentity })
-      const outcome = bulkLine(verb, result)
-      if (verb === 'startJob' && outcome.state === 'done') this.options.started?.(connectionId, job, sentAt)
-      return outcome
-    })
+      return bulkLine(verb, await this.options.api.executeObjectAction({ action: verb, connectionId, requestId, target, agentIdentity }))
+    }, starts)
   }
 
   /** The jobs one after another, each sent by `send` (or decided by it without a request) as its own result line; Stop, closing the
    *  document or losing the connection sends no more. */
-  private async runLines(id: string, verb: BulkRunVerb, connectionId: string, jobs: readonly SelectedJob[], send: (job: SelectedJob) => Promise<Pick<BulkLine, 'state' | 'message'>>): Promise<void> {
+  private async runLines(id: string, verb: BulkRunVerb, connectionId: string, jobs: readonly SelectedJob[], send: (job: SelectedJob, index: number) => Promise<Pick<BulkLine, 'state' | 'message'>>, starts?: StartBatch): Promise<void> {
     // Lines change in place and publish as a copy, at most every bulkPublishMs while running: a run of thousands of jobs (Change category)
     // would otherwise copy and render every line twice per job. A line not changed keeps its object, so its row is not rendered again.
     const lines: BulkLine[] = jobs.map(job => ({ id: job.id, name: job.name, state: 'waiting' }))
+    const binding = agentBinding(this.options.connections, connectionId)
+    const batch: BulkOwner = {
+      starts, cancelled: false,
+      current: () => this.batches.get(id) === batch && !this.disposed && !!binding?.current()
+        && this.get(id)?.connectionId === connectionId && this.options.documents.get(id)?.connectionId === connectionId,
+      invalidate: () => {
+        if (this.batches.get(id) !== batch) return
+        this.batches.delete(id)
+        starts?.cancel()
+        if (this.get(id)?.connectionId === connectionId) this.patch(id, { bulk: { verb, lines: endBulk(lines, verb), running: false, stopping: false } })
+      }
+    }
+    this.batches.set(id, batch)
     let published = -Infinity, trailing: ReturnType<typeof setTimeout> | undefined
     const publish = (running: boolean, force = true) => {
+      if (!batch.current()) return
       const now = Date.now()
       if (!force && now - published < bulkPublishMs) {
         // One trailing publish, so a job still on its way after the wait shows as running.
@@ -623,25 +804,30 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     try {
       for (let index = 0; index < jobs.length; index++) {
         const job = jobs[index]
-        if (this.disposed || !this.get(id)) return
-        if (this.get(id)?.bulk?.stopping || !this.live(id) || this.get(id)?.connectionId !== connectionId) {
+        if (!batch.current()) return
+        if (batch.cancelled || !this.live(id)) {
           const message = this.live(id) ? jobActivityText.skipped : jobActivityText.lost
           for (let at = index; at < lines.length; at++) if (lines[at].state === 'waiting') lines[at] = { ...lines[at], state: 'skipped', message }
           break
         }
         lines[index] = { ...lines[index], state: 'running' }
         publish(true, false)
+        if (!batch.current()) return
+        if (batch.cancelled) { lines[index] = { ...lines[index], state: 'skipped', message: jobActivityText.skipped }; continue }
         let outcome: Pick<BulkLine, 'state' | 'message'>
-        try { outcome = await send(job) } catch (failure) { outcome = bulkLine(verb, undefined, failure) }
+        try { outcome = await send(job, index) } catch (failure) { outcome = bulkLine(verb, undefined, failure) }
+        if (!batch.current()) return
         lines[index] = { ...lines[index], ...outcome }
       }
     } finally {
       if (trailing !== undefined) { clearTimeout(trailing); trailing = undefined }
-      if (!this.disposed && this.get(id)) {
+      starts?.cancel()
+      if (batch.current()) {
         publish(false)
         // The rows change on their own from the live view; reading now shows the verbs' effect at once.
-        this.handles.get(id)?.refresh()
-      }
+        if (batch.current()) this.handles.get(id)?.refresh()
+        if (this.batches.get(id) === batch) this.batches.delete(id)
+      } else batch.invalidate()
     }
   }
 
@@ -778,7 +964,11 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   /** Stop: no job after the one on its way gets its verb. */
   stopBulk(id: string): void {
     const bulk = this.get(id)?.bulk
-    if (bulk?.running && !bulk.stopping) this.patch(id, { bulk: { ...bulk, stopping: true } })
+    if (bulk?.running && !bulk.stopping) {
+      const batch = this.batches.get(id)
+      if (batch) { batch.cancelled = true; batch.starts?.cancel() }
+      this.patch(id, { bulk: { ...bulk, stopping: true } })
+    }
   }
   /** Close the result lines (Stop first when they still run). */
   closeBulk(id: string): void {
@@ -1242,14 +1432,16 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   refresh(id: string): void { if (this.live(id)) this.handles.get(id)?.refresh() }
 
   /** Reads the full untruncated message for a step row in the Last Run drawer when the grid preview was cut. */
-  async readLastRunMessage(connectionId: string, jobId: string, instanceId: number, filter?: { readonly stepId?: number; readonly runDate?: number }): Promise<string | undefined> {
-    if (!this.options.api.agentHistoryMessage) return undefined
-    const result = await this.options.api.agentHistoryMessage({
-      connectionId, requestId: this.newId(), jobId, instanceId,
-      ...filter?.stepId !== undefined ? { stepId: filter.stepId } : {},
-      ...filter?.runDate !== undefined ? { runDate: filter.runDate } : {}
-    })
-    return result.ok ? result.value.message : undefined
+  async readLastRunMessage(connectionId: string, jobId: string, instanceId: number,
+    filter: { readonly stepId: number; readonly runDate: number }, signal: AbortSignal): Promise<string | undefined> {
+    if (!this.options.api.agentHistoryMessage || signal.aborted) return undefined
+    const requestId = this.newId()
+    const cancel = () => { void this.options.api.cancelObjectActions?.([requestId]).catch(onUnexpectedError) }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const result = await this.options.api.agentHistoryMessage({ connectionId, requestId, jobId, instanceId, ...filter })
+      return !signal.aborted && result.ok && !result.value.error ? result.value.message : undefined
+    } finally { signal.removeEventListener('abort', cancel) }
   }
 
   /** Copies text to the clipboard via Varia's preload bridge. */
@@ -1263,10 +1455,11 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     return false
   }
 
-  private live(id: string): boolean {
-    const connectionId = this.get(id)?.connectionId
-    return this.targetBindings.matchesConnection(id, connectionId) && this.options.connections.getSnapshot().some(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
+  private liveConnection(id: string, connectionId: string | undefined): LiveConnection | undefined {
+    if (!this.targetBindings.matchesConnection(id, connectionId)) return
+    return this.options.connections.getSnapshot().find(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
   }
+  private live(id: string): boolean { return !!this.liveConnection(id, this.get(id)?.connectionId) }
   isLive(id: string): boolean { return this.live(id) }
 
   // --- CustomDocumentProvider ------------------------------------------------------------------------------------------
@@ -1280,6 +1473,8 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   /** A bulk run still going stops at the job on its way: closing the document is its Stop. */
   closed(id: string): void {
+    this.batches.get(id)?.starts?.cancel()
+    this.batches.delete(id)
     this.cancelUnfilteredWaiters(id)
     this.listSampleSeq.delete(id)
     this.listFilteredPending.delete(id)
@@ -1289,6 +1484,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     this.attachGrid(id, undefined)
     this.watches.get(id)?.()
     this.watches.delete(id)
+    this.drawerAnnouncements.delete(id)
     this.handles.get(id)?.dispose()
     this.handles.delete(id)
     this.gridStates.delete(id)

@@ -1,10 +1,7 @@
-import { watchedText } from '../../../shared/agent/jobs'
+import WatchingStatus from '../kit/WatchingStatus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import type { WatchedEntry } from './AgentJobStatusService'
 import { serverItems } from '../contributions/query'
-
-const running = (entry: WatchedEntry) => entry.phase.phase === 'starting' || entry.phase.phase === 'running'
 
 /** Opens Job Activity Monitor in SQL Workbench, switching workspaces if SSIS Studio is active. */
 export function openAgentJobActivity(
@@ -14,18 +11,15 @@ export function openAgentJobActivity(
   connectionId: string
 ): void {
   try {
-    if (workspace.active !== 'sql') workspace.switchTo('sql')
+    if (workspace.active !== 'sql' && !workspace.switchTo('sql')) throw new Error('Could not switch to SQL Workbench.')
+    if (workspace.active !== 'sql') throw new Error('SQL Workbench is unavailable.')
     jobActivity.open(connectionId)
   } catch (error) {
     reportError(error instanceof Error ? error.message : 'Job Activity Monitor could not open.')
   }
 }
 
-/**
- * The status bar's SQL Server Agent items (AG-3): the newest job this window started, with Stop while it runs and Dismiss,
- * and how many more there are; and, in its own item, Agent stopped (or its XPs off) on a server a Job Activity Monitor or a
- * followed job reads. Hidden while there is nothing to say. The connection item is left alone.
- */
+/** Shared Watching chooser plus a separate service warning, even when no jobs are watched. */
 export default function AgentJobStatus() {
   const { agentJobs, jobActivity, commands, connections, quickInput, workspace } = useWorkbench()
   const { jobs, agent } = useServiceSnapshot(agentJobs)
@@ -40,9 +34,6 @@ export default function AgentJobStatus() {
     if (state.connectionId && (availability === 'stopped' || availability === 'xpsOff')) down.set(state.connectionId, availability)
   }
   const servers = [...down.keys()].map(id => Object.values(documents).find(state => state.connectionId === id)?.label ?? jobs.find(entry => entry.connectionId === id)?.server ?? '')
-  const newest = jobs[0]
-  const more = jobs.length - 1
-  if (!newest && !down.size) return null
   const xpsOnly = [...down.values()].every(value => value === 'xpsOff')
   // One server down: its monitor; several: a picker of those servers.
   const open = (connectionId: string) => openAgentJobActivity(workspace, jobActivity, message => commands.reportError(message), connectionId)
@@ -52,15 +43,7 @@ export default function AgentJobStatus() {
     quickInput.show({ ariaLabel: 'Job Activity Monitor', placeholder: 'Select a server whose Agent is stopped', noun: 'servers', items: serverItems(choices), onDidAccept: item => open(item.id) })
   }
   return <>
-    {newest && <span className="agent-job-status" role="status" data-phase={newest.phase.phase}>
-      <Icon name={running(newest) ? 'agent-activity' : newest.phase.phase === 'ended' && newest.phase.outcome === 1 ? 'pass' : 'warning'} />
-      <span className="agent-job-status-text" title={`${newest.server}: ${watchedText(newest.name, newest.phase)}${newest.error ? ` · ${newest.error}` : ''}`}>
-        {/* Always with its date: the client's today is not the server's. */}{watchedText(newest.name, newest.phase)}{newest.error ? ` · ${newest.error}` : ''}
-      </span>
-      {more > 0 && <span className="agent-job-status-more" title={jobs.slice(1).map(entry => watchedText(entry.name, entry.phase)).join('\n')}>+{more}</span>}
-      {running(newest) && <button type="button" disabled={!!newest.stopping} onClick={() => void agentJobs.stop(newest.key)} aria-label={`Stop ${newest.name}`}>Stop</button>}
-      <button type="button" onClick={() => agentJobs.dismiss(newest.key)} aria-label={`Dismiss ${newest.name}`}>Dismiss</button>
-    </span>}
+    <WatchingStatus />
     {down.size > 0 && <span className="agent-stopped-status" role="status">
       <button type="button" title={down.size === 1 ? 'Open Job Activity Monitor on that server' : 'Open Job Activity Monitor'} onClick={openDown}>
         <Icon name="warning" /><span>{xpsOnly ? 'Agent XPs off' : 'SQL Server Agent stopped'}{servers.length === 1 && servers[0] ? ` on ${servers[0]}` : servers.length > 1 ? ` on ${servers.length} servers` : ''}</span>

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { actionExecuteRequestSchema } from '../src/shared/actions/schema'
 import { agentLimits } from '../src/shared/agent/catalog'
+import { fixedJobHistoryArgs } from '../src/shared/agent/job-history'
 import {
   agentHistoryArgsSchema, agentHistoryDeleteSchema, agentHistoryMessageSchema, deleteHistoryUnavailable, historyActiveFilters, historyArgs, historyRunKeyText, isHistoryMessageCut, isValidHistoryRunDate,
   logViewerCommandEntries, parseHistoryRunDate, parseHistoryRunKey
@@ -46,6 +47,22 @@ function viewer() {
 }
 
 describe("agent.history's shared rules", () => {
+  it('allows Current run discovery for one job without a selected run or list filters', () => {
+    const args = { jobs: [nightly], discover: true }
+    expect(agentHistoryArgsSchema.parse(args)).toEqual(args)
+    for (const change of [{ jobs: [] }, { jobs: [nightly, backup] }, { discover: false }, { run: { job: nightly, instance: 1 } },
+      { usual: true }, { days: 1 }, { step: 0 }, { outcome: 'failed' }, { text: 'error' }])
+      expect(agentHistoryArgsSchema.safeParse({ ...args, ...change }).success).toBe(false)
+  })
+
+  it('binds a fixed history view to one job and a positive observed instance, without list filters', () => {
+    const args = fixedJobHistoryArgs({ job: nightly.toUpperCase(), instance: 41 })
+    expect(agentHistoryArgsSchema.parse(args)).toEqual({ jobs: [nightly], run: { job: nightly, instance: 41 }, fixed: true, usual: true })
+    for (const change of [{ jobs: [backup] }, { run: undefined }, { run: { job: nightly, instance: 0 } }, { fixed: false },
+      { jobs: [nightly, backup], usual: undefined }, { days: 7 }, { outcome: 'failed' }, { text: 'Load' }, { step: 1 }])
+      expect(agentHistoryArgsSchema.safeParse({ ...args, ...change }).success, JSON.stringify(change)).toBe(false)
+    expect(liveProbes['agent.history.list'].tables![1].columns.at(-2)).toMatchObject({ id: 'stepRunKey', role: 'hidden' })
+  })
   it('takes args main and the backend both accept', () => {
     expect(liveArgsSchemas['agent.history']).toBe(agentHistoryArgsSchema)
     expect(agentHistoryArgsSchema.safeParse({ jobs: [nightly, backup], days: 7, outcome: 'failed', text: 'error', step: 2, run: { job: nightly, instance: 15 } }).success).toBe(true)

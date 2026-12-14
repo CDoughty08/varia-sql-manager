@@ -221,6 +221,7 @@ describe('Live filter recompute & UI interaction regressions', () => {
       runs: [{ id: 77, status: 4, started: '2026-11-15T02:31:00+00:00', ended: '2026-11-15T02:32:00+00:00' }]
     }
     fixture.api.executionSsis.mockResolvedValue({ ok: true, value: { model: execModel, elapsedMs: 1 } })
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     const id = fixture.operations.openExecution('c1', 77)
     await settled()
     // Disconnect the server: untruncated finished run messages are all local.

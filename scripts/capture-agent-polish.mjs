@@ -198,8 +198,11 @@ async function captureAp1(outDir, profile) {
     await documentTab(page, 'Job Activity Monitor - server-a').click()
     await jobCell('Backup').click()
     await jamToolbar(documentFrame(page, 'Job Activity Monitor')).getByRole('button', { name: 'Start', exact: true }).click()
-    await expect(statusBar(page).getByRole('button', { name: 'Dismiss Backup', exact: true })).toBeVisible()
+    const watching = statusBar(page).getByRole('button', { name: /^Watching \d+$/ })
+    await watching.click()
+    await expect(page.getByRole('dialog', { name: 'Watched runs' }).getByRole('button', { name: /^Dismiss Backup on / })).toBeVisible()
     await captureMatrix(app, page, outDir, '04-status-bar-agent-job')
+    if (await watching.getAttribute('aria-expanded') === 'true') await watching.click()
 
     // 5. OperatorsDocument flex fix (<JobsTable /> below <SidePane /> + .agent-table).
     await page.keyboard.press('F1')

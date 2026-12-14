@@ -68,6 +68,7 @@ class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
 
 function document() {
   const fixture = workbenchFixture()
+  fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
   cleanups.push(() => fixture.dispose())
   fixture.api.push(readyBackend())
   fixture.api.executionSsis.mockImplementation(async params => answer({ model: model(params.executionId, { ...params.types ? { types: params.types } : {}, ...params.source ? { source: params.source } : {} }), elapsedMs: 1 }))
@@ -216,6 +217,10 @@ describe('SSIS run page helpers', () => {
     expect(ssisExecutionSchema.safeParse({ ...ok, summaryOnly: true }).success).toBe(true)
     expect(ssisExecutionSchema.safeParse({ ...ok, summaryOnly: false }).success).toBe(true)
     expect(ssisExecutionSchema.safeParse({ ...ok, summaryOnly: false, types: [120] }).success).toBe(true)
+    expect(ssisExecutionSchema.safeParse({ ...ok, verifyStart: true, summaryOnly: false }).success).toBe(true)
+    expect(ssisExecutionSchema.safeParse({ ...ok, verifyStart: false, summaryOnly: true }).success).toBe(true)
+    for (const extra of [{ summaryOnly: true }, { types: [120] }, { source: 'Load facts' }])
+      expect(ssisExecutionSchema.safeParse({ ...ok, verifyStart: true, ...extra }).success).toBe(false)
     for (const bad of [{ ...ok, executionId: 0 }, { ...ok, types: [] }, { ...ok, types: [120, 120] }, { ...ok, types: [555] }, { ...ok, source: '' }, { ...ok, source: 'x'.repeat(ssisLimits.executionMessageChars + 1) }, { ...ok, summaryOnly: true, types: [120] }, { ...ok, summaryOnly: true, source: 'Load facts' }, { ...ok, extra: 1 }])
       expect(ssisExecutionSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false)
     const runs = { connectionId: uuid, requestId: uuid, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' }
@@ -419,6 +424,13 @@ describe('The Integration Services document', () => {
     expect(api.cancelSsis).toHaveBeenLastCalledWith([requests().at(-1)!.requestId])
     expect(ssisPlaces.run(place(tab).key)).toMatchObject({ loading: false, model: { overview: { id: 6 } } })
     expect(operations.placeRefreshable(tab)).toBe(false)
+    const prior = requests().length
+    expect(operations.canNavigate(tab)).toBe(true)
+    operations.go(tab, { kind: 'list' })
+    expect(place(tab).kind).toBe('list')
+    operations.step(tab, -1)
+    expect(place(tab)).toMatchObject({ kind: 'execution', executionId: 6 })
+    expect(requests()).toHaveLength(prior)
   })
   it('lets go of what it read when its tab closes', async () => {
     const { operations, api, documents, requests, place, ssisPlaces } = document()

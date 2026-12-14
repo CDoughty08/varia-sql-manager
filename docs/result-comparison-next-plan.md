@@ -858,13 +858,11 @@ Still open. Each has a recommendation, and the mock and sketches assume the reco
 - **Where:** **Script Differences as T-SQL…** in the Comparison submenu, More results tools and the palette. It opens an
   **OS dialog window** (N6): kind `scriptDiff`, titled "Script Differences as T-SQL" (main sets the kind's static title,
   `dialogWindowKinds`), 640 × 600 by default, at least 520 × 440, its size remembered as Options' is, modeless. One is
-  open at a time, as Options is. It opens at its remembered position (`dialogWindowBounds`, which Connect in an OS
-  window brought) while it lies on a connected display (main's `onDisplay` check, else the window opens centred),
-  remembered apart for a Results pane in the main window and one in a popout, so a dialog parked on a second display
-  beside the grid opens there again; else it opens centred over the window that holds the comparison's Results pane (the
-  main window, or a popout on another display), and stays a child of the main window, as every dialog window is:
-  parented to a popout, it would close when the panel docks back. A popout clicked meanwhile can cover it; Script
-  Differences as T-SQL… brings it forward.
+  open at a time, as Options is. Resolve the source query's current window each time the dialog opens. Keep separate
+  positions for the main window and query popouts in `dialogWindowBounds`. If the remembered position is missing
+  or off every display (main's `onDisplay` check), centre the dialog over that query's window. Keep the dialog a
+  child of the main window so docking the query back leaves it open. Moving the query preserves the same comparison
+  and draft. If a popout covers the dialog, Script Differences as T-SQL… brings it forward.
 - **The form:**
   - A first line names the comparison and how rows are matched: "Result 1 → Result 3 (SQLQuery3.sql), rows matched by
     id" ("rows matched automatically by order_no" under Automatic, "rows matched automatically by whole rows" when it
@@ -1393,10 +1391,10 @@ Still open. Each has a recommendation, and the mock and sketches assume the reco
       column such as rowversion, `RowIdentity.Candidates`); otherwise Choose key columns… is the only button, and where
       nothing paired the sentence reads "Rows were matched automatically by updated_at, but no rows paired by it, since
       its values are unique only by chance. Choose key columns to script differences.";
-    - **Choose key columns…** closes the dialog, keeping its draft, brings forward the window that holds the
-      comparison's Results pane (the main window, or a popout), shows the pane and the comparison's tab, and opens the
-      Match menu at the toolbar's Match button, or beside ⋯ when Match is folded (`MatchMenuFrom` gains `script`). The
-      dialog is a child window, always above the main one and opened over the window that holds the pane, so it would
+    - **Choose key columns…** closes the dialog and keeps its draft. Bring forward the source query's current window,
+      explicitly reveal that query's Results view, select the same comparison and open the Match menu at the toolbar's
+      Match button, or beside ⋯ when Match is folded (`MatchMenuFrom` gains `script`). The dialog is a child window,
+      always above the main one and opened over the source query's window, so it would
       cover the menu, and a dialog window cannot be hidden (`DialogWindow` only opens, focuses and closes one). When the
       menu closes on Apply, Cancel or Escape, the renderer opens the dialog again from the draft, where it opens (Where
       above), with the focus where an opening puts it (Keyboard and screen readers below), or on Cancel while the
@@ -1814,11 +1812,10 @@ Still open. Each has a recommendation, and the mock and sketches assume the reco
     through `explorerCancel`, no `DUPLICATE_REQUEST`), and the dialog's index line from a fake answer.
 - **Renderer:**
   - The dialog is a `DialogWindow` of the new kind in `dialogWindowKinds` (`src/shared/popouts.ts`), which also widens
-    the `dialogWindowName` pattern (today `options|about|connect`). `DialogWindow` takes the window to open over, the
-    one holding the comparison's Results pane, where today `dialogWindowBounds` centres on the main window and keeps one
-    position per kind; for this kind the remembered position is kept per kind and holder (the main window, or a popout),
-    and main's rule stays: a position main refuses as off every display (`onDisplay`, checked in `openDialog`) is tried
-    again centred over the holder, as `openHost` retries today. The window stays the main window's child.
+    the `dialogWindowName` pattern. Pass the source query's current owner window to
+    `DialogWindow` on each open. For this kind, `dialogWindowBounds` remembers the position by kind and owner
+    (the main window or a query popout). If `onDisplay` rejects it in `openDialog`, retry centred over that owner
+    as `openHost` retries today. The dialog stays the main window's child.
     popout-windows.md § Dialog windows gains the kind, that rule, and how its close button, Alt+F4 and ⌘W differ from
     the dialog's Cancel (they close at once while generating, cancelling the request, and leave a replace it started
     running), and its "At most four" follows `maxWindows`, two per kind (eight with Connect's kind and this one).
@@ -2042,8 +2039,8 @@ Still open. Each has a recommendation, and the mock and sketches assume the reco
     preview found kept through a grid click until an answer no longer brings it and said again only when its sentence
     changes, a two-part target in a database beside another holding the same table, the key-column form of the
     truncation and U+FFFD refusals, closing while generating opening nothing, Enter in Target table with nothing
-    highlighted, the window over a popped-out Results pane, a cancelled generation giving way to a closed or refused
-    state, and the Clipboard announcement.
+    highlighted, opening over a query popout, docking the query back and revealing the same comparison from the
+    dialog, a cancelled generation giving way to a closed or refused state, and the Clipboard announcement.
   - Smoke: open the dialog window by role, script to a New Query Editor Window, and find `BEGIN TRANSACTION` in the
     focused editor. A frameless OS window can behave differently on Linux, so run it through `npm run test:smoke:wsl`
     before pushing.

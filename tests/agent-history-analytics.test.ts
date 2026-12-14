@@ -315,6 +315,35 @@ describe('QOL-20 Agent Run History analytics math & edge cases', () => {
 })
 
 describe('QOL-20 JobHistory UI rendering & interactions', () => {
+  it.each([false, true])('allows both open actions only with a recorded outcome or live run (finished %s)', async finished => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: sampleModel, elapsedMs: 1 } })
+    const id = fixture.jobDocuments.openJob('c1', 'Nightly Warehouse Load', 'history')
+    await settled()
+    const host = await mount(fixture as unknown as Workbench, createElement(JobHistory, {
+      state: fixture.jobDocuments.get(id)!, model: sampleModel, service: fixture.jobDocuments
+    }))
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(h => h.spec.source === 'agent.history')!
+    const date = '2026-11-25 02:30:00', outcome = finished ? 'Succeeded' : 'Unknown'
+    handle.tables.set('agent.history.list:0', makeTable(0, [{ runDate: date, runJob: 'Nightly Warehouse Load', runOutcome: outcome,
+      runDuration: '00:00:05', runSteps: '1', runMessage: '', runKey: `${jobId}:100`, runJobId: jobId, runTone: '' }]))
+    handle.tables.set('agent.history.list:1', makeTable(1, [{ stepId: finished ? '0' : '1', stepName: finished ? '(Job outcome)' : 'Extract',
+      stepOutcome: 'Succeeded', stepStarted: date, stepDuration: '00:00:05', stepRetries: '0', stepMessage: 'Done', stepInstance: '100', stepJobId: jobId, stepTone: '' }]))
+    handle.tables.set('agent.history.list:3', makeTable(3, []))
+    for (const seq of [1, 2]) await act(async () => {
+      handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    for (const label of ['Open in tab', 'Open beside']) {
+      const button = Array.from(host.querySelectorAll('button')).find(item => item.textContent === label)!
+      expect(button.disabled).toBe(!finished)
+      expect(button.title).toBe(finished ? '' : 'A recorded outcome or a run in progress is required.')
+    }
+  })
+
   it('renders KPI tiles, interactive duration bars, window switcher (20/50/100/All), click-to-select, and step breakdown', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
