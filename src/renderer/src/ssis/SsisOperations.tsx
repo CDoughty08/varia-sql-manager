@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { liveProbes } from '../../../shared/live/catalog'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
@@ -7,7 +7,8 @@ import {
   durationText, executionRunning, executionSeconds, executionText, firstError, isProblems, messageEventName, problemCount, problemTypes, statusLabel, statusTone,
   sourceTypeLabel, toggleType, totalMessages, typeCounts, usualSeconds
 } from '../../../shared/ssis/execution.ts'
-import { canGoBack, canGoForward, placeName, type SsisExecutionPlace, type SsisPackagePlace, type SsisPlace } from '../../../shared/ssis/navigation.ts'
+import { findPreviousSucceededRun } from '../../../shared/ssis/execution-compare.ts'
+import { canGoBack, canGoForward, placeName, type SsisComparePlace, type SsisExecutionPlace, type SsisPackagePlace, type SsisPlace } from '../../../shared/ssis/navigation.ts'
 import { operationStatusOrder, operationsPresetSpecs, operationsTitle, operationsWindows, windowLabel } from '../../../shared/ssis/operations'
 import type { SsisExecutionMessage, SsisExecutionModel } from '../../../shared/ssis/schema.ts'
 import type { StatusTone } from '../../../shared/theme/tones'
@@ -35,9 +36,10 @@ import {
   canFilterRunLocally, emptyDetail, executionIntervals, executionLiveProbe, filterBounds, filtered, filterRunMessages, operationsProbe, operationsText, tilePressed, toggleKind, toggleStatus, toggleTile, withText,
   type SsisOperationsEnd, type SsisOperationsFilters, type SsisOperationsState, type TextFilter
 } from './SsisOperationsService'
-import type { SsisPackageState, SsisPlaceError, SsisRunState } from './SsisPlacesService'
+import type { SsisCompareState, SsisPackageState, SsisPlaceError, SsisRunState } from './SsisPlacesService'
 import { ssisTime } from './properties-view'
 import { Legend, PackageRunHistory, RunHistoryChart, runVerdict } from './RunHistory'
+import SsisExecutionCompare from './SsisExecutionCompare'
 import { dataFlowsTable, messagesTable, nameList, overviewRows, parametersTable, runHistory, runsTable, timeline, timelineRows, type RunHistory as RunHistoryModel } from './run-page'
 import { parameterOverrideKey } from './SsisExecutePackageService'
 import type { LiveGrid } from '../live/LiveGrid'
@@ -248,7 +250,10 @@ const pathText = (...parts: readonly string[]) => parts.map(part => displayText(
  * Back and Forward, and where the document is: SSISDB, the package (its folder and project as text) and the run. A step
  * before the shown one is a button that goes there, as a new step after it.
  */
-function NavBar({ documentId, state, run }: { readonly documentId: string; readonly state: SsisOperationsState; readonly run?: SsisExecutionModel }) {
+function NavBar({ documentId, state, run, compare }: {
+  readonly documentId: string; readonly state: SsisOperationsState; readonly run?: SsisExecutionModel
+  readonly compare?: { readonly left: SsisExecutionModel; readonly right: SsisExecutionModel }
+}) {
   const { operations, commands } = useWorkbench()
   const { trail } = state
   const place = trail.places[trail.at]!
@@ -259,13 +264,21 @@ function NavBar({ documentId, state, run }: { readonly documentId: string; reado
   </li>
   const crumbs = [crumb('server', displayText(state.label), state.server)]
   crumbs.push(place.kind === 'list' ? crumb('here', 'SSISDB', 'SSISDB, the Integration Services Catalog') : crumb('catalog', 'SSISDB', 'Go to the catalog\'s operations', () => operations.go(documentId, { kind: 'list' })))
-  const where = place.kind === 'package' ? place : run ? { folder: run.overview.folder, project: run.overview.project, package: run.overview.package } : undefined
+  const compareOverview = compare?.right.overview ?? compare?.left.overview
+  const where = place.kind === 'package'
+    ? place
+    : run
+      ? { folder: run.overview.folder, project: run.overview.project, package: run.overview.package }
+      : compareOverview
+        ? { folder: compareOverview.folder, project: compareOverview.project, package: compareOverview.package }
+        : undefined
   if (where) {
     crumbs.push(crumb('folder', displayText(where.folder), where.folder), crumb('project', displayText(where.project), where.project))
     crumbs.push(place.kind === 'package' ? crumb('here', displayText(where.package), where.package)
       : crumb('package', displayText(where.package), `Go to ${where.package}'s runs`, () => operations.go(documentId, { kind: 'package', folder: where.folder, project: where.project, package: where.package })))
   }
   if (place.kind === 'execution') crumbs.push(crumb('here', `Execution ${place.executionId}`, `Execution ${place.executionId}`))
+  if (place.kind === 'compare') crumbs.push(crumb('here', `Compare #${place.leftExecutionId} vs #${place.rightExecutionId}`, `Compare Execution ${place.leftExecutionId} vs ${place.rightExecutionId}`))
   return <nav className="ssis-navbar" aria-label="Integration Services history">
     <button type="button" className="ssis-nav-button" aria-label="Back" disabled={!previous} title={previous ? `Back to ${placeName(previous)}` : 'Back'} onClick={() => step('ssis.goBack')}><Icon name="arrow-left" /></button>
     <button type="button" className="ssis-nav-button" aria-label="Forward" disabled={!next} title={next ? `Forward to ${placeName(next)}` : 'Forward'} onClick={() => step('ssis.goForward')}><Icon name="arrow-right" /></button>
@@ -275,7 +288,7 @@ function NavBar({ documentId, state, run }: { readonly documentId: string; reado
 }
 
 /** A page read's state in the header: reading, gone, failed, out of date, or what it shows (`shown`). */
-function readState(read: SsisRunState | SsisPackageState | undefined, connected: boolean, shown?: ReactNode): ReactNode {
+function readState(read: SsisRunState | SsisPackageState | SsisCompareState | undefined, connected: boolean, shown?: ReactNode): ReactNode {
   if (!read || (read.loading && !read.model)) return <StatusPill tone="running" label="Loading" />
   if (read.loading) return <StatusPill tone="running" label="Refreshing" />
   if (read.gone) return <StatusPill tone="critical" label={read.error?.code === 'CATALOG_MISSING' ? 'Catalog missing' : read.error?.code === 'NOT_SUPPORTED' ? 'Not supported' : 'Not found'} title={read.error?.message} />
@@ -299,15 +312,21 @@ function ReadProblem({ error, gone, connected, server, context, onRetry, onBack 
 const percent = (fraction: number) => `${(fraction * 100).toFixed(2)}%`
 /** The run's tasks against its time: each bar from its start to its end, the dashed tick at its usual end; a task's name
  *  filters the messages to it. */
-function Timeline({ all, source, onTask }: { readonly all: readonly ReturnType<typeof timeline>[number][]; readonly source?: string; readonly onTask: (name: string) => void }) {
+function Timeline({ all, source, onTask, onOpenInStudio }: {
+  readonly all: readonly ReturnType<typeof timeline>[number][]
+  readonly source?: string
+  readonly onTask: (name: string) => void
+  readonly onOpenInStudio?: (row: ReturnType<typeof timeline>[number]) => void
+}) {
   const [expanded, setExpanded] = useState(false)
   if (all.length === 0) return <p className="ssis-properties-note">The catalog recorded no tasks for this run. Its logging level may be None.</p>
   // The failed, running and chosen tasks always show; the rest up to the cap, in the order they ran.
   const rows = expanded || all.length <= timelineRows ? all : all.filter((row, index) => index < timelineRows || row.failed || row.running || row.name === source)
   const hidden = all.length - rows.length
-  return <div className="ssis-timeline-wrap"><div className="ssis-timeline" role="table" aria-label="Tasks">
+  return <div className="ssis-timeline-wrap"><div className={`ssis-timeline${onOpenInStudio ? ' has-studio-col' : ''}`} role="table" aria-label="Tasks">
     <div role="row" className="ssis-timeline-head">
       <span role="columnheader">Task</span><span role="columnheader">Timeline (dashed: usual end)</span><span role="columnheader">This run</span><span role="columnheader">Against usual</span>
+      {onOpenInStudio && <span role="columnheader" className="ssis-timeline-studio-head">Studio</span>}
     </div>
     {rows.map((row, index) => <div key={`${row.path}:${index}`} role="row" className="ssis-timeline-row" data-failed={row.failed ? '' : undefined} data-running={row.running ? '' : undefined}>
       <span role="cell" className="ssis-task-cell" style={{ paddingInlineStart: `${row.depth * 12}px` }}>
@@ -322,6 +341,11 @@ function Timeline({ all, source, onTask }: { readonly all: readonly ReturnType<t
       </span>
       <span role="cell" className="ssis-task-duration">{row.left === undefined ? 'Not run' : row.duration}</span>
       <span role="cell" className="ssis-task-delta" data-tone={row.failed ? 'error' : row.running ? 'running' : row.slower ? 'warning' : undefined}>{row.delta}</span>
+      {onOpenInStudio && <span role="cell" className="ssis-task-studio">
+        <button type="button" className="ssis-tool ssis-task-studio-btn" title={`Open ${row.name} in SSIS Studio with Heat Map overlay`} aria-label={`Open ${row.name} in SSIS Studio`} onClick={() => onOpenInStudio(row)}>
+          <Icon name="ssis-package" />
+        </button>
+      </span>}
     </div>)}
   </div>
   {(hidden > 0 || expanded) && all.length > timelineRows && <button type="button" className="link-button ssis-timeline-more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
@@ -374,11 +398,12 @@ const tableOf = (owner: object, build: () => LocalTableData): LocalTableData => 
 
 /** One package's runs: its facts, the run history and every run the catalog keeps in a core grid; a row opens its run here. */
 function PackagePage({ documentId, state, place }: { readonly documentId: string; readonly state: SsisOperationsState; readonly place: SsisPackagePlace }) {
-  const { operations, ssisPlaces, ssisExecute, documents, settings } = useWorkbench()
+  const { operations, ssisPlaces, ssisExecute, documents, settings, commands } = useWorkbench()
   const read = ssisPlaces.package(place.key)
   const connected = operations.connected(documentId)
   const model = read?.model
   const open = (executionId: number) => operations.go(documentId, { kind: 'execution', executionId })
+  const compareRuns = (leftId: number, rightId: number) => operations.go(documentId, { kind: 'compare', leftExecutionId: leftId, rightExecutionId: rightId })
   const choice = useServiceSnapshot(settings).values['integrationServices.runHistoryRuns']
   const [activeRow, setActiveRow] = useState<number | undefined>(undefined)
   // The same runs while only the grid's cursor moves, so the chart is not worked out again on every arrow key.
@@ -386,6 +411,7 @@ function PackagePage({ documentId, state, place }: { readonly documentId: string
   const failed = model?.runs.filter(run => run.status === 4 || run.status === 6).length ?? 0
   const usual = model ? usualSeconds(model.runs) : undefined
   const last = model?.runs[0]
+  const activeRun = activeRow !== undefined ? model?.runs[activeRow] : undefined
   const facts: Fact[] = model ? [
     { label: 'Runs', value: model.runs.length.toLocaleString('en-US') + (model.truncated ? '+' : '') }, { label: 'Failed', value: failed.toLocaleString('en-US') },
     { label: 'Usual duration', value: usual === undefined ? '—' : durationText(usual), title: `The median of the succeeded runs of all ${model.runs.length.toLocaleString('en-US')} read; the run history's Median covers the runs it shows` },
@@ -399,13 +425,18 @@ function PackagePage({ documentId, state, place }: { readonly documentId: string
   }
   const tools = <>
     <button type="button" className="ssis-tool" disabled={!connected} onClick={execute} title={`Execute ${place.package}`}><Icon name="play" />Execute…</button>
+    {model && model.runs.length >= 2 && <button type="button" className="ssis-tool" disabled={!connected}
+      title={activeRun ? `Compare execution ${activeRun.id} with another run` : 'Compare two executions of this package'}
+      onClick={() => { void commands.execute('ssis.compareExecutions', { tabId: documentId, ...(activeRun ? { ssisExecutionId: activeRun.id } : {}) }, 'toolbar') }}>
+      <Icon name="git-compare" />Compare With…
+    </button>}
     {last && <button type="button" className="ssis-tool" onClick={() => open(last.id)} title={`Open execution ${last.id}`}>Last execution<Icon name="arrow-right" /></button>}
   </>
   const body = <div className="ssis-page" data-ssis-page="package">
     <ReadProblem error={read?.error} gone={!!read?.gone} connected={connected} server={state.label} context={`Reading ${place.package}'s runs on ${state.label}`}
       onRetry={() => operations.refreshPlace(documentId)} onBack={canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined} />
     {!model ? !read?.gone && <Skeleton rows={6} label={`Reading ${place.package}'s runs`} /> : <>
-      <PackageRunHistory runs={charted} now={model.now} packageName={place.package} onOpen={open}
+      <PackageRunHistory runs={charted} now={model.now} packageName={place.package} onOpen={open} onCompare={connected ? compareRuns : undefined}
         selected={activeRow === undefined ? undefined : model.runs[activeRow]?.id} countControl={<RunsShown id={`ssis-runs-shown-${documentId}`} value={choice} all={model.runs.length}
           onChange={value => void settings.update({ 'integrationServices.runHistoryRuns': value })} />} />
       <div className="ssis-fill-grid">
@@ -455,7 +486,7 @@ const eventIcon = (type: number) => type === 120 || type === 130 ? 'error' as co
  * shows the page as it was left.
  */
 function RunPage({ documentId, state, place }: { readonly documentId: string; readonly state: SsisOperationsState; readonly place: SsisExecutionPlace }) {
-  const { operations, ssisPlaces, ssisExecute, documents, settings } = useWorkbench()
+  const { operations, ssisPlaces, ssisExecute, ssisDbBridge, commands, documents, settings } = useWorkbench()
   const values = useServiceSnapshot(settings).values
   const read = ssisPlaces.run(place.key)
   const connected = operations.connected(documentId)
@@ -514,10 +545,16 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     if (!model) return undefined
     if (!overlay) return model
     const usualByPath = new Map(model.tasks.map(task => [task.path, task.usualMs]))
+    const guidByPath = new Map(model.tasks.map(task => [task.path, task.executableGuid]))
     const tasks = overlay.tasks
       ? overlay.tasks.map(task => {
           const usualMs = usualByPath.get(task.path)
-          return usualMs !== undefined ? { ...task, usualMs } : task
+          const executableGuid = task.executableGuid ?? guidByPath.get(task.path)
+          return {
+            ...task,
+            ...(usualMs !== undefined ? { usualMs } : {}),
+            ...(executableGuid !== undefined ? { executableGuid } : {})
+          }
         })
       : model.tasks
     const overview = {
@@ -630,12 +667,29 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     )
     documents.focusActive()
   }
+  const prevSucceeded = findPreviousSucceededRun(effectiveModel.runs, overview.id)
+  const openInStudio = (extra?: { readonly taskDtsId?: string; readonly taskPath?: string; readonly taskName?: string }) => {
+    void ssisDbBridge.openInStudio({
+      folder: overview.folder,
+      project: overview.project,
+      package: overview.package,
+      executionId: overview.id,
+      ...(state.connectionId ? { connectionId: state.connectionId } : {}),
+      serverLabel: state.label,
+      execution: effectiveModel,
+      ...extra,
+      openTimeline: true
+    })
+  }
   const tools = <>
     {isLive && <select className="ssis-interval-select" aria-label="Live update interval" value={state.executionIntervalMs}
       onChange={event => operations.setExecutionInterval(documentId, Number(event.target.value))}>
       {executionIntervals.map(ms => <option key={ms} value={ms}>{`${ms / 1000} s`}</option>)}
     </select>}
     <button type="button" className="ssis-tool" disabled={!connected} title={`Re-run ${overview.package} with this run's settings`} onClick={rerun}><Icon name="play" />Re-run…</button>
+    <button type="button" className="ssis-tool" title={`Open ${overview.package} in SSIS Studio with Execution #${overview.id} Heat Map overlay`} onClick={() => openInStudio()}>
+      <Icon name="ssis-package" />Open in SSIS Studio
+    </button>
     <button type="button" className="ssis-tool" disabled={!older} title={older ? `Execution ${older.id}, the run of ${overview.package} before this one` : 'No earlier run'} onClick={() => older && open(older.id)}><Icon name="arrow-left" />Older run</button>
     <button type="button" className="ssis-tool" disabled={effectiveModel.newer === undefined} title={effectiveModel.newer === undefined ? 'No later run' : `Execution ${effectiveModel.newer}, the run of ${overview.package} after this one`} onClick={() => effectiveModel.newer !== undefined && open(effectiveModel.newer)}>Newer run<Icon name="arrow-right" /></button>
   </>
@@ -686,18 +740,43 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
         {pinned && <span className="ssis-callout-first" title={pinned.message}><span className="ssis-callout-where">First error · {ssisTime(pinned.time)} · {displayText(pinned.source ?? overview.package)}: </span>{displayText(pinned.message)}</span>}
       </span>
       {pinned && (!errorsOnly || !!place.source || view !== 'messages') && <button type="button" className="ssis-tool" disabled={!canFilter([120], undefined)} onClick={showErrors}>Show errors</button>}
+      <button type="button" className="ssis-tool" title="Open the failing task in SSIS Studio with Heat Map overlay"
+        onClick={() => {
+          const firstFailed = taskRows.find(row => row.failed && row.depth > 0) ?? taskRows.find(row => row.failed)
+          openInStudio({
+            ...(firstFailed
+              ? { ...(firstFailed.executableGuid ? { taskDtsId: firstFailed.executableGuid } : {}), taskPath: firstFailed.path, taskName: firstFailed.name }
+              : pinned?.source ? { taskName: pinned.source } : {})
+          })
+        }}>
+        <Icon name="ssis-package" />Open in SSIS Studio
+      </button>
     </div>}
     {executionRunning(overview.status) && !isLive && <p className="ssis-properties-note" role="status">{executionText.running}</p>}
     <div className="ssis-run-summary">
       <RunSection name={`This run against the last ${lastRuns}`} className="ssis-run-history" expanded={values['integrationServices.runHistoryExpanded']}
         onToggle={() => void settings.toggle('integrationServices.runHistoryExpanded')} folded={verdict}
-        tools={<button type="button" className="ssis-tool ssis-run-section-tool" title={`Every run of ${overview.package}`} onClick={() => operations.go(documentId, { kind: 'package', folder: overview.folder, project: overview.project, package: overview.package })}>All runs<Icon name="arrow-right" /></button>}>
+        tools={<span className="ssis-run-section-tools">
+          {prevSucceeded && <button type="button" className="ssis-tool" disabled={!connected}
+            title={`Compare Execution ${overview.id} against previous succeeded Execution ${prevSucceeded.id}`}
+            onClick={() => operations.go(documentId, { kind: 'compare', leftExecutionId: prevSucceeded.id, rightExecutionId: overview.id })}>
+            <Icon name="git-compare" />Compare with Previous Succeeded
+          </button>}
+          <button type="button" className="ssis-tool" disabled={!connected}
+            title={`Compare Execution ${overview.id} with another execution`}
+            onClick={() => { void commands.execute('ssis.compareExecutions', { tabId: documentId, ssisExecutionId: overview.id }, 'toolbar') }}>
+            <Icon name="git-compare" />Compare With…
+          </button>
+          <button type="button" className="ssis-tool" title={`Every run of ${overview.package}`} onClick={() => operations.go(documentId, { kind: 'package', folder: overview.folder, project: overview.project, package: overview.package })}>All runs<Icon name="arrow-right" /></button>
+        </span>}>
         <div className="ssis-history-verdict-row"><p className="ssis-history-verdict">{verdict}</p><Legend history={history} /></div>
         <RunHistoryChart history={history} height={112} label={`This run against the last ${lastRuns} of ${overview.package}`} onOpen={open} />
       </RunSection>
       <RunSection name="Tasks" className="ssis-run-tasks" expanded={values['integrationServices.runTasksExpanded']} onToggle={() => void settings.toggle('integrationServices.runTasksExpanded')}
         folded={tasksFolded}>
-        <Timeline all={taskRows} source={place.source} onTask={name => { operations.setRunView(documentId, undefined); set({ source: place.source === name ? null : name }) }} />
+        <Timeline all={taskRows} source={place.source}
+          onTask={name => { operations.setRunView(documentId, undefined); set({ source: place.source === name ? null : name }) }}
+          onOpenInStudio={row => openInStudio({ ...(row.executableGuid ? { taskDtsId: row.executableGuid } : {}), taskPath: row.path, taskName: row.name })} />
         {effectiveModel.tasksTruncated && <p className="ssis-properties-note">Showing the first {effectiveModel.tasks.length.toLocaleString('en-US')} tasks.</p>}
       </RunSection>
     </div>
@@ -739,7 +818,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     </> : view === 'dataFlows' ? <div className="ssis-run-dataflows">
       <div className="ssis-fill-grid">
         <LocalGrid table={dataFlows!} label="Data flows" preset="page" filterable
-          empty="No data flow statistics were recorded for this run. Row counts appear at Basic, Performance and Verbose logging levels."
+          empty="No data flow statistics were recorded for this run. Row counts appear at Verbose logging level (or a custom logging level that captures data statistics)."
           suggestedName={`Execution ${overview.id}-DataFlows`} state={read!.grids.dataFlows} />
       </div>
     </div> : <div className="ssis-run-details">
@@ -758,13 +837,86 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     attributes={{ 'data-ssis-operations': documentId }} />
 }
 
+// --- The compare page ----------------------------------------------------------------------------------------------------
+
+function ComparePage({ documentId, state, place }: { readonly documentId: string; readonly state: SsisOperationsState; readonly place: SsisComparePlace }) {
+  const { operations, ssisPlaces, ssisDbBridge } = useWorkbench()
+  const read = ssisPlaces.compare(place.key)
+  const connected = operations.connected(documentId)
+  const models = read?.model
+  const verbs: Verb[] = useMemo(() => [{ command: 'ssis.refreshOperations', args: { tabId: documentId }, label: 'Refresh' }], [documentId])
+  const handleRefresh = useCallback(() => { operations.refreshPlace(documentId) }, [operations, documentId])
+  const handleSwap = useCallback(() => { operations.swapCompare(documentId) }, [operations, documentId])
+  const handleOpenExecution = useCallback((id: number) => { operations.go(documentId, { kind: 'execution', executionId: id }) }, [operations, documentId])
+  const handleOpenInStudio = useCallback((target: Parameters<typeof ssisDbBridge.openInStudio>[0]) => { void ssisDbBridge.openInStudio(target) }, [ssisDbBridge])
+  const handleBack = useMemo(() => canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined, [state.trail, operations, documentId])
+
+  if (!models) {
+    const body = <div className="ssis-page ssis-compare-page" data-ssis-page="compare">
+      <ReadProblem
+        error={read?.error}
+        gone={!!read?.gone}
+        connected={connected}
+        server={state.label}
+        context={`Comparing executions ${place.leftExecutionId} and ${place.rightExecutionId} on ${state.label}`}
+        onRetry={handleRefresh}
+        onBack={handleBack}
+      />
+      {!read?.gone && connected && (!read || read.loading || !read.error) && <Skeleton rows={8} label={`Comparing execution ${place.leftExecutionId} and execution ${place.rightExecutionId}`} />}
+    </div>
+    return <DocumentFrame
+      id={`ssis-operations-${documentId}`}
+      title={`Compare #${place.leftExecutionId} vs #${place.rightExecutionId}`}
+      state={readState(read, connected)}
+      verbs={verbs}
+      body={body}
+      attributes={{ 'data-ssis-operations': documentId }}
+    />
+  }
+
+  const body = <div className="ssis-page ssis-compare-page" data-ssis-page="compare">
+    <ReadProblem
+      error={read?.error}
+      gone={!!read?.gone}
+      connected={connected}
+      server={state.label}
+      context={`Comparing executions ${place.leftExecutionId} and ${place.rightExecutionId} on ${state.label}`}
+      onRetry={handleRefresh}
+      onBack={handleBack}
+    />
+    <SsisExecutionCompare
+      leftModel={models.left}
+      rightModel={models.right}
+      connectionId={state.connectionId}
+      serverLabel={state.label}
+      refreshing={read?.loading}
+      refreshDisabled={!connected}
+      grids={read?.grids}
+      onSwap={handleSwap}
+      onRefresh={handleRefresh}
+      onOpenExecution={handleOpenExecution}
+      onOpenInStudio={handleOpenInStudio}
+    />
+  </div>
+
+  return <DocumentFrame
+    id={`ssis-operations-${documentId}`}
+    title={`Compare #${place.leftExecutionId} vs #${place.rightExecutionId}`}
+    subtitle={pathText(models.right.overview.folder, models.right.overview.project, models.right.overview.package)}
+    state={readState(read, connected)}
+    verbs={verbs}
+    body={body}
+    attributes={{ 'data-ssis-operations': documentId }}
+  />
+}
+
 // --- The document ------------------------------------------------------------------------------------------------------
 
 /**
  * An Integration Services document: one per connection, drilling in place from the catalog's operations (the list) to a
- * package's runs and one run's page, under a bar with Back, Forward and where it is. Back and Forward also come from Alt+Left
- * and Alt+Right (Cmd+[ and Cmd+] on macOS) and the mouse's back and forward buttons. Its services keep every state; this only
- * draws it.
+ * package's runs, one run's page, or side-by-side execution comparison, under a bar with Back, Forward and where it is.
+ * Back and Forward also come from Alt+Left and Alt+Right (Cmd+[ and Cmd+] on macOS) and the mouse's back and forward
+ * buttons. Its services keep every state; this only draws it.
  */
 export default function SsisOperations({ documentId }: { readonly documentId: string }) {
   const workbench = useWorkbench()
@@ -776,6 +928,7 @@ export default function SsisOperations({ documentId }: { readonly documentId: st
   if (!state) return <EmptyState className="workspace-empty" icon="pulse" title={operationsTitle} detail="This document has closed." />
   const place: SsisPlace = state.trail.places[state.trail.at]!
   const run = place.kind === 'execution' ? workbench.ssisPlaces.run(place.key)?.model : undefined
+  const compare = place.kind === 'compare' ? workbench.ssisPlaces.compare(place.key)?.model : undefined
   // The mouse's back (3) and forward (4) buttons walk the history, as in a browser (gestures ssis.mouseBack, ssis.mouseForward).
   const mouseUp = (event: MouseEvent<HTMLDivElement>) => {
     if (event.button !== 3 && event.button !== 4) return
@@ -783,9 +936,10 @@ export default function SsisOperations({ documentId }: { readonly documentId: st
     void workbench.commands.execute(event.button === 3 ? 'ssis.goBack' : 'ssis.goForward', { tabId: documentId }, 'toolbar')
   }
   return <div className="ssis-document" data-ssis-place={place.kind} onMouseUp={mouseUp}>
-    <NavBar documentId={documentId} state={state} run={run} />
+    <NavBar documentId={documentId} state={state} run={run} compare={compare} />
     {place.kind === 'list' ? <ListPage documentId={documentId} state={state} />
       : place.kind === 'package' ? <PackagePage key={place.key} documentId={documentId} state={state} place={place} />
+      : place.kind === 'compare' ? <ComparePage key={place.key} documentId={documentId} state={state} place={place} />
       : <RunPage key={place.key} documentId={documentId} state={state} place={place} />}
   </div>
 }

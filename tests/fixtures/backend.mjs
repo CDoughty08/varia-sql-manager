@@ -2797,26 +2797,27 @@ const ssisPackageRuns = [
   { id: 102, status: 7, created: '2026-11-13T02:30:58.000Z', started: '2026-11-13T02:31:00.000Z', ended: '2026-11-13T02:31:03.000Z', caller: 'CONTOSO\\agent', errors: 0, warnings: 0 }
 ]
 
-async function ssisExecution(id, { executionId, types, source }) {
+async function ssisExecution(id, { executionId, types, source, summaryOnly }) {
   if (await controlled(join('ssis', 'missing'))) return respond(id, { elapsedMs: 1, error: { code: 'NOT_FOUND', message: `Execution ${executionId} is not in the SSIS Catalog: the catalog's retention cleanup may have removed it, or this login may not read it.`, retryable: false } })
   const keep = message => (!types || types.includes(message.type)) && (!source || message.source === source)
   const counts = [...new Set(ssisExecutionMessages.map(message => message.type))].sort((a, b) => a - b).map(type => ({ type, count: ssisExecutionMessages.filter(message => message.type === type).length }))
   const run = ssisPackageRuns.find(item => item.id === executionId)
-  const runs = [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
-  const newer = ssisPackageRuns.filter(item => item.id > executionId).at(-1)?.id
+  const runs = summaryOnly ? [] : [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
+  const newer = summaryOnly ? undefined : ssisPackageRuns.filter(item => item.id > executionId).at(-1)?.id
+  const failed = (run?.status ?? 4) === 4
   return respond(id, {
     model: {
       overview: { id: executionId, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'CONTOSO\\agent', caller: 'CONTOSO\\agent', use32bit: false, status: run?.status ?? 4,
-        created: '2026-11-15T02:30:58.000Z', started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z', server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z' },
-      counts, ...types ? { types } : {}, ...source ? { source } : {}, messages: ssisExecutionMessages.filter(keep), truncated: false,
+        created: run?.created ?? '2026-11-15T02:30:58.000Z', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z' },
+      counts, ...!summaryOnly && types ? { types } : {}, ...!summaryOnly && source ? { source } : {}, messages: summaryOnly ? [] : ssisExecutionMessages.filter(keep), truncated: false,
       tasks: [
-        { path: '\\Load', name: 'Load', started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z', durationMs: 5000, runs: 1, failed: true, usualMs: 3500 },
-        { path: '\\Load\\Load facts', name: 'Load facts', started: '2026-11-15T02:31:01.000Z', ended: '2026-11-15T02:31:04.300Z', durationMs: 3300, runs: 1, failed: true, usualMs: 2000 },
-        { path: '\\Load\\Notify', name: 'Notify', runs: 0, failed: false }
+        { path: '\\Load', name: 'Load', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', durationMs: failed ? 6000 : 3000, runs: 1, failed, usualMs: 3500, executableGuid: '{10000000-0000-0000-0000-000000000001}' },
+        { path: '\\Load\\Load facts', name: 'Load facts', started: '2026-11-15T02:31:01.000Z', ended: failed ? '2026-11-15T02:31:04.300Z' : '2026-11-15T02:31:03.000Z', durationMs: failed ? 3300 : 2000, runs: 1, failed, usualMs: 2000, executableGuid: '{10000000-0000-0000-0000-000000000002}' },
+        { path: '\\Load\\Notify', name: 'Notify', runs: failed ? 0 : 1, failed: false, ...(failed ? {} : { durationMs: 400 }), executableGuid: '{10000000-0000-0000-0000-000000000003}' }
       ],
       tasksTruncated: false,
       parameters: [
-        { objectType: 30, name: 'BatchSize', dataType: 'Int32', value: '5000', sensitive: false, required: false, valueSet: true, runtimeOverride: true },
+        { objectType: 30, name: 'BatchSize', dataType: 'Int32', value: failed ? '5000' : '2500', sensitive: false, required: false, valueSet: true, runtimeOverride: failed },
         { objectType: 20, name: 'Password', dataType: 'String', sensitive: true, required: true, valueSet: true, runtimeOverride: false }
       ],
       runs, ...newer !== undefined ? { newer } : {}

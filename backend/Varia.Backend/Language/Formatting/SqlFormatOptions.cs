@@ -636,7 +636,9 @@ internal static class SqlFormatOptionsParser
         SqlFormatResolvedOptions options,
         FormatEnabledClasses classes,
         bool hasDialectAstFormatter,
-        bool hasMetadata)
+        bool hasMetadata,
+        bool isCaseSensitiveOrBinary = false,
+        bool hasDefaultSchema = true)
     {
         var inactive = new List<FormatSqlInactiveRule>();
         var layoutInactive = !classes.Layout || !hasDialectAstFormatter;
@@ -742,6 +744,30 @@ internal static class SqlFormatOptionsParser
             }
             AddLayout("trailCommentGap", options.TrailCommentGap != 2);
             AddLayout("commentWrapAtWidth", options.CommentWrapAtWidth);
+
+            // Structural Normalize / Rewrite rules that require the AST layout pass (skipped by Layout-OFF in-place mode)
+            if (classes.Normalize)
+            {
+                AddLayout("colAliasAs", options.ColAliasAs != "preserve" && !(options.Dialect == SqlFormatDialect.Tsql && options.ColAliasStyle == "equalsLeft"));
+                AddLayout("tableAliasAs", options.TableAliasAs != "preserve");
+                AddLayout("joinInner", options.JoinInner != "preserve");
+                AddLayout("joinOuter", options.JoinOuter != "preserve");
+                AddLayout("explicitAsc", options.ExplicitAsc != "preserve");
+                var semicolonsUnsupported = (options.Dialect == SqlFormatDialect.Tsql && options.Semicolons == "finalOptional")
+                    || (options.Dialect == SqlFormatDialect.BigQuery && options.Semicolons == "onlyWhereRequired");
+                AddLayout("semicolons", options.Semicolons != "preserve" && !semicolonsUnsupported);
+                if (options.Dialect == SqlFormatDialect.BigQuery)
+                    AddLayout("bqTrailingComma", options.BqTrailingComma != "preserve");
+            }
+            if (classes.Rewrite)
+            {
+                var whereUnsupported = options.Dialect == SqlFormatDialect.Tsql && options.WhereAnchor == "TRUE";
+                var havingUnsupported = options.Dialect == SqlFormatDialect.Tsql && options.HavingAnchor == "TRUE";
+                AddLayout("whereAnchor", options.WhereAnchor != "preserve" && !whereUnsupported);
+                AddLayout("havingAnchor", options.HavingAnchor != "preserve" && !havingUnsupported);
+                if (options.Dialect == SqlFormatDialect.BigQuery)
+                    AddLayout("qualifyAnchor", options.QualifyAnchor != "preserve");
+            }
         }
 
         if (classes.Rewrite && !hasMetadata)
@@ -750,6 +776,18 @@ internal static class SqlFormatOptionsParser
             if (options.AutoGenAliases != "preserve") inactive.Add(new FormatSqlInactiveRule("autoGenAliases", "requiresMetadata"));
             if (options.QualifyDefaultSchema != "preserve") inactive.Add(new FormatSqlInactiveRule("qualifyDefaultSchema", "requiresMetadata"));
             if (options.IdentCase != "preserve") inactive.Add(new FormatSqlInactiveRule("identCase", "requiresMetadata"));
+        }
+        else if (classes.Rewrite && hasMetadata)
+        {
+            if (!hasDefaultSchema && options.QualifyDefaultSchema != "preserve")
+                inactive.Add(new FormatSqlInactiveRule("qualifyDefaultSchema", "requiresMetadata"));
+            if (isCaseSensitiveOrBinary && options.IdentCase != "preserve")
+                inactive.Add(new FormatSqlInactiveRule("identCase", "disabledByDependency"));
+        }
+
+        if (options.Dialect == SqlFormatDialect.Tsql && classes.Normalize && options.ColAliasStyle == "equalsLeft" && options.ColAliasAs != "preserve")
+        {
+            inactive.Add(new FormatSqlInactiveRule("colAliasAs", "disabledByDependency"));
         }
 
         if (options.Dialect == SqlFormatDialect.Tsql && options.WhereAnchor == "TRUE" && classes.Rewrite)

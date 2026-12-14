@@ -61,6 +61,8 @@ export interface CommandContext {
   readonly agentStep?: { readonly which?: 'success' | 'fail'; readonly action?: 1 | 2 | 3 | 4; readonly target?: string; readonly subsystem?: string }
   /** Filter by category ›'s item: the job category to filter the Jobs folder by, or null for All categories. */
   readonly jobCategory?: { readonly name: string | null }
+  /** Optional SSISDB execution ID pre-selected for Compare Executions…. */
+  readonly ssisExecutionId?: number
 }
 export type CommandArgs = CommandContext
 export type WorkbenchEvent =

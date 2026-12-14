@@ -213,7 +213,10 @@ describe('SSIS run page helpers', () => {
     const ok = { connectionId: uuid, requestId: uuid, executionId: 48213 }
     expect(ssisExecutionSchema.safeParse(ok).success).toBe(true)
     expect(ssisExecutionSchema.safeParse({ ...ok, types: [120, -1], source: 'Load facts' }).success).toBe(true)
-    for (const bad of [{ ...ok, executionId: 0 }, { ...ok, types: [] }, { ...ok, types: [120, 120] }, { ...ok, types: [555] }, { ...ok, source: '' }, { ...ok, source: 'x'.repeat(ssisLimits.executionMessageChars + 1) }, { ...ok, extra: 1 }])
+    expect(ssisExecutionSchema.safeParse({ ...ok, summaryOnly: true }).success).toBe(true)
+    expect(ssisExecutionSchema.safeParse({ ...ok, summaryOnly: false }).success).toBe(true)
+    expect(ssisExecutionSchema.safeParse({ ...ok, summaryOnly: false, types: [120] }).success).toBe(true)
+    for (const bad of [{ ...ok, executionId: 0 }, { ...ok, types: [] }, { ...ok, types: [120, 120] }, { ...ok, types: [555] }, { ...ok, source: '' }, { ...ok, source: 'x'.repeat(ssisLimits.executionMessageChars + 1) }, { ...ok, summaryOnly: true, types: [120] }, { ...ok, summaryOnly: true, source: 'Load facts' }, { ...ok, extra: 1 }])
       expect(ssisExecutionSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false)
     const runs = { connectionId: uuid, requestId: uuid, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' }
     expect(ssisPackageRunsSchema.safeParse(runs).success).toBe(true)
