@@ -46,6 +46,7 @@ interface SignificantToken {
 }
 
 const STATEMENT_START_WORDS = new Set(['BEGIN', 'THEN', 'ELSE', 'DO', 'LOOP', 'REPEAT'])
+const DECLARE_NON_VAR_WORDS = new Set(['ELSE', 'END', 'WHEN', 'THEN', 'FROM', 'WHERE', 'SELECT', 'AND', 'OR'])
 
 function isStatementStart(sig: readonly SignificantToken[], index: number): boolean {
   if (index === 0) return true
@@ -86,6 +87,7 @@ export function extractGoogleSqlParameters(sql: string): ExtractedGoogleSqlParam
     while (j < sig.length) {
       const nameTok = sig[j]
       if (nameTok.token.kind === 'word') {
+        if (DECLARE_NON_VAR_WORDS.has(nameTok.upper)) break
         declared.add(nameTok.text.toLowerCase())
       } else if (nameTok.token.kind === 'parameter') {
         // Also tolerate T-SQL-style `DECLARE @x` so it is never flagged as an unbound query parameter.

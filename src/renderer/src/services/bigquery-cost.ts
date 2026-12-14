@@ -670,7 +670,10 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       ...lineMap?.length ? { lineMap } : {}
     }
     const builtParams = this.deps.parameters?.buildForSql(tabId, sql, slice)
-    if (builtParams && !builtParams.ok) return
+    if (builtParams && !builtParams.ok) {
+      this.clearStatementPreview(tabId)
+      return
+    }
     const paramSig = builtParams?.ok ? builtParams.signature : ''
     const parameters = builtParams?.ok ? builtParams.parameters : undefined
     if (!entry.previewActive) {

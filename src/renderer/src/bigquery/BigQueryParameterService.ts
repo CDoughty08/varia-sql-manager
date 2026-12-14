@@ -37,6 +37,8 @@ export interface TabBigQueryParametersState {
   readonly count: number
   readonly hasErrors: boolean
   readonly error?: string
+  /** Tab-level error (mixed mode, >128 parameters, or >262,144 total value chars) shown in the popover banner. */
+  readonly globalError?: string
   /** Monotonic counter bumped when execution is blocked due to invalid/mixed parameters so the popover opens cleanly. */
   readonly openRequestSeq: number
 }
@@ -195,7 +197,8 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
     ? `Total parameter value size exceeds ${bigQueryParameterLimits.maxTotalValueChars.toLocaleString()} characters.`
     : undefined
   const firstRowError = rows.find(r => r.error)?.error
-  const error = extracted.error ?? countError ?? totalError ?? firstRowError
+  const globalError = extracted.error ?? countError ?? totalError
+  const error = globalError ?? firstRowError
   return {
     tabId: entry.id,
     extracted,
@@ -203,6 +206,7 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
     count: rows.length,
     hasErrors: Boolean(error),
     ...error ? { error } : {},
+    ...globalError ? { globalError } : {},
     openRequestSeq: entry.openRequestSeq
   }
 }
@@ -256,10 +260,12 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
         this.entries.set(doc.id, entry)
         changed = true
       } else if (entry.connectionId !== doc.connectionId) {
-        // Never carry session-only parameter values across a connection switch or disconnect.
+        // Never carry session-only parameter values across a connection switch or disconnect,
+        // while preserving values typed into a disconnected tab before its first connect.
+        const wasConnected = entry.connectionId !== undefined
         const hadBindings = entry.bindings.size > 0
         entry.connectionId = doc.connectionId
-        if (hadBindings) {
+        if (wasConnected && hadBindings) {
           entry.bindings.clear()
           changed = true
           clearedTabs.push(doc.id)

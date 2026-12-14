@@ -110,10 +110,10 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
         <span className="bigquery-params-session-note">Session-only · never saved to disk or history</span>
       </div>
 
-      {mixed && (
+      {state.globalError && (
         <div className="bigquery-params-mixed-error" role="alert">
           <Icon name="error" />
-          <span>{state.extracted.error}</span>
+          <span>{state.globalError}</span>
         </div>
       )}
 

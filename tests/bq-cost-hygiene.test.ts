@@ -791,4 +791,96 @@ describe('Round 1 adversarial review regression tests', () => {
     cost.dispose()
     params.dispose()
   })
+
+  it('R2-M1/L1/L2: preserves offline parameter bindings on initial connect, exposes globalError >128, clears preview on invalid params, and ignores CASE THEN declare ELSE', async () => {
+    // 1. Offline tab (connectionId: undefined) -> initial connect ('conn-1') preserves bindings;
+    //    subsequent switch ('conn-1' -> 'conn-2') and disconnect ('conn-2' -> undefined) clear them.
+    let currentConn: string | undefined = undefined
+    const listeners = new Set<() => void>()
+    const sql = 'SELECT @tenant'
+    const model = {
+      getValue: () => sql,
+      getVersionId: () => 1,
+      getLineCount: () => 1,
+      getLineMaxColumn: () => sql.length + 1,
+      isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => {} })
+    }
+    const docs = {
+      get: () => ({ id: 'tab-offline', kind: 'sql', provider: 'bigquery', connectionId: currentConn, database: 'analytics' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-offline', kind: 'sql', provider: 'bigquery', connectionId: currentConn, database: 'analytics' }] }) as never,
+      subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }
+    }
+    const params = new BigQueryParameterService(docs)
+    params.updateBinding('tab-offline', 'named:tenant', { type: 'STRING', value: 'acme' })
+    expect(params.getSnapshot().get('tab-offline')?.rows[0].binding.value).toBe('acme')
+
+    currentConn = 'conn-1'
+    for (const fn of listeners) fn()
+    expect(params.getSnapshot().get('tab-offline')?.rows[0].binding.value).toBe('acme')
+
+    currentConn = 'conn-2'
+    for (const fn of listeners) fn()
+    expect(params.getSnapshot().get('tab-offline')?.rows[0].binding.value).toBe('')
+
+    params.updateBinding('tab-offline', 'named:tenant', { type: 'STRING', value: 'secret' })
+    currentConn = undefined
+    for (const fn of listeners) fn()
+    expect(params.getSnapshot().get('tab-offline')?.rows[0].binding.value).toBe('')
+    params.dispose()
+
+    // 2. globalError is populated for >128 parameters even when no individual row has an error
+    const manySql = 'SELECT ' + Array.from({ length: 129 }, (_, i) => `@p${i}`).join(', ')
+    const manyModel = { ...model, getValue: () => manySql }
+    const manyDocs = {
+      get: () => ({ id: 'tab-many', kind: 'sql', provider: 'bigquery', connectionId: 'conn-1' }) as never,
+      getModel: () => manyModel as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-many', kind: 'sql', provider: 'bigquery', connectionId: 'conn-1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const manyParams = new BigQueryParameterService(manyDocs)
+    expect(manyParams.getSnapshot().get('tab-many')?.globalError).toMatch(/128/)
+    manyParams.dispose()
+
+    // 3. previewStatement clears active preview when moving to a statement with invalid/mixed params
+    let currentSql = 'SELECT @a;\nSELECT @a, ?;'
+    const prevModel = { ...model, getValue: () => currentSql }
+    const prevDocs = {
+      get: () => ({ id: 'tab-prev', kind: 'sql', provider: 'bigquery', connectionId: 'conn-1', database: 'analytics' }) as never,
+      getModel: () => prevModel as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-prev', kind: 'sql', provider: 'bigquery', connectionId: 'conn-1', database: 'analytics' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const prevParams = new BigQueryParameterService(prevDocs)
+    const conn = {
+      id: 'conn-1',
+      generation: 1,
+      server: 'proj',
+      providerId: 'bigquery',
+      options: { provider: 'bigquery', project: 'proj', authentication: 'gcloud' }
+    }
+    const cost = new BigQueryCostService({
+      api: { bigQueryDryRun: async () => ({ ok: true, value: { bytesProcessed: 8192 } }) },
+      documents: prevDocs,
+      connections: { get: () => conn as never, isLive: () => true, subscribe: () => () => {} },
+      settings: { get: (k: keyof typeof defaultSettings) => defaultSettings[k], subscribe: () => () => {}, choose: async () => true } as never,
+      events: { subscribe: () => ({ dispose: () => {} }) },
+      monaco: { MarkerSeverity: { Error: 8 } as never, editor: { setModelMarkers: () => {} } as never },
+      ask: async () => ({ run: true }),
+      optOut: costOptOut({ loadConnectionLibrary: async () => ({ ok: true, value: [] }) as never, setBigQueryCostPrompt: async () => ({ ok: true, value: {} }) as never }),
+      parameters: prevParams
+    })
+    cost.previewStatement('tab-prev', 'SELECT @a;', undefined, 1, 1)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(cost.getSnapshot().get('tab-prev')?.phase).toBe('estimate')
+    cost.previewStatement('tab-prev', 'SELECT @a, ?;', undefined, 1, 2)
+    expect(cost.getSnapshot().get('tab-prev')).toBeUndefined()
+    cost.dispose()
+    prevParams.dispose()
+
+    // 4. CASE WHEN flag THEN declare ELSE 0 END does not treat ELSE as a declared variable
+    const extracted = extractGoogleSqlParameters('SELECT CASE WHEN flag THEN declare ELSE 0 END FROM t WHERE x = @else')
+    expect(extracted.named.map(p => p.name)).toEqual(['else'])
+  })
 })
