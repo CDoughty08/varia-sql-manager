@@ -149,6 +149,18 @@ describe('Agent start receipts', () => {
     await starts.start(request())
     expect(send).toHaveBeenCalledTimes(2)
   })
+  it('does not treat this run as the previous run when the first active row is Completing', async () => {
+    const { starts, send } = setup()
+    await starts.start(request(), '2026-12-14 08:00:00')
+    starts.serverClock('c1', 20261214090005)
+    const read = starts.completions('c1')!
+    read(id, 20261214090010, true)
+    await starts.start(request())
+    expect(send).toHaveBeenCalledOnce()
+    read(id, 20261214090010, false)
+    await starts.start(request())
+    expect(send).toHaveBeenCalledTimes(2)
+  })
   it('keeps a quick restart guarded when a new idle read repeats the previous completion', async () => {
     const { starts, send, tick } = setup()
     const previous = 20261115140000
@@ -221,18 +233,43 @@ describe('Agent start receipts', () => {
   })
 
   it('keeps results and guard identities beyond the watcher cap, even with the same job name', async () => {
-    const { starts, send, status, action } = setup()
+    const { starts, send, status, action, view, connections } = setup()
     const jobs = [job, ...Array.from({ length: agentLimits.watchedJobs }, () => ({ ...job, id: crypto.randomUUID() }))]
     const batch = starts.batch(jobs)
     const results = []
     for (let i = 0; i < jobs.length; i++) results.push(await batch.send(i, crypto.randomUUID()))
     expect(results.every(result => result.state === 'done')).toBe(true)
     expect(status.getSnapshot().jobs).toHaveLength(agentLimits.watchedJobs)
+    expect(starts.unresolvedCount).toBe(0)
     await starts.start(request())
-    expect(action().label).toBe('Check activity')
+    expect(action().label).toBe('View activity')
     expect(send).toHaveBeenCalledTimes(jobs.length)
     results[0].activity!.run()
-    expect(action().label).toBe('I checked activity')
+    expect(view).toHaveBeenCalledWith('c1', { id, name: job.name })
+    expect(starts.reviewGroups()).toEqual([])
+    connections.set(connection('t1', 2))
+    expect(starts.reviewGroups()[0].items.find(item => item.jobId === id)?.status).toContain('Start accepted')
+  })
+
+  it('only moves displaced jobs to review after five minutes without active observations, keeping the guards', async () => {
+    vi.useFakeTimers()
+    try {
+      const { starts, send } = setup()
+      const jobs = Array.from({ length: 5 }, () => ({ ...job, id: crypto.randomUUID() }))
+      const batch = starts.batch(jobs)
+      for (const [index, item] of jobs.entries()) await batch.send(index, item.id)
+      vi.advanceTimersByTime(240_000)
+      starts.completions('c1')!(jobs[0].id, 0, true)
+      expect(starts.unresolvedCount).toBe(0)
+      vi.advanceTimersByTime(60_000)
+      expect(starts.reviewGroups()[0].items.map(item => item.jobId)).toEqual([jobs[1].id])
+      await starts.start(request('c1', jobs[1].id))
+      expect(send).toHaveBeenCalledTimes(5)
+      starts.serverClock('c1', 20261214100000)
+      starts.completions('c1')!(jobs[0].id, 20261214100000)
+      vi.advanceTimersByTime(300_000)
+      expect(starts.unresolvedCount).toBe(1)
+    } finally { vi.useRealTimers() }
   })
 
   it('reserves a whole selection or none, releases unsent reservations and offers review when full', async () => {
@@ -267,7 +304,7 @@ describe('Agent start receipts', () => {
   })
 
   it('keeps a lost request on its authenticated target across migration and rejects its late reply', async () => {
-    const { starts, send, connections, action, status, view } = setup()
+    const { starts, send, connections, action, status, view, dismissByKey } = setup()
     let reply!: () => void
     send.mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve(success) }))
     const first = starts.start(request())
@@ -278,6 +315,7 @@ describe('Agent start receipts', () => {
     action().run()
     expect(view).toHaveBeenCalledWith('new', { id, name: job.name })
     action().run()
+    expect(dismissByKey).toHaveBeenCalledWith(`agent-start-blocked:t2:${id}`)
     await starts.start(request('new'))
     const key = status.getSnapshot().jobs[0].key
     reply()
@@ -365,25 +403,26 @@ describe('Agent start receipts', () => {
     expect(starts.unresolvedCount).toBe(1)
   })
 
-  it('dispatches the full Fleet selection within 2 ms per send on average and clears every completed job', async () => {
+  it('dispatches the full Fleet selection through real watches without scanning every receipt per send', async () => {
     const servers = Array.from({ length: fleetLimits.maxServersCap }, (_, i) => connection(`target${i}`, 1, `server${i}`))
     const connections = new Connections(servers)
     const jobs = servers.flatMap(server => Array.from({ length: agentLimits.startJobs }, () => ({
       ...job, connectionId: server.id, id: crypto.randomUUID()
     })))
     const workspace = new WorkspaceService()
-    const starts = new AgentJobStarts({
-      connections, workspace, view: vi.fn(), notifications: { notify: vi.fn() },
-      api: { executeObjectAction: async () => success },
-      status: { subscribe: () => () => {}, getSnapshot: () => ({ jobs: [], agent: {} }), watch: () => undefined }
-    })
-    cleanups.push(() => { starts.dispose(); workspace.dispose() })
-    // Exclude IPC and rendering. Include reservation, dispatch and loss of every watch slot.
-    const start = performance.now()
+    const api = { executeObjectAction: async () => success }
+    const status = new AgentJobStatusService({ connections, api, live: fakeLive() })
+    const starts = new AgentJobStarts({ connections, workspace, view: vi.fn(), notifications: { notify: vi.fn() }, api, status })
+    cleanups.push(() => { starts.dispose(); status.dispose(); workspace.dispose() })
     const batch = starts.batch(jobs)
+    // Reservation may scan the registry once. Dispatch observes just the bounded set of live slots.
+    const iterations = vi.spyOn(starts['receipts'], Symbol.iterator)
+    const visits = vi.spyOn(starts['receipts'], 'forEach')
     for (const [index, item] of jobs.entries()) await batch.send(index, item.id)
-    expect((performance.now() - start) / jobs.length).toBeLessThan(2)
-    expect(starts.unresolvedCount).toBe(jobs.length)
+    expect(iterations).not.toHaveBeenCalled()
+    expect(visits).not.toHaveBeenCalled()
+    expect(status.getSnapshot().jobs).toHaveLength(servers.length * agentLimits.watchedJobs)
+    expect(starts.unresolvedCount).toBe(0)
     for (const server of servers) {
       starts.serverClock(server.id, 20261115140000)
       const completed = starts.completions(server.id)!
