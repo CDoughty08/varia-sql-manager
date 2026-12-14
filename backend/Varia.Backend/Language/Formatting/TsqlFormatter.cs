@@ -567,7 +567,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                             break;
                         }
                         if (next.Kind is SqlTokenKind.Whitespace or SqlTokenKind.LineComment
-                            || (next.Kind == SqlTokenKind.BlockComment && next.Text.IndexOf('\n') < 0))
+                            || (next.Kind == SqlTokenKind.BlockComment && next.Text.IndexOfAny(['\n', '\r']) < 0))
                         {
                             sameLineEnd = next.Start + next.Length;
                             consumeIdx = scan;
@@ -655,9 +655,11 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             var sliceDepthErr = CheckNestingDepth(sliceText, startLine, cancellationToken);
             if (sliceDepthErr is not null)
             {
-                var endLine = startLine + CountNewlines(sliceText);
-                skippedSpans.Add(new FormatSqlSkippedSpan("parseError", startLine, endLine, sliceDepthErr));
-                parts.Add(Doc.Verbatim(TrimOuterBlankLines(sliceText)));
+                var trimmedSlice = TrimOuterBlankLines(sliceText);
+                var effectiveStartLine = startLine + CountLeadingBlankLines(sliceText);
+                var endLine = effectiveStartLine + CountNewlines(trimmedSlice);
+                skippedSpans.Add(new FormatSqlSkippedSpan("parseError", effectiveStartLine, endLine, sliceDepthErr));
+                parts.Add(Doc.Verbatim(trimmedSlice));
                 sliceQi = ScanQuotedIdentifierStateFromText(sliceText, sliceQi, sqlCmdIncludeSentinels, cancellationToken);
                 if (metadata is not null && !catalogInvalidatedByUse)
                 {
@@ -717,12 +719,14 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             }
             else
             {
-                var endLine = startLine + CountNewlines(sliceText);
+                var trimmedSlice = TrimOuterBlankLines(sliceText);
+                var effectiveStartLine = startLine + CountLeadingBlankLines(sliceText);
+                var endLine = effectiveStartLine + CountNewlines(trimmedSlice);
                 var msg = errs.Count > 0
                     ? FormatParseErrorMessage(startLine + Math.Max(0, errs[0].Line - 1), errs[0].Column, errs[0].Message)
                     : "SQL statement could not be parsed.";
-                skippedSpans.Add(new FormatSqlSkippedSpan("parseError", startLine, endLine, msg));
-                parts.Add(Doc.Verbatim(TrimOuterBlankLines(sliceText)));
+                skippedSpans.Add(new FormatSqlSkippedSpan("parseError", effectiveStartLine, endLine, msg));
+                parts.Add(Doc.Verbatim(trimmedSlice));
                 sliceQi = ScanQuotedIdentifierStateFromText(sliceText, sliceQi, sqlCmdIncludeSentinels, cancellationToken);
                 if (metadata is not null && !catalogInvalidatedByUse)
                 {
@@ -2640,6 +2644,26 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         for (var i = 0; i < text.Length; i++)
             if (text[i] == '\n') n++;
         return n;
+    }
+
+    private static int CountLeadingBlankLines(string text)
+    {
+        var blanks = 0;
+        var pos = 0;
+        while (pos < text.Length)
+        {
+            var lineStart = pos;
+            while (pos < text.Length && text[pos] is not ('\r' or '\n')) pos++;
+            if (!text.AsSpan(lineStart, pos - lineStart).IsWhiteSpace())
+                break;
+            if (pos < text.Length)
+            {
+                blanks++;
+                if (text[pos] == '\r' && pos + 1 < text.Length && text[pos + 1] == '\n') pos += 2;
+                else pos++;
+            }
+        }
+        return blanks;
     }
 
     private static string TrimOuterBlankLines(string text)

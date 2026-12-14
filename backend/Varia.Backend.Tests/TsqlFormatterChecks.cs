@@ -3460,6 +3460,177 @@ internal static class TsqlFormatterChecks
         check(!caseBlockCmtRes.Aborted && caseBlockCmtRes.Report.Verified && caseBlockCmtRes.Report.Idempotent
             && caseBlockCmtRes.FormattedSql.IndexOf("/* x */", StringComparison.Ordinal) < caseBlockCmtRes.FormattedSql.IndexOf("THEN 1", StringComparison.Ordinal),
             $"R4-BlockCmt2: `when a = 1 /* x */\\n then 1` keeps /* x */ before THEN: {caseBlockCmtRes.AbortReason ?? caseBlockCmtRes.FormattedSql}");
+
+        // ── Round 4 Adversarial Review Follow-Up Checks (7 findings) ──
+
+        // High #1: `||` Concat, `<<` LeftShift, `>>` RightShift, and legacy/unknown comparison ops never fabricate `+`/`=`
+        foreach (var verifyFlag in new[] { true, false })
+        {
+            var concatRes = Fmt(service, "SELECT 'a' || 'b';", behavior: new { verifyFormattingOutput = verifyFlag });
+            check(!concatRes.Aborted && (!verifyFlag || (concatRes.Report.Verified && concatRes.Report.Idempotent))
+                && concatRes.FormattedSql.Contains("'a' || 'b'", StringComparison.Ordinal)
+                && !concatRes.FormattedSql.Contains('+', StringComparison.Ordinal),
+                $"R4-Adv-H1a (verify={verifyFlag}): `||` concat preserved verbatim: {concatRes.AbortReason ?? concatRes.FormattedSql}");
+
+            var shiftRes = Fmt(service, "SELECT 1 << 2, 8 >> 1;", behavior: new { verifyFormattingOutput = verifyFlag });
+            check(!shiftRes.Aborted && (!verifyFlag || (shiftRes.Report.Verified && shiftRes.Report.Idempotent))
+                && shiftRes.FormattedSql.Contains("1 << 2", StringComparison.Ordinal)
+                && shiftRes.FormattedSql.Contains("8 >> 1", StringComparison.Ordinal),
+                $"R4-Adv-H1b (verify={verifyFlag}): `<<` and `>>` shift operators preserved: {shiftRes.AbortReason ?? shiftRes.FormattedSql}");
+        }
+        var concatCompactRes = Fmt(service, "SELECT 'a' || 'b';", options: new { opSpacingConcat = "compact", opSpacingArithmetic = "spaced" });
+        check(!concatCompactRes.Aborted && concatCompactRes.Report.Verified && concatCompactRes.Report.Idempotent
+            && concatCompactRes.FormattedSql.Contains("'a'||'b'", StringComparison.Ordinal),
+            $"R4-Adv-H1c: `||` respects opSpacingConcat='compact': {concatCompactRes.AbortReason ?? concatCompactRes.FormattedSql}");
+
+        // High #2: `CREATE TRIGGER sales.tr ON orders` never rewrites `ON orders` to `ON dbo.orders`
+        var salesTrgUnqualRes = Fmt(
+            service,
+            "CREATE TRIGGER sales.tr ON orders AFTER INSERT AS SELECT id FROM orders;",
+            options: new { qualifyDefaultSchema = "connectionDefault", identCase = "matchCatalog" },
+            catalog: dualSchemaCatalog);
+        check(!salesTrgUnqualRes.Aborted && salesTrgUnqualRes.Report.Verified && salesTrgUnqualRes.Report.Idempotent
+            && salesTrgUnqualRes.FormattedSql.Contains("ON orders", StringComparison.Ordinal)
+            && !salesTrgUnqualRes.FormattedSql.Contains("dbo.orders", StringComparison.OrdinalIgnoreCase)
+            && !salesTrgUnqualRes.FormattedSql.Contains("ON Orders", StringComparison.Ordinal)
+            && salesTrgUnqualRes.Report.InactiveRules.Any(r => r.Rule == "qualifyDefaultSchema" && r.Reason == "requiresMetadata"),
+            $"R4-Adv-H2a: CREATE TRIGGER sales.tr ON orders preserves unqualified target table & body: {salesTrgUnqualRes.AbortReason ?? salesTrgUnqualRes.FormattedSql}");
+
+        var salesTrgNoBodyRefRes = Fmt(
+            service,
+            "CREATE TRIGGER sales.tr ON orders AFTER INSERT AS RETURN;",
+            options: new { qualifyDefaultSchema = "connectionDefault", identCase = "matchCatalog" },
+            catalog: dualSchemaCatalog);
+        check(!salesTrgNoBodyRefRes.Aborted && salesTrgNoBodyRefRes.Report.Verified && salesTrgNoBodyRefRes.Report.Idempotent
+            && salesTrgNoBodyRefRes.FormattedSql.Contains("ON orders", StringComparison.Ordinal)
+            && !salesTrgNoBodyRefRes.FormattedSql.Contains("dbo.orders", StringComparison.OrdinalIgnoreCase)
+            && salesTrgNoBodyRefRes.Report.InactiveRules.Any(r => r.Rule == "qualifyDefaultSchema" && r.Reason == "requiresMetadata"),
+            $"R4-Adv-H2b: CREATE TRIGGER sales.tr ON orders (no body table ref) preserves ON orders & reports requiresMetadata: {salesTrgNoBodyRefRes.AbortReason ?? salesTrgNoBodyRefRes.FormattedSql}");
+
+        // Medium #3: `casingOnly` fallback does not leak discarded Batch-1 AST conflicts, ambiguousColumns, or commentFallback spans
+        var ambigCatalog = new SqlFormatCatalogMetadata(
+            DatabaseName: "TestDb",
+            DefaultSchema: "dbo",
+            IsCaseSensitiveOrBinary: false,
+            Tables:
+            [
+                new SqlFormatCatalogTable("dbo", "Orders", ["Id", "CustomerId"], ColumnsComplete: true),
+                new SqlFormatCatalogTable("dbo", "Customers", ["Id", "Name"], ColumnsComplete: true)
+            ]);
+        var casingOnlyMultiBatchRes = Fmt(
+            service,
+            "select (a) /* mid */ + b, Id from dbo.Orders o join dbo.Customers c on o.CustomerId = c.Id where a = 1 or b = 2;\nGO\nselect * from where",
+            options: new { whereAnchor = "1=1", boolPos = "after", qualifyColumns = "qualify" },
+            behavior: new { parseFailurePolicy = "casingOnly" },
+            catalog: ambigCatalog);
+        check(!casingOnlyMultiBatchRes.Aborted
+            && casingOnlyMultiBatchRes.Report.Conflicts.Count == 0
+            && casingOnlyMultiBatchRes.Report.AmbiguousColumns.Count == 0
+            && casingOnlyMultiBatchRes.Report.SkippedSpans.Count > 0
+            && casingOnlyMultiBatchRes.Report.SkippedSpans.All(s => s.Kind == "parseError")
+            && casingOnlyMultiBatchRes.Report.InactiveRules.Any(r => r.Reason == "requiresLayout"),
+            $"R4-Adv-M3: casingOnly multi-batch fallback keeps only parseError spans and drops discarded AST diagnostics: conflicts={casingOnlyMultiBatchRes.Report.Conflicts.Count}, ambig={casingOnlyMultiBatchRes.Report.AmbiguousColumns.Count}, spans={string.Join(",", casingOnlyMultiBatchRes.Report.SkippedSpans.Select(s => s.Kind))}");
+
+        // Medium #4: Comment immediately before unbracketed `go` never leaves bare `go` at line start
+        static bool HasBareGoAtLineStart(string sql)
+        {
+            foreach (var rawLine in sql.Split('\n'))
+            {
+                var t = rawLine.Trim();
+                while (t.StartsWith("/*", StringComparison.Ordinal))
+                {
+                    var close = t.IndexOf("*/", 2, StringComparison.Ordinal);
+                    if (close < 0) break;
+                    t = t[(close + 2)..].TrimStart();
+                }
+                if (t.Equals("go", StringComparison.OrdinalIgnoreCase)) return true;
+                if (t.StartsWith("go", StringComparison.OrdinalIgnoreCase)
+                    && t.Length > 2
+                    && !(char.IsLetterOrDigit(t[2]) || t[2] is '_' or '$' or '#'))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        (string Name, string Sql, object Opts)[] goCommentCases =
+        [
+            ("block comment alwaysBreak", "SELECT a, /* c */ go FROM t;", new { colLayout = "alwaysBreak" }),
+            ("block comment breakOverN=1", "SELECT a, /* c */ go FROM t;", new { colLayout = "breakOverN", colBreakOverN = 1 }),
+            ("first item block comment nlAfterSelect", "SELECT /* c */ go FROM t;", new { nlAfterSelect = true, shortStatementInline = "never" }),
+            ("line comment trailing comma alwaysBreak", "SELECT a -- note\n, go FROM t;", new { colLayout = "alwaysBreak", commaPos = "trailing" }),
+            ("line comment trailing comma preserve", "SELECT a -- note\n, go FROM t;", new { colLayout = "preserve", commaPos = "trailing" }),
+            ("line comment + block comment before go", "SELECT a -- note\n, /* c */ go FROM t;", new { colLayout = "alwaysBreak", commaPos = "trailing" })
+        ];
+        foreach (var (name, sql, opts) in goCommentCases)
+        {
+            foreach (var verifyFlag in new[] { true, false })
+            {
+                var goRes = Fmt(service, sql, options: opts, behavior: new { verifyFormattingOutput = verifyFlag });
+                var goPass2 = verifyFlag ? goRes : Fmt(service, goRes.FormattedSql, options: opts, behavior: new { verifyFormattingOutput = false });
+                check(!goRes.Aborted
+                    && (!verifyFlag || (goRes.Report.Verified && goRes.Report.Idempotent))
+                    && (verifyFlag || goPass2.FormattedSql == goRes.FormattedSql)
+                    && !HasBareGoAtLineStart(goRes.FormattedSql),
+                    $"R4-Adv-M4 ({name}, verify={verifyFlag}): never starts line with bare `go`: {goRes.AbortReason ?? goRes.FormattedSql}");
+            }
+        }
+
+        // Low #5: Recovery slice `endLine` is not off-by-1 and lone-CR block comment is not treated as same-line
+        var recEndLine1Res = Fmt(
+            service,
+            "select * from t where;\nupdate x set a = 1;",
+            behavior: new { parseFailurePolicy = "skipStatement" });
+        var recSpan1 = recEndLine1Res.Report.SkippedSpans.FirstOrDefault(s => s.Kind == "parseError");
+        check(!recEndLine1Res.Aborted && recSpan1 is not null && recSpan1.StartLine == 1 && recSpan1.EndLine == 1,
+            $"R4-Adv-L5a: 1-line broken statement reports StartLine=1, EndLine=1 (got {recSpan1?.StartLine}..{recSpan1?.EndLine})");
+
+        var recEndLine3Res = Fmt(
+            service,
+            "select 1;\n\nselect * from t where;\nupdate x set a = 1;",
+            behavior: new { parseFailurePolicy = "skipStatement" });
+        var recSpan3 = recEndLine3Res.Report.SkippedSpans.FirstOrDefault(s => s.Kind == "parseError");
+        check(!recEndLine3Res.Aborted && recSpan3 is not null && recSpan3.StartLine == 3 && recSpan3.EndLine == 3,
+            $"R4-Adv-L5b: 1-line broken statement after blank line reports StartLine=3, EndLine=3 (got {recSpan3?.StartLine}..{recSpan3?.EndLine})");
+
+        var recLoneCrRes = Fmt(
+            service,
+            "select * from t where; /* a\rb */\nupdate x set a = 1;",
+            behavior: new { parseFailurePolicy = "skipStatement" });
+        check(!recLoneCrRes.Aborted
+            && recLoneCrRes.FormattedSql.Contains("UPDATE x", StringComparison.Ordinal)
+            && recLoneCrRes.FormattedSql.Contains("/* a\rb */", StringComparison.Ordinal),
+            $"R4-Adv-L5c: lone-CR block comment after semicolon handled cleanly: {recLoneCrRes.AbortReason ?? recLoneCrRes.FormattedSql}");
+
+        // Low #6: `FormatBinary` propagates string-like concat spacing across parens and mixed precedence
+        var concatPrecRes = Fmt(
+            service,
+            "SELECT ('a' + 'b') + c, 'a' + 1 * 2 + c, 1 + 2 * 3 FROM dbo.t;",
+            options: new { opSpacingArithmetic = "spaced", opSpacingConcat = "compact", shortStatementInline = "inlineIfFits" });
+        check(!concatPrecRes.Aborted && concatPrecRes.Report.Verified && concatPrecRes.Report.Idempotent
+            && concatPrecRes.FormattedSql.Contains("('a'+'b')+c", StringComparison.Ordinal)
+            && concatPrecRes.FormattedSql.Contains("'a'+1 * 2+c", StringComparison.Ordinal)
+            && concatPrecRes.FormattedSql.Contains("1 + 2 * 3", StringComparison.Ordinal),
+            $"R4-Adv-L6: concat spacing propagates across parens and mixed precedence: {concatPrecRes.AbortReason ?? concatPrecRes.FormattedSql}");
+
+        // Low #7: `IsInsideWithOptionClause` does not uppercase CTE column names in AST or token fallback
+        var cteColCasingRes = Fmt(
+            service,
+            "WITH cte (algorithm, history_table) AS (SELECT 1, 2) SELECT algorithm, history_table FROM cte;");
+        check(!cteColCasingRes.Aborted && cteColCasingRes.Report.Verified && cteColCasingRes.Report.Idempotent
+            && cteColCasingRes.FormattedSql.Contains("(algorithm, history_table)", StringComparison.Ordinal),
+            $"R4-Adv-L7a: CTE column names `algorithm`/`history_table` remain lowercase: {cteColCasingRes.AbortReason ?? cteColCasingRes.FormattedSql}");
+
+        var cteColFallbackRes = Fmt(
+            service,
+            "WITH cte (algorithm /* c */, history_table) AS (SELECT 1, 2) SELECT algorithm, history_table FROM cte;");
+        check(!cteColFallbackRes.Aborted && cteColFallbackRes.Report.Verified && cteColFallbackRes.Report.Idempotent
+            && cteColFallbackRes.FormattedSql.Contains("algorithm", StringComparison.Ordinal)
+            && cteColFallbackRes.FormattedSql.Contains("history_table", StringComparison.Ordinal)
+            && !cteColFallbackRes.FormattedSql.Contains("ALGORITHM", StringComparison.Ordinal)
+            && !cteColFallbackRes.FormattedSql.Contains("HISTORY_TABLE", StringComparison.Ordinal),
+            $"R4-Adv-L7b: CTE column names in token fallback remain lowercase: {cteColFallbackRes.AbortReason ?? cteColFallbackRes.FormattedSql}");
     }
 
     private static void AdversarialCorpusPropertyChecks(SqlFormatService service, Action<bool, string> check)

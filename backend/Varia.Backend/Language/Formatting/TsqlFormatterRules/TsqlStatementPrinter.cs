@@ -1280,7 +1280,7 @@ internal sealed class TsqlStatementPrinter
             if (inline is not null) return inline;
         }
 
-        var selectItemsDoc = FormatSelectElements(spec, scope, colLayout, out var selectIsSingleLine);
+        var selectItemsDoc = FormatSelectElements(spec, scope, colLayout, out var selectIsSingleLine, out var firstSelectItemIsBareGo);
 
         if (ctx.IsRiver)
         {
@@ -1290,8 +1290,8 @@ internal sealed class TsqlStatementPrinter
         // Left-aligned (or preserve) standard layout
         var parts = new List<Doc>();
 
-        // SELECT header + items (never put an unbracketed `go` identifier at the start of a new line!)
-        var firstSelectItemIsBareGo = TsqlDocContext.StartsWithUnbracketedGo(selectItemsDoc);
+        // SELECT header + items (never put an unbracketed `go` identifier at the start of a new line,
+        // even after a leading block comment like `/* c */ go`!)
         if (!firstSelectItemIsBareGo && (breakAfterDistinctTop || ctx.Options.NlAfterSelect || (!selectIsSingleLine && ctx.Options.SelectFirstColAlign == "indent")))
         {
             parts.Add(Doc.Text(selectHeaderKw));
@@ -1616,7 +1616,8 @@ internal sealed class TsqlStatementPrinter
         QuerySpecification spec,
         TsqlQueryScope scope,
         string colLayout,
-        out bool isSingleLine)
+        out bool isSingleLine,
+        out bool firstItemStartsBareGo)
     {
         var elements = spec.SelectElements;
         var items = new List<TsqlListItem>(elements.Count);
@@ -1696,6 +1697,8 @@ internal sealed class TsqlStatementPrinter
             || (colLayout == "breakOverN" && items.Count > ctx.Options.ColBreakOverN)
             || items.Any(it => it.HasBlankLineBefore || it.TrailingComment is { IsLineComment: true } || (it.LeadingComments is { Count: > 0 }))
             || (colLayout != "inline" && items.Take(items.Count - 1).Any(it => it.TrailingComment is not null));
+
+        firstItemStartsBareGo = items.Count > 0 && TsqlDocContext.StartsWithUnbracketedGo(items[0].Content);
 
         var anyBareGoItem = ctx.ResolveCommaPos("select") != "leading"
             && items.Any(it => TsqlDocContext.StartsWithUnbracketedGo(it.Content));
@@ -2661,19 +2664,11 @@ internal sealed class TsqlStatementPrinter
                         anyMultiline = true;
                         break;
                     }
-                    var op = cmp.ComparisonType switch
+                    if (!expr.TryFormatComparisonOp(cmp.ComparisonType, out var op))
                     {
-                        BooleanComparisonType.Equals => "=",
-                        BooleanComparisonType.NotEqualToBrackets => ctx.NormalizeInequality("<>"),
-                        BooleanComparisonType.NotEqualToExclamation => ctx.NormalizeInequality("!="),
-                        BooleanComparisonType.GreaterThan => ">",
-                        BooleanComparisonType.LessThan => "<",
-                        BooleanComparisonType.GreaterThanOrEqualTo => ">=",
-                        BooleanComparisonType.LessThanOrEqualTo => "<=",
-                        BooleanComparisonType.NotLessThan => "!<",
-                        BooleanComparisonType.NotGreaterThan => "!>",
-                        _ => "="
-                    };
+                        anyMultiline = true;
+                        break;
+                    }
                     renderedParts.Add((lhs, op, rhs));
                 }
 

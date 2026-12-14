@@ -529,23 +529,24 @@ internal sealed class SqlFormatService
                     cancellationToken,
                     catalog);
 
-            conflicts.AddRange(astResult.Conflicts);
-            if (astResult.InactiveRules is { Count: > 0 })
-                extraInactive.AddRange(astResult.InactiveRules);
-            if (boundary.LineOffset > 0)
-            {
-                foreach (var span in astResult.SkippedSpans)
-                    skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
-            }
-            else
-            {
-                skippedSpans.AddRange(astResult.SkippedSpans);
-            }
-            ambiguous.AddRange(astResult.AmbiguousColumns);
             hadParseErrors = astResult.HadParseErrors || astResult.SkippedSpans.Any(s => s.Kind == "parseError");
 
             if (astResult.HadParseErrors && behavior.ParseFailurePolicy == "abort")
             {
+                conflicts.AddRange(astResult.Conflicts);
+                if (astResult.InactiveRules is { Count: > 0 })
+                    extraInactive.AddRange(astResult.InactiveRules);
+                if (boundary.LineOffset > 0)
+                {
+                    foreach (var span in astResult.SkippedSpans)
+                        skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
+                }
+                else
+                {
+                    skippedSpans.AddRange(astResult.SkippedSpans);
+                }
+                ambiguous.AddRange(astResult.AmbiguousColumns);
+
                 return new SinglePassOutput(
                     slice,
                     Aborted: true,
@@ -564,6 +565,19 @@ internal sealed class SqlFormatService
 
             if (astResult.HadParseErrors && behavior.ParseFailurePolicy == "casingOnly")
             {
+                // Discard AST-pass conflicts, ambiguousColumns, inactiveRules, and non-parseError
+                // skipped spans (e.g. commentFallback from earlier valid batches) since the entire
+                // AST pass output is replaced by the casing-only fallback.
+                conflicts.Clear();
+                foreach (var span in astResult.SkippedSpans)
+                {
+                    if (span.Kind == "parseError")
+                    {
+                        skippedSpans.Add(boundary.LineOffset > 0
+                            ? span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset }
+                            : span);
+                    }
+                }
                 if (!skippedSpans.Any(s => s.Kind == "parseError"))
                 {
                     var startLine = boundary.LineOffset + 1;
@@ -605,6 +619,20 @@ internal sealed class SqlFormatService
             }
             else
             {
+                conflicts.AddRange(astResult.Conflicts);
+                if (astResult.InactiveRules is { Count: > 0 })
+                    extraInactive.AddRange(astResult.InactiveRules);
+                if (boundary.LineOffset > 0)
+                {
+                    foreach (var span in astResult.SkippedSpans)
+                        skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
+                }
+                else
+                {
+                    skippedSpans.AddRange(astResult.SkippedSpans);
+                }
+                ambiguous.AddRange(astResult.AmbiguousColumns);
+
                 formattedMasked = astResult.FormattedSql;
                 var leadingNl = preserveLeadingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding) : "";
                 var trailingNl = preserveTrailingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: false, forcedLineEnding) : "";

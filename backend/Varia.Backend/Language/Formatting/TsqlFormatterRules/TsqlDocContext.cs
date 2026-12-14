@@ -472,13 +472,12 @@ internal sealed class TsqlDocContext
         {
             var item = items[i];
             var isLast = i == items.Count - 1;
+            var itemStartsBareGo = StartsWithUnbracketedGo(item.Content);
+            var useLeadingHere = i > 0 && (leadingComma || NeedsLeadingCommaForBareGo(items, i, commaPos, Options.MaxBlankLines));
+            var keepBareGoInline = i > 0 && !leadingComma && !useLeadingHere && itemStartsBareGo;
 
             if (i > 0)
             {
-                var keepBareGoInline = !leadingComma
-                    && StartsWithUnbracketedGo(item.Content)
-                    && (item.LeadingComments is null || item.LeadingComments.Count == 0)
-                    && items[i - 1].TrailingComment is not { IsLineComment: true };
                 if (keepBareGoInline)
                     brokenOrGroupParts.Add(Doc.Text(Options.CommaSpacing == "none" ? "" : " "));
                 else if (item.HasBlankLineBefore && Options.MaxBlankLines > 0)
@@ -489,16 +488,36 @@ internal sealed class TsqlDocContext
                     brokenOrGroupParts.Add(Options.CommaSpacing == "none" ? Doc.SoftLine : Doc.Line);
             }
 
+            // ScriptDom treats unbracketed `go` as a batch separator even after a leading block comment
+            // (`/* c */ go` on its own line). Keep a code token (`prev,`, `,`, or `SELECT`) on the same line
+            // as any single-line block comment(s) + `go`.
+            var emitLeadingCommaBeforeBlockComments = useLeadingHere
+                && itemStartsBareGo
+                && item.LeadingComments is { Count: > 0 }
+                && AreAllSingleLineBlockComments(item.LeadingComments);
+            if (emitLeadingCommaBeforeBlockComments)
+            {
+                brokenOrGroupParts.Add(Doc.Text(Options.CommaSpacing == "none" ? "," : ", "));
+            }
+
             if (item.LeadingComments is { Count: > 0 })
             {
-                foreach (var lc in item.LeadingComments)
+                var keepBlockCommentsInlineBeforeGo = itemStartsBareGo
+                    && (keepBareGoInline
+                        || emitLeadingCommaBeforeBlockComments
+                        || (i == 0 && AreAllSingleLineBlockComments(item.LeadingComments)));
+                for (var lcIdx = 0; lcIdx < item.LeadingComments.Count; lcIdx++)
                 {
+                    var lc = item.LeadingComments[lcIdx];
                     brokenOrGroupParts.Add(CommentDoc(lc));
-                    brokenOrGroupParts.Add(lc.BlankLinesAfter > 0 && Options.MaxBlankLines > 0 ? Doc.BlankLines(1) : Doc.HardLine);
+                    if (keepBlockCommentsInlineBeforeGo)
+                        brokenOrGroupParts.Add(Doc.Text(" "));
+                    else
+                        brokenOrGroupParts.Add(lc.BlankLinesAfter > 0 && Options.MaxBlankLines > 0 ? Doc.BlankLines(1) : Doc.HardLine);
                 }
             }
 
-            if (leadingComma && i > 0)
+            if (useLeadingHere && !emitLeadingCommaBeforeBlockComments)
             {
                 var leadCommaText = Options.CommaSpacing == "none" ? "," : ", ";
                 brokenOrGroupParts.Add(Doc.Text(leadCommaText));
@@ -506,7 +525,7 @@ internal sealed class TsqlDocContext
 
             brokenOrGroupParts.Add(item.Content);
 
-            if (!leadingComma && !isLast)
+            if (!leadingComma && !isLast && !NeedsLeadingCommaForBareGo(items, i + 1, commaPos, Options.MaxBlankLines))
             {
                 brokenOrGroupParts.Add(Doc.Text(","));
             }
@@ -557,6 +576,27 @@ internal sealed class TsqlDocContext
         return Doc.Group(Doc.Concat(brokenOrGroupParts));
     }
 
+    private static bool AreAllSingleLineBlockComments(IReadOnlyList<TsqlCommentInfo>? comments)
+    {
+        if (comments is null || comments.Count == 0) return true;
+        for (var i = 0; i < comments.Count; i++)
+        {
+            if (comments[i].IsLineComment || comments[i].FormattedText.IndexOf('\n') >= 0)
+                return false;
+        }
+        return true;
+    }
+
+    private static bool NeedsLeadingCommaForBareGo(IReadOnlyList<TsqlListItem> items, int i, string commaPos, int maxBlankLines)
+    {
+        if (i <= 0 || commaPos == "leading") return false;
+        var item = items[i];
+        if (!StartsWithUnbracketedGo(item.Content)) return false;
+        return items[i - 1].TrailingComment is not null
+            || (item.HasBlankLineBefore && maxBlankLines > 0)
+            || !AreAllSingleLineBlockComments(item.LeadingComments);
+    }
+
     private Doc FormatPreservedBreakList(IReadOnlyList<TsqlListItem> items, string commaPos)
     {
         var parts = new List<Doc>(items.Count * 4);
@@ -564,23 +604,19 @@ internal sealed class TsqlDocContext
         {
             var item = items[i];
             var isLast = i == items.Count - 1;
-            var brokeBefore = i > 0 && (item.HasBlankLineBefore
+            var itemStartsBareGo = StartsWithUnbracketedGo(item.Content);
+            var forceLeadingForGo = NeedsLeadingCommaForBareGo(items, i, commaPos, Options.MaxBlankLines);
+            var keepBareGoInline = i > 0 && commaPos != "leading" && !forceLeadingForGo && itemStartsBareGo;
+            var brokeBefore = i > 0 && !keepBareGoInline && (item.HasBlankLineBefore
                 || Stream.HasNewlineBetween(items[i - 1].LastTokenIndex, item.FirstTokenIndex)
                 || items[i - 1].TrailingComment is { IsLineComment: true }
-                || item.LeadingComments is { Count: > 0 });
-            if (brokeBefore
-                && commaPos != "leading"
-                && StartsWithUnbracketedGo(item.Content)
-                && (item.LeadingComments is null || item.LeadingComments.Count == 0)
-                && items[i - 1].TrailingComment is not { IsLineComment: true })
-            {
-                brokeBefore = false;
-            }
+                || item.LeadingComments is { Count: > 0 }
+                || forceLeadingForGo);
 
             var useLeadingHere = false;
             if (brokeBefore)
             {
-                if (commaPos == "leading") useLeadingHere = true;
+                if (commaPos == "leading" || forceLeadingForGo) useLeadingHere = true;
                 else if (commaPos == "preserve")
                 {
                     var commaIdx = Stream.FindTokenIndex(TSqlTokenType.Comma, items[i - 1].LastTokenIndex + 1, item.FirstTokenIndex - 1);
@@ -603,30 +639,45 @@ internal sealed class TsqlDocContext
                 }
             }
 
+            var emitLeadingCommaBeforeBlockComments = useLeadingHere
+                && itemStartsBareGo
+                && item.LeadingComments is { Count: > 0 }
+                && AreAllSingleLineBlockComments(item.LeadingComments);
+            if (emitLeadingCommaBeforeBlockComments)
+                parts.Add(Doc.Text(Options.CommaSpacing == "none" ? "," : ", "));
+
             if (item.LeadingComments is { Count: > 0 })
             {
-                foreach (var lc in item.LeadingComments)
+                var keepBlockCommentsInlineBeforeGo = itemStartsBareGo
+                    && (keepBareGoInline
+                        || emitLeadingCommaBeforeBlockComments
+                        || (i == 0 && AreAllSingleLineBlockComments(item.LeadingComments)));
+                for (var lcIdx = 0; lcIdx < item.LeadingComments.Count; lcIdx++)
                 {
+                    var lc = item.LeadingComments[lcIdx];
                     parts.Add(CommentDoc(lc));
-                    parts.Add(Doc.HardLine);
+                    parts.Add(keepBlockCommentsInlineBeforeGo ? Doc.Text(" ") : Doc.HardLine);
                 }
             }
 
-            if (useLeadingHere)
+            if (useLeadingHere && !emitLeadingCommaBeforeBlockComments)
                 parts.Add(Doc.Text(Options.CommaSpacing == "none" ? "," : ", "));
 
             parts.Add(item.Content);
 
             if (!isLast)
             {
-                var nextBroke = items[i + 1].HasBlankLineBefore
+                var nextForceLeadingForGo = NeedsLeadingCommaForBareGo(items, i + 1, commaPos, Options.MaxBlankLines);
+                var nextKeepBareGoInline = commaPos != "leading" && !nextForceLeadingForGo && StartsWithUnbracketedGo(items[i + 1].Content);
+                var nextBroke = !nextKeepBareGoInline && (items[i + 1].HasBlankLineBefore
                     || Stream.HasNewlineBetween(item.LastTokenIndex, items[i + 1].FirstTokenIndex)
                     || item.TrailingComment is { IsLineComment: true }
-                    || items[i + 1].LeadingComments is { Count: > 0 };
+                    || items[i + 1].LeadingComments is { Count: > 0 }
+                    || nextForceLeadingForGo);
                 var nextIsLeading = false;
                 if (nextBroke)
                 {
-                    if (commaPos == "leading") nextIsLeading = true;
+                    if (commaPos == "leading" || nextForceLeadingForGo) nextIsLeading = true;
                     else if (commaPos == "preserve")
                     {
                         var commaIdx = Stream.FindTokenIndex(TSqlTokenType.Comma, item.LastTokenIndex + 1, items[i + 1].FirstTokenIndex - 1);
@@ -1249,11 +1300,22 @@ internal sealed class TsqlDocContext
             {
                 if (depth > 0) { depth--; continue; }
                 var beforeOpen = Stream.FindPrevCodeToken(k - 1);
-                if (beforeOpen >= 0 && Stream[beforeOpen].TokenType == TSqlTokenType.With)
+                if (beforeOpen < 0)
+                    return false;
+                var beforeType = Stream[beforeOpen].TokenType;
+                if (beforeType == TSqlTokenType.With)
                     return true;
-                // Keep scanning across one enclosing parenthesized sub-option like
-                // `WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.T_History))`.
-                continue;
+                // Only walk out of an enclosing parenthesized sub-option like
+                // `WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.T_History))`;
+                // never walk out of an unrelated identifier-prefixed paren list such as a CTE column list
+                // `WITH cte (algorithm, history_table) AS (...)`.
+                if (beforeType == TSqlTokenType.On)
+                {
+                    var beforeOn = Stream.FindPrevCodeToken(beforeOpen - 1);
+                    if (beforeOn >= 0 && Stream[beforeOn].TokenType == TSqlTokenType.EqualsSign)
+                        continue;
+                }
+                return false;
             }
             if (depth > 0) continue;
 

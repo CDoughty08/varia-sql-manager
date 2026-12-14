@@ -2114,77 +2114,77 @@ internal sealed class TsqlDmlAndDdlPrinter
         var onIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.On, trg.Name.LastTokenIndex + 1, onSearchHi);
         var onKw = onIdx >= 0 ? ctx.KwAt(onIdx, "ON") : ctx.Casing.Keyword("ON");
 
-        Doc targetDoc;
-        int afterTargetIdx;
-        if (trg.TriggerObject.Name is not null)
+        var trgModuleSchema = trg.Name.SchemaIdentifier?.Value ?? trg.TriggerObject.Name?.SchemaIdentifier?.Value;
+        var prevTrgSchema = ctx.Scope.PushEnclosingModuleSchema(trgModuleSchema);
+        try
         {
-            targetDoc = Doc.Text(stmt.FormatSchemaObjectName(trg.TriggerObject.Name, isDdl: false, scope: null));
-            afterTargetIdx = trg.TriggerObject.LastTokenIndex >= 0
-                ? trg.TriggerObject.LastTokenIndex
-                : trg.TriggerObject.Name.LastTokenIndex;
-        }
-        else if (trg.TriggerObject.FirstTokenIndex >= 0 && trg.TriggerObject.LastTokenIndex >= trg.TriggerObject.FirstTokenIndex)
-        {
-            targetDoc = ctx.EmitFragmentTokensPreserving(trg.TriggerObject, preserveOriginalLineBreaks: false);
-            afterTargetIdx = trg.TriggerObject.LastTokenIndex;
-        }
-        else
-        {
-            // ScriptDom leaves TriggerObject.FirstTokenIndex/LastTokenIndex as -1 for DDL triggers
-            // (`ON DATABASE` / `ON ALL SERVER`). Locate the scope tokens immediately after `ON`.
-            var targetStart = onIdx >= 0 ? ctx.Stream.FindNextCodeToken(onIdx + 1, preAsEnd + 1) : -1;
-            var targetEnd = targetStart;
-            if (targetStart >= 0 && ctx.Stream[targetStart].TokenType == TSqlTokenType.All)
+            Doc targetDoc;
+            int afterTargetIdx;
+            if (trg.TriggerObject.Name is not null)
             {
-                var serverIdx = ctx.Stream.FindNextCodeToken(targetStart + 1, preAsEnd + 1);
-                if (serverIdx >= 0) targetEnd = serverIdx;
+                targetDoc = Doc.Text(stmt.FormatSchemaObjectName(trg.TriggerObject.Name, isDdl: false, scope: null, tableRefObject: trg.TriggerObject.Name));
+                afterTargetIdx = trg.TriggerObject.LastTokenIndex >= 0
+                    ? trg.TriggerObject.LastTokenIndex
+                    : trg.TriggerObject.Name.LastTokenIndex;
             }
-            if (targetStart >= 0 && targetEnd >= targetStart)
+            else if (trg.TriggerObject.FirstTokenIndex >= 0 && trg.TriggerObject.LastTokenIndex >= trg.TriggerObject.FirstTokenIndex)
             {
-                targetDoc = ctx.EmitTokenRangePreserving(targetStart, targetEnd, preserveOriginalLineBreaks: false);
-                afterTargetIdx = targetEnd;
+                targetDoc = ctx.EmitFragmentTokensPreserving(trg.TriggerObject, preserveOriginalLineBreaks: false);
+                afterTargetIdx = trg.TriggerObject.LastTokenIndex;
             }
             else
             {
-                targetDoc = Doc.Empty;
-                afterTargetIdx = onIdx >= 0 ? onIdx : trg.Name.LastTokenIndex;
+                // ScriptDom leaves TriggerObject.FirstTokenIndex/LastTokenIndex as -1 for DDL triggers
+                // (`ON DATABASE` / `ON ALL SERVER`). Locate the scope tokens immediately after `ON`.
+                var targetStart = onIdx >= 0 ? ctx.Stream.FindNextCodeToken(onIdx + 1, preAsEnd + 1) : -1;
+                var targetEnd = targetStart;
+                if (targetStart >= 0 && ctx.Stream[targetStart].TokenType == TSqlTokenType.All)
+                {
+                    var serverIdx = ctx.Stream.FindNextCodeToken(targetStart + 1, preAsEnd + 1);
+                    if (serverIdx >= 0) targetEnd = serverIdx;
+                }
+                if (targetStart >= 0 && targetEnd >= targetStart)
+                {
+                    targetDoc = ctx.EmitTokenRangePreserving(targetStart, targetEnd, preserveOriginalLineBreaks: false);
+                    afterTargetIdx = targetEnd;
+                }
+                else
+                {
+                    targetDoc = Doc.Empty;
+                    afterTargetIdx = onIdx >= 0 ? onIdx : trg.Name.LastTokenIndex;
+                }
             }
-        }
-        parts.Add(Doc.HardLine);
-        parts.Add(Doc.Concat(Doc.Text(onKw + " "), targetDoc));
-
-        if (afterTargetIdx + 1 <= preAsEnd && ctx.Stream.FindNextCodeToken(afterTargetIdx + 1, preAsEnd + 1) >= 0)
-        {
             parts.Add(Doc.HardLine);
-            parts.Add(ctx.EmitTokenRangePreserving(afterTargetIdx + 1, preAsEnd, preserveOriginalLineBreaks: false));
-        }
+            parts.Add(Doc.Concat(Doc.Text(onKw + " "), targetDoc));
 
-        if (asIdx >= 0)
-        {
-            parts.Add(Doc.HardLine);
-            parts.Add(Doc.Text(ctx.AsAt(asIdx, asIdx)));
-        }
+            if (afterTargetIdx + 1 <= preAsEnd && ctx.Stream.FindNextCodeToken(afterTargetIdx + 1, preAsEnd + 1) >= 0)
+            {
+                parts.Add(Doc.HardLine);
+                parts.Add(ctx.EmitTokenRangePreserving(afterTargetIdx + 1, preAsEnd, preserveOriginalLineBreaks: false));
+            }
 
-        if (trg.StatementList is { Statements.Count: > 0 })
-        {
-            var trgModuleSchema = trg.Name?.SchemaIdentifier?.Value ?? trg.TriggerObject?.Name?.SchemaIdentifier?.Value;
-            var prevTrgSchema = ctx.Scope.PushEnclosingModuleSchema(trgModuleSchema);
-            try
+            if (asIdx >= 0)
+            {
+                parts.Add(Doc.HardLine);
+                parts.Add(Doc.Text(ctx.AsAt(asIdx, asIdx)));
+            }
+
+            if (trg.StatementList is { Statements.Count: > 0 })
             {
                 var bodyEnd = trg.StatementList.Statements[^1].LastTokenIndex == trg.LastTokenIndex ? trg.LastTokenIndex + 1 : endNoSemi + 1;
                 var body = stmt.FormatStatementList(trg.StatementList.Statements, asIdx >= 0 ? asIdx + 1 : trg.StatementList.FirstTokenIndex, bodyEnd, isBatchLevel: false);
                 parts.Add(Doc.HardLine);
                 parts.Add(body);
             }
-            finally
+            else if (asIdx >= 0 && asIdx + 1 <= endNoSemi && ctx.Stream.FindNextCodeToken(asIdx + 1, endNoSemi + 1) >= 0)
             {
-                ctx.Scope.PopEnclosingModuleSchema(prevTrgSchema);
+                parts.Add(Doc.Text(" "));
+                parts.Add(ctx.EmitTokenRangePreserving(asIdx + 1, endNoSemi, preserveOriginalLineBreaks: false));
             }
         }
-        else if (asIdx >= 0 && asIdx + 1 <= endNoSemi && ctx.Stream.FindNextCodeToken(asIdx + 1, endNoSemi + 1) >= 0)
+        finally
         {
-            parts.Add(Doc.Text(" "));
-            parts.Add(ctx.EmitTokenRangePreserving(asIdx + 1, endNoSemi, preserveOriginalLineBreaks: false));
+            ctx.Scope.PopEnclosingModuleSchema(prevTrgSchema);
         }
 
         return Doc.Concat(parts);
