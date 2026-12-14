@@ -50,6 +50,7 @@ internal static class SsisActionLiveChecks
                 options.IgnoreSqlAuthentication = true;
             }
             await StopsAsync(check, service, info, db, Exec, sql, close);
+            await LaunchAsync(check, service, info, Exec);
             await ReferencesAsync(check, service, info, Exec);
             await CatalogWritesAsync(check, service, info, Exec);
             await LockedAsync(check, service, info, db, Exec, sql, close);
@@ -163,6 +164,18 @@ internal static class SsisActionLiveChecks
             && cleanedClone is { Error: null } && cleanedOrig is { Error: null },
             "cloneEnvironment creates target environment + variables step by step and deleteEnvironment cleans up: " + Dump(cloned));
         _ = exec;
+    }
+
+    private static async Task LaunchAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, Func<string, string?, Task<SqlRun>> exec)
+    {
+        Task<SsisExecuteResult> Run(string package) => service.SsisActions.ExecuteAsync(new(info.Id, Guid.NewGuid().ToString(),
+            new("executePackage", Folder: Folder, Project: "Project", Package: package, Use32bit: false, Parameters: [], PropertyOverrides: [])), CancellationToken.None);
+        var refused = await Run("Missing.dtsx");
+        var started = await Run("Package.dtsx");
+        check(refused is { StartDisposition: SsisStartDisposition.NotStarted, Error.Code: "NOT_FOUND", ExecutionId: null, Steps: [] }
+            && started is { StartDisposition: SsisStartDisposition.Started, Error: null, Steps.Count: 2 }
+            && started.ExecutionId is long id && await StatusAsync(exec, id) == "2 2",
+            "Execute Package returns a preflight refusal or the exact id acknowledged by start_execution without overrides: " + Dump(started));
     }
 
     private static async Task<long> ExecutionAsync(Func<string, string?, Task<SqlRun>> exec, bool start)
@@ -301,6 +314,18 @@ internal static class SsisActionLiveChecks
                 await close(holder);
             }
         }
+
+        // Even with RCSI off the verifier must wait on an uncommitted change. A dirty overview would return the holder's name.
+        var budget = options.Budget;
+        try
+        {
+            options.Budget = TimeSpan.FromMilliseconds(750);
+            var verification = await Holding("executions", "execution_id", _ =>
+                service.Ssis.ExecutionAsync(new(info.Id, Guid.NewGuid().ToString(), target, VerifyStart: true), CancellationToken.None));
+            check(verification is { Error.Code: "TIMEOUT" or "BLOCKED", Verification: null, Model: null },
+                "an uncommitted execution update cannot confirm a start: " + Dump(verification));
+        }
+        finally { options.Budget = budget; }
 
         // The stop's UPDATE of the execution waits on the held row, without a lock timeout, until Stop. The catalog has already
         // committed its own Stop operation (202, Running) by then, and a cancelled statement never reaches the procedure's error

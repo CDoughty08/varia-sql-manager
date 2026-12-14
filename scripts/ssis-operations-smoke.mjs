@@ -485,6 +485,47 @@ try {
   await expect.poll(async () => (await views()).length).toBe(0)
   console.log('Hidden passed: a hidden document pauses, comes back, and closing it ends its view.')
 
+  step = 'single-use package launch'
+  await packageMenu('Execute…')
+  const form = documentFrame(page, 'Daily.dtsx')
+  const execute = form.getByRole('button', { name: 'Execute', exact: true })
+  await expect(execute).toBeEnabled()
+  await form.getByRole('checkbox', { name: 'Open live run monitor after starting' }).uncheck()
+  const holdStart = resolve(control, 'hold', 'ssis.execute')
+  await mkdir(resolve(control, 'hold'), { recursive: true })
+  await writeFile(holdStart, '')
+  const writes = (await calls('ssis.execute')).length
+  await execute.focus()
+  await page.keyboard.down('Enter')
+  await expect(form.getByText('Starting package', { exact: true })).toBeFocused()
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await page.keyboard.press('F5')
+  await expect(form.getByRole('button', { name: 'Cancel start request', exact: true })).toBeEnabled()
+  await rm(holdStart)
+  await expect(documentTab(page, 'Execute: Daily.dtsx')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'View run', exact: true })).toBeVisible()
+  expect((await calls('ssis.execute')).length).toBe(writes + 1)
+  await expect(documentTab(page, 'Operations - server-a')).toHaveCount(0)
+  console.log('Package start passed. Held Enter sent one request and the form closed without navigating.')
+
+  step = 'package launch dispatch boundary'
+  const origin = (await calls('ssis.execute')).at(-1).connectionId
+  // Use the real preload and main handler. A valid oversized request is rejected before the wire.
+  const dispatch = oversized => page.evaluate(({ connectionId, oversized }) => {
+    const value = '密'.repeat(4000)
+    return window.varia.executeSsis({ connectionId, requestId: crypto.randomUUID(), action: {
+      verb: 'executePackage', folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', use32bit: false,
+      parameters: oversized ? Array.from({ length: 256 }, (_, i) => ({ objectType: 30, dataType: 'String', name: 'Parameter' + i, value, sensitive: true })) : [],
+      propertyOverrides: oversized ? Array.from({ length: 128 }, (_, i) => ({ path: 'Property' + i, value, sensitive: true })) : []
+    } })
+  }, { connectionId: origin, oversized })
+  expect(await dispatch(true)).toMatchObject({ ok: true, value: { startDisposition: 'notStarted', steps: [], error: { code: 'INVALID_PARAMS' } } })
+  expect((await calls('ssis.execute')).length).toBe(writes + 1)
+  await writeFile(resolve(control, 'ssis-after-dispatch-loss'), '')
+  expect(await dispatch(false)).toMatchObject({ ok: false, code: 'CONNECTION_LOST' })
+  expect((await calls('ssis.execute')).length).toBe(writes + 2)
+
   step = 'no catalog'
   // A short window: what the document says must be in view, not scrolled away by the grid taking focus.
   await size(1024, 700)

@@ -64,7 +64,8 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
         <li><strong>Parameter Bindings:</strong> Run <CommandRef id="ssis.editParameterBinding" context="workbench" /> on a project or package to switch parameters between Design Default, Literal value, and Referenced environment variable.</li>
         <li>Select a run in Operations and choose <CommandRef id="ssis.openRunTab" context="workbench" /> to keep it open. Use <CommandRef id="ssis.openRunBeside" context="workbench" /> to compare runs across two editor groups. Closing a tab leaves the server execution running.</li>
         <li>When you choose <CommandRef id="ssis.stopOperation" context="workbench" />, check the notification for the result. Selecting another row or leaving the page dismisses the confirmation and leaves the run alone.</li>
-        <li><strong>Execute Package Presets:</strong> Open <CommandRef id="ssis.executePackage" context="workbench" /> and use the <strong>Presets</strong> menu beside the environment picker to save and reload named parameter configurations. Sensitive parameters and secret-bearing values are scrubbed before saving and prompted for on load.</li>
+        <li>Open <CommandRef id="ssis.executePackage" context="workbench" /> and use <strong>Presets</strong> beside the environment picker to save and reload named parameter configurations. Varia omits sensitive values and asks for them on load.</li>
+        <li>Once the package starts, the form closes. Choose <strong>View run</strong> if you stayed in another tab. If you see <strong>Start unconfirmed</strong>, check the execution or Operations before trying again. Cancelling the start request can still leave a running package.</li>
       </ul>
     </>,
     'ssdt-compat': <>

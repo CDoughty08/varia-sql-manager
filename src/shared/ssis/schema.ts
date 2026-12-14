@@ -428,16 +428,20 @@ export interface SsisExecutionRequest {
   readonly connectionId: string
   readonly requestId: string
   readonly executionId: number
+  /** Read only the committed overview to check an uncertain start. Message filters do not apply. */
+  readonly verifyStart?: boolean
   readonly types?: readonly number[]
   readonly source?: string
 }
 const messageTypeCodes = messageTypes.map(type => type.code) as [number, ...number[]]
 export const ssisExecutionSchema = z.object({
   connectionId: z.uuid(), requestId: z.uuid(), executionId: operationId,
+  verifyStart: z.boolean().optional(),
   types: z.array(z.number().int().refine(code => messageTypeCodes.includes(code), 'Unknown message type.')).min(1).max(messageTypeCodes.length)
     .refine(distinct, 'Each type may be named once.').optional(),
   source: z.string().min(1).max(ssisLimits.executionMessageChars).optional()
-}).strict() satisfies z.ZodType<SsisExecutionRequest>
+}).strict().refine(args => !args.verifyStart || (args.types === undefined && args.source === undefined),
+  'Checking a start does not accept message filters.') satisfies z.ZodType<SsisExecutionRequest>
 
 /** Args for the `ssis.execution` live source: follows one running execution's overview, live tasks, data flows and messages. */
 export interface SsisExecutionLiveArgs {
@@ -759,6 +763,8 @@ export interface SsisPackageRunsResult {
  *  not read, CATALOG_MISSING without SSISDB, PERMISSION_DENIED or NO_DB_ACCESS without access. */
 export interface SsisExecutionResult {
   readonly model?: SsisExecutionModel
+  /** Only for verifyStart. A Created row or a missing start time cannot confirm a launch. */
+  readonly verification?: SsisExecutionOverview
   readonly elapsedMs: number
   readonly error?: SsisError
 }
@@ -788,6 +794,10 @@ export interface SsisCatalogSetupResult {
 export interface SsisExecuteResult {
   readonly steps: readonly ActionStep[]
   readonly elapsedMs: number
+  /** Only for executePackage. Missing or inconsistent evidence leaves the launch unconfirmed. */
+  readonly startDisposition?: 'notStarted' | 'started' | 'unknown'
+  /** A returned start command on an intact connection. Only a subsequent committed Created read can clear this uncertainty. */
+  readonly startSettled?: boolean
   /** Created execution id for `executePackage`. */
   readonly executionId?: number
   readonly error?: SsisError

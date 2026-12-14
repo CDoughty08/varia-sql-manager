@@ -2011,6 +2011,12 @@ function ssisSample(live, probe, n) {
 /** ssis.execute's stopOperation against the fake catalog, as SsisActionService's preflight and the catalog answer. */
 function ssisExecute(params) {
   const action = params.action
+  if (action.verb === 'executePackage') {
+    return {
+      steps: [{ title: 'Create the execution', status: 'done' }, { title: 'Start the execution', status: 'done' }],
+      startDisposition: 'started', executionId: 48215, elapsedMs: 1
+    }
+  }
   if (action.verb === 'addReference') {
     ssisReferences.push({ id: Math.max(0, ...ssisReferences.map(item => item.id)) + 1, type: action.type, ...action.type === 'A' ? { folder: action.environmentFolder } : {}, environment: action.environment, validationStatus: 'N' })
     return { steps: [{ status: 'done', title: 'Add the environment reference' }], elapsedMs: 1 }
@@ -2666,6 +2672,11 @@ const ssisParameter = (name, fields = {}) => ({ name, dataType: 'String', requir
 /** The project's environment references, which Add Reference and Remove Reference (ssis.execute) change for the process's life. */
 const ssisReferences = [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }]
 const ssisModels = {
+  packageExecute: target => ({
+    view: 'packageExecute', id: 42, folder: target.ssisFolder, project: target.ssisProject, name: target.name,
+    entryPoint: true, auth: 'integrated', cloud: false, scaleOutSupported: false,
+    projectParameters: [], packageParameters: [], references: [], environmentVariables: [], customizedLoggingLevels: [], truncated: false
+  }),
   folder: target => ({ view: 'folder', id: 1, name: target.name, description: 'Nightly finance loads', createdBy: 'CONTOSO\\etl', created: ssisTime, projects: 1, environments: 1 }),
   project: target => ({
     view: 'project', id: 3, folder: target.ssisFolder, name: target.name, description: 'Loads the ledger', formatVersion: 1, deployedBy: 'CONTOSO\\etl', deployed: ssisTime, created: ssisTime,
@@ -3594,7 +3605,10 @@ GO
       return respond(id, { logs: list.map((log, archive) => ({ archive, date: log.date, bytes: log.rows.length * 120 })), archives: true, elapsedMs: 1 })
     }
     case 'agent.profile': return respond(id, { profile: { platform: 'windows', engineEdition: 3, msdbAccess: true, sysadmin: true, userRole: false, readerRole: false, operatorRole: false, purgeHistory: true, serverServices: true, sessions: true, alterAnyCredential: true, clustered: false, agentXps: true, databaseMailXps: false, databaseMail: true }, elapsedMs: 1 })
-    case 'ssis.execute': return respond(id, ssisExecute(params))
+    case 'ssis.execute':
+      if (params.action.verb === 'executePackage' && await controlled('ssis-after-dispatch-loss', true))
+        return fail(id, 'CONNECTION_LOST', 'Connection closed after Start was sent.')
+      return respond(id, ssisExecute(params))
     case 'query.execute': {
       // As the real backend's crash handler does: a best-effort GOAWAY, then exit 70.
       if (await controlled('crash-next', true)) return exitAfter(encodeFrame(FrameKind.GOAWAY, 0, 0, encodeControl({ code: 'BACKEND_CRASH', message: 'The SQL backend failed unexpectedly (Exception).' })), 70)
