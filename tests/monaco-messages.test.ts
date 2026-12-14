@@ -566,10 +566,13 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     const original = render()
     original.emitScroll(11, 23, 195)
     original.setSelection({ startLineNumber: 12, startColumn: 6, endLineNumber: 12, endColumn: 8 })
+    const originalHost = original.domNode.parentElement!
     const popout = document.implementation.createHTMLDocument('Popout')
     act(() => { popout.body.append(host); windows.adopted() })
     expect(original.disposed).toBe(true)
     const child = render()
+    const childHost = child.domNode.parentElement!
+    expect(childHost).not.toBe(originalHost)
     expect(child.domNode.ownerDocument).toBe(popout)
     expect(child.getScrollTop()).toBe(195)
     expect(outputTarget(child.domNode)?.selectedText).toBe('12')
@@ -580,9 +583,21 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(child.disposed).toBe(true)
     act(() => { document.body.append(host); windows.adopted() })
     const docked = render()
+    expect(docked.domNode.parentElement).not.toBe(childHost)
     expect(docked.domNode.ownerDocument).toBe(document)
     expect(docked.getScrollTop()).toBe(385)
     expect(outputTarget(docked.domNode)?.selectedText).toBe('22')
+
+    // A rapid round trip can end in the same document before React commits either adoption.
+    act(() => {
+      popout.body.append(host)
+      windows.adopted()
+      document.body.append(host)
+      windows.adopted()
+    })
+    const returned = render()
+    expect(host.contains(returned.domNode)).toBe(true)
+    expect(outputTarget(returned.domNode)?.selectedText).toBe('22')
   })
 
   it('binds the editor to the current log across single and Multi-Server tabs and clears position between identical filtered logs', () => {
@@ -868,16 +883,18 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
 
     const emptyRetained = { entries: [] }
     const emptyQueryPlans = {}
+    const unmount = f.output.mount(doc.id, document)
+    cleanups.add(unmount)
+    f.output.show(doc.id, 'results')
     const paneWorkbench = {
       ...workbench,
       retainedPlans: { subscribe: () => () => {}, getSnapshot: () => emptyRetained },
       queryPlans: { subscribe: () => () => {}, getSnapshot: () => emptyQueryPlans }
     } as unknown as Workbench
-    f.panes.set({ ...f.panes.getSnapshot(), results: true })
     act(() => {
       root.render(createElement(WorkbenchProvider, {
         workbench: paneWorkbench,
-        children: createElement(OutputPane, { pane: 'results', tabId: doc.id, query: true, connected: true })
+        children: createElement(OutputPane, { tabId: doc.id, name: doc.name, axis: 'below', cross: false, activate: vi.fn() })
       }))
     })
     expect(fake.editors).toHaveLength(1)
@@ -885,8 +902,8 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(fake.editors[0].disposed).toBe(false)
     expect(fake.models[0].disposed).toBe(false)
 
-    // Switching away from Results hides pane='results' -> MessagesStrip disposes its Monaco editor and model immediately.
-    act(() => { f.panes.set({ ...f.panes.getSnapshot(), results: false }) })
+    // Moving the query off screen disposes the strip's Monaco editor and model immediately.
+    act(() => unmount())
     expect(fake.editors[0].disposed).toBe(true)
     expect(fake.models[0].disposed).toBe(true)
   })

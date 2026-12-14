@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo } from 'react'
+import { useCallback, useLayoutEffect, useMemo } from 'react'
 import type { EstimatedPlanState } from '../services/queries'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
@@ -16,6 +16,7 @@ export default function EstimatedPlans({ state, tabId, visible, openQueryTab }: 
     const view = panes.showPlan(tabId, 'estimate', estimate)
     return () => view.dispose()
   }, [panes, tabId, estimate])
+  const pause = useCallback(() => panes.pausePlan(tabId, 'estimate', state.requestId), [panes, tabId, state.requestId])
   useServiceSelector(queries, snapshot => !!snapshot[tabId]?.running)
   const docState = useServiceSelector(documents, snapshot => {
     const tab = snapshot.documents.find(item => item.id === tabId)
@@ -36,10 +37,10 @@ export default function EstimatedPlans({ state, tabId, visible, openQueryTab }: 
     read: async () => plan.xml
   })) ?? [], [state.result, state.requestId])
   return <div className="estimated-plans" data-estimated-plan="">
-    <div className="estimated-plan-context"><strong>Estimated · {state.mode === 'session' ? 'Query session' : 'Isolated'}</strong> · Submitted SQL is compiled without execution.{' '}
+    <div className="estimated-plan-context"><span><strong>Estimated · {state.mode === 'session' ? 'Query session' : 'Isolated'}</strong> · Submitted SQL is compiled without execution.{' '}
       {state.mode === 'session'
         ? 'Uses this tab’s temporary objects, SET options, impersonation and uncommitted changes. Capture resets @@ROWCOUNT and @@ERROR. SQL Server can roll back a transaction on cancellation or error, including with XACT_ABORT ON. Database context is restored. If cleanup fails, the session closes and its open transaction is rolled back.'
-        : 'Uses an isolated connection with the query database and Varia defaults; local temporary objects, prior session SET options and uncommitted changes are unavailable.'}{' '}
+        : 'Uses an isolated connection with the query database and Varia defaults; local temporary objects, prior session SET options and uncommitted changes are unavailable.'}</span>
       <button type="button" disabled={!canEstimate} title={state.mode === 'session' ? 'Compile on a fresh connection' : 'Compile in this tab’s SQL session; resets @@ROWCOUNT and @@ERROR'}
         onClick={() => void queries.estimate(tabId, state.mode === 'session' ? 'isolated' : 'session')}>
         {state.mode === 'session' ? 'Estimate in isolation' : 'Estimate in query session'}
@@ -49,7 +50,7 @@ export default function EstimatedPlans({ state, tabId, visible, openQueryTab }: 
       : state.released ? <EmptyState icon="execution-plan" title="Estimated plan released" detail={`Varia released this estimate to free memory. In a connected SQL Server query outside Multi-Server mode, choose Query › ${commandDescriptor(state.mode === 'session' ? 'query.estimateSessionPlan' : 'query.estimatePlan').title} to compile the current SQL again.`} />
       : state.error ? <div role="alert"><EmptyState icon="error" title="Estimated plan unavailable" detail={state.error} /></div>
       : !sources.length ? <EmptyState icon="execution-plan" detail="SQL Server returned no estimated plan for this selection. Some statements do not produce a plan; temporary objects created by the selection are not created during estimation." />
-      : <PlanViewer key={state.requestId} sources={sources} identity={'estimated:' + state.requestId} scope={tabId} visible={visible}
+      : <PlanViewer key={state.requestId} sources={sources} identity={'estimated:' + state.requestId} scope={tabId} visible={visible} onPause={estimate ? pause : undefined}
         connectionId={state.connectionId} database={state.result?.database}
         openQueryTab={openQueryTab ?? (documents.newQuery ? (sql, target) => {
           const conn = resolvePlanSqlConnectionId(target.connectionId, connections) ?? null

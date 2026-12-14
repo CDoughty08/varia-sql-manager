@@ -1,6 +1,6 @@
 import { isCommandId, type CommandId } from '../../../shared/commands/catalog'
 import type { VariaApi } from '../../../shared/contracts'
-import { canPopOut, outputPaneIds, paneIds, type PaneId } from '../../../shared/layouts'
+import { canPopOut, paneIds, type PaneId } from '../../../shared/layouts'
 import { popoutLimits } from '../../../shared/popouts'
 import { isSsisPaneId, type SsisPaneId } from '../../../shared/ssis-studio/layouts'
 import { focusWindowOf, isElement, pendingFocusedWindow } from '../core/focus'
@@ -11,6 +11,7 @@ import type { Workbench } from '../core/workbench'
 import { explorerNodeOf, inputOf } from '../menus/targets'
 import type { PaneLocation } from '../services/panes'
 import { getSsisCanvasController } from '../ssis-studio/canvas/canvas-registry'
+import { outputCommands } from './output-commands'
 import { serverItems } from './query'
 
 /** Dock-workspace layout close hooks that App attaches while mounted and detaches on unmount. */
@@ -33,10 +34,6 @@ export interface ShellHost {
    * it, so keyboard focus stays where it is.
    */
   reveal(pane: PaneId, options?: { focus?: boolean; raise?: boolean; raiseInactive?: boolean }): void
-  /** Shows the query output: the active query's view, else the output panel showing; with all closed, reopens them. */
-  revealOutput(options?: { focus?: boolean }): void
-  /** SSMS's Ctrl+R: closes the output panels while one shows, else shows the output. */
-  toggleOutput(): 'hidden' | 'shown'
   manageLayouts(mode: 'save' | 'load'): void
   resetLayout(): void
   showConnect(): void
@@ -223,7 +220,7 @@ export function windowCloseContribution(
  * workbench's full lifetime). The panel commands act on the panel whose tab menu runs them.
  */
 export function shellContribution(
-  { commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend, workspace, monaco, panes, results, notifications }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns' | 'results' | 'notifications'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend' | 'ssisStudio' | 'workspace' | 'monaco'>>,
+  { commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend, workspace, monaco, output, queries, results, notifications }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'output' | 'shellOptions' | 'longRuns' | 'results' | 'notifications'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend' | 'ssisStudio' | 'workspace' | 'monaco'>>,
   host: ShellHost,
   getSsisHost?: () => SsisShellHost | null | undefined
 ): Disposable {
@@ -323,42 +320,7 @@ export function shellContribution(
       if (!editorGroups?.isPoppedOut(activeId)) host.reveal('editor', { focus: true, raise: true })
       if (activeId) documents.focusActive()
     } }),
-    // A panel in a popout window: its window comes to the front.
-    commands.register('window.results', { run: args => {
-      const source = args?.savedResult
-      if (source) {
-        // A save notification may outlive the run, the entry or even the document.
-        const current = () => !!documents.get(source.tabId) && results.hasSaveSource(source)
-        if (!current()) {
-          notifications.notify({ severity: 'info', message: 'The original result is no longer available.' })
-          return
-        }
-        if (panes.location('results') !== 'window') workspace?.switchTo('sql')
-        if (!current()) return
-        documents.activate(source.tabId)
-        if (!current() || documents.getSnapshot().activeId !== source.tabId) return
-        results.setView(source.tabId, 'results')
-        if (!current() || documents.getSnapshot().activeId !== source.tabId) return
-      }
-      host.reveal('results', { raise: true })
-    } }),
-    commands.register('window.messages', { run: () => host.reveal('messages', { raise: true }) }),
-    commands.register('window.plan', { run: () => host.reveal('plan', { raise: true }) }),
-    commands.register('window.statistics', { run: () => host.reveal('statistics', { raise: true }) }),
-    // SSMS's Ctrl+R: hiding the results puts focus in the query editor; showing them leaves focus where it is.
-    commands.register('view.toggleResultsPane', { run: () => {
-      if (host.toggleOutput() === 'hidden' && documents.getSnapshot().documents.length) documents.focusActive()
-    } }),
-    // SSMS's F6: from Query Output back to the editor; from anywhere else to the results (DockWorkspace focuses the grid
-    // that last had focus, else the first grid, else Messages).
-    commands.register('window.switchPane', { run: () => {
-      if (typeof document !== 'undefined' && windows.activeElement()?.closest(outputPaneIds.map(id => `[data-pane="${id}"]`).join())) {
-        if (!editorGroups?.isPoppedOut(documents.getSnapshot().activeId)) host.reveal('editor', { focus: true, raise: true })
-        documents.focusActive()
-        return
-      }
-      host.revealOutput({ focus: true })
-    } }),
+    ...outputCommands({ commands, documents, editorGroups, queries, output, results, notifications }),
     commands.register('layout.save', { run: args => { if (isSsisTarget(args)) getSsisHost?.()?.manageLayouts('save'); else host.manageLayouts('save') } }),
     commands.register('layout.load', { run: args => { if (isSsisTarget(args)) getSsisHost?.()?.manageLayouts('load'); else host.manageLayouts('load') } }),
     commands.register('layout.reset', { run: args => { if (isSsisTarget(args)) getSsisHost?.()?.resetLayout(); else host.resetLayout() } }),
@@ -461,9 +423,6 @@ export function shellContribution(
     commands.register('pane.dockBottom', dockAt('bottom')),
     commands.register('pane.tabWithExplorer', tabWith('explorer')),
     commands.register('pane.tabWithEditor', tabWith('editor')),
-    commands.register('pane.tabWithResults', tabWith('results')),
-    commands.register('pane.tabWithMessages', tabWith('messages')),
-    commands.register('pane.tabWithPlan', tabWith('plan')),
     commands.register('pane.tabWithSolutionExplorer', ssisTabWith('solutionExplorer')),
     commands.register('pane.tabWithSsisEditor', ssisTabWith('editor')),
     commands.register('pane.tabWithVariables', ssisTabWith('variables')),

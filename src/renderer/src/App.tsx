@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { BackendHealth, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
 import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
 import { shellContribution, type ShellHost, type SsisShellHost } from './contributions/shell'
-import { revealFinishedOutput } from './contributions/output'
 import { isLiveConnection } from './services/connection-availability'
 import { documentKind, documentProvider, isCustomKind, isQueryDocument, type QueryTab } from './documents'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
@@ -26,7 +25,6 @@ import GoToLineDialog from './editor/GoToLineDialog'
 import RecoveryDialog from './RecoveryDialog'
 import ScriptingStatus from './scripting/ScriptingStatus'
 import BackendBanner from './BackendBanner'
-import OutputPane, { OutputAnnouncer, OutputViewSync, outputViewOf } from './results/OutputPane'
 import MemoryIndicator from './results/MemoryIndicator'
 import DiscardStatus from './results/DiscardStatus'
 import AgentJobStatus from './agent/AgentJobStatus'
@@ -42,7 +40,6 @@ import { activeWorkspacesFromSnapshot, solutionById, solutionDisplayName, soluti
 import { normalizeSsisServerName } from '../../shared/ssis-studio/connections'
 import { setWorkspaceHidden } from './core/pixi-lifecycle'
 import { useCommandEnabled } from './core/useCommand'
-import { lostHint } from './query-context'
 import EditorArea from './editor-groups/EditorArea'
 import DockWorkspace, { type WorkspaceHandle } from './DockWorkspace'
 import ConnectDialog from './ConnectDialog'
@@ -65,7 +62,7 @@ import ThemeNotice from './ThemeNotice'
 import QuickInput from './quickinput/QuickInput'
 import PeekCard from './explorer/PeekCard'
 import MenuLayer from './menus/MenuLayer'
-import Toasts from './kit/Toasts'
+import Toasts, { focusToastOwner, toastDocument, watchToastWindow } from './kit/Toasts'
 import NotificationBell from './kit/NotificationBell'
 import StateChipPopover from './kit/StateChipPopover'
 import { minimapVisibilityStore } from './ssis-studio/canvas/minimap-visibility'
@@ -90,36 +87,19 @@ export function canReattachTabOnReconnect(
   return !!tab && !tab.multiMode && !!tab.targetId && tab.targetId === lost.targetId && isQueryDocument(tab)
 }
 
-function resolveToastDocument(): Document | undefined {
-  const activeDoc = windows.activeDocument()
-  if (!activeDoc || activeDoc.defaultView?.closed) return typeof document !== 'undefined' ? document : undefined
-  if (typeof document !== 'undefined' && activeDoc === document) return document
-  if (activeDoc.querySelector('.popout-window') && !activeDoc.querySelector('.dialog-window-root')) return activeDoc
-  return typeof document !== 'undefined' ? document : activeDoc
-}
-
 function AppToasts() {
-  const { notifications, documents, workspace } = useWorkbench()
+  const { notifications, documents, workspace, live } = useWorkbench()
   const toasts = useServiceSnapshot(notifications)
   const activeWorkspace = useServiceSelector(workspace, snapshot => snapshot.active)
   const minimapCount = useServiceSnapshot(minimapVisibilityStore)
-  const [targetDoc, setTargetDoc] = useState<Document | undefined>(() => resolveToastDocument())
-
-  useEffect(() => {
-    const sync = () => setTargetDoc(resolveToastDocument())
-    sync()
-    const sub = windows.onDidChangeActive(sync)
-    return () => sub.dispose()
-  }, [])
+  const subscribe = useCallback((sync: () => void) => watchToastWindow(windows, live.page, sync), [live])
+  const targetDoc = useSyncExternalStore(subscribe, () => toastDocument(windows, document, live.page), () => undefined)
 
   const focusFallback = useCallback(() => {
-    if (!targetDoc || (typeof document !== 'undefined' && targetDoc === document) || targetDoc.querySelector('.query-popout-window')) {
-      documents.focusActive()
-      return
-    }
-    const target = targetDoc.querySelector<HTMLElement>('.popout-body [tabindex="0"], .popout-body button:not(:disabled), .popout-body input:not(:disabled), .popout-dock')
-    target?.focus({ preventScroll: true })
-  }, [documents, targetDoc])
+    if (!targetDoc || (targetDoc === document && live.page.hidden())) return
+    const editor = windows.workspaceOf(targetDoc.defaultView) === 'sql' ? documents.editorOf(documents.getSnapshot().activeId) : undefined
+    focusToastOwner(targetDoc, editor)
+  }, [documents, targetDoc, live])
 
   const isMain = !targetDoc || targetDoc.defaultView?.closed || (typeof document !== 'undefined' && targetDoc === document)
   const minimapVisible = isMain && activeWorkspace === 'ssis' && minimapCount > 0
@@ -366,12 +346,7 @@ export default function App() {
   const { documents, queries, targets } = workbench
   const activeId = useServiceSelector(documents, snapshot => snapshot.activeId)
   const activeKind = useServiceSelector(documents, snapshot => documentKind(snapshot.documents.find(tab => tab.id === snapshot.activeId) ?? emptyTab))
-  const activeConnSpec = useServiceSelector(documents, snapshot => {
-    const tab = snapshot.documents.find(item => item.id === snapshot.activeId)
-    if (!tab) return ''
-    if (!tab.multiMode) return `s:${tab.connectionId ?? ''}`
-    return `m:${tab.multiMode}:${(tab.multiTargets ?? []).map(item => `${item.enabled ? 1 : 0}:${item.provider}:${item.connectionId ?? ''}`).join(',')}`
-  })
+  const activeConnectionId = useServiceSelector(documents, snapshot => snapshot.documents.find(tab => tab.id === snapshot.activeId && !tab.multiMode)?.connectionId)
   const readyGeneration = useServiceSelector(workbench.backend, snapshot => snapshot.state.status === 'ready' ? snapshot.state.generation : 0)
   const [health, setHealth] = useState<BackendHealth>()
   const statusTop = useServiceSelector(workbench.settings, snapshot => snapshot.values['textEditor.statusBar.location'] === 'top')
@@ -429,8 +404,6 @@ export default function App() {
   // An XML, JSON or plan value opened from the results: no server, database, or results of its own. A table designer,
   // Database Properties, SSIS properties, an Activity Monitor and Integration Services Operations have a server, but it is their own: none has a query bar.
   const isQuery = activeKind === 'sql'
-  const queryInSplit = useServiceSelector(workbench.editorGroups, ({ groups }) => groups.length > 1
-    && groups.some(group => group.active && isQueryDocument(documents.get(group.active))))
   useLayoutEffect(() => {
     setWorkspaceHidden('sql', activeWorkspace !== 'sql')
     setWorkspaceHidden('ssis', activeWorkspace !== 'ssis')
@@ -477,39 +450,12 @@ export default function App() {
       fallback?.focus()
     }
   }, [activeWorkspace, documents])
-  // Narrow connection facts for the active document so unrelated connection changes never re-render App or DockWorkspace.
-  const activeConnFacts = useServiceSelector(workbench.connections, list => {
-    if (!activeConnSpec) return '|0|0'
-    if (activeConnSpec.startsWith('s:')) {
-      const id = activeConnSpec.slice(2)
-      const conn = id ? list.find(value => value.id === id) : undefined
-      const liveId = isLiveConnection(conn) ? conn.id : ''
-      return `${liveId}|${liveId ? 1 : 0}|${conn?.lost ? 1 : 0}`
-    }
-    const tab = documents.get(activeId)
-    if (!tab?.multiMode) return '|0|0'
-    const connected = tab.multiMode === 'cross'
-      ? (tab.multiTargets ?? []).some(target => target.enabled && target.provider === 'sqlserver' && !!target.connectionId && workbench.connections.isLive(target.connectionId))
-        && (tab.multiTargets ?? []).some(target => target.enabled && target.provider === 'bigquery' && !!target.connectionId && workbench.connections.isLive(target.connectionId))
-      : (tab.multiTargets ?? []).some(target => target.enabled && !!target.connectionId && workbench.connections.isLive(target.connectionId))
-    return `|${connected ? 1 : 0}|0`
+  const liveConnectionId = useServiceSelector(workbench.connections, list => {
+    const connection = activeConnectionId ? list.find(item => item.id === activeConnectionId) : undefined
+    return isLiveConnection(connection) ? connection.id : undefined
   })
-  const [liveConnectionId, connectedFlag, lostFlag] = activeConnFacts.split('|')
-  const activeConnected = connectedFlag === '1'
-  const activeLost = lostFlag === '1'
-  // A document that is not a query has no output: it takes the docked output's space while it is active (DockWorkspace).
-  // Only a change between a query and such a document decides again, so output the user showed over one (Plan history's
-  // Open saved plan… opens another) stays until a query is active. A query shown in another editor group keeps it, so
-  // moving between the two does not resize the editor each time.
-  const yieldsOutput = !!activeId && !isQuery && !queryInSplit
-  useEffect(() => { workspaceRef.current?.yieldOutput(yieldsOutput) }, [yieldsOutput])
   const versions = health ? `SMO ${health.smoVersion} / SqlClient ${health.sqlClientVersion}` : undefined
 
-  /** The output view the active query shows, whose panel revealing the output shows. */
-  const activeOutputView = useStableCallback(() => {
-    const tabId = documents.getSnapshot().activeId
-    return outputViewOf(workbench.results.getSnapshot()[tabId], workbench.queries.getSnapshot()[tabId]?.estimated, !!workbench.queryPlans.getSnapshot()[tabId])
-  })
   const disconnectServer = useStableCallback((id: string, remove?: boolean) => disconnect(id, remove))
   const triggerConnect = useCallback((trigger: ConnectRequestTrigger, failure?: ReconnectFailure) => {
     const plan = planConnectRequest(showConnectRef.current > 0, !!detailsReviewRef.current, ++connectRequestSeq.current, trigger, connectionDefaults(workbench.platform))
@@ -547,8 +493,6 @@ export default function App() {
     disconnect: disconnectServer,
     removeConnection: id => { void disconnectServer(id, true) },
     reveal: (pane, options) => workspaceRef.current?.reveal(pane, options),
-    revealOutput: options => workspaceRef.current?.revealOutput(activeOutputView(), options),
-    toggleOutput: () => workspaceRef.current?.toggleOutput(activeOutputView()) ?? 'shown',
     manageLayouts: mode => workspaceRef.current?.manage(mode),
     resetLayout: () => workspaceRef.current?.reset(),
     showConnect: () => triggerConnect({ kind: 'open' }),
@@ -600,7 +544,7 @@ export default function App() {
     tabPaneWith: (pane, other) => workspaceRef.current?.tabWith(pane, other),
     movePaneToWindow: pane => workspaceRef.current?.moveToWindow(pane),
     movePaneToMainWindow: pane => workspaceRef.current?.moveToMainWindow(pane)
-  }), [disconnectServer, workbench, activeOutputView, triggerConnect, selectConnectionRoot, reviewConnectionDetails])
+  }), [disconnectServer, workbench, triggerConnect, selectConnectionRoot, reviewConnectionDetails])
   // Readiness comes from main's backend state; health only fills the status bar tooltip, once per generation.
   useEffect(() => {
     if (!readyGeneration) return
@@ -620,13 +564,11 @@ export default function App() {
   }, [workbench, shellHost])
   useEffect(() => {
     const subscription = workbench.events.subscribe(event => {
-      // As in SSMS, executing shows the results (even when Ctrl+R hid them); background tabs must not steal the editor.
-      if (event.type === 'query.started' && event.tabId === documents.getSnapshot().activeId) workspaceRef.current?.revealOutput(activeOutputView())
-      if (event.type === 'query.finished') revealFinishedOutput(workbench, event.tabId, event.queryId, () => workspaceRef.current?.revealOutput(activeOutputView()))
-      if (event.type === 'query.outputSelected' && event.tabId === documents.getSnapshot().activeId) workspaceRef.current?.revealOutput(event.view)
-      if (event.type === 'query.estimateStarted' && event.tabId === documents.getSnapshot().activeId) workspaceRef.current?.revealOutput('plan')
-      if (event.type === 'documents.activated' && !workbench.editorGroups.isPoppedOut(event.tabId)) workspaceRef.current?.reveal('editor')
-      if (event.type === 'documents.closed' && !workbench.editorGroups.isPoppedOut(documents.getSnapshot().activeId)) workspaceRef.current?.reveal('editor')
+      // Session replay doesn't navigate. This must also hold while Dockview queues reveals before mount.
+      if (!documents.restoring) {
+        if (event.type === 'documents.activated' && !workbench.editorGroups.isPoppedOut(event.tabId)) workspaceRef.current?.reveal('editor')
+        if (event.type === 'documents.closed' && !workbench.editorGroups.isPoppedOut(documents.getSnapshot().activeId)) workspaceRef.current?.reveal('editor')
+      }
       // Execute on a query with no connection: connect first, as SSMS does, then run it.
       if (event.type === 'query.connectRequested') {
         const tab = documents.get(event.tabId), remembered = tab?.targetId ? workbench.connections.get(tab.targetId) : undefined
@@ -801,7 +743,6 @@ export default function App() {
   }
 
   const activeQueryId = isQuery ? activeId || undefined : undefined
-  const activeHint = activeLost ? lostHint : undefined
   const explorerSlot = useMemo(
     () => <aside className="explorer"><ExplorerPane error={explorerError} activeConnectionId={liveConnectionId || undefined} activeQueryId={activeQueryId} /></aside>,
     [explorerError, liveConnectionId, activeQueryId]
@@ -815,23 +756,6 @@ export default function App() {
     </main>,
     [queryStatusBar, statusTop, versions]
   )
-  const resultsSlot = useMemo(
-    () => <OutputPane pane="results" tabId={activeId} query={isQuery} connected={activeConnected} hint={activeHint} />,
-    [activeId, isQuery, activeConnected, activeHint]
-  )
-  const messagesSlot = useMemo(
-    () => <OutputPane pane="messages" tabId={activeId} query={isQuery} connected={activeConnected} hint={activeHint} />,
-    [activeId, isQuery, activeConnected, activeHint]
-  )
-  const planSlot = useMemo(
-    () => <OutputPane pane="plan" tabId={activeId} query={isQuery} connected={activeConnected} hint={activeHint} />,
-    [activeId, isQuery, activeConnected, activeHint]
-  )
-  const statisticsSlot = useMemo(
-    () => <OutputPane pane="statistics" tabId={activeId} query={isQuery} connected={activeConnected} />,
-    [activeId, isQuery, activeConnected]
-  )
-
   return <div className="app" ref={appRef}>
     <AppTitleBar activeWorkspace={activeWorkspace} ssisEnabled={ssisEnabled} />
     <div className="workspace-stack">
@@ -844,7 +768,7 @@ export default function App() {
         aria-hidden={activeWorkspace !== 'sql' || undefined}
         inert={activeWorkspace !== 'sql'}
       >
-        <DockWorkspace ref={workspaceRef} hidden={activeWorkspace !== 'sql'} explorer={explorerSlot} editor={editorSlot} results={resultsSlot} messages={messagesSlot} plan={planSlot} statistics={statisticsSlot} />
+        <DockWorkspace ref={workspaceRef} hidden={activeWorkspace !== 'sql'} explorer={explorerSlot} editor={editorSlot} />
       </div>
       {ssisEnabled && <div
         ref={ssisLayerRef}
@@ -858,8 +782,6 @@ export default function App() {
         <SsisStudioShell active={activeWorkspace === 'ssis'} onShellHost={registerSsisShellHost} />
       </div>}
     </div>
-    <OutputViewSync tabId={activeId} />
-    <OutputAnnouncer tabId={activeId} />
     {/* Neutral until work runs: tinted while the active query executes, or while the backend is down. */}
     <AppStatusBar activeWorkspace={activeWorkspace} versions={versions} />
     {environmentFor && <EnvironmentDialog key={environmentFor} connectionId={environmentFor} onClose={() => setEnvironmentFor(undefined)} />}

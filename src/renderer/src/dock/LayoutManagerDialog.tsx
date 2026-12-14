@@ -5,6 +5,7 @@ import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
 
 export interface LayoutManagerDialogProps<TLayout> {
+  readonly readOnly?: boolean
   readonly title: string
   readonly placeholder: string
   readonly saved: readonly GenericSavedLayout<TLayout>[]
@@ -25,6 +26,7 @@ const errorMessage = (error: unknown) => error instanceof Error ? error.message 
  * All persistence and file import/export callbacks are injected by the owning `DockShell`.
  */
 export default function LayoutManagerDialog<TLayout>({
+  readOnly,
   title,
   placeholder,
   saved,
@@ -63,11 +65,11 @@ export default function LayoutManagerDialog<TLayout>({
         <h2 id="layout-title">{title}</h2>
         <button aria-label="Close layout manager" disabled={busy} onClick={onClose}><Icon name="close" /></button>
       </div>
-      <p className="field-note">Drag panel headers to dock or tab them together. Splitters resize by dragging their edges. Your current layout is remembered automatically.</p>
+      <p className="field-note">Drag panel headers to dock or tab them together. Splitters resize by dragging their edges. {readOnly ? 'Workspace layouts cannot be saved this session. Restart Varia to retry.' : 'Your current layout is remembered automatically.'}</p>
       <label htmlFor="layout-name">Layout name</label>
       <div className="layout-row">
         <input id="layout-name" autoFocus maxLength={64} value={name} placeholder={placeholder} disabled={busy} onChange={event => setName(event.target.value)} />
-        <button className="primary" disabled={busy || !name.trim()} onClick={() => void runAction(async () => {
+        <button className="primary" disabled={busy || readOnly || !name.trim()} onClick={() => void runAction(async () => {
           const id = await onSave(name.trim())
           setSelected(id)
           setNotice('Layout saved.')
@@ -86,7 +88,7 @@ export default function LayoutManagerDialog<TLayout>({
         <button disabled={busy || !selected} onClick={() => void runAction(async () => {
           if (await onLoad(selected)) setNotice('Layout loaded.')
         })}>Load layout</button>
-        <button disabled={busy || !selected} onClick={() => void runAction(async () => {
+        <button disabled={busy || readOnly || !selected} onClick={() => void runAction(async () => {
           await onDelete(selected)
           setSelected('')
           setNotice('Saved layout deleted.')

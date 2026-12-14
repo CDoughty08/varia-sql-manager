@@ -1,12 +1,12 @@
 // Real Electron entry points; optional part B uses SQL Server and an isolated profile. No renderer test hook starts an estimate.
 import { electron, expect } from './fixtures/smoke.mjs'
-import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorSlotMismatches, outputView, pane, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorSlotMismatches, outputPane, outputView, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -57,18 +57,35 @@ try {
     // Execute morphs to Cancel while live Actual Plan capture runs; allow generous time under CI load.
     await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled({ timeout: 20_000 })
     await expect(outputView(page, 'Execution plan, 2 plans')).toBeVisible()
-    const firstCell = page.getByRole('grid', { name: /^Result 1 of/ }).getByRole('gridcell').first()
+    const firstCell = outputPane(page).getByRole('grid', { name: /^Result 1 of/ }).getByRole('gridcell').first()
     // The result summary can arrive before the worker paints this cell's page.
     await expect(firstCell).toHaveText(/^\d+$/)
     const retainedValue = await firstCell.innerText()
     await outputView(page, 'Client Statistics').click()
-    const statistics = localGrid(page, 'Client statistics comparison')
+    const statistics = localGrid(outputPane(page), 'Client statistics comparison')
+    // The live sys.objects plan can have a wrapped budget notice above the graph.
+    if (!live) await writeFile(join(control, 'estimate-notice'), '')
     await expect(statistics.getByRole('columnheader', { name: 'Run 1', exact: true })).toBeVisible()
     await text('SELECT name FROM sys.objects;')
     await page.keyboard.press(`${mod}+l`)
-    await expect(page.locator('[data-estimated-plan]')).toContainText('Estimated')
-    await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
-    await expect(outputView(page, 'Execution plan, Estimated').getByText('1', { exact: true })).toBeVisible()
+    await expect(outputPane(page).locator('[data-estimated-plan]')).toContainText('Estimated')
+    if (!live) await expect(planViewer(page).getByText(/Some plan text, properties or diagnostic details/)).toBeInViewport()
+    // A wrapped context and toolbar once consumed the entire output at this size, preventing the first draw.
+    await expect(planCanvas(page).locator('canvas')).toBeInViewport({ ratio: 0.95, timeout: 15_000 })
+    await expect.poll(async () => (await planCanvas(page).boundingBox())?.height).toBeGreaterThanOrEqual(48)
+    console.log('Compact estimated plan height:', (await planCanvas(page).boundingBox()).height)
+    await page.screenshot({ path: resolve('artifacts', live ? 'estimated-plan-compact-live.png' : 'estimated-plan-compact.png') })
+    const compactOperator = planViewer(page).getByRole('treeitem').first()
+    await compactOperator.scrollIntoViewIfNeeded()
+    await expect(compactOperator).toBeInViewport()
+    const estimateTab = outputView(page, 'Execution plan, Estimated')
+    await expect(estimateTab).toHaveAttribute('aria-selected', 'true')
+    // Narrow output keeps its accessible name and folds the count. A wider editor draws the badge again.
+    const planCount = estimateTab.getByText('1', { exact: true })
+    await expect(planCount).toBeHidden()
+    await resizeContent(application, page, 1430, 700)
+    await expect(planCount).toBeVisible()
+    await resizeContent(application, page, 1024, 700)
     await expect(queryPlanButton(page)).toHaveText('Actual Plan')
     await expect(queryBarButton(page, 'Include Client Statistics')).toHaveAttribute('aria-pressed', 'true')
     await outputView(page, 'Client Statistics').click()
@@ -82,8 +99,7 @@ try {
     await expect(outputView(page, /^Results,/)).toHaveAttribute('aria-selected', 'true')
     await expect(firstCell).toHaveText(retainedValue)
     await outputView(page, 'Execution plan, Estimated').click()
-    // Give the short dock room through its normal splitter before inspecting outline rows below wrapped plan tools,
-    // just as the results smoke suite does.
+    // Leave room below wrapped plan tools for the outline rows.
     await enlargeOutput(page)
     await expect(planViewer(page).getByRole('treeitem').first()).toBeVisible()
     await expect(planViewer(page).getByRole('treeitem').first()).toBeInViewport()
@@ -173,7 +189,7 @@ try {
     if (live) {
       await text('SET SHOWPLAN_XML OFF\nGO\nSELECT 1;')
       await clickQueryPlanOption(page, 'Display Estimated Plan')
-      await expect(page.locator('[data-estimated-plan]').getByRole('alert')).toContainText('Remove SHOWPLAN', { timeout: 15_000 })
+      await expect(outputPane(page).locator('[data-estimated-plan]').getByRole('alert')).toContainText('Remove SHOWPLAN', { timeout: 15_000 })
       await text('CREATE TABLE #estimate_ui(n int); INSERT #estimate_ui VALUES(42); SET ARITHABORT OFF; SET TEXTSIZE 1234; BEGIN TRAN;')
       await page.keyboard.press('F5')
       // Execute morphs to Cancel while live Actual Plan capture runs; wait generously for execution to settle.
@@ -181,11 +197,11 @@ try {
       await text('SELECT * FROM dbo.VariaEstimateMissing;\nSELECT n FROM #estimate_ui;')
       await page.keyboard.press('Home'); await page.keyboard.press('Shift+End')
       await clickQueryPlanOption(page, 'Display Estimated Plan')
-      await expect(page.locator('[data-estimated-plan]').getByRole('alert')).toContainText('#estimate_ui', { timeout: 15_000 })
+      await expect(outputPane(page).locator('[data-estimated-plan]').getByRole('alert')).toContainText('#estimate_ui', { timeout: 15_000 })
       // Switch mode through the visible pane. The second line stays selected and can see the original session's temp table.
       await page.getByRole('button', { name: 'Estimate in query session', exact: true }).click()
-      await expect(page.locator('[data-estimated-plan]')).toContainText('Estimated · Query session', { timeout: 15_000 })
-      await expect(page.locator('[data-estimated-plan]')).toContainText('@@ROWCOUNT and @@ERROR')
+      await expect(outputPane(page).locator('[data-estimated-plan]')).toContainText('Estimated · Query session', { timeout: 15_000 })
+      await expect(outputPane(page).locator('[data-estimated-plan]')).toContainText('@@ROWCOUNT and @@ERROR')
       await expect(planCanvas(page).locator('canvas')).toHaveCount(1, { timeout: 15_000 })
       await page.screenshot({ path: resolve('artifacts', 'estimated-plan-session-live.png') })
       // The dedicated Query menu action uses the same selected statement and session mode.
@@ -195,13 +211,13 @@ try {
       await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled({ timeout: 20_000 })
       await text('SELECT @@TRANCOUNT AS open_transactions, n FROM #estimate_ui;')
       await page.keyboard.press('F5')
-      await expect(page.getByRole('gridcell', { name: '42', exact: true })).toBeVisible({ timeout: 20_000 })
-      await expect(page.getByRole('gridcell', { name: '1', exact: true })).toBeVisible({ timeout: 20_000 })
+      await expect(outputPane(page).getByRole('gridcell', { name: '42', exact: true })).toBeVisible({ timeout: 20_000 })
+      await expect(outputPane(page).getByRole('gridcell', { name: '1', exact: true })).toBeVisible({ timeout: 20_000 })
       await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled({ timeout: 20_000 })
       await text('ROLLBACK; SELECT 42 AS ordinary;')
       await page.keyboard.press('F5')
-      await expect(page.getByRole('gridcell', { name: '42', exact: true })).toBeVisible({ timeout: 20_000 })
-      await expect(page.locator('[data-estimated-plan]')).toHaveCount(0)
+      await expect(outputPane(page).getByRole('gridcell', { name: '42', exact: true })).toBeVisible({ timeout: 20_000 })
+      await expect(outputPane(page).locator('[data-estimated-plan]')).toHaveCount(0)
       // A streamed row can precede actual-capture cleanup; close only after the execution has settled.
       await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled({ timeout: 20_000 })
     }
@@ -215,13 +231,22 @@ try {
     await expect(planViewer(page)).toBeHidden()
     await page.keyboard.press(`${mod}+r`)
     await expect(planViewer(page)).toBeVisible()
+    await editorTextbox(page).focus()
+    await page.keyboard.press('F6')
+    await expect(planCanvas(page)).toBeFocused()
+    await page.keyboard.press('Shift+F6')
+    await expect(editorTextbox(page)).toBeFocused()
     if (live) {
       // Saved XML uses the same parser and diagnostic UI as captured plans, through the normal Open entry point.
       await application.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }) }, resolve('tests/fixtures/plans/diagnostics.sqlplan'))
       await page.keyboard.press(`${mod}+o`)
       await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('diagnostics.sqlplan')
-      // A plan document is not a query: the enlarged output gives it the whole document area by itself.
-      await expect(pane(page, 'plan')).toBeHidden()
+      // A saved plan owns its whole document area. Query shortcuts leave that document in place.
+      await expect(outputPane(page)).toHaveCount(0)
+      await page.keyboard.press(`${mod}+r`)
+      await page.keyboard.press('F6')
+      await expect(outputPane(page)).toHaveCount(0)
+      await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('diagnostics.sqlplan')
       const viewer = planViewer(page), properties = viewer.getByRole('complementary', { name: 'Plan properties' })
       await viewer.getByRole('treeitem').filter({ hasText: 'Index Seek' }).click()
       await properties.getByText('Predicates (3)', { exact: true }).click()

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { maxQueryPlanDocuments } from '../../../shared/plans'
 import { limits } from '../../../shared/ipc/wire/protocol'
 import { entryTitle, type ResultSetEntry } from '../results/ResultsService'
@@ -33,6 +33,7 @@ export default function ResultPlans({ queryId, tabId, plans, order, live, visibl
     const view = panes.showPlan(tabId, 'live', liveId)
     return () => view.dispose()
   }, [panes, tabId, liveId])
+  const pause = useCallback(() => panes.pausePlan(tabId, 'live', queryId), [panes, tabId, queryId])
   // A new run can be waiting for safety checks while the prior plan is still visible. Only the displayed
   // run may supply the script target. The tab's current server and database may already belong to another run.
   const provenance = useOptionalSelector(queries, snapshot => {
@@ -71,7 +72,7 @@ export default function ResultPlans({ queryId, tabId, plans, order, live, visibl
     }
     return sources
   }, [key, order])
-  return <PlanViewer key={queryId} sources={sources} identity={'query:' + queryId} scope={tabId} visible={visible} live={displayed}
+  return <PlanViewer key={queryId} sources={sources} identity={'query:' + queryId} scope={tabId} visible={visible} live={displayed} onPause={liveId ? pause : undefined}
     connectionId={connectionId} database={database}
     openQueryTab={openQueryTab ?? (documents?.newQuery ? (sql, target) => {
       const targetConn = resolvePlanSqlConnectionId(target.connectionId, connections) ?? null

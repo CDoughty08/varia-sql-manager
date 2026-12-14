@@ -477,6 +477,29 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     this.focusLater(pane.root.ownerDocument)
   }
 
+  /** An explicit output reveal needs the document's window before React mounts its query split.
+   *  Reconciliation and session restore alone never uncover a group or raise a window here. */
+  revealDocument(id: string): boolean {
+    if (this.disposed || this.adapter.store.getSnapshot().activeId !== id) return false
+    const owner = this.popoutCoordinator.ownerOf(id)
+    const pane = this.paneFor(owner), record = this.popoutCoordinator.popoutById(owner)
+    if ((!pane && !record) || record?.window.closed) return false
+    const panel = pane?.api.getPanel(id)
+    if (pane && panel) {
+      if (pane.api.hasMaximizedGroup() && !panel.group.api.isMaximized()) pane.api.exitMaximizedGroup()
+      if (!panel.group.api.isVisible) panel.group.api.setVisible(true)
+      if (pane.api.activePanel !== panel) panel.api.setActive()
+    }
+    if (record) {
+      record.refocusMainOnInitialFocus = false
+      // DOM focus can remain in a background editor while native keystrokes still go to Main.
+      if (record.window.document.visibilityState === 'hidden' || windows.active() !== record.window || !record.window.document.hasFocus())
+        void window.varia?.raisePopout?.(record.name, { activateEditor: true }).catch(() => {})
+    }
+    focusWindowOf(pane?.root ?? record?.root)
+    return true
+  }
+
   focusGroup(groupId: string): void {
     const parsed = parseWindowGroupId(groupId)
     const pane = this.paneFor(parsed.windowId)

@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { dismissOutput } from '../src/renderer/src/contributions/output-focus'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import ResultsToolbar from '../src/renderer/src/results/ResultsToolbar'
@@ -15,7 +16,8 @@ import { workbenchFixture } from './fixtures/workbench'
 
 const mounted = new Set<() => void>()
 afterEach(() => {
-  for (const unmount of mounted) unmount()
+  // Unsubscribe React before disposing the workbench services it watches.
+  for (const unmount of [...mounted].reverse()) unmount()
   mounted.clear()
   document.body.replaceChildren()
   vi.restoreAllMocks()
@@ -30,6 +32,7 @@ async function setupToolbar() {
   f.resultClient.emit('q1', { type: 'resultSet.opened', descriptor: set })
   await f.results.finish(tab.id, 'q1', { summary: summaryOf([set]) })
   const container = document.body.appendChild(document.createElement('div'))
+  container.dataset.outputOwner = tab.id
   const root = createRoot(container)
   mounted.add(() => act(() => root.unmount()))
   await act(async () => {
@@ -42,6 +45,15 @@ async function setupToolbar() {
 }
 
 describe('ResultsToolbar progressive disclosure chips', () => {
+  it('routes a portalled menu to its query and dismisses it when leaving the view', async () => {
+    const { tab, container, trigger, menu } = await setupToolbar()
+    await act(async () => trigger('White space').click())
+    expect(menu('White space')?.dataset.outputOwner).toBe(tab.id)
+    act(() => dismissOutput(container))
+    expect(menu('White space')).toBeNull()
+    expect(document.activeElement).not.toBe(trigger('White space'))
+  })
+
   it('keeps the More results tools menu tied to its run and focused grid across a rerun', async () => {
     const f = await setupToolbar()
     const more = f.container.querySelector<HTMLButtonElement>('button[aria-label="More results tools"]')!

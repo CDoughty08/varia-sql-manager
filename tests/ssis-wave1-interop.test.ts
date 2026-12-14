@@ -484,6 +484,14 @@ describe('M-27: Menubar Query hiding, SSIS File > Save/Save All/Close, and BigQu
     expect(service.getSnapshot().searchDockOpen).toBe(false)
     expect(service.getSnapshot().activePanelId).toBe('ssis-pkg-pkg-1')
     expect(service.canSaveActive()).toBe(true)
+
+    // Loading a tabbed layout must not replay the previous search's focus request.
+    service.restoreSearchDock()
+    expect(service.getSnapshot()).toMatchObject({ activePanelId: 'ssis-pkg-pkg-1', searchDockOpen: true, searchFocusToken: 0 })
+    expect(service.canSaveActive()).toBe(true)
+    service.openSearchDock({ mode: 'references' })
+    service.restoreSearchDock()
+    expect(service.getSnapshot()).toMatchObject({ activePanelId: 'ssis-search-dock', searchDockOpen: true, searchFocusToken: 1 })
   })
 })
 
@@ -992,30 +1000,19 @@ describe('C-04, H-03 & M-36: Unload guard, status bar SQL switching, and hidden 
 
   it('preserves hidden main-window SQL grid layout while updating or clearing popped-out windows', () => {
     const base = defaultWorkspaceLayout(1280, 720)
-    // Simulate a layout where `plan` has been popped out of the main grid into a popout window.
-    const gridWithoutPlan = JSON.parse(JSON.stringify(base))
-    delete gridWithoutPlan.panels.plan
-    const stripPlan = (node: { type: string; data: unknown }) => {
-      if (node.type === 'leaf') {
-        const g = node.data as { views: string[]; activeView?: string }
-        g.views = g.views.filter(v => v !== 'plan')
-        if (g.activeView === 'plan') g.activeView = g.views[0]
-      } else if (node.type === 'branch') {
-        for (const child of node.data as { type: string; data: unknown }[]) stripPlan(child)
-      }
-    }
-    stripPlan(gridWithoutPlan.grid.root)
+    delete base.panels.explorer
+    if (Array.isArray(base.grid.root.data)) base.grid.root.data.shift()
     const popId = '11111111-1111-4111-8111-111111111111'
-    const withPopout = mergeHiddenPopoutLayout(gridWithoutPlan, [{
-      id: popId, panes: ['plan'], active: 'plan', bounds: { x: 100, y: 120, width: 640, height: 480 }
+    const withPopout = mergeHiddenPopoutLayout(base, [{
+      id: popId, panes: ['explorer'], active: 'explorer', bounds: { x: 100, y: 120, width: 640, height: 480 }
     }])
-    expect(withPopout.grid).toEqual(gridWithoutPlan.grid)
+    expect(withPopout.grid).toEqual(base.grid)
     expect(withPopout.windows).toHaveLength(1)
     expect(withPopout.windows?.[0]?.id).toBe(popId)
 
     // Closing the last popout while main SQL workspace is hidden removes `windows` without touching `grid`.
     const cleared = mergeHiddenPopoutLayout(withPopout, [])
-    expect(cleared.grid).toEqual(gridWithoutPlan.grid)
+    expect(cleared.grid).toEqual(base.grid)
     expect(cleared.windows).toBeUndefined()
   })
 })

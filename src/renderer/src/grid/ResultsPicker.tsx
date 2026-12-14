@@ -19,7 +19,8 @@ const cardWidth = 320, margin = 8
  * combobox's does: Up, Down, Page Up and Page Down move the active row, Enter shows it, Escape closes the picker. A press
  * outside, the focus leaving and the window losing the focus close it too. Drawn in the window of its anchor (a popout's too).
  */
-export default function ResultsPicker({ tab, anchor, selected, onPick, onClose }: {
+export default function ResultsPicker({ tabId, tab, anchor, selected, onPick, onClose }: {
+  tabId?: string
   tab: Pick<TabResults, 'groups' | 'comparisons' | 'sorts'> & Partial<Pick<TabResults, 'multi'>>
   /** What it is placed under: the overflow button, else the row of result tabs. */
   anchor: () => HTMLElement | null | undefined
@@ -153,7 +154,7 @@ export default function ResultsPicker({ tab, anchor, selected, onPick, onClose }
   const optionId = (place: number) => `${id}option-${place}`
   // `data-results-picker`: the focus here counts as the Results pane's for its keys (`resultsFocus`).
   // A press anywhere in it but the filter box leaves the focus there, so its keys keep working.
-  return createPortal(<div ref={card} className="rt-picker" role="dialog" aria-label="Go to Result" data-results-picker="" style={place ?? { visibility: 'hidden' }} onBlur={leave}
+  return createPortal(<div ref={card} className="rt-picker" role="dialog" aria-label="Go to Result" data-results-picker="" data-output-owner={tabId} style={place ?? { visibility: 'hidden' }} onBlur={leave}
     onMouseDown={event => { if (event.target !== input.current) event.preventDefault() }}>
     <label className="rt-picker-head">
       <Icon name="search" />

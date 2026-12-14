@@ -214,9 +214,9 @@ export default function MessagesView(props: MessagesProps) {
   return <MessageLog key={hasMultiSummary(props.tab) ? 'multi' : 'single'} {...props} />
 }
 
-interface MessagesProps { id?: string; tabId: string; tab: TabResults; firstError?: boolean; visible?: boolean }
+interface MessagesProps { name?: string; id?: string; tabId: string; tab: TabResults; firstError?: boolean; visible?: boolean }
 
-function MessageLog({ id, tabId, tab, firstError, visible = true }: MessagesProps) {
+function MessageLog({ id, tabId, tab, name, firstError, visible = true }: MessagesProps) {
   const workbench = useWorkbench()
   const { commands, documents, queries, gestures } = workbench
   const hasMonaco = typeof workbench.monaco?.editor?.create === 'function'
@@ -365,13 +365,17 @@ function MessageLog({ id, tabId, tab, firstError, visible = true }: MessagesProp
   const tail = useMemo(() => messageTail(tab), [tab.status, tab.messages.length, tab.notices, tab.summary?.completedAt, tab.multiSummary?.completedAt, tab.parseSummary?.completedAt])
   const showTargetLabels = multi && validFilter === 'all'
 
-  // Track ownerDocument so popout/dock-back recreates the Monaco instance in the new window's document.
   const logElementRef = useRef<HTMLDivElement | null>(null)
   const editorHostRef = useRef<HTMLDivElement | null>(null)
-  const [ownerDoc, setOwnerDoc] = useState<Document | null>(null)
+  // Adopting a DOM node changes its document but keeps the old window's HTMLElement prototype.
+  // Give Monaco a fresh container on each move so its focus tracker recognizes the element.
+  const [{ ownerDoc, hostVersion }, setOwner] = useState<{ ownerDoc: Document | null; hostVersion: number }>({ ownerDoc: null, hostVersion: 0 })
   useLayoutEffect(() => {
     if (!hasMonaco) return
-    const syncDoc = () => setOwnerDoc(editorHostRef.current?.ownerDocument ?? null)
+    const syncDoc = () => {
+      const next = editorHostRef.current?.ownerDocument ?? null
+      setOwner(current => current.ownerDoc === next ? current : { ownerDoc: next, hostVersion: current.ownerDoc ? current.hostVersion + 1 : current.hostVersion })
+    }
     syncDoc()
     const adoption = windows.onDidAdopt(syncDoc)
     return () => adoption.dispose()
@@ -726,7 +730,7 @@ function MessageLog({ id, tabId, tab, firstError, visible = true }: MessagesProp
       created.dispose()
       editorRef.current = undefined
     }
-  }, [hasMonaco, visible, workbench, ownerDoc, applyDecorations, clearDecorations, clearWidgets, syncVisibleWidgets])
+  }, [hasMonaco, visible, workbench, ownerDoc, hostVersion, applyDecorations, clearDecorations, clearWidgets, syncVisibleWidgets])
 
   // Sync padding when toggling compact strip vs full pane.
   useEffect(() => {
@@ -1035,10 +1039,10 @@ function MessageLog({ id, tabId, tab, firstError, visible = true }: MessagesProp
   </> : null
 
   const log = hasMonaco
-    ? <div ref={logElementRef} id={id} className="messages messages-monaco" role="log" aria-label="Messages" tabIndex={-1}
+    ? <div ref={logElementRef} id={id} className="messages messages-monaco" role="log" aria-label={name ? 'Messages — ' + name : 'Messages'} tabIndex={-1}
         data-output-view="messages" data-tab-id={tabId} data-pane-focus="messages" data-has-jobs={hasJobs || undefined}
         onFocus={event => { if (event.target === event.currentTarget) editorRef.current?.instance.focus() }}>
-        <div ref={editorHostRef} className="messages-editor-host" data-messages-editor="" />
+        <div key={hostVersion} ref={editorHostRef} className="messages-editor-host" data-messages-editor="" />
         {portalWidgets.map(({ key, span, domNode }) => {
           const canReveal = span.line !== undefined && queries.sourceLine(tabId, tab.queryId, span.line, span.dialect) !== undefined
           const reveal = () => {
@@ -1080,7 +1084,7 @@ function MessageLog({ id, tabId, tab, firstError, visible = true }: MessagesProp
             onScroll={event => { view.dockTop = event.currentTarget.scrollTop }}>{jobCards}</div>}
         </div>}
       </div>
-    : <div ref={logElementRef} id={id} className="messages" role="log" aria-label="Messages" tabIndex={0} data-output-view="messages" data-tab-id={tabId} data-pane-focus="messages"
+    : <div ref={logElementRef} id={id} className="messages" role="log" aria-label={name ? 'Messages — ' + name : 'Messages'} tabIndex={0} data-output-view="messages" data-tab-id={tabId} data-pane-focus="messages"
         onScroll={event => { const element = event.currentTarget; atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 4 }}>
         {filtered.map(({ entry, originalIndex }) => <Message key={originalIndex} entry={entry} index={originalIndex} tabId={tabId} queryId={tab.queryId}
           targetLabel={showTargetLabels && entry.targetKey ? targetLabels.get(entry.targetKey) ?? entry.targetKey : undefined}

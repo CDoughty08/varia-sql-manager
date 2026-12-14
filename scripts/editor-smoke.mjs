@@ -3,7 +3,7 @@ import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, pane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectEditorShown } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -493,7 +493,9 @@ try {
   await expect.poll(() => rowCounts(leftGroup)).toEqual(['3', '2'])
   await expect.poll(() => tabShelfRows(rightGroup)).toBe('2')
   expect(await activeDocumentName(page)).toBe(activeBeforeLeftMenu)
-  // No viewport-height cap: expand every pinned tab into its own row, then scroll the stack's viewport to the end.
+  // Keep the viewport shorter than the 22 pinned rows even when a query owns the entire editor area.
+  await resizeContent(application, page, 1024, 720)
+  // Expand every pinned tab into its own row, then scroll the stack's viewport to the end.
   await selectOpenDocument(page, leftContextPin)
   await expect.poll(() => tabStackScrollTop(leftGroup)).toBe(0)
   const stackBox = await documentTabs(leftGroup).boundingBox()
@@ -801,7 +803,7 @@ try {
   await closeDocumentButton(page, seventh).click()
   await expect.poll(async () => (await order()).length).toBe(2)
   // At the 16-group cap, Split Right and Split Down disable and dragging a tab onto a split compass cell docks back
-  // into the active group with a warning. Hide output temporarily so a 4x4 grid fits comfortably on 1024x768 CI runners.
+  // into the active group with a warning. Leave new queries collapsed so a 4x4 grid fits comfortably on 1024x768 CI runners.
   const tabMenu = async (tab, item) => {
     await documentTab(page, tab).focus()
     await page.keyboard.press('Shift+F10')
@@ -814,8 +816,7 @@ try {
     return activeDocumentName(page)
   }
   await textbox().focus()
-  await page.keyboard.press('Control+R')
-  await expect(pane(page, 'results')).toBeHidden()
+  await expect(outputPane(page)).toHaveCount(0)
   const col2 = await openInGroup(firstTab)
   await tabMenu(col2, 'Split Right')
   const col1 = await openInGroup(firstTab)
@@ -861,7 +862,7 @@ try {
   await expect(editorGroups(page)).toHaveCount(1)
   await textbox().focus()
   await page.keyboard.press('Control+R')
-  await expect(pane(page, 'results')).toBeVisible()
+  await expect(outputPane(page)).toBeVisible()
   await selectOpenDocument(page, secondTab)
   await expect.poll(() => activeDocumentName(page)).toBe(secondTab)
   // A document's own regions keep their names as their titles change; only the groups are named "Editor group: …".
@@ -907,8 +908,7 @@ try {
   const returnToGraph = async () => {
     await planCanvas(planGroup()).focus()
     await page.keyboard.press('F6')
-    await expect(page.getByRole('button', { name: 'Results panel menu', exact: true })).toBeFocused()
-    await page.keyboard.press('F6')
+    await expect(outputPane(planGroup())).toHaveCount(0)
     await expect(planCanvas(planGroup())).toBeFocused()
   }
   await expect(planCanvas(planGroup()).locator('canvas')).toBeVisible()
@@ -955,13 +955,12 @@ try {
   await expect.poll(() => readFile(planPath, 'utf8')).toContain('group edit')
   await expect(unsavedMark(documentTab(page, planName))).toHaveCount(0)
   await page.keyboard.press('F6')
-  await expect(page.getByRole('button', { name: 'Results panel menu', exact: true })).toBeFocused()
-  await page.keyboard.press('F6')
+  await expect(outputPane(planGroup())).toHaveCount(0)
   await expect(planGroup().locator('.monaco-editor [role="textbox"]')).toBeFocused()
   await closeDocumentButton(page, planName).click()
   await expect(editorGroups(page)).toHaveCount(1)
   await selectOpenDocument(page, secondTab)
-  console.log('Editor checks: an execution plan switches between Graph and editable XML when split and moved between groups, and F6 and Quick Open focus its visible view.')
+  console.log('Editor checks: an execution plan switches between Graph and editable XML when split and moved between groups, and Quick Open focuses its visible view without query shortcuts.')
 
   // A reopened outline restores the DOM scroll position as well as the virtual rows.
   const outlineName = 'outline.sqlplan', outlinePath = join(profile, outlineName)

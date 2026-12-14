@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { planLimits } from '../../../shared/plans'
 import { useWorkbench } from '../core/WorkbenchContext'
+import PlanHistoryButton from './PlanHistoryButton'
 import PlanViewer from './PlanViewer'
 import type { PlanMissingIndexTarget } from './PlanProperties'
 import { isPlanSqlConnection, resolvePlanSqlConnectionId } from './missing-index-script'
@@ -91,6 +92,7 @@ export default function PlanDocument({ documentId, source, onSource, openQueryTa
         if (!source) { kept.preserve = true; kept.entry = xmlPosition() }
         onSource(true)
       }}>XML source</button>
+      <PlanHistoryButton />
     </div>
     {!source && !tooLargeForGraph && <PlanViewer key={documentId} sources={sources} identity={'document:' + documentId} scope={documentId} xmlNavigation={navigation}
       connectionId={connectionId} database={docDatabase || undefined}

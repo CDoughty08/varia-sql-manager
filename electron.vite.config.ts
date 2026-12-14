@@ -1,7 +1,9 @@
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { developmentCheckout } from './src/main/development-profile'
 import { contentSecurityPolicy } from './src/shared/csp'
 
 /** Production pages carry main's policy themselves, first in <head>, before any script; the dev server's page cannot. */
@@ -86,6 +88,20 @@ export function patchMonacoDomStylesheets(code: string): string {
     'patchMonacoDomStylesheets(tagGlobalStyle)'
   )
   return next
+}
+
+/**
+ * Monaco scans editors in registration order for typing, selection and other commands. Both windows can report focus
+ * at once. Use the workbench’s input owner before that scan, leaving local editor focus, IME and suggestions intact.
+ */
+export function patchMonacoEditorService(code: string): string {
+  const windows = resolve('src/renderer/src/core/windows.ts').replaceAll('\\', '/')
+  return `import { windows as variaWindows } from ${JSON.stringify(windows)};\n` + replaceExact(
+    code,
+    'const editors = this.listCodeEditors();',
+    'const editors = variaWindows.editorsForInput(this.listCodeEditors());',
+    'patchMonacoEditorService(getFocusedCodeEditor)'
+  )
 }
 
 /**
@@ -366,6 +382,7 @@ export function patchDockviewMultiWindow(code: string): string {
 const monacoMultiWindowTargets: readonly { suffix: string; patch: (code: string) => string }[] = [
   { suffix: '/monaco-editor/esm/vs/base/browser/dom.js', patch: patchMonacoDom },
   { suffix: '/monaco-editor/esm/vs/base/browser/domStylesheets.js', patch: patchMonacoDomStylesheets },
+  { suffix: '/monaco-editor/esm/vs/editor/browser/services/abstractCodeEditorService.js', patch: patchMonacoEditorService },
   { suffix: '/monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js', patch: patchMonacoStandaloneServices },
   { suffix: '/monaco-editor/esm/vs/editor/standalone/browser/standaloneLayoutService.js', patch: patchMonacoStandaloneLayoutService },
   { suffix: '/monaco-editor/esm/vs/platform/hover/browser/hoverService.js', patch: patchMonacoHoverService }
@@ -402,6 +419,7 @@ export function patchedMonacoMultiWindow(): Plugin {
       if (!/\(\{\s*window\s*:\s*([\w$]+)\s*,\s*disposables\s*:\s*([\w$]+)\s*\}\)\s*=>\s*\{\s*if\s*\(\1\s*(?:!==\s*[\w$]+\)|===\s*[\w$]+\)\s*return;)\s*for\s*\(\s*(?:const|let)\s*\[\s*([\w$]+)\s*,\s*([\w$]+)\s*\]\s*of\s+[\w$]+\s*\)\s*\2\.add\([\w$]+\(\3,\s*\4,\s*\1\)\)/.test(code)) {
         missing.push('onDidRegisterWindow stylesheet cloning in domStylesheets.js')
       }
+      if (!/\.editorsForInput\(this\.listCodeEditors\(\)\)/.test(code)) missing.push('input-window routing in getFocusedCodeEditor()')
       if (!/_documentHasFocus\(\)\{return\s+[\w$]+\(\)\.hasFocus\(\)\}/.test(code)) missing.push('getActiveDocument().hasFocus() in _documentHasFocus()')
       if (!/getContainer\(([\w$]+)\)\{if\(!\1\)return\s+this\.activeContainer;[\s\S]*?ownerDocument\?\.defaultView===\1/.test(code)) missing.push('targetWindow-aware StandaloneLayoutService.getContainer(targetWindow)')
       if (!/\.closest\?\.\(["'`]\[aria-modal="true"\]["'`]\)\?\.parentElement\?\?[\w$]+\([\w$]+\)\.document\?\.body/.test(code)) missing.push('viewport-mounted HoverService container in hoverService.js')
@@ -494,6 +512,15 @@ export function patchedDomPurify(): Plugin {
   }
 }
 
+// Keep any previous in-tree profile out of both Chokidar and Rolldown.
+const profileGlob = '**/.varia-dev/**'
+const { host, port } = developmentCheckout(realpathSync.native(process.cwd()))
+export const rendererDevServer = {
+  host, port, strictPort: true,
+  fs: { allow: [resolve('src'), resolve('node_modules')] },
+  watch: { ignored: profileGlob, exclude: [profileGlob] }
+}
+
 export default defineConfig({
   main: {},
   preload: {
@@ -501,7 +528,7 @@ export default defineConfig({
   },
   renderer: {
     plugins: [react(), cspMeta, patchedDomPurify(), patchedMonacoMultiWindow(), patchedDockviewMultiWindow()],
-    server: { host: '127.0.0.1' },
+    server: rendererDevServer,
     // electron-vite leaves the renderer unminified by default (about 8 MB of JavaScript to parse at startup).
     // One stylesheet, linked by the page, in the order the modules import it (Monaco's, then Dockview's, then
     // styles.css, which overrides both): the failure screen keeps its styles when the workbench chunk cannot load.

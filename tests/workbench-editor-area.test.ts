@@ -349,8 +349,69 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(visible()).toEqual(['q1', 'q2'])
     await act(async () => { api.getPanel('q1')!.group.api.maximize() })
     expect(visible()).toEqual(['q1'])
-    await act(async () => { api.exitMaximizedGroup() })
+    // Passive layout updates preserve maximization. Explicitly revealing the covered query uncovers it.
+    await act(async () => {
+      f.adapter.activate('q2')
+      f.editorGroups.revealDocument('q2')
+    })
+    expect(api.hasMaximizedGroup()).toBe(false)
     expect(visible()).toEqual(['q1', 'q2'])
+  })
+
+  it('raises the owning window for an unselected query before its output has mounted', async () => {
+    const f = createAdapterFixture('sql', [makeDoc('q1', 'First.sql'), makeDoc('q2', 'Second.sql')])
+    const controller = new EditorAreaController(f.workbench, f.adapter)
+    const child = fakeChildWindow()
+    vi.spyOn(window, 'open').mockReturnValue(child)
+    const original = Object.getOwnPropertyDescriptor(window, 'varia')
+    const raisePopout = vi.fn().mockResolvedValue({ ok: true })
+    Object.defineProperty(window, 'varia', { configurable: true, value: { raisePopout } })
+    cleanups.push(() => {
+      if (original) Object.defineProperty(window, 'varia', original)
+      else delete (window as { varia?: unknown }).varia
+      f.editorGroups.dispose()
+      f.fx.dispose()
+    })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench,
+        children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller })
+      }))
+    })
+    await act(async () => { f.editorGroups.popOut('q1', { wholeGroup: true }) })
+    const record = controller.popoutCoordinator.records[0]
+    // Detached from the main CSS, the new root must have a definite height before Dockview measures it.
+    expect(record.root.querySelector<HTMLElement>('.editor-groups-root')?.style.height).toBe('0px')
+    expect(host.querySelector<HTMLElement>('.editor-groups-root')?.style.height).toBe('')
+    expect(f.editorGroups.groupOf('q2')).toMatchObject({ windowId: record.id, active: 'q1' })
+    vi.spyOn(windows, 'active').mockReturnValue(window)
+    vi.mocked(child.focus).mockClear()
+    await act(async () => {
+      Object.defineProperty(child.document, 'visibilityState', { configurable: true, value: 'hidden' })
+      child.document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(raisePopout).not.toHaveBeenCalled()
+    expect(child.focus).not.toHaveBeenCalled()
+    await act(async () => {
+      f.adapter.activate('q2')
+      expect(f.editorGroups.revealDocument('q2')).toBe(true)
+    })
+    expect(f.editorGroups.groupOf('q2')).toMatchObject({ active: 'q2' })
+    expect(raisePopout).toHaveBeenCalledExactlyOnceWith(record.name, { activateEditor: true })
+    expect(child.focus).toHaveBeenCalled()
+    expect(f.editorGroups.revealDocument('q1')).toBe(false)
+    expect(raisePopout).toHaveBeenCalledOnce()
+    // A visible popout behind Main also needs native activation. Foreground reveals keep native focus.
+    await act(async () => {
+      Object.defineProperty(child.document, 'visibilityState', { configurable: true, value: 'visible' })
+      child.document.dispatchEvent(new Event('visibilitychange'))
+      f.editorGroups.revealDocument('q2')
+    })
+    expect(raisePopout).toHaveBeenCalledTimes(2)
+    vi.mocked(windows.active).mockReturnValue(child)
+    Object.defineProperty(child.document, 'hasFocus', { configurable: true, value: () => true })
+    expect(f.editorGroups.revealDocument('q2')).toBe(true)
+    expect(raisePopout).toHaveBeenCalledTimes(2)
   })
 
   it('tags popped-out editor windows with workspace + "editor" kind and enforces the global 16-window cap', async () => {

@@ -173,8 +173,7 @@ function DockShellInner<
     if (popoutManager.recordOf(id)) moveToMainWindow(id)
     const panel = apiRef.current?.getPanel(id), target = apiRef.current?.getPanel(other)
     if (!panel || !target || id === other) return
-    const index = propsRef.current.tabIndexFor?.(id, target.group.panels.map(item => item.id).filter(item => item !== id))
-    panel.api.moveTo({ group: target.group, position: 'center', ...index !== undefined ? { index } : {} })
+    panel.api.moveTo({ group: target.group, position: 'center' })
   }
 
   function syncHeaders(api: DockviewApi) {
@@ -185,6 +184,10 @@ function DockShellInner<
   }
 
   function focusPane(id: TPaneId) {
+    if (workspace === 'sql' && id === 'editor' && workbench.documents.active) {
+      workbench.documents.focusActive()
+      return
+    }
     const host = paneHosts.hosts[id]
     if (!host) return
     const attempt = () => {
@@ -233,10 +236,10 @@ function DockShellInner<
       if (previous?.edge) panel.group.api.moveTo({ position: previous.position })
       defaults.afterAdd?.(panel)
     }
-    propsRef.current.onRevealPanel?.(panel)
     if (!panel.group.api.isVisible) panel.group.api.setVisible(true)
     if (api.hasMaximizedGroup()) api.exitMaximizedGroup()
     if (!panel.api.isActive) panel.api.setActive()
+    publishVisibility(api)
     if (options?.focus || options?.raise) focusWindowOf(root.current)
     if (options?.focus) focusPane(id)
   }
@@ -244,13 +247,12 @@ function DockShellInner<
   function cancelTimer() { if (timer.current) clearTimeout(timer.current); timer.current = null }
   function snapshot(): TLayout {
     const popped = popoutManager.snapshot()
-    const raw = propsRef.current.withoutHeaderState(propsRef.current.parseLayout({ ...apiRef.current!.toJSON(), ...popped.length ? { windows: popped } : {} }))
-    return propsRef.current.onSnapshot ? propsRef.current.onSnapshot(raw) : raw
+    return propsRef.current.withoutHeaderState(propsRef.current.parseLayout({ ...apiRef.current!.toJSON(), ...popped.length ? { windows: popped } : {} }))
   }
   function update(next: TState) { stateRef.current = next; setState(next) }
   async function persist(next = stateRef.current) {
     cancelTimer()
-    if (persistBlocked.current) throw new Error('Workspace preferences could not be loaded, so layouts cannot be saved in this session.')
+    if (!ready.current || persistBlocked.current) throw new Error('Workspace layouts cannot be saved this session. Restart Varia to retry.')
     const text = JSON.stringify(next)
     if (text === lastPersisted.current) return
     unwrap(await propsRef.current.saveLayouts(next))
@@ -274,7 +276,7 @@ function DockShellInner<
     await persist(next)
   }
   function changed(source: 'grid' | 'popout' = 'grid') {
-    if (restoring.current || !ready.current || closing.current || (source === 'grid' && hiddenRef.current)) return
+    if (restoring.current || !ready.current || persistBlocked.current || closing.current || (source === 'grid' && hiddenRef.current)) return
     cancelTimer()
     timer.current = setTimeout(() => {
       void flush().catch(err => reportLayoutError('Could not remember workspace layout: ' + errorText(err)))
@@ -285,7 +287,6 @@ function DockShellInner<
     const api = apiRef.current!
     const previous = snapshot()
     const width = api.width, height = api.height
-    propsRef.current.beforeApply?.(api)
     restoring.current = true
     try {
       api.fromJSON(validated, { reuseExistingPanels: true })
@@ -293,12 +294,9 @@ function DockShellInner<
       if (width > 0 && height > 0) api.layout(width, height)
     } catch (err) {
       api.fromJSON(previous, { reuseExistingPanels: true })
-      restoring.current = false
-      propsRef.current.afterApply?.(api)
       throw err
     } finally { restoring.current = false }
     popoutManager.syncWindows(validated.windows ?? [])
-    propsRef.current.afterApply?.(api)
     if (ready.current) publishVisibility(api)
     changed()
   }
@@ -374,21 +372,21 @@ function DockShellInner<
       await flush()
     },
     closeCancelled: () => { closing.current = false; popoutManager.closeCancelled() },
-    getApi: () => apiRef.current,
-    isReady: () => ready.current,
-    isShowing: id => !!apiRef.current && showing(apiRef.current, id),
-    popoutRecordOf: id => popoutManager.recordOf(id),
-    selectInPopout: (windowId, pane) => popoutManager.selectInWindow(windowId, pane as TPopoutPaneId),
-    publishVisibility: () => { if (apiRef.current && ready.current) publishVisibility(apiRef.current) },
-    notifyChanged: source => changed(source)
+    getApi: () => apiRef.current
   }))
 
-  useEffect(() => () => {
-    cancelTimer()
-    subscription.current?.dispose()
-    guides.current?.dispose()
-    ready.current = false
-    apiRef.current = null
+  useEffect(() => {
+    const host = root.current
+    return () => {
+      // Dockview keeps its instance through Strict Mode's effect replay and calls onReady only once.
+      // A real unmount removes the host before this passive cleanup runs.
+      if (host?.isConnected) return
+      cancelTimer()
+      subscription.current?.dispose()
+      guides.current?.dispose()
+      ready.current = false
+      apiRef.current = null
+    }
   }, [])
 
   useEffect(() => {
@@ -429,6 +427,7 @@ function DockShellInner<
         reportLayoutError('Could not load workspace preferences: ' + errorText(err) + ' Layout changes will not be remembered in this session.')
       }
       if (apiRef.current !== api) return
+      if (loaded.readOnly) persistBlocked.current = true
       update(loaded.state)
       if (!persistBlocked.current) lastPersisted.current = JSON.stringify(loaded.state)
       if (loaded.state.current) {
@@ -440,7 +439,7 @@ function DockShellInner<
       } else {
         applyImmediate(propsRef.current.defaultLayout(api.width, api.height))
       }
-      if (loaded.warning) reportLayoutError(loaded.warning)
+      if (loaded.warning) workbench.notifications?.notify({ key: layoutErrorKey + '-load', severity: 'warning', priority: 'high', autoHide: false, message: loaded.warning })
       ready.current = true
       const layout = api.onDidLayoutChange(() => {
         if (hiddenRef.current) {
@@ -504,7 +503,6 @@ function DockShellInner<
       syncHeaders(api)
       publishVisibility(api)
       setRestored(true)
-      propsRef.current.onRestored?.(api)
       const pending = [...pendingReveals.current]
       pendingReveals.current.clear()
       for (const [id, options] of pending) reveal(id, options)
@@ -517,16 +515,14 @@ function DockShellInner<
     emptyActionLabel: props.emptyActionLabel,
     emptyActionPane: props.emptyActionPane,
     close: id => close(id as TPaneId),
-    reveal: id => reveal(id as TPaneId),
-    onTabClick: id => propsRef.current.onTabClick?.(id as TPaneId)
+    reveal: id => reveal(id as TPaneId)
   }), [workspace, paneTitles, props.emptyActionLabel, props.emptyActionPane])
 
   const popoutCommands = useMemo<PopoutCommands<TPopoutPaneId>>(() => ({
     select: (windowId, pane) => popoutManager.selectInWindow(windowId, pane),
     moveToMain: id => moveToMainWindow(id),
     close: id => close(id),
-    dragEnded: () => guides.current?.dragLeave(),
-    onSelectPane: id => propsRef.current.onPopoutSelect?.(id)
+    dragEnded: () => guides.current?.dragLeave()
   }), [popoutManager])
 
   return <>
@@ -541,7 +537,8 @@ function DockShellInner<
         record.id
       ))}
     </RestoredContext.Provider></PaneShellContext.Provider></PaneContext.Provider>
-    {managerMode && <LayoutManagerDialog
+    {restored && managerMode && <LayoutManagerDialog
+      readOnly={persistBlocked.current}
       title={props.layoutManagerTitle}
       placeholder={props.layoutManagerPlaceholder}
       saved={state.saved}

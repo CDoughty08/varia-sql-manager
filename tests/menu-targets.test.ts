@@ -15,14 +15,14 @@ describe('menu targets', () => {
     const targets: MenuTarget[] = [
       { kind: 'editor', tabId: 't1' }, { kind: 'explorer', node: { id: 7, lost: false, kind: 'table', connectionId: 'c', label: 's.n', ref: { type: 'object', object: { kind: 'table', database: 'd', schema: 's', name: 'n' } } } },
       { kind: 'explorerTools', pane: 'explorer', popout: false }, { kind: 'tableDesigner', tabId: 't4' },
-      { kind: 'documentTab', tabId: 't2' }, { kind: 'output', tabId: 't3', view: 'messages', selectedText: '', element: element('div').dom }, { kind: 'dockTab', pane: 'results', popout: true }, input, { kind: 'ssisOperations', tabId: 't5' }, { kind: 'ssisExplorer', nodeKind: 'project', rootId: 'r1', projectId: 'p1', projectState: 'locked', isStartup: false, trusted: false }, { kind: 'ssisCanvas', packageId: 'pkg1', scopeKey: 'Package', targetKind: 'container', nodeId: 'n1', multiSelected: false, disabled: false, collapsed: true }, { kind: 'jobHistory', tabId: 't7' },
+      { kind: 'documentTab', tabId: 't2' }, { kind: 'output', tabId: 't3', view: 'messages', selectedText: '', element: element('div').dom }, { kind: 'dockTab', pane: 'explorer', popout: true }, input, { kind: 'ssisOperations', tabId: 't5' }, { kind: 'ssisExplorer', nodeKind: 'project', rootId: 'r1', projectId: 'p1', projectState: 'locked', isStartup: false, trusted: false }, { kind: 'ssisCanvas', packageId: 'pkg1', scopeKey: 'Package', targetKind: 'container', nodeId: 'n1', multiSelected: false, disabled: false, collapsed: true }, { kind: 'jobHistory', tabId: 't7' },
       { kind: 'searchHit', searchId: 's', index: 0, hit: { object: hitObject, folder: 'tables', label: 'dbo.Orders' }, pane: false, node: { lost: false, kind: 'table', connectionId: 'c', label: 'dbo.Orders', ref: { type: 'object', object: hitObject } }, state: { explorerScriptTitle: 'table' } },
       { kind: 'resultsTools', tabId: 't6' }, { kind: 'peekProperties', text: 'x' }, { kind: 'planOutline' }, { kind: 'planProperties', facts: [] }, { kind: 'jobActivity', tabId: 't8' },
       { kind: 'agentStep', tabId: 't9', key: 's1' }, { kind: 'columnProfile', tabId: 't10' }, { kind: 'cellPreview', tabId: 't11' }
     ]
     expect(targets.map(target => menuForTarget[target.kind])).toEqual(contextMenuIds)
     const none = { explorerNode: '', explorerServerLost: false, explorerMultiSelected: false, explorerSameEngineMultiple: false, explorerFolderFilterable: false, explorerFolderFiltered: false, explorerFolder: '', explorerFolderInsertable: false, explorerNodeNameless: false, explorerNodePeekable: false, explorerNodeDependencies: false, explorerNodePinnable: false, explorerNodePinned: false, explorerPinnedFolder: false, explorerConnectionFolder: false, explorerNodeStatus: '', explorerPackageRunning: false, explorerServerEngine: '', explorerServerLinux: false, explorerProvider: '', explorerBigQueryProjectRole: '', agentRole: '', outputView: '', outputGridTransposable: false, outputGridBare: false, outputLiveFilterable: false, outputLiveRows: '', outputLiveSortable: false, pane: '', panePopout: false, documentTabPopout: false, explorerToolsLost: false, explorerToolsPopout: false, searchHitSchema: false, searchHitQualified: false, searchHitBracketed: false, searchHitBigQuery: false, ssisNodeKind: '', ssisFolderKind: '', ssisFolderExpanded: false, ssisPackageEntryPoint: false, ssisPackageHasProject: false, ssisProjectState: '', ssisProjectStartup: false, ssisProjectTrusted: false, ssisSolutionFavorite: false, ssisCanvasTargetKind: '', ssisCanvasMultiSelected: false, ssisCanvasNodeDisabled: false, ssisCanvasContainerCollapsed: false, ssisCanvasConstraintValue: '', ssisCanvasConstraintOr: false, ssisCanvasIsDataFlow: false, ssisCanvasTargetIsScript: false, outputGridComparison: false }
-    expect(targets.map(targetKeys)).toEqual([none, { ...none, explorerNode: 'table', explorerNodePeekable: true, explorerNodeDependencies: true, explorerProvider: 'sqlserver' }, none, none, none, { ...none, outputView: 'messages' }, { ...none, pane: 'results', panePopout: true }, none, none, { ...none, ssisNodeKind: 'project', ssisProjectState: 'locked', ssisProjectStartup: false, ssisProjectTrusted: false }, { ...none, ssisCanvasTargetKind: 'container', ssisCanvasMultiSelected: false, ssisCanvasNodeDisabled: false, ssisCanvasContainerCollapsed: true }, none, { ...none, searchHitSchema: true, searchHitQualified: true, searchHitBracketed: true }, none, none, none, none, none, none, none, none])
+    expect(targets.map(targetKeys)).toEqual([none, { ...none, explorerNode: 'table', explorerNodePeekable: true, explorerNodeDependencies: true, explorerProvider: 'sqlserver' }, none, none, none, { ...none, outputView: 'messages' }, { ...none, pane: 'explorer', panePopout: true }, none, none, { ...none, ssisNodeKind: 'project', ssisProjectState: 'locked', ssisProjectStartup: false, ssisProjectTrusted: false }, { ...none, ssisCanvasTargetKind: 'container', ssisCanvasMultiSelected: false, ssisCanvasNodeDisabled: false, ssisCanvasContainerCollapsed: true }, none, { ...none, searchHitSchema: true, searchHitQualified: true, searchHitBracketed: true }, none, none, none, none, none, none, none, none])
     expect(targetKeys(undefined)).toEqual(none)
     expect(targetKeys({ kind: 'ssisCanvas', packageId: 'pkg1', scopeKey: 'Package', targetKind: 'task', nodeId: 'script1', multiSelected: false, disabled: false, isScript: true })).toEqual({ ...none, ssisCanvasTargetKind: 'task', ssisCanvasTargetIsScript: true })
     expect(targetKeys({ kind: 'ssisExplorer', nodeKind: 'favorite', rootId: 'r1', recentId: 'rec-1', favorite: true, trusted: false })).toEqual({ ...none, ssisNodeKind: 'favorite', ssisSolutionFavorite: true })
@@ -44,7 +44,7 @@ describe('menu targets', () => {
     expect(targetKeys({ kind: 'explorer', node: agentRow('agentJob') }).explorerNodeNameless).toBe(false)
     expect(targetKeys({ kind: 'explorer', node: agentRow('agentErrorLog') }).explorerNodeNameless).toBe(true)
     expect(targetKeys({ kind: 'dockTab', pane: 'editor', popout: false }).panePopout).toBe(false)
-    expect(targetKeys({ kind: 'dockTab', pane: 'results', popout: true }).panePopout).toBe(true)
+    expect(targetKeys({ kind: 'dockTab', pane: 'explorer', popout: true }).panePopout).toBe(true)
     const ssisHit = { kind: 'searchHit' as const, searchId: 's', index: 0, hit: { object: { kind: 'ssisPackage' as const, ssisFolder: 'Finance', ssisProject: 'Loads', name: 'Daily.dtsx' }, folder: 'ssisPackages' as const, label: 'Finance.Loads.Daily.dtsx' }, pane: false, node: { lost: false, kind: 'ssisPackage' as const, connectionId: 'c', label: 'Daily.dtsx', ref: { type: 'object' as const, object: { kind: 'ssisPackage' as const, ssisFolder: 'Finance', ssisProject: 'Loads', name: 'Daily.dtsx' } } }, state: {} }
     expect(targetKeys(ssisHit)).toMatchObject({ searchHitSchema: false, searchHitQualified: true, searchHitBracketed: false, searchHitBigQuery: false })
     const stepHit = { kind: 'searchHit' as const, searchId: 's', index: 1, hit: { object: { kind: 'agentJobStep' as const, schema: 'Nightly', name: 'Step 1' }, folder: 'agentJobs' as const, label: 'Nightly.Step 1' }, pane: false, node: { lost: false, kind: 'agentJob' as const, connectionId: 'c', label: 'Nightly.Step 1', ref: { type: 'object' as const, object: { kind: 'agentJob' as const, name: 'Nightly' } } }, state: {} }
@@ -110,7 +110,7 @@ function page() {
   const tabName = make('span', { className: 'tab-name' }), tabButton = make('button', { className: 'tab-select' }).append(tabName)
   const queryTab = make('div', { className: 'query-tab', attributes: { 'data-tab-id': 't1' } }).append(tabButton)
   const paneTitle = make('div', { className: 'dv-default-tab-content' }), paneClose = make('button')
-  const paneTab = make('div', { className: 'pane-tab', attributes: { 'data-pane-tab': 'results' } }).append(paneTitle, paneClose)
+  const paneTab = make('div', { className: 'pane-tab', attributes: { 'data-pane-tab': 'explorer' } }).append(paneTitle, paneClose)
   const dvTab = make('div', { className: 'dv-tab', attributes: { tabindex: '0' } }).append(paneTab)
   const line = make('span'), scrollbar = make('div', { className: 'scrollbar' }), findInput = make('textarea', { className: 'input', value: 'find' }), findToggle = make('div', { className: 'toggle' })
   const editContext = make('div', { className: 'native-edit-context' })
@@ -127,7 +127,7 @@ describe('menu target service', () => {
     const elements = page()
     const service = new MenuTargetService({ editor: () => ({ container: dom(elements.editor), tabId }), commandEnabled: () => true })
     service.register(dom(elements.queryTab), registered => ({ kind: 'documentTab', tabId: (registered as unknown as FakeElement).dataset.tabId }))
-    service.register(dom(elements.paneTab), () => ({ kind: 'dockTab', pane: 'results', popout: false }))
+    service.register(dom(elements.paneTab), () => ({ kind: 'dockTab', pane: 'explorer', popout: false }))
     return { service, ...elements }
   }
   it('finds the document tab of an editor group from the Dockview tab element around it (Shift+F10)', () => {
@@ -170,7 +170,7 @@ describe('menu target service', () => {
   })
   it('resolves panel tabs inside Dockview\'s tab element, from the tab and from keyboard focus on it', () => {
     const { service, paneTitle, paneClose, dvTab } = setup()
-    const expected = { target: { kind: 'dockTab', pane: 'results', popout: false }, element: dvTab, mark: dvTab }
+    const expected = { target: { kind: 'dockTab', pane: 'explorer', popout: false }, element: dvTab, mark: dvTab }
     expect(service.targetFor(dom(paneTitle))).toEqual({ ...expected, focus: dvTab })
     expect(service.targetFor(dom(paneClose))).toEqual({ ...expected, focus: paneClose })
     expect(service.targetFor(dom(dvTab))).toEqual({ ...expected, focus: dvTab })

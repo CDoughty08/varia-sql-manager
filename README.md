@@ -6,7 +6,7 @@ database management tools in one app, with SSMS's features and keys and a modern
 [![CI](https://github.com/CDoughty08/varia-sql-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/CDoughty08/varia-sql-manager/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/CDoughty08/varia-sql-manager?include_prereleases)](https://github.com/CDoughty08/varia-sql-manager/releases)
 
-![The Varia workbench: Object Explorer, two query tabs and a results grid](docs/images/query-tabs-workbench.png)
+![Varia with Object Explorer and two side-by-side SQL editors, each showing its own results grid](docs/images/query-tabs-workbench.png)
 
 > Varia is under active development. See the [changelog](CHANGELOG.md) for what is new.
 
@@ -14,9 +14,9 @@ database management tools in one app, with SSMS's features and keys and a modern
 
 - **Query editor**: Monaco-based T-SQL editor with IntelliSense, Go To Definition (F12) and Peek (Ctrl+hover, Alt+F12), `GO`
   batches, and a separate session per query tab.
-- **Results**: in-memory sort, filter, search, highlight, transpose, pivot, column profiles and result comparison, with
-  no re-query. Results show as tabs or stacked, can be [named](docs/named-result-sets-scope.md) from the query text, and
-  export to CSV, tab-delimited text or JSON.
+- **Results** stay with each query, below the editor or to its right. Sort, filter, search, highlight, transpose,
+  pivot, profile and compare in-memory results without running the query again. View [named results](docs/named-result-sets-scope.md)
+  as tabs or stacked and export to CSV, tab-delimited text, JSON or Excel.
 - **Execution plans**: estimated, actual and live plans on a GPU canvas, plan history and side-by-side comparison, plus
   Client Statistics.
 - **Object Explorer**: browse servers and databases, Search Objects, View Dependencies, Script As, Table Designer,
@@ -70,7 +70,7 @@ checks GitHub for updates and installs them on restart (macOS and Linux `.deb` i
 
 1. Click **Connect**, enter a server, and pick an authentication method.
 2. Open a new query (**Ctrl+N**), write T-SQL and press **F5**. If text is selected, only the selection runs.
-3. Explore results and messages below the editor, or browse and script objects in Object Explorer.
+3. Explore the query's results and messages. Press **F6** to switch focus between the editor and its output.
 
 Press **F1** for the command palette, and see **Help › Getting Started** for offline guides. The
 [command reference](docs/commands.md) lists every command and shortcut.
@@ -81,8 +81,8 @@ self-signed certificate. Windows authentication on Linux and macOS needs the sys
 
 ## Not yet available
 
-SQLCMD mode, Results to Text and Results to File (grid results can be exported to CSV, tab-delimited text or JSON; native
-`.xlsx` export is not yet supported), table data editing (Edit Top 200 Rows), Import/Export Data, the Generate Scripts
+SQLCMD mode, Results to Text and Results to File (you can [export grid results](docs/results-tools.md)),
+table data editing (Edit Top 200 Rows), Import/Export Data, the Generate Scripts
 wizard, IntelliSense for Entra connections, backup, and database user and role dialogs (logins are supported). A few SQL
 Server Agent pages, such as multi-server targets and job categories, are still to come
 ([parity with SSMS](docs/sql-server-agent.md#parity-with-ssms)).
@@ -95,6 +95,12 @@ Prerequisites: Node.js 24+ and the .NET 11 SDK (version pinned in `global.json`)
 npm ci
 npm run dev        # build the backend and start Electron with hot reload
 ```
+
+Each checkout gets its own `npm run dev` profile under `Varia-dev/<checkout hash>` in local application data
+(`%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux).
+It holds settings, connections, saved password ciphertext, query recovery files, browser storage and the search
+index. Keep it private. The development server uses a fixed port per checkout. If the port is busy, free it
+before restarting. The installed app and `npm start` use the regular profile.
 
 ```sh
 npm run build && npm start   # production build, no dev server
@@ -137,7 +143,7 @@ through a small preload API that main verifies, and query results stay in backen
 
 | Area | Docs |
 | --- | --- |
-| Editor | [Language services](docs/language-services.md), [commands](docs/commands.md), [gestures](docs/gestures.md), [editor groups](docs/editor-groups.md), [hot exit](docs/hot-exit.md), [popout windows](docs/popout-windows.md), [multi-server and Cross-Engine queries](docs/multi-server-query.md), [BigQuery](docs/bigquery.md) |
+| Editor | [Language services](docs/language-services.md), [commands](docs/commands.md), [gestures](docs/gestures.md), [editor groups](docs/editor-groups.md), [query history](docs/query-history.md), [hot exit](docs/hot-exit.md), [popout windows](docs/popout-windows.md), [multi-server and Cross-Engine queries](docs/multi-server-query.md), [BigQuery](docs/bigquery.md) |
 | Results | [Result grid tools](docs/results-tools.md), [named results](docs/named-result-sets-scope.md), [execution plans](docs/execution-plans.md) |
 | Objects | [Object Explorer](docs/object-explorer.md), [connections](docs/connections-explorer.md), [object actions](docs/object-actions.md), [Search Objects](docs/object-search.md), [scripting](docs/scripting.md), [Table Designer](docs/table-designer.md) |
 | Monitoring | [Activity Monitor](docs/activity-monitor.md), [live data](docs/live.md), [Integration Services](docs/integration-services.md), [SSIS Studio](docs/ssis-studio.md), [SQL Server Agent](docs/sql-server-agent.md) |

@@ -83,6 +83,23 @@ describe('the grid\'s seams', () => {
     rebuilt.view.dispose()
   })
 
+  it('limits row slots to the result during a transiently oversized popout layout', async () => {
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    let height = 4463
+    Object.defineProperties(scroller, { clientHeight: { get: () => height }, clientWidth: { value: 419 }, offsetWidth: { value: 419 } })
+    const grid = mount({ rows: 50, columns: 8, on: { root, scroller } })
+    try {
+      // One extra slot keeps an offscreen active row accessible.
+      expect(scroller.querySelectorAll('.rg-row').length).toBeLessThanOrEqual(51)
+      await grid.frame()
+      expect(grid.cellAt(49, 0)?.textContent).toBe('49:0')
+      height = 267
+      await grid.frame()
+      expect(grid.cellAt(0, 0)?.textContent).toBe('0:0')
+      expect(scroller.querySelectorAll('.rg-row').length).toBeLessThan(51)
+    } finally { grid.view.dispose(); root.remove() }
+  })
+
   it('restores the bottom right pixel after both scrollbars reclaim space on remount', async () => {
     const root = document.createElement('div'), scroller = document.createElement('div')
     // The browser reserves each scrollbar only once the spacer overflows on that axis.

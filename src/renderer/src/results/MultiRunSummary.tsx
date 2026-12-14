@@ -111,7 +111,7 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
   /** Jumps to the given server's first result set. */
   readonly onSelectTarget?: (targetKey: string) => void
 }) {
-  const { results, panes, queries, documents, settings } = useWorkbench()
+  const { results, output, queries, documents, settings } = useWorkbench()
   const prices = useServiceSnapshot(settings).values['queryExecution.bigQuery.showCost'] !== 'bytes'
   const now = useTicker(tab.status === 'running')
   const subscribe = useCallback((listener: () => void) => {
@@ -157,8 +157,7 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
     if (entryKey) results.focusEntry(tabId, entryKey)
   }
   const jumpToMessages = () => {
-    results.setView(tabId, 'messages')
-    panes.select('messages')
+    output.reveal(tabId, 'messages')
   }
   const jumpToLine = (target: MultiTargetLiveState) => {
     if (target.errorLine === undefined) return

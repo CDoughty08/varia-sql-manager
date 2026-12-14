@@ -113,17 +113,22 @@ export function queryContribution(
           if (connectsFirst(tab.id)) events.emit({ type: 'query.connectRequested', tabId: tab.id, mode: 'statement' })
           return
         }
-        statementPreview?.clear()
         if (!statementPreview) {
-          return queries.execute(tab.id)
+          notifications?.notify({ severity: 'error', message: 'Statement resolution is unavailable.' })
+          return
         }
+        statementPreview.clear()
+        const version = queries.executionVersion(tab.id)
         const choice = await statementPreview.resolveForExecution(tab.id)
-        if (!executesAttached(tab.id)) return
+        if (choice.kind === 'cancelled' || (documents.get(tab.id) && queries.executionVersion(tab.id) !== version)) return
+        const status = choice.kind === 'statement' || choice.kind === 'selection' ? choice.status() : undefined
+        if (status === 'superseded') return
+        if (choice.kind === 'stale' || status === 'stale' || !executesAttached(tab.id)) {
+          notifications?.notify({ severity: 'info', message: 'Execute Current Statement was cancelled because the query, target or statement settings changed. Review the query and run it again.' })
+          return
+        }
         if (choice.kind === 'selection') {
           return queries.execute(tab.id)
-        }
-        if (choice.kind === 'cancelled') {
-          return
         }
         if (choice.kind === 'error') {
           notifications?.notify({ severity: 'error', message: choice.message })
@@ -207,7 +212,7 @@ export function queryContribution(
         const tab = targetTab(args?.tabId)
         if (!tab || !isQueryDocument(tab) || tab.multiMode || !tab.connectionId) return
         const error = await queries.resetBigQueryDefaults(tab.id)
-        if (error) queries.addSessionMessage(tab.id, `The session's default project and dataset were not reset: ${error}`, 'error')
+        if (error) queries.addSessionMessage(tab.id, `The session's default project and dataset were not reset: ${error}`, 'error', true)
       }
     }),
     commands.register('query.includeClientStatistics', {
@@ -216,7 +221,6 @@ export function queryContribution(
         const tab = targetTab(args?.tabId)
         if (tab && isQueryDocument(tab) && !tab.multiMode) {
           documents.update(tab.id, { includeClientStatistics: !tab.includeClientStatistics })
-          if (!tab.includeClientStatistics) void commands.execute('window.statistics', undefined, 'toolbar')
         }
       }
     }),
@@ -266,11 +270,11 @@ export function queryContribution(
         ariaLabel: 'Change Connection', placeholder: 'Select a server for this query', noun: 'servers', activeId: tab.connectionId ?? '',
         items: [{ id: '', label: 'Disconnected', icon: 'debug-disconnect' }, ...serverItems(connections.live())],
         // The query may have started running while the picker was open.
-        onDidAccept: item => queries.isRunning(tabId) ? undefined : targets.changeConnection(tabId, item.id || undefined)
+        onDidAccept: item => queries.isRunning(tabId) ? undefined : targets.changeConnection(tabId, item.id || undefined, true)
       })
     } }),
     // Ends the query's session first, as Change Connection… → Disconnected does.
-    commands.register('query.disconnect', { run: async () => { const tab = documents.active; if (tab && !queries.isRunning(tab.id)) await targets.changeConnection(tab.id, undefined) } }),
+    commands.register('query.disconnect', { run: async () => { const tab = documents.active; if (tab && !queries.isRunning(tab.id)) await targets.changeConnection(tab.id, undefined, true) } }),
     commands.register('query.disconnectAll', { run: () => targets.disconnectAll() }),
     commands.register('query.changeDatabase', { run: () => {
       const tab = documents.active, connectionId = tab?.connectionId

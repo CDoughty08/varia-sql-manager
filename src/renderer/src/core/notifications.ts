@@ -26,6 +26,8 @@ export interface ToastInput {
   readonly autoHide?: boolean
   /** Invoked once when the toast is removed via dismiss, dismissByKey (unless silent), or clear (never on key replacement). */
   readonly onDismiss?: () => void
+  /** Observe the actual card while it is mounted in the toast stack. */
+  readonly onMount?: (element: HTMLElement) => (() => void) | undefined
 }
 export interface Toast extends ToastInput { readonly id: number }
 export interface NotificationSnapshot {
