@@ -579,4 +579,38 @@ internal sealed partial class SqlService
         var (ticked, nullsTicked) = built.Ticks;
         return new ResultsDistinctResult(built.SnapshotId, built.Rows, built.Complete, built.Nulls, built.Distinct, built.Approximate, ticked, nullsTicked);
     }
+
+    /// <summary>bigquery.copyToTable (docs/bigquery.md): copies an unexpired query result destination table to a named
+    /// BigQuery table via a free copy job. Resolves windowed results from store.Find without reading stored pages.</summary>
+    private Task<BigQueryCopyToTableResult> BigQueryCopyToTableAsync(BigQueryCopyToTableArgs args, CancellationToken token)
+    {
+        BigQueryService.CheckCopyArgs(args);
+        var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        TableReference? sourceTable = null;
+        string? sourceLocation = args.Location;
+        if (args.ResultId is { } copyResultId)
+        {
+            var set = store.Find(copyResultId) ?? throw Unavailable(copyResultId);
+            if (set.Remote is not { Source: BigQueryWindow window })
+                throw new RequestException("INVALID_PARAMS", "Only a windowed BigQuery result can be copied by resultId.");
+            if (window.Connection != connection)
+                throw new RequestException("INVALID_PARAMS", "The result is not this connection's.");
+            sourceTable = window.Table;
+            sourceLocation = window.Location;
+        }
+        return bigQuery.CopyToTableAsync(connection, sourceTable, sourceLocation, args, token);
+    }
+
+    /// <summary>bigquery.windowedProfile (docs/bigquery.md): opt-in push-down column profiling (free dryRun estimate or
+    /// execution) over an unexpired windowed BigQuery result table.</summary>
+    private Task<BigQueryWindowedProfileResult> BigQueryWindowedProfileAsync(BigQueryWindowedProfileArgs args, CancellationToken token)
+    {
+        var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        var set = store.Find(args.ResultId) ?? throw Unavailable(args.ResultId);
+        if (set.Remote is not { Source: BigQueryWindow window })
+            throw new RequestException("INVALID_PARAMS", "Push-down column profiling is only available for windowed BigQuery results.");
+        if (window.Connection != connection)
+            throw new RequestException("INVALID_PARAMS", "The result is not this connection's.");
+        return bigQuery.WindowedProfileAsync(connection, window.Table, window.Location, window.Plan.Fields, window.TotalRows, args, token);
+    }
 }

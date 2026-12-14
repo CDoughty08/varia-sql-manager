@@ -275,6 +275,8 @@ if (args is ["--bigquery-checks"])
     await MultiQueryBigQueryChecks.RunAsync(Collect);
     await BigQueryResultNameChecks.RunAsync(Collect);
     await BigQueryParameterChecks.RunAsync(Collect);
+    await BigQueryPlanChecks.RunAsync(Collect);
+    await BigQueryCopyChecks.RunAsync(Collect);
     GoogleSqlParserChecks.Run(Collect);
     await BigQueryFormatterChecks.RunAsync(Collect);
     foreach (var name in failed) Console.Error.WriteLine("FAIL: " + name);
@@ -1027,6 +1029,8 @@ if (liveGroup is null)
         ("BigQueryExplorer", () => BigQueryExplorerChecks.RunAsync(Check)),
         ("BigQueryIndex", () => BigQueryIndexChecks.RunAsync(Check)),
         ("BigQueryParameter", () => BigQueryParameterChecks.RunAsync(Check)),
+        ("BigQueryPlan", () => BigQueryPlanChecks.RunAsync(Check)),
+        ("BigQueryCopy", () => BigQueryCopyChecks.RunAsync(Check)),
         ("BigQueryJobHistory", () => BigQueryJobHistoryChecks.RunAsync(Check)),
         ("BigQueryResultName", () => BigQueryResultNameChecks.RunAsync(Check)),
         ("GoogleSqlParser", Sync(() => GoogleSqlParserChecks.Run(Check))),

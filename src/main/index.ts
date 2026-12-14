@@ -2192,8 +2192,12 @@ app.whenReady().then(async () => {
       // its filters name (the generation goes with it, so a restart refuses it). A remote estimate is checked the same way.
       const remote = method === 'results.remoteQuery' ? validated as RpcMethods['results.remoteQuery']['params'] : undefined
       const remoteEstimate = method === 'bigquery.dryRun' && 'remote' in (validated as object) ? (validated as { remote: RemoteDryRun }).remote : undefined
+      const ownedBigQueryResult = (method === 'bigquery.windowedProfile' || (method === 'bigquery.copyToTable' && typeof (validated as { resultId?: unknown }).resultId === 'number'))
+        ? validated as { resultId: number; generation: number }
+        : undefined
       const named = remote ?? remoteEstimate
       if (named && !remoteResultIds(named).every(id => results.owns(named.generation, id))) return failure(new BackendError('RESULT_UNAVAILABLE', sentences.resultUnavailable), 'Backend request failed.')
+      if (ownedBigQueryResult && !results.owns(ownedBigQueryResult.generation, ownedBigQueryResult.resultId)) return failure(new BackendError('RESULT_UNAVAILABLE', sentences.resultUnavailable), 'Backend request failed.')
       const baselineReq = baselineRequestFor(method, validated)
       if (baselineReq && !checkBaselineOwnership(results, baselineReq)) return failure(new BackendError('RESULT_UNAVAILABLE', sentences.resultUnavailable), 'Backend request failed.')
       // A re-attached BigQuery job (query.attach) is a query too: its events and summary go the same way.
@@ -2222,7 +2226,7 @@ app.whenReady().then(async () => {
           if (method === 'actions.execute') bindingMutation = connectionOpen?.beginBindingMutation(validated as RpcMethods['actions.execute']['params'])
           const mutationGeneration = bindingMutation ? backend.readyGeneration : undefined
           result = await backend.request(method as RpcMethod, prepared.params as never, { ...effectiveQueryId !== undefined ? { onEvent: (queryEvent: import('../shared/contracts').QueryEvent) => { jobs?.event(queryEvent); results.queryEvent(effectiveQueryId, queryEvent) } }
-            : load ? { onSent: load.sent, ...progress ? { onActionProgress: progress.event } : {}, ...indexing ? { onIndexProgress: indexing.event } : {} } : {}, ...bindingMutation ? { generation: mutationGeneration } : named ? { generation: named.generation } : baselineReq ? { generation: baselineReq.generation } : {} }).catch(error => {
+            : load ? { onSent: load.sent, ...progress ? { onActionProgress: progress.event } : {}, ...indexing ? { onIndexProgress: indexing.event } : {} } : {}, ...bindingMutation ? { generation: mutationGeneration } : named ? { generation: named.generation } : ownedBigQueryResult ? { generation: ownedBigQueryResult.generation } : baselineReq ? { generation: baselineReq.generation } : {} }).catch(error => {
             if (bindingMutation && error instanceof BackendError && error.code === 'RESULT_UNAVAILABLE') throw new BackendError('BACKEND_UNAVAILABLE', 'The SQL backend is not running.')
             throw error
           })

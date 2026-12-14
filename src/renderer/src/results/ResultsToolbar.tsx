@@ -549,6 +549,7 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const toolArgs = { ...closeArgs, outputEntry: tab && toolEntry(tab) }
   const canClose = useCommandEnabled('output.closeResults', closeArgs)
   const canExportExcel = useCommandEnabled('output.exportAllExcel', closeArgs)
+  const canSaveBqTable = useCommandEnabled('bigquery.saveResultsToTable', toolArgs)
   const excelStatus = results.canExportAllExcel(tabId)
   const exportExcelTitle = excelStatus.ok
     ? `Export all in-memory results to Excel (.xlsx)…${excelStatus.windowed > 0 ? ` (${excelStatus.windowed} windowed BigQuery ${excelStatus.windowed === 1 ? 'result' : 'results'} skipped)` : ''}`
@@ -702,6 +703,8 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     </div>
     <span className="results-divider results-show" aria-hidden="true" />
     <div className="results-segments" role="group" aria-label="Results">
+      {canSaveBqTable && <button type="button" className="results-icon-toggle results-export" aria-label="Save Results to BigQuery Table" tabIndex={-1}
+        title="Save Results to BigQuery Table… (zero-requery free copy job)" onClick={() => void commands.execute('bigquery.saveResultsToTable', toolArgs, 'toolbar')}><Icon name="save-as" /></button>}
       <button type="button" className="results-icon-toggle results-export" aria-label="Export All Results to Excel" tabIndex={-1} disabled={!canExportExcel}
         title={exportExcelTitle} onClick={() => void commands.execute('output.exportAllExcel', closeArgs, 'toolbar')}><Icon name="export" /></button>
       <button type="button" className="results-icon-toggle results-layout" aria-label="Tabs" aria-pressed={tabs} tabIndex={-1}

@@ -51,7 +51,7 @@ const baseName = (name: string) => name.replace(/\.[^.]*$/, '') || 'Results'
  * view's grid (view `live`) is the same grid with a live source, and a local grid (LocalGrid: a Peek list, a Properties
  * table) the same grid over rows the renderer holds: the commands either takes act through its `LiveOutput`.
  */
-export function outputContribution({ commands, results, queries, menuTargets, documents, settings, resultsSearch, output, editorGroups }: Pick<Workbench, 'commands' | 'results' | 'queries' | 'menuTargets' | 'documents' | 'settings' | 'resultsSearch' | 'output'> & Partial<Pick<Workbench, 'editorGroups'>>, api: Pick<VariaApi, 'writeClipboardText'>): Disposable {
+export function outputContribution({ commands, results, queries, menuTargets, documents, settings, resultsSearch, output, editorGroups, connections, bigQuerySaveTable }: Pick<Workbench, 'commands' | 'results' | 'queries' | 'menuTargets' | 'documents' | 'settings' | 'resultsSearch' | 'output'> & Partial<Pick<Workbench, 'editorGroups' | 'connections' | 'bigQuerySaveTable'>>, api: Pick<VariaApi, 'writeClipboardText'>): Disposable {
   // The setting changes once main has saved it, so a second toggle meanwhile toggles the layout still being saved: two quick
   // presses cancel out, as SettingsService.toggle's do.
   let layoutTarget: 'stacked' | 'tabs' | undefined
@@ -82,7 +82,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   const tabDialectOf = (tabId: string | undefined): SqlDialect => {
     const doc = tabId ? documents.get(tabId) : undefined
     if (!doc) return 'sqlserver'
-    if (doc.kind === 'bigQueryProperties' || doc.kind === 'bigQueryJobs') return 'bigquery'
+    if (doc.kind === 'bigQueryProperties' || doc.kind === 'bigQueryJobs' || doc.kind === 'bigQueryPlan') return 'bigquery'
     return documentProvider(doc) === 'bigquery' ? 'bigquery' : 'sqlserver'
   }
   const entryDialectOf = (tabId: string, set: ResultSetEntry): SqlDialect => {
@@ -713,7 +713,44 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         if (showResults(run.tabId, run.tab.queryId)) pickerRequests.request(run.tabId, undefined, focusResults(run.tabId))
       }
     }),
-    commands.register('output.toggleRowSize', { run: () => settings.toggle('queryResults.grid.rowSize') })
+    commands.register('output.toggleRowSize', { run: () => settings.toggle('queryResults.grid.rowSize') }),
+    commands.register('bigquery.saveResultsToTable', {
+      when: args => {
+        if (!bigQuerySaveTable || !connections) return false
+        const tabId = args?.tabId ?? documents.getSnapshot().activeId
+        const doc = tabId ? documents.get(tabId) : undefined
+        const tab = tabId ? results.getSnapshot()[tabId] : undefined
+        if (!doc?.connectionId || !tab || tab.status === 'running' || tab.status === 'closed') return false
+        if (!connections.isLiveBigQuery(doc.connectionId)) return false
+        const entry = tab.sets.find(s => s.key === args?.outputEntry?.key) ?? results.focusedEntry(tabId) ?? tab.sets[0]
+        const isRemote = entry?.handle.getSnapshot().residence === 'remote'
+        return isRemote || !!tab.summary?.job?.jobId
+      },
+      run: args => {
+        if (!bigQuerySaveTable || !connections) return
+        const tabId = args?.tabId ?? documents.getSnapshot().activeId
+        const doc = tabId ? documents.get(tabId) : undefined
+        const tab = tabId ? results.getSnapshot()[tabId] : undefined
+        if (!doc?.connectionId || !tab) return
+        const conn = connections.get(doc.connectionId)
+        if (!conn || !connections.isLiveBigQuery(doc.connectionId)) return
+        const entry = tab.sets.find(s => s.key === args?.outputEntry?.key) ?? results.focusedEntry(tabId) ?? tab.sets[0]
+        const snap = entry?.handle.getSnapshot()
+        const isRemote = snap?.residence === 'remote'
+        const job = tab.summary?.job
+        if (!isRemote && !job?.jobId) return
+        bigQuerySaveTable.open({
+          connectionId: conn.id,
+          defaultProject: conn.options.provider === 'bigquery' ? conn.options.project : conn.server,
+          defaultDataset: doc.database || (conn.options.provider === 'bigquery' ? conn.options.dataset : undefined),
+          sourceLabel: entry ? `${doc.name} — Result ${entry.ordinal}` : doc.name,
+          environment: conn.environment,
+          ...isRemote && entry
+            ? { resultId: entry.descriptor.resultId, generation: entry.descriptor.generation }
+            : { jobId: job!.jobId, ...job!.location ? { location: job!.location } : {} }
+        })
+      }
+    })
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }
 }

@@ -1,0 +1,461 @@
+// Interactive BigQuery Query Plan viewer: Pixi Stage DAG canvas + docked ChartView Slot Timeline + right-hand steps[]
+// inspector + multi-statement SCRIPT child-job switcher. Used in both Query Output ("Execution plan" tab) and Job History.
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { formatBytes, formatSlotTime } from '../../../shared/bigquery/cost'
+import {
+  formatPlanCount, formatPlanMs, stageBadges, stagePhaseShares,
+  type BigQueryJobPlan, type BigQueryPlanStage, type BigQueryTimelineSample
+} from '../../../shared/bigquery/plan'
+import type { VariaApi } from '../../../shared/contracts'
+import { chartCategorical } from '../../../shared/theme/charts'
+import { resolveBuiltin } from '../../../shared/theme/resolve'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
+import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
+import InlineError from '../kit/InlineError'
+import { ChartView, type ChartSeries } from '../live/ChartView'
+import { BigQueryPlanCanvas, bigQueryPlanCanvasColors, type BigQueryPlanCanvasColors } from './BigQueryPlanCanvas'
+import { buildTimelineRing, layoutBigQueryPlan } from './BigQueryPlanLayout'
+
+export interface BigQueryPlanViewerProps {
+  readonly connectionId?: string
+  readonly jobId: string
+  readonly location?: string
+  readonly allUsers?: boolean
+  /** Optional preloaded plan (used by tests/snapshots or cached callers). */
+  readonly initialPlan?: BigQueryJobPlan
+  /** Optional API override for tests; defaults to window.varia. */
+  readonly api?: Pick<VariaApi, 'bigQueryJobPlan'>
+}
+
+const fallbackColors: BigQueryPlanCanvasColors = bigQueryPlanCanvasColors(resolveBuiltin('dark').colors)
+const fallbackPalette = resolveBuiltin('dark').colors
+
+class ZoomStore {
+  private scale = 1
+  private readonly listeners = new Set<() => void>()
+  readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+  readonly getSnapshot = () => this.scale
+  set(scale: number): void {
+    if (this.scale === scale) return
+    this.scale = scale
+    for (const listener of this.listeners) listener()
+  }
+}
+
+const ZoomButton = memo(function ZoomButton({ store, disabled, onReset }: {
+  readonly store: ZoomStore
+  readonly disabled: boolean
+  readonly onReset: () => void
+}) {
+  const scale = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  const pct = scale * 100
+  const label = pct > 0 && pct < 1 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`
+  return <button type="button" className="bq-plan-zoom-btn" aria-label="Reset zoom to 100%" title="Reset zoom to 100%" disabled={disabled} onClick={onReset}>{label}</button>
+})
+
+const timelineSeries: readonly ChartSeries[] = [
+  { index: 0, label: 'Active units', color: chartCategorical[0], style: 'area' },
+  { index: 1, label: 'Pending units', color: chartCategorical[2], style: 'line' },
+  { index: 2, label: 'Completed units', color: chartCategorical[1], style: 'line' }
+]
+
+/** Docked ChartView Slot Timeline rendering BigQuery's timeline[] samples over elapsed time. */
+function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readonly BigQueryTimelineSample[]; readonly totalSlotMs?: number }) {
+  const workbench = useOptionalWorkbench()
+  const themeService = workbench?.theme
+  const rootRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [collapsed, setCollapsed] = useState(false)
+
+  const built = useMemo(() => buildTimelineRing(timeline), [timeline])
+  const [palette, setPalette] = useState(() => themeService?.getSnapshot?.().active.colors ?? fallbackPalette)
+  useEffect(() => {
+    if (!themeService?.subscribe || !themeService?.getSnapshot) return
+    const sync = () => setPalette(themeService.getSnapshot().active.colors)
+    sync()
+    return themeService.subscribe(sync)
+  }, [themeService])
+
+  useEffect(() => {
+    if (collapsed || !timeline.length || !rootRef.current || !canvasRef.current) return
+    const view = new ChartView({
+      canvas: canvasRef.current,
+      root: rootRef.current,
+      ring: () => built.ring,
+      title: 'BigQuery Slot Timeline',
+      series: timelineSeries,
+      scale: { unit: 'count', min: 0, max: 'auto' },
+      window: { spanMs: built.spanMs, end: built.endMs },
+      colors: palette,
+      current: false,
+      labels: 'axes',
+      surface: 'panel.background'
+    })
+    view.invalidate()
+    return () => view.dispose()
+  }, [collapsed, timeline.length, built, palette])
+
+  if (!timeline.length) return null
+
+  return <section className="bq-plan-timeline" aria-label="Slot timeline" data-collapsed={collapsed || undefined}>
+    <div className="bq-plan-timeline-head">
+      <button type="button" className="bq-plan-timeline-toggle" aria-expanded={!collapsed} onClick={() => setCollapsed(v => !v)}>
+        <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
+        <strong>Slot Timeline</strong>
+      </button>
+      <div className="bq-plan-timeline-stats">
+        <span>Peak active: <strong>{formatPlanCount(built.peakActive)}</strong></span>
+        <span>Peak pending: <strong>{formatPlanCount(built.peakPending)}</strong></span>
+        <span>Completed: <strong>{formatPlanCount(built.maxCompleted)}</strong></span>
+        <span>Slot time: <strong>{formatSlotTime(totalSlotMs ?? built.maxSlotMs)}</strong></span>
+        <span>Elapsed: <strong>{formatPlanMs(built.spanMs)}</strong></span>
+      </div>
+    </div>
+    {!collapsed && <div className="bq-plan-timeline-chart" ref={rootRef}>
+      <canvas ref={canvasRef} className="bq-plan-timeline-canvas" aria-label="Slot timeline chart" />
+    </div>}
+  </section>
+}
+
+/** Right-hand steps[] & timing inspector for the selected BigQuery stage. */
+function StageInspector({ stage, stageMap, onJumpStage }: {
+  readonly stage: BigQueryPlanStage | undefined
+  readonly stageMap: ReadonlyMap<string, BigQueryPlanStage>
+  readonly onJumpStage: (stageId: string) => void
+}) {
+  if (!stage) {
+    return <aside className="bq-plan-inspector" aria-label="Stage inspector">
+      <div className="bq-plan-inspector-empty">Select a stage on the canvas to inspect its timing, shuffle, and steps.</div>
+    </aside>
+  }
+
+  const badges = stageBadges(stage)
+  const shares = stagePhaseShares(stage)
+  const pct = (value?: number) => value === undefined ? '—' : `${Math.round(value * 100)}%`
+  const timingRows: readonly [string, number | undefined, number | undefined, number | undefined, number | undefined, string][] = [
+    ['Wait', stage.waitMsAvg, stage.waitMsMax, stage.waitRatioAvg, stage.waitRatioMax, 'wait'],
+    ['Read', stage.readMsAvg, stage.readMsMax, stage.readRatioAvg, stage.readRatioMax, 'read'],
+    ['Compute', stage.computeMsAvg, stage.computeMsMax, stage.computeRatioAvg, stage.computeRatioMax, 'compute'],
+    ['Write', stage.writeMsAvg, stage.writeMsMax, stage.writeRatioAvg, stage.writeRatioMax, 'write']
+  ]
+
+  return <aside className="bq-plan-inspector" aria-label="Stage inspector">
+    <div className="bq-plan-inspector-head">
+      <strong>{stage.name}</strong>
+      {stage.status && <span className="bq-plan-status-tag">{stage.status}</span>}
+    </div>
+    <div className="bq-plan-inspector-body">
+      {badges.length > 0 && <div className="bq-plan-badges" role="list" aria-label="Stage diagnostics">
+        {badges.map(badge => <div key={badge.kind} className={`bq-plan-badge bq-plan-badge-${badge.kind}`} role="listitem" title={badge.detail}>
+          <strong>{badge.label}</strong>
+          <span>{badge.detail}</span>
+        </div>)}
+      </div>}
+
+      <div className="bq-plan-section">
+        <h4>Metrics</h4>
+        <dl className="bq-plan-facts">
+          <div><dt>Slot time</dt><dd>{stage.slotMs !== undefined ? formatSlotTime(stage.slotMs) : '—'}</dd></div>
+          <div><dt>Records read</dt><dd>{formatPlanCount(stage.recordsRead)}</dd></div>
+          <div><dt>Records written</dt><dd>{formatPlanCount(stage.recordsWritten)}</dd></div>
+          <div><dt>Shuffle output</dt><dd>{stage.shuffleOutputBytes !== undefined ? formatBytes(stage.shuffleOutputBytes) : '—'}</dd></div>
+          <div><dt>Shuffle spilled</dt><dd data-spilled={(stage.shuffleOutputBytesSpilled ?? 0) > 0 || undefined}>{stage.shuffleOutputBytesSpilled !== undefined ? formatBytes(stage.shuffleOutputBytesSpilled) : '0 B'}</dd></div>
+          <div><dt>Parallel inputs</dt><dd>{stage.completedParallelInputs !== undefined && stage.parallelInputs !== undefined ? `${stage.completedParallelInputs} / ${stage.parallelInputs}` : stage.parallelInputs ?? '—'}</dd></div>
+        </dl>
+      </div>
+
+      {shares.hasData && <div className="bq-plan-section">
+        <h4>Phase Breakdown</h4>
+        <div className="bq-plan-phase-bar" aria-hidden="true">
+          {shares.wait > 0 && <i className="phase-wait" style={{ width: `${shares.wait * 100}%` }} />}
+          {shares.read > 0 && <i className="phase-read" style={{ width: `${shares.read * 100}%` }} />}
+          {shares.compute > 0 && <i className="phase-compute" style={{ width: `${shares.compute * 100}%` }} />}
+          {shares.write > 0 && <i className="phase-write" style={{ width: `${shares.write * 100}%` }} />}
+        </div>
+        <table className="bq-plan-timing-table">
+          <thead>
+            <tr><th>Phase</th><th>Avg</th><th>Max</th><th>Ratio (Avg/Max)</th></tr>
+          </thead>
+          <tbody>
+            {timingRows.map(([label, avgMs, maxMs, rAvg, rMax, cls]) => (
+              <tr key={label}>
+                <td><span className={`bq-phase-dot phase-${cls}`} />{label}</td>
+                <td>{formatPlanMs(avgMs)}</td>
+                <td>{formatPlanMs(maxMs)}</td>
+                <td>{pct(rAvg)} / {pct(rMax)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>}
+
+      {stage.inputStages.length > 0 && <div className="bq-plan-section">
+        <h4>Input Stages</h4>
+        <div className="bq-plan-input-chips">
+          {stage.inputStages.map(inputId => {
+            const target = stageMap.get(inputId)
+            return <button key={inputId} type="button" className="bq-plan-input-chip" onClick={() => onJumpStage(inputId)}>
+              {target ? target.name : `Stage ${inputId}`}
+            </button>
+          })}
+        </div>
+      </div>}
+
+      <div className="bq-plan-section">
+        <h4>Steps ({stage.steps.length}{stage.stepsTruncated ? '+' : ''})</h4>
+        {stage.steps.length === 0 ? <p className="bq-plan-muted">No steps reported for this stage.</p> : (
+          <ol className="bq-plan-steps">
+            {stage.steps.map((step, idx) => (
+              <li key={`${step.kind}-${idx}`} className="bq-plan-step">
+                <div className="bq-plan-step-kind">{step.kind}</div>
+                {step.substeps.length > 0 && <ul className="bq-plan-substeps">
+                  {step.substeps.map((sub, sIdx) => <li key={sIdx}><code>{sub}</code></li>)}
+                </ul>}
+                {step.substepsTruncated && <div className="bq-plan-muted">Additional substeps truncated.</div>}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    </div>
+  </aside>
+}
+
+export default function BigQueryPlanViewer({ connectionId, jobId, location, allUsers, initialPlan, api: apiOverride }: BigQueryPlanViewerProps) {
+  const workbench = useOptionalWorkbench()
+  const api = apiOverride ?? (typeof window !== 'undefined' ? window.varia : undefined)
+  const themeService = workbench?.theme
+
+  const [activeJob, setActiveJob] = useState<{ readonly jobId: string; readonly location?: string }>({ jobId, location })
+  const [parentScriptPlan, setParentScriptPlan] = useState<BigQueryJobPlan | undefined>(undefined)
+  const [plan, setPlan] = useState<BigQueryJobPlan | undefined>(initialPlan)
+  const [loading, setLoading] = useState(!initialPlan)
+  const [error, setError] = useState<string | undefined>(undefined)
+  const [reloadSeq, setReloadSeq] = useState(0)
+  const [selectedStageId, setSelectedStageId] = useState<string>(() => initialPlan?.stages[0]?.id ?? '')
+  const [webglFailed, setWebglFailed] = useState(false)
+
+  // Reset active job when root jobId prop changes.
+  useEffect(() => {
+    setActiveJob({ jobId, location })
+    setParentScriptPlan(undefined)
+    if (initialPlan) {
+      setPlan(initialPlan)
+      setLoading(false)
+      setError(undefined)
+      setSelectedStageId(initialPlan.stages[0]?.id ?? '')
+    }
+  }, [jobId, location, initialPlan])
+
+  // Fetch on-demand query plan via bigquery.jobs.plan.
+  useEffect(() => {
+    if (initialPlan && activeJob.jobId === jobId && reloadSeq === 0) return
+    if (!connectionId || !api?.bigQueryJobPlan) {
+      setLoading(false)
+      setError('Connect to BigQuery to load this job\'s execution plan.')
+      return
+    }
+    let cancelled = false
+    setLoading(true)
+    setError(undefined)
+    void api.bigQueryJobPlan({
+      connectionId,
+      jobId: activeJob.jobId,
+      ...activeJob.location ? { location: activeJob.location } : {},
+      ...allUsers ? { allUsers: true } : {}
+    }).then(res => {
+      if (cancelled) return
+      setLoading(false)
+      if (!res.ok) {
+        setError(res.error)
+        return
+      }
+      setPlan(res.value)
+      if (activeJob.jobId === jobId && res.value.childJobs && res.value.childJobs.length > 0) {
+        setParentScriptPlan(res.value)
+      }
+      setSelectedStageId(current => res.value.stages.some(s => s.id === current) ? current : (res.value.stages[0]?.id ?? ''))
+    }, (err: unknown) => {
+      if (cancelled) return
+      setLoading(false)
+      setError(err instanceof Error ? err.message : 'Failed to load BigQuery query plan.')
+    })
+    return () => { cancelled = true }
+  }, [api, connectionId, activeJob.jobId, activeJob.location, allUsers, initialPlan, jobId, reloadSeq])
+
+  const [canvasColors, setCanvasColors] = useState<BigQueryPlanCanvasColors>(() =>
+    themeService?.getSnapshot ? bigQueryPlanCanvasColors(themeService.getSnapshot().active.colors) : fallbackColors
+  )
+  useEffect(() => {
+    if (!themeService?.subscribe || !themeService?.getSnapshot) return
+    const sync = () => setCanvasColors(bigQueryPlanCanvasColors(themeService.getSnapshot().active.colors))
+    sync()
+    return themeService.subscribe(sync)
+  }, [themeService])
+
+  const stages = plan?.stages ?? []
+  const layout = useMemo(() => layoutBigQueryPlan(stages), [stages])
+  const stageMap = useMemo(() => new Map(stages.map(s => [s.id, s])), [stages])
+  const selectedStage = stageMap.get(selectedStageId) ?? stages[0]
+
+  const zoomStoreRef = useRef<ZoomStore | null>(null)
+  if (!zoomStoreRef.current) zoomStoreRef.current = new ZoomStore()
+  const zoomStore = zoomStoreRef.current
+
+  const canvasHostRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<BigQueryPlanCanvas | null>(null)
+  const layoutRef = useRef(layout)
+  const colorsRef = useRef(canvasColors)
+  const selectedRef = useRef(selectedStageId)
+  layoutRef.current = layout
+  colorsRef.current = canvasColors
+  selectedRef.current = selectedStageId
+
+  useEffect(() => {
+    const root = canvasHostRef.current
+    if (!root || webglFailed || stages.length === 0) return
+    const canvas = new BigQueryPlanCanvas({
+      root,
+      layout: layoutRef.current,
+      colors: colorsRef.current,
+      selectedId: selectedRef.current,
+      select: id => setSelectedStageId(id),
+      cameraChanged: cam => zoomStore.set(cam.scale),
+      failed: () => setWebglFailed(true)
+    })
+    canvasRef.current = canvas
+    return () => {
+      canvas.dispose()
+      if (canvasRef.current === canvas) canvasRef.current = null
+    }
+  }, [webglFailed, stages.length === 0, zoomStore])
+
+  useEffect(() => {
+    canvasRef.current?.setLayout(layout, selectedRef.current)
+  }, [layout])
+
+  useEffect(() => {
+    canvasRef.current?.setColors(canvasColors)
+  }, [canvasColors])
+
+  useEffect(() => {
+    if (selectedStageId) canvasRef.current?.select(selectedStageId, false)
+  }, [selectedStageId])
+
+  const jumpToStage = useCallback((id: string) => {
+    setSelectedStageId(id)
+    canvasRef.current?.select(id, true)
+  }, [])
+
+  const childJobs = parentScriptPlan?.childJobs ?? plan?.childJobs ?? []
+
+  return <div className="bq-plan-viewer" data-testid="bq-plan-viewer">
+    <div className="bq-plan-toolbar" role="toolbar" aria-label="BigQuery query plan toolbar">
+      <div className="bq-plan-summary">
+        <span className="bq-plan-job-id" title={activeJob.jobId}>{plan?.statementType ?? 'QUERY'} · <code>{activeJob.jobId}</code></span>
+        {plan?.totalSlotMs !== undefined && <span className="bq-plan-metric">Slot time: <strong>{formatSlotTime(plan.totalSlotMs)}</strong></span>}
+        {plan?.totalBytesProcessed !== undefined && <span className="bq-plan-metric">Processed: <strong>{formatBytes(plan.totalBytesProcessed)}</strong></span>}
+        {plan?.cacheHit && <span className="bq-plan-pill bq-plan-pill-cache">Cache hit</span>}
+        {plan?.stagesTruncated && <span className="bq-plan-pill bq-plan-pill-warn">Stages truncated</span>}
+      </div>
+
+      {childJobs.length > 0 && <label className="bq-plan-child-picker">
+        <span>Statement</span>
+        <select
+          aria-label="Select script child statement"
+          value={activeJob.jobId}
+          onChange={event => {
+            const nextId = event.target.value
+            if (nextId === jobId) {
+              setActiveJob({ jobId, location })
+            } else {
+              const found = childJobs.find(c => c.jobId === nextId)
+              if (found) setActiveJob({ jobId: found.jobId, location: found.location ?? location })
+            }
+          }}>
+          <option value={jobId}>Script overview ({childJobs.length} statements)</option>
+          {childJobs.map((child, i) => (
+            <option key={child.jobId} value={child.jobId}>
+              {`${i + 1}. ${child.statement ?? 'STATEMENT'}${child.sql ? ` — ${child.sql.slice(0, 60)}` : ''}`}
+            </option>
+          ))}
+        </select>
+      </label>}
+
+      <div className="bq-plan-legend" aria-hidden="true">
+        <span><i className="bq-phase-dot phase-wait" />Wait</span>
+        <span><i className="bq-phase-dot phase-read" />Read</span>
+        <span><i className="bq-phase-dot phase-compute" />Compute</span>
+        <span><i className="bq-phase-dot phase-write" />Write</span>
+      </div>
+
+      <div className="bq-plan-controls">
+        <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={!stages.length || webglFailed} onClick={() => canvasRef.current?.zoom(1 / 1.2)}><Icon name="zoom-out" /></button>
+        <ZoomButton store={zoomStore} disabled={!stages.length || webglFailed} onReset={() => canvasRef.current?.actualSize()} />
+        <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={!stages.length || webglFailed} onClick={() => canvasRef.current?.zoom(1.2)}><Icon name="zoom-in" /></button>
+        <button type="button" className="icon-button" aria-label="Fit plan to view" title="Fit to view" disabled={!stages.length || webglFailed} onClick={() => canvasRef.current?.fit()}><Icon name="screen-full" /></button>
+        <button type="button" className="icon-button" aria-label="Reload query plan" title="Reload query plan" onClick={() => setReloadSeq(n => n + 1)}><Icon name="refresh" /></button>
+      </div>
+    </div>
+
+    {loading ? (
+      <EmptyState icon="loading" title="Loading BigQuery execution plan…" detail={`Fetching stages and slot timeline for job ${activeJob.jobId}.`} />
+    ) : error ? (
+      <InlineError message={error} actions={[{ label: 'Retry', run: () => setReloadSeq(n => n + 1) }]} />
+    ) : stages.length === 0 ? (
+      childJobs.length > 0 ? (
+        <div className="bq-plan-script-chooser">
+          <h3>Multi-statement script ({childJobs.length} child jobs)</h3>
+          <p>BigQuery records execution stages on each child statement rather than the script envelope. Pick a statement below to inspect its Stage DAG and Slot Timeline.</p>
+          <ol className="bq-plan-child-list">
+            {childJobs.map((child, idx) => (
+              <li key={child.jobId}>
+                <button type="button" className="bq-plan-child-btn" onClick={() => setActiveJob({ jobId: child.jobId, location: child.location ?? location })}>
+                  <span className="bq-plan-child-num">{idx + 1}</span>
+                  <span className="bq-plan-child-stmt">{child.statement ?? 'STATEMENT'}</span>
+                  <span className="bq-plan-child-sql">{child.sql ?? child.jobId}</span>
+                  {child.slotMs !== undefined && <span className="bq-plan-child-meta">{formatSlotTime(child.slotMs)}</span>}
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ) : (
+        <EmptyState
+          icon="info"
+          title={plan?.cacheHit ? 'Served from BigQuery query cache' : 'No query execution stages available'}
+          detail={plan?.cacheHit
+            ? 'This query returned cached results and did not execute compute stages.'
+            : 'BigQuery did not report query plan stages for this job (for example, a DDL statement or an incomplete job).'}
+        />
+      )
+    ) : (
+      <div className="bq-plan-body">
+        <div className="bq-plan-main">
+          {webglFailed ? (
+            <div className="bq-plan-fallback" role="listbox" aria-label="Query plan stages">
+              {stages.map(stage => {
+                const badges = stageBadges(stage)
+                return <button key={stage.id} type="button" role="option" aria-selected={stage.id === selectedStage?.id}
+                  className={'bq-plan-fallback-card' + (stage.id === selectedStage?.id ? ' selected' : '')}
+                  onClick={() => setSelectedStageId(stage.id)}>
+                  <strong>{stage.name}</strong>
+                  <span>{stage.slotMs !== undefined ? formatSlotTime(stage.slotMs) : '—'}</span>
+                  {badges.length > 0 && <span className="bq-plan-fallback-badges">{badges.map(b => b.label).join(' · ')}</span>}
+                </button>
+              })}
+            </div>
+          ) : (
+            <div className="bq-plan-canvas-host" ref={canvasHostRef} role="region" aria-label="BigQuery query plan stage DAG" tabIndex={0} />
+          )}
+          <SlotTimelineDock timeline={plan?.timeline ?? []} totalSlotMs={plan?.totalSlotMs} />
+        </div>
+        <StageInspector stage={selectedStage} stageMap={stageMap} onJumpStage={jumpToStage} />
+      </div>
+    )}
+  </div>
+}

@@ -1030,6 +1030,28 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   `QUOTA`, `API_DISABLED`, `NOT_FOUND`, `TIMEOUT`, `CONNECTION_LOST`, else `SQL_ERROR`) and Retry; the rows already shown
   stay, marked stale.
 
+## Query Plan Stages & Slot Timeline
+
+- **On-demand plan fetch (`bigquery.jobs.plan`, metadata lane, free):** Reads a completed query job's `queryPlan` stages and `timeline` samples via `jobs.get` routed through `SendRawAsync` under the 8 MiB `BigQueryJobHistory.JobBytes` cap using the non-duplicated partial response mask `jobReference,status(state,errorResult),statistics(numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))`. Enforces strict bounds (`maxStages: 1000`, `maxStepsPerStage: 64`, `maxSubstepsPerStep: 64`, `maxTimelineSamples: 2000`, `maxChildJobs: 200`). For multi-statement `SCRIPT` jobs whose top-level `queryPlan` is empty, lists bounded child jobs via `parentJobId` so you can pick any child statement's execution plan.
+- **Pixi Stage DAG & Inspector:** Renders each stage left-to-right on Varia's shared `PixiCanvasHost` with stacked **Wait / Read / Compute / Write** phase bars, slot time, input/output row counts, shuffle bytes, and automatic **Skew** (`max/avg > 4×`), **Shuffle Spill** (`shuffleOutputBytesSpilled > 0`), and **Wait Contention** badges. A docked `ChartView` **Slot Timeline** plots active, pending, and completed units over elapsed time alongside a right-hand `steps[]` inspector showing each step's `kind`, `substeps[]`, phase timings, and clickable `inputStages` links.
+- **Entry points:** Available on the **Execution plan** output tab of any completed BigQuery query and via **View Query Plan** in BigQuery Job History (which opens a dedicated `bigQueryPlan` document tab).
+
+## Save Results to BigQuery Table (Zero-Requery Copy)
+
+- **`bigquery.copyToTable` (metadata lane, free copy job):** Materializes an unexpired BigQuery query result directly into a permanent table using `jobs.insert` (`configuration.copy`) without re-running the query or billing query bytes. The renderer passes only an owned windowed result (`resultId` + `generation`, verified by main) or a completed `jobId` (resolved authoritatively via `jobs.get`); arbitrary raw source table paths are never accepted.
+- **Hard guards:** Verifies the anonymous destination table has not expired (`REMOTE_EXPIRED`), rejects multi-statement `SCRIPT` jobs lacking a single destination table, and verifies via `datasets.get` that the destination dataset's location matches the source result's location (`LOCATION_MISMATCH`) before inserting the copy job. Maps permission errors clearly to `bigquery.tables.create` and `bigquery.tables.updateData`.
+- **Overwrite confirmation:** Choosing `WRITE_TRUNCATE` requires explicit destructive-overwrite confirmation, with an extra Production banner and destination table name confirmation on `Production`-tagged connections.
+
+## Time Travel Helper (`FOR SYSTEM_TIME AS OF`)
+
+- Right-click any BigQuery table in Object Explorer for **Query at Point in Time…** (`15 min ago`, `1 hr ago`, `24 hr ago`, or a custom UTC timestamp validated against BigQuery's time-travel window up to 7 days / dataset `max_time_travel_hours`) or **Restore / Clone at Time…** (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). All identifiers are individually backtick-quoted via `quoteBigQuery`, and the generated SQL opens in a new BigQuery query tab connected to that project and dataset.
+
+## Windowed Push-Down Quick Profiling
+
+- **`bigquery.windowedProfile` (metadata lane):** Opening **Column profile** on a windowed BigQuery result (`residence === 'remote'`) replaces the in-memory profile scan with a two-step opt-in push-down flow:
+  1. **Free `dryRun` estimate (`dryRun: true`):** Reports estimated bytes processed (and cost when pricing is enabled), the column count (strictly capped at `limits.profile.maxColumns = 32`), and any complex columns whose stats are skipped.
+  2. **Explicit execution (`dryRun: false`):** Runs on click of **Run Push-Down Profile** against the unexpired destination table, quoting all identifiers via `BqNames` and running `COUNTIF(col IS NULL)` only (skipping `MIN`, `MAX`, and `APPROX_COUNT_DISTINCT`) on non-orderable / non-hashable BigQuery types (`ARRAY`, `STRUCT`, `RECORD`, `JSON`, `GEOGRAPHY`).
+
 ## Errors
 
 | Code | When | Text and recovery |

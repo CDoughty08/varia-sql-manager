@@ -220,7 +220,7 @@ export interface JobHistoryRow {
   readonly hidden: boolean
   readonly children: number
 }
-export type JobHistoryAction = 'openResults' | 'reattach' | 'openSql' | 'rerun' | 'cancel' | 'copyId' | 'copyLink' | 'details'
+export type JobHistoryAction = 'openResults' | 'reattach' | 'viewPlan' | 'openSql' | 'rerun' | 'cancel' | 'copyId' | 'copyLink' | 'details'
 /** Whether an action applies to a row, and if not, why (the menu's tooltip). Open Results and Re-attach read the job's
  *  anonymous result table, which only its creator may; Cancel needs a running or pending job and, for another user's, the
  *  permission the connection has not been refused; Open SQL and Re-run need the SQL BigQuery may hide. */
@@ -239,6 +239,13 @@ export function jobHistoryActionState(action: JobHistoryAction, row: JobHistoryR
       if (row.type !== 'query') return { enabled: false, reason: 'Only a query job can be re-attached.' }
       if (!open) return { enabled: false, reason: 'The job has finished: Open Results instead.' }
       if (row.parentJobId) return { enabled: false, reason: 'Re-attach to the script, not one of its statements.' }
+      return { enabled: true }
+    case 'viewPlan':
+      if (row.type !== 'query') return { enabled: false, reason: 'Only a query job has an execution plan.' }
+      if (open) return { enabled: false, reason: 'Wait for the query job to finish before viewing its execution plan.' }
+      if (row.state !== 'done') return { enabled: false, reason: 'Only completed query jobs have an execution plan.' }
+      if (row.hidden) return { enabled: false, reason: 'BigQuery hides this job\'s details.' }
+      if (!row.mine && refused.get) return { enabled: false, reason: refused.get }
       return { enabled: true }
     case 'openSql':
     case 'rerun':

@@ -1,0 +1,233 @@
+using System.Diagnostics;
+using System.Net;
+using Google;
+using Google.Apis.Bigquery.v2.Data;
+
+namespace Varia.Backend.BigQuery;
+
+internal sealed record BigQueryCopyDestination(string Project, string Dataset, string Table);
+
+internal sealed record BigQueryCopyToTableArgs(
+    string ConnectionId,
+    BigQueryCopyDestination Destination,
+    string WriteDisposition,
+    uint? ResultId = null,
+    int? Generation = null,
+    string? JobId = null,
+    string? Location = null);
+
+internal sealed record BigQueryCopyToTableResult(
+    string JobId,
+    string? Location,
+    BigQueryCopyDestination Destination,
+    string WriteDisposition,
+    long? RowsCopied,
+    long? BytesCopied,
+    long ElapsedMs);
+
+internal sealed partial class BigQueryService
+{
+    private static readonly string[] AllowedWriteDispositions = ["WRITE_EMPTY", "WRITE_APPEND", "WRITE_TRUNCATE"];
+    internal TimeSpan CopyPollDelay { get; set; } = TimeSpan.FromMilliseconds(250);
+    internal int CopyMaxPolls { get; set; } = 480;
+
+    /// <summary>Validates bigquery.copyToTable inputs strictly on the backend.</summary>
+    internal static void CheckCopyArgs(BigQueryCopyToTableArgs args)
+    {
+        if (args.ConnectionId is not { Length: 36 } || !Guid.TryParseExact(args.ConnectionId, "D", out _))
+            throw new RequestException("INVALID_PARAMS", "Invalid connection id.");
+        var hasResult = args.ResultId is > 0 && args.Generation is >= 0;
+        var hasJob = args.JobId is not null;
+        if (hasResult == hasJob || (args.ResultId is not null && !hasResult))
+            throw new RequestException("INVALID_PARAMS", "Specify either an owned result or a completed jobId.");
+        if (hasJob && !BigQueryJobLimits.IsJobId(args.JobId))
+            throw new RequestException("INVALID_PARAMS", "Invalid BigQuery job id.");
+        if (!BigQueryJobLimits.IsLocation(args.Location))
+            throw new RequestException("INVALID_PARAMS", "Invalid BigQuery location.");
+        if (args.Destination is null
+            || !BqNames.IsProject(args.Destination.Project)
+            || !BqNames.IsDataset(args.Destination.Dataset)
+            || !BqNames.IsTable(args.Destination.Table))
+            throw new RequestException("INVALID_PARAMS", "Invalid destination BigQuery table reference.");
+        if (Array.IndexOf(AllowedWriteDispositions, args.WriteDisposition) < 0)
+            throw new RequestException("INVALID_PARAMS", "Write disposition must be WRITE_EMPTY, WRITE_APPEND, or WRITE_TRUNCATE.");
+    }
+
+    /// <summary>Zero-requery copy of an unexpired anonymous (or named) query result table via a free BigQuery copy job
+    /// (jobs.insert configuration.copy). Enforces expiry check, SCRIPT/no-destination rejection, and dataset location match.</summary>
+    internal async Task<BigQueryCopyToTableResult> CopyToTableAsync(
+        BigQueryConnection connection,
+        TableReference? resolvedSourceTable,
+        string? resolvedSourceLocation,
+        BigQueryCopyToTableArgs args,
+        CancellationToken token)
+    {
+        CheckCopyArgs(args);
+        using var lease = connection.Lease() ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        var watch = Stopwatch.StartNew();
+        var billingProject = connection.Options.Project;
+        var sourceTable = resolvedSourceTable;
+        var sourceLocation = resolvedSourceLocation;
+
+        // When invoked by jobId (non-windowed completed job), resolve the authoritative destination table from BigQuery.
+        if (sourceTable is null)
+        {
+            Job sourceJob;
+            try
+            {
+                sourceJob = await MetadataAsync(connection, BqMethod.JobsGet,
+                    t => GetJobAsync(connection, billingProject, args.JobId!, args.Location ?? connection.Location, t), token);
+            }
+            catch (Exception error)
+            {
+                throw BigQueryErrors.Map(error, billingProject, "bigquery.jobs.get", token: token);
+            }
+
+            if (string.Equals(sourceJob.Statistics?.Query?.StatementType, "SCRIPT", StringComparison.Ordinal))
+                throw new RequestException("INVALID_PARAMS", "Multi-statement SCRIPT jobs do not have a single destination table. Select an individual query result set instead.");
+
+            sourceTable = sourceJob.Configuration?.Query?.DestinationTable;
+            if (sourceTable is null || string.IsNullOrEmpty(sourceTable.ProjectId) || string.IsNullOrEmpty(sourceTable.DatasetId) || string.IsNullOrEmpty(sourceTable.TableId))
+                throw new RequestException("INVALID_PARAMS", "This job has no query destination table to copy.");
+
+            sourceLocation ??= sourceJob.JobReference?.Location ?? args.Location ?? connection.Location;
+        }
+
+        // Guard 1: Verify the source result table still exists and has not expired (tables.get, free).
+        Table sourceMeta;
+        try
+        {
+            sourceMeta = await MetadataAsync(connection, BqMethod.TablesGet,
+                t => connection.Client.Service.Tables.Get(sourceTable.ProjectId, sourceTable.DatasetId, sourceTable.TableId).ExecuteAsync(t), token);
+        }
+        catch (GoogleApiException error) when (error.HttpStatusCode == HttpStatusCode.NotFound)
+        {
+            throw new RequestException("REMOTE_EXPIRED", "The temporary query result table has expired or no longer exists in BigQuery. Re-run the query to save its results.");
+        }
+        catch (Exception error)
+        {
+            throw BigQueryErrors.Map(error, sourceTable.ProjectId, "bigquery.tables.get", token: token);
+        }
+
+        if (sourceMeta.ExpirationTime is { } expiryMs && expiryMs > 0 && expiryMs <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+            throw new RequestException("REMOTE_EXPIRED", "The temporary query result table has expired in BigQuery. Re-run the query to save its results.");
+
+        sourceLocation ??= sourceMeta.Location;
+
+        // Guard 2: Verify destination dataset exists and matches source location (datasets.get, free).
+        Dataset destDataset;
+        try
+        {
+            destDataset = await MetadataAsync(connection, BqMethod.DatasetsGet,
+                t => connection.Client.Service.Datasets.Get(args.Destination.Project, args.Destination.Dataset).ExecuteAsync(t), token);
+        }
+        catch (GoogleApiException error) when (error.HttpStatusCode == HttpStatusCode.NotFound)
+        {
+            throw new RequestException("NOT_FOUND", $"Destination dataset {args.Destination.Project}.{args.Destination.Dataset} was not found.");
+        }
+        catch (Exception error)
+        {
+            throw BigQueryErrors.Map(error, args.Destination.Project, "bigquery.datasets.get", token: token);
+        }
+
+        var destLocation = destDataset.Location;
+        if (!string.IsNullOrEmpty(sourceLocation) && !string.IsNullOrEmpty(destLocation)
+            && !string.Equals(sourceLocation, destLocation, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new RequestException("LOCATION_MISMATCH",
+                $"Dataset location mismatch: the query result is in {sourceLocation}, but destination dataset {args.Destination.Project}.{args.Destination.Dataset} is in {destLocation}. BigQuery copy jobs require matching locations.");
+        }
+
+        var copyLocation = destLocation ?? sourceLocation ?? connection.Location;
+        var copyJobId = NewJobId();
+        var destRef = new TableReference
+        {
+            ProjectId = args.Destination.Project,
+            DatasetId = args.Destination.Dataset,
+            TableId = args.Destination.Table
+        };
+
+        var copyJob = new Job
+        {
+            JobReference = new JobReference { ProjectId = billingProject, JobId = copyJobId, Location = copyLocation },
+            Configuration = new JobConfiguration
+            {
+                Labels = new Dictionary<string, string>(Labels),
+                Copy = new JobConfigurationTableCopy
+                {
+                    SourceTable = new TableReference
+                    {
+                        ProjectId = sourceTable.ProjectId,
+                        DatasetId = sourceTable.DatasetId,
+                        TableId = sourceTable.TableId
+                    },
+                    DestinationTable = destRef,
+                    WriteDisposition = args.WriteDisposition,
+                    CreateDisposition = "CREATE_IF_NEEDED"
+                }
+            }
+        };
+
+        Job settled;
+        try
+        {
+            settled = await InsertJobAsync(connection, copyJob, dataset: null, token);
+            for (var poll = 0; !string.Equals(settled.Status?.State, "DONE", StringComparison.Ordinal) && poll < CopyMaxPolls; poll++)
+            {
+                await Task.Delay(CopyPollDelay, token);
+                settled = await GetJobAsync(connection, billingProject, copyJobId, copyLocation, token);
+            }
+            if (!string.Equals(settled.Status?.State, "DONE", StringComparison.Ordinal))
+                throw new RequestException("TIMEOUT", "The BigQuery copy job did not finish before the deadline. Check Job History for its status.");
+            if (BigQueryJobException.Of(settled) is { } failed)
+                throw failed;
+        }
+        catch (Exception error) when (error is not RequestException)
+        {
+            throw MapCopyError(error, args.Destination, billingProject, token);
+        }
+
+        long? rowsCopied = sourceMeta.NumRows is { } r && r <= (ulong)BigQueryLimits.MaxSafeInteger ? (long)r : null;
+        long? bytesCopied = sourceMeta.NumBytes is { } b and >= 0 and <= BigQueryLimits.MaxSafeInteger ? b : null;
+
+        return new BigQueryCopyToTableResult(
+            settled.JobReference?.JobId ?? copyJobId,
+            settled.JobReference?.Location ?? copyLocation,
+            args.Destination,
+            args.WriteDisposition,
+            rowsCopied,
+            bytesCopied,
+            Math.Max(0, watch.ElapsedMilliseconds));
+    }
+
+    static RequestException MapCopyError(Exception error, BigQueryCopyDestination dest, string billingProject, CancellationToken token)
+    {
+        if (error is BigQueryJobException jobEx)
+        {
+            var reason = jobEx.Result.Reason ?? "";
+            var rawMsg = BigQueryErrors.Sanitize(jobEx.Result.Message);
+            if (string.Equals(reason, "accessDenied", StringComparison.OrdinalIgnoreCase)
+                || rawMsg.Contains("bigquery.tables.create", StringComparison.OrdinalIgnoreCase)
+                || rawMsg.Contains("bigquery.tables.updateData", StringComparison.OrdinalIgnoreCase))
+            {
+                return new RequestException("PERMISSION_DENIED",
+                    $"BigQuery denied writing to {dest.Project}.{dest.Dataset}.{dest.Table}: {rawMsg} Ensure you have bigquery.tables.create and bigquery.tables.updateData on the destination dataset.");
+            }
+            if (string.Equals(reason, "duplicate", StringComparison.OrdinalIgnoreCase)
+                || rawMsg.Contains("Already Exists", StringComparison.OrdinalIgnoreCase))
+            {
+                return new RequestException("SQL_ERROR",
+                    $"Destination table {dest.Project}.{dest.Dataset}.{dest.Table} already exists. Choose Append rows or Overwrite table (WRITE_TRUNCATE).");
+            }
+            if (string.Equals(reason, "notFound", StringComparison.OrdinalIgnoreCase))
+            {
+                return new RequestException("REMOTE_EXPIRED",
+                    $"The source query result table or destination dataset was not found: {rawMsg}");
+            }
+            return new RequestException("SQL_ERROR", string.IsNullOrWhiteSpace(rawMsg) ? "The BigQuery copy job failed." : rawMsg);
+        }
+        var mapped = BigQueryErrors.Map(error, billingProject, "bigquery.tables.create / bigquery.tables.updateData", token: token);
+        if (mapped is RequestException req) return req;
+        return new RequestException("BACKEND_ERROR", "The BigQuery copy job failed.");
+    }
+}

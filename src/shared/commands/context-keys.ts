@@ -109,6 +109,7 @@ export const contextKeys = {
   jobHistoryJobSelected: { type: 'boolean', scope: 'state', description: 'A job is selected in the active Job History document and its connection is live.' },
   jobHistoryCanOpenResults: { type: 'boolean', scope: 'state', description: "The job selected in Job History is a finished query job of the connection's principal (Open Results)." },
   jobHistoryCanReattach: { type: 'boolean', scope: 'state', description: "The job selected in Job History is a running or pending top-level query job of the connection's principal (Re-attach)." },
+  jobHistoryCanViewPlan: { type: 'boolean', scope: 'state', description: 'The job selected in Job History is a completed query or script job whose execution plan can be inspected (View Query Plan).' },
   jobHistoryCanOpenSql: { type: 'boolean', scope: 'state', description: 'The job selected in Job History is a query job whose SQL BigQuery shows (Open SQL in New Tab).' },
   jobHistoryCanRerun: { type: 'boolean', scope: 'state', description: 'The job selected in Job History is a top-level query job whose SQL BigQuery shows (Re-run).' },
   jobHistoryCanCancel: { type: 'boolean', scope: 'state', description: 'The job selected in Job History is running or pending, no cancel of it is on its way, and BigQuery has not refused cancelling other users\' jobs on this connection.' },

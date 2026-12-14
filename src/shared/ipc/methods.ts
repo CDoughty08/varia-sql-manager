@@ -118,6 +118,12 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   // jobs.cancel, which BigQuery answers at once, so it fits the control lane.
   'bigquery.jobs.get': { ...metadata, deadlineMs: 30_000, providers: ['bigquery'] },
   'bigquery.jobs.cancel': { ...control, deadlineMs: 30_000, providers: ['bigquery'] },
+  // On-demand query plan stages, slot timeline, and script child jobs (jobs.get with fields mask, free).
+  'bigquery.jobs.plan': { ...metadata, deadlineMs: 30_000, providers: ['bigquery'] },
+  // Free BigQuery copy job from an unexpired query destination table to a user-chosen destination table.
+  'bigquery.copyToTable': { ...metadata, deadlineMs: 120_000, providers: ['bigquery'] },
+  // Opt-in push-down column profiling (free dryRun estimate or execution) on a windowed BigQuery result.
+  'bigquery.windowedProfile': { ...metadata, deadlineMs: 120_000, providers: ['bigquery'] },
   // Reset in the query bar: up to two SET jobs and a read of the defaults in the tab's session (docs/bigquery.md, Session defaults).
   'bigquery.resetSessionDefaults': { ...metadata, deadlineMs: 60_000, providers: ['bigquery'] },
   // The bulk index path's estimate: datasets.list per project and a dry run of each location's queries, all free (docs/object-search.md).

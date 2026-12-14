@@ -176,6 +176,9 @@ import { ProxyDocumentService } from '../agent/ProxyDocumentService'
 import { CredentialDocumentService } from '../agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../contributions/bigquery-jobs'
 import { JobHistoryService } from '../bigquery/JobHistoryService'
+import { BigQueryPlanService } from '../bigquery/BigQueryPlanService'
+import { SaveToTableService } from '../bigquery/SaveToTableService'
+import { TimeTravelService } from '../bigquery/TimeTravelService'
 import { BigQueryParameterService } from '../bigquery/BigQueryParameterService'
 import { BigQueryCostHygieneService } from '../bigquery/BigQueryCostHygieneService'
 import { BigQuerySpendService } from '../bigquery/BigQuerySpendService'
@@ -405,6 +408,12 @@ export interface Workbench extends Disposable {
   readonly ssisWatched: SsisWatchedService
   /** BigQuery Job History: each BigQuery connection's document, its filters, details and row actions. */
   readonly jobHistory: JobHistoryService
+  /** BigQuery Query Plan tabs opened from Job History (Pixi stage DAG + slot timeline + steps inspector). */
+  readonly bigQueryPlans: BigQueryPlanService
+  /** Zero-requery Save Results to BigQuery Table dialog coordinator. */
+  readonly bigQuerySaveTable: SaveToTableService
+  /** BigQuery Time Travel (`FOR SYSTEM_TIME AS OF`) helper dialog coordinator. */
+  readonly bigQueryTimeTravel: TimeTravelService
   /** SQL Server Agent's Job Activity Monitors (AG-3): one per connection, each a live view of its jobs. */
   readonly jobActivity: JobActivityService
   /** Multi-Server / Fleet SQL Server Agent Job Activity Monitor (QOL-19). */
@@ -881,9 +890,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
     focus: id => focusLater(() => findInWindows(`[data-ssis-execute="${CSS.escape(id)}"] button, [data-ssis-execute="${CSS.escape(id)}"] input`)?.focus())
   })
+  const bigQueryPlans = new BigQueryPlanService(documents)
+  const bigQuerySaveTable = new SaveToTableService()
+  const bigQueryTimeTravel = new TimeTravelService()
   const jobHistory = new JobHistoryService({
     output, notifications, results,
     api, documents, panes, groups: editorGroups, live, connections, settings, queries, targetIdOf,
+    openPlan: params => { bigQueryPlans.open(params); documents.focusActive() },
     focus: id => focusLater(() => findInWindows(`[data-bq-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
   const agentJobs = new AgentJobStatusService({ api, live, connections })
@@ -1363,6 +1376,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisExplorer,
     ssisWatched,
     jobHistory,
+    bigQueryPlans,
+    bigQuerySaveTable,
+    bigQueryTimeTravel,
     jobActivity,
     fleetJobActivity,
     suspendSnapshots,
@@ -1458,6 +1474,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       ssisDbBridge.dispose()
       ssisWatched.dispose()
       jobHistory.dispose()
+      bigQueryPlans.dispose()
       jobActivity.dispose()
       fleetJobActivity.dispose()
       suspendSnapshots.dispose()

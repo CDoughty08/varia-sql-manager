@@ -29,8 +29,9 @@ const noLiveSnapshot = () => noLive
 const scopes = [{ value: 'mine', label: 'My jobs' }, { value: 'all', label: 'All users' }] as const
 const rangeFieldId = (documentId: string) => `${documentId}-jobs-range`
 /** The details pane's actions, in the grid menu's order. */
-const paneActions: readonly { readonly action: JobHistoryAction; readonly command: 'bigquery.openJobResults' | 'bigquery.reattachJob' | 'bigquery.openJobSql' | 'bigquery.rerunJob' | 'bigquery.cancelJob'; readonly label: string }[] = [
+const paneActions: readonly { readonly action: JobHistoryAction; readonly command: 'bigquery.openJobResults' | 'bigquery.reattachJob' | 'bigquery.viewJobPlan' | 'bigquery.openJobSql' | 'bigquery.rerunJob' | 'bigquery.cancelJob'; readonly label: string }[] = [
   { action: 'openResults', command: 'bigquery.openJobResults', label: 'Open Results' }, { action: 'reattach', command: 'bigquery.reattachJob', label: 'Re-attach' },
+  { action: 'viewPlan', command: 'bigquery.viewJobPlan', label: 'View Query Plan' },
   { action: 'openSql', command: 'bigquery.openJobSql', label: 'Open SQL' }, { action: 'rerun', command: 'bigquery.rerunJob', label: 'Re-run…' },
   { action: 'cancel', command: 'bigquery.cancelJob', label: 'Cancel Job…' }
 ]

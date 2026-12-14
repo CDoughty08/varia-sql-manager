@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (671)
+## Commands (675)
 
 ### File
 
@@ -428,6 +428,8 @@ keys it uses are listed below.
 | View Dependencies | `explorer.viewDependencies` | — | — | — | `backendReady && explorerSelectionDependencies` | Object Explorer context menu › View Dependencies |
 | Refresh Peek | `peek.refresh` | F5 (`peekFocus \|\| peekTabFocus`) | F5 (`peekFocus \|\| peekTabFocus`) | F5 (`peekFocus \|\| peekTabFocus`) | `backendReady` | — |
 | Preview Rows | `explorer.previewRows` | — | — | — | `backendReady && explorerSelectionKind == 'bqTable' && !documentBusy` | Object Explorer context menu › Preview Rows; Search Objects result context menu › Preview Rows |
+| Query at Point in Time… | `explorer.bigQueryTimeTravelQuery` | — | — | — | `backendReady && explorerSelectionKind == 'bqTable' && !documentBusy` | Object Explorer context menu › Query at Point in Time… |
+| Restore / Clone at Time… | `explorer.bigQueryTimeTravelClone` | — | — | — | `backendReady && explorerSelectionKind == 'bqTable' && !documentBusy` | Object Explorer context menu › Restore / Clone at Time… |
 | BigQuery Properties | `explorer.bigQueryProperties` | — | — | — | `backendReady && explorerSelectionPeekable` | Object Explorer context menu › Properties |
 | Star Project | `bigquery.starProject` | — | — | — | `hasConnection` | Object Explorer context menu › Star Project |
 | Unstar Project | `bigquery.unstarProject` | — | — | — | `hasConnection` | Object Explorer context menu › Unstar Project |
@@ -725,6 +727,7 @@ keys it uses are listed below.
 | Job History | `bigquery.jobHistory` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Job History |
 | Open Results | `bigquery.openJobResults` | — | — | — | `activeDocumentIsJobHistory && jobHistoryCanOpenResults` | BigQuery Job History context menu › Open Results |
 | Re-attach | `bigquery.reattachJob` | — | — | — | `activeDocumentIsJobHistory && jobHistoryCanReattach` | BigQuery Job History context menu › Re-attach |
+| View Query Plan | `bigquery.viewJobPlan` | — | — | — | `activeDocumentIsJobHistory && jobHistoryCanViewPlan` | BigQuery Job History context menu › View Query Plan |
 | Open SQL in New Tab | `bigquery.openJobSql` | — | — | — | `activeDocumentIsJobHistory && jobHistoryCanOpenSql` | BigQuery Job History context menu › Open SQL in New Tab |
 | Re-run… (not in the palette) | `bigquery.rerunJob` | — | — | — | `activeDocumentIsJobHistory && jobHistoryCanRerun` | BigQuery Job History context menu › Re-run… |
 | Cancel Job… (not in the palette) | `bigquery.cancelJob` | — | — | — | `activeDocumentIsJobHistory && jobHistoryCanCancel` | BigQuery Job History context menu › Cancel Job… |
@@ -733,6 +736,7 @@ keys it uses are listed below.
 | Job Details | `bigquery.jobDetails` | Enter (`activeDocumentIsJobHistory && !activeDocumentIsJobActivity && liveGridFocus`) | Enter (`activeDocumentIsJobHistory && !activeDocumentIsJobActivity && liveGridFocus`) | ↩ (`activeDocumentIsJobHistory && !activeDocumentIsJobActivity && liveGridFocus`) | `activeDocumentIsJobHistory && jobHistoryJobSelected` | BigQuery Job History context menu › Details |
 | Refresh Job History | `bigquery.refreshJobs` | F5 (`activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsJobHistory && jobHistoryRefreshable` | BigQuery Job History context menu › Refresh |
 | Pause Job History | `bigquery.pauseJobs` | — | — | — | `activeDocumentIsJobHistory && jobHistoryPausable`; checked when `jobHistoryPaused` | BigQuery Job History context menu › Pause |
+| Save Results to BigQuery Table… | `bigquery.saveResultsToTable` | — | — | — | `backendReady && hasResults` | Results toolbar › More results tools › Save Results to BigQuery Table… |
 | Star a Project… | `bigquery.starProjectPrompt` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Star a Project… |
 
 ### Preferences
@@ -1096,6 +1100,8 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_query` | **N**ew Database… | `explorer.newDatabaseOnDatabase` | `explorerNode == 'database' && !explorerServerLost && explorerServerEngine == 'box'` |
 | `1_query` | Previe**w** Rows | `explorer.previewRows` | `explorerNode == 'bqTable' && !explorerServerLost` |
 | `1_query` | New **Q**uery | `explorer.newQuery` | `(explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected) \|\| explorerNode == 'database'` |
+| `1_query` | Query at Point in **T**ime… | `explorer.bigQueryTimeTravelQuery` | `explorerNode == 'bqTable' && !explorerServerLost` |
+| `1_query` | Restore / C**l**one at Time… | `explorer.bigQueryTimeTravelClone` | `explorerNode == 'bqTable' && !explorerServerLost` |
 | `1_query` | Select Top 1000 Ro**w**s | `explorer.selectTopRows` | `explorerActionSelectTop != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `1_query` | Modif**y** | `explorer.modify` | `explorerSelectionModifiable && explorerNode != 'background' && !explorerMultiSelected` |
 | `1_query` | Ac**t**ivity Monitor | `activity.open` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected` |
@@ -1569,6 +1575,7 @@ Right-click the BigQuery Job History grid (a right-click outside the selection s
 | --- | --- | --- | --- |
 | `1_open` | **O**pen Results | `bigquery.openJobResults` | Always |
 | `1_open` | Re-**a**ttach | `bigquery.reattachJob` | Always |
+| `1_open` | **V**iew Query Plan | `bigquery.viewJobPlan` | Always |
 | `2_sql` | Open **S**QL in New Tab | `bigquery.openJobSql` | Always |
 | `2_sql` | **R**e-run… | `bigquery.rerunJob` | Always |
 | `3_cancel` | Ca**n**cel Job… | `bigquery.cancelJob` | Always |
@@ -1667,6 +1674,7 @@ Click ⋯ (More results tools) on the results toolbar or press Enter or Space on
 | `5_compare` | Go to Next Difference | `output.compareNextDifference` | `resultsGridComparison` |
 | `5_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `resultsGridComparison` |
 | `6_export` | Export All Results to Excel… | `output.exportAllExcel` | Always |
+| `6_export` | Save Results to Big**Q**uery Table… | `bigquery.saveResultsToTable` | Always |
 | `z_close` | C**l**ose Results | `output.closeResults` | Always |
 
 #### Peek Properties context menu (`peek.properties.context`)
@@ -1776,7 +1784,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (260)
+## Context keys (261)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1850,6 +1858,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `jobHistoryJobSelected` | boolean | state | A job is selected in the active Job History document and its connection is live. |
 | `jobHistoryCanOpenResults` | boolean | state | The job selected in Job History is a finished query job of the connection's principal (Open Results). |
 | `jobHistoryCanReattach` | boolean | state | The job selected in Job History is a running or pending top-level query job of the connection's principal (Re-attach). |
+| `jobHistoryCanViewPlan` | boolean | state | The job selected in Job History is a completed query or script job whose execution plan can be inspected (View Query Plan). |
 | `jobHistoryCanOpenSql` | boolean | state | The job selected in Job History is a query job whose SQL BigQuery shows (Open SQL in New Tab). |
 | `jobHistoryCanRerun` | boolean | state | The job selected in Job History is a top-level query job whose SQL BigQuery shows (Re-run). |
 | `jobHistoryCanCancel` | boolean | state | The job selected in Job History is running or pending, no cancel of it is on its way, and BigQuery has not refused cancelling other users' jobs on this connection. |

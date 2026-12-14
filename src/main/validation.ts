@@ -13,6 +13,9 @@ import { bigQueryPreviewTargetSchema, bigQueryPropertiesRequestSchema, bigQueryP
 import { jobKeySchema, queryAttachParamsSchema } from '../shared/bigquery/jobs'
 import { bigQuerySessionInfoSchema } from '../shared/bigquery/session'
 import { jobHistoryCancelResultSchema, jobHistoryDetailsSchema, jobHistoryGetParamsSchema, jobHistoryJobParamsSchema } from '../shared/bigquery/history'
+import { bigQueryJobPlanParamsSchema, bigQueryJobPlanResultSchema } from '../shared/bigquery/plan'
+import { bigQueryCopyToTableParamsSchema, bigQueryCopyToTableResultSchema } from '../shared/bigquery/copy'
+import { bigQueryWindowedProfileParamsSchema, bigQueryWindowedProfileResultSchema } from '../shared/bigquery/windowed-profile'
 import { bigQueryAccountSchema, bigQueryConnectionProjectsParamsSchema, bigQueryDatasetSchema, bigQueryCredentialParamsSchema, bigQueryProjectListSchema, bigQueryProjectsParamsSchema, changePasswordParamsSchema, connectionOptionsSchema, providerConnectionOptionsSchema } from '../shared/connections'
 import { environmentSchema } from '../shared/environments'
 import { networkLimits, normalizeProxyServer, proxySignInLimits } from '../shared/network'
@@ -141,6 +144,9 @@ export const requestSchemas = {
   'bigquery.properties': bigQueryPropertiesRequestSchema,
   'bigquery.jobs.get': jobHistoryGetParamsSchema,
   'bigquery.jobs.cancel': jobHistoryJobParamsSchema,
+  'bigquery.jobs.plan': bigQueryJobPlanParamsSchema,
+  'bigquery.copyToTable': bigQueryCopyToTableParamsSchema,
+  'bigquery.windowedProfile': bigQueryWindowedProfileParamsSchema,
   'bigquery.resetSessionDefaults': z.object({ connectionId, sessionId: z.uuid() }).strict(),
   'bigquery.indexEstimate': bigQueryIndexEstimateRequestSchema,
   'connections.identity': z.object({}).strict(),
@@ -263,6 +269,9 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'bigquery.properties': bigQueryPropertiesSchema,
   'bigquery.jobs.get': jobHistoryDetailsSchema,
   'bigquery.jobs.cancel': jobHistoryCancelResultSchema,
+  'bigquery.jobs.plan': bigQueryJobPlanResultSchema,
+  'bigquery.copyToTable': bigQueryCopyToTableResultSchema,
+  'bigquery.windowedProfile': bigQueryWindowedProfileResultSchema,
   'bigquery.resetSessionDefaults': bigQuerySessionInfoSchema,
   'bigquery.indexEstimate': bigQueryIndexEstimateResultSchema,
   'connections.databases': databaseListSchema,

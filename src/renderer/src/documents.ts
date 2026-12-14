@@ -65,7 +65,7 @@ export interface QueryDocument {
 }
 /** What a tab holds: a shared DocumentKind (its text crosses IPC to be saved and kept by AutoRecover), or a table designer,
  *  Database Properties, New Database, an SSIS Catalog object's properties, an Activity Monitor, Integration Services Operations or Restore Database, which live only in the renderer. */
-export type WorkbenchDocumentKind = DocumentKind | 'tableDesigner' | 'databaseProperties' | 'tableProperties' | 'newDatabase' | SsisDocumentKind | 'activityMonitor' | 'queryStore' | 'planComparison' | 'deadlocks' | 'ssisOperations' | 'ssisExecutePackage' | 'restoreDatabase' | 'objectSearch' | 'objectDiff' | 'planHistory' | 'queryHistory' | 'peek' | 'releaseNotes' | 'help' | 'agentJobActivity' | 'agentFleetJobActivity' | 'agentLogViewer' | 'bigQueryProperties' | 'bigQueryJobs' | 'agentJob' | 'agentJobDiff' | 'agentAlert' | 'agentOperator' | 'agentOperators' | 'agentSchedules' | 'agentProxy' | 'credential' | 'agentOverview' | 'ssisCatalogProperties'
+export type WorkbenchDocumentKind = DocumentKind | 'tableDesigner' | 'databaseProperties' | 'tableProperties' | 'newDatabase' | SsisDocumentKind | 'activityMonitor' | 'queryStore' | 'planComparison' | 'deadlocks' | 'ssisOperations' | 'ssisExecutePackage' | 'restoreDatabase' | 'objectSearch' | 'objectDiff' | 'planHistory' | 'queryHistory' | 'peek' | 'releaseNotes' | 'help' | 'agentJobActivity' | 'agentFleetJobActivity' | 'agentLogViewer' | 'bigQueryProperties' | 'bigQueryJobs' | 'bigQueryPlan' | 'agentJob' | 'agentJobDiff' | 'agentAlert' | 'agentOperator' | 'agentOperators' | 'agentSchedules' | 'agentProxy' | 'credential' | 'agentOverview' | 'ssisCatalogProperties'
 /** Documents whose content is not text in the editor: a provider saves and closes them (DocumentService.registerProvider). */
 export type CustomDocumentKind = Exclude<WorkbenchDocumentKind, DocumentKind>
 
@@ -81,7 +81,7 @@ export const isQueryDocument = (document: Pick<QueryDocument, 'kind'> | undefine
 export const isMultiServerDocument = (document: Pick<QueryDocument, 'kind' | 'multiMode'> | undefined): boolean => isQueryDocument(document) && document?.multiMode !== undefined
 /** A Cross-Engine SELECT query tab (SQL Server + BigQuery). */
 export const isCrossEngineDocument = (document: Pick<QueryDocument, 'kind' | 'multiMode'> | undefined): boolean => isQueryDocument(document) && document?.multiMode === 'cross'
-const customKinds: ReadonlySet<WorkbenchDocumentKind> = new Set<CustomDocumentKind>(['tableDesigner', 'databaseProperties', 'tableProperties', 'newDatabase', ...ssisDocumentKinds, 'activityMonitor', 'queryStore', 'planComparison', 'deadlocks', 'ssisOperations', 'ssisExecutePackage', 'restoreDatabase', 'objectSearch', 'objectDiff', 'planHistory', 'queryHistory', 'peek', 'releaseNotes', 'help', 'agentJobActivity', 'agentFleetJobActivity', 'agentLogViewer', 'bigQueryProperties', 'bigQueryJobs', 'agentJob', 'agentJobDiff', 'agentAlert', 'agentOperator', 'agentOperators', 'agentSchedules', 'agentProxy', 'credential', 'agentOverview', 'ssisCatalogProperties'])
+const customKinds: ReadonlySet<WorkbenchDocumentKind> = new Set<CustomDocumentKind>(['tableDesigner', 'databaseProperties', 'tableProperties', 'newDatabase', ...ssisDocumentKinds, 'activityMonitor', 'queryStore', 'planComparison', 'deadlocks', 'ssisOperations', 'ssisExecutePackage', 'restoreDatabase', 'objectSearch', 'objectDiff', 'planHistory', 'queryHistory', 'peek', 'releaseNotes', 'help', 'agentJobActivity', 'agentFleetJobActivity', 'agentLogViewer', 'bigQueryProperties', 'bigQueryJobs', 'bigQueryPlan', 'agentJob', 'agentJobDiff', 'agentAlert', 'agentOperator', 'agentOperators', 'agentSchedules', 'agentProxy', 'credential', 'agentOverview', 'ssisCatalogProperties'])
 /** A kind whose provider owns its content (DocumentService.registerProvider): no text, no model, nothing AutoRecover keeps. */
 export const isCustomKind = (kind: WorkbenchDocumentKind | undefined): kind is CustomDocumentKind => !!kind && customKinds.has(kind)
 /** A document whose content is text in the editor (a query or a value), as opposed to a table designer, Database Properties,
@@ -128,6 +128,7 @@ export const kindInfo: Readonly<Record<WorkbenchDocumentKind, KindInfo>> = {
   peek: { language: '', icon: 'eye', label: 'Peek', value: 'peek', blankName: 'Peek' },
   bigQueryProperties: { language: '', icon: 'info', label: 'BigQuery Properties', value: 'properties', blankName: 'Properties' },
   bigQueryJobs: { language: '', icon: 'history', label: 'BigQuery Job History', value: 'job history', blankName: 'Job History' },
+  bigQueryPlan: { language: '', icon: 'execution-plan', label: 'BigQuery Query Plan', value: 'query plan', blankName: 'Query Plan' },
   help: { language: '', icon: 'info', label: 'Getting Started', value: 'guide', blankName: 'Getting Started' },
   planHistory: { language: '', icon: 'plan-history', label: 'Plan History', value: 'plan history', blankName: 'Plan History' },
   releaseNotes: { language: '', icon: 'info', label: 'Release Notes', value: 'release notes', blankName: 'Release Notes' },
@@ -144,7 +145,7 @@ export const documentProvider = (document: Pick<QueryDocument, 'kind' | 'provide
     ? document.multiMode === 'cross' && document.crossView !== 'file'
       ? document.activePane === 'secondary' ? 'bigquery' : 'sqlserver'
       : document.provider ?? 'sqlserver'
-    : document.kind === 'bigQueryJobs' ? 'bigquery' : 'sqlserver'
+    : document.kind === 'bigQueryJobs' || document.kind === 'bigQueryPlan' ? 'bigquery' : 'sqlserver'
 /** `kindInfo` for a document: a BigQuery query is GoogleSQL, in its language, where every other query is Transact-SQL. */
 export function documentInfo(document: Pick<QueryDocument, 'kind' | 'provider' | 'multiMode' | 'crossView' | 'activePane'>): KindInfo {
   return isQueryDocument(document) && documentProvider(document) === 'bigquery' ? googleSqlInfo : kindInfo[documentKind(document)]

@@ -920,7 +920,7 @@ a `bigquery` connect opens a BigQuery handle ([BigQuery](bigquery.md)). `.databa
 (BigQuery's datasets); `.preview` refuses `bigquery` with `UNSUPPORTED_PROVIDER`. `live.subscribe` and `live.update` serve
 both, each source only the engines its catalogue entry names (Job History's `bigquery.jobs` is BigQuery's). `bigquery.account`,
 `bigquery.projects`, `bigquery.connectionProjects`, `bigquery.dryRun`, `bigquery.properties`, `bigquery.indexEstimate`, `bigquery.endIdleSessions`,
-`bigquery.cancelJobs`, `bigquery.setDefaultDataset`, `bigquery.jobs.get`, `bigquery.jobs.cancel`, `bigquery.resetSessionDefaults`, `results.remoteQuery`, `query.attach` and
+`bigquery.cancelJobs`, `bigquery.setDefaultDataset`, `bigquery.jobs.get`, `bigquery.jobs.cancel`, `bigquery.jobs.plan`, `bigquery.copyToTable`, `bigquery.windowedProfile`, `bigquery.resetSessionDefaults`, `results.remoteQuery`, `query.attach` and
 `language.hydrate` serve BigQuery alone (`Providers.BigQueryMethods`). `language.lookup`, `language.classifySafety`, `language.resolveStatement`, and `language.formatSql` serve both engines (`Providers.BothMethods`: Search Objects index lookup, static statement safety classification, statement-at-caret scope resolution, and unified SQL formatting). Two main-only channels serve the Connect dialog:
 `varia:connections-pick-key-file` (main's file picker; answers an opaque reference and the file's name) and
 `varia:connections-confirm-source` (records a federation token file the user confirmed), one serves the cost prompt:

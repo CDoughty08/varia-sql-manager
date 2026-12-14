@@ -22,6 +22,8 @@ import BigQueryCostPrompt from './BigQueryCostPrompt'
 import MultiExecuteDialog from './dialogs/MultiExecuteDialog'
 import SafetyGuardDialog from './safety/SafetyGuardDialog'
 import LoadSampleDialog from './results/LoadSampleDialog'
+import SaveToTableDialog from './bigquery/SaveToTableDialog'
+import TimeTravelDialog from './bigquery/TimeTravelDialog'
 import GoToLineDialog from './editor/GoToLineDialog'
 import RecoveryDialog from './RecoveryDialog'
 import ScriptingStatus from './scripting/ScriptingStatus'
@@ -796,6 +798,8 @@ export default function App() {
     <DependenciesDialog />
     <ServerFilePicker />
     <LoadSampleDialog />
+    <SaveToTableDialog />
+    <TimeTravelDialog />
     <BigQueryCostPrompt />
     <MultiExecuteDialog service={workbench.multiExecutePrompts} />
     <SafetyGuardDialog />

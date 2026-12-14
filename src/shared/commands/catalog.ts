@@ -807,6 +807,24 @@ export const commandCatalog = {
       { menu: 'search.hit.context', group: '1_query', order: 2, mnemonic: 'p', when: "explorerSelectionKind == 'bqTable'" }
     ]
   },
+  // BigQuery Time Travel (`FOR SYSTEM_TIME AS OF`): Query at Point in Time or Restore / Clone at Time into a new query tab.
+  'explorer.bigQueryTimeTravelQuery': {
+    title: 'Query at Point in Time…', category: 'Object Explorer', icon: 'history', keywords: ['bigquery', 'timetravel', 'time', 'travel', 'snapshot', 'history'], providers: ['bigquery'],
+    precondition: "backendReady && explorerSelectionKind == 'bqTable' && !documentBusy", unavailableHint: 'Select a BigQuery table in Object Explorer.',
+    menus: [{ menu: 'explorer.context', group: '1_query', order: 2, mnemonic: 't', when: "explorerNode == 'bqTable' && !explorerServerLost" }]
+  },
+  'explorer.bigQueryTimeTravelClone': {
+    title: 'Restore / Clone at Time…', category: 'Object Explorer', icon: 'copy', keywords: ['bigquery', 'timetravel', 'clone', 'restore', 'time', 'recover'], providers: ['bigquery'],
+    precondition: "backendReady && explorerSelectionKind == 'bqTable' && !documentBusy", unavailableHint: 'Select a BigQuery table in Object Explorer.',
+    menus: [{ menu: 'explorer.context', group: '1_query', order: 3, mnemonic: 'l', when: "explorerNode == 'bqTable' && !explorerServerLost" }]
+  },
+  // Zero-requery Save Results to BigQuery Table… (free copy job from unexpired query destination table).
+  'bigquery.saveResultsToTable': {
+    title: 'Save Results to BigQuery Table…', category: 'BigQuery', icon: 'save-as', keywords: ['bigquery', 'save', 'table', 'copy', 'materialize', 'destination', 'results'],
+    methods: ['bigquery.copyToTable'], providers: ['bigquery'],
+    precondition: 'backendReady && hasResults', unavailableHint: 'Run a BigQuery query first to save its results to a table.',
+    menus: [{ menu: 'output.tools', group: '6_export', order: 2, title: 'Save Results to BigQuery Table…', mnemonic: 'q' }]
+  },
   // BigQuery's Properties: a table-like object's, routine's or dataset's free metadata in a read-only document tab.
   'explorer.bigQueryProperties': {
     title: 'BigQuery Properties', category: 'Object Explorer', icon: 'info', keywords: ['bigquery', 'properties', 'details', 'size', 'partitioning', 'clustering', 'routine', 'dataset'], methods: ['bigquery.properties'], providers: ['bigquery'],
