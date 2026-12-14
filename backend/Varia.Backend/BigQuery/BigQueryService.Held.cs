@@ -17,6 +17,8 @@ internal sealed partial class BigQueryService
     /// <summary>The background poll of a held job: its first wait, and the longest after backoff.</summary>
     internal TimeSpan HeldPoll { get; set; } = TimeSpan.FromSeconds(5);
     internal TimeSpan HeldPollMax { get; set; } = TimeSpan.FromSeconds(60);
+    /// <summary>Maximum interval between RUNNING polls for <see cref="WatchDetachedJob"/> (backs off 5s -> 10s -> 20s -> 30s).</summary>
+    internal TimeSpan DetachedPollMax { get; set; } = TimeSpan.FromSeconds(30);
     /// <summary>Past this a held job counts as finished even unread (a query job runs at most 6 hours), so a job that can no
     /// longer be read (permission revoked, credentials refused) never holds its session for ever.</summary>
     internal TimeSpan HeldGiveUp { get; set; } = TimeSpan.FromHours(7);
@@ -43,12 +45,14 @@ internal sealed partial class BigQueryService
     /// <summary>Test seam: active detached non-session job watchers.</summary>
     internal int DetachedWatcherCount { get { lock (detachedGate) return detachedWatchers.Count; } }
 
-    /// <summary>Polls a detached non-session job (Fresh each run) with backoff until DONE and emits <see cref="JobSettled"/>.
-    /// Deduplicated per (project, location, jobId) and bounded at <see cref="MaxDetachedWatchers"/>.</summary>
+    /// <summary>Polls a detached non-session job (Fresh each run, slow cancel settle, or post-complete fetch interruption) with
+    /// exponential backoff on both RUNNING and transient errors until DONE, then emits <see cref="JobSettled"/>. Exits cleanly
+    /// if the connection is disconnected or replaced. Deduplicated per (project, jobId) and bounded at <see cref="MaxDetachedWatchers"/>.</summary>
     internal void WatchDetachedJob(BigQueryConnection connection, string project, string jobId, string? location)
     {
         if (JobSettled is null) return;
-        var key = project + "\0" + (location ?? "") + "\0" + jobId;
+        if (!ReferenceEquals(Find(connection.Id), connection)) return;
+        var key = project.ToLowerInvariant() + "\0" + jobId;
         lock (detachedGate)
         {
             if (detachedWatchers.Count >= MaxDetachedWatchers || !detachedWatchers.Add(key)) return;
@@ -69,7 +73,7 @@ internal sealed partial class BigQueryService
                     var since = System.Diagnostics.Stopwatch.StartNew();
                     try
                     {
-                        while (!stopping.IsCancellationRequested)
+                        while (!stopping.IsCancellationRequested && ReferenceEquals(Find(connection.Id), connection))
                         {
                             try
                             {
@@ -80,11 +84,11 @@ internal sealed partial class BigQueryService
                                     PublishJobSettled(project, location, jobId, job);
                                     return;
                                 }
-                                wait = HeldPoll;
+                                wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, DetachedPollMax.Ticks));
                             }
                             catch (GoogleApiException error) when (error.HttpStatusCode == HttpStatusCode.NotFound) { return; }
                             catch (Exception) when (!stopping.IsCancellationRequested) { wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, HeldPollMax.Ticks)); }
-                            if (since.Elapsed >= HeldGiveUp) return;
+                            if (since.Elapsed >= HeldGiveUp || !ReferenceEquals(Find(connection.Id), connection)) return;
                             await Task.Delay(wait, stopping.Token);
                         }
                     }

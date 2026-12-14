@@ -237,7 +237,26 @@ try {
   await page.screenshot({ path: resolve('artifacts', 'bigquery-closed.png') })
   console.log('BigQuery results checks: Close Results before the first set cancels the job and leaves hidden output hidden.')
 
-  // QOL-23: Interactive @param popover (unset blocks Execute and opens popover; binding sends parameter) & Today's Spend chip.
+  // QOL-23: Reset Today's Spend first so we can assert exact 10.00 MiB after one Execute and 20.00 MiB after a remote Re-run.
+  const spendChip = page.getByRole('button', { name: /^Today's BigQuery spend:/ })
+  await expect(spendChip).toBeVisible({ timeout: 20000 })
+  await spendChip.click()
+  const spendDialog = page.getByRole('dialog', { name: "Today's BigQuery Spend", exact: true })
+  await expect(spendDialog).toBeVisible({ timeout: 10000 })
+  await expect(spendDialog).toContainText('Since Varia started today (resets on reload)')
+  await expect(spendDialog).toContainText('On-demand estimate')
+  const resetBtn = spendDialog.getByRole('button', { name: 'Reset Today', exact: true })
+  await expect(resetBtn).toBeEnabled()
+  await resetBtn.click()
+  await expect(resetBtn).toBeDisabled()
+  await expect(spendChip).toContainText('Today: 0 B')
+  await spendDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(spendDialog).toHaveCount(0)
+
+  // Switch back to windowed so the parameterized result can also be expired and remote Re-run.
+  expect((await page.evaluate(() => window.varia.updateSettings({ 'queryResults.bigQuery.residence': 'windowed' }))).ok).toBe(true)
+
+  // QOL-23: Interactive @param popover (unset blocks Execute and focuses input; palette command opens and focuses input without clicking).
   const jobsBeforeParams = fake.inserted.length
   await editorTextbox(page).focus()
   await page.keyboard.press('Control+A')
@@ -245,39 +264,52 @@ try {
   const paramsChip = page.getByRole('button', { name: /^Parameters \(1\)/ })
   await expect(paramsChip).toBeVisible({ timeout: 20000 })
   await expect(paramsChip).toHaveAccessibleName('Parameters (1) (1 issue)')
-  // Execute while @region is unset MUST block before sending a job and automatically open the popover!
+  // Execute while @region is unset MUST block before sending a job, open the popover, and focus the first unset input.
   await page.keyboard.press('F5')
   const paramsDialog = page.getByRole('dialog', { name: 'BigQuery Query Parameters', exact: true })
   await expect(paramsDialog).toBeVisible({ timeout: 20000 })
   expect(fake.inserted.length).toBe(jobsBeforeParams)
   const regionInput = paramsDialog.getByLabel('Value for @region', { exact: true })
   await expect(regionInput).toHaveAttribute('aria-invalid', 'true')
-  await regionInput.fill('us-east1')
+  await expect(regionInput).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(paramsDialog).toHaveCount(0)
+
+  // Open via Command Palette (BigQuery: Open Query Parameters) and type directly without clicking the input.
+  await editorTextbox(page).focus()
+  await page.keyboard.press('F1')
+  await page.keyboard.type('open query parameters')
+  await expect(quickInputActive(page)).toContainText('BigQuery: Open Query Parameters')
+  await page.keyboard.press('Enter')
+  await expect(paramsDialog).toBeVisible({ timeout: 20000 })
+  await expect(regionInput).toBeFocused()
+  await page.keyboard.type('us-east1')
+  await expect(regionInput).toHaveValue('us-east1')
   await expect(regionInput).not.toHaveAttribute('aria-invalid', 'true')
   await paramsDialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(paramsDialog).toHaveCount(0)
+
   await editorTextbox(page).focus()
   await page.keyboard.press('F5')
   await expect.poll(() => fake.inserted.length, { timeout: 30000 }).toBe(jobsBeforeParams + 1)
   expect(fake.inserted.at(-1).parameters.map(p => [p.name, p.parameterValue.value])).toEqual([['region', 'us-east1']])
   await expect(status()).toContainText(/^Completed · /, { timeout: 30000 })
-  console.log('BigQuery results checks: unset @param blocks Execute and opens popover; bound value sends typed parameter to BigQuery.')
+  // Exactly 10.00 MiB after one Execute (catches missed counts and double counts).
+  await expect(spendChip).toContainText('Today: 10.00 MiB', { timeout: 10000 })
 
-  // Today's Spend status-bar chip opens popover showing session scope, counted jobs, and Reset Today.
-  const spendChip = page.getByRole('button', { name: /^Today's BigQuery spend:/ })
-  await expect(spendChip).toBeVisible({ timeout: 20000 })
-  await spendChip.click()
-  const spendDialog = page.getByRole('dialog', { name: "Today's BigQuery Spend", exact: true })
-  await expect(spendDialog).toBeVisible({ timeout: 10000 })
-  await expect(spendDialog).toContainText('Since Varia started today')
-  await expect(spendDialog).toContainText('On-demand estimate')
-  const resetBtn = spendDialog.getByRole('button', { name: 'Reset Today', exact: true })
-  await expect(resetBtn).toBeEnabled()
-  await resetBtn.click()
-  await expect(resetBtn).toBeDisabled()
-  await spendDialog.getByRole('button', { name: 'Close', exact: true }).click()
-  await expect(spendDialog).toHaveCount(0)
-  console.log("BigQuery results checks: Today's Spend chip opens session popover and resets cleanly.")
+  // Expire the parameterized windowed result and trigger remote Re-run -> exact 20.00 MiB total.
+  const paramTable = fake.tableOf('SELECT @region, n, s FROM t')
+  fake.expire(paramTable)
+  await gridCell(resultGrid(page, 'Result 1'), 0, 0).click()
+  await page.keyboard.press('Control+End')
+  await expect(strip('Result 1')).toContainText('BigQuery no longer keeps this result', { timeout: 30000 })
+  const paramResultBefore = await resultIdOf(resultGrid(page, 'Result 1'))
+  await strip('Result 1').getByRole('button', { name: 'Re-run…', exact: true }).click()
+  await expect.poll(() => fake.inserted.length, { timeout: 30000 }).toBe(jobsBeforeParams + 2)
+  expect(fake.inserted.at(-1).parameters.map(p => [p.name, p.parameterValue.value])).toEqual([['region', 'us-east1']])
+  await expect.poll(() => resultIdOf(resultGrid(page, 'Result 1')), { timeout: 30000 }).not.toBe(paramResultBefore)
+  await expect(spendChip).toContainText('Today: 20.00 MiB', { timeout: 10000 })
+  console.log("BigQuery results checks: @param keyboard focus/type, exact 10.00 MiB Execute & 20.00 MiB remote Re-run spend totals verified.")
 
   expect(failures).toEqual([])
   expect(fake.unanswered.filter(path => !/\/datasets\/_anon_fake\/tables\//.test(path))).toEqual([])

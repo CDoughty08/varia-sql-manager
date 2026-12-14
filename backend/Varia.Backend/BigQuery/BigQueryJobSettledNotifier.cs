@@ -1,0 +1,89 @@
+namespace Varia.Backend.BigQuery;
+
+/// <summary>
+/// Bounded, non-dropping sender for global <c>bigquery.jobSettled</c> events.
+/// <c>ProtocolHost.Publish</c> returns <c>false</c> when the control lane is full; settled spend summaries are
+/// queued (deduplicated by <c>(project, jobId)</c>, capped at <see cref="MaxPending"/>) and retried on <see cref="Tick"/>
+/// (driven by <see cref="SqlService"/>'s 1 s memory timer) so billed jobs are never silently lost on a busy lane.
+/// Lock order: <c>gate</c> is a leaf guarding only the queue; <c>publish</c> always runs outside it by one sender at a time.
+/// </summary>
+internal sealed class BigQueryJobSettledNotifier(Func<object, bool> publish)
+{
+    public const int MaxPending = 256;
+
+    private readonly Lock gate = new();
+    private readonly List<(string Key, BigQueryJobSummary Summary)> pending = [];
+    private readonly HashSet<string> pendingKeys = new(StringComparer.Ordinal);
+    private int sending;
+    private int again;
+
+    /// <summary>Test seam: number of settled events currently queued waiting for control-lane capacity.</summary>
+    public int PendingCount { get { lock (gate) return pending.Count; } }
+
+    public void Enqueue(BigQueryJobSummary summary)
+    {
+        if (string.IsNullOrEmpty(summary.Project) || string.IsNullOrEmpty(summary.JobId)) return;
+        var key = summary.Project.ToLowerInvariant() + "\0" + summary.JobId;
+        lock (gate)
+        {
+            if (pendingKeys.Contains(key)) return;
+            if (pending.Count >= MaxPending)
+            {
+                pendingKeys.Remove(pending[0].Key);
+                pending.RemoveAt(0);
+            }
+            pendingKeys.Add(key);
+            pending.Add((key, summary));
+        }
+        Flush();
+    }
+
+    public void Tick() => Flush();
+
+    private void Flush()
+    {
+        Volatile.Write(ref again, 1);
+        if (Interlocked.Exchange(ref sending, 1) != 0) return;
+        try
+        {
+            while (Interlocked.Exchange(ref again, 0) != 0)
+            {
+                while (true)
+                {
+                    (string Key, BigQueryJobSummary Summary) item;
+                    lock (gate)
+                    {
+                        if (pending.Count == 0) break;
+                        item = pending[0];
+                        pending.RemoveAt(0);
+                        pendingKeys.Remove(item.Key);
+                    }
+                    bool sent;
+                    try { sent = publish(new BigQueryJobSettledEvent("bigquery.jobSettled", item.Summary)); }
+                    catch (Exception) { sent = false; }
+                    if (!sent)
+                    {
+                        lock (gate)
+                        {
+                            if (pendingKeys.Add(item.Key))
+                            {
+                                if (pending.Count >= MaxPending)
+                                {
+                                    pendingKeys.Remove(pending[^1].Key);
+                                    pending.RemoveAt(pending.Count - 1);
+                                }
+                                pending.Insert(0, item);
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref sending, 0);
+            if (Volatile.Read(ref again) != 0 && PendingCount > 0) Flush();
+        }
+    }
+}

@@ -1286,4 +1286,54 @@ describe('BigQuery session state (docs/bigquery.md, Session defaults)', () => {
     expect(f.queries.getSnapshot()[f.tab.id]).not.toHaveProperty('resettingBigQuery')
     expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession?.info.tempTableCount).toBe(0)
   })
+  it('emits attach origin/adopt metadata on query.finished for jobHistory and restore attaches, and emits multiSummary on executeMulti', async () => {
+    const f = bigQuery()
+    const attachMock = vi.fn<NonNullable<QueryApi['attach']>>(async () => ({
+      ok: true,
+      value: output({
+        job: { project: 'acme', jobId: 'job_hist_1', location: 'US', bytesBilled: 10 * 1024 * 1024, endedAt: 1_700_000_000_000 }
+      })
+    }))
+    Object.assign(f.queryApi, { attach: attachMock })
+
+    // 1. Job History Open Results (adopt: false, origin: 'jobHistory')
+    f.queries.restoreJobs(f.tab.id, [{ jobId: 'job_hist_1', project: 'acme', location: 'US', state: 'done', transaction: 'none', createdAt: 1000, adopt: false }], 'jobHistory')
+    await vi.waitFor(() => {
+      expect(f.events.some(e => e.type === 'query.finished' && e.attach?.origin === 'jobHistory')).toBe(true)
+    })
+    const openResultsEv = f.events.find(e => e.type === 'query.finished' && e.attach?.origin === 'jobHistory')
+    expect(openResultsEv).toMatchObject({ type: 'query.finished', attach: { adopt: false, origin: 'jobHistory' } })
+
+    // 2. Hot Exit restore (adopt: true, origin: 'restore')
+    const tab2 = f.documents.create('restored.sql', 'SELECT 1', 'ds', f.connection.id)
+    f.queries.restoreJobs(tab2.id, [{ jobId: 'job_rest_1', project: 'acme', location: 'US', state: 'running', transaction: 'none', createdAt: 2000 }], 'restore')
+    await vi.waitFor(() => {
+      expect(f.events.some(e => e.type === 'query.finished' && e.tabId === tab2.id)).toBe(true)
+    })
+    const restoreEv = f.events.find(e => e.type === 'query.finished' && e.tabId === tab2.id)
+    expect(restoreEv).toMatchObject({ type: 'query.finished', attach: { adopt: true, origin: 'restore' } })
+
+    // 3. Multi-target executeMulti emits multiSummary on query.finished
+    const multiTab = f.documents.create('multi.sql', 'SELECT 1', 'ds', f.connection.id)
+    f.documents.update(multiTab.id, { multiMode: 'combined' } as never)
+    const multiSummary = {
+      status: 'completed' as const,
+      mode: 'combined' as const,
+      targets: [{
+        targetKey: 't1', provider: 'bigquery' as const, label: 'BQ', status: 'succeeded' as const,
+        batchesCompleted: 1, batchesTotal: 1, rowsAffected: 1, elapsedMs: 12, resultSetIds: [],
+        job: { project: 'acme', jobId: 'multi_job_1', location: 'US', bytesBilled: 10 * 1024 * 1024, endedAt: 1_700_000_000_000 }
+      }],
+      resultSets: [], discardedResultSets: 0, messages: [], messagesTruncated: false, elapsedMs: 12,
+      budget: { usedBytes: 0, globalBytes: 1, queryBytes: 1, generation: 1, seq: 1 }, completedAt: '2026-10-08T21:48:01.1234567+00:00'
+    }
+    Object.assign(f.queryApi, { executeMulti: vi.fn(async () => ({ ok: true as const, value: multiSummary })) })
+    await f.queries.executeMulti(multiTab.id, {
+      mode: 'combined',
+      targets: [{ key: 't1', label: 'BQ', provider: 'bigquery', connectionId: f.connection.id, database: 'ds' }],
+      sql: 'SELECT 1'
+    } as never)
+    const multiEv = f.events.find(e => e.type === 'query.finished' && e.tabId === multiTab.id)
+    expect(multiEv).toMatchObject({ type: 'query.finished', multiSummary })
+  })
 })

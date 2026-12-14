@@ -539,8 +539,9 @@ internal sealed partial class BigQueryService
     /// <summary>jobs.cancel, best-effort: BigQuery may already have finished the job, and may still bill work done before it
     /// stops. Leases the client, so a Stop that comes with a Disconnect still reaches BigQuery. With <paramref name="maybeUnborn"/>
     /// the job's insert was cut off in flight, so BigQuery may still be creating it: a 404 is asked again for a while
-    /// (<see cref="UnbornCancelLimit"/>) rather than read as a job that never ran.</summary>
-    internal void CancelJob(BigQueryConnection connection, string project, string jobId, string? location, bool maybeUnborn = false)
+    /// (<see cref="UnbornCancelLimit"/>) rather than read as a job that never ran. When <paramref name="reportSettled"/> is true,
+    /// publishes <see cref="JobSettled"/> once DONE, handing off to <see cref="WatchDetachedJob"/> if the initial settle wait times out.</summary>
+    internal void CancelJob(BigQueryConnection connection, string project, string jobId, string? location, bool maybeUnborn = false, bool reportSettled = true)
     {
         var lease = connection.Lease();
         if (lease is null) return;
@@ -560,7 +561,7 @@ internal sealed partial class BigQueryService
                         try
                         {
                             var response = await ReadAsync(t => request.ExecuteAsync(t), limit.Token);
-                            if (JobSettled is not null)
+                            if (reportSettled && JobSettled is not null)
                             {
                                 var resolvedLocation = response?.Job?.JobReference?.Location ?? location;
                                 if (response?.Job?.Status?.State == "DONE")
@@ -570,9 +571,16 @@ internal sealed partial class BigQueryService
                                 else
                                 {
                                     using var settleLimit = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
-                                    settleLimit.CancelAfter(TimeSpan.FromSeconds(30));
-                                    var done = await WaitDoneAsync(connection, project, jobId, resolvedLocation, settleLimit.Token);
-                                    PublishJobSettled(project, resolvedLocation, jobId, done);
+                                    settleLimit.CancelAfter(CancelSettleLimit);
+                                    try
+                                    {
+                                        var done = await WaitDoneAsync(connection, project, jobId, resolvedLocation, settleLimit.Token);
+                                        PublishJobSettled(project, resolvedLocation, jobId, done);
+                                    }
+                                    catch (Exception) when (!stopping.IsCancellationRequested)
+                                    {
+                                        WatchDetachedJob(connection, project, jobId, resolvedLocation);
+                                    }
                                 }
                             }
                             return;
@@ -580,10 +588,18 @@ internal sealed partial class BigQueryService
                         catch (GoogleApiException error) when (maybeUnborn && error.HttpStatusCode == HttpStatusCode.NotFound && DateTime.UtcNow < giveUp) { await Task.Delay(UnbornCancelPoll, limit.Token); }
                     }
                 }
+                catch (GoogleApiException error) when (error.HttpStatusCode == HttpStatusCode.NotFound) { /* Job never existed. */ }
+                catch (Exception) when (!stopping.IsCancellationRequested)
+                {
+                    if (reportSettled && !maybeUnborn)
+                        WatchDetachedJob(connection, project, jobId, location);
+                }
                 catch (Exception) { /* Best-effort: the next execution and the close wait for DONE either way. */ }
             }
         });
     }
+    /// <summary>How long CancelJob polls WaitDoneAsync before handing a slow-to-cancel job off to WatchDetachedJob.</summary>
+    internal TimeSpan CancelSettleLimit { get; set; } = TimeSpan.FromSeconds(30);
     /// <summary>How long a cancel of a job whose insert was cut off keeps asking while jobs.cancel answers 404, and how often.</summary>
     internal TimeSpan UnbornCancelLimit { get; set; } = TimeSpan.FromSeconds(10);
     internal TimeSpan UnbornCancelPoll { get; set; } = TimeSpan.FromMilliseconds(500);

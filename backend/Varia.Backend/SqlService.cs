@@ -426,8 +426,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             providerOf: LiveProvider);
         if (publish is not null)
         {
-            this.bigQuery.JobSettled = summary => publish(new BigQueryJobSettledEvent("bigquery.jobSettled", summary));
-            memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); IndexChanges.Tick(); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
+            JobSettled = new BigQueryJobSettledNotifier(publish);
+            this.bigQuery.JobSettled = JobSettled.Enqueue;
+            memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); IndexChanges.Tick(); JobSettled.Tick(); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
         }
     }
 
@@ -458,6 +459,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     internal ObjectSearchService Search => search;
     /// <summary>The explorer.index.changed EVENT's sender (the index calls it; the memory timer retries what was refused).</summary>
     internal IndexChangedNotifier IndexChanges { get; }
+    /// <summary>The bigquery.jobSettled EVENT's sender (queued and retried on the memory timer so billed jobs are never dropped).</summary>
+    internal BigQueryJobSettledNotifier? JobSettled { get; }
     /// <summary>Script As (the checks set its test options).</summary>
     public ScriptingService Scripting => scripting;
     /// <summary>Object actions (the checks reach its dry run and test options).</summary>

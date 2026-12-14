@@ -807,7 +807,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   field whose high byte carries flags such as `RequirePartitionFilter`); when any entry sets a high-byte fact flag,
   `IndexUnitCodec` sets `IndexUnitSummary.Flag.FactExtraFlags` and writes a trailing 1-byte-per-entry high-flags array
   immediately after the 61-byte fact slots (preserving legacy 61-byte units unchanged), and all three cold stub readers in
-  `ColdStubNames.cs` (`InSlotStubNames.Parse`, `StubNamesStreamer`, `ColdNamesMatchStreamer`) skip
+  `ColdStubNames.cs` (`InSlotStubNames.Parse`, `StubNamesStreamer`, `StubNamesScanFilter`) skip
   `namesCount * (FactExtraFlags ? 62 : 61)` bytes. Its rules: a stored block is untrusted, so every length is
   checked against `IndexFileLimits`, whatever a load keeps is charged to the budget before there is anywhere to keep it
   (what it does not charge is bounded by those limits alone), and every reference a search or a lookup follows is checked

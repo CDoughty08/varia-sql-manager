@@ -298,9 +298,9 @@ internal sealed partial class SqlService
             if (running.LeavesJob) return;
             session.ActiveCancelled = true;
             if (!Volatile.Read(ref insertSettled)) return;
-            if (!Volatile.Read(ref sent) || Volatile.Read(ref complete)) return;
+            if (!Volatile.Read(ref sent) || Volatile.Read(ref complete) || Volatile.Read(ref attachedDone)) return;
             if (Interlocked.Exchange(ref stopAsked, 1) != 0) return;
-            bigQuery.CancelJob(connection, project, jobId, location, maybeUnborn: !Volatile.Read(ref created));
+            bigQuery.CancelJob(connection, project, jobId, location, maybeUnborn: !Volatile.Read(ref created), reportSettled: attach is not { AdoptSession: false });
         }
         using var stopJob = token.Register(StopJob);
 
@@ -474,15 +474,15 @@ internal sealed partial class SqlService
                         throw;
                     }
                 }
+                Volatile.Write(ref attachedDone, own.Status?.State == "DONE");
                 Volatile.Write(ref created, true);
                 Volatile.Write(ref sent, true);
-                // A Stop between the check and here found nothing sent to cancel: it is asked again now.
+                // A Stop between the check and here found nothing sent to cancel: it is asked again now (never for an already-DONE Open Results attach).
                 if (token.IsCancellationRequested) StopJob();
                 // The adopted session's transaction starts from the job record's, not from a listing.
                 Adopt(own);
                 // Set before the tail is cleared, so a close in between still sees a job to leave running; only a job in the
                 // tab's own session holds it.
-                attachedDone = own.Status?.State == "DONE";
                 session.ActiveJob = sessionJob && !attachedDone;
                 // A running job outside the tab's session (another tab holds it, or the tab has a session of its own): a close
                 // stops following it, never cancels it.
@@ -774,7 +774,7 @@ internal sealed partial class SqlService
             nothingRan = !created && BigQueryService.NeverCreated(error) || created && !complete && error is BigQueryJobException && !refusedScript;
             if (childFailed && sent && !complete)
             {
-                bigQuery.CancelJob(connection, project, jobId, location);
+                bigQuery.CancelJob(connection, project, jobId, location, reportSettled: attach is not { AdoptSession: false });
                 messages.Add("Varia asked BigQuery to cancel job " + JobName(project, location, jobId) + ", whose results could not be read. Cancelling is best-effort: BigQuery may still bill work done before the job stopped.");
             }
             if (currentSet is not null) currentSet.Incomplete = true;
@@ -782,6 +782,16 @@ internal sealed partial class SqlService
             // marks the index once BigQuery reports it DONE.
             if (sent && !indexMarked && (created || error is BigQueryJobMayExist { Exists: true }))
                 MarkIndexWhenDone(args.ConnectionId, connection, project, jobId, location, attach is null ? dataset : null, attach is null ? args.Sql : null);
+            // A job that finished (`complete`) before GetJobAsync returned its billing summary, or a Fresh-mode run that failed
+            // on the network after reaching BigQuery, hands off to WatchDetachedJob so Today's Spend still receives final bytesBilled.
+            if (attach is not { AdoptSession: false } && !running.Superseded && summary is null)
+            {
+                if (complete && created)
+                    bigQuery.WatchDetachedJob(connection, project, jobId, location);
+                else if (!complete && !token.IsCancellationRequested && session.Id is null && sent
+                    && !(created && error is BigQueryJobException) && (created || error is BigQueryJobMayExist { Exists: true }))
+                    bigQuery.WatchDetachedJob(connection, project, jobId, location);
+            }
             // A disconnect that closed the handle under the run (its client disposed) stopped it, as one that cancelled it does.
             if (!token.IsCancellationRequested && bigQuery.Find(args.ConnectionId) != connection) running.Cancel();
             // A job the session started and Varia stopped, or lost track of, holds the session until it is DONE.

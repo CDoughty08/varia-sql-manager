@@ -42,6 +42,8 @@ export interface BigQuerySpendSnapshot {
 
 const MAX_RECENT_JOBS = 25
 const MAX_SEEN_KEYS = 10_000
+/** Maximum forward clock skew (BigQuery server endedAt ahead of local clock) still recorded into the current local day. */
+const MAX_FORWARD_SKEW_MS = 5 * 60_000
 
 /** Local calendar day key (`YYYY-MM-DD`) for `ms`. */
 export function localDayKey(ms: number): string {
@@ -81,8 +83,8 @@ export function formatTodaySpendLabel(totalBytesBilled: number, prices: boolean)
 /**
  * Tracks local-day completed BigQuery spend across this workbench session.
  * Invariants:
- * 1. Accumulates ONLY terminal top-level jobs where `parentJobId == null` (never double-counting multi-statement `SCRIPT` children, ignoring non-terminal `detached`/`superseded` stubs, and ignoring historical Job History > Open Results non-adopting attaches).
- * 2. Deduplicates strictly by BigQuery job identity (`${project}:${location ?? ''}:${jobId}`) with bounded memory (`MAX_SEEN_KEYS`), so reconnects or multiple connection handles never double-count the same job.
+ * 1. Accumulates ONLY terminal top-level jobs started by Varia in this session where `parentJobId == null` (never double-counting multi-statement `SCRIPT` children, ignoring non-terminal `detached`/`superseded` stubs, and skipping Job History Open Results, Job History Re-attach, and Hot Exit restore attaches).
+ * 2. Deduplicates strictly by BigQuery job identity (`${project.toLowerCase()}:${jobId}`) with bounded memory (`MAX_SEEN_KEYS`), so reconnects, location omissions, or multiple connection handles never double-count the same job.
  * 3. Uses billed bytes strictly (`cacheHit ? 0 : bytesBilled ?? 0`), never inflating spend from `bytesProcessed`.
  * 4. Counts single-tab executions, multi-target BigQuery executions, remote view/sort/filter/distinct/sample/rerun jobs, and settled cancelled/timed-out/detached jobs once DONE.
  * 5. Automatically rolls over at local midnight and on window focus / visibility changes.
@@ -118,8 +120,9 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
     if (deps?.events) {
       this.stopEvents = deps.events.subscribe(event => {
         if (event.type !== 'query.finished') return
-        // Skip non-adopting query.attach runs (Job History > Open Results): viewing an older job's results is not new spend.
-        if (event.attach && !event.attach.adopt) return
+        // Skip non-adopting attaches (Job History > Open Results), Job History Re-attaches (may be Console/bq jobs),
+        // and Hot Exit restores (jobs from before startup/reload) so Today's Spend counts only jobs started by Varia in this session.
+        if (event.attach && (!event.attach.adopt || event.attach.origin === 'jobHistory' || event.attach.origin === 'restore')) return
         const connectionId = deps.connectionForTab?.(event.tabId)
         if (event.summary) {
           this.recordFromSummary(event.summary, connectionId)
@@ -217,7 +220,7 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
 
   /**
    * Records a completed BigQuery job into Today's Spend Counter.
-   * Returns `true` if counted, or `false` if skipped (script child job, duplicate `${project}:${location}:${jobId}`, wrong day, or reset-dismissed).
+   * Returns `true` if counted, or `false` if skipped (script child job, duplicate `${project}:${jobId}`, wrong day, or reset-dismissed).
    */
   recordJob(input: SpendJobInput): boolean {
     if (this.disposed) return false
@@ -229,13 +232,15 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
     const nowMs = this.now()
     const rolled = this.ensureCurrentDay(nowMs)
     const completedAt = input.completedAt ?? nowMs
-    // Only accumulate jobs completed on the current local day.
-    if (localDayKey(completedAt) !== this.dayKey) {
+    // Only accumulate jobs completed on the current local day, allowing small forward server clock skew across midnight.
+    const inCurrentDay = localDayKey(completedAt) === this.dayKey
+      || (completedAt > nowMs && completedAt - nowMs <= MAX_FORWARD_SKEW_MS)
+    if (!inCurrentDay) {
       if (rolled) this.publishSnapshot()
       return false
     }
 
-    const key = `${input.project.toLowerCase()}:${(input.location ?? '').toLowerCase()}:${input.jobId}`
+    const key = `${input.project.toLowerCase()}:${input.jobId}`
     if (this.resetDismissed.has(key) || this.seenKeys.has(key)) {
       if (rolled) this.publishSnapshot()
       return false
