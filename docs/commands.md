@@ -1100,11 +1100,11 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_query` | **N**ew Database… | `explorer.newDatabaseOnDatabase` | `explorerNode == 'database' && !explorerServerLost && explorerServerEngine == 'box'` |
 | `1_query` | Previe**w** Rows | `explorer.previewRows` | `explorerNode == 'bqTable' && !explorerServerLost` |
 | `1_query` | New **Q**uery | `explorer.newQuery` | `(explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected) \|\| explorerNode == 'database'` |
-| `1_query` | Query at Point in **T**ime… | `explorer.bigQueryTimeTravelQuery` | `explorerNode == 'bqTable' && !explorerServerLost` |
-| `1_query` | Restore / C**l**one at Time… | `explorer.bigQueryTimeTravelClone` | `explorerNode == 'bqTable' && !explorerServerLost` |
 | `1_query` | Select Top 1000 Ro**w**s | `explorer.selectTopRows` | `explorerActionSelectTop != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `1_query` | Modif**y** | `explorer.modify` | `explorerSelectionModifiable && explorerNode != 'background' && !explorerMultiSelected` |
+| `1_query` | Query at Point in **T**ime… | `explorer.bigQueryTimeTravelQuery` | `explorerNode == 'bqTable' && !explorerServerLost` |
 | `1_query` | Ac**t**ivity Monitor | `activity.open` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected` |
+| `1_query` | Restore / C**l**one at Time… | `explorer.bigQueryTimeTravelClone` | `explorerNode == 'bqTable' && !explorerServerLost` |
 | `1_query` | **O**pen Query Store | `queryStore.open` | `(explorerNode == 'queryStoreView' \|\| (explorerNode == 'folder' && explorerFolder == 'queryStore')) && !explorerServerLost && !explorerMultiSelected` |
 | `1_query` | Searc**h** Objects… | `explorer.searchObjects` | `(((explorerNode == 'server' && !explorerMultiSelected) \|\| explorerNode == 'bqProject' \|\| explorerNode == 'bqDataset') && !explorerServerLost) \|\| explorerNode == 'database'` |
 | `1_query` | Pee**k** | `explorer.peek` | `explorerNodePeekable && !explorerServerLost` |
