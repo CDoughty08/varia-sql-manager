@@ -6,6 +6,7 @@ namespace Varia.Backend.Language.Formatting.TsqlFormatterRules;
 internal sealed record TsqlContextSnapshot(
     int DeclaredEditsCount,
     int ConflictsCount,
+    int SkippedSpansCount,
     int AmbiguousCount,
     int ConsumedCommentsWatermark);
 
@@ -41,6 +42,8 @@ internal sealed class TsqlDocContext
     public List<FormatSqlConflict> Conflicts { get; }
     public List<FormatSqlSkippedSpan> SkippedSpans { get; }
     public CancellationToken CancellationToken { get; }
+    public int BatchStartLine { get; }
+    public bool VerifyPerStatement { get; }
 
     public int Depth { get; set; }
 
@@ -68,7 +71,9 @@ internal sealed class TsqlDocContext
         List<DeclaredTokenEdit> declaredEdits,
         List<FormatSqlConflict> conflicts,
         List<FormatSqlSkippedSpan> skippedSpans,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int batchStartLine = 1,
+        bool verifyPerStatement = false)
     {
         Stream = stream;
         Options = options;
@@ -85,13 +90,22 @@ internal sealed class TsqlDocContext
         Conflicts = conflicts;
         SkippedSpans = skippedSpans;
         CancellationToken = cancellationToken;
+        BatchStartLine = Math.Max(1, batchStartLine);
+        VerifyPerStatement = verifyPerStatement;
     }
 
     public bool IsRuleEnabled(string ruleKey) => !DisabledRules.Contains(ruleKey);
 
+    public int AbsoluteLineOf(int tokIdx)
+    {
+        if (tokIdx < 0 || tokIdx >= Stream.Count) return BatchStartLine;
+        return BatchStartLine + Math.Max(0, Stream[tokIdx].Line - 1);
+    }
+
     public TsqlContextSnapshot Snapshot() => new(
         DeclaredEdits.Count,
         Conflicts.Count,
+        SkippedSpans.Count,
         Scope.AmbiguousColumns.Count,
         Stream.SnapshotConsumedComments());
 
@@ -101,6 +115,8 @@ internal sealed class TsqlDocContext
             DeclaredEdits.RemoveRange(snap.DeclaredEditsCount, DeclaredEdits.Count - snap.DeclaredEditsCount);
         if (Conflicts.Count > snap.ConflictsCount)
             Conflicts.RemoveRange(snap.ConflictsCount, Conflicts.Count - snap.ConflictsCount);
+        if (SkippedSpans.Count > snap.SkippedSpansCount)
+            SkippedSpans.RemoveRange(snap.SkippedSpansCount, SkippedSpans.Count - snap.SkippedSpansCount);
         Scope.RollbackAmbiguousTo(snap.AmbiguousCount);
         Stream.RestoreConsumedComments(snap.ConsumedCommentsWatermark);
     }
@@ -634,7 +650,8 @@ internal sealed class TsqlDocContext
         var justEndedLineFromLineComment = false;
         var atFreshLineStart = false;
 
-        var baseIndentLen = 0;
+        var baseIndentCols = 0;
+        var tabWidth = Math.Max(1, Options.TabWidth);
         if (preserveOriginalIndent && startIdx > 0)
         {
             var prevTok = Stream[startIdx - 1];
@@ -643,14 +660,14 @@ internal sealed class TsqlDocContext
                 var prevLf = prevWs.LastIndexOf('\n');
                 if (prevLf >= 0)
                 {
-                    baseIndentLen = prevWs.Length - prevLf - 1;
+                    baseIndentCols = MeasureVisualIndentColumns(prevWs.AsSpan(prevLf + 1), tabWidth);
                 }
                 else if (startIdx == 1
                     || (Stream[startIdx - 2].TokenType == TSqlTokenType.WhiteSpace
                         && (Stream[startIdx - 2].Text?.EndsWith('\n') ?? false))
                     || Stream[startIdx - 2].TokenType == TSqlTokenType.SingleLineComment)
                 {
-                    baseIndentLen = prevWs.Length;
+                    baseIndentCols = MeasureVisualIndentColumns(prevWs.AsSpan(), tabWidth);
                 }
             }
         }
@@ -701,9 +718,9 @@ internal sealed class TsqlDocContext
                     if (preserveOriginalIndent && wsText is not null && lastLf >= 0 && lastLf + 1 < wsText.Length)
                     {
                         var indentSpan = wsText.AsSpan(lastLf + 1);
-                        var strip = Math.Min(baseIndentLen, indentSpan.Length);
-                        if (strip < indentSpan.Length)
-                            parts.Add(Doc.Text(indentSpan[strip..].ToString()));
+                        var relCols = Math.Max(0, MeasureVisualIndentColumns(indentSpan, tabWidth) - baseIndentCols);
+                        if (relCols > 0)
+                            parts.Add(Doc.Text(BuildRelativeIndent(relCols, PrintConfig.UseTabs, tabWidth)));
                         atFreshLineStart = false;
                     }
                     else
@@ -715,9 +732,9 @@ internal sealed class TsqlDocContext
                 else if (preserveOriginalIndent && atFreshLineStart && wsText is { Length: > 0 })
                 {
                     // ScriptDom often emits `\n` and the following line's leading spaces as two separate WhiteSpace tokens.
-                    var strip = Math.Min(baseIndentLen, wsText.Length);
-                    if (strip < wsText.Length)
-                        parts.Add(Doc.Text(wsText[strip..]));
+                    var relCols = Math.Max(0, MeasureVisualIndentColumns(wsText.AsSpan(), tabWidth) - baseIndentCols);
+                    if (relCols > 0)
+                        parts.Add(Doc.Text(BuildRelativeIndent(relCols, PrintConfig.UseTabs, tabWidth)));
                     atFreshLineStart = false;
                     pendingSpace = false;
                 }
@@ -908,7 +925,13 @@ internal sealed class TsqlDocContext
         "NOWAIT", "SCHEMABINDING", "VIEW_METADATA", "ENCRYPTION", "RECOMPILE", "CALLER", "SELF",
         "OWNER", "NATIVE_COMPILATION", "XMLNAMESPACES", "NOLOCK", "READUNCOMMITTED", "READCOMMITTED",
         "READCOMMITTEDLOCK", "REPEATABLEREAD", "SERIALIZABLE", "UPDLOCK", "XLOCK", "HOLDLOCK",
-        "TABLOCK", "TABLOCKX", "PAGLOCK", "ROWLOCK", "READPAST", "PAST", "FORCESEEK", "FORCESCAN"
+        "TABLOCK", "TABLOCKX", "PAGLOCK", "ROWLOCK", "READPAST", "PAST", "FORCESEEK", "FORCESCAN",
+        "ONLINE", "PAD_INDEX", "STATISTICS_NORECOMPUTE", "SORT_IN_TEMPDB", "DROP_EXISTING",
+        "ALLOW_ROW_LOCKS", "ALLOW_PAGE_LOCKS", "DATA_COMPRESSION", "FILLFACTOR", "MAXDOP",
+        "IGNORE_DUP_KEY", "RESUMABLE", "MAX_DURATION", "OPTIMIZE_FOR_SEQUENTIAL_KEY",
+        "DELAYED_DURABILITY", "PARTITIONS", "SYSTEM_VERSIONING", "HISTORY_TABLE", "DATA_CONSISTENCY_CHECK",
+        "MEMORY_OPTIMIZED", "DURABILITY", "SCHEMA_AND_DATA", "SCHEMA_ONLY", "LANGUAGE", "ISOLATION",
+        "LEVEL", "SNAPSHOT"
     };
 
     internal static bool IsOptionHintKeyword(string word) => OptionHintKeywords.Contains(word);
@@ -924,6 +947,44 @@ internal sealed class TsqlDocContext
         var nextTok = nextCodeIdx >= 0 && nextCodeIdx <= maxIdx ? Stream[nextCodeIdx] : null;
         var nextType = nextTok?.TokenType ?? TSqlTokenType.None;
         var nextText = nextTok?.Text;
+
+        // `BEGIN TRY` / `END TRY` / `BEGIN CATCH` / `END CATCH` / `BEGIN ATOMIC` / `THROW`
+        if ((text.Equals("TRY", StringComparison.OrdinalIgnoreCase) || text.Equals("CATCH", StringComparison.OrdinalIgnoreCase))
+            && prevType is TSqlTokenType.Begin or TSqlTokenType.End)
+            return true;
+        if (text.Equals("ATOMIC", StringComparison.OrdinalIgnoreCase) && prevType == TSqlTokenType.Begin)
+            return true;
+        if (text.Equals("THROW", StringComparison.OrdinalIgnoreCase)
+            && (prevType is TSqlTokenType.None or TSqlTokenType.Semicolon or TSqlTokenType.Begin or TSqlTokenType.End or TSqlTokenType.Else
+                || (prevText is not null && (prevText.Equals("TRY", StringComparison.OrdinalIgnoreCase)
+                    || prevText.Equals("CATCH", StringComparison.OrdinalIgnoreCase)))))
+            return true;
+
+        // `PERIOD FOR SYSTEM_TIME (...)` / `GENERATED ALWAYS AS ROW START|END [HIDDEN]`
+        if (text.Equals("PERIOD", StringComparison.OrdinalIgnoreCase) && nextType == TSqlTokenType.For)
+            return true;
+        if (text.Equals("GENERATED", StringComparison.OrdinalIgnoreCase)
+            && nextText is not null && nextText.Equals("ALWAYS", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (text.Equals("ALWAYS", StringComparison.OrdinalIgnoreCase)
+            && prevText is not null && prevText.Equals("GENERATED", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (text.Equals("ROW", StringComparison.OrdinalIgnoreCase)
+            && prevType == TSqlTokenType.As
+            && nextText is not null && (nextText.Equals("START", StringComparison.OrdinalIgnoreCase) || nextText.Equals("END", StringComparison.OrdinalIgnoreCase)))
+            return true;
+        if (text.Equals("START", StringComparison.OrdinalIgnoreCase)
+            && prevText is not null && prevText.Equals("ROW", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (text.Equals("HIDDEN", StringComparison.OrdinalIgnoreCase)
+            && prevText is not null && (prevText.Equals("START", StringComparison.OrdinalIgnoreCase) || prevText.Equals("END", StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        // `CREATE INDEX ... ON dbo.T (a) INCLUDE (b)` — `INCLUDE` immediately after `)` and before `(`
+        if (text.Equals("INCLUDE", StringComparison.OrdinalIgnoreCase)
+            && prevType == TSqlTokenType.RightParenthesis
+            && nextType == TSqlTokenType.LeftParenthesis)
+            return true;
 
         // `RETURNS <type>` / `RETURNS @var TABLE` / `RETURNS TABLE` / `RETURNS NULL ON NULL INPUT`
         // Restrict strictly to function-header context (after `)`) so column/table identifiers named `returns` stay untouched.
@@ -1209,8 +1270,33 @@ internal sealed class TsqlDocContext
         if (prev == TSqlTokenType.DoubleColon || curr == TSqlTokenType.DoubleColon) return false;
         if (curr is TSqlTokenType.Comma or TSqlTokenType.Semicolon or TSqlTokenType.RightParenthesis) return false;
         if (prev == TSqlTokenType.LeftParenthesis) return false;
-        if (curr == TSqlTokenType.LeftParenthesis && prev == TSqlTokenType.Identifier) return false;
+        if (curr == TSqlTokenType.LeftParenthesis && prev == TSqlTokenType.Identifier)
+            return prevText is not null && prevText.Equals("SYSTEM_TIME", StringComparison.OrdinalIgnoreCase);
         return true;
+    }
+
+    private static int MeasureVisualIndentColumns(ReadOnlySpan<char> ws, int tabWidth)
+    {
+        var cols = 0;
+        for (var i = 0; i < ws.Length; i++)
+        {
+            var ch = ws[i];
+            if (ch == '\t') cols += tabWidth - (cols % tabWidth);
+            else if (ch == '\r') continue;
+            else cols++;
+        }
+        return cols;
+    }
+
+    private static string BuildRelativeIndent(int columns, bool useTabs, int tabWidth)
+    {
+        if (columns <= 0) return string.Empty;
+        if (!useTabs) return new string(' ', columns);
+        var tabs = columns / tabWidth;
+        var rem = columns % tabWidth;
+        if (tabs == 0) return new string(' ', rem);
+        if (rem == 0) return new string('\t', tabs);
+        return new string('\t', tabs) + new string(' ', rem);
     }
 
     private static bool IsScriptDomKeyword(TSqlTokenType tt) => tt is not (

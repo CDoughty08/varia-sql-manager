@@ -16,7 +16,10 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
     public const int MaxParseBlockDepth = 128;
     public const int MaxParseElseIfChainDepth = 1_000;
     public const int MaxParseOperatorChainLength = 50_000;
+    public const int MaxParseUnaryPrefixDepth = 512;
+    public const int MaxParseMethodChainLength = 256;
     public const int MaxParsePendingJoinDepth = 128;
+    public const int MaxParseNestedParenJoinDepth = 12;
 
     public SqlFormatDialect Dialect => SqlFormatDialect.Tsql;
 
@@ -55,7 +58,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         QuotedIdentifierState initialQuotedIdentifiers,
         IReadOnlySet<string>? sqlCmdIncludeSentinels = null,
         bool suppressFinalSemicolon = false,
-        bool initialCatalogInvalidatedByUse = false)
+        bool initialCatalogInvalidatedByUse = false,
+        bool verifyPerStatement = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -80,7 +84,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 initialQuotedIdentifiers,
                 sqlCmdIncludeSentinels,
                 suppressFinalSemicolon,
-                initialCatalogInvalidatedByUse),
+                initialCatalogInvalidatedByUse,
+                verifyPerStatement),
             cancellationToken);
     }
 
@@ -97,7 +102,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         QuotedIdentifierState initialQuotedIdentifiers,
         IReadOnlySet<string>? sqlCmdIncludeSentinels,
         bool suppressFinalSemicolon,
-        bool initialCatalogInvalidatedByUse)
+        bool initialCatalogInvalidatedByUse,
+        bool verifyPerStatement)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -109,6 +115,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var extraInactive = new List<FormatSqlInactiveRule>();
         var qualifyDefaultSchemaUnresolved = false;
         var qualifyColumnsPartialMetadata = false;
+        var externalCatalogReferenceSeen = false;
         var catalogInvalidatedByUse = initialCatalogInvalidatedByUse;
 
         if (metadata is { IsCaseSensitiveOrBinary: true }
@@ -180,8 +187,10 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 ambiguousSeen,
                 ref qualifyDefaultSchemaUnresolved,
                 ref qualifyColumnsPartialMetadata,
+                ref externalCatalogReferenceSeen,
                 ref catalogInvalidatedByUse,
                 suppressFinalSemicolon: suppressFinalSemicolon && segIdx == lastNonEmptyBatchIdx,
+                verifyPerStatement,
                 cancellationToken);
 
             currentQiState = batchResult.NextQiState;
@@ -249,6 +258,16 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 AddExtraInactive("identCase", "requiresMetadata");
         }
 
+        if (externalCatalogReferenceSeen && enabledClasses.Rewrite)
+        {
+            if (options.QualifyColumns == "qualify" && !disabledRules.Contains("qualifyColumns"))
+                AddExtraInactive("qualifyColumns", "requiresMetadata");
+            if (options.AutoGenAliases != "preserve" && !disabledRules.Contains("autoGenAliases"))
+                AddExtraInactive("autoGenAliases", "requiresMetadata");
+            if (options.IdentCase != "preserve" && !disabledRules.Contains("identCase"))
+                AddExtraInactive("identCase", "requiresMetadata");
+        }
+
         if (rootParts.Count == 0)
         {
             return new DialectFormatOutput(
@@ -294,8 +313,10 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         HashSet<string> ambiguousSeen,
         ref bool qualifyDefaultSchemaUnresolved,
         ref bool qualifyColumnsPartialMetadata,
+        ref bool externalCatalogReferenceSeen,
         ref bool catalogInvalidatedByUse,
         bool suppressFinalSemicolon,
+        bool verifyPerStatement,
         CancellationToken cancellationToken)
     {
         var depthError = CheckNestingDepth(batchText, batchStartLine, cancellationToken);
@@ -325,7 +346,9 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 ambiguousSeen,
                 ref qualifyDefaultSchemaUnresolved,
                 ref qualifyColumnsPartialMetadata,
+                ref externalCatalogReferenceSeen,
                 ref catalogInvalidatedByUse,
+                verifyPerStatement,
                 out var recoveredQi,
                 cancellationToken);
             if (recoveredDeep is not null)
@@ -384,7 +407,9 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 ambiguousSeen,
                 ref qualifyDefaultSchemaUnresolved,
                 ref qualifyColumnsPartialMetadata,
+                ref externalCatalogReferenceSeen,
                 ref catalogInvalidatedByUse,
+                verifyPerStatement,
                 out var recoveredQi,
                 cancellationToken);
             if (recovered is not null)
@@ -434,7 +459,9 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             declaredEdits,
             conflicts,
             skippedSpans,
-            cancellationToken);
+            cancellationToken,
+            batchStartLine,
+            verifyPerStatement);
 
         var printer = new TsqlStatementPrinter(ctx);
         Doc batchDoc;
@@ -455,6 +482,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             qualifyDefaultSchemaUnresolved = true;
         if (scopeRules.QualifyColumnsPartialMetadata)
             qualifyColumnsPartialMetadata = true;
+        if (scopeRules.ExternalCatalogReferenceSeen)
+            externalCatalogReferenceSeen = true;
         if (ctx.CatalogInvalidatedByUse)
             catalogInvalidatedByUse = true;
 
@@ -486,7 +515,9 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         HashSet<string> ambiguousSeen,
         ref bool qualifyDefaultSchemaUnresolved,
         ref bool qualifyColumnsPartialMetadata,
+        ref bool externalCatalogReferenceSeen,
         ref bool catalogInvalidatedByUse,
+        bool verifyPerStatement,
         out QuotedIdentifierState finalQiState,
         CancellationToken cancellationToken)
     {
@@ -613,7 +644,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     streamList,
                     tokIdx => ResolveQuotedIdentifierStateAt(qiTimeline, startSliceQi, tokIdx));
                 var scopeRules = new TsqlScopeAndRewriteRules(options, enabledClasses, disabledRules, effectiveSliceMeta, frag);
-                var ctx = new TsqlDocContext(stream, options, enabledClasses, behavior, disabledRules, printConfig, sentinelPrefix, effectiveSliceMeta, casing, identifiers, scopeRules, declaredEdits, conflicts, skippedSpans, cancellationToken);
+                var ctx = new TsqlDocContext(stream, options, enabledClasses, behavior, disabledRules, printConfig, sentinelPrefix, effectiveSliceMeta, casing, identifiers, scopeRules, declaredEdits, conflicts, skippedSpans, cancellationToken, startLine, verifyPerStatement);
                 var printer = new TsqlStatementPrinter(ctx);
                 var stmts = new List<TSqlStatement>();
                 foreach (var b in script.Batches) stmts.AddRange(b.Statements);
@@ -622,6 +653,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     qualifyDefaultSchemaUnresolved = true;
                 if (scopeRules.QualifyColumnsPartialMetadata)
                     qualifyColumnsPartialMetadata = true;
+                if (scopeRules.ExternalCatalogReferenceSeen)
+                    externalCatalogReferenceSeen = true;
                 if (ctx.CatalogInvalidatedByUse)
                     catalogInvalidatedByUse = true;
                 foreach (var col in scopeRules.AmbiguousColumns)
@@ -654,15 +687,80 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
     // ── Pre-Parse Depth Guard & QUOTED_IDENTIFIER State Tracking ──
 
+    private enum CfPhase
+    {
+        IfPred,
+        IfThenSimple,
+        IfThenNested,
+        IfThenBlock,
+        IfThenDone,
+        IfElseExpectStmt,
+        IfElseSimple,
+        IfElseNested,
+        IfElseBlock,
+        WhilePred,
+        WhileBodySimple,
+        WhileBodyNested,
+        WhileBodyBlock
+    }
+
+    private readonly record struct CfFrame(CfPhase Phase, int BlockDepth, int ParenDepth);
+
     internal static string? CheckNestingDepth(string sql, int baseLine, CancellationToken cancellationToken)
     {
         var tokens = SqlFormatLexer.Tokenize(sql, SqlFormatDialect.Tsql, cancellationToken);
         var parenDepth = 0;
         var blockDepth = 0;
-        var consecutiveIfWhile = 0;
+        var consecutiveUnary = 0;
+        var cfStack = new List<CfFrame>(16);
         var elseIfChainByBlock = new int[MaxParseBlockDepth + 2];
         var opChainByParen = new int[MaxParseParenDepth + 2];
+        var methodChainByParen = new int[MaxParseParenDepth + 2];
         var pendingJoinByParen = new int[MaxParseParenDepth + 2];
+        var isParenJoinAtDepth = new bool[MaxParseParenDepth + 2];
+        var nestedParenJoinDepth = 0;
+        SqlFormatToken? prevSig = null;
+
+        void CascadePopCompleted(int curBlockDepth, int curParenDepth, bool stopAtIfThenDone)
+        {
+            while (cfStack.Count > 0)
+            {
+                var p = cfStack[^1];
+                if (p.BlockDepth != curBlockDepth || p.ParenDepth != curParenDepth) break;
+                if (p.Phase == CfPhase.IfThenNested)
+                {
+                    if (stopAtIfThenDone)
+                    {
+                        cfStack[^1] = p with { Phase = CfPhase.IfThenDone };
+                        break;
+                    }
+                    cfStack.RemoveAt(cfStack.Count - 1);
+                    continue;
+                }
+                if (p.Phase is CfPhase.WhileBodyNested or CfPhase.IfElseNested)
+                {
+                    cfStack.RemoveAt(cfStack.Count - 1);
+                    continue;
+                }
+                break;
+            }
+        }
+
+        void PopFinishedBeforeStatementStarter(int curBlockDepth, int curParenDepth)
+        {
+            while (cfStack.Count > 0)
+            {
+                var top = cfStack[^1];
+                if (top.BlockDepth != curBlockDepth || top.ParenDepth != curParenDepth) break;
+                if (top.Phase is CfPhase.IfThenDone or CfPhase.IfThenSimple or CfPhase.WhileBodySimple or CfPhase.IfElseSimple)
+                {
+                    cfStack.RemoveAt(cfStack.Count - 1);
+                    CascadePopCompleted(curBlockDepth, curParenDepth, stopAtIfThenDone: false);
+                    continue;
+                }
+                break;
+            }
+        }
 
         for (var i = 0; i < tokens.Count; i++)
         {
@@ -671,60 +769,208 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
             if (t.Kind == SqlTokenKind.Punctuation)
             {
+                consecutiveUnary = 0;
                 if (t.Text == "(")
                 {
+                    var isRightNestedParenJoin = (prevSig is { Kind: SqlTokenKind.Word } jw && jw.Text.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
+                        || (parenDepth > 0 && isParenJoinAtDepth[parenDepth] && prevSig is { Kind: SqlTokenKind.Punctuation, Text: "(" });
+                    if (isRightNestedParenJoin)
+                    {
+                        var nextSigAfterOpen = FindNextSignificantToken(tokens, i + 1);
+                        if (nextSigAfterOpen is { Kind: SqlTokenKind.Word } nw
+                            && (nw.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
+                                || nw.Text.Equals("WITH", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            isRightNestedParenJoin = false;
+                        }
+                    }
+
                     if (++parenDepth > MaxParseParenDepth)
                     {
                         var line = baseLine + Math.Max(0, t.Line - 1);
                         return $"Line {line}, column {t.Column}: SQL nests parentheses deeper than {MaxParseParenDepth}.";
                     }
                     opChainByParen[parenDepth] = 0;
+                    methodChainByParen[parenDepth] = 0;
                     pendingJoinByParen[parenDepth] = 0;
+                    isParenJoinAtDepth[parenDepth] = isRightNestedParenJoin;
+                    if (isRightNestedParenJoin && ++nestedParenJoinDepth > MaxParseNestedParenJoinDepth)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL right-nests parenthesized JOIN clauses deeper than {MaxParseNestedParenJoinDepth}.";
+                    }
                 }
                 else if (t.Text == ")")
                 {
-                    if (parenDepth > 0) parenDepth--;
+                    if (parenDepth > 0)
+                    {
+                        if (isParenJoinAtDepth[parenDepth])
+                        {
+                            isParenJoinAtDepth[parenDepth] = false;
+                            if (nestedParenJoinDepth > 0) nestedParenJoinDepth--;
+                        }
+                        parenDepth--;
+                    }
+                }
+                else if (t.Text == ".")
+                {
+                    if (++methodChainByParen[parenDepth] > MaxParseMethodChainLength)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL chains member/method calls deeper than {MaxParseMethodChainLength}.";
+                    }
                 }
                 else if (t.Text == ";")
                 {
-                    consecutiveIfWhile = 0;
+                    if (cfStack.Count > 0)
+                    {
+                        var top = cfStack[^1];
+                        if (top.BlockDepth == blockDepth && top.ParenDepth == parenDepth)
+                        {
+                            if (top.Phase == CfPhase.IfThenSimple)
+                            {
+                                cfStack[^1] = top with { Phase = CfPhase.IfThenDone };
+                            }
+                            else if (top.Phase is CfPhase.WhileBodySimple or CfPhase.IfElseSimple)
+                            {
+                                cfStack.RemoveAt(cfStack.Count - 1);
+                                CascadePopCompleted(blockDepth, parenDepth, stopAtIfThenDone: true);
+                            }
+                        }
+                    }
                     opChainByParen[parenDepth] = 0;
+                    methodChainByParen[parenDepth] = 0;
                     pendingJoinByParen[parenDepth] = 0;
                 }
                 else if (t.Text == ",")
                 {
                     opChainByParen[parenDepth] = 0;
+                    methodChainByParen[parenDepth] = 0;
                 }
+                prevSig = t;
                 continue;
             }
 
             if (t.Kind == SqlTokenKind.Operator)
             {
-                if (t.Text is "+" or "-" or "*" or "/" or "%" or "&" or "|" or "^" or "||")
+                if (t.Text == "::")
                 {
+                    consecutiveUnary = 0;
+                    if (++methodChainByParen[parenDepth] > MaxParseMethodChainLength)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL chains member/method calls deeper than {MaxParseMethodChainLength}.";
+                    }
+                    prevSig = t;
+                    continue;
+                }
+
+                methodChainByParen[parenDepth] = 0;
+
+                if (t.Text == "~")
+                {
+                    if (++consecutiveUnary > MaxParseUnaryPrefixDepth)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL nests unary prefix operators deeper than {MaxParseUnaryPrefixDepth}.";
+                    }
+                    if (++opChainByParen[parenDepth] > MaxParseOperatorChainLength)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL chains operators deeper than {MaxParseOperatorChainLength}.";
+                    }
+                }
+                else if (t.Text is "+" or "-" or "*" or "/" or "%" or "&" or "|" or "^" or "||")
+                {
+                    if (t.Text is "+" or "-" && IsUnaryOperatorPosition(prevSig))
+                    {
+                        if (++consecutiveUnary > MaxParseUnaryPrefixDepth)
+                        {
+                            var line = baseLine + Math.Max(0, t.Line - 1);
+                            return $"Line {line}, column {t.Column}: SQL nests unary prefix operators deeper than {MaxParseUnaryPrefixDepth}.";
+                        }
+                    }
+                    else
+                    {
+                        consecutiveUnary = 0;
+                    }
                     if (++opChainByParen[parenDepth] > MaxParseOperatorChainLength)
                     {
                         var line = baseLine + Math.Max(0, t.Line - 1);
                         return $"Line {line}, column {t.Column}: SQL chains binary operators deeper than {MaxParseOperatorChainLength}.";
                     }
                 }
+                else
+                {
+                    consecutiveUnary = 0;
+                }
+                prevSig = t;
                 continue;
             }
 
-            if (t.Kind != SqlTokenKind.Word) continue;
+            if (t.Kind != SqlTokenKind.Word)
+            {
+                consecutiveUnary = 0;
+                prevSig = t;
+                continue;
+            }
+
+            var boundaryAllowed = IsExpressionBoundaryAllowed(prevSig);
+
+            if (t.Text.Equals("NOT", StringComparison.OrdinalIgnoreCase))
+            {
+                // Prefix boolean `NOT` (e.g. `WHERE NOT NOT ... 1=1`) recurses in ScriptDom; ignore `IS NOT`, `NOT NULL`, `NOT IN`, etc.
+                var isPrefixNot = prevSig is null
+                    || prevSig.Value.Kind == SqlTokenKind.Operator
+                    || (prevSig.Value.Kind == SqlTokenKind.Punctuation && prevSig.Value.Text is "(" or "," or ";")
+                    || (prevSig.Value.Kind == SqlTokenKind.Word && (
+                        prevSig.Value.Text.Equals("NOT", StringComparison.OrdinalIgnoreCase)
+                        || prevSig.Value.Text.Equals("AND", StringComparison.OrdinalIgnoreCase)
+                        || prevSig.Value.Text.Equals("OR", StringComparison.OrdinalIgnoreCase)
+                        || prevSig.Value.Text.Equals("WHERE", StringComparison.OrdinalIgnoreCase)
+                        || prevSig.Value.Text.Equals("HAVING", StringComparison.OrdinalIgnoreCase)
+                        || prevSig.Value.Text.Equals("ON", StringComparison.OrdinalIgnoreCase)
+                        || prevSig.Value.Text.Equals("WHEN", StringComparison.OrdinalIgnoreCase)
+                        || prevSig.Value.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
+                        || prevSig.Value.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase)));
+                if (isPrefixNot)
+                {
+                    if (++consecutiveUnary > MaxParseUnaryPrefixDepth)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL nests unary prefix NOT deeper than {MaxParseUnaryPrefixDepth}.";
+                    }
+                    if (++opChainByParen[parenDepth] > MaxParseOperatorChainLength)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL chains boolean operators deeper than {MaxParseOperatorChainLength}.";
+                    }
+                }
+                else
+                {
+                    consecutiveUnary = 0;
+                }
+                methodChainByParen[parenDepth] = 0;
+                prevSig = t;
+                continue;
+            }
+
+            consecutiveUnary = 0;
 
             if (t.Text.Equals("AND", StringComparison.OrdinalIgnoreCase)
                 || t.Text.Equals("OR", StringComparison.OrdinalIgnoreCase))
             {
+                methodChainByParen[parenDepth] = 0;
                 if (++opChainByParen[parenDepth] > MaxParseOperatorChainLength)
                 {
                     var line = baseLine + Math.Max(0, t.Line - 1);
                     return $"Line {line}, column {t.Column}: SQL chains boolean operators deeper than {MaxParseOperatorChainLength}.";
                 }
+                prevSig = t;
                 continue;
             }
 
-            if (t.Text.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
+            if (boundaryAllowed && t.Text.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
             {
                 var prevWord = FindPrevWord(tokens, i - 1);
                 // Only `CROSS JOIN` omits an `ON` clause; `INNER/LEFT/RIGHT/FULL/HASH/LOOP/MERGE/REMOTE JOIN`
@@ -740,27 +986,43 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     }
                 }
                 opChainByParen[parenDepth] = 0;
+                methodChainByParen[parenDepth] = 0;
+                prevSig = t;
                 continue;
             }
 
-            if (t.Text.Equals("ON", StringComparison.OrdinalIgnoreCase))
+            if (boundaryAllowed && t.Text.Equals("ON", StringComparison.OrdinalIgnoreCase))
             {
                 if (pendingJoinByParen[parenDepth] > 0)
                     pendingJoinByParen[parenDepth]--;
                 opChainByParen[parenDepth] = 0;
+                methodChainByParen[parenDepth] = 0;
+                prevSig = t;
                 continue;
             }
 
-            if (t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+            if (boundaryAllowed && t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
             {
                 var nextWord = FindNextWord(tokens, i + 1);
-                if (nextWord is null
-                    || (!nextWord.Equals("TRAN", StringComparison.OrdinalIgnoreCase)
-                        && !nextWord.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase)
-                        && !nextWord.Equals("DISTRIBUTED", StringComparison.OrdinalIgnoreCase)
-                        && !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase)
-                        && !nextWord.Equals("DIALOG", StringComparison.OrdinalIgnoreCase)))
+                var isNonBlockBegin = nextWord is not null
+                    && (nextWord.Equals("TRAN", StringComparison.OrdinalIgnoreCase)
+                        || nextWord.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase)
+                        || nextWord.Equals("DISTRIBUTED", StringComparison.OrdinalIgnoreCase)
+                        || nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase)
+                        || nextWord.Equals("DIALOG", StringComparison.OrdinalIgnoreCase));
+                if (!isNonBlockBegin)
                 {
+                    PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
+                    if (cfStack.Count > 0)
+                    {
+                        var top = cfStack[^1];
+                        if (top.BlockDepth == blockDepth && top.ParenDepth == parenDepth)
+                        {
+                            if (top.Phase == CfPhase.IfPred) cfStack[^1] = top with { Phase = CfPhase.IfThenBlock };
+                            else if (top.Phase == CfPhase.WhilePred) cfStack[^1] = top with { Phase = CfPhase.WhileBodyBlock };
+                            else if (top.Phase == CfPhase.IfElseExpectStmt) cfStack[^1] = top with { Phase = CfPhase.IfElseBlock };
+                        }
+                    }
                     if (++blockDepth > MaxParseBlockDepth)
                     {
                         var line = baseLine + Math.Max(0, t.Line - 1);
@@ -768,10 +1030,24 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     }
                     elseIfChainByBlock[blockDepth] = 0;
                 }
-                consecutiveIfWhile = 0;
+                else
+                {
+                    PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
+                    if (cfStack.Count > 0)
+                    {
+                        var top = cfStack[^1];
+                        if (top.BlockDepth == blockDepth && top.ParenDepth == parenDepth)
+                        {
+                            if (top.Phase == CfPhase.IfPred) cfStack[^1] = top with { Phase = CfPhase.IfThenSimple };
+                            else if (top.Phase == CfPhase.WhilePred) cfStack[^1] = top with { Phase = CfPhase.WhileBodySimple };
+                            else if (top.Phase == CfPhase.IfElseExpectStmt) cfStack[^1] = top with { Phase = CfPhase.IfElseSimple };
+                        }
+                    }
+                }
                 opChainByParen[parenDepth] = 0;
+                methodChainByParen[parenDepth] = 0;
             }
-            else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+            else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase) && prevSig is not { Kind: SqlTokenKind.Punctuation, Text: "." })
             {
                 if (++blockDepth > MaxParseBlockDepth)
                 {
@@ -779,25 +1055,64 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     return $"Line {line}, column {t.Column}: SQL nests CASE/block expressions deeper than {MaxParseBlockDepth}.";
                 }
                 elseIfChainByBlock[blockDepth] = 0;
+                opChainByParen[parenDepth] = 0;
+                methodChainByParen[parenDepth] = 0;
             }
-            else if (t.Text.Equals("END", StringComparison.OrdinalIgnoreCase))
+            else if (boundaryAllowed && t.Text.Equals("END", StringComparison.OrdinalIgnoreCase))
             {
                 var nextWord = FindNextWord(tokens, i + 1);
                 if (nextWord is null || !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase))
                 {
+                    PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
                     if (blockDepth > 0) blockDepth--;
+                    if (cfStack.Count > 0)
+                    {
+                        var top = cfStack[^1];
+                        if (top.BlockDepth == blockDepth && top.ParenDepth == parenDepth)
+                        {
+                            if (top.Phase == CfPhase.IfThenBlock)
+                            {
+                                cfStack[^1] = top with { Phase = CfPhase.IfThenDone };
+                            }
+                            else if (top.Phase is CfPhase.WhileBodyBlock or CfPhase.IfElseBlock)
+                            {
+                                cfStack.RemoveAt(cfStack.Count - 1);
+                                CascadePopCompleted(blockDepth, parenDepth, stopAtIfThenDone: true);
+                            }
+                        }
+                    }
                 }
-                consecutiveIfWhile = 0;
+                opChainByParen[parenDepth] = 0;
+                methodChainByParen[parenDepth] = 0;
             }
-            else if (t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
-                || t.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase))
+            else if (boundaryAllowed && t.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase))
             {
-                var prevWord = FindPrevWord(tokens, i - 1);
-                if (t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
-                    && prevWord is not null && prevWord.Equals("ELSE", StringComparison.OrdinalIgnoreCase))
+                if (cfStack.Count > 0)
                 {
-                    // ScriptDom recurses on right-recursive `ELSE IF` ladders; bound chain depth per enclosing block
-                    // generously enough for large real-world ladders (e.g. 300 branches) while still stopping 2k+ bombs.
+                    var top = cfStack[^1];
+                    if (top.BlockDepth == blockDepth && top.ParenDepth == parenDepth
+                        && top.Phase is CfPhase.IfThenSimple or CfPhase.IfThenDone)
+                    {
+                        cfStack[^1] = top with { Phase = CfPhase.IfElseExpectStmt };
+                    }
+                }
+                opChainByParen[parenDepth] = 0;
+                methodChainByParen[parenDepth] = 0;
+            }
+            else if (boundaryAllowed && (t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase)))
+            {
+                var isIf = t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase);
+                PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
+
+                if (isIf && cfStack.Count > 0
+                    && cfStack[^1].BlockDepth == blockDepth
+                    && cfStack[^1].ParenDepth == parenDepth
+                    && cfStack[^1].Phase == CfPhase.IfElseExpectStmt)
+                {
+                    // Flat `ELSE IF` ladder: replace the open ELSE expectation with the new IF predicate
+                    // while bounding ladder length per enclosing block (1,000 branches).
+                    cfStack[^1] = new CfFrame(CfPhase.IfPred, blockDepth, parenDepth);
                     if (++elseIfChainByBlock[blockDepth] > MaxParseElseIfChainDepth)
                     {
                         var line = baseLine + Math.Max(0, t.Line - 1);
@@ -806,38 +1121,85 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 }
                 else
                 {
-                    if (t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase))
+                    if (cfStack.Count > 0
+                        && cfStack[^1].BlockDepth == blockDepth
+                        && cfStack[^1].ParenDepth == parenDepth)
+                    {
+                        var top = cfStack[^1];
+                        if (top.Phase == CfPhase.IfPred) cfStack[^1] = top with { Phase = CfPhase.IfThenNested };
+                        else if (top.Phase == CfPhase.WhilePred) cfStack[^1] = top with { Phase = CfPhase.WhileBodyNested };
+                        else if (top.Phase == CfPhase.IfElseExpectStmt) cfStack[^1] = top with { Phase = CfPhase.IfElseNested };
+                    }
+                    else if (isIf)
+                    {
                         elseIfChainByBlock[blockDepth] = 0;
-                    if (++consecutiveIfWhile > MaxParseBlockDepth)
+                    }
+
+                    cfStack.Add(new CfFrame(isIf ? CfPhase.IfPred : CfPhase.WhilePred, blockDepth, parenDepth));
+                    if (cfStack.Count > MaxParseBlockDepth)
                     {
                         var line = baseLine + Math.Max(0, t.Line - 1);
                         return $"Line {line}, column {t.Column}: SQL nests IF/WHILE statements deeper than {MaxParseBlockDepth}.";
                     }
                 }
                 opChainByParen[parenDepth] = 0;
+                methodChainByParen[parenDepth] = 0;
             }
-            else if (IsStatementStarterKeyword(t.Text))
+            else if (boundaryAllowed && IsStatementStarterKeyword(t.Text))
             {
                 // Table hints (`JOIN t1 WITH (NOLOCK)`) and join hints (`INNER MERGE JOIN`) are NOT statement boundaries!
                 if (t.Text.Equals("WITH", StringComparison.OrdinalIgnoreCase))
                 {
                     var nextSig = FindNextSignificantToken(tokens, i + 1);
                     if (nextSig is { Kind: SqlTokenKind.Punctuation, Text: "(" })
+                    {
+                        prevSig = t;
                         continue;
+                    }
                 }
                 else if (t.Text.Equals("MERGE", StringComparison.OrdinalIgnoreCase))
                 {
                     var nextWord = FindNextWord(tokens, i + 1);
                     if (nextWord is not null && nextWord.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
+                    {
+                        prevSig = t;
                         continue;
+                    }
                 }
-                if (parenDepth == 0) consecutiveIfWhile = 0;
+
+                if (parenDepth == 0)
+                {
+                    var isSelectContinuation = t.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
+                        && prevSig is { Kind: SqlTokenKind.Word } pw
+                        && (pw.Text.Equals("UNION", StringComparison.OrdinalIgnoreCase)
+                            || pw.Text.Equals("ALL", StringComparison.OrdinalIgnoreCase)
+                            || pw.Text.Equals("EXCEPT", StringComparison.OrdinalIgnoreCase)
+                            || pw.Text.Equals("INTERSECT", StringComparison.OrdinalIgnoreCase)
+                            || pw.Text.Equals("AS", StringComparison.OrdinalIgnoreCase)
+                            || pw.Text.Equals("FOR", StringComparison.OrdinalIgnoreCase));
+                    if (!isSelectContinuation)
+                    {
+                        PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
+                        if (cfStack.Count > 0)
+                        {
+                            var top = cfStack[^1];
+                            if (top.BlockDepth == blockDepth && top.ParenDepth == parenDepth)
+                            {
+                                if (top.Phase == CfPhase.IfPred) cfStack[^1] = top with { Phase = CfPhase.IfThenSimple };
+                                else if (top.Phase == CfPhase.WhilePred) cfStack[^1] = top with { Phase = CfPhase.WhileBodySimple };
+                                else if (top.Phase == CfPhase.IfElseExpectStmt) cfStack[^1] = top with { Phase = CfPhase.IfElseSimple };
+                            }
+                        }
+                    }
+                }
                 opChainByParen[parenDepth] = 0;
+                methodChainByParen[parenDepth] = 0;
                 pendingJoinByParen[parenDepth] = 0;
             }
-            else if (IsClauseBoundaryKeyword(t.Text))
+            else if (boundaryAllowed && IsClauseBoundaryKeyword(t.Text))
             {
                 opChainByParen[parenDepth] = 0;
+                methodChainByParen[parenDepth] = 0;
                 if (t.Text.Equals("WHERE", StringComparison.OrdinalIgnoreCase)
                     || t.Text.Equals("GROUP", StringComparison.OrdinalIgnoreCase)
                     || t.Text.Equals("HAVING", StringComparison.OrdinalIgnoreCase)
@@ -850,9 +1212,64 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     pendingJoinByParen[parenDepth] = 0;
                 }
             }
+
+            prevSig = t;
         }
 
         return null;
+    }
+
+    private static bool IsExpressionBoundaryAllowed(SqlFormatToken? prevSig)
+    {
+        if (prevSig is null) return true;
+        var prev = prevSig.Value;
+        if (prev.Kind == SqlTokenKind.Operator) return false;
+        if (prev.Kind == SqlTokenKind.Punctuation && prev.Text is "." or "(" or ",") return false;
+        if (prev.Kind == SqlTokenKind.Word)
+        {
+            if (prev.Text.Equals("AS", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("AND", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("OR", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("NOT", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("BETWEEN", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("LIKE", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("IN", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("IS", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool IsUnaryOperatorPosition(SqlFormatToken? prevSig)
+    {
+        if (prevSig is null) return true;
+        var prev = prevSig.Value;
+        if (prev.Kind == SqlTokenKind.Operator) return true;
+        if (prev.Kind == SqlTokenKind.Punctuation && prev.Text is "(" or "," or ";") return true;
+        if (prev.Kind == SqlTokenKind.Word)
+        {
+            return prev.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("WHERE", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("HAVING", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("AND", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("OR", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("NOT", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("WHEN", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("THEN", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("RETURN", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("SET", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("VALUES", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("BETWEEN", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("ON", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("BY", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("TOP", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("PRINT", StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
     }
 
     private static bool IsStatementStarterKeyword(string word) =>
@@ -1241,8 +1658,10 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             cursor = segEnd;
 
             // Advance shared forward token cursor to the start of this segment
+            var advStart = tokCursor;
             while (tokCursor < fullTokens.Count && fullTokens[tokCursor].Start + fullTokens[tokCursor].Length <= segStart)
                 tokCursor++;
+            SqlFormatMetrics.AddWork(tokCursor - advStart + 1);
 
             if (seg.IsGoLine) continue;
             if (segEnd <= codeStart)
@@ -1271,13 +1690,17 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             }
             if (relAbsStart < 0) continue;
 
-            // For large single batches, extract only the enclosing top-level `;`-bounded statement window
-            // around [relAbsStart, relAbsEnd) so one-line range checks parse ~100 bytes instead of 500 KB!
+            // For large single batches, extract only the enclosing statement window around [relAbsStart, relAbsEnd)
+            // using semicolons or safe statement-starter boundaries at matching BEGIN...END depth so one-line range
+            // checks parse ~100 bytes instead of 500 KB — even without semicolons or inside CREATE PROCEDURE!
             var parseAbsStart = segStart;
             var parseAbsEnd = segEnd;
+            var narrowedHeuristic = false;
             if (seg.Text.Length > 4_096 && (relAbsEnd - relAbsStart) < seg.Text.Length / 2)
             {
-                TryNarrowToEnclosingStatementWindow(fullTokens, tokCursor, segStart, segEnd, relAbsStart, relAbsEnd, out parseAbsStart, out parseAbsEnd);
+                narrowedHeuristic = TryNarrowToEnclosingStatementWindow(
+                    fullTokens, tokCursor, segStart, segEnd, relAbsStart, relAbsEnd,
+                    out parseAbsStart, out parseAbsEnd);
             }
 
             var parseSlice = parseAbsStart == segStart && parseAbsEnd == segEnd
@@ -1296,6 +1719,20 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             using (var reader = new StringReader(parseSlice))
                 frag = parser.Parse(reader, out errs);
 
+            // If heuristic narrowing (in-block or statement-starter) hit a parse error (e.g. an exotic multi-line
+            // construct spanning the heuristic cut), fall back cleanly to parsing the full batch!
+            if ((errs.Count > 0 || frag is not TSqlScript) && narrowedHeuristic && (parseAbsStart != segStart || parseAbsEnd != segEnd))
+            {
+                parseAbsStart = segStart;
+                parseAbsEnd = segEnd;
+                parseSlice = seg.Text;
+                if (CheckNestingDepth(parseSlice, seg.StartLine, cancellationToken) is not null)
+                    return false;
+                parser = parsers.Get(qi != QuotedIdentifierState.Off);
+                using var fullReader = new StringReader(parseSlice);
+                frag = parser.Parse(fullReader, out errs);
+            }
+
             qi = ScanQuotedIdentifierStateFromTokens(fullTokens, segStart, segEnd, qi, startTokenIndex: tokCursor);
 
             if (errs.Count > 0 || frag is not TSqlScript script)
@@ -1311,7 +1748,15 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         return matchedAny;
     }
 
-    private static void TryNarrowToEnclosingStatementWindow(
+    /// <summary>
+    /// Narrows a large batch to the enclosing statement window around <c>[relAbsStart, relAbsEnd)</c>.
+    /// First cuts on top-level <c>;</c> outside blocks; when semicolons do not narrow (no-semicolon batches
+    /// or statements inside <c>BEGIN...END</c> of a <c>CREATE PROCEDURE</c>), narrows at the selection's
+    /// matching <c>BEGIN</c> block depth using <c>;</c> or safe statement-starter boundaries.
+    /// Returns <see langword="true"/> when heuristic (in-block or statement-starter) narrowing was used so
+    /// the caller can safely fall back to full-batch parsing on any parse error.
+    /// </summary>
+    private static bool TryNarrowToEnclosingStatementWindow(
         IReadOnlyList<SqlFormatToken> fullTokens,
         int segTokStart,
         int segStart,
@@ -1324,12 +1769,40 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         windowStart = segStart;
         windowEnd = segEnd;
 
-        // Track paren and BEGIN/CASE..END depth across the segment so we ONLY cut at top-level `;`
-        // outside every compound block and never split `IF ...; ELSE ...`!
         var parenDepth = 0;
-        var blockDepth = 0;
-        var lastTopLevelSemiEnd = segStart;
-        var foundEnd = false;
+        var beginDepth = 0;
+        var caseDepth = 0;
+        var blockKindStack = new Stack<bool>(); // true = BEGIN block, false = CASE expression
+
+        // Track top-level `;` window
+        var lastTopSemiEnd = segStart;
+        var topWindowStart = segStart;
+        var topWindowEnd = segEnd;
+        var foundTopEnd = false;
+
+        // Track target depths at relAbsStart and whether selection stays cleanly at targetBeginDepth
+        var sawRelStart = false;
+        var targetParenDepth = -1;
+        var targetBeginDepth = -1;
+        var targetCaseDepth = -1;
+        var selectionDropsBelowTargetBegin = false;
+
+        // Per-depth tracking for matching-depth `;` and statement-starter boundaries
+        var lastDepthSemiByBegin = new Dictionary<int, int>();
+        var lastBlockOpenEndByBegin = new Dictionary<int, int>();
+        var lastStarter1ByBegin = new Dictionary<int, int>();
+        var lastStarter2ByBegin = new Dictionary<int, int>();
+        var lastStmtStarterWordByBegin = new Dictionary<int, string>();
+
+        var matchingSemiStart = segStart;
+        var matchingSemiEnd = segEnd;
+        var foundMatchingSemiEnd = false;
+
+        var matchingStarterStart = segStart;
+        var matchingStarterEnd = segEnd;
+        var foundMatchingStarterEnd = false;
+
+        SqlFormatToken? prevSig = null;
 
         for (var i = segTokStart; i < fullTokens.Count; i++)
         {
@@ -1337,34 +1810,105 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             if (t.Start >= segEnd) break;
             if (t.IsTrivia || t.IsComment) continue;
 
+            if (!sawRelStart && t.Start >= relAbsStart)
+            {
+                sawRelStart = true;
+                targetParenDepth = parenDepth;
+                targetBeginDepth = beginDepth;
+                targetCaseDepth = caseDepth;
+
+                if (targetParenDepth == 0 && targetCaseDepth == 0)
+                {
+                    var blockFloor = lastBlockOpenEndByBegin.GetValueOrDefault(targetBeginDepth, segStart);
+                    matchingSemiStart = Math.Max(blockFloor, lastDepthSemiByBegin.GetValueOrDefault(targetBeginDepth, segStart));
+                    // Start 1 statement earlier when available so CTEs (`WITH ... SELECT`) or `IF ... <stmt>` stay intact.
+                    var prev2 = lastStarter2ByBegin.GetValueOrDefault(targetBeginDepth, blockFloor);
+                    var prev1 = lastStarter1ByBegin.GetValueOrDefault(targetBeginDepth, blockFloor);
+                    matchingStarterStart = Math.Max(blockFloor, prev2 >= blockFloor ? prev2 : prev1);
+                }
+            }
+
+            if (sawRelStart && t.Start < relAbsEnd && beginDepth < targetBeginDepth)
+                selectionDropsBelowTargetBegin = true;
+
             if (t.Kind == SqlTokenKind.Punctuation)
             {
                 if (t.Text == "(") parenDepth++;
                 else if (t.Text == ")" && parenDepth > 0) parenDepth--;
-                else if (t.Text == ";" && parenDepth == 0 && blockDepth == 0)
+                else if (t.Text == ";" && parenDepth == 0 && caseDepth == 0)
                 {
                     var nextWord = FindNextWord(fullTokens, i + 1);
                     var followedByElse = nextWord is not null && nextWord.Equals("ELSE", StringComparison.OrdinalIgnoreCase);
                     if (!followedByElse)
                     {
                         var semiEnd = t.Start + t.Length;
+                        if (beginDepth == 0)
+                        {
+                            if (semiEnd <= relAbsStart)
+                            {
+                                lastTopSemiEnd = semiEnd;
+                            }
+                            else if (!foundTopEnd && semiEnd >= relAbsEnd)
+                            {
+                                topWindowStart = lastTopSemiEnd;
+                                topWindowEnd = semiEnd;
+                                foundTopEnd = true;
+                            }
+                        }
+
                         if (semiEnd <= relAbsStart)
                         {
-                            lastTopLevelSemiEnd = semiEnd;
+                            lastDepthSemiByBegin[beginDepth] = semiEnd;
+                            lastStarter2ByBegin[beginDepth] = semiEnd;
+                            lastStarter1ByBegin[beginDepth] = semiEnd;
+                            lastStmtStarterWordByBegin.Remove(beginDepth);
                         }
-                        else if (semiEnd >= relAbsEnd)
+                        else if (sawRelStart && !foundMatchingSemiEnd && beginDepth == targetBeginDepth && semiEnd >= relAbsEnd)
                         {
-                            windowStart = lastTopLevelSemiEnd;
-                            windowEnd = semiEnd;
-                            foundEnd = true;
-                            break;
+                            matchingSemiEnd = semiEnd;
+                            foundMatchingSemiEnd = true;
                         }
                     }
                 }
+                prevSig = t;
                 continue;
             }
 
-            if (t.Kind != SqlTokenKind.Word) continue;
+            if (t.Kind != SqlTokenKind.Word)
+            {
+                prevSig = t;
+                continue;
+            }
+
+            var boundaryAllowed = IsExpressionBoundaryAllowed(prevSig);
+
+            if (parenDepth == 0 && caseDepth == 0 && boundaryAllowed
+                && IsSafeRangeNarrowingStarter(t.Text, tokens: fullTokens, index: i, prevSig: prevSig,
+                    lastStmtStarterWordByBegin.GetValueOrDefault(beginDepth)))
+            {
+                if (t.Start <= relAbsStart)
+                {
+                    if (t.Start < relAbsStart)
+                    {
+                        lastStarter2ByBegin[beginDepth] = lastStarter1ByBegin.GetValueOrDefault(beginDepth, lastBlockOpenEndByBegin.GetValueOrDefault(beginDepth, segStart));
+                        lastStarter1ByBegin[beginDepth] = t.Start;
+                    }
+                    else
+                    {
+                        // t.Start == relAbsStart: keep lastStarter1 as the preceding statement start so our window
+                        // starts at the statement right before or right at relAbsStart!
+                        lastStarter2ByBegin[beginDepth] = lastStarter1ByBegin.GetValueOrDefault(beginDepth, t.Start);
+                        lastStarter1ByBegin[beginDepth] = t.Start;
+                    }
+                }
+                else if (sawRelStart && !foundMatchingStarterEnd && beginDepth == targetBeginDepth && t.Start >= relAbsEnd)
+                {
+                    matchingStarterEnd = t.Start;
+                    foundMatchingStarterEnd = true;
+                }
+                lastStmtStarterWordByBegin[beginDepth] = t.Text;
+            }
+
             if (t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
             {
                 var nextWord = FindNextWord(fullTokens, i + 1);
@@ -1375,27 +1919,187 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         && !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase)
                         && !nextWord.Equals("DIALOG", StringComparison.OrdinalIgnoreCase)))
                 {
-                    blockDepth++;
+                    // Skip `BEGIN TRY` / `BEGIN CATCH` token when recording body start
+                    var openEnd = t.Start + t.Length;
+                    if (nextWord is not null && (nextWord.Equals("TRY", StringComparison.OrdinalIgnoreCase) || nextWord.Equals("CATCH", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var nextSig = FindNextSignificantToken(fullTokens, i + 1);
+                        if (nextSig is { } ns) openEnd = ns.Start + ns.Length;
+                    }
+                    beginDepth++;
+                    blockKindStack.Push(true);
+                    lastBlockOpenEndByBegin[beginDepth] = openEnd;
+                    lastDepthSemiByBegin[beginDepth] = openEnd;
+                    lastStarter1ByBegin[beginDepth] = openEnd;
+                    lastStarter2ByBegin[beginDepth] = openEnd;
+                    lastStmtStarterWordByBegin.Remove(beginDepth);
                 }
             }
-            else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+            else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase) && prevSig is not { Kind: SqlTokenKind.Punctuation, Text: "." })
             {
-                blockDepth++;
+                caseDepth++;
+                blockKindStack.Push(false);
             }
             else if (t.Text.Equals("END", StringComparison.OrdinalIgnoreCase))
             {
                 var nextWord = FindNextWord(fullTokens, i + 1);
                 if (nextWord is null || !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (blockDepth > 0) blockDepth--;
+                    if (sawRelStart && !foundMatchingSemiEnd && beginDepth == targetBeginDepth && caseDepth == 0 && t.Start >= relAbsEnd)
+                    {
+                        matchingSemiEnd = t.Start;
+                        foundMatchingSemiEnd = true;
+                    }
+                    if (sawRelStart && !foundMatchingStarterEnd && beginDepth == targetBeginDepth && caseDepth == 0 && t.Start >= relAbsEnd)
+                    {
+                        matchingStarterEnd = t.Start;
+                        foundMatchingStarterEnd = true;
+                    }
+                    if (blockKindStack.Count > 0)
+                    {
+                        if (blockKindStack.Pop()) { if (beginDepth > 0) beginDepth--; }
+                        else { if (caseDepth > 0) caseDepth--; }
+                    }
+                    else if (beginDepth > 0)
+                    {
+                        beginDepth--;
+                    }
                 }
+            }
+
+            if (foundTopEnd && (foundMatchingSemiEnd || targetBeginDepth == 0) && (foundMatchingStarterEnd || (topWindowEnd - topWindowStart) <= 8_192))
+            {
+                if (targetBeginDepth == 0 && foundTopEnd && (topWindowEnd - topWindowStart) <= 8_192)
+                    break;
+                if (foundMatchingSemiEnd && foundMatchingStarterEnd)
+                    break;
+            }
+
+            prevSig = t;
+        }
+
+        if (!foundTopEnd && lastTopSemiEnd > segStart)
+            topWindowStart = lastTopSemiEnd;
+
+        var topLen = topWindowEnd - topWindowStart;
+        var selLen = Math.Max(1, relAbsEnd - relAbsStart);
+
+        // 1. Prefer exact top-level `;` narrowing whenever it already narrowed the slice cleanly.
+        if (topLen < segEnd - segStart && (topLen <= 8_192 || topLen <= selLen * 4))
+        {
+            windowStart = topWindowStart;
+            windowEnd = topWindowEnd;
+            return false;
+        }
+
+        // 2. Inside BEGIN...END or in a no-semicolon batch: pick the tightest safe matching-depth window.
+        if (sawRelStart && targetParenDepth == 0 && targetCaseDepth == 0 && !selectionDropsBelowTargetBegin)
+        {
+            var semiLen = matchingSemiEnd - matchingSemiStart;
+            var starterLen = matchingStarterEnd - matchingStarterStart;
+
+            if (matchingSemiStart <= relAbsStart && matchingSemiEnd >= relAbsEnd
+                && semiLen < topLen && (semiLen <= 8_192 || semiLen <= starterLen))
+            {
+                windowStart = matchingSemiStart;
+                windowEnd = matchingSemiEnd;
+                return true;
+            }
+
+            if (matchingStarterStart <= relAbsStart && matchingStarterEnd >= relAbsEnd
+                && starterLen < topLen)
+            {
+                windowStart = matchingStarterStart;
+                windowEnd = matchingStarterEnd;
+                return true;
             }
         }
 
-        if (!foundEnd && lastTopLevelSemiEnd > segStart)
+        windowStart = topWindowStart;
+        windowEnd = topWindowEnd;
+        return false;
+    }
+
+    private static bool IsSafeRangeNarrowingStarter(
+        string word,
+        IReadOnlyList<SqlFormatToken> tokens,
+        int index,
+        SqlFormatToken? prevSig,
+        string? lastStmtStarter)
+    {
+        if (!IsStatementStarterKeyword(word)
+            && !word.Equals("IF", StringComparison.OrdinalIgnoreCase)
+            && !word.Equals("WHILE", StringComparison.OrdinalIgnoreCase))
         {
-            windowStart = lastTopLevelSemiEnd;
+            return false;
         }
+
+        if (word.Equals("WITH", StringComparison.OrdinalIgnoreCase))
+        {
+            var nextSig = FindNextSignificantToken(tokens, index + 1);
+            if (nextSig is { Kind: SqlTokenKind.Punctuation, Text: "(" })
+                return false;
+        }
+        else if (word.Equals("MERGE", StringComparison.OrdinalIgnoreCase))
+        {
+            var nextWord = FindNextWord(tokens, index + 1);
+            if (nextWord is not null && nextWord.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        // Never cut mid-clause after continuation keywords!
+        if (prevSig is { Kind: SqlTokenKind.Word } pw)
+        {
+            if (pw.Text.Equals("UNION", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("ALL", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("EXCEPT", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("INTERSECT", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("FOR", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("INTO", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("FROM", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("JOIN", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("ON", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("WHERE", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("THEN", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("WHEN", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("OUTPUT", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("VALUES", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("ORDER", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("GROUP", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("BY", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("WITH", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("OPTION", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("AFTER", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("INSTEAD", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("OF", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("CREATE", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("ALTER", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("DROP", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("GRANT", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("REVOKE", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("DENY", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("EXECUTE", StringComparison.OrdinalIgnoreCase)
+                || pw.Text.Equals("EXEC", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        // Never split `WITH cte AS (...) SELECT ...`, `INSERT INTO t SELECT ...`, `IF ... <stmt>`, or `WHILE ... <stmt>`!
+        if (lastStmtStarter is not null)
+        {
+            if (lastStmtStarter.Equals("IF", StringComparison.OrdinalIgnoreCase)
+                || lastStmtStarter.Equals("WHILE", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
+                && (lastStmtStarter.Equals("WITH", StringComparison.OrdinalIgnoreCase)
+                    || lastStmtStarter.Equals("INSERT", StringComparison.OrdinalIgnoreCase)))
+                return false;
+        }
+
+        return true;
     }
 
     private static bool RangeMatchesStatementList(

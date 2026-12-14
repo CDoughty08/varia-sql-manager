@@ -86,6 +86,24 @@ internal sealed class SqlFormatService
         CancellationToken cancellationToken,
         SqlFormatCatalogMetadata? catalog)
     {
+        SqlFormatMetrics.Reset();
+        try
+        {
+            return FormatCoreInner(args, dialectString, dialect, cancellationToken, catalog);
+        }
+        finally
+        {
+            SqlFormatMetrics.CommitFormatWork();
+        }
+    }
+
+    private FormatSqlResult FormatCoreInner(
+        FormatSqlArgs args,
+        string dialectString,
+        SqlFormatDialect dialect,
+        CancellationToken cancellationToken,
+        SqlFormatCatalogMetadata? catalog)
+    {
         var classes = SqlFormatOptionsParser.ParseEnabledClasses(args.EnabledClasses);
         var behavior = SqlFormatOptionsParser.ParseBehavior(args.Behavior);
         var options = SqlFormatOptionsParser.ParseOptions(dialect, args.Options, args.BaseVersion);
@@ -183,26 +201,26 @@ internal sealed class SqlFormatService
 
         var candidateFull = isRange ? string.Concat(prefix, run.FormattedSlice, suffix) : run.FormattedSlice;
 
-        // Enforce 2,000,000-character formatted output cap (matching formatSqlResultSchema).
-        if (candidateFull.Length > MaxOutputCharacters)
+        // Enforce 1,000,000-character script limit on output too so formatted SQL always remains re-formattable
+        // via language.formatSql without triggering INVALID_PARAMS.
+        if (candidateFull.Length > MaxScriptCharacters)
         {
-            var oversizedRun = run with { Aborted = true, AbortReason = $"Formatted SQL exceeds maximum output length of {MaxOutputCharacters:N0} characters." };
+            var oversizedRun = run with { Aborted = true, AbortReason = $"Formatted SQL ({candidateFull.Length:N0} characters) exceeds the {MaxScriptCharacters:N0}-character script limit." };
             return BuildAbortedResult(dialectString, args.Sql, options, behavior, mergedInactiveRules, oversizedRun, args.EditorRulerColumn);
         }
 
         // Verification & 2nd-pass idempotence check — ALWAYS verify the reassembled full document against the original document!
-        SqlVerificationResult verification;
-        if (behavior.VerifyFormattingOutput)
+        SqlVerificationResult VerifyRun(SinglePassOutput candidateRun, string fullText, bool usePerStatementVerify)
         {
-            var verifySentinels = isRange || run.ProtectedSpans.Count > 0 || effectiveAstFormatter is not null
-                || (dialect == SqlFormatDialect.BigQuery && run.DeclaredEdits.Count > 0);
-            verification = SqlFormatVerifier.Verify(
+            var verifySentinels = isRange || candidateRun.ProtectedSpans.Count > 0 || effectiveAstFormatter is not null
+                || (dialect == SqlFormatDialect.BigQuery && candidateRun.DeclaredEdits.Count > 0);
+            return SqlFormatVerifier.Verify(
                 args.Sql,
-                candidateFull,
+                fullText,
                 dialect,
                 classes,
-                protectedSpans: isRange ? null : run.ProtectedSpans,
-                declaredEdits: run.DeclaredEdits,
+                protectedSpans: isRange ? null : candidateRun.ProtectedSpans,
+                declaredEdits: candidateRun.DeclaredEdits,
                 formatAgain: firstFull =>
                 {
                     if (!isRange)
@@ -225,11 +243,12 @@ internal sealed class SqlFormatService
                             args.EditorInsertSpaces,
                             args.EditorRulerColumn,
                             catalog,
-                            cancellationToken);
-                        return new SecondPassOutcome(second.FormattedSlice, second.Aborted || (!run.HadParseErrors && second.HadParseErrors));
+                            cancellationToken,
+                            verifyPerStatement: usePerStatementVerify);
+                        return new SecondPassOutcome(second.FormattedSlice, second.Aborted || (!candidateRun.HadParseErrors && second.HadParseErrors));
                     }
 
-                    var secondSliceInput = firstFull.Substring(prefix.Length, run.FormattedSlice.Length);
+                    var secondSliceInput = firstFull.Substring(prefix.Length, candidateRun.FormattedSlice.Length);
                     var secondRange = RunSinglePass(
                         secondSliceInput,
                         dialect,
@@ -248,12 +267,62 @@ internal sealed class SqlFormatService
                         args.EditorInsertSpaces,
                         args.EditorRulerColumn,
                         catalog,
-                        cancellationToken);
+                        cancellationToken,
+                        verifyPerStatement: usePerStatementVerify);
                     var secondFull = string.Concat(prefix, secondRange.FormattedSlice, suffix);
-                    return new SecondPassOutcome(secondFull, secondRange.Aborted || (!run.HadParseErrors && secondRange.HadParseErrors));
+                    return new SecondPassOutcome(secondFull, secondRange.Aborted || (!candidateRun.HadParseErrors && secondRange.HadParseErrors));
                 },
                 cancellationToken,
                 verifySentinelProtectedSpans: verifySentinels);
+        }
+
+        SqlVerificationResult verification;
+        if (behavior.VerifyFormattingOutput)
+        {
+            verification = VerifyRun(run, candidateFull, usePerStatementVerify: false);
+
+            // Per-statement fallback recovery: if whole-document verification caught a token mismatch inside one
+            // T-SQL statement, re-run with per-statement verification so only the offending statement falls back
+            // to token-preserving formatting instead of aborting the whole script!
+            if (!verification.Verified && classes.Layout && effectiveAstFormatter is TsqlFormatter)
+            {
+                var recoveredRun = RunSinglePass(
+                    targetSlice,
+                    dialect,
+                    options,
+                    classes,
+                    behavior,
+                    effectiveAstFormatter,
+                    baseIndent,
+                    isRange,
+                    existingLine1IndentLen,
+                    allowTrimEndOfSlice,
+                    preserveLeadingSliceNewlines,
+                    preserveTrailingSliceNewlines,
+                    rangeSlice.Boundary,
+                    args.EditorIndentSize,
+                    args.EditorInsertSpaces,
+                    args.EditorRulerColumn,
+                    catalog,
+                    cancellationToken,
+                    verifyPerStatement: true);
+
+                if (!recoveredRun.Aborted)
+                {
+                    var recoveredFull = isRange ? string.Concat(prefix, recoveredRun.FormattedSlice, suffix) : recoveredRun.FormattedSlice;
+                    if (recoveredFull.Length <= MaxScriptCharacters)
+                    {
+                        var recoveredVerification = VerifyRun(recoveredRun, recoveredFull, usePerStatementVerify: true);
+                        if (recoveredVerification.Verified)
+                        {
+                            run = recoveredRun;
+                            mergedInactiveRules = MergeInactiveRules(inactiveRules, run.ExtraInactiveRules);
+                            candidateFull = recoveredFull;
+                            verification = recoveredVerification;
+                        }
+                    }
+                }
+            }
         }
         else
         {
@@ -352,7 +421,8 @@ internal sealed class SqlFormatService
         bool? editorInsertSpaces,
         int? editorRulerColumn,
         SqlFormatCatalogMetadata? catalog,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool verifyPerStatement = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var mask = SqlFormatSentinels.Mask(slice, dialect, cancellationToken, boundary.StartsAfterCode, boundary.SliceStartsAtLineStart);
@@ -434,7 +504,8 @@ internal sealed class SqlFormatService
                     boundary.InitialQuotedIdentifiers,
                     sqlCmdIncludeSentinels,
                     suppressFinalSemi,
-                    initialCatalogInvalidatedByUse)
+                    initialCatalogInvalidatedByUse,
+                    verifyPerStatement)
                 : astFormatter.Format(
                     mask.MaskedSql,
                     mask.Prefix,

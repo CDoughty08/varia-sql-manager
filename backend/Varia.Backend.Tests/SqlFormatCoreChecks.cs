@@ -646,11 +646,11 @@ internal static class SqlFormatCoreChecks
         check(!layoutOffTriviaTamper.Verified,
             "H6: Verifier rejects Layout-OFF trivia tampering even when Normalize edits are present");
 
-        // 13. H10: Output length > 2,000,000 chars aborts cleanly
-        var explodingService = new SqlFormatService([new RogueDialectFormatter(SqlFormatDialect.Tsql, _ => new string('a', 2_000_005))]);
+        // 13. H10: Output length > 1,000,000 chars (MaxScriptCharacters) aborts cleanly so formatted output always remains re-formattable
+        var explodingService = new SqlFormatService([new RogueDialectFormatter(SqlFormatDialect.Tsql, _ => new string('a', 1_000_005))]);
         var exploded = explodingService.Format(new FormatSqlArgs("SELECT 1;", Dialect: Providers.SqlServer));
-        check(exploded.Aborted && exploded.FormattedSql == "SELECT 1;" && exploded.AbortReason!.Contains("2,000,000", StringComparison.Ordinal),
-            "H10: Output exceeding 2,000,000 characters hard-aborts and reverts to original SQL");
+        check(exploded.Aborted && exploded.FormattedSql == "SELECT 1;" && exploded.AbortReason!.Contains("1,000,000", StringComparison.Ordinal),
+            "H10: Output exceeding 1,000,000 characters hard-aborts and reverts to original SQL");
 
         // 14. H11: Fallback line hygiene preserves interior spaces inside multi-line string literal
         const string multiLineString = "select 'keep   \nspaces'   ";

@@ -99,6 +99,8 @@ internal sealed class TsqlScopeAndRewriteRules
 
     public bool QualifyColumnsPartialMetadata { get; private set; }
 
+    public bool ExternalCatalogReferenceSeen { get; private set; }
+
     private bool metadataSuppressed;
 
     public void SuppressMetadata() => metadataSuppressed = true;
@@ -175,6 +177,42 @@ internal sealed class TsqlScopeAndRewriteRules
         {
             if (node.Alias is { Value.Length: > 0 } alias)
                 Aliases.Add(alias.Value);
+            base.Visit(node);
+        }
+
+        public override void Visit(MultiPartIdentifierCallTarget node)
+        {
+            // Method calls on table columns (e.g. `Orders.Geo.STIsValid()`, `dbo.Orders.XmlCol.value(...)`)
+            // carry the table qualifier inside `MultiPartIdentifierCallTarget` instead of `ColumnReferenceExpression`.
+            // Mark those qualifiers as opaque so `autoGenAliases` leaves the referenced table unaliased (preventing Msg 4104).
+            var idents = node.MultiPartIdentifier?.Identifiers;
+            if (idents is { Count: >= 2 })
+            {
+                if (!string.IsNullOrEmpty(idents[0].Value)) OpaqueQualifiers.Add(idents[0].Value);
+                if (idents.Count >= 3 && !string.IsNullOrEmpty(idents[1].Value)) OpaqueQualifiers.Add(idents[1].Value);
+            }
+            base.Visit(node);
+        }
+
+        public override void Visit(FullTextPredicate node)
+        {
+            // `CONTAINS(Orders.Name, 'x')` / `FREETEXT(Orders.Name, 'x')` / `CONTAINS(Orders.*, 'x')`
+            // are emitted token-preservingly; mark any table qualifier referenced inside them as opaque
+            // so `autoGenAliases` never invalidates the qualifier (Msg 4104).
+            if (node.Columns is { Count: > 0 })
+            {
+                foreach (var col in node.Columns)
+                {
+                    var idents = col.MultiPartIdentifier?.Identifiers;
+                    if (idents is { Count: >= 2 })
+                    {
+                        var qual = idents[^2].Value;
+                        if (!string.IsNullOrEmpty(qual)) OpaqueQualifiers.Add(qual);
+                    }
+                }
+            }
+            if (tokenStream is not null)
+                CollectDotQualifiersInRange(tokenStream, node.FirstTokenIndex, node.LastTokenIndex, OpaqueQualifiers);
             base.Visit(node);
         }
 
@@ -627,13 +665,20 @@ internal sealed class TsqlScopeAndRewriteRules
         }
         else if (metadata is not null && !metadataSuppressed)
         {
-            var cat = metadata.FindTable(schemaName, bareName);
-            if (cat is not null)
+            if (IsExternalCatalogReference(schemaObject))
             {
-                cols = cat.Columns;
-                complete = cat.ColumnsComplete;
-                catalogName = cat.Name;
-                resolvedSchema = cat.Schema;
+                ExternalCatalogReferenceSeen = true;
+            }
+            else
+            {
+                var cat = metadata.FindTable(schemaName, bareName);
+                if (cat is not null)
+                {
+                    cols = cat.Columns;
+                    complete = cat.ColumnsComplete;
+                    catalogName = cat.Name;
+                    resolvedSchema = cat.Schema;
+                }
             }
         }
 
@@ -698,6 +743,11 @@ internal sealed class TsqlScopeAndRewriteRules
     public string? FindCatalogTableSpelling(SchemaObjectName schemaObject)
     {
         if (metadata is null || metadataSuppressed) return null;
+        if (IsExternalCatalogReference(schemaObject))
+        {
+            ExternalCatalogReferenceSeen = true;
+            return null;
+        }
         var bare = schemaObject.BaseIdentifier?.Value;
         if (string.IsNullOrEmpty(bare)) return null;
         return metadata.FindTable(schemaObject.SchemaIdentifier?.Value, bare)?.Name;
@@ -708,10 +758,27 @@ internal sealed class TsqlScopeAndRewriteRules
     public string? FindCatalogSchemaSpelling(SchemaObjectName schemaObject)
     {
         if (metadata is null || metadataSuppressed) return null;
+        if (IsExternalCatalogReference(schemaObject))
+        {
+            ExternalCatalogReferenceSeen = true;
+            return null;
+        }
         var bare = schemaObject.BaseIdentifier?.Value;
         var schema = schemaObject.SchemaIdentifier?.Value;
         if (string.IsNullOrEmpty(bare) || string.IsNullOrEmpty(schema)) return null;
         return metadata.FindTable(schema, bare)?.Schema;
+    }
+
+    private bool IsExternalCatalogReference(SchemaObjectName schemaObject)
+    {
+        if (schemaObject.ServerIdentifier is not null)
+            return true;
+        if (schemaObject.DatabaseIdentifier is { Value: var dbName } && !string.IsNullOrEmpty(dbName))
+        {
+            return string.IsNullOrEmpty(metadata?.DatabaseName)
+                || !string.Equals(dbName, metadata.DatabaseName, StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
     }
 
     public string? TryResolveGeneratedAliasForQualifier(MultiPartIdentifier qualifier, TsqlQueryScope? scope)

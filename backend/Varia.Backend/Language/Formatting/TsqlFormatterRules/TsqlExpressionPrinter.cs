@@ -964,8 +964,7 @@ internal sealed class TsqlExpressionPrinter
         if (ctx.Options.InlineShortCase && !hasNestedCase && !hasComments && branches.Count <= 2)
         {
             var inline = BuildInlineCase(caseKw, null, elseKw, endKw, branches, elseDoc);
-            var flatText = ctx.PrintInline(inline);
-            if (!flatText.Contains('\n') && flatText.Length <= ctx.Options.CaseInlineMaxChars)
+            if (SqlFormatCore.TryMeasureFlatWidth(inline, ctx.Options.CaseInlineMaxChars, ctx.Options.TabWidth, out _))
                 return inline;
         }
 
@@ -1026,8 +1025,7 @@ internal sealed class TsqlExpressionPrinter
         if (ctx.Options.InlineShortCase && !hasNestedCase && !hasComments && branches.Count <= 2)
         {
             var inline = BuildInlineCase(caseKw, inputDoc, elseKw, endKw, branches, elseDoc);
-            var flatText = ctx.PrintInline(inline);
-            if (!flatText.Contains('\n') && flatText.Length <= ctx.Options.CaseInlineMaxChars)
+            if (SqlFormatCore.TryMeasureFlatWidth(inline, ctx.Options.CaseInlineMaxChars, ctx.Options.TabWidth, out _))
                 return inline;
         }
 
@@ -1186,6 +1184,7 @@ internal sealed class TsqlExpressionPrinter
                 LikePredicate like => FormatLikePredicate(like, scope),
                 ExistsPredicate exists => FormatExistsPredicate(exists, scope),
                 SubqueryComparisonPredicate subCmp => FormatSubqueryComparison(subCmp, scope),
+                GraphMatchPredicate matchPred => FormatGraphMatchPredicate(matchPred),
                 _ => ctx.EmitFragmentTokensPreserving(expr, preserveOriginalLineBreaks: false)
             };
         }
@@ -1528,15 +1527,21 @@ internal sealed class TsqlExpressionPrinter
             return Doc.Concat(lhs, Doc.Text($" {inKw}{gap}"), FormatSubquery(inPred.Subquery.QueryExpression, openParenIdx, inPred.LastTokenIndex, scope));
         }
 
+        var closeParenIdx = openParenIdx >= 0 ? FindMatchingCloseParen(openParenIdx, inPred.LastTokenIndex) : inPred.LastTokenIndex;
+        if (closeParenIdx < 0) closeParenIdx = inPred.LastTokenIndex;
+        var cursor = openParenIdx >= 0 ? openParenIdx + 1 : inPred.FirstTokenIndex;
         var items = new List<TsqlListItem>(inPred.Values.Count);
         for (var i = 0; i < inPred.Values.Count; i++)
         {
             var val = inPred.Values[i];
-            var nextBound = i + 1 < inPred.Values.Count ? inPred.Values[i + 1].FirstTokenIndex : inPred.LastTokenIndex;
-            var trail = ctx.Stream.TryTakeTrailingLineComment(val.LastTokenIndex, nextBound)
+            var leading = ctx.Stream.TakeCommentsInRange(cursor, val.FirstTokenIndex);
+            var nextBound = i + 1 < inPred.Values.Count ? inPred.Values[i + 1].FirstTokenIndex : closeParenIdx;
+            var trail = ctx.Stream.TryTakeTrailingCommentAfterOptionalComma(val.LastTokenIndex, nextBound)
                 ?? ctx.Stream.TryTakeInlineBlockComment(val.LastTokenIndex, nextBound);
-            items.Add(new TsqlListItem(FormatScalar(val, scope), val.FirstTokenIndex, val.LastTokenIndex, trail));
+            items.Add(new TsqlListItem(FormatScalar(val, scope), val.FirstTokenIndex, val.LastTokenIndex, trail, leading));
+            cursor = val.LastTokenIndex + 1;
         }
+        var trailingInList = ctx.Stream.TakeCommentsInRange(cursor, closeParenIdx);
 
         var listDoc = ctx.FormatCanonicalList(
             items,
@@ -1545,6 +1550,16 @@ internal sealed class TsqlExpressionPrinter
             commaContext: "inList",
             openAnchorTokIdx: openParenIdx,
             allowFill: true);
+        if (trailingInList.Count > 0)
+        {
+            var tParts = new List<Doc> { listDoc };
+            foreach (var tc in trailingInList)
+            {
+                tParts.Add(Doc.HardLine);
+                tParts.Add(TsqlDocContext.CommentDoc(tc));
+            }
+            listDoc = Doc.Concat(tParts);
+        }
 
         if (ctx.Options.InListLayout == "inline" && !listDoc.HasForcedBreak)
         {
@@ -1670,21 +1685,62 @@ internal sealed class TsqlExpressionPrinter
             FormatSubquery(subCmp.Subquery.QueryExpression, subCmp.Subquery.FirstTokenIndex, subCmp.Subquery.LastTokenIndex, scope));
     }
 
+    private Doc FormatGraphMatchPredicate(GraphMatchPredicate matchPred)
+    {
+        // ScriptDom's GraphMatchPredicate.FirstTokenIndex starts at the inner pattern (after `MATCH(`),
+        // omitting both `MATCH` and `(`. Locate `(` and `MATCH` backwards from FirstTokenIndex!
+        var startIdx = matchPred.FirstTokenIndex;
+        var endIdx = matchPred.LastTokenIndex;
+        var prevParen = ctx.Stream.FindPrevCodeToken(startIdx - 1);
+        if (prevParen >= 0 && ctx.Stream[prevParen].TokenType == TSqlTokenType.LeftParenthesis)
+        {
+            var matchKwIdx = ctx.Stream.FindPrevCodeToken(prevParen - 1);
+            if (matchKwIdx >= 0 && string.Equals(ctx.Stream[matchKwIdx].Text, "MATCH", StringComparison.OrdinalIgnoreCase))
+            {
+                var closeParenIdx = FindMatchingCloseParen(prevParen, ctx.Stream.Count - 1);
+                var realEnd = Math.Max(endIdx, closeParenIdx);
+                var kw = ctx.KwAt(matchKwIdx, "MATCH");
+                var inner = ctx.EmitTokenRangePreserving(prevParen, realEnd, preserveOriginalLineBreaks: false);
+                return Doc.Concat(Doc.Text(kw), inner);
+            }
+        }
+        return ctx.EmitFragmentTokensPreserving(matchPred, preserveOriginalLineBreaks: false);
+    }
+
     public Doc FormatSubquery(QueryExpression query, int openParenIdx, int closeParenIdx, TsqlQueryScope? scope)
     {
+        var preComments = openParenIdx >= 0 && query.FirstTokenIndex > openParenIdx + 1
+            ? ctx.Stream.TakeCommentsInRange(openParenIdx + 1, query.FirstTokenIndex)
+            : [];
         var inner = formatQuery(query, scope, /* isCteOrSubquery */ true);
+        var postComments = closeParenIdx > query.LastTokenIndex + 1
+            ? ctx.Stream.TakeCommentsInRange(query.LastTokenIndex + 1, closeParenIdx)
+            : [];
+
+        if (preComments.Count > 0 || postComments.Count > 0)
+        {
+            var innerParts = new List<Doc>();
+            if (preComments.Count > 0)
+                innerParts.Add(ctx.RenderLeadingComments(preComments));
+            innerParts.Add(inner);
+            foreach (var pc in postComments)
+            {
+                innerParts.Add(Doc.HardLine);
+                innerParts.Add(TsqlDocContext.CommentDoc(pc));
+            }
+            inner = Doc.Concat(innerParts);
+        }
+
         var style = ctx.Options.SubqueryParenStyle;
         var prevCode = openParenIdx > 0 ? ctx.Stream.FindPrevCodeToken(openParenIdx - 1) : -1;
         var parenOnNewLine = style == "newLine"
             || (style == "preserve" && prevCode >= 0 && ctx.Stream.HasNewlineBetween(prevCode, openParenIdx));
 
-        if (!inner.HasForcedBreak && ctx.Options.ShortStatementInline == "inlineIfFits")
+        if (!inner.HasForcedBreak
+            && ctx.Options.ShortStatementInline == "inlineIfFits"
+            && SqlFormatCore.TryMeasureFlatWidth(inner, ctx.Options.ShortStatementMaxChars, ctx.Options.TabWidth, out _))
         {
-            var flat = ctx.PrintInline(inner);
-            if (!flat.Contains('\n') && flat.Length <= ctx.Options.ShortStatementMaxChars)
-            {
-                return Doc.Concat(Doc.Text("("), inner, Doc.Text(")"));
-            }
+            return Doc.Concat(Doc.Text("("), inner, Doc.Text(")"));
         }
 
         if (parenOnNewLine)

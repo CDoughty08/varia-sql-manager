@@ -316,13 +316,25 @@ describe('T-SQL CST/Doc-IR formatter golden vectors over real backend (QOL-07b)'
     const deepBegin = `${'BEGIN '.repeat(2_000)}SELECT 1;${' END'.repeat(2_000)}`
     const opChain250k = `SELECT 1${'+1'.repeat(250_000)}`
     const rightNestedJoin50k = `SELECT 1 FROM t0${Array.from({ length: 50_000 }, (_, i) => ` JOIN t${i + 1}`).join('')}${' ON 1=1'.repeat(50_000)}`
+    const unaryTilde200k = `SELECT ${'~'.repeat(200_000)}1`
+    const unaryNot240k = `SELECT 1 WHERE ${'NOT '.repeat(240_000)}1=1`
+    const sendResetBypass = `SELECT 1${(`${'+1'.repeat(49_000)}+send`).repeat(5)}`
+    const methodChain75k = `select @g${'.STBuffer(1)'.repeat(75_000)}`
+    const nestedWhileIf30k = `while 1=1 ${'if 1=1 print 1 else while 1=1 '.repeat(30_000)}print 2`
+    const nestedElseIfIf30k = `if 1=1 select 0 ${'else if 1=1 if 1=1 select 1 '.repeat(30_000)}`
     const longAndChain = `SELECT 1 WHERE 1 = 1${' AND 1 = 1'.repeat(20_000)};`
 
     for (const [label, sql] of [
       ['2000 parens', deepParens],
       ['2000 BEGIN', deepBegin],
       ['250k + chain', opChain250k],
-      ['50k right-nested JOIN', rightNestedJoin50k]
+      ['50k right-nested JOIN', rightNestedJoin50k],
+      ['200k prefix ~', unaryTilde200k],
+      ['240k prefix NOT', unaryNot240k],
+      ['+send op-chain bypass', sendResetBypass],
+      ['75k .STBuffer(1) chain', methodChain75k],
+      ['30k nested while/if/else/while', nestedWhileIf30k],
+      ['30k nested else if/if', nestedElseIfIf30k]
     ] as const) {
       const res = await formatTsql({ sql })
       expect(res.aborted, label).toBe(false)
@@ -360,7 +372,14 @@ describe('T-SQL CST/Doc-IR formatter golden vectors over real backend (QOL-07b)'
     expect(commentLineRes.aborted, commentLineRes.abortReason ?? '').toBe(false)
     expect(commentLineRes.report.verified).toBe(true)
     expect(commentLineRes.report.idempotent).toBe(true)
-    expect(commentLineRes.formattedSql).toBe('SELECT a, b\n-- source\nFROM dbo.t;')
+    expect(commentLineRes.report.skippedSpans).toHaveLength(0)
+    expect(commentLineRes.formattedSql).toBe([
+      'SELECT',
+      '    a,',
+      '    b',
+      '-- source',
+      'FROM dbo.t;'
+    ].join('\n'))
 
     const viewRes = await formatTsql({
       sql: 'create view dbo.v as select a, b from dbo.t;'

@@ -27,8 +27,10 @@ internal static class TsqlFormatBench
         var service = new SqlFormatService();
         var script1k = BuildMixedScript(targetLines: 1_000, maxChars: 200_000, withGo: true);
         var script10k = BuildMixedScript(targetLines: 10_000, maxChars: 600_000, withGo: true);
-        var scriptNearLimit = BuildMixedScript(targetLines: 50_000, maxChars: 900_000, withGo: true);
-        var scriptSingleBatchNearLimit = BuildMixedScript(targetLines: 50_000, maxChars: 880_000, withGo: false);
+        var scriptNearLimit = BuildMixedScript(targetLines: 50_000, maxChars: 840_000, withGo: true);
+        var scriptSingleBatchNearLimit = BuildMixedScript(targetLines: 50_000, maxChars: 840_000, withGo: false);
+        var scriptDenseNearLimit = BuildDenseSelectScript(count: 100_000);
+        var scriptAliasInsertionNearLimit = BuildAliasInsertionScript(maxInputChars: 580_000);
         var scriptUnionAll5k = BuildUnionAllSeedScript(rows: 5_000);
 
         // Warm JIT and format-worker thread
@@ -54,19 +56,40 @@ internal static class TsqlFormatBench
         Print("node.formatSql.singleBatchNearLimitMs", medianSingleBatchMs, "ms",
             $"{CountLines(scriptSingleBatchNearLimit):N0} lines, {scriptSingleBatchNearLimit.Length:N0} chars, single batch (no GO); median of 3 warm runs");
 
+        var denseOptions = JsonSerializer.SerializeToElement(new { blankBetweenStatements = 0 });
+        var (medianDenseMs, _) = MeasureFormat(service, scriptDenseNearLimit, warmup: 1, runs: 3, options: denseOptions);
+        Print("node.formatSql.denseNearLimitMs", medianDenseMs, "ms",
+            $"100,000 `select n` statements without semicolons ({scriptDenseNearLimit.Length:N0} chars); median of 3 warm runs");
+
+        var aliasOptions = JsonSerializer.SerializeToElement(new { colAliasAs = "always", nolockWith = "addWith", semicolons = "always", blankBetweenStatements = 0 });
+        var (medianAliasMs, _) = MeasureFormat(service, scriptAliasInsertionNearLimit, warmup: 1, runs: 3, options: aliasOptions);
+        Print("node.formatSql.aliasInsertionNearLimitMs", medianAliasMs, "ms",
+            $"near-limit single-token AS/WITH/; insertion workload ({scriptAliasInsertionNearLimit.Length:N0} chars input); median of 3 warm runs");
+
+        double peakWorkingSetMb;
+        using (var proc = Process.GetCurrentProcess())
+        {
+            proc.Refresh();
+            peakWorkingSetMb = proc.PeakWorkingSet64 / 1e6;
+        }
+        Print("node.formatSql.nearLimitPeakWorkingSetMb", peakWorkingSetMb, "MB",
+            "OS peak working set across multi-batch, single-batch, dense-statement, and alias-insertion near-limit runs");
+
         var (_, medianUnionAllocMb) = MeasureFormat(service, scriptUnionAll5k, warmup: 1, runs: 3);
         Print("node.formatSql.unionAll5kAllocatedMb", medianUnionAllocMb, "MB",
             $"5,000-row UNION ALL seed ({scriptUnionAll5k.Length:N0} chars) managed allocations; median of 3");
 
+        MeasureNestedSubqueryDepth(service);
         MeasureRangeFormatting(service);
         MeasureCatalogBuild();
     }
 
-    private static FormatSqlResult RunFormat(SqlFormatService service, string sql, FormatSqlRange? range = null) =>
+    private static FormatSqlResult RunFormat(SqlFormatService service, string sql, FormatSqlRange? range = null, JsonElement? options = null) =>
         service.Format(new FormatSqlArgs(
             Sql: sql,
             Dialect: Providers.SqlServer,
             Range: range,
+            Options: options,
             Behavior: BenchBehavior));
 
     private static (double MedianMs, double MedianAllocatedMb) MeasureFormat(
@@ -74,11 +97,12 @@ internal static class TsqlFormatBench
         string sql,
         int warmup,
         int runs,
-        FormatSqlRange? range = null)
+        FormatSqlRange? range = null,
+        JsonElement? options = null)
     {
         for (var i = 0; i < warmup; i++)
         {
-            var r = RunFormat(service, sql, range);
+            var r = RunFormat(service, sql, range, options);
             if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent)
                 throw new InvalidOperationException("Bench format aborted: " + (r.AbortReason ?? "unverified"));
         }
@@ -89,7 +113,7 @@ internal static class TsqlFormatBench
         {
             var allocBefore = GC.GetTotalAllocatedBytes(precise: true);
             var sw = Stopwatch.StartNew();
-            var r = RunFormat(service, sql, range);
+            var r = RunFormat(service, sql, range, options);
             sw.Stop();
             var allocAfter = GC.GetTotalAllocatedBytes(precise: true);
             if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent)
@@ -103,9 +127,44 @@ internal static class TsqlFormatBench
         return (times[times.Count / 2], allocs[allocs.Count / 2] / 1e6);
     }
 
+    private static void MeasureNestedSubqueryDepth(SqlFormatService service)
+    {
+        var nestedScalar40 = "SELECT " + string.Concat(Enumerable.Repeat("(SELECT ", 40)) + "1" + new string(')', 40) + ";";
+        var nestedExists40 = "SELECT 1 WHERE " + string.Concat(Enumerable.Repeat("EXISTS (SELECT 1 WHERE ", 40)) + "1 = 1" + new string(')', 40) + ";";
+        var sbParenJoin60 = new StringBuilder("SELECT 1 FROM ").Append('(', 60).Append("t0");
+        for (var j = 1; j <= 60; j++) sbParenJoin60.Append(" JOIN t").Append(j).Append(" ON 1 = 1)");
+        sbParenJoin60.Append(';');
+        string[] inputs = [nestedScalar40, nestedExists40, sbParenJoin60.ToString()];
+
+        // Warmup
+        foreach (var s in inputs)
+        {
+            var r = RunFormat(service, s);
+            if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent)
+                throw new InvalidOperationException("Nested depth warmup aborted: " + (r.AbortReason ?? "unverified"));
+        }
+
+        var times = new List<double>(5);
+        for (var run = 0; run < 5; run++)
+        {
+            var sw = Stopwatch.StartNew();
+            foreach (var s in inputs)
+            {
+                var r = RunFormat(service, s);
+                if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent)
+                    throw new InvalidOperationException("Nested depth bench aborted: " + (r.AbortReason ?? "unverified"));
+            }
+            sw.Stop();
+            times.Add(sw.Elapsed.TotalMilliseconds);
+        }
+        times.Sort();
+        Print("node.formatSql.nestedSubqueryDepthMs", times[times.Count / 2], "ms",
+            "40 nested scalar subqueries + 40 nested EXISTS + 60 parenthesised JOINs combined; median of 5 warm runs");
+    }
+
     private static void MeasureRangeFormatting(SqlFormatService service)
     {
-        // 1. One-line range inside a ~500 KB single batch (exercises local statement window)
+        // 1. One-line range inside a ~500 KB single batch with semicolons
         var sbSingle = new StringBuilder(520_000);
         for (var i = 1; i <= 10_500; i++)
             sbSingle.Append("select a, b from dbo.Orders where Id = ").Append(i).Append(";\n");
@@ -113,9 +172,31 @@ internal static class TsqlFormatBench
         var oneLineRange = new FormatSqlRange(5_250, 1, 5_250, 46);
         var (singleRangeMs, _) = MeasureFormat(service, single500k, warmup: 1, runs: 5, range: oneLineRange);
         Print("node.formatSql.range500kSingleBatchMs", singleRangeMs, "ms",
-            $"1-line range inside {single500k.Length:N0}-char single batch; median of 5 warm runs");
+            $"1-line range inside {single500k.Length:N0}-char single batch (semicolons); median of 5 warm runs");
 
-        // 2. Whole-document range over ~500 KB with ~20k GO batches (exercises O(N) forward token cursor)
+        // 2. One-line range inside a ~500 KB single batch WITHOUT semicolons
+        var sbNoSemi = new StringBuilder(520_000);
+        for (var i = 1; i <= 10_500; i++)
+            sbNoSemi.Append("select a, b from dbo.Orders where Id = ").Append(i).Append('\n');
+        var noSemi500k = sbNoSemi.ToString();
+        var noSemiRange = new FormatSqlRange(5_250, 1, 5_250, 45);
+        var (noSemiRangeMs, _) = MeasureFormat(service, noSemi500k, warmup: 1, runs: 5, range: noSemiRange);
+        Print("node.formatSql.range500kNoSemiMs", noSemiRangeMs, "ms",
+            $"1-line range inside {noSemi500k.Length:N0}-char single batch without semicolons; median of 5 warm runs");
+
+        // 3. One-line range inside a ~500 KB CREATE PROCEDURE ... BEGIN ... END body
+        var sbInProc = new StringBuilder(550_000);
+        sbInProc.Append("CREATE PROCEDURE dbo.BigProc\nAS\nBEGIN\n");
+        for (var i = 1; i <= 10_500; i++)
+            sbInProc.Append("    select a, b from dbo.Orders where Id = ").Append(i).Append(";\n");
+        sbInProc.Append("END\n");
+        var inProc500k = sbInProc.ToString();
+        var inProcRange = new FormatSqlRange(5_253, 1, 5_253, 50);
+        var (inProcRangeMs, _) = MeasureFormat(service, inProc500k, warmup: 1, runs: 5, range: inProcRange);
+        Print("node.formatSql.range500kInProcMs", inProcRangeMs, "ms",
+            $"1-line range inside {inProc500k.Length:N0}-char CREATE PROCEDURE BEGIN...END body; median of 5 warm runs");
+
+        // 4. Whole-document range over ~500 KB with ~18k GO batches (exercises O(N) forward token cursor)
         var sbManyGo = new StringBuilder(520_000);
         var goLines = 0;
         for (var i = 1; i <= 18_000; i++)
@@ -211,6 +292,28 @@ internal static class TsqlFormatBench
                 sb.Append("GO\n");
                 lines++;
             }
+        }
+        return sb.ToString();
+    }
+
+    private static string BuildDenseSelectScript(int count)
+    {
+        var sb = new StringBuilder(count * 9);
+        for (var i = 0; i < count; i++)
+            sb.Append("select n\n");
+        return sb.ToString();
+    }
+
+    private static string BuildAliasInsertionScript(int maxInputChars)
+    {
+        // Multi-edit workload inserting explicit AS, WITH (NOLOCK), and trailing `;` on every statement
+        // (~580 KB input -> ~930 KB formatted output, exercising O(1) verifier resync on tens of thousands of edits).
+        var sb = new StringBuilder(maxInputChars + 256);
+        var i = 0;
+        while (sb.Length < maxInputChars - 120)
+        {
+            i++;
+            sb.Append("select o.Id OrderId, o.Total Amt from dbo.Orders o (nolock) where o.Id = ").Append(i).Append('\n');
         }
         return sb.ToString();
     }

@@ -476,6 +476,23 @@ internal sealed class TsqlTokenStream
         return -1;
     }
 
+    public int FindLastCodeBeforeTrailingSemicolons(int minIdx, int lastIdx)
+    {
+        var cur = Math.Min(lastIdx, tokens.Count - 1);
+        var lo = Math.Max(0, minIdx);
+        while (cur >= lo)
+        {
+            var tt = tokens[cur].TokenType;
+            if (tt == TSqlTokenType.Semicolon || IsTrivia(tt) || IsComment(tt))
+            {
+                cur--;
+                continue;
+            }
+            return cur;
+        }
+        return lo;
+    }
+
     private bool HasCodeOnSameLineAfter(int idx)
     {
         for (var i = idx + 1; i < tokens.Count; i++)

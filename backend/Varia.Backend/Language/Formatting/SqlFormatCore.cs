@@ -725,6 +725,79 @@ internal static class SqlFormatCore
     /// <summary>Inline safety invariant: O(1) lookup via precomputed <see cref="Doc.HasForcedBreak"/>.</summary>
     internal static bool ContainsForcedBreakOrLineComment(Doc doc) => doc.HasForcedBreak;
 
+    /// <summary>
+    /// Zero-allocation bounded flat-width probe. Returns <see langword="true"/> with the exact single-line
+    /// visual width when <paramref name="doc"/> has no forced breaks/newlines and fits within <paramref name="maxWidth"/>;
+    /// exits immediately on overflow or forced breaks so nested subqueries never allocate or blow up.
+    /// </summary>
+    internal static bool TryMeasureFlatWidth(Doc doc, int maxWidth, int tabWidth, out int width)
+    {
+        width = 0;
+        if (doc.HasForcedBreak || maxWidth < 0) return false;
+
+        var stack = new Stack<Doc>();
+        stack.Push(doc);
+        while (stack.Count > 0)
+        {
+            switch (stack.Pop())
+            {
+                case EmptyDoc:
+                case BlankLineMarkerDoc:
+                    break;
+                case TextDoc text:
+                    if (text.IsLineComment || text.Value.Contains('\n')) return false;
+                    width += VisualWidthOf(text.Value, tabWidth);
+                    if (width > maxWidth) return false;
+                    break;
+                case VerbatimDoc verbatim:
+                    if (verbatim.Value.Contains('\n')) return false;
+                    width += VisualWidthOf(verbatim.Value, tabWidth);
+                    if (width > maxWidth) return false;
+                    break;
+                case LineDoc line:
+                    if (line.Hard) return false;
+                    if (!line.Soft)
+                    {
+                        width += 1;
+                        if (width > maxWidth) return false;
+                    }
+                    break;
+                case BlankLinesDoc:
+                case RiverBlockDoc:
+                case AlignTableDoc:
+                    return false;
+                case LineSuffixDoc suffix:
+                    if (suffix.IsLineComment || suffix.Value.Contains('\n')) return false;
+                    width += suffix.MinGap + VisualWidthOf(suffix.Value, tabWidth);
+                    if (width > maxWidth) return false;
+                    break;
+                case ConcatDoc concat:
+                    for (var i = concat.Parts.Count - 1; i >= 0; i--)
+                        stack.Push(concat.Parts[i]);
+                    break;
+                case IndentDoc ind:
+                    stack.Push(ind.Content);
+                    break;
+                case AlignDoc align:
+                    stack.Push(align.Content);
+                    break;
+                case GroupDoc group:
+                    if (group.ForceBreak) return false;
+                    stack.Push(group.Content);
+                    break;
+                case FillDoc fill:
+                    for (var i = fill.Parts.Count - 1; i >= 0; i--)
+                        stack.Push(fill.Parts[i]);
+                    break;
+                case FillSliceDoc slice:
+                    for (var i = slice.Parts.Count - 1; i >= slice.Offset; i--)
+                        stack.Push(slice.Parts[i]);
+                    break;
+            }
+        }
+        return true;
+    }
+
     private readonly record struct ProbeFrame(Mode Mode, Doc Doc, int Index = 0);
 
     /// <summary>

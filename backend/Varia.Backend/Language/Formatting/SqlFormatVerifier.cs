@@ -88,10 +88,10 @@ internal static class SqlFormatLexer
                 continue;
             }
 
-            // 2. Horizontal whitespace
-            if (ch is ' ' or '\t' or '\v' or '\f')
+            // 2. Horizontal & Unicode whitespace (including NBSP U+00A0, U+2028, U+2029, etc. — ScriptDom treats all char.IsWhiteSpace as trivia)
+            if (ch is ' ' or '\t' or '\v' or '\f' || char.IsWhiteSpace(ch))
             {
-                while (i < sql.Length && sql[i] is ' ' or '\t' or '\v' or '\f') { i++; col++; }
+                while (i < sql.Length && sql[i] is not ('\r' or '\n') && (sql[i] is ' ' or '\t' or '\v' or '\f' || char.IsWhiteSpace(sql[i]))) { i++; col++; }
                 tokens.Add(new SqlFormatToken(SqlTokenKind.Whitespace, sql[start..i], start, i - start, startLine, startCol));
                 continue;
             }
@@ -796,15 +796,52 @@ internal static class SqlFormatVerifier
                 continue;
             }
 
-            // O(1) fast path for equal-length 1-to-1 operator normalization (e.g. `!=` -> `<>`) without running the DP window.
-            if (orig.Count - i == fmt.Count - j
-                && orig[i].Kind == SqlTokenKind.Operator && fmt[j].Kind == SqlTokenKind.Operator
-                && i + 1 < orig.Count && j + 1 < fmt.Count
-                && SingleTokenMatches(orig[i + 1], fmt[j + 1], allowCaseDiff))
+            // O(1) resync probes for common 1-2 token insertions/deletions and 1-to-1 / 3-to-1 replacements
+            // (e.g. `;`, `AS`, `WITH`, `o`, `o.`, `!=` -> `<>`, `Orders` -> `o`, `dbo.Orders` -> `o`)
+            // requiring a 2-token contiguous sync (or exact EOF) so we never run the 64x64 LCS DP window on routine edits.
+            if (StrongSyncAt(orig, fmt, i, j + 1, allowCaseDiff))
+            {
+                AddInserted(i, j);
+                j++;
+                continue;
+            }
+            if (j + 2 <= fmt.Count && StrongSyncAt(orig, fmt, i, j + 2, allowCaseDiff))
+            {
+                AddInserted(i, j);
+                AddInserted(i, j + 1);
+                j += 2;
+                continue;
+            }
+            if (StrongSyncAt(orig, fmt, i + 1, j, allowCaseDiff))
+            {
+                AddRemoved(i, j);
+                i++;
+                continue;
+            }
+            if (IsSingleTokenReplacementPair(orig[i], fmt[j]) && StrongSyncAt(orig, fmt, i + 1, j + 1, allowCaseDiff))
             {
                 AddRemoved(i, j);
                 AddInserted(i, j);
                 i++;
+                j++;
+                continue;
+            }
+            if (i + 2 <= orig.Count && StrongSyncAt(orig, fmt, i + 2, j, allowCaseDiff))
+            {
+                AddRemoved(i, j);
+                AddRemoved(i + 1, j);
+                i += 2;
+                continue;
+            }
+            if (i + 3 <= orig.Count
+                && IsThreeToOneQualifiedReplacement(orig, i, fmt[j])
+                && StrongSyncAt(orig, fmt, i + 3, j + 1, allowCaseDiff))
+            {
+                AddRemoved(i, j);
+                AddRemoved(i + 1, j);
+                AddRemoved(i + 2, j);
+                AddInserted(i + 3, j);
+                i += 3;
                 j++;
                 continue;
             }
@@ -892,6 +929,36 @@ internal static class SqlFormatVerifier
         while (i < orig.Count) AddRemoved(i++, j);
         while (j < fmt.Count) AddInserted(i, j++);
         return (casing, hunks);
+    }
+
+    private static bool IsIdentToken(SqlFormatToken tok) =>
+        tok.Kind is SqlTokenKind.Word or SqlTokenKind.QuotedIdentifier;
+
+    private static bool IsSingleTokenReplacementPair(SqlFormatToken a, SqlFormatToken b) =>
+        (a.Kind == SqlTokenKind.Operator && b.Kind == SqlTokenKind.Operator)
+        || (IsIdentToken(a) && IsIdentToken(b));
+
+    private static bool IsThreeToOneQualifiedReplacement(List<SqlFormatToken> orig, int i, SqlFormatToken fmtTok) =>
+        orig[i + 1].Kind == SqlTokenKind.Punctuation
+        && orig[i + 1].Text == "."
+        && IsIdentToken(orig[i])
+        && IsIdentToken(orig[i + 2])
+        && IsIdentToken(fmtTok);
+
+    private static bool StrongSyncAt(
+        List<SqlFormatToken> orig,
+        List<SqlFormatToken> fmt,
+        int oi,
+        int fj,
+        bool allowCaseDiff)
+    {
+        if (oi > orig.Count || fj > fmt.Count) return false;
+        if (oi == orig.Count && fj == fmt.Count) return true;
+        if (oi == orig.Count || fj == fmt.Count) return false;
+        if (!SingleTokenMatches(orig[oi], fmt[fj], allowCaseDiff)) return false;
+        if (oi + 1 == orig.Count && fj + 1 == fmt.Count) return true;
+        return oi + 1 < orig.Count && fj + 1 < fmt.Count
+            && SingleTokenMatches(orig[oi + 1], fmt[fj + 1], allowCaseDiff);
     }
 
     private static bool DeferredPathReachesStrongSync(

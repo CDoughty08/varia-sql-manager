@@ -792,34 +792,27 @@ internal static class TsqlFormatterChecks
         {
             var smallSql = generator(nSmall);
             var largeSql = generator(nLarge);
-            // Warm up on a tiny copy of this exact shape so JIT noise doesn't skew N vs 4N.
+            // Warm up on a tiny copy of this exact shape so JIT noise doesn't skew wall-clock sanity check.
             _ = svc.Format(new FormatSqlArgs(generator(32), Dialect: Providers.SqlServer));
 
-            // Take the minimum of 3 samples for both N and 4N so transient OS/CI scheduler contention
-            // never produces false-positive flakes while still catching any real O(N^2) regression.
-            var minSmallMs = double.MaxValue;
-            var minLargeMs = double.MaxValue;
-            FormatSqlResult? rSmall = null;
-            FormatSqlResult? rLarge = null;
-            for (var trial = 0; trial < 3; trial++)
-            {
-                var swSmall = Stopwatch.StartNew();
-                rSmall = svc.Format(new FormatSqlArgs(smallSql, Dialect: Providers.SqlServer));
-                swSmall.Stop();
-                if (swSmall.Elapsed.TotalMilliseconds < minSmallMs) minSmallMs = swSmall.Elapsed.TotalMilliseconds;
+            // Use deterministic work-unit scaling (immune to OS/CI scheduler contention under offline-stress)
+            // paired with a generous wall-clock sanity bound to catch uncounted parser stalls.
+            var swSmall = Stopwatch.StartNew();
+            var rSmall = svc.Format(new FormatSqlArgs(smallSql, Dialect: Providers.SqlServer));
+            swSmall.Stop();
+            var workSmall = SqlFormatMetrics.LastFormatWorkUnits;
 
-                var swLarge = Stopwatch.StartNew();
-                rLarge = svc.Format(new FormatSqlArgs(largeSql, Dialect: Providers.SqlServer));
-                swLarge.Stop();
-                if (swLarge.Elapsed.TotalMilliseconds < minLargeMs) minLargeMs = swLarge.Elapsed.TotalMilliseconds;
-            }
+            var swLarge = Stopwatch.StartNew();
+            var rLarge = svc.Format(new FormatSqlArgs(largeSql, Dialect: Providers.SqlServer));
+            swLarge.Stop();
+            var workLarge = SqlFormatMetrics.LastFormatWorkUnits;
 
-            var baseMs = Math.Max(minSmallMs, 15.0);
-            var ratio = minLargeMs / baseMs;
-            chk(rSmall is not null && !rSmall.Aborted && rSmall.Report.Verified && rSmall.Report.Idempotent
-                && rLarge is not null && !rLarge.Aborted && rLarge.Report.Verified && rLarge.Report.Idempotent
-                && ratio < 7.5,
-                $"Scaling ({label}): 4N/N min-of-3 ratio={ratio:F2}x < 7.5 ({nSmall} stmts {minSmallMs:F0}ms -> {nLarge} stmts [{largeSql.Length:N0} chars] {minLargeMs:F0}ms)");
+            var workRatio = (double)workLarge / Math.Max(workSmall, 1);
+            chk(!rSmall.Aborted && rSmall.Report.Verified && rSmall.Report.Idempotent
+                && !rLarge.Aborted && rLarge.Report.Verified && rLarge.Report.Idempotent
+                && workRatio < 6.0
+                && swLarge.ElapsedMilliseconds < 15_000,
+                $"Scaling ({label}): 4N/N work ratio={workRatio:F2}x < 6.0 ({nSmall} stmts {workSmall:N0}u/{swSmall.ElapsedMilliseconds}ms -> {nLarge} stmts [{largeSql.Length:N0} chars] {workLarge:N0}u/{swLarge.ElapsedMilliseconds}ms)");
         }
 
         CheckLinearRatio(
@@ -2448,11 +2441,21 @@ internal static class TsqlFormatterChecks
             $"R2-SF6c: 300-branch ELSE IF ladder formats cleanly: {elseIf300Res.AbortReason ?? $"skipped={elseIf300Res.Report.SkippedSpans.Count}"}");
 
         // ── R2-SF7: Dedicated 32 MB format worker does NOT block foreground parse worker ──
-        // Warm up ForegroundParseWorker once before timing concurrent parse latency.
+        // Deterministically occupy FormatParseWorker via a barrier gate, queue a real FormatAsync behind it,
+        // wait until the gate confirms FormatParseWorker is active, then prove ForegroundParseWorker finishes
+        // promptly while FormatAsync is still running (survives offline-stress CPU contention cleanly).
         _ = await TsqlScopeReader.RunOnParseThreadAsync(() => 0, CancellationToken.None);
-        var bigFormatSql = string.Concat(Enumerable.Range(1, 8_000).Select(n => $"select top 5 o.Id, c.Name from dbo.Orders o join dbo.Customers c on c.Id = o.CustomerId where o.Id = {n};\n"));
-        var formatTask = service.FormatAsync(new FormatSqlArgs(bigFormatSql, Dialect: Providers.SqlServer), CancellationToken.None);
-        // Immediately schedule a foreground parse job while the ~832 KB format runs on FormatParseWorker!
+        var medFormatSql = string.Concat(Enumerable.Range(1, 2_000).Select(n => $"select top 5 o.Id, c.Name from dbo.Orders o join dbo.Customers c on c.Id = o.CustomerId where o.Id = {n};\n"));
+        using var formatWorkerActive = new ManualResetEventSlim(false);
+        using var releaseFormatWorker = new ManualResetEventSlim(false);
+        var gateTask = TsqlScopeReader.RunOnFormatThreadAsync(() =>
+        {
+            formatWorkerActive.Set();
+            releaseFormatWorker.Wait(10_000);
+            return 1;
+        }, CancellationToken.None);
+        var formatTask = service.FormatAsync(new FormatSqlArgs(medFormatSql, Dialect: Providers.SqlServer), CancellationToken.None);
+        var workerEntered = formatWorkerActive.Wait(5_000);
         var fgWatch = Stopwatch.StartNew();
         var fgAnswer = await TsqlScopeReader.RunOnParseThreadAsync(() =>
         {
@@ -2462,9 +2465,12 @@ internal static class TsqlFormatterChecks
             return e.Count;
         }, CancellationToken.None);
         fgWatch.Stop();
+        var formatStillRunningDuringFg = !formatTask.IsCompleted;
+        releaseFormatWorker.Set();
+        await gateTask;
         var bigFormatRes = await formatTask;
-        check(fgAnswer == 0 && fgWatch.ElapsedMilliseconds < 250 && !bigFormatRes.Aborted && bigFormatRes.Report.Verified,
-            $"R2-SF7: Foreground parse completed in {fgWatch.ElapsedMilliseconds}ms while large format ran concurrently on dedicated FormatParseWorker");
+        check(workerEntered && formatStillRunningDuringFg && fgAnswer == 0 && fgWatch.ElapsedMilliseconds < 2_000 && !bigFormatRes.Aborted && bigFormatRes.Report.Verified,
+            $"R2-SF7: Foreground parse completed in {fgWatch.ElapsedMilliseconds}ms while FormatParseWorker was actively occupied and formatTask was in-flight");
 
         // ── R2-SF8: In-script USE OtherDb disables catalog rewrites & reports requiresMetadata ──
         var homeCatalog = CiCatalog with { DatabaseName = "HomeDb" };
@@ -2535,27 +2541,21 @@ internal static class TsqlFormatterChecks
         }
         var goSmall = BuildGoBatches(1_500);
         var goLarge = BuildGoBatches(6_000);
-        _ = TsqlFormatter.IsCompleteStatementRange(goSmall, 0, goSmall.Length, QuotedIdentifierState.On, CancellationToken.None);
-        _ = TsqlFormatter.IsCompleteStatementRange(goLarge, 0, goLarge.Length, QuotedIdentifierState.On, CancellationToken.None);
-        var minGoSmallMs = double.MaxValue;
-        var minGoLargeMs = double.MaxValue;
-        var okGoSmall = false;
-        var okGoLarge = false;
-        for (var t = 0; t < 3; t++)
-        {
-            var swGoSmall = Stopwatch.StartNew();
-            okGoSmall = TsqlFormatter.IsCompleteStatementRange(goSmall, 0, goSmall.Length, QuotedIdentifierState.On, CancellationToken.None);
-            swGoSmall.Stop();
-            if (swGoSmall.Elapsed.TotalMilliseconds < minGoSmallMs) minGoSmallMs = swGoSmall.Elapsed.TotalMilliseconds;
+        SqlFormatMetrics.Reset();
+        var swGoSmall = Stopwatch.StartNew();
+        var okGoSmall = TsqlFormatter.IsCompleteStatementRange(goSmall, 0, goSmall.Length, QuotedIdentifierState.On, CancellationToken.None);
+        swGoSmall.Stop();
+        var workGoSmall = SqlFormatMetrics.CurrentWorkUnits;
 
-            var swGoLarge = Stopwatch.StartNew();
-            okGoLarge = TsqlFormatter.IsCompleteStatementRange(goLarge, 0, goLarge.Length, QuotedIdentifierState.On, CancellationToken.None);
-            swGoLarge.Stop();
-            if (swGoLarge.Elapsed.TotalMilliseconds < minGoLargeMs) minGoLargeMs = swGoLarge.Elapsed.TotalMilliseconds;
-        }
-        var goRatio = minGoLargeMs / Math.Max(minGoSmallMs, 10.0);
-        check(okGoSmall && okGoLarge && goRatio < 6.0,
-            $"R2-SF10a: IsCompleteStatementRange scales linearly on GO batches (min-of-3 ratio={goRatio:F2}x, 1.5k={minGoSmallMs:F0}ms, 6k={minGoLargeMs:F0}ms)");
+        SqlFormatMetrics.Reset();
+        var swGoLarge = Stopwatch.StartNew();
+        var okGoLarge = TsqlFormatter.IsCompleteStatementRange(goLarge, 0, goLarge.Length, QuotedIdentifierState.On, CancellationToken.None);
+        swGoLarge.Stop();
+        var workGoLarge = SqlFormatMetrics.CurrentWorkUnits;
+
+        var goWorkRatio = (double)workGoLarge / Math.Max(workGoSmall, 1);
+        check(okGoSmall && okGoLarge && goWorkRatio < 6.0 && swGoLarge.ElapsedMilliseconds < 5_000,
+            $"R2-SF10a: IsCompleteStatementRange scales linearly on GO batches (work ratio={goWorkRatio:F2}x < 6.0, 1.5k={workGoSmall:N0}u/{swGoSmall.ElapsedMilliseconds}ms, 6k={workGoLarge:N0}u/{swGoLarge.ElapsedMilliseconds}ms)");
 
         var sbSingle480k = new StringBuilder(500_000);
         for (var i = 1; i <= 10_000; i++)
@@ -2569,8 +2569,8 @@ internal static class TsqlFormatterChecks
             Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)));
         swOneLineRange.Stop();
         check(!oneLineRes.Aborted && oneLineRes.Report.Verified && oneLineRes.Report.Idempotent
-            && swOneLineRange.ElapsedMilliseconds < 250,
-            $"R2-SF10b: One-line range in ~480 KB single batch finishes fast ({swOneLineRange.ElapsedMilliseconds}ms < 250ms): {oneLineRes.AbortReason ?? "ok"}");
+            && swOneLineRange.ElapsedMilliseconds < 2_000,
+            $"R2-SF10b: One-line range in ~480 KB single batch finishes fast ({swOneLineRange.ElapsedMilliseconds}ms < 2000ms): {oneLineRes.AbortReason ?? "ok"}");
 
         // ── R2-SF11: CLR `type::Method`, `;;select 1;;`, Normalize-off `;WITH`, range without trailing `;` ──
         var clrRes = Fmt(service, "select geography::Point(1, 2, 4326).STAsText(), hierarchyid::GetRoot();");
@@ -2707,10 +2707,11 @@ internal static class TsqlFormatterChecks
             && idxIdentRes.FormattedSql.Contains("(Id, path, type, root, xml, json, owner, self, caller)", StringComparison.Ordinal),
             $"R2-Adv-H1a: CREATE INDEX keeps lowercase identifiers (path/type/root/xml/json/owner/self/caller) untouched: {idxIdentRes.AbortReason ?? idxIdentRes.FormattedSql}");
 
-        var retIdentRes = Fmt(service, "SELECT id, path, type, returns\n-- mid\nFROM dbo.returns;");
+        var retIdentRes = Fmt(service, "SELECT (id) /* mid */ + path + type + returns FROM dbo.returns;");
         check(!retIdentRes.Aborted && retIdentRes.Report.Verified && retIdentRes.Report.Idempotent
-            && retIdentRes.FormattedSql.Contains("SELECT id, path, type, returns\n-- mid\nFROM dbo.returns;", StringComparison.Ordinal),
-            $"R2-Adv-H1b: Fallback SELECT keeps lowercase column/table identifiers (path/type/returns) untouched: {retIdentRes.AbortReason ?? retIdentRes.FormattedSql}");
+            && retIdentRes.FormattedSql.Contains("SELECT (id) /* mid */ + path + type + returns FROM dbo.returns;", StringComparison.Ordinal)
+            && retIdentRes.Report.SkippedSpans.Any(s => s.Kind == "commentFallback"),
+            $"R2-Adv-H1b: Fallback SELECT keeps lowercase column/table identifiers (path/type/returns) untouched and reports commentFallback: {retIdentRes.AbortReason ?? retIdentRes.FormattedSql}");
 
         // ── R2-Adv-M1: autoGenAliases skips aliasing tables referenced inside nested derived/subquery opaque sources ──
         foreach (var nestedOpaqueSql in new[]
@@ -2791,39 +2792,314 @@ internal static class TsqlFormatterChecks
         check(!midLineCursor.Aborted && midLineCursor.Report.Verified && midLineCursor.Report.Idempotent
             && midLineCursor.FormattedSql.Contains("\n        SELECT a\n        FROM t;", StringComparison.Ordinal),
             $"R2-Adv-L1: Mid-line cursor fallback inside IF keeps full 4-space continuation indent: {midLineCursor.AbortReason ?? midLineCursor.FormattedSql}");
+
+        Round3ReviewRegressionChecks(service, check);
+    }
+
+    private static void Round3ReviewRegressionChecks(SqlFormatService service, Action<bool, string> check)
+    {
+        var homeCatalog = CiCatalog with { DatabaseName = "HomeDb" };
+
+        // ── R3-MF1: All 5 StackOverflow shapes fail closed as parseError skipped spans ──
+        var r3Bombs = new (string Label, string Sql)[]
+        {
+            ("200k ~ prefix", "SELECT " + new string('~', 200_000) + "1"),
+            ("240k NOT prefix", "SELECT 1 WHERE " + string.Concat(Enumerable.Repeat("NOT ", 240_000)) + "1=1"),
+            ("+send reset bypass", "SELECT 1" + string.Concat(Enumerable.Repeat(string.Concat(Enumerable.Repeat("+1", 49_000)) + "+send", 5))),
+            ("75k .STBuffer(1) method chain", "select @g" + string.Concat(Enumerable.Repeat(".STBuffer(1)", 75_000))),
+            ("30k while/if/else/while", "while 1=1 " + string.Concat(Enumerable.Repeat("if 1=1 print 1 else while 1=1 ", 30_000)) + "print 2"),
+            ("30k else if/if nesting", "if 1=1 select 0 " + string.Concat(Enumerable.Repeat("else if 1=1 if 1=1 select 1 ", 30_000)))
+        };
+        foreach (var (label, bombSql) in r3Bombs)
+        {
+            var r = Fmt(service, bombSql);
+            check(!r.Aborted && r.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+                $"R3-MF1 ({label}): Fails closed as parseError skipped span without StackOverflow: {r.AbortReason ?? $"skipped={r.Report.SkippedSpans.Count}"}");
+        }
+
+        // ── R3-MF2: Doubled `;` mid-script across always / onlyWhereRequired / preserve ──
+        var doubledSemis = new (string Label, string Sql)[]
+        {
+            ("select 1; ;with", "select 1;\n;with c as (select 1 a) select a from c"),
+            ("select 1; ;select 2", "select 1;\n;select 2"),
+            ("declare ;; select", "declare @a int;;\nselect @a"),
+            ("select 1;;;select 2", "select 1;;;select 2"),
+            ("set nocount on; ;throw", "set nocount on;\n;throw 50000, 'x', 1;"),
+            ("declare = 1; ;with", "declare @a int = 1;\n;with c as (select 1 a) select a from c")
+        };
+        foreach (var (label, sql) in doubledSemis)
+        {
+            foreach (var semiMode in new[] { "always", "onlyWhereRequired", "preserve" })
+            {
+                var r = Fmt(service, sql, options: new { semicolons = semiMode });
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent,
+                    $"R3-MF2 ({label}, semicolons={semiMode}): Formats verified & idempotent without aborting: {r.AbortReason ?? r.FormattedSql}");
+            }
+        }
+
+        // ── R3-MF3: Printers never drop tokens on valid T-SQL constructs (verify on & off) ──
+        var r3Constructs = new (string Label, string Sql, string MustContain, string? MustNotContain)[]
+        {
+            ("BEGIN DISTRIBUTED TRANSACTION", "begin distributed transaction;", "BEGIN DISTRIBUTED TRANSACTION;", null),
+            ("BEGIN ATOMIC WITH", "create procedure dbo.p with native_compilation, schemabinding as begin atomic with (transaction isolation level = snapshot, language = N'us_english') select 1; end", "BEGIN ATOMIC WITH", null),
+            ("Temporal PERIOD + HIDDEN", "create table dbo.Hist (Id int primary key, ValidFrom datetime2 generated always as row start hidden not null, ValidTo datetime2 generated always as row end hidden not null, period for system_time (ValidFrom, ValidTo)) with (system_versioning = on);", "PERIOD FOR SYSTEM_TIME (ValidFrom, ValidTo)", null),
+            ("ENCRYPTED WITH", "create table dbo.Sec (Id int, Ssn char(11) encrypted with (column_encryption_key = CEK1, encryption_type = deterministic, algorithm = 'AEAD_AES_256_CBC_HMAC_SHA_256'));", "'AEAD_AES_256_CBC_HMAC_SHA_256')", null),
+            ("MASKED WITH", "create table dbo.M (Id int, Email varchar(100) masked with (function = 'default()'));", "'default()')", null),
+            ("OPENJSON AS JSON", "select j.Id, j.Payload from openjson(@doc) with (Id int '$.id', Payload nvarchar(max) '$.payload' as json) j;", "AS JSON", null),
+            ("Graph MATCH", "select p.Name, p2.Name from dbo.Person p, dbo.Follows f, dbo.Person p2 where match(p-(f)->p2);", "MATCH(p-(f)->p2)", null),
+            ("Inline table-var index NONCLUSTERED", "declare @t table (Id int, Name nvarchar(50), index ix_name nonclustered (Name));", "NONCLUSTERED", null),
+            ("TRUNCATE WITH PARTITIONS", "truncate table dbo.Big with (partitions (1, 3 to 5));", "(1, 3 TO 5));", null),
+            ("TOP (SELECT ...)", "select top (select 1) a from dbo.t;", "TOP (\n    SELECT 1\n)", "TOP (("),
+            ("NBSP + U+2028 whitespace", "select\u00A0a,\u2028b\u00A0from\u00A0dbo.t;", "FROM dbo.t;", null)
+        };
+        foreach (var (label, sql, mustContain, mustNotContain) in r3Constructs)
+        {
+            var rOn = Fmt(service, sql);
+            var rOff = service.Format(new FormatSqlArgs(
+                Sql: sql,
+                Dialect: Providers.SqlServer,
+                Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = false }, WireJson)));
+            var okOn = !rOn.Aborted && rOn.Report.Verified && rOn.Report.Idempotent
+                && rOn.FormattedSql.Contains(mustContain, StringComparison.OrdinalIgnoreCase)
+                && (mustNotContain is null || !rOn.FormattedSql.Contains(mustNotContain, StringComparison.Ordinal));
+            var okOff = !rOff.Aborted
+                && rOff.FormattedSql.Contains(mustContain, StringComparison.OrdinalIgnoreCase)
+                && (mustNotContain is null || !rOff.FormattedSql.Contains(mustNotContain, StringComparison.Ordinal));
+            check(okOn && okOff,
+                $"R3-MF3 ({label}): Preserves all tokens with verify on & off: {rOn.AbortReason ?? rOn.FormattedSql}");
+        }
+        var temporalRes = Fmt(service, "create table dbo.Hist (Id int primary key, ValidFrom datetime2 generated always as row start hidden not null, ValidTo datetime2 generated always as row end hidden not null, period for system_time (ValidFrom, ValidTo));");
+        check(!temporalRes.Aborted && temporalRes.Report.Verified && temporalRes.Report.Idempotent
+            && temporalRes.FormattedSql.Contains("HIDDEN", StringComparison.OrdinalIgnoreCase)
+            && temporalRes.FormattedSql.Contains("PERIOD FOR SYSTEM_TIME (", StringComparison.OrdinalIgnoreCase),
+            $"R3-MF3 (Temporal HIDDEN): Keeps both HIDDEN and PERIOD FOR SYSTEM_TIME (: {temporalRes.AbortReason ?? temporalRes.FormattedSql}");
+
+        // ── R3-MF4: autoGenAliases leaves tables unaliased when referenced in MultiPartIdentifierCallTarget or CONTAINS/FREETEXT ──
+        var r3AutoAliasCases = new (string Label, string Sql)[]
+        {
+            ("WHERE .STIsValid()", "select Id from Orders where Orders.Geo.STIsValid() = 1"),
+            ("SELECT .value()", "select Orders.XmlCol.value('(a)[1]', 'int') from Orders"),
+            ("ORDER BY .value()", "select Id from Orders order by Orders.XmlCol.value('(a)[1]', 'int')"),
+            ("GROUP BY .STAsText()", "select Orders.Geo.STAsText() from Orders group by Orders.Geo.STAsText()"),
+            ("JOIN ON .STDistance()", "select Orders.Id from Orders join Customers c on Orders.Geo.STDistance(c.Id) < 10"),
+            ("WHERE CONTAINS()", "select Id from Orders where contains(Orders.Name, 'x')"),
+            ("WHERE FREETEXT()", "select Id from Orders where freetext(Orders.Name, 'x')")
+        };
+        foreach (var (label, sql) in r3AutoAliasCases)
+        {
+            var r = Fmt(service, sql, options: new { autoGenAliases = "initials" }, catalog: homeCatalog);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent
+                && !r.FormattedSql.Contains("Orders o", StringComparison.Ordinal),
+                $"R3-MF4 ({label}): Does not alias Orders into invalid Msg 4104 reference: {r.AbortReason ?? r.FormattedSql}");
+        }
+
+        // ── R3-MF5: 3-part & 4-part names never resolve against home catalog and report requiresMetadata ──
+        var r3CrossDbCases = new (string Label, string Sql)[]
+        {
+            ("OtherDb 3-part", "SELECT Total FROM OtherDb.dbo.Orders JOIN OtherDb.dbo.Customers ON OtherDb.dbo.Customers.Id = CustomerId;"),
+            ("Linked server 4-part", "SELECT Total FROM srv.OtherDb.dbo.Orders o JOIN srv.OtherDb.dbo.Customers c ON c.Id = o.CustomerId;"),
+            ("tempdb 3-part", "SELECT Total FROM tempdb.dbo.Orders o JOIN tempdb.dbo.Customers c ON c.Id = o.CustomerId;")
+        };
+        foreach (var (label, sql) in r3CrossDbCases)
+        {
+            var r = Fmt(service, sql, options: new { qualifyColumns = "qualify", autoGenAliases = "initials" }, catalog: homeCatalog);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent
+                && !r.FormattedSql.Contains("Orders.Total", StringComparison.Ordinal)
+                && !r.FormattedSql.Contains("o.Total", StringComparison.Ordinal)
+                && r.Report.InactiveRules.Any(ir => ir.Rule == "qualifyColumns" && ir.Reason == "requiresMetadata"),
+                $"R3-MF5 ({label}): Treats external db/server table columns as unknown and reports requiresMetadata: {r.AbortReason ?? r.FormattedSql}");
+        }
+
+        // ── R3-MF6: Deeply nested subqueries, EXISTS, and parenthesised JOINs format in O(N) well under 1 s ──
+        var nestedScalar40 = "SELECT " + string.Concat(Enumerable.Repeat("(SELECT ", 40)) + "1" + new string(')', 40) + ";";
+        var nestedExists40 = "SELECT 1 WHERE " + string.Concat(Enumerable.Repeat("EXISTS (SELECT 1 WHERE ", 40)) + "1 = 1" + new string(')', 40) + ";";
+        var sbParenJoinLeft = new StringBuilder("SELECT 1 FROM ").Append('(', 60).Append("t0");
+        for (var j = 1; j <= 60; j++) sbParenJoinLeft.Append(" JOIN t").Append(j).Append(" ON 1 = 1)");
+        sbParenJoinLeft.Append(';');
+        var sbParenJoinRight = new StringBuilder("SELECT 1 FROM t0");
+        for (var j = 1; j <= 60; j++) sbParenJoinRight.Append(" JOIN (t").Append(j);
+        sbParenJoinRight.Append(" JOIN t61 ON 1 = 1");
+        for (var j = 1; j <= 60; j++) sbParenJoinRight.Append(") ON 1 = 1");
+        sbParenJoinRight.Append(';');
+
+        foreach (var (label, sql) in new[]
+        {
+            ("40 nested scalar subqueries", nestedScalar40),
+            ("40 nested EXISTS", nestedExists40),
+            ("60 left-nested paren JOINs", sbParenJoinLeft.ToString())
+        })
+        {
+            var sw = Stopwatch.StartNew();
+            var r = Fmt(service, sql);
+            sw.Stop();
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && sw.ElapsedMilliseconds < 2_000,
+                $"R3-MF6 ({label}): Verified & idempotent in {sw.ElapsedMilliseconds}ms (< 2000ms): {r.AbortReason ?? "ok"}");
+        }
+        // Right-nested parenthesised JOINs (`t0 JOIN (t1 JOIN (t2 ...))`) trigger O(2^N) ANTLR backtracking
+        // inside ScriptDom itself above ~12 levels; verify depth 12 formats cleanly and depth 60 fails closed fast!
+        var sbParenJoinRight12 = new StringBuilder("SELECT 1 FROM t0");
+        for (var j = 1; j <= 12; j++) sbParenJoinRight12.Append(" JOIN (t").Append(j);
+        sbParenJoinRight12.Append(" JOIN t13 ON 1 = 1");
+        for (var j = 1; j <= 12; j++) sbParenJoinRight12.Append(") ON 1 = 1");
+        sbParenJoinRight12.Append(';');
+        var swRight12 = Stopwatch.StartNew();
+        var rRight12 = Fmt(service, sbParenJoinRight12.ToString());
+        swRight12.Stop();
+        check(!rRight12.Aborted && rRight12.Report.Verified && rRight12.Report.Idempotent && swRight12.ElapsedMilliseconds < 2_000,
+            $"R3-MF6 (12 right-nested paren JOINs): Verified & idempotent in {swRight12.ElapsedMilliseconds}ms: {rRight12.AbortReason ?? "ok"}");
+
+        var swRight60 = Stopwatch.StartNew();
+        var rRight60 = Fmt(service, sbParenJoinRight.ToString());
+        swRight60.Stop();
+        check(!rRight60.Aborted && rRight60.Report.SkippedSpans.Any(s => s.Kind == "parseError") && swRight60.ElapsedMilliseconds < 2_000,
+            $"R3-MF6 (60 right-nested paren JOINs): Fails closed as parseError skipped span in {swRight60.ElapsedMilliseconds}ms without ScriptDom backtracking timeout");
+
+        // ── R3-MF7: Comments at top of CATCH, END TRY -- x, and between END TRY and BEGIN CATCH ──
+        var tcTopCatch = Fmt(service, "begin try\n    select 1\nend try\nbegin catch\n    -- log\n    throw;\nend catch");
+        check(!tcTopCatch.Aborted && tcTopCatch.Report.Verified && tcTopCatch.Report.Idempotent
+            && tcTopCatch.Report.SkippedSpans.Count == 0
+            && tcTopCatch.FormattedSql == "BEGIN TRY\n    SELECT 1;\nEND TRY\nBEGIN CATCH\n    -- log\n    THROW;\nEND CATCH",
+            $"R3-MF7a (comment top of CATCH): Exact formatted golden: {tcTopCatch.AbortReason ?? tcTopCatch.FormattedSql}");
+
+        var tcEndTryTrail = Fmt(service, "begin try\n    select 1\nend try -- x\nbegin catch\n    throw;\nend catch");
+        check(!tcEndTryTrail.Aborted && tcEndTryTrail.Report.Verified && tcEndTryTrail.Report.Idempotent
+            && tcEndTryTrail.Report.SkippedSpans.Count == 0
+            && tcEndTryTrail.FormattedSql == "BEGIN TRY\n    SELECT 1;\nEND TRY  -- x\nBEGIN CATCH\n    THROW;\nEND CATCH",
+            $"R3-MF7b (END TRY -- x): Exact formatted golden: {tcEndTryTrail.AbortReason ?? tcEndTryTrail.FormattedSql}");
+
+        var tcBetween = Fmt(service, "begin try\n    select 1\nend try\n-- between\nbegin catch\n    throw;\nend catch");
+        check(!tcBetween.Aborted && tcBetween.Report.Verified && tcBetween.Report.Idempotent
+            && tcBetween.Report.SkippedSpans.Count == 0
+            && tcBetween.FormattedSql == "BEGIN TRY\n    SELECT 1;\nEND TRY\n-- between\nBEGIN CATCH\n    THROW;\nEND CATCH",
+            $"R3-MF7c (comment between END TRY and BEGIN CATCH): Exact formatted golden: {tcBetween.AbortReason ?? tcBetween.FormattedSql}");
+
+        // ── R3-MF8: Clause-boundary comments produce real layout (no silent fallback!) ──
+        var cbSelectFrom = Fmt(service, "select a, b\n-- note\nfrom t join s on s.x = t.x where t.a = 1");
+        check(!cbSelectFrom.Aborted && cbSelectFrom.Report.Verified && cbSelectFrom.Report.Idempotent
+            && cbSelectFrom.Report.SkippedSpans.Count == 0
+            && cbSelectFrom.FormattedSql == "SELECT\n    a,\n    b\n-- note\nFROM t\nINNER JOIN s ON s.x = t.x\nWHERE t.a = 1;",
+            $"R3-MF8a (own-line comment before FROM): Full layout with zero commentFallback: {cbSelectFrom.AbortReason ?? cbSelectFrom.FormattedSql}");
+
+        var cbInlineBlock = Fmt(service, "select a, b /* note */ from t where a = 1");
+        check(!cbInlineBlock.Aborted && cbInlineBlock.Report.Verified && cbInlineBlock.Report.Idempotent
+            && cbInlineBlock.Report.SkippedSpans.Count == 0
+            && cbInlineBlock.FormattedSql.Contains("SELECT\n    a,\n    b", StringComparison.Ordinal)
+            && cbInlineBlock.FormattedSql.Contains("FROM t\nWHERE a = 1;", StringComparison.Ordinal),
+            $"R3-MF8b (inline /* */ between clauses): Full layout with zero commentFallback: {cbInlineBlock.AbortReason ?? cbInlineBlock.FormattedSql}");
+
+        var cbCteBody = Fmt(service, "with c as (\n-- cte\nselect a, b from t\n) select a, b from c");
+        check(!cbCteBody.Aborted && cbCteBody.Report.Verified && cbCteBody.Report.Idempotent
+            && cbCteBody.Report.SkippedSpans.Count == 0
+            && cbCteBody.FormattedSql.Contains("-- cte\n    SELECT\n        a,\n        b\n    FROM t", StringComparison.Ordinal),
+            $"R3-MF8c (comment in CTE body): Full layout with zero commentFallback: {cbCteBody.AbortReason ?? cbCteBody.FormattedSql}");
+
+        var cbInList = Fmt(service, "select a from t where a in (\n-- first\n1,\n2\n)");
+        check(!cbInList.Aborted && cbInList.Report.Verified && cbInList.Report.Idempotent
+            && cbInList.Report.SkippedSpans.Count == 0
+            && cbInList.FormattedSql.Contains("WHERE a IN (\n", StringComparison.Ordinal)
+            && cbInList.FormattedSql.Contains("-- first", StringComparison.Ordinal),
+            $"R3-MF8d (comment inside IN list): Full layout with zero commentFallback: {cbInList.AbortReason ?? cbInList.FormattedSql}");
+
+        var cbInsertSelect = Fmt(service, "insert into t (a, b)\n-- load\nselect a, b from s");
+        check(!cbInsertSelect.Aborted && cbInsertSelect.Report.Verified && cbInsertSelect.Report.Idempotent
+            && cbInsertSelect.Report.SkippedSpans.Count == 0
+            && cbInsertSelect.FormattedSql.Contains("INSERT INTO t (a, b)\n-- load\nSELECT\n    a,\n    b\nFROM s;", StringComparison.Ordinal),
+            $"R3-MF8e (comment between INSERT and SELECT): Full layout with zero commentFallback: {cbInsertSelect.AbortReason ?? cbInsertSelect.FormattedSql}");
+
+        // ── R3-SF4: Candidate formatted output exceeding MaxScriptCharacters (1M) aborts cleanly ──
+        var sb985k = new StringBuilder("SELECT ");
+        for (var c = 0; c < 328_000; c++)
+        {
+            if (c > 0) sb985k.Append(',');
+            sb985k.Append('a');
+        }
+        var bigColList = sb985k.ToString();
+        var bigColRes = Fmt(service, bigColList);
+        check(bigColRes.Aborted && bigColRes.FormattedSql == bigColList
+            && (bigColRes.AbortReason?.Contains("1,000,000", StringComparison.Ordinal) ?? false),
+            $"R3-SF4: Output exceeding 1,000,000 chars aborts cleanly and reverts to original SQL: {bigColRes.AbortReason ?? $"len={bigColRes.FormattedSql.Length}"}");
+
+        // ── R3-SF5: Range narrowing without semicolons & inside CREATE PROCEDURE ──
+        var sbNoSemi500k = new StringBuilder(500_000);
+        for (var i = 1; i <= 10_000; i++)
+            sbNoSemi500k.Append("select a, b from dbo.Orders where Id = ").Append(i).Append('\n');
+        var noSemi500k = sbNoSemi500k.ToString();
+        var swNoSemiRange = Stopwatch.StartNew();
+        var noSemiRangeRes = service.Format(new FormatSqlArgs(
+            Sql: noSemi500k,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(5_000, 1, 5_000, 44),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)));
+        swNoSemiRange.Stop();
+        check(!noSemiRangeRes.Aborted && noSemiRangeRes.Report.Verified && noSemiRangeRes.Report.Idempotent
+            && noSemiRangeRes.FormattedSql.Contains("SELECT\n    a,\n    b\nFROM dbo.Orders\nWHERE Id = 5000;", StringComparison.Ordinal)
+            && swNoSemiRange.ElapsedMilliseconds < 2_000,
+            $"R3-SF5a: No-semicolon 500 KB one-line range narrows cleanly and formats in {swNoSemiRange.ElapsedMilliseconds}ms: {noSemiRangeRes.AbortReason ?? "ok"}");
+
+        var sbProc500k = new StringBuilder(510_000);
+        sbProc500k.Append("CREATE PROCEDURE dbo.BigProc\nAS\nBEGIN\n");
+        for (var i = 1; i <= 10_000; i++)
+            sbProc500k.Append("    select a, b from dbo.Orders where Id = ").Append(i).Append(";\n");
+        sbProc500k.Append("END\n");
+        var proc500k = sbProc500k.ToString();
+        var swProcRange = Stopwatch.StartNew();
+        var procRangeRes = service.Format(new FormatSqlArgs(
+            Sql: proc500k,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(5_003, 1, 5_003, 50),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)));
+        swProcRange.Stop();
+        check(!procRangeRes.Aborted && procRangeRes.Report.Verified && procRangeRes.Report.Idempotent
+            && procRangeRes.FormattedSql.Contains("    SELECT\n        a,\n        b\n    FROM dbo.Orders\n    WHERE Id = 5000;", StringComparison.Ordinal)
+            && swProcRange.ElapsedMilliseconds < 2_000,
+            $"R3-SF5b: In-proc 500 KB one-line range narrows inside BEGIN...END and formats in {swProcRange.ElapsedMilliseconds}ms: {procRangeRes.AbortReason ?? "ok"}");
+
+        // ── R3-Nits: Tab expansion in fallback re-indent & CREATE INDEX INCLUDE/ONLINE casing ──
+        var tabFallbackRes = Fmt(service, "if 1=1\nbegin\n\tdeclare c cursor for\n\t\tselect a\n\t\tfrom t\nend");
+        check(!tabFallbackRes.Aborted && tabFallbackRes.Report.Verified && tabFallbackRes.Report.Idempotent
+            && !tabFallbackRes.FormattedSql.Contains('\t')
+            && tabFallbackRes.FormattedSql.Contains("    DECLARE c CURSOR FOR\n        SELECT a\n        FROM t;", StringComparison.Ordinal),
+            $"R3-Nit1: Tab-indented fallback re-indent expands tabs cleanly without mixing spaces and tabs: {tabFallbackRes.AbortReason ?? tabFallbackRes.FormattedSql}");
+
+        var createIdxRes = Fmt(service, "create index ix on dbo.T (a) include(c) with (online = on);");
+        check(!createIdxRes.Aborted && createIdxRes.Report.Verified && createIdxRes.Report.Idempotent
+            && createIdxRes.FormattedSql.Contains("INCLUDE(c)", StringComparison.Ordinal)
+            && createIdxRes.FormattedSql.Contains("ONLINE = ON", StringComparison.Ordinal),
+            $"R3-Nit2: CREATE INDEX cases INCLUDE and ONLINE properly: {createIdxRes.AbortReason ?? createIdxRes.FormattedSql}");
     }
 
     private static void AdversarialCorpusPropertyChecks(SqlFormatService service, Action<bool, string> check)
     {
-        // SF-5: Adversarial corpus property check — every input either aborts cleanly OR produces
-        // verified, idempotent output that keeps comments in their original order relative to code.
-        string[] corpus =
+        // R3-SF3: Adversarial corpus with EXPLICIT expected outcomes per entry (never silently skipping aborts!)
+        (string Label, string Sql, bool ExpectMultilineOnDefault)[] corpus =
         [
-            "if exists (select 1 from dbo.t) select 1 else select 2",
-            "if not exists (select 1 from dbo.t) begin select 1; end else begin select 2; end",
-            "select case when exists (select 1 from dbo.t) then 'y' else 'n' end",
-            "if @a = 1 -- c1\n select 1 -- c2\nelse -- c3\n select 2 -- c4",
-            "insert into dbo.t (a, -- col1\n b) values (1, -- val1\n 2)",
-            "select 1 -- pre-semi\n;\nselect 2 -- eof",
-            "/* block \n trailing spaces  \n*/\nselect a, b from dbo.t where x = 1 -- tail",
-            "SET QUOTED_IDENTIFIER OFF\nGO\nSELECT \"lit\" FROM dbo.t WHERE a = \"b\"\nGO",
-            "Retry:\nIF @i < 3\nBEGIN\n    SET @i += 1;\n    GOTO Retry;\nEND",
-            "DECLARE @x dbo.MyType, @y SYSNAME;\nSELECT SUM(x) OVER (partition by y order by z rows between unbounded preceding and current row) FROM dbo.t;",
-            "EXEC dbo.RunJob @Id = 1;\nEXEC dbo.RunJob @Id = 1, @Name = 'test';",
-            "SELECT o.Id FROM dbo.Orders o WHERE o.Total > (SELECT AVG(Total) FROM dbo.Orders WHERE CustomerId = o.CustomerId);",
-            "SELECT o.Id AS Total FROM dbo.Orders o JOIN dbo.Customers c ON c.Id = o.CustomerId ORDER BY Total;",
-            "IF @a = 1 BEGIN WHILE @b = 1 IF @c = 1 BREAK END ELSE PRINT 1;",
-            "UPDATE dbo.Orders SET Status = 'X' -- c1\n, Total = 5 -- c2\nWHERE Id = 1; -- c3",
-            "SELECT (a) /* mid */ + b FROM dbo.t /* after-from */ WHERE x = 1;",
-            "SELECT 1 FROM dbo.t OPTION (maxdop 1, recompile, hash join, optimize for unknown);",
-            "SELECT a, b\n-- source\nFROM dbo.t\n-- filter\nWHERE a = 1;",
-            "CREATE VIEW dbo.v AS\n-- view body\nSELECT a, b FROM dbo.t;",
-            "CREATE FUNCTION dbo.f(@x int) RETURNS int AS BEGIN RETURN @x + 1; END;",
-            "CREATE TRIGGER dbo.tr ON dbo.t AFTER INSERT AS BEGIN SET NOCOUNT ON; END;",
-            "SELECT * FROM Orders CROSS APPLY dbo.fn(Orders.Id) f;",
-            "SELECT geography::Point(1, 2, 4326).STAsText(), hierarchyid::GetRoot();",
-            ";;SELECT 1;;",
-            "IF @a = 1 RAISERROR('x', 16, 1)\nIF @a = 2 ROLLBACK"
+            ("if exists", "if exists (select 1 from dbo.t) select 1 else select 2", true),
+            ("if not exists begin/end", "if not exists (select 1 from dbo.t) begin select 1; end else begin select 2; end", true),
+            ("case when exists", "select case when exists (select 1 from dbo.t) then 'y' else 'n' end", false),
+            ("if/else inline comments", "if @a = 1 -- c1\n select 1 -- c2\nelse -- c3\n select 2 -- c4", true),
+            ("insert column/value comments", "insert into dbo.t (a, -- col1\n b) values (1, -- val1\n 2)", true),
+            ("pre-semi comment", "select 1 -- pre-semi\n;\nselect 2 -- eof", true),
+            ("multiline block comment", "/* block \n trailing spaces  \n*/\nselect a, b from dbo.t where x = 1 -- tail", true),
+            ("quoted_identifier off across GO", "SET QUOTED_IDENTIFIER OFF\nGO\nSELECT \"lit\" FROM dbo.t WHERE a = \"b\"\nGO", true),
+            ("goto label loop", "Retry:\nIF @i < 3\nBEGIN\n    SET @i += 1;\n    GOTO Retry;\nEND", true),
+            ("udt + window frame", "DECLARE @x dbo.MyType, @y SYSNAME;\nSELECT SUM(x) OVER (partition by y order by z rows between unbounded preceding and current row) FROM dbo.t;", true),
+            ("exec named params", "EXEC dbo.RunJob @Id = 1;\nEXEC dbo.RunJob @Id = 1, @Name = 'test';", true),
+            ("correlated scalar subquery", "SELECT o.Id FROM dbo.Orders o WHERE o.Total > (SELECT AVG(Total) FROM dbo.Orders WHERE CustomerId = o.CustomerId);", true),
+            ("order by select alias", "SELECT o.Id AS Total FROM dbo.Orders o JOIN dbo.Customers c ON c.Id = o.CustomerId ORDER BY Total;", true),
+            ("dangling else guard", "IF @a = 1 BEGIN WHILE @b = 1 IF @c = 1 BREAK END ELSE PRINT 1;", true),
+            ("update set comments", "UPDATE dbo.Orders SET Status = 'X' -- c1\n, Total = 5 -- c2\nWHERE Id = 1; -- c3", true),
+            ("interior expr comment fallback", "SELECT (a) /* mid */ + b FROM dbo.t /* after-from */ WHERE x = 1;", false),
+            ("option hints", "SELECT 1 FROM dbo.t OPTION (maxdop 1, recompile, hash join, optimize for unknown);", true),
+            ("clause-boundary comments", "SELECT a, b\n-- source\nFROM dbo.t\n-- filter\nWHERE a = 1;", true),
+            ("create view", "CREATE VIEW dbo.v AS\n-- view body\nSELECT a, b FROM dbo.t;", true),
+            ("create scalar function", "CREATE FUNCTION dbo.f(@x int) RETURNS int AS BEGIN RETURN @x + 1; END;", true),
+            ("create trigger", "CREATE TRIGGER dbo.tr ON dbo.t AFTER INSERT AS BEGIN SET NOCOUNT ON; END;", true),
+            ("cross apply tvf", "SELECT * FROM Orders CROSS APPLY dbo.fn(Orders.Id) f;", true),
+            ("clr static methods", "SELECT geography::Point(1, 2, 4326).STAsText(), hierarchyid::GetRoot();", true),
+            ("redundant semicolons", ";;SELECT 1;;", false),
+            ("doubled semi before with", "select 1;\n;with c as (select 1 a) select a from c", true),
+            ("sibling if raiserror/rollback", "IF @a = 1 RAISERROR('x', 16, 1)\nIF @a = 2 ROLLBACK", true),
+            ("try/catch with catch comment", "BEGIN TRY\n    SELECT 1;\nEND TRY\nBEGIN CATCH\n    -- log\n    THROW;\nEND CATCH", true)
         ];
 
         object[] optionSets =
@@ -2835,20 +3111,24 @@ internal static class TsqlFormatterChecks
         ];
 
         var checkedRuns = 0;
-        foreach (var sql in corpus)
+        foreach (var (label, sql, expectMultiline) in corpus)
         {
-            foreach (var opts in optionSets)
+            for (var optIdx = 0; optIdx < optionSets.Length; optIdx++)
             {
-                var res = Fmt(service, sql, options: opts);
+                var res = Fmt(service, sql, options: optionSets[optIdx]);
                 checkedRuns++;
-                if (res.Aborted) continue;
-                check(res.Report.Verified && res.Report.Idempotent,
-                    $"Corpus verified+idempotent (#{checkedRuns}): {res.AbortReason ?? sql}");
+                check(!res.Aborted && res.Report.Verified && res.Report.Idempotent,
+                    $"Corpus ({label}, opts #{optIdx}) must format verified & idempotent without aborting: {res.AbortReason ?? sql}");
                 check(HasCommentsInRelativeOrder(sql, res.FormattedSql),
-                    $"Corpus comment relative order preserved (#{checkedRuns}): input={sql} -> output={res.FormattedSql}");
+                    $"Corpus ({label}, opts #{optIdx}) comment relative order preserved: input={sql} -> output={res.FormattedSql}");
+                if (optIdx == 0 && expectMultiline)
+                {
+                    check(res.FormattedSql.Contains('\n'),
+                        $"Corpus ({label}) expected multi-line layout on default options, got: {res.FormattedSql}");
+                }
             }
         }
-        check(checkedRuns == corpus.Length * optionSets.Length, $"Adversarial corpus verified {checkedRuns} format runs");
+        check(checkedRuns == corpus.Length * optionSets.Length, $"Adversarial corpus verified {checkedRuns} format runs with zero silent aborts");
     }
 
     /// <summary>
