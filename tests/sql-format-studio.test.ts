@@ -3249,7 +3249,9 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     const fullMs = performance.now() - t0
     expect(fullDiff.length).toBe(colCount + 3)
     expect(fullDiff.at(-1)?.attributedRules).toContain('qualifyDefaultSchema')
-    expect(fullMs).toBeLessThan(500)
+    // Dedicated isolated benchmark floor (`attributeDiff30kOneLineMs: 100ms`) lives in
+    // tests/bench/sql-formatting.bench.ts; keep generous unit-test headroom for 4-CPU CI contention.
+    expect(fullMs).toBeLessThan(2000)
 
     const t1 = performance.now()
     const previewCapped = buildAttributedDiff(oneLineSource, formattedMultiLine, opts, 'tsql', undefined, {
@@ -3257,7 +3259,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     }, { maxRows: PREVIEW_MAX_LINES + 1 })
     const previewMs = performance.now() - t1
     expect(previewCapped).toHaveLength(PREVIEW_MAX_LINES + 1)
-    expect(previewMs).toBeLessThan(250)
+    expect(previewMs).toBeLessThan(1000)
 
     const t2 = performance.now()
     const confirmDiff = buildAttributedDiff(oneLineSource, formattedMultiLine, opts, 'tsql', undefined, {
@@ -3267,7 +3269,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     const hunks = selectRewriteConfirmationHunks(confirmDiff)
     expect(hunks.hasAttributedRewrite).toBe(true)
     expect(hunks.selectedHunks.some(h => h.text.includes('dbo.t'))).toBe(true)
-    expect(confirmMs).toBeLessThan(500)
+    expect(confirmMs).toBeLessThan(2000)
   })
 
   it('Round 3 SF1: Studio preview and Apply send identical editorRulerColumn when ruler is off (0) and when set (88)', async () => {
