@@ -447,6 +447,30 @@ describe('deadlocks.recent command contribution targeting', () => {
     await fixture.commands.execute('deadlocks.recent', { connectionId: connB2 }, 'toolbar')
     expect(openSpy).toHaveBeenCalledWith(connB2)
 
+    // Both live and lost BigQuery connections report the SQL Server-only error (never "Reconnect to …").
+    const bqLive = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    const bqLost = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+    fixture.connections.add(
+      { ...connectionInfo(bqLost, 2), server: 'BQ-PROJECT-LOST', providerId: 'bigquery' },
+      { provider: 'bigquery', project: 'bq-project-lost', authentication: 'gcloud' }
+    )
+    fixture.api.push(readyBackend(3))
+    fixture.connections.add(
+      { ...connectionInfo(bqLive, 3), server: 'BQ-PROJECT-LIVE', providerId: 'bigquery' },
+      { provider: 'bigquery', project: 'bq-project-live', authentication: 'gcloud' }
+    )
+
+    openSpy.mockClear()
+    errorSpy.mockClear()
+    await fixture.commands.execute('deadlocks.recent', { connectionId: bqLive }, 'toolbar')
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith('Recent deadlocks are only available on SQL Server connections.')
+
+    errorSpy.mockClear()
+    await fixture.commands.execute('deadlocks.recent', { connectionId: bqLost }, 'toolbar')
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith('Recent deadlocks are only available on SQL Server connections.')
+
     fixture.dispose()
   })
 })

@@ -709,6 +709,41 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
     expect(parseDeadlockXml(xxeSibling, 0).ok).toBe(false)
   })
 
+  it('scopes <deadlock-list> spans per element so a preceding decoy <deadlock-list> never contaminates the real xml_report list', () => {
+    const twoListsXml = `<event name="xml_deadlock_report" timestamp="2026-12-13T10:00:00Z">
+      <data name="other"><value><deadlock-list>
+        <deadlock><process-list><process id="decoy1" spid="11"/></process-list><resource-list/></deadlock>
+        <deadlock><process-list><process id="decoy2" spid="12"/></process-list><resource-list/></deadlock>
+      </deadlock-list></value></data>
+      <data name="xml_report"><value><deadlock-list>
+        <deadlock><victim-list><victimProcess id="real1"/></victim-list><process-list><process id="real1" spid="101"/></process-list><resource-list/></deadlock>
+        <deadlock><victim-list><victimProcess id="real2"/></victim-list><process-list><process id="real2" spid="102"/></process-list><resource-list/></deadlock>
+        <deadlock><victim-list><victimProcess id="real3"/></victim-list><process-list><process id="real3" spid="103"/></process-list><resource-list/></deadlock>
+      </deadlock-list></value></data>
+    </event>`
+
+    const first = parseDeadlockXml(twoListsXml, 0)
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    expect(first.deadlockCount).toBe(3)
+    expect(first.deadlockIndex).toBe(0)
+    expect(first.graph.processes[0].spid).toBe(101)
+
+    const third = parseDeadlockXml(twoListsXml, 2)
+    expect(third.ok).toBe(true)
+    if (!third.ok) return
+    expect(third.deadlockCount).toBe(3)
+    expect(third.deadlockIndex).toBe(2)
+    expect(third.graph.processes[0].spid).toBe(103)
+
+    const clamped = parseDeadlockXml(twoListsXml, 99)
+    expect(clamped.ok).toBe(true)
+    if (!clamped.ok) return
+    expect(clamped.deadlockCount).toBe(3)
+    expect(clamped.deadlockIndex).toBe(2)
+    expect(clamped.graph.processes[0].spid).toBe(103)
+  })
+
   it('renders the 2,048-edge Lock Matrix at the caps cleanly and records React render time', async () => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     const processes = Array.from({ length: deadlockLimits.maxProcesses }, (_, i) => ({

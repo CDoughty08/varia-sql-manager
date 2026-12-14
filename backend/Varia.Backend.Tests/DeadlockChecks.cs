@@ -611,6 +611,44 @@ internal static class DeadlockChecks
         check(emptyRing.State == "empty" && emptyRing.SourceUsed == "ring_buffer" && emptyRing.RingBufferTruncated is null,
             "DeadlockReader handles OUTER APPLY 0-deadlock ring_buffer placeholder row cleanly as state=empty");
 
+        // 10b. OUTER APPLY 0-deadlock placeholder row with output_truncated = 1 ([null, false, null, true]):
+        // must set RingBufferTruncated=true, run XelFileList, and surface an accurate empty-state note when .xel is unavailable.
+        queriesSeen.Clear();
+        var placeholderXelEvent = """<event name="xml_deadlock_report" timestamp="2026-12-13T09:55:00.000Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="px1"/></victim-list><process-list><process id="px1" spid="640"/></process-list><resource-list/></deadlock></value></data></event>""";
+        reader.TestReadAsync = (stmt, _, _) =>
+        {
+            queriesSeen.Add(stmt.Id);
+            if (stmt.Id == "ringBuffer")
+                return Task.FromResult(new List<object?[]> { new object?[] { null, false, null, true } });
+            if (stmt.Id == "eventFileTarget")
+                return Task.FromResult(new List<object?[]> { new object?[] { """<EventFileTarget><File name="C:\SQL\Log\system_health_0_1337.xel"/></EventFileTarget>""" } });
+            if (stmt.Id == "xelFileList")
+                return Task.FromResult(new List<object?[]> { new object?[] { @"C:\SQL\Log\system_health_0_1337.xel", 40960L, placeholderXelEvent } });
+            return Task.FromResult(new List<object?[]>());
+        };
+        var placeholderWithXel = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 5), CancellationToken.None).ConfigureAwait(false);
+
+        reader.TestReadAsync = (stmt, _, _) =>
+        {
+            if (stmt.Id == "ringBuffer")
+                return Task.FromResult(new List<object?[]> { new object?[] { null, false, null, true } });
+            return Task.FromResult(new List<object?[]>());
+        };
+        var placeholderNoXel = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 5), CancellationToken.None).ConfigureAwait(false);
+        check(placeholderWithXel.State == "ok"
+            && placeholderWithXel.RingBufferTruncated == true
+            && placeholderWithXel.SourceUsed == "both"
+            && queriesSeen.Contains("xelFileList")
+            && placeholderWithXel.Entries.Count == 1
+            && placeholderWithXel.Entries[0].VictimSpid == 640
+            && placeholderNoXel.State == "empty"
+            && placeholderNoXel.SourceUsed == "ring_buffer"
+            && placeholderNoXel.RingBufferTruncated == true
+            && placeholderNoXel.Note is not null
+            && placeholderNoXel.Note.Contains("truncated=\"1\"", StringComparison.Ordinal)
+            && placeholderNoXel.Note.Contains("newest ring_buffer events were left out", StringComparison.OrdinalIgnoreCase),
+            "OUTER APPLY 0-deadlock placeholder row with output_truncated=1 sets RingBufferTruncated, runs XelFileList, and shows accurate note when .xel is unavailable");
+
         // 11. Must fix 1: Valid-XML ring_buffer with output_truncated = 1 (truncated="1") ALWAYS runs XelFileList even when
         // 26+ older deadlock rows already exist in ring_buffer; newest .xel deadlock sorts first and RingBufferTruncated == true.
         queriesSeen.Clear();
@@ -724,6 +762,46 @@ internal static class DeadlockChecks
             && readBudgeted.Note is not null
             && readBudgeted.Note.Contains("16 Mi-character", StringComparison.Ordinal),
             "DeadlockReader stops reading rows past the 16 Mi-character per-refresh read budget, sets truncated=true, and explains in Note");
+
+        // 13b. High-severity isolation: stale ring_buffer rows with output_truncated=1 totaling >= 18M chars MUST NOT
+        // block or starve XelFileList; XelFileList still runs with its own guaranteed budget and newer .xel rows sort first.
+        queriesSeen.Clear();
+        var hugeStaleRingRows = Enumerable.Range(1, 5).Reverse().Select(i =>
+        {
+            var ev = $"""<event name="xml_deadlock_report" timestamp="2026-12-13T07:0{i}:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="sr{i}"/></victim-list><process-list><process id="sr{i}" spid="{400 + i}"><inputbuf>{largeXelPad}{i}</inputbuf></process></process-list><resource-list/></deadlock></value></data></event>""";
+            return new object?[] { ev, false, null, true };
+        }).ToList();
+        var freshXel1 = """<event name="xml_deadlock_report" timestamp="2026-12-13T13:01:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="fx1"/></victim-list><process-list><process id="fx1" spid="801"/></process-list><resource-list/></deadlock></value></data></event>""";
+        var freshXel2 = """<event name="xml_deadlock_report" timestamp="2026-12-13T13:02:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="fx2"/></victim-list><process-list><process id="fx2" spid="802"/></process-list><resource-list/></deadlock></value></data></event>""";
+        reader.TestReadAsync = (stmt, _, _) =>
+        {
+            queriesSeen.Add(stmt.Id);
+            if (stmt.Id == "ringBuffer") return Task.FromResult(hugeStaleRingRows);
+            if (stmt.Id == "eventFileTarget")
+                return Task.FromResult(new List<object?[]> { new object?[] { """<EventFileTarget><File name="C:\SQL\Log\system_health_0_1337.xel"/></EventFileTarget>""" } });
+            if (stmt.Id == "xelFileList")
+                return Task.FromResult(new List<object?[]>
+                {
+                    new object?[] { @"C:\SQL\Log\system_health_0_1337.xel", 327680L, freshXel2 },
+                    new object?[] { @"C:\SQL\Log\system_health_0_1337.xel", 319488L, freshXel1 }
+                });
+            return Task.FromResult(new List<object?[]>());
+        };
+        var nonStarved = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 10), CancellationToken.None).ConfigureAwait(false);
+        check(nonStarved.State == "ok"
+            && nonStarved.RingBufferTruncated == true
+            && nonStarved.Truncated == true
+            && nonStarved.SourceUsed == "both"
+            && queriesSeen.Contains("xelFileList")
+            && nonStarved.Entries.Count >= 2
+            && nonStarved.Entries[0].VictimSpid == 802
+            && nonStarved.Entries[0].Source == "xel"
+            && nonStarved.Entries[1].VictimSpid == 801
+            && nonStarved.Entries[1].Source == "xel"
+            && nonStarved.Note is not null
+            && nonStarved.Note.Contains("truncated=\"1\"", StringComparison.Ordinal)
+            && nonStarved.Note.Contains("16 Mi-character", StringComparison.Ordinal),
+            "Large stale ring_buffer rows (>=18M chars) with output_truncated=1 never starve XelFileList; newest .xel deadlocks still sort first");
 
         // 14. Scratch database suffix _dl is sweepable by ScratchDatabase.SweepAsync.
         check(ScratchDatabase.Sweepable("VariaScratch_20261018120000_0123abcd_dl")

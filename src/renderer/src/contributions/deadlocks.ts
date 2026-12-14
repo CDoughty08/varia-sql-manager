@@ -1,6 +1,7 @@
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { explorerNodeOf } from '../menus/targets'
+import { isBigQueryConnection } from '../services/connection-availability'
 import { serverItems } from './query'
 
 /**
@@ -46,7 +47,7 @@ export function deadlocksContribution({
           const explicit = live(args.connectionId)
           if (explicit) return openFor(explicit)
           const existing = connections.get(args.connectionId)
-          if (existing && connections.isLive(args.connectionId)) {
+          if (existing && isBigQueryConnection(existing)) {
             commands.reportError('Recent deadlocks are only available on SQL Server connections.')
             return
           }

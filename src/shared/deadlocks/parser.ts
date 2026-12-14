@@ -74,13 +74,16 @@ interface XmlSpan {
   end: number
 }
 
+interface DeadlockListMeta {
+  readonly spans: XmlSpan[]
+  materializedIndex?: number
+}
+
 type SafeXmlParseResult =
   | {
     readonly ok: true
     readonly root: XmlElement
-    readonly deadlockListElem?: XmlElement
-    readonly deadlockSpans?: readonly XmlSpan[]
-    readonly materializedDeadlockIndex?: number
+    readonly deadlockLists?: ReadonlyMap<XmlElement, DeadlockListMeta>
   }
   | { readonly ok: false; readonly error: string }
 
@@ -132,11 +135,9 @@ function parseSafeXml(xml: string, targetDeadlockIndex?: number): SafeXmlParseRe
   const elemStack: XmlElement[] = []
   let root: XmlElement | undefined
   let elementCount = 0
-  let deadlockListDepth = -1
-  let deadlockListElem: XmlElement | undefined
   let skipDepth = -1
-  const deadlockSpans: XmlSpan[] = []
-  let materializedDeadlockIndex: number | undefined
+  let activeSkipSpan: XmlSpan | undefined
+  const deadlockLists = new Map<XmlElement, DeadlockListMeta>()
 
   while (pos < len) {
     const lt = xml.indexOf('<', pos)
@@ -185,14 +186,12 @@ function parseSafeXml(xml: string, targetDeadlockIndex?: number): SafeXmlParseRe
       pos = gt + 1
       if (skipDepth >= 0) {
         if (depthStack.length < skipDepth) {
-          deadlockSpans[deadlockSpans.length - 1].end = pos
+          if (activeSkipSpan) activeSkipSpan.end = pos
+          activeSkipSpan = undefined
           skipDepth = -1
         }
       } else {
         elemStack.pop()
-        if (deadlockListDepth >= 0 && depthStack.length < deadlockListDepth) {
-          deadlockListDepth = -1
-        }
       }
       continue
     }
@@ -218,26 +217,27 @@ function parseSafeXml(xml: string, targetDeadlockIndex?: number): SafeXmlParseRe
       continue
     }
 
-    if (targetDeadlockIndex !== undefined
-      && deadlockListDepth >= 0
-      && depthStack.length === deadlockListDepth
-      && localName(tagName) === 'deadlock') {
-      const siblingIndex = deadlockSpans.length
+    const parentElem = elemStack.length > 0 ? elemStack[elemStack.length - 1] : undefined
+    const parentListMeta = targetDeadlockIndex !== undefined && parentElem ? deadlockLists.get(parentElem) : undefined
+    if (parentListMeta !== undefined && localName(tagName) === 'deadlock') {
+      const siblingIndex = parentListMeta.spans.length
       if (siblingIndex !== targetDeadlockIndex) {
         const skipped = skipXmlTagAttributes(xml, pos)
         if (!skipped.ok) return skipped
         pos = skipped.pos
         if (skipped.selfClosing) {
-          deadlockSpans.push({ start: tagStart, end: pos })
+          parentListMeta.spans.push({ start: tagStart, end: pos })
         } else {
           depthStack.push(tagName)
           skipDepth = depthStack.length
-          deadlockSpans.push({ start: tagStart, end: -1 })
+          const span: XmlSpan = { start: tagStart, end: -1 }
+          parentListMeta.spans.push(span)
+          activeSkipSpan = span
         }
         continue
       }
-      deadlockSpans.push({ start: tagStart, end: -1 })
-      materializedDeadlockIndex = siblingIndex
+      parentListMeta.spans.push({ start: tagStart, end: -1 })
+      parentListMeta.materializedIndex = siblingIndex
     }
 
     if (++elementCount > deadlockLimits.maxElements) {
@@ -279,9 +279,8 @@ function parseSafeXml(xml: string, targetDeadlockIndex?: number): SafeXmlParseRe
     if (!selfClosing) {
       depthStack.push(tagName)
       elemStack.push(elem)
-      if (targetDeadlockIndex !== undefined && deadlockListDepth < 0 && localName(tagName) === 'deadlock-list') {
-        deadlockListDepth = depthStack.length
-        deadlockListElem = elem
+      if (targetDeadlockIndex !== undefined && localName(tagName) === 'deadlock-list') {
+        deadlockLists.set(elem, { spans: [] })
       }
     }
   }
@@ -291,7 +290,7 @@ function parseSafeXml(xml: string, targetDeadlockIndex?: number): SafeXmlParseRe
   return {
     ok: true,
     root,
-    ...(deadlockListElem && deadlockSpans.length > 0 ? { deadlockListElem, deadlockSpans, materializedDeadlockIndex } : {})
+    ...(deadlockLists.size > 0 ? { deadlockLists } : {})
   }
 }
 
@@ -314,14 +313,15 @@ function findDeadlockRoot(
   const name = localName(root.name)
   if (name === 'deadlock') return { kind: 'element', deadlock: root, deadlockCount: 1, selectedIndex: 0 }
   if (name === 'deadlock-list') {
-    if (parsed.deadlockListElem === root && parsed.deadlockSpans && parsed.deadlockSpans.length > 0) {
-      const total = parsed.deadlockSpans.length
-      if (parsed.materializedDeadlockIndex !== undefined) {
+    const meta = parsed.deadlockLists?.get(root)
+    if (meta && meta.spans.length > 0) {
+      const total = meta.spans.length
+      if (meta.materializedIndex !== undefined) {
         const chosen = root.children.find(child => localName(child.name) === 'deadlock')
-        if (chosen) return { kind: 'element', deadlock: chosen, deadlockCount: total, selectedIndex: parsed.materializedDeadlockIndex }
+        if (chosen) return { kind: 'element', deadlock: chosen, deadlockCount: total, selectedIndex: meta.materializedIndex }
       }
       const clamped = Math.max(0, Math.min(requestedIndex, total - 1))
-      return { kind: 'span', span: parsed.deadlockSpans[clamped], deadlockCount: total, selectedIndex: clamped }
+      return { kind: 'span', span: meta.spans[clamped], deadlockCount: total, selectedIndex: clamped }
     }
     const deadlocks = root.children.filter(child => localName(child.name) === 'deadlock')
     if (deadlocks.length === 0) return undefined

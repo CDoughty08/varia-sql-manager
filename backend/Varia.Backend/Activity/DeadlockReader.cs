@@ -127,8 +127,14 @@ internal sealed class DeadlockReader
         var ringBufferSalvaged = false;
         var usedRingBuffer = false;
         var usedXel = false;
+        var hasEventFileTarget = false;
         var truncatedList = false;
-        var readBudget = new ReadCharBudget(ListReadCharBudget);
+        // Split the 16 Mi-char per-refresh read budget so ring_buffer takes at most half (8 Mi chars, already 2x
+        // the 8 MiB UTF-16 cache limit) while .xel is guaranteed at least 8 Mi chars (and up to the full 16 Mi chars
+        // when ring_buffer is small) with its own row-0 floor so stale ring_buffer rows never starve newer .xel rows.
+        var halfBudget = Math.Max(1L, ListReadCharBudget / 2);
+        var ringBudget = new ReadCharBudget(halfBudget);
+        ReadCharBudget? xelBudget = null;
         string? note = null;
 
         SqlConnection? connection = null;
@@ -160,7 +166,7 @@ internal sealed class DeadlockReader
                     {
                         ["@row_cap"] = limit + 1,
                         ["@max_chars"] = DeadlockXmlParser.MaxXmlChars
-                    }, limit + 1, token, readBudget).ConfigureAwait(false);
+                    }, limit + 1, token, ringBudget).ConfigureAwait(false);
                 if (ringRows.Count > 0)
                 {
                     usedRingBuffer = true;
@@ -201,7 +207,7 @@ internal sealed class DeadlockReader
                 try
                 {
                     var rawRows = await QueryAsync(connection, DeadlockSql.RingBufferRawFallback,
-                        new Dictionary<string, object?> { ["@max_chars"] = DeadlockXmlParser.MaxXmlChars }, 1, token, readBudget).ConfigureAwait(false);
+                        new Dictionary<string, object?> { ["@max_chars"] = DeadlockXmlParser.MaxXmlChars }, 1, token, ringBudget).ConfigureAwait(false);
                     if (rawRows.Count > 0 && rawRows[0][0] is string raw)
                     {
                         var salvaged = DeadlockXmlParser.SalvageRingBufferEvents(raw, MaxLimit);
@@ -231,8 +237,9 @@ internal sealed class DeadlockReader
             }
 
             // 2. If ring_buffer was truncated (output_truncated="1" or salvage) or returned fewer than limit entries,
-            // also read the single latest rollover .xel file newest-first (unless the per-refresh char read budget was reached).
-            if ((ringBufferTruncated || candidates.Count < limit) && !readBudget.Exceeded)
+            // ALWAYS read the single latest rollover .xel file newest-first with its own guaranteed read budget so
+            // stale ring_buffer rows never block or starve newer .xel events.
+            if (ringBufferTruncated || candidates.Count < limit)
             {
                 try
                 {
@@ -241,6 +248,9 @@ internal sealed class DeadlockReader
                     var xelPath = targetRows.Count > 0 ? DeadlockXmlParser.ExtractEventFilePath(targetRows[0][0] as string) : null;
                     if (!string.IsNullOrEmpty(xelPath))
                     {
+                        hasEventFileTarget = true;
+                        var xelBudgetCap = Math.Max(halfBudget, ListReadCharBudget - ringBudget.CharsRead);
+                        xelBudget = new ReadCharBudget(xelBudgetCap);
                         var xelRows = await QueryAsync(connection, DeadlockSql.XelFileList,
                             new Dictionary<string, object?>
                             {
@@ -249,8 +259,9 @@ internal sealed class DeadlockReader
                                 ["@xel_file"] = xelPath,
                                 ["@initial_file"] = DBNull.Value,
                                 ["@initial_offset"] = DBNull.Value
-                            }, limit + 1, token, readBudget).ConfigureAwait(false);
-                        usedXel = true;
+                            }, limit + 1, token, xelBudget).ConfigureAwait(false);
+                        if (xelRows.Count > 0 || !xelBudget.Exceeded)
+                            usedXel = true;
                         if (xelRows.Count > limit) truncatedList = true;
                         foreach (var row in xelRows.Take(limit))
                         {
@@ -359,7 +370,8 @@ internal sealed class DeadlockReader
                 caches.TryRemove(connectionId, out _);
         }
 
-        if (readBudget.Exceeded)
+        var readBudgetExceeded = ringBudget.Exceeded || (xelBudget?.Exceeded ?? false);
+        if (readBudgetExceeded)
             truncatedList = true;
 
         var sourceUsed = usedRingBuffer && usedXel ? "both" : usedXel ? "xel" : "ring_buffer";
@@ -377,6 +389,12 @@ internal sealed class DeadlockReader
                     ? $"The system_health ring_buffer XML was truncated and the newest ring_buffer events were left out; complete events were salvaged. {note}"
                     : $"The system_health ring_buffer hit SQL Server's output cap (truncated=\"1\"), so the newest ring_buffer events were left out. {note}";
             }
+            else if (hasEventFileTarget && (xelBudget?.Exceeded ?? false))
+            {
+                note = ringBufferSalvaged
+                    ? "The system_health ring_buffer XML was truncated and reading the event_file target was capped by the per-refresh read budget; complete events were salvaged, and the newest ring_buffer events were left out."
+                    : "The system_health ring_buffer hit SQL Server's output cap (truncated=\"1\") and reading the event_file target was capped by the per-refresh read budget, so the newest ring_buffer events were left out.";
+            }
             else
             {
                 note = ringBufferSalvaged
@@ -384,7 +402,7 @@ internal sealed class DeadlockReader
                     : "The system_health ring_buffer hit SQL Server's output cap (truncated=\"1\") and no event_file target was available, so the newest ring_buffer events were left out.";
             }
         }
-        if (readBudget.Exceeded)
+        if (readBudgetExceeded)
         {
             var readBudgetNote = "Stopped reading additional deadlock events after reaching the 16 Mi-character per-refresh read budget.";
             note = note is null ? readBudgetNote : $"{note} {readBudgetNote}";
