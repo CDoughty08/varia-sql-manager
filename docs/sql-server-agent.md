@@ -599,7 +599,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   Choose **Check activity**, inspect the server, then choose **I checked activity** to allow a new request.
   No action automatically resends the earlier request. Closing a tab or reconnecting keeps the guard, including when
   main authenticates equivalent targets. After a window restart, check the server before repeating a request.
-  A batch reserves space for its new requests before dispatch, up to `fleetLimits.maxGridRows` unresolved starts.
+  A batch reserves space before dispatch. Agent and SSIS share `fleetLimits.maxGridRows` slots per window.
+  Pending requests, unconfirmed starts and Agent starts still being followed take priority over displaced links.
   Each result stays in the original monitor independently of the live watch limit. The monitors distinguish requested,
   already running, failed, unconfirmed and unsent starts. Closing the monitor or replacing a reviewed connection
   cancels the remainder. A request already sent to Agent may still run.

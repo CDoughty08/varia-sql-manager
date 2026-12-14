@@ -8,6 +8,7 @@ import type { ToastInput } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { documentOwner } from '../live/LiveService'
+import type { GridViewState } from '../results/ResultsService'
 import { isBigQueryConnection, isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import type { CustomDocumentTargetOptions } from '../services/custom-document-targets'
@@ -34,7 +35,11 @@ interface Binding {
 }
 
 type Identity = Pick<SsisExecutionOverview, 'folder' | 'project' | 'package' | 'created' | 'started'>
-type CandidateDetail = Pick<SsisExecutionModel, 'overview' | 'messages' | 'truncated'>
+type CandidateDetail = Pick<SsisExecutionModel, 'overview' | 'messages' | 'truncated'> & {
+  readonly key: string
+  readonly grid: GridViewState
+  readonly selected?: number
+}
 
 export interface SsisCandidateState extends Binding {
   readonly id: string
@@ -158,11 +163,20 @@ export class SsisCandidateService extends SnapshotStore<{ documents: Readonly<Re
         this.cancel(id)
         this.put({ ...state, status: 'disconnected', detail: undefined, error: disconnected })
       } else if (!this.visible(id)) {
-        if (state.status === 'hidden') continue
+        if (state.status !== 'loading') continue
         this.cancel(id)
-        this.put({ ...state, status: 'hidden', detail: undefined, error: undefined })
+        this.put({ ...state, status: state.detail ? 'ready' : 'hidden', error: undefined })
       } else if (state.status === 'hidden') this.refresh(id)
     }
+  }
+
+  selectMessage(id: string, key: string, row?: number): void {
+    const state = this.get(id)
+    const detail = state?.detail
+    if (!state || !detail || detail.key !== key) return
+    // Message IDs are optional. LocalGrid reports the original snapshot row through sort and filter.
+    const selected = row !== undefined && detail.messages[row] ? row : undefined
+    if (detail.selected !== selected) this.put({ ...state, detail: { ...detail, selected } })
   }
 
   refresh(id: string): void {
@@ -170,7 +184,7 @@ export class SsisCandidateService extends SnapshotStore<{ documents: Readonly<Re
     if (this.disposed || !state || retired(state) || this.requests.has(id) || !this.bound(state) || !this.visible(id)) return
     const requestId = crypto.randomUUID()
     this.requests.set(id, requestId)
-    const pending: SsisCandidateState = { ...state, status: 'loading', detail: undefined, error: undefined }
+    const pending: SsisCandidateState = { ...state, status: 'loading', error: undefined }
     this.put(pending)
     if (this.requests.get(id) === requestId) void this.read(pending, requestId)
   }
@@ -199,7 +213,8 @@ export class SsisCandidateService extends SnapshotStore<{ documents: Readonly<Re
       return
     }
     const { folder, project, package: name, created, started } = overview
-    this.put({ ...state, status: 'ready', error: undefined, observed: { folder, project, package: name, created, started }, detail: { overview, messages, truncated } })
+    this.put({ ...state, status: 'ready', error: undefined, observed: { folder, project, package: name, created, started },
+      detail: { overview, messages, truncated, key: requestId, grid: { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false } } })
   }
 
   private put(state: SsisCandidateState): void {

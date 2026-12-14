@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { displayText } from '../../../shared/explorer/refs'
 import { executionText, statusLabel } from '../../../shared/ssis/execution'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
@@ -12,11 +12,11 @@ import { messagesTable } from '../ssis/run-page'
 import type { SsisCandidateState } from './SsisCandidateService'
 import './ssis-candidate.css'
 
-function CatalogMessages({ detail }: { readonly detail: NonNullable<SsisCandidateState['detail']> }) {
+function CatalogMessages({ detail, documentId }: { readonly detail: NonNullable<SsisCandidateState['detail']>; readonly documentId: string }) {
   const { messages, overview, truncated } = detail
-  const [row, setRow] = useState<number>()
+  const { ssisCandidates } = useWorkbench()
   const table = useMemo(() => messagesTable(messages), [messages])
-  const selected = row === undefined ? undefined : messages[row]
+  const selected = detail.selected === undefined ? undefined : messages[detail.selected]
   return <>
     <div className="ssis-candidate-path">
       <strong>{displayText(overview.folder)} / {displayText(overview.project)} / {displayText(overview.package)}</strong>
@@ -24,7 +24,8 @@ function CatalogMessages({ detail }: { readonly detail: NonNullable<SsisCandidat
     </div>
     <div className="ssis-candidate-grid">
       <LocalGrid table={table} label="Candidate messages" preset="page" filterable empty={executionText.noMessages}
-        suggestedName={`SSIS candidate ${overview.id} messages`} onActiveRow={setRow} />
+        suggestedName={`SSIS candidate ${overview.id} messages`} state={detail.grid}
+        onActiveRow={row => ssisCandidates.selectMessage(documentId, detail.key, row)} />
     </div>
     <p className="field-note">{truncated && `Only the newest ${messages.length.toLocaleString('en-US')} messages are available. `}{executionText.cut}</p>
     <section className="ssis-candidate-message" aria-label="Selected candidate message" tabIndex={0}>
@@ -48,7 +49,7 @@ export default function SsisCandidate({ documentId }: { readonly documentId: str
       <strong>{displayText(state.label)}</strong>
       <span>The job message does not verify the server. Compare the package and execution time with the selected job step.</span>
     </div>
-    {state.detail ? <CatalogMessages detail={state.detail} />
+    {state.detail ? <CatalogMessages key={state.detail.key} detail={state.detail} documentId={documentId} />
       : <div role="status"><EmptyState title={read ? 'Reading the SSIS Catalog…' : 'Candidate unavailable'} detail={state.error} /></div>}
   </div>
   return <DocumentFrameView id={`ssis-candidate-${documentId}`} title={`SSIS candidate #${state.executionId}`}

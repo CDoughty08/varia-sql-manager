@@ -43,7 +43,7 @@
 #### SQL Server Agent
 
 - **Inspect SSIS messages from an Agent step.** Choose the catalog server and compare a read-only snapshot beside the job. Ambiguous execution references open a manual lookup in Operations.
-
+- **Review starts.** Agent and SSIS share a window limit for unresolved requests. They take priority over displaced watch links. Review starts opens the relevant workload when the limit is reached.
 - **Inspect Agent runs.** Switch between Current run and Last run in Job Activity Monitor. Open a recorded run from the drawer or History in a separate tab, or compare two runs side by side. Fleet links to the selected job’s activity.
 
 - **Safer job starts.** Object Explorer, Job Properties and both Job Activity Monitors now block duplicate starts in the same window. Check activity before repeating an unconfirmed request. Bulk starts show each job’s result and let you cancel the remaining requests.

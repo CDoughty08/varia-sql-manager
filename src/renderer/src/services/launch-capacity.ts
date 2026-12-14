@@ -16,7 +16,7 @@ interface Overflow {
   readonly keepNewest: (limit: number) => void
 }
 
-/** One window-wide ceiling. The owners release confirmed starts immediately and retain each warning with its receipt. */
+/** SSIS releases confirmed starts. Agent retains accepted starts until completion evidence or manual review. */
 export class LaunchCapacity {
   private readonly starts = new Set<Starts>()
   private readonly links = new Set<Overflow>()

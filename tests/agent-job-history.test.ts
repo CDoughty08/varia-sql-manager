@@ -369,6 +369,16 @@ describe("the History section's service on its own", () => {
     expect(history.get('d1')?.message?.state).toBe('failed')
     stop()
   })
+  it('keeps a complete message readable while disconnect invalidates its source', async () => {
+    const { history, connect, deliver } = service()
+    connect('c1')
+    history.attach('d1', job)
+    await deliver({ 0: table(0, [runRow(20)]), 1: table(1, []), 3: table(3, []) })
+    await deliver({ 1: table(1, [stepRow(20, 0), stepRow(18, 1, { stepTone: 'error', stepMessage: 'Short failure.' })]) })
+    connect(undefined)
+    expect(history.hasCurrentRows('d1')).toBe(false)
+    expect(history.get('d1')?.message).toEqual({ instance: 18, state: 'ready', text: 'Short failure.' })
+  })
   it('invalidates a pending message on disconnect and retries only from a new sample', async () => {
     const { history, connect, deliver, api } = service()
     connect('c1')

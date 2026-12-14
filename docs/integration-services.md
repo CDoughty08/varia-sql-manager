@@ -27,13 +27,14 @@ SSIS executions and three Agent jobs per connection. After a newer start takes a
 available for manual inspection. Dismiss removes the watch. Closing a view or dismissing a watch leaves the
 execution running.
 
-SSIS and Agent share space for up to 10,000 pending or uncertain starts and displaced links in each window.
-Pending and uncertain starts take priority over older links. If they fill the available space, wait for a
-pending request to finish or review an uncertain start before launching more work.
+SSIS and Agent share `fleetLimits.maxGridRows` slots per window. Unresolved starts take priority over displaced
+links. These include pending and unconfirmed requests and Agent starts still being followed. Confirmed SSIS
+starts release their slot immediately. When full, use **Review starts** to check either workload.
 
 When an Agent step mentions an execution, choose the connected server that hosts the catalog. **Inspect beside**
 shows a read-only snapshot alongside the step. Compare the package and time before relying on the messages.
 The execution number alone cannot identify the server. Use **Look up in Operations** for an ambiguous reference.
+Each tab keeps one message snapshot and its grid settings while you switch tabs. **Refresh** reads the catalog again.
 
 ## Execute Package
 

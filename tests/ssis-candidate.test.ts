@@ -1,4 +1,6 @@
-import { createElement } from 'react'
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import SsisCandidate from '../src/renderer/src/agent/SsisCandidate'
@@ -11,7 +13,9 @@ import { PaneService } from '../src/renderer/src/services/panes'
 import type { VariaApi } from '../src/shared/contracts'
 import type { SsisExecutionOverview } from '../src/shared/ssis/schema'
 import { deferred, documentFixture } from './fixtures/documents'
-import { connectionInfo, connectionOptions, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 type Answer = Awaited<ReturnType<VariaApi['executionSsis']>>
 const answer = (change: Partial<SsisExecutionOverview> = {}, text = 'Reading input'): Answer => ({
@@ -20,7 +24,10 @@ const answer = (change: Partial<SsisExecutionOverview> = {}, text = 'Reading inp
       id: 41, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', created: '2026-12-12T09:01:00Z',
       started: '2026-12-12T09:02:00Z', now: '2026-12-12T09:05:00Z', status: 2,
       caller: 'reader', executedAs: 'runner', use32bit: false, ...change
-    }, messages: [{ id: 1, type: 70, time: '2026-12-12T09:03:00Z', message: text }], truncated: false,
+    }, messages: [
+      { id: 1, type: 70, time: '2026-12-12T09:03:00Z', message: text },
+      { id: 2, type: 70, time: '2026-12-12T09:04:00Z', message: 'Writing output' }
+    ], truncated: false,
     counts: [], runs: [], tasks: [], tasksTruncated: false, parameters: []
   } }
 })
@@ -69,7 +76,7 @@ describe('Read-only SSIS candidates from job steps', () => {
     const local = open('local')
     expect(remote).not.toBe(local)
     expect(documents.get(remote)?.name).not.toBe(documents.get(local)?.name)
-    expect(service.get(remote)).toMatchObject({ status: 'hidden', detail: undefined })
+    expect(service.get(remote)?.status).toBe('ready')
     expect(api.executionSsis).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 'local' }))
   })
 
@@ -150,6 +157,71 @@ describe('Read-only SSIS candidates from job steps', () => {
     expect(service.get(id)).toBeUndefined()
   })
 
+  it('restores the keyboard-selected message in the mounted grid after returning from the job step', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    const { documents, api, ssisCandidates, panes } = fixture
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); fixture.dispose() })
+    panes.set({ ...panes.getSnapshot(), editor: true })
+    api.push(readyBackend())
+    fixture.connect(connectionInfo('server'))
+    api.executionSsis.mockResolvedValue(answer())
+    const source = documents.newQuery('', 'Step', 'server').id
+    const id = ssisCandidates.open(source, 'server', 41, false, () => true)
+    await vi.waitFor(() => expect(ssisCandidates.get(id)?.status).toBe('ready'))
+    const show = () => act(async () => {
+      documents.activate(id)
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench, children: createElement(SsisCandidate, { documentId: id })
+      }))
+    })
+    const move = (key: string) => act(async () => {
+      const grid = host.querySelector<HTMLElement>('[role="grid"]')!
+      grid.focus()
+      grid.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+    const selected = () => host.querySelector('[aria-label="Selected candidate message"]')?.textContent
+    await show()
+    await move('ArrowDown')
+    expect(selected()).toBe('Writing output')
+    await act(async () => {
+      documents.activate(source)
+      root.render(null)
+    })
+    await show()
+    expect(api.executionSsis).toHaveBeenCalledOnce()
+    expect(ssisCandidates.get(id)?.detail?.grid.selection?.active.row).toBe(1)
+    expect(selected()).toBe('Writing output')
+    await move('ArrowUp')
+    expect(selected()).toBe('Reading input')
+  })
+
+  it('retains the snapshot, grid and selected message through tab switches and a cancelled refresh', async () => {
+    const { open, service, api, documents, sources } = setup()
+    const id = open()
+    await vi.waitFor(() => expect(service.get(id)?.status).toBe('ready'))
+    const detail = service.get(id)!.detail!
+    service.selectMessage(id, detail.key, 0)
+    for (let i = 0; i < 3; i++) {
+      documents.activate(sources.source)
+      documents.activate(id)
+    }
+    expect(api.executionSsis).toHaveBeenCalledTimes(1)
+    const pending = deferred<Answer>()
+    api.executionSsis.mockReturnValueOnce(pending.promise)
+    service.refresh(id)
+    documents.activate(sources.source)
+    pending.resolve(answer({}, 'Obsolete data'))
+    await pending.promise
+    documents.activate(id)
+    expect(service.get(id)?.detail?.grid).toBe(detail.grid)
+    expect(service.get(id)?.detail?.messages).toBe(detail.messages)
+    expect(service.get(id)?.detail?.selected).toBe(0)
+    expect(api.executionSsis).toHaveBeenCalledTimes(2)
+  })
+
   it.each([{ id: 42 }, { package: 'Another.dtsx' }, { created: '2026-12-11T09:01:00Z' }])('never substitutes a changed occurrence %o', async change => {
     const { open, service, api, documents, sources } = setup()
     const id = open()
@@ -157,6 +229,8 @@ describe('Read-only SSIS candidates from job steps', () => {
     documents.activate(sources.source)
     api.executionSsis.mockResolvedValueOnce(answer(change))
     documents.activate(id)
+    expect(api.executionSsis).toHaveBeenCalledTimes(1)
+    service.refresh(id)
     await vi.waitFor(() => expect(service.get(id)?.status).toBe('changed'))
     expect(service.get(id)?.detail).toBeUndefined()
     service.refresh(id)

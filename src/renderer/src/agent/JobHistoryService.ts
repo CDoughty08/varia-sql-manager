@@ -89,8 +89,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       for (const [id, state] of Object.entries(this.getSnapshot().documents)) {
         if (!state.stepsSource || state.stepsSource === this.source(id)) continue
         const row = state.steps.find(step => step.instance === state.step)
-        this.patch(id, { stepsSource: undefined, notice: undefined, message: row
-          ? { instance: row.instance, state: 'failed' } : undefined })
+        this.patch(id, { stepsSource: undefined, notice: undefined, message: !row ? undefined
+          : isHistoryMessageCut(row.message) ? { instance: row.instance, state: 'failed' }
+          : { instance: row.instance, state: 'ready', text: row.message } })
       }
     })
   }
