@@ -177,10 +177,10 @@ describe('drag-and-drop path validation', () => {
   }
 
   it('allows the documented extensions case-insensitively outside protected folders', async () => {
-    expect([...droppedFileExtensions].sort()).toEqual(['.ddl', '.dtproj', '.dtsx', '.ispac', '.sln', '.slnx', '.sql', '.sqlplan', '.tsql', '.txt', '.xml'])
+    expect([...droppedFileExtensions].sort()).toEqual(['.ddl', '.dtproj', '.dtsx', '.ispac', '.sln', '.slnx', '.sql', '.sqlplan', '.tsql', '.txt', '.xdl', '.xml'])
     expect([...ssisFileExtensions].sort()).toEqual(['.dtproj', '.dtsx', '.ispac', '.sln', '.slnx'])
     const { work, policy } = await sandbox()
-    for (const name of ['query.sql', 'UPPER.SQL', 'plan.SqlPlan', 'show.XML', 'notes.TxT', 'schema.ddl', 'proc.TSQL', 'ETL.SLN', 'Modern.slnx', 'Proj.dtproj', 'Pkg.DTSX', 'Build.ispac']) {
+    for (const name of ['query.sql', 'UPPER.SQL', 'plan.SqlPlan', 'graph.XDL', 'show.XML', 'notes.TxT', 'schema.ddl', 'proc.TSQL', 'ETL.SLN', 'Modern.slnx', 'Proj.dtproj', 'Pkg.DTSX', 'Build.ispac']) {
       const file = join(work, name)
       await writeFile(file, 'SELECT 1')
       expect(await validateDroppedPath(file, policy)).toBe(await realpath(file))
@@ -197,7 +197,7 @@ describe('drag-and-drop path validation', () => {
     const { work, policy } = await sandbox()
     for (const name of ['script.sh', 'app.exe', 'config.json', 'README', 'query.sql.bak']) {
       const file = join(work, name)
-      await expect(validateDroppedPath(file, policy)).rejects.toThrow(/Only \.sql, \.sqlplan, \.xml, \.txt, \.ddl, \.tsql, \.sln, \.slnx, \.dtproj, \.dtsx, and \.ispac/)
+      await expect(validateDroppedPath(file, policy)).rejects.toThrow(/Only \.sql, \.sqlplan, \.xdl, \.xml, \.txt, \.ddl, \.tsql, \.sln, \.slnx, \.dtproj, \.dtsx, and \.ispac/)
     }
     for (const name of ['.bashrc', '.env', '.hidden.sql', '.sql']) {
       const file = join(work, name)
