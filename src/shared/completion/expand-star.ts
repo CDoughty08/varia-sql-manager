@@ -2,6 +2,7 @@ import { googleSqlReservedKeywords } from '../googlesql/catalog'
 import { quoteGoogleSqlName } from '../googlesql/dialect'
 import { scanGoogleSql } from '../googlesql/lexer'
 import { languageLookupLimits, type LanguageLookupAnswer, type LanguageLookupPath } from '../language-lookup'
+import { languageLimits } from '../language-service'
 import { lexSql, reservedKeywords as tsqlReservedKeywords } from '../sql/lexer'
 import type { IndexLookup, TextSpan } from './model'
 
@@ -13,6 +14,8 @@ export const DEFAULT_EXPAND_STAR_CAP = 200
 
 const MAX_CTE_DEPTH = 8
 const MAX_PARSE_DEPTH = 64
+const MAX_EXPAND_STAR_BUDGET_COLUMNS = 10_000
+const PIVOT_UNINDEXABLE_REASON = 'PIVOT/UNPIVOT output columns depend on pivot expressions and cannot be expanded from the base table.'
 const TSQL_PLAIN_IDENT = /^[\p{L}_][\p{L}\p{Nd}_$@#]*$/u
 const BIGQUERY_PSEUDO_COLUMNS = new Set(['_table_suffix', '_partitiontime', '_partitiondate', '_file_name'])
 const GOOGLE_SQL_RESERVED: ReadonlySet<string> = new Set(googleSqlReservedKeywords)
@@ -146,6 +149,8 @@ export interface StarTarget {
   readonly sources: readonly StarFromSource[]
   /** Internal parsed block context used for CTE/subquery resolution. */
   readonly block: ParsedSelectBlock
+  /** True when this `SELECT *` sits directly inside an `EXISTS (...)` subquery (where expanding `*` is usually noise). */
+  readonly inExists?: boolean
 }
 
 /** One resolved column emitted by `expandStar`. */
@@ -175,6 +180,8 @@ export interface ExpandStarOptions {
   readonly allowOverCap?: boolean
   /** Separator between expanded columns (default `', '`). */
   readonly separator?: string
+  /** Maximum replacement text length allowed before bailing out (defaults to `languageLimits.documentCharacters`). */
+  readonly maxReplacementCharacters?: number
 }
 
 export type ExpandStarStatus =
@@ -207,6 +214,8 @@ export interface ExpandStarResult {
   readonly unresolvedSources?: readonly string[]
   /** True when refreshing the local catalog index could resolve this failure (false for `#temp`, `@t`, TVFs, `PIVOT`, `COLUMN_SET`, ambiguous schema). */
   readonly canRefresh?: boolean
+  /** True when expansion bailed out early because column count or replacement text length exceeded the safe budget. */
+  readonly budgetExceeded?: boolean
 }
 
 /** Quotes an identifier for `dialect` only when it is reserved or not a plain unquoted identifier. */
@@ -695,7 +704,7 @@ function skipTableSuffixes(
     if (isWord(tokens[i], 'TABLESAMPLE')) {
       i++
       let caseDepth = 0
-      while (i < end && !JOIN_START_WORDS.has(tokens[i].upper) && !isPunct(tokens[i], ',', ')') && !isWord(tokens[i], 'ON', 'USING')
+      while (i < end && !JOIN_START_WORDS.has(tokens[i].upper) && !isPunct(tokens[i], ',', ')') && !isWord(tokens[i], 'ON', 'USING', 'PIVOT', 'UNPIVOT')
         && !isFromClauseEnd(tokens, i, end, dialect, caseDepth)) {
         if (isPunct(tokens[i], '(')) { i = match[i] >= 0 ? match[i] + 1 : end; continue }
         if (isWord(tokens[i], 'CASE')) caseDepth++
@@ -881,7 +890,8 @@ function parseSelectItem(
     if (isPunct(tokens[k], '(')) {
       const close = match[k]
       if (close > k && close < end) {
-        parseQueryRange(sql, tokens, match, k + 1, close, dialect, ctes, databaseOverride, collectedStars, depth + 1)
+        const isExists = k > start && isWord(tokens[k - 1], 'EXISTS')
+        parseQueryRange(sql, tokens, match, k + 1, close, dialect, ctes, databaseOverride, collectedStars, depth + 1, undefined, isExists)
         k = close
       }
     }
@@ -988,13 +998,24 @@ function parseFromClause(
   if (depth > MAX_PARSE_DEPTH) return { sources, usingJoins }
   let i = fromStart
 
+  const collapsePivotedSources = (alias?: string, fallbackRef?: string) => {
+    sources.splice(0, sources.length, {
+      kind: 'other',
+      alias,
+      refName: alias ?? fallbackRef,
+      unindexableReason: PIVOT_UNINDEXABLE_REASON
+    })
+    usingJoins.length = 0
+  }
+
   const skipJoinCondition = () => {
     let caseDepth = 0
     while (i < fromEnd) {
       if (isPunct(tokens[i], '(')) {
         const close = match[i]
         if (close > i && close < fromEnd) {
-          parseQueryRange(sql, tokens, match, i + 1, close, dialect, ctes, databaseOverride, collectedStars, depth + 1)
+          const isExists = i > fromStart && isWord(tokens[i - 1], 'EXISTS')
+          parseQueryRange(sql, tokens, match, i + 1, close, dialect, ctes, databaseOverride, collectedStars, depth + 1, undefined, isExists)
           i = close + 1
           continue
         }
@@ -1003,7 +1024,12 @@ function parseFromClause(
       }
       if (isWord(tokens[i], 'CASE')) { caseDepth++; i++; continue }
       if (caseDepth > 0 && isWord(tokens[i], 'END')) { caseDepth--; i++; continue }
-      if (caseDepth === 0 && (isPunct(tokens[i], ',') || JOIN_START_WORDS.has(tokens[i].upper) || isFromClauseEnd(tokens, i, fromEnd, dialect, 0))) break
+      if (caseDepth === 0 && (
+        isPunct(tokens[i], ',')
+        || JOIN_START_WORDS.has(tokens[i].upper)
+        || isWord(tokens[i], 'PIVOT', 'UNPIVOT')
+        || isFromClauseEnd(tokens, i, fromEnd, dialect, 0)
+      )) break
       i++
     }
   }
@@ -1040,6 +1066,14 @@ function parseFromClause(
       skipJoinCondition()
       continue
     }
+    if (isWord(tokens[i], 'PIVOT', 'UNPIVOT')) {
+      const suf = skipTableSuffixes(tokens, i, fromEnd, match, dialect)
+      i = suf.next
+      const pivotAlias = readOptionalAlias(tokens, i, fromEnd, dialect)
+      if (pivotAlias) i = pivotAlias.next
+      collapsePivotedSources(pivotAlias?.alias)
+      continue
+    }
     if (isFromClauseEnd(tokens, i, fromEnd, dialect, 0)) break
 
     // Derived table, VALUES constructor, or parenthesized join: `(...) [AS] alias`
@@ -1074,12 +1108,7 @@ function parseFromClause(
           if (pivotAlias) { aliasRead = pivotAlias; i = pivotAlias.next }
         }
         if (suf1.pivoted || suf2.pivoted) {
-          sources.push({
-            kind: 'other',
-            alias: aliasRead?.alias,
-            refName: aliasRead?.alias,
-            unindexableReason: 'PIVOT/UNPIVOT output columns depend on pivot expressions and cannot be expanded from the base table.'
-          })
+          collapsePivotedSources(aliasRead?.alias)
         } else {
           sources.push({
             kind: 'derived',
@@ -1112,12 +1141,7 @@ function parseFromClause(
         if (suf1.pivoted || suf2.pivoted) {
           const pivotAlias = suf2.pivoted ? readOptionalAlias(tokens, i, fromEnd, dialect) : undefined
           if (pivotAlias) i = pivotAlias.next
-          sources.push({
-            kind: 'other',
-            alias: pivotAlias?.alias ?? aliasRead?.alias,
-            refName: pivotAlias?.alias ?? aliasRead?.alias,
-            unindexableReason: 'PIVOT/UNPIVOT output columns depend on pivot expressions and cannot be expanded from the base table.'
-          })
+          collapsePivotedSources(pivotAlias?.alias ?? aliasRead?.alias)
         } else if (explicitColumns?.length) {
           sources.push({ kind: 'derived', alias: aliasRead?.alias, refName: aliasRead?.alias, explicitColumns })
         } else {
@@ -1141,13 +1165,8 @@ function parseFromClause(
         if (suf.pivoted) {
           const pivotAlias = readOptionalAlias(tokens, i, fromEnd, dialect)
           if (pivotAlias) i = pivotAlias.next
-          // Replace the parenthesized sources with an opaque pivoted source so SELECT * fails closed.
-          sources.splice(sources.length - nested.sources.length, nested.sources.length, {
-            kind: 'other',
-            alias: pivotAlias?.alias,
-            refName: pivotAlias?.alias,
-            unindexableReason: 'PIVOT/UNPIVOT output columns depend on pivot expressions and cannot be expanded from the base table.'
-          })
+          // Collapse all sources in this FROM list into an opaque pivoted source so both `*` and `x.*` fail closed.
+          collapsePivotedSources(pivotAlias?.alias)
         }
       }
       continue
@@ -1183,6 +1202,12 @@ function parseFromClause(
       if (aliasRead) i = aliasRead.next
       const suf2 = skipTableSuffixes(tokens, i, fromEnd, match, dialect)
       i = suf2.next
+      if (suf1.pivoted || suf2.pivoted) {
+        const pivotAlias = suf2.pivoted ? readOptionalAlias(tokens, i, fromEnd, dialect) : undefined
+        if (pivotAlias) i = pivotAlias.next
+        collapsePivotedSources(pivotAlias?.alias ?? aliasRead?.alias, varName)
+        continue
+      }
       sources.push({
         kind: 'other',
         alias: aliasRead?.alias,
@@ -1210,7 +1235,15 @@ function parseFromClause(
       i = suf.next
       const aliasRead = readOptionalAlias(tokens, i, fromEnd, dialect)
       if (aliasRead) i = aliasRead.next
+      const suf2 = skipTableSuffixes(tokens, i, fromEnd, match, dialect)
+      i = suf2.next
       const tvfLeaf = nameRead.parts[nameRead.parts.length - 1]
+      if (suf.pivoted || suf2.pivoted) {
+        const pivotAlias = suf2.pivoted ? readOptionalAlias(tokens, i, fromEnd, dialect) : undefined
+        if (pivotAlias) i = pivotAlias.next
+        collapsePivotedSources(pivotAlias?.alias ?? aliasRead?.alias, tvfLeaf)
+        continue
+      }
       sources.push({
         kind: 'other',
         alias: aliasRead?.alias,
@@ -1233,12 +1266,7 @@ function parseFromClause(
 
     const leaf = nameRead.parts[nameRead.parts.length - 1]
     if (suf1.pivoted || suf2.pivoted) {
-      sources.push({
-        kind: 'other',
-        alias: aliasRead?.alias,
-        refName: aliasRead?.alias ?? leaf,
-        unindexableReason: 'PIVOT/UNPIVOT output columns depend on pivot expressions and cannot be expanded from the base table.'
-      })
+      collapsePivotedSources(aliasRead?.alias, leaf)
     } else if (dialect === 'sqlserver' && nameRead.parts.length === 1 && leaf.startsWith('#')) {
       sources.push({
         kind: 'other',
@@ -1305,7 +1333,8 @@ function parseQueryRange(
   databaseOverride: string | undefined,
   collectedStars: StarTarget[],
   depth = 0,
-  definingCte?: ParsedCte
+  definingCte?: ParsedCte,
+  inExistsSubquery = false
 ): ParsedSelectBlock | undefined {
   if (depth > MAX_PARSE_DEPTH) return undefined
   let i = from
@@ -1323,7 +1352,8 @@ function parseQueryRange(
       if (isPunct(tokens[k], '(')) {
         const close = match[k]
         if (close > k && close < end) {
-          parseQueryRange(sql, tokens, match, k + 1, close, dialect, ctes, databaseOverride, collectedStars, depth + 1)
+          const isExists = k > startAt && isWord(tokens[k - 1], 'EXISTS')
+          parseQueryRange(sql, tokens, match, k + 1, close, dialect, ctes, databaseOverride, collectedStars, depth + 1, undefined, isExists)
           k = close + 1
           continue
         }
@@ -1338,7 +1368,9 @@ function parseQueryRange(
     if (isPunct(tokens[i], '(')) {
       const close = match[i]
       if (close > i && close < end) {
-        const inner = parseQueryRange(sql, tokens, match, i + 1, close, dialect, ctes, databaseOverride, collectedStars, depth + 1)
+        const isExists = (i > from && isWord(tokens[i - 1], 'EXISTS'))
+          || (inExistsSubquery && i === from && close === end - 1)
+        const inner = parseQueryRange(sql, tokens, match, i + 1, close, dialect, ctes, databaseOverride, collectedStars, depth + 1, undefined, isExists)
         if (!firstBlock && inner) firstBlock = inner
         i = close + 1
         continue
@@ -1483,7 +1515,8 @@ function parseQueryRange(
         const close = match[k]
         if (close > k && close < end) {
           // Scan subqueries inside WHERE / HAVING / QUALIFY / ORDER BY.
-          parseQueryRange(sql, tokens, match, k + 1, close, dialect, ctes, databaseOverride, collectedStars, depth + 1)
+          const isExists = k > scanAfter && isWord(tokens[k - 1], 'EXISTS')
+          parseQueryRange(sql, tokens, match, k + 1, close, dialect, ctes, databaseOverride, collectedStars, depth + 1, undefined, isExists)
           k = close
           continue
         }
@@ -1545,7 +1578,8 @@ function parseQueryRange(
         exceptColumns: item.exceptColumns,
         replaceItems: item.replaceItems,
         sources,
-        block
+        block,
+        ...inExistsSubquery ? { inExists: true } : {}
       })
     }
 
@@ -1806,12 +1840,38 @@ function extractColumnsFromAnswer(
   return { columns: cols, hasColumnSet: false }
 }
 
-type UnresolvedReason = 'loading' | 'absent' | 'noColumns' | 'unindexed' | 'truncated' | 'ambiguous' | 'columnSet'
+type UnresolvedReason = 'loading' | 'absent' | 'noColumns' | 'unindexed' | 'truncated' | 'ambiguous' | 'columnSet' | 'budgetExceeded'
+
+interface ExpansionBudget {
+  readonly maxColumns: number
+  readonly maxChars: number
+  readonly maxWorkColumns: number
+  readonly separatorLength: number
+  workColumns: number
+  exceeded: boolean
+}
 
 interface ResolvedSourceColumns {
   readonly columns?: readonly string[]
   readonly unresolvedReason?: UnresolvedReason
   readonly detailMessage?: string
+}
+
+function findUsingCollisionSource(
+  orderedUsingCols: readonly string[],
+  skippedBySource: ReadonlyMap<number, ReadonlySet<string>>,
+  columnsPerSource: readonly (readonly string[])[]
+): { readonly column: string; readonly sourceIndex: number } | undefined {
+  for (const usingCol of orderedUsingCols) {
+    const low = usingCol.toLowerCase()
+    for (let srcIdx = 0; srcIdx < columnsPerSource.length; srcIdx++) {
+      if (skippedBySource.get(srcIdx)?.has(low)) continue
+      if (columnsPerSource[srcIdx].some(c => c.toLowerCase() === low)) {
+        return { column: usingCol, sourceIndex: srcIdx }
+      }
+    }
+  }
+  return undefined
 }
 
 function buildUsingCoalescePlan(
@@ -1849,14 +1909,28 @@ function resolveBlockColumns(
   defaults: ExpandStarDefaults,
   answersByKey: ReadonlyMap<string, LanguageLookupAnswer>,
   seenCtes: ReadonlySet<string>,
-  depth: number
+  depth: number,
+  budget: ExpansionBudget
 ): ResolvedSourceColumns {
   if (depth > MAX_CTE_DEPTH) return { unresolvedReason: 'unindexed' }
+  if (budget.exceeded) return { unresolvedReason: 'budgetExceeded' }
   const out: string[] = []
+  let estimatedChars = 0
+  const pushCol = (col: string): boolean => {
+    budget.workColumns++
+    estimatedChars += col.length + (out.length > 0 ? budget.separatorLength : 0)
+    if (out.length + 1 > budget.maxColumns || budget.workColumns > budget.maxWorkColumns || estimatedChars > budget.maxChars) {
+      budget.exceeded = true
+      return false
+    }
+    out.push(col)
+    return true
+  }
+
   for (const item of block.selectItems) {
     if (item.kind === 'column') {
       if (!item.name) return { unresolvedReason: 'unindexed' }
-      out.push(item.name)
+      if (!pushCol(item.name)) return { unresolvedReason: 'budgetExceeded' }
       continue
     }
     const matching = item.qualifier
@@ -1866,13 +1940,28 @@ function resolveBlockColumns(
     const exceptSet = new Set(item.exceptColumns.map(name => name.toLowerCase()))
     const useUsingPlan = !item.qualifier && !!block.usingJoins?.length
     const resolvedList: (readonly string[])[] = []
+    let blockColsSoFar = out.length
     for (const src of matching) {
-      const resolved = resolveSourceColumns(src, block.cteScope, dialect, defaults, answersByKey, seenCtes, depth + 1)
+      const resolved = resolveSourceColumns(src, block.cteScope, dialect, defaults, answersByKey, seenCtes, depth + 1, budget)
       if (!resolved.columns) return resolved
       resolvedList.push(resolved.columns)
+      blockColsSoFar += resolved.columns.length
+      if ((blockColsSoFar > budget.maxColumns && exceptSet.size === 0 && !useUsingPlan)
+        || blockColsSoFar > budget.maxWorkColumns
+        || budget.workColumns > budget.maxWorkColumns) {
+        budget.exceeded = true
+        return { unresolvedReason: 'budgetExceeded' }
+      }
     }
     if (useUsingPlan) {
       const { orderedUsingCols, skippedBySource } = buildUsingCoalescePlan(block.usingJoins, matching.length)
+      const collision = findUsingCollisionSource(orderedUsingCols, skippedBySource, resolvedList)
+      if (collision) {
+        return {
+          unresolvedReason: 'unindexed',
+          detailMessage: `Column '${collision.column}' from JOIN ... USING collides with another joined source and cannot be expanded unambiguously.`
+        }
+      }
       for (const usingCol of orderedUsingCols) {
         const low = usingCol.toLowerCase()
         if (exceptSet.has(low)) continue
@@ -1881,20 +1970,23 @@ function resolveBlockColumns(
           const hit = cols.find(c => c.toLowerCase() === low)
           if (hit) { canonical = hit; break }
         }
-        out.push(canonical)
+        if (!pushCol(canonical)) return { unresolvedReason: 'budgetExceeded' }
       }
-      resolvedList.forEach((cols, idx) => {
+      for (let idx = 0; idx < resolvedList.length; idx++) {
+        const cols = resolvedList[idx]
         const skip = skippedBySource.get(idx)
         for (const col of cols) {
           const low = col.toLowerCase()
           if (skip?.has(low) || exceptSet.has(low)) continue
-          out.push(col)
+          if (!pushCol(col)) return { unresolvedReason: 'budgetExceeded' }
         }
-      })
+      }
     } else {
       for (const cols of resolvedList) {
         for (const col of cols) {
-          if (!exceptSet.has(col.toLowerCase())) out.push(col)
+          if (!exceptSet.has(col.toLowerCase())) {
+            if (!pushCol(col)) return { unresolvedReason: 'budgetExceeded' }
+          }
         }
       }
     }
@@ -1909,24 +2001,48 @@ function resolveSourceColumns(
   defaults: ExpandStarDefaults,
   answersByKey: ReadonlyMap<string, LanguageLookupAnswer>,
   seenCtes: ReadonlySet<string> = new Set<string>(),
-  depth = 0
+  depth = 0,
+  budget?: ExpansionBudget
 ): ResolvedSourceColumns {
   if (depth > MAX_CTE_DEPTH) return { unresolvedReason: 'unindexed' }
+  const activeBudget: ExpansionBudget = budget ?? {
+    maxColumns: MAX_EXPAND_STAR_BUDGET_COLUMNS,
+    maxChars: languageLimits.documentCharacters,
+    maxWorkColumns: MAX_EXPAND_STAR_BUDGET_COLUMNS * 2,
+    separatorLength: 2,
+    workColumns: 0,
+    exceeded: false
+  }
+  if (activeBudget.exceeded) return { unresolvedReason: 'budgetExceeded' }
   if (source.kind === 'cte') {
     const key = source.cteName.toLowerCase()
     if (seenCtes.has(key)) return { unresolvedReason: 'unindexed' }
     const cte = lookupCte(cteScope, key)
     if (!cte) return { unresolvedReason: 'absent' }
-    if (cte.explicitColumns?.length) return { columns: cte.explicitColumns }
+    if (cte.explicitColumns?.length) {
+      activeBudget.workColumns += cte.explicitColumns.length
+      if (cte.explicitColumns.length > activeBudget.maxColumns || activeBudget.workColumns > activeBudget.maxWorkColumns) {
+        activeBudget.exceeded = true
+        return { unresolvedReason: 'budgetExceeded' }
+      }
+      return { columns: cte.explicitColumns }
+    }
     if (!cte.bodyBlock) return { unresolvedReason: 'unindexed' }
     const nextSeen = new Set(seenCtes)
     nextSeen.add(key)
-    return resolveBlockColumns(cte.bodyBlock, dialect, defaults, answersByKey, nextSeen, depth + 1)
+    return resolveBlockColumns(cte.bodyBlock, dialect, defaults, answersByKey, nextSeen, depth + 1, activeBudget)
   }
   if (source.kind === 'derived') {
-    if (source.explicitColumns?.length) return { columns: source.explicitColumns }
+    if (source.explicitColumns?.length) {
+      activeBudget.workColumns += source.explicitColumns.length
+      if (source.explicitColumns.length > activeBudget.maxColumns || activeBudget.workColumns > activeBudget.maxWorkColumns) {
+        activeBudget.exceeded = true
+        return { unresolvedReason: 'budgetExceeded' }
+      }
+      return { columns: source.explicitColumns }
+    }
     if (!source.selectBlock) return { unresolvedReason: 'unindexed' }
-    return resolveBlockColumns(source.selectBlock, dialect, defaults, answersByKey, seenCtes, depth + 1)
+    return resolveBlockColumns(source.selectBlock, dialect, defaults, answersByKey, seenCtes, depth + 1, activeBudget)
   }
   if (source.kind === 'other') return { unresolvedReason: 'unindexed', detailMessage: source.unindexableReason }
 
@@ -1967,7 +2083,13 @@ function resolveSourceColumns(
         detailMessage: `Table '${sourceDisplayName(source)}' defines a sparse COLUMN_SET; SELECT * returns its XML column set instead of individual sparse columns.`
       }
     }
-    return extracted.columns.length ? { columns: extracted.columns } : { unresolvedReason: 'loading' }
+    if (!extracted.columns.length) return { unresolvedReason: 'loading' }
+    activeBudget.workColumns += extracted.columns.length
+    if (activeBudget.workColumns > activeBudget.maxWorkColumns) {
+      activeBudget.exceeded = true
+      return { unresolvedReason: 'budgetExceeded' }
+    }
+    return { columns: extracted.columns }
   }
   if (!answer.object) return { unresolvedReason: 'absent' }
   if (answer.object.columnsCut === true || isAnswerTruncated) return { unresolvedReason: 'truncated' }
@@ -1980,6 +2102,11 @@ function resolveSourceColumns(
     }
   }
   if (!extracted.columns.length) return { unresolvedReason: 'noColumns' }
+  activeBudget.workColumns += extracted.columns.length
+  if (activeBudget.workColumns > activeBudget.maxWorkColumns) {
+    activeBudget.exceeded = true
+    return { unresolvedReason: 'budgetExceeded' }
+  }
   return { columns: extracted.columns }
 }
 
@@ -2218,15 +2345,40 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   const exceptSet = new Set(target.exceptColumns.map(name => name.toLowerCase()))
   const replaceMap = new Map(target.replaceItems.map(item => [item.alias.toLowerCase(), item]))
 
+  const maxColumnsBudget = Math.max(maxColumns * 10, MAX_EXPAND_STAR_BUDGET_COLUMNS)
+  const maxCharsBudget = Math.max(0, options.maxReplacementCharacters ?? languageLimits.documentCharacters)
+  const budget: ExpansionBudget = {
+    maxColumns: maxColumnsBudget,
+    maxChars: maxCharsBudget,
+    maxWorkColumns: maxColumnsBudget * 2,
+    separatorLength: separator.length,
+    workColumns: 0,
+    exceeded: false
+  }
+
+  const budgetExceededResult = (observedCols: number): ExpandStarResult => ({
+    status: 'capExceeded',
+    target,
+    columnCount: Math.max(observedCols, maxColumns + 1),
+    maxColumns,
+    canRefresh: false,
+    budgetExceeded: true,
+    message: `Expanding ${target.label} exceeds the safe expansion limit (more than ${maxColumnsBudget.toLocaleString()} columns or ${languageLimits.documentCharacters.toLocaleString()} characters). Expand manually or narrow the FROM clause.`
+  })
+
   const resolvedPerSource: Array<{ readonly src: StarFromSource; readonly columns: readonly string[] }> = []
   const unresolved: string[] = []
   const detailMessages: string[] = []
   let anyLoading = false
   let anyTruncated = false
   let anyRefreshable = false
+  let resolvedColumnsSoFar = 0
 
   for (const src of targetSources) {
-    const resolved = resolveSourceColumns(src, target.block.cteScope, options.dialect, options.defaults, answersByKey)
+    const resolved = resolveSourceColumns(src, target.block.cteScope, options.dialect, options.defaults, answersByKey, new Set<string>(), 0, budget)
+    if (resolved.unresolvedReason === 'budgetExceeded' || budget.exceeded) {
+      return budgetExceededResult(Math.max(resolvedColumnsSoFar, maxColumnsBudget))
+    }
     if (!resolved.columns) {
       if (resolved.unresolvedReason === 'loading') { anyLoading = true; anyRefreshable = true }
       else if (resolved.unresolvedReason === 'truncated') anyTruncated = true
@@ -2234,6 +2386,12 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
       if (resolved.detailMessage) detailMessages.push(resolved.detailMessage)
       unresolved.push(sourceDisplayName(src))
       continue
+    }
+    resolvedColumnsSoFar += resolved.columns.length
+    if ((resolvedColumnsSoFar > maxColumnsBudget && exceptSet.size === 0 && !target.block.usingJoins?.length)
+      || resolvedColumnsSoFar > budget.maxWorkColumns
+      || budget.workColumns > budget.maxWorkColumns) {
+      return budgetExceededResult(resolvedColumnsSoFar)
     }
     resolvedPerSource.push({ src, columns: resolved.columns })
   }
@@ -2258,31 +2416,55 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     }
   }
 
-  const entries: ExpandedColumnEntry[] = []
-  const emitColumn = (colName: string, prefix: string | undefined) => {
-    const lower = colName.toLowerCase()
-    if (exceptSet.has(lower)) return
-    const replacement = replaceMap.get(lower)
-    if (replacement) {
-      entries.push({
-        name: replacement.alias,
-        sql: `${replacement.expression} AS ${quoteSqlIdentifier(replacement.alias, options.dialect)}`,
-        replaced: true
-      })
-    } else {
-      const quoted = quoteSqlIdentifier(colName, options.dialect)
-      entries.push({
-        name: colName,
-        ...prefix ? { qualifier: prefix } : {},
-        sql: prefix ? `${prefix}.${quoted}` : quoted
-      })
-    }
-  }
-
   const useUsingPlan = !target.qualifier && !!target.block.usingJoins?.length
   const { orderedUsingCols, skippedBySource } = useUsingPlan
     ? buildUsingCoalescePlan(target.block.usingJoins, resolvedPerSource.length)
     : { orderedUsingCols: [] as readonly string[], skippedBySource: new Map<number, ReadonlySet<string>>() }
+
+  if (useUsingPlan) {
+    const collision = findUsingCollisionSource(orderedUsingCols, skippedBySource, resolvedPerSource.map(item => item.columns))
+    if (collision) {
+      const collidingName = sourceDisplayName(resolvedPerSource[collision.sourceIndex].src)
+      return {
+        status: 'unresolvedSource',
+        target,
+        columnCount: 0,
+        maxColumns,
+        canRefresh: false,
+        unresolvedSources: [collidingName],
+        message: `Column '${collision.column}' from JOIN ... USING collides with a column of the same name on '${collidingName}'; expand manually to avoid an ambiguous reference.`
+      }
+    }
+  }
+
+  const entries: ExpandedColumnEntry[] = []
+  let estimatedReplacementLength = 0
+  const emitColumn = (colName: string, prefix: string | undefined): boolean => {
+    const lower = colName.toLowerCase()
+    if (exceptSet.has(lower)) return true
+    const replacementItem = replaceMap.get(lower)
+    const entry: ExpandedColumnEntry = replacementItem
+      ? {
+        name: replacementItem.alias,
+        sql: `${replacementItem.expression} AS ${quoteSqlIdentifier(replacementItem.alias, options.dialect)}`,
+        replaced: true
+      }
+      : (() => {
+        const quoted = quoteSqlIdentifier(colName, options.dialect)
+        return {
+          name: colName,
+          ...prefix ? { qualifier: prefix } : {},
+          sql: prefix ? `${prefix}.${quoted}` : quoted
+        }
+      })()
+    const nextLength = estimatedReplacementLength + (entries.length > 0 ? separator.length : 0) + entry.sql.length
+    if (entries.length + 1 > maxColumnsBudget || nextLength > maxCharsBudget) {
+      return false
+    }
+    estimatedReplacementLength = nextLength
+    entries.push(entry)
+    return true
+  }
 
   if (useUsingPlan) {
     for (const usingCol of orderedUsingCols) {
@@ -2293,18 +2475,19 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
         if (hit) { canonical = hit; break }
       }
       // GoogleSQL JOIN ... USING emits coalesced join keys ONCE, unqualified, and first.
-      emitColumn(canonical, undefined)
+      if (!emitColumn(canonical, undefined)) return budgetExceededResult(entries.length + 1)
     }
   }
 
-  resolvedPerSource.forEach(({ src, columns }, srcIdx) => {
+  for (let srcIdx = 0; srcIdx < resolvedPerSource.length; srcIdx++) {
+    const { src, columns } = resolvedPerSource[srcIdx]
     const prefix = shouldPrefix ? formatSourcePrefix(src, options.dialect, duplicateRefNames, target.qualifier) : undefined
     const skipSet = skippedBySource.get(srcIdx)
     for (const colName of columns) {
       if (skipSet?.has(colName.toLowerCase())) continue
-      emitColumn(colName, prefix)
+      if (!emitColumn(colName, prefix)) return budgetExceededResult(entries.length + 1)
     }
-  })
+  }
 
   if (!entries.length) {
     return {

@@ -14,6 +14,7 @@ import type { ResolveStatementParams, ResolveStatementResult } from '../src/shar
 import {
   applySingleUndoEdit,
   computeMinimalTextEdit,
+  lineMayHaveWildcardStar,
   quickFixExpandStarAdvisoryCommand,
   quickFixExpandStarConfirmCommand,
   quickFixFormatStatementCommand,
@@ -2063,5 +2064,434 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     )
     expect(warmHit.actions.map(a => a.title)).toEqual(['Expand SELECT *'])
     warmLineSetup.service.dispose()
+  })
+
+  it('PR1001 R2 MF1: fails closed on PIVOT/UNPIVOT after JOIN ... ON or CROSS JOIN (both * and o.*)', async () => {
+    const { lookup } = makeTableLookup({
+      'AppDb.dbo.orders': makeAnswer(['AppDb', 'dbo', 'orders'], [sqlCol('id'), sqlCol('customer'), sqlCol('region'), sqlCol('amount')]),
+      'AppDb.dbo.cs': makeAnswer(['AppDb', 'dbo', 'cs'], [sqlCol('cid'), sqlCol('cname')])
+    })
+
+    const joinPivotSql = 'SELECT * FROM orders o JOIN cs c ON o.customer = c.cid PIVOT (SUM(amount) FOR region IN ([E],[W])) p'
+    const joinPivotRes = await expandStarAtOffset(joinPivotSql, joinPivotSql.indexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppDb', defaultSchema: 'dbo' },
+      lookup,
+      indexState: 'ready'
+    })
+    expect(joinPivotRes.status).toBe('unresolvedSource')
+    expect(joinPivotRes.canRefresh).toBe(false)
+
+    const joinUnpivotSql = 'SELECT * FROM orders o JOIN cs c ON o.customer = c.cid UNPIVOT (val FOR metric IN (amount, cid)) u'
+    const joinUnpivotRes = await expandStarAtOffset(joinUnpivotSql, joinUnpivotSql.indexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppDb', defaultSchema: 'dbo' },
+      lookup,
+      indexState: 'ready'
+    })
+    expect(joinUnpivotRes.status).toBe('unresolvedSource')
+    expect(joinUnpivotRes.canRefresh).toBe(false)
+
+    const crossPivotQualSql = 'SELECT o.* FROM orders o CROSS JOIN cs c PIVOT (SUM(amount) FOR region IN ([E],[W])) p'
+    const crossPivotQualRes = await expandStarAtOffset(crossPivotQualSql, crossPivotQualSql.indexOf('o.*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppDb', defaultSchema: 'dbo' },
+      lookup,
+      indexState: 'ready'
+    })
+    expect(crossPivotQualRes.status).toBe('unresolvedSource')
+    expect(crossPivotQualRes.canRefresh).toBe(false)
+
+    const joinPivotQualSql = 'SELECT o.* FROM orders o JOIN cs c ON o.customer = c.cid PIVOT (SUM(amount) FOR region IN ([E],[W])) p'
+    const joinPivotQualRes = await expandStarAtOffset(joinPivotQualSql, joinPivotQualSql.indexOf('o.*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppDb', defaultSchema: 'dbo' },
+      lookup,
+      indexState: 'ready'
+    })
+    expect(joinPivotQualRes.status).toBe('unresolvedSource')
+    expect(joinPivotQualRes.canRefresh).toBe(false)
+
+    // Audit Low: TABLESAMPLE followed by PIVOT must NOT swallow PIVOT
+    const samplePivotSql = 'SELECT * FROM orders TABLESAMPLE SYSTEM (10 PERCENT) PIVOT (SUM(amount) FOR region IN ([E],[W])) p'
+    const samplePivotRes = await expandStarAtOffset(samplePivotSql, samplePivotSql.indexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppDb', defaultSchema: 'dbo' },
+      lookup,
+      indexState: 'ready'
+    })
+    expect(samplePivotRes.status).toBe('unresolvedSource')
+    expect(samplePivotRes.canRefresh).toBe(false)
+  })
+
+  it('PR1001 R2 MF2: bounds nested CTE cross-join expansion width (w=16) in < 50 ms and never attaches over-limit replacement', async () => {
+    const cols1000 = Array.from({ length: 1000 }, (_, i) => sqlCol(`c${i}`))
+    const { lookup } = makeTableLookup({
+      'AppData.dbo.t': makeAnswer(['AppData', 'dbo', 't'], cols1000)
+    })
+    const makeAliases = (prev: string, w: number) => Array.from({ length: w }, (_, i) => `${prev} a${i}`).join(', ')
+    const w16Sql = [
+      'WITH k1 AS (SELECT * FROM dbo.t),',
+      `k2 AS (SELECT * FROM ${makeAliases('k1', 16)}),`,
+      `k3 AS (SELECT * FROM ${makeAliases('k2', 16)}),`,
+      `k4 AS (SELECT * FROM ${makeAliases('k3', 16)})`,
+      'SELECT * FROM k4'
+    ].join('\n')
+
+    const t0 = performance.now()
+    const res = await expandStarAtOffset(w16Sql, w16Sql.lastIndexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppData', defaultSchema: 'dbo' },
+      lookup,
+      indexState: 'ready'
+    })
+    const elapsed = performance.now() - t0
+    expect(res.status).toBe('capExceeded')
+    expect(res.budgetExceeded).toBe(true)
+    expect(res.replacement).toBeUndefined()
+    expect(res.columns).toBeUndefined()
+    expect(res.canRefresh).toBe(false)
+    expect(elapsed).toBeLessThan(50)
+
+    // Through SqlQuickFixService on Auto trigger: must return bounded advisory with NO replacement string in args
+    const { token } = makeToken()
+    const setup = setupService({
+      text: w16Sql,
+      tables: {
+        'AppData.dbo.t': makeAnswer(['AppData', 'dbo', 't'], cols1000)
+      }
+    })
+    const lastLine = setup.model.getLineCount()
+    const t1 = performance.now()
+    const list = await setup.service.provideCodeActions(
+      setup.model as never,
+      { startLineNumber: lastLine, startColumn: 8, endLineNumber: lastLine, endColumn: 9 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    const providerElapsed = performance.now() - t1
+    expect(providerElapsed).toBeLessThan(50)
+    expect(list.actions).toHaveLength(1)
+    expect(list.actions[0].command?.id).toBe(quickFixExpandStarAdvisoryCommand)
+    expect(JSON.stringify(list.actions[0].command?.arguments)).not.toContain('c999')
+    setup.service.dispose()
+
+    // Audit Medium: repeated catalog table joins with BigQuery `SELECT * EXCEPT (x)` still enforce workColumns budget in < 50 ms
+    const bqCols1000 = Array.from({ length: 1000 }, (_, i) => bqCol(`c${i}`))
+    const { lookup: bqRepeatLookup } = makeTableLookup({
+      'proj.ds.t': makeAnswer(['proj', 'ds', 't'], bqCols1000)
+    })
+    const repeatedJoins = Array.from({ length: 30 }, (_, i) => `ds.t a${i}`).join(', ')
+    const exceptRepeatSql = `SELECT * EXCEPT (c0) FROM ${repeatedJoins}`
+    const t2 = performance.now()
+    const exceptRepeatRes = await expandStarAtOffset(exceptRepeatSql, exceptRepeatSql.indexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'proj', dataset: 'ds' },
+      lookup: bqRepeatLookup,
+      indexState: 'ready'
+    })
+    const exceptElapsed = performance.now() - t2
+    expect(exceptRepeatRes.status).toBe('capExceeded')
+    expect(exceptRepeatRes.budgetExceeded).toBe(true)
+    expect(exceptRepeatRes.replacement).toBeUndefined()
+    expect(exceptElapsed).toBeLessThan(50)
+  })
+
+  it('PR1001 R2 MF3: fails closed when BigQuery JOIN ... USING is followed by an ON-join exposing the same key', async () => {
+    const { lookup } = makeTableLookup({
+      'proj.ds.a': makeAnswer(['proj', 'ds', 'a'], [bqCol('id'), bqCol('x')]),
+      'proj.ds.b': makeAnswer(['proj', 'ds', 'b'], [bqCol('id'), bqCol('y')]),
+      'proj.ds.c': makeAnswer(['proj', 'ds', 'c'], [bqCol('id'), bqCol('z')]),
+      'proj.ds.d': makeAnswer(['proj', 'ds', 'd'], [bqCol('other_id'), bqCol('w')])
+    })
+
+    const collidingSql = 'SELECT * FROM ds.a JOIN ds.b USING (id) JOIN ds.c ON c.id = a.id'
+    const collidingRes = await expandStarAtOffset(collidingSql, collidingSql.indexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'proj', dataset: 'ds' },
+      lookup,
+      indexState: 'ready'
+    })
+    expect(collidingRes.status).toBe('unresolvedSource')
+    expect(collidingRes.canRefresh).toBe(false)
+
+    // Case-insensitive collision (ID vs id)
+    const { lookup: ciLookup } = makeTableLookup({
+      'proj.ds.a': makeAnswer(['proj', 'ds', 'a'], [bqCol('id'), bqCol('x')]),
+      'proj.ds.b': makeAnswer(['proj', 'ds', 'b'], [bqCol('id'), bqCol('y')]),
+      'proj.ds.c': makeAnswer(['proj', 'ds', 'c'], [bqCol('ID'), bqCol('z')])
+    })
+    const ciRes = await expandStarAtOffset(collidingSql, collidingSql.indexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'proj', dataset: 'ds' },
+      lookup: ciLookup,
+      indexState: 'ready'
+    })
+    expect(ciRes.status).toBe('unresolvedSource')
+    expect(ciRes.canRefresh).toBe(false)
+
+    // Non-colliding ON-join after USING still expands cleanly
+    const cleanSql = 'SELECT * FROM ds.a JOIN ds.b USING (id) JOIN ds.d ON d.other_id = a.id'
+    const cleanRes = await expandStarAtOffset(cleanSql, cleanSql.indexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'proj', dataset: 'ds' },
+      lookup,
+      indexState: 'ready'
+    })
+    expect(cleanRes.status).toBe('ok')
+    expect(cleanRes.replacement).toBe('id, a.x, b.y, d.other_id, d.w')
+  })
+
+  it('PR1001 R2 SF1: widens partial cross-statement selection and never shows false already-normalized toasts on backend skip', async () => {
+    // 1. Mid-statement selection (1,1)-(2,15) resolves BOTH start and end and widens to full covering statements
+    const twoStmtSql = 'SELECT 1;\nSELECT name FROM dbo.Orders o;'
+    const seenRanges: unknown[] = []
+    const widenSetup = setupService({
+      text: twoStmtSql,
+      resolveStatement: async params => {
+        if (params.line === 1) {
+          return {
+            ok: true,
+            value: {
+              dialect: 'sqlserver', found: true,
+              primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 10 },
+              preambleRanges: [], effectiveSql: '', lineMap: [], summary: '', notes: []
+            }
+          }
+        }
+        return {
+          ok: true,
+          value: {
+            dialect: 'sqlserver', found: true,
+            primaryRange: { startLine: 2, startColumn: 1, endLine: 2, endColumn: 31 },
+            preambleRanges: [], effectiveSql: '', lineMap: [], summary: '', notes: []
+          }
+        }
+      },
+      formatSql: async params => {
+        seenRanges.push(params.range)
+        return {
+          ok: true,
+          value: {
+            dialect: 'sqlserver',
+            formattedSql: 'SELECT 1;\nSELECT name FROM dbo.Orders AS o;',
+            changed: true, wouldChange: true, aborted: false,
+            report: {
+              verified: true, idempotent: true, changed: true, wouldChange: true, lintOnly: false, aborted: false,
+              linesOverWidth: 0, changedTokensByClass: { layout: 0, casing: 0, normalize: 1, rewrite: 0 },
+              inactiveRules: [], conflicts: [], skippedSpans: [], ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
+            }
+          }
+        }
+      }
+    })
+    const widenOutcome = await widenSetup.service.runNormalizeAs({
+      uri: widenSetup.model.uri.toString(),
+      version: 1,
+      range: { startLineNumber: 1, startColumn: 1, endLineNumber: 2, endColumn: 15 }
+    })
+    expect(widenOutcome).toBe('applied')
+    expect(seenRanges[0]).toEqual({ startLine: 1, startColumn: 1, endLine: 2, endColumn: 31 })
+    widenSetup.service.dispose()
+
+    // 2. Backend reports skippedSpans parseError -> toasts 'Fix the syntax error in this batch first.' (not 'already normalized')
+    const parseErrSetup = setupService({
+      text: 'SELECT a b FROM t x;\nSELEC oops FROM;\nSELECT c d FROM u y;',
+      resolveStatement: async () => ({
+        ok: true,
+        value: {
+          dialect: 'sqlserver', found: true,
+          primaryRange: { startLine: 3, startColumn: 1, endLine: 3, endColumn: 21 },
+          preambleRanges: [], effectiveSql: '', lineMap: [], summary: '', notes: []
+        }
+      }),
+      formatSql: async () => ({
+        ok: true,
+        value: {
+          dialect: 'sqlserver',
+          formattedSql: 'SELECT a b FROM t x;\nSELEC oops FROM;\nSELECT c d FROM u y;',
+          changed: false, wouldChange: false, aborted: false,
+          report: {
+            verified: true, idempotent: true, changed: false, wouldChange: false, lintOnly: false, aborted: false,
+            linesOverWidth: 0, changedTokensByClass: { layout: 0, casing: 0, normalize: 0, rewrite: 0 },
+            inactiveRules: [], conflicts: [],
+            skippedSpans: [{ kind: 'parseError', startLine: 2, endLine: 2, reason: 'Syntax error' }],
+            ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
+          }
+        }
+      })
+    })
+    const caretLine3 = { startLineNumber: 3, startColumn: 5, endLineNumber: 3, endColumn: 5 }
+    expect(await parseErrSetup.service.runNormalizeAs({ uri: parseErrSetup.model.uri.toString(), version: 1, range: caretLine3 })).toBe('unchanged')
+    expect(parseErrSetup.notifications.at(-1)?.message).toBe('Fix the syntax error in this batch first.')
+    expect(await parseErrSetup.service.runQualifyColumns({ uri: parseErrSetup.model.uri.toString(), version: 1, range: caretLine3 })).toBe('unchanged')
+    expect(parseErrSetup.notifications.at(-1)?.message).toBe('Fix the syntax error in this batch first.')
+    expect(await parseErrSetup.service.runFormatStatement({ uri: parseErrSetup.model.uri.toString(), version: 1, line: 3, column: 5 })).toBe('unchanged')
+    expect(parseErrSetup.notifications.at(-1)?.message).toBe('Fix the syntax error in this batch first.')
+    parseErrSetup.service.dispose()
+
+    // 3. Backend reports partialStatementRange conflict -> toasts 'Select complete statements.' (not 'No unqualified columns')
+    const partialNoResolve = setupService({
+      text: 'SELECT a b FROM t x;',
+      resolveStatement: async () => ({
+        ok: true,
+        value: { dialect: 'sqlserver', found: false, preambleRanges: [], effectiveSql: '', lineMap: [], summary: '', notes: [] }
+      }),
+      formatSql: async () => ({
+        ok: true,
+        value: {
+          dialect: 'sqlserver',
+          formattedSql: 'SELECT a b FROM t x;',
+          changed: false, wouldChange: false, aborted: false,
+          report: {
+            verified: true, idempotent: true, changed: false, wouldChange: false, lintOnly: false, aborted: false,
+            linesOverWidth: 0, changedTokensByClass: { layout: 0, casing: 0, normalize: 0, rewrite: 0 },
+            inactiveRules: [],
+            conflicts: [{ rule: 'partialStatementRange', message: 'Selection does not cover complete statements.' }],
+            skippedSpans: [], ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
+          }
+        }
+      })
+    })
+    expect(await partialNoResolve.service.runQualifyColumns({
+      uri: partialNoResolve.model.uri.toString(),
+      version: 1,
+      range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 12 }
+    })).toBe('unchanged')
+    expect(partialNoResolve.notifications.at(-1)?.message).toBe('Select complete statements.')
+    partialNoResolve.service.dispose()
+
+    // 4. Audit Low: Multi-statement selection ending on a trailing comment line falls back to raw selection when starting at a complete statement start
+    const trailingCommentSql = 'SELECT a b FROM dbo.T x;\nSELECT c d FROM dbo.U y;\n-- trailing comment'
+    const seenTrailingRanges: unknown[] = []
+    const trailingCommentSetup = setupService({
+      text: trailingCommentSql,
+      resolveStatement: async params => {
+        if (params.line === 1) {
+          return {
+            ok: true,
+            value: {
+              dialect: 'sqlserver', found: true,
+              primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 25 },
+              preambleRanges: [], effectiveSql: '', lineMap: [], summary: '', notes: []
+            }
+          }
+        }
+        return {
+          ok: true,
+          value: { dialect: 'sqlserver', found: false, preambleRanges: [], effectiveSql: '', lineMap: [], summary: '', notes: ['No statement at the caret.'] }
+        }
+      },
+      formatSql: async params => {
+        seenTrailingRanges.push(params.range)
+        return {
+          ok: true,
+          value: {
+            dialect: 'sqlserver',
+            formattedSql: 'SELECT a AS b FROM dbo.T AS x;\nSELECT c AS d FROM dbo.U AS y;\n-- trailing comment',
+            changed: true, wouldChange: true, aborted: false,
+            report: {
+              verified: true, idempotent: true, changed: true, wouldChange: true, lintOnly: false, aborted: false,
+              linesOverWidth: 0, changedTokensByClass: { layout: 0, casing: 0, normalize: 4, rewrite: 0 },
+              inactiveRules: [], conflicts: [], skippedSpans: [], ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
+            }
+          }
+        }
+      }
+    })
+    const trailingOutcome = await trailingCommentSetup.service.runNormalizeAs({
+      uri: trailingCommentSetup.model.uri.toString(),
+      version: 1,
+      range: { startLineNumber: 1, startColumn: 1, endLineNumber: 3, endColumn: 20 }
+    })
+    expect(trailingOutcome).toBe('applied')
+    expect(seenTrailingRanges[0]).toEqual({ startLine: 1, startColumn: 1, endLine: 3, endColumn: 20 })
+    trailingCommentSetup.service.dispose()
+  })
+
+  it('PR1001 R2 SF8 & EXISTS nit: token-aware Auto pre-check skips COUNT(*), a * b, comments/strings with 0 getValue() at 250K after edit, and EXISTS (SELECT *) is not preferred', async () => {
+    expect(lineMayHaveWildcardStar('SELECT COUNT(*) FROM dbo.Orders', 'sqlserver')).toBe(false)
+    expect(lineMayHaveWildcardStar('SELECT COUNT( * ) FROM dbo.Orders', 'sqlserver')).toBe(false)
+    expect(lineMayHaveWildcardStar('SELECT a * b FROM dbo.Orders', 'sqlserver')).toBe(false)
+    expect(lineMayHaveWildcardStar('SELECT (a + b) * 2 FROM dbo.Orders', 'sqlserver')).toBe(false)
+    expect(lineMayHaveWildcardStar('SELECT /* * */ a FROM dbo.Orders', 'sqlserver')).toBe(false)
+    expect(lineMayHaveWildcardStar('SELECT a FROM dbo.Orders -- *', 'sqlserver')).toBe(false)
+    expect(lineMayHaveWildcardStar('SELECT a FROM ds.orders # *', 'bigquery')).toBe(false)
+    expect(lineMayHaveWildcardStar("SELECT '*' FROM dbo.Orders", 'sqlserver')).toBe(false)
+    expect(lineMayHaveWildcardStar(' * bullet in block comment', 'sqlserver')).toBe(false)
+
+    expect(lineMayHaveWildcardStar('SELECT * FROM dbo.Orders', 'sqlserver')).toBe(true)
+    expect(lineMayHaveWildcardStar('SELECT DISTINCT * FROM dbo.Orders', 'sqlserver')).toBe(true)
+    expect(lineMayHaveWildcardStar('SELECT TOP 10 * FROM dbo.Orders', 'sqlserver')).toBe(true)
+    expect(lineMayHaveWildcardStar('SELECT TOP (10) * FROM dbo.Orders', 'sqlserver')).toBe(true)
+    expect(lineMayHaveWildcardStar('SELECT o.* FROM dbo.Orders o', 'sqlserver')).toBe(true)
+    expect(lineMayHaveWildcardStar('SELECT a, * FROM dbo.Orders', 'sqlserver')).toBe(true)
+    expect(lineMayHaveWildcardStar('  *', 'sqlserver')).toBe(true)
+    // Audit Low: closing `*/` from earlier-line block comment resets prev so following `*` is recognized
+    expect(lineMayHaveWildcardStar('*/ * FROM dbo.Orders', 'sqlserver')).toBe(true)
+
+    // 250K timing & 0-getValue guard with caret on COUNT(*) line AND an edit between Auto calls!
+    const { token } = makeToken()
+    const filler = Array.from({ length: 4990 }, (_, i) => `SELECT ${i} AS col_${i} FROM dbo.Orders;`).join('\n')
+    const doc250k = `SELECT * FROM dbo.Orders;\n${filler}\nSELECT COUNT(*) AS cnt, price * qty /* * */ FROM dbo.Orders;`
+    expect(doc250k.length).toBeGreaterThanOrEqual(200_000)
+    expect(doc250k.length).toBeLessThanOrEqual(250_000)
+    const setup = setupService({ text: doc250k })
+    const countLine = setup.model.getLineCount()
+
+    setup.model.resetGetValueCalls()
+    const t0 = performance.now()
+    const firstAuto = await setup.service.provideCodeActions(
+      setup.model as never,
+      { startLineNumber: countLine, startColumn: 15, endLineNumber: countLine, endColumn: 15 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    const dt0 = performance.now() - t0
+    expect(firstAuto.actions).toHaveLength(0)
+    expect(setup.model.getValueCalls).toBe(0)
+    expect(dt0).toBeLessThan(20)
+
+    // Simulate an edit on the COUNT(*) line so any version cache would miss
+    setup.model.pushEditOperations([], [{
+      range: { startLineNumber: countLine, startColumn: 1, endLineNumber: countLine, endColumn: 1 },
+      text: ' '
+    }])
+    setup.model.resetGetValueCalls()
+    const t1 = performance.now()
+    const afterEditAuto = await setup.service.provideCodeActions(
+      setup.model as never,
+      { startLineNumber: countLine, startColumn: 16, endLineNumber: countLine, endColumn: 16 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    const dt1 = performance.now() - t1
+    expect(afterEditAuto.actions).toHaveLength(0)
+    expect(setup.model.getValueCalls).toBe(0)
+    expect(dt1).toBeLessThan(20)
+    setup.service.dispose()
+
+    // EXISTS (SELECT * ...) and IF EXISTS (SELECT * ...) must NOT offer preferred auto-fix or noisy Auto lightbulb
+    const existsSql = 'IF EXISTS (SELECT * FROM dbo.Orders) SELECT 1;'
+    const existsSetup = setupService({ text: existsSql })
+    const starCol = existsSql.indexOf('*') + 1
+    const existsAuto = await existsSetup.service.provideCodeActions(
+      existsSetup.model as never,
+      { startLineNumber: 1, startColumn: starCol, endLineNumber: 1, endColumn: starCol + 1 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    expect(existsAuto.actions).toHaveLength(0)
+
+    const existsInvoke = await existsSetup.service.provideCodeActions(
+      existsSetup.model as never,
+      { startLineNumber: 1, startColumn: starCol, endLineNumber: 1, endColumn: starCol + 1 },
+      { trigger: 1 } as never,
+      token as never
+    )
+    const expandInExists = existsInvoke.actions.find(a => a.title === 'Expand SELECT *')
+    expect(expandInExists).toBeDefined()
+    expect(expandInExists?.isPreferred).toBeFalsy()
+    existsSetup.service.dispose()
   })
 })

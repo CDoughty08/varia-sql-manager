@@ -1303,6 +1303,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             // Its Job History views end with disconnected before the client they read through is disposed.
             live.Forget(args.ConnectionId);
             var disconnected = await bigQuery.DisconnectAsync(args.ConnectionId, CancellationToken.None);
+            bqFormatCatalogCache.ForgetConnection(args.ConnectionId);
             search.Forget(args.ConnectionId);
             IndexChanges.Forget(args.ConnectionId);
             ReportIndexMemory();
@@ -1776,6 +1777,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             || args.Line is < 1 or > QueryMessages.MaxLineNumber
             || args.Column is < 1 or > QueryMessages.MaxLineNumber)
             throw new RequestException("INVALID_PARAMS", "Query text or caret position is out of range for statement resolution.");
+        if (args.Mode is not (null or "execute" or "format"))
+            throw new RequestException("INVALID_PARAMS", "Statement resolution mode must be 'execute' or 'format'.");
         string dialect;
         if (!string.IsNullOrEmpty(args.ConnectionId))
         {

@@ -2974,8 +2974,9 @@ internal static class BigQueryFormatterChecks
                 enabledClasses: new { layout = false, casing = false, normalize = false, rewrite = true },
                 range: new FormatSqlRange(1, 1, 2, 27),
                 metadata: reviewCatalog);
-            check(!partialBqRes.Aborted && !partialBqRes.FormattedSql.Contains("orders.total", StringComparison.Ordinal),
-                $"PR1001 SF8: BigQuery Layout-OFF partial range ending before alias never qualifies total as orders.total (got: {partialBqRes.FormattedSql})");
+            check(!partialBqRes.Aborted && !partialBqRes.FormattedSql.Contains("orders.total", StringComparison.Ordinal)
+                && partialBqRes.Report.Conflicts.Any(c => c.Rule == "partialStatementRange"),
+                $"PR1001 SF8/R2 SF1: BigQuery Layout-OFF partial range ending before alias never qualifies total and reports partialStatementRange conflict (got: {partialBqRes.FormattedSql})");
 
             // Nit #4: WITH OFFSET o -> WITH OFFSET AS o and omit AS before newline leaves no trailing space
             var offsetAs = Fmt(
@@ -3096,8 +3097,56 @@ internal static class BigQueryFormatterChecks
                 "PR1001 Adv R3 M1: IsCompleteStatementRange accepts inner statement inside CREATE PROCEDURE BEGIN..END and rejects slice across END;");
 
             search.Forget(connId);
+
+            // PR #1001 R2 SF4: BqFormatCatalogCache holds assembled catalogs weakly via anchor ObjectTable so evicted/dropped tables are GC-collectable
+            var weakCache = new SqlService.BqFormatCatalogCache();
+            var catalogWeakRef = BuildEphemeralBqCatalogWeakRef(weakCache);
+            var collected = false;
+            for (var gcRound = 0; gcRound < 5; gcRound++)
+            {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                if (!IsWeakTargetAlive(catalogWeakRef))
+                {
+                    collected = true;
+                    break;
+                }
+            }
+            check(collected,
+                "PR1001 R2 SF4: BqFormatCatalogCache releases assembled SqlFormatCatalogMetadata for GC once its anchor ObjectTable is dropped");
+
+            // PR #1001 R2 Nit: SqlFormatCatalogTable.ColumnsIgnoreCase caches one HashSet per catalog table
+            var wideTable = new SqlFormatCatalogTable("ds", "wide", Enumerable.Range(0, 1_000).Select(i => $"col_{i}").ToList(), ColumnsComplete: true);
+            check(ReferenceEquals(wideTable.ColumnsIgnoreCase, wideTable.ColumnsIgnoreCase) && wideTable.ColumnsIgnoreCase.Contains("COL_999"),
+                "PR1001 R2 Nit: SqlFormatCatalogTable.ColumnsIgnoreCase reuses cached HashSet instance across references");
         }
 
         await Task.CompletedTask;
     }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference<SqlFormatCatalogMetadata> BuildEphemeralBqCatalogWeakRef(SqlService.BqFormatCatalogCache cache)
+    {
+        using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+        var connId = Guid.NewGuid().ToString("D");
+        var connIndex = search.IndexForChecks(connId, IndexStoreScope.BigQuery("bq-weak-check@example.com")!);
+        search.MarkReadyForChecks(connId, bigQuery: true);
+        var entries = new List<BigQueryEntry>
+        {
+            new("bqTable", "bqTables", null, "events", 1_700_000_000_000L, null,
+                Detail: new BigQueryDetail(null, 1_700_000_000_000L, null,
+                    [new BigQueryColumn("event_id", false, "INT64", false, null)],
+                    Description: null))
+        };
+        connIndex.Put(new BigQueryReader(search.Limits, search.Pool, null).Read("proj-ephemeral", "ds_ephemeral", entries, children: true, definitions: false)!);
+        var lookup = search.LookupBigQuery(connId, "proj-ephemeral");
+        var built = SqlService.BuildBigQueryFormatCatalog(lookup, "proj-ephemeral", "ds_ephemeral", CancellationToken.None, cache, cacheKey: connId);
+        search.Forget(connId);
+        if (built is null) throw new InvalidOperationException("Expected ephemeral catalog to build.");
+        return new WeakReference<SqlFormatCatalogMetadata>(built);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static bool IsWeakTargetAlive<T>(WeakReference<T> weakRef) where T : class => weakRef.TryGetTarget(out _);
 }

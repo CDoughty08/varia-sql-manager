@@ -1006,6 +1006,41 @@ internal static class IndexEditorLookupChecks
         check(uniqResp.Answers[0].Object?.Ambiguous is not true && uniqResp.Answers[0].Object?.Name == "UniqueTbl",
             $"PR1001 SF4: wildcard schema lookup stays unambiguous when only sales.UniqueTbl exists (name={uniqResp.Answers[0].Object?.Name}, ambig={uniqResp.Answers[0].Object?.Ambiguous})");
         conn.Dispose();
+
+        // PR #1001 R2 Nit: Case-sensitive DB treats Sales.Orders and sales.Orders as distinct schemas (Ambiguous=true)
+        var csBudget = new IndexBudget(1 << 24);
+        var csPool = new StringPool(csBudget);
+        var csB = new ObjectTable.Builder();
+        csB.Text("Sales");
+        csB.Text("sales");
+        csB.Text("Orders");
+        var csT1 = csB.Add("table", "Tables", null, "Sales", "Orders", null, false);
+        var csT2 = csB.Add("table", "Tables", null, "sales", "Orders", null, false);
+        var csDetails = csB.Details;
+        var csIntId = csB.Text("int");
+        var csIntType = csDetails.AddType(csIntId, -1, 56, 56, false, false);
+        csB.Text("Id");
+        var csC1 = csB.Add("column", "Columns", null, null, "Id", null, false);
+        csB.Attach(csC1, csT1, false);
+        csDetails.SetTyped(csC1, csIntType, 4, 10, 0, 1, TypedFlags.None);
+        var csC2 = csB.Add("column", "Columns", null, null, "Id", null, false);
+        csB.Attach(csC2, csT2, false);
+        csDetails.SetTyped(csC2, csIntType, 4, 10, 0, 1, TypedFlags.None);
+        var csTable = csB.Build();
+        var csCopies = new object?[csTable.Texts.Count];
+        for (var i = 0; i < csCopies.Length; i++)
+            if (csTable.Texts[i] is { } text) csCopies[i] = csPool.TryAcquire(text, 0, out _, force: true, namesTier: i < csTable.NameTextCount);
+        var csPooled = csTable.WithTexts(csCopies);
+        var (csNames, csChildren, csDefs) = csPooled.ComputeTierStructuralBytes(null, true);
+        csBudget.Force(csNames + csChildren + csDefs);
+        var csDb = new DatabaseIndex("CsSchemaDb", csPooled, csNames + csChildren + csDefs, modules: 0, cut: 0, pooled: true) { CaseSensitive = true };
+        var csConn = new ConnectionIndex(csBudget, pool: csPool);
+        csConn.Put(csDb);
+        var csLookup = new IndexLookup(csConn, csBudget, building: false, new LookupLedger().Snapshot());
+        var csAmbigResp = EditorLookup.Answer(csLookup, new LanguageLookupArgs("11111111-1111-4111-8111-111111111111", [new(["CsSchemaDb", "*", "Orders"], Details: true)]));
+        check(csAmbigResp.Answers[0].Object?.Ambiguous == true,
+            $"PR1001 R2 Nit: case-sensitive DB marks Sales.Orders and sales.Orders as Ambiguous=true (ambig={csAmbigResp.Answers[0].Object?.Ambiguous})");
+        csConn.Dispose();
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
