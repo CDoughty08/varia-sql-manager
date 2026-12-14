@@ -144,5 +144,18 @@ END;
     // 2. Bare JOIN vs INNER JOIN (linear regex without variable-length lookbehind)
     const bareJoinSql = 'SELECT a\nFROM dbo.A\nJOIN dbo.B ON B.id = A.id\nJOIN dbo.C ON C.id = B.id;'
     expect(detectStyleFromSql(bareJoinSql, 'tsql').overrides.joinInner).toBe('implicit')
+
+    // 3. BigQuery backtick identifier with trailing backslash before \n must NOT swallow the line break (L-R2-2)
+    const bqBacktickTrailingSlash = [
+      'SELECT',
+      '  `unclosed_col\\',
+      '  second_col,',
+      '  third_col',
+      'FROM `proj.ds.t`;'
+    ].join('\n')
+    const btRes = detectStyleFromSql(bqBacktickTrailingSlash, 'bigquery')
+    expect(btRes.overrides.indentStyle).toBe('spaces')
+    expect(btRes.overrides.indentSize).toBe(2)
+    expect(btRes.overrides.kwCase).toBe('upper')
   })
 })

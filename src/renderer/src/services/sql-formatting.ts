@@ -494,13 +494,16 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   /**
    * Hook for `formatOnSave` (called right before saving a SQL query document).
    * Supports both mounted editors (`target.getModel() === model`) and unmounted background tabs (`Save All`).
+   * Skips non-SQL documents and Cross-Engine canonical file views.
    */
   async maybeFormatOnSave(
     doc: QueryDocument | undefined,
     model: editor.ITextModel | undefined,
     target?: editor.IStandaloneCodeEditor
   ): Promise<void> {
-    if (!doc || doc.kind || !model || model.isDisposed()) return
+    if (!doc || doc.kind || (doc.multiMode === 'cross' && doc.crossView === 'file') || !model || model.isDisposed()) return
+    const lang = model.getLanguageId()
+    if (lang !== 'sql' && lang !== googleSqlLanguageId) return
     const behavior = sqlFormatBehaviorFromSettings(this.settings.getSnapshot().values)
     if (!behavior.formatOnSave || behavior.lintOnlyMode) return
     const mountedTarget = target && target.getModel() === model ? target : undefined
@@ -514,19 +517,29 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
 
   /**
    * Hook for `formatOnExecute` (called right before executing a single-server SQL query or statement at caret).
-   * If verification hard-aborts, `runFormat` preserves the buffer untouched and emits an error toast.
+   * - When `range` is omitted and the editor has a non-empty selection, formatting is skipped so the user's
+   *   selected SQL slice is never shifted or corrupted before execution.
+   * - When `range` is provided (e.g. `query.executeStatementAtCaret`), ONLY that statement range is formatted
+   *   so lines above `range.startLineNumber` are never shifted.
+   * - If verification hard-aborts, `runFormat` preserves the buffer untouched and emits an error toast.
    */
   async maybeFormatOnExecute(
     doc: QueryDocument | undefined,
     model: editor.ITextModel | undefined,
-    target?: editor.IStandaloneCodeEditor
+    target?: editor.IStandaloneCodeEditor,
+    range?: IRange
   ): Promise<boolean> {
     if (!doc || doc.kind || doc.multiMode || !model || model.isDisposed()) return false
+    const lang = model.getLanguageId()
+    if (lang !== 'sql' && lang !== googleSqlLanguageId) return false
     const behavior = sqlFormatBehaviorFromSettings(this.settings.getSnapshot().values)
     if (!behavior.formatOnExecute || behavior.lintOnlyMode) return false
     const mountedTarget = target && target.getModel() === model ? target : undefined
     if (isReadOnlyEditor(mountedTarget, this.readOnlyOptionId)) return false
+    // Preserve exact user selection when executing a selected slice (C-R2-1).
+    if (!range && mountedTarget && !(mountedTarget.getSelection()?.isEmpty() ?? true)) return false
     return this.runFormat(mountedTarget, model, doc, {
+      ...range ? { range } : {},
       sourceLabel: 'varia.formatOnExecute',
       silentNoChange: true,
       skipLintOnly: true,
@@ -546,8 +559,10 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       if (!behavior.formatOnPaste || behavior.lintOnlyMode) return
       const model = instance.getModel()
       if (!model || model.isDisposed()) return
+      const lang = model.getLanguageId()
+      if (lang !== 'sql' && lang !== googleSqlLanguageId) return
       const doc = docForModel(model)
-      if (doc?.kind) return
+      if (!doc || doc.kind || (doc.multiMode === 'cross' && doc.crossView === 'file')) return
       void this.runFormat(instance, model, doc, {
         range: event.range,
         sourceLabel: 'varia.formatOnPaste',

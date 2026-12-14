@@ -36,6 +36,9 @@ import {
 } from '../src/renderer/src/services/sql-formatting'
 import SqlFormattingPreview from '../src/renderer/src/settings/SqlFormattingPreview'
 import SqlFormattingStudio from '../src/renderer/src/settings/SqlFormattingStudio'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { queryContribution } from '../src/renderer/src/contributions/query'
+import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { QueryDocument } from '../src/renderer/src/documents'
 import type { editor } from 'monaco-editor'
 
@@ -840,5 +843,341 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       host.remove()
       ;(window as unknown as { varia: unknown }).varia = prevVaria
     }
+  })
+
+  it('C-R2-1: formatOnExecute never shifts caret/selection into a preceding DELETE statement', async () => {
+    const twoStmtSql = 'delete from dbo.Orders where OrderId = 1;\nselect * from dbo.Orders;'
+    const m = createFakeModel(twoStmtSql)
+    // Case A: User selected Line 2 (`select * from dbo.Orders;`) and pressed F5 (query.execute)
+    const edSel = createFakeCodeEditor(m.model, {
+      selection: { startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 26 }
+    })
+    const formatSpy = vi.fn(async (req: { sql: string; range?: { startLine: number; startColumn: number; endLine: number; endColumn: number } }) => {
+      // Simulate formatting: if whole doc were formatted, line 1 DELETE expands to 2 lines pushing SELECT to line 3!
+      // If only range (line 2) is formatted, line 1 stays untouched and line 2 becomes formatted SELECT!
+      if (req.range && req.range.startLine === 2) {
+        return {
+          ok: true as const,
+          value: makeFormatResult('delete from dbo.Orders where OrderId = 1;\nSELECT *\nFROM dbo.Orders;')
+        }
+      }
+      return {
+        ok: true as const,
+        value: makeFormatResult('DELETE FROM dbo.Orders\nWHERE OrderId = 1;\nSELECT *\nFROM dbo.Orders;')
+      }
+    })
+    const settings = makeSettings({ 'textEditor.sqlFormatting.formatOnExecute': true })
+    const sqlFormatting = new SqlFormattingService({ formatSql: formatSpy }, settings)
+
+    const handlers = new Map<string, (args?: unknown) => unknown>()
+    const executedCalls: unknown[][] = []
+    const tab: QueryDocument = { id: 'tab-1', name: 'Orders.sql', dirty: false, savedVersionId: null, database: 'master', connectionId: 'conn-1' }
+    let currentEditor = edSel.editor
+
+    const resolveStatement = vi.fn(async (req: { sql: string; line: number; column: number }) => {
+      const lines = req.sql.split('\n')
+      // Line 2 onward is the SELECT statement
+      const stmtText = lines.slice(req.line - 1).join('\n')
+      return {
+        ok: true as const,
+        value: {
+          dialect: 'sqlserver' as const,
+          effectiveSql: stmtText,
+          summary: `L${req.line}`,
+          fallbackToBatch: false,
+          notes: [],
+          lineMap: [],
+          primaryRange: { startLine: req.line, startColumn: 1, endLine: lines.length, endColumn: (lines[lines.length - 1]?.length ?? 0) + 1 }
+        }
+      }
+    })
+
+    const statementPreview = {
+      clear: vi.fn(),
+      flashExecuted: vi.fn(),
+      resolveForExecution: vi.fn(async () => ({
+        kind: 'statement' as const,
+        status: () => 'ready' as const,
+        resolved: {
+          dialect: 'sqlserver' as const,
+          effectiveSql: 'select * from dbo.Orders;',
+          summary: 'L2',
+          fallbackToBatch: false,
+          notes: [],
+          lineMap: [],
+          primaryRange: { startLine: 2, startColumn: 1, endLine: 2, endColumn: 26 }
+        }
+      }))
+    }
+
+    const contrib = queryContribution({
+      commands: { register: (id: string, def: { run: (args?: unknown) => unknown }) => { handlers.set(id, def.run); return { dispose: () => {} } } } as unknown as Workbench['commands'],
+      queries: {
+        isRunning: () => false,
+        canExecute: () => true,
+        executionVersion: () => 1,
+        execute: vi.fn((...args: unknown[]) => { executedCalls.push(args) })
+      } as unknown as Workbench['queries'],
+      documents: {
+        active: tab,
+        get: (id: string) => id === tab.id ? tab : undefined,
+        getModel: (id: string) => id === tab.id ? m.model : undefined,
+        editorOf: (id: string) => id === tab.id ? currentEditor : undefined,
+        getSnapshot: () => ({ documents: [tab], activeId: tab.id, busy: false })
+      } as unknown as Workbench['documents'],
+      connections: {
+        isLive: () => true,
+        get: () => ({ id: 'conn-1', server: 'srv', providerId: 'sqlserver' }),
+        connectionTargets: { get: () => undefined }
+      } as unknown as Workbench['connections'],
+      targets: {} as unknown as Workbench['targets'],
+      quickInput: {} as unknown as Workbench['quickInput'],
+      events: { emit: vi.fn() } as unknown as Workbench['events'],
+      backend: { getSnapshot: () => ({ state: { status: 'ready' } }) } as unknown as Workbench['backend'],
+      settings: settings as unknown as Workbench['settings'],
+      statementPreview: statementPreview as unknown as Workbench['statementPreview'],
+      sqlFormatting
+    }, {
+      databases: vi.fn(async () => ({ ok: true as const, value: [] })),
+      resolveStatement: resolveStatement as unknown as NonNullable<Parameters<typeof queryContribution>[1]['resolveStatement']>
+    })
+
+    // 1. query.execute with non-empty selection on Line 2 -> skips formatting completely!
+    await handlers.get('query.execute')!()
+    expect(formatSpy).not.toHaveBeenCalled()
+    expect(m.model.getValue()).toBe(twoStmtSql)
+    expect(executedCalls).toHaveLength(1)
+
+    // 2. query.executeStatementAtCaret with caret on Line 2 (empty selection) -> formats ONLY range Line 2, NEVER touches or executes Line 1 DELETE!
+    const edCaret = createFakeCodeEditor(m.model)
+    currentEditor = edCaret.editor
+    executedCalls.length = 0
+    await handlers.get('query.executeStatementAtCaret')!()
+    expect(formatSpy).toHaveBeenCalledTimes(1)
+    expect(formatSpy.mock.calls[0][0].range).toEqual({ startLine: 2, startColumn: 1, endLine: 2, endColumn: 26 })
+    // Executed SQL must be ONLY the formatted SELECT, NEVER containing DELETE!
+    expect(executedCalls).toHaveLength(1)
+    const executedOverride = executedCalls[0][3] as { sql: string; startLine: number }
+    expect(executedOverride.sql).toBe('SELECT *\nFROM dbo.Orders;')
+    expect(executedOverride.sql.toLowerCase()).not.toContain('delete')
+    expect(executedOverride.startLine).toBe(2)
+
+    // 3. query.executeStatementAtCaret when choice.kind === 'selection' -> skips formatting completely!
+    formatSpy.mockClear()
+    statementPreview.resolveForExecution.mockResolvedValueOnce({
+      kind: 'selection' as const,
+      status: () => 'ready' as const
+    } as never)
+    await handlers.get('query.executeStatementAtCaret')!()
+    expect(formatSpy).not.toHaveBeenCalled()
+    contrib.dispose()
+  })
+
+  it('H-R2-1: SqlFormattingPreview blocks Apply while pending/stale/error after switching to Current Editor, and Studio disables Apply on non-SQL & Cross-Engine file tabs', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const onApply = vi.fn()
+    let pendingResolve: ((res: { ok: true; value: FormatSqlResult } | { ok: false; error: string }) => void) | undefined
+    const formatMock = vi.fn((req: { sql: string }) => {
+      if (req.sql === 'select my_live_editor_col') {
+        return new Promise<{ ok: true; value: FormatSqlResult } | { ok: false; error: string }>(r => { pendingResolve = r })
+      }
+      return Promise.resolve({ ok: true as const, value: makeFormatResult('SELECT CANNED_SAMPLE;') })
+    })
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: formatMock,
+      writeClipboardText: vi.fn(async () => ({ ok: true as const, value: undefined }))
+    }
+    try {
+      await act(async () => {
+        root.render(createElement(SqlFormattingPreview, {
+          dialect: 'tsql',
+          onDialectChange: vi.fn(),
+          options: defaultSqlFormatStyleOptions,
+          enabledClasses: defaultEnabledStyleClasses,
+          behavior: sqlFormatBehaviorFromSettings(defaultSettings),
+          baseVersion: 1,
+          profileName: 'Calm Pro',
+          hoveredRule: null,
+          currentEditorSql: 'select my_live_editor_col',
+          onApplyToEditor: onApply
+        }))
+      })
+      // Wait for initial canned sample format to settle
+      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
+
+      // Switch to Current Editor SQL -> immediately while debounce/request is pending, Apply MUST remain disabled (stale sample cannot be applied!)
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      await act(async () => {
+        sourceSelect.value = 'currentEditor'
+        sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      expect(applyBtn.disabled).toBe(true)
+
+      // Advance past debounce so request is in-flight; still disabled!
+      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
+      expect(applyBtn.disabled).toBe(true)
+
+      // Backend returns error -> Apply stays disabled!
+      await act(async () => { pendingResolve?.({ ok: false, error: 'Backend restarting' }); await Promise.resolve() })
+      expect(applyBtn.disabled).toBe(true)
+
+      // Trigger fresh request that succeeds for currentEditorSql -> Apply enables and passes ONLY the formatted editor SQL!
+      await act(async () => {
+        root.render(createElement(SqlFormattingPreview, {
+          dialect: 'tsql',
+          onDialectChange: vi.fn(),
+          options: { ...defaultSqlFormatStyleOptions, indentSize: 2 },
+          enabledClasses: defaultEnabledStyleClasses,
+          behavior: sqlFormatBehaviorFromSettings(defaultSettings),
+          baseVersion: 1,
+          profileName: 'Calm Pro',
+          hoveredRule: null,
+          currentEditorSql: 'select my_live_editor_col',
+          onApplyToEditor: onApply
+        }))
+      })
+      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
+      await act(async () => { pendingResolve?.({ ok: true, value: makeFormatResult('SELECT my_live_editor_col;') }); await Promise.resolve() })
+      expect(applyBtn.disabled).toBe(false)
+      await act(async () => { applyBtn.click() })
+      expect(onApply).toHaveBeenCalledWith('SELECT my_live_editor_col;')
+
+      // Studio hides Apply & disables Current Editor SQL for non-SQL (`kind: 'xml'`) and Cross-Engine canonical file tabs
+      const xmlModel = createFakeModel('<root />', 'xml')
+      const xmlDoc: QueryDocument = { id: 'xml-1', name: 'Value.xml', kind: 'xml', dirty: false, savedVersionId: null, database: '' }
+      const fakeWbXml = {
+        documents: { active: xmlDoc, getModel: () => xmlModel.model },
+        connections: { get: () => undefined }
+      } as unknown as Workbench
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, { workbench: fakeWbXml, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
+      })
+      expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Apply')).toBe(false)
+      expect((host.querySelector('option[value="currentEditor"]') as HTMLOptionElement).disabled).toBe(true)
+
+      const crossFileDoc: QueryDocument = { id: 'cross-1', name: 'Cross.sql', multiMode: 'cross', crossView: 'file', dirty: false, savedVersionId: null, database: '' }
+      const crossModel = createFakeModel('--@tsql\nSELECT 1;\n--@bigquery\nSELECT 2;', 'sql')
+      const fakeWbCross = {
+        documents: { active: crossFileDoc, getModel: () => crossModel.model },
+        connections: { get: () => undefined }
+      } as unknown as Workbench
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, { workbench: fakeWbCross, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
+      })
+      expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Apply')).toBe(false)
+      expect((host.querySelector('option[value="currentEditor"]') as HTMLOptionElement).disabled).toBe(true)
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it('M-R2-1 & M-R2-2: Enter in Studio inputs does not bubble to OptionsDialog form, and blurring kwCaseOverrides without edits does not auto-clone built-in', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const saveProfileSpy = vi.fn(async (profile: SqlFormatProfile) => ({
+      ok: true as const,
+      value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [profile], defaults: defaultScopedDefaults }
+    }))
+    const formEnterSpy = vi.fn()
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn(async () => ({ ok: true as const, value: makeFormatResult('SELECT 1;') })),
+      formattingProfiles: {
+        listState: vi.fn(async () => ({
+          ok: true as const,
+          value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [], defaults: defaultScopedDefaults }
+        })),
+        listTrustedFolders: vi.fn(async () => ({ ok: true as const, value: [] })),
+        resolveFolderConfig: vi.fn(async () => ({ ok: true as const, value: null })),
+        saveProfile: saveProfileSpy
+      }
+    }
+    try {
+      await act(async () => {
+        root.render(createElement('form', {
+          onKeyDown: (e: React.KeyboardEvent<HTMLFormElement>) => {
+            if (!e.defaultPrevented && e.key === 'Enter') formEnterSpy()
+          }
+        }, createElement(SqlFormattingStudio, { draft: defaultSettings })))
+      })
+      await act(async () => { await Promise.resolve() })
+
+      // Switch to Show All so kwCaseOverrides is rendered
+      const showAllBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.startsWith('Show All')) as HTMLButtonElement
+      await act(async () => { showAllBtn.click() })
+
+      // 1. M-R2-2: Focus and blur kwCaseOverrides on built-in 'varia-calm' without edits -> MUST NOT call saveProfile or auto-clone!
+      const kwInput = host.querySelector('[data-rule="kwCaseOverrides"] input') as HTMLInputElement
+      expect(kwInput).toBeTruthy()
+      await act(async () => {
+        kwInput.focus()
+        kwInput.dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+      })
+      await act(async () => { await Promise.resolve() })
+      expect(saveProfileSpy).not.toHaveBeenCalled()
+
+      // 2. M-R2-1: Pressing Enter in Filter rules, integer input, and kwCaseOverrides never reaches parent <form> commit!
+      const searchInput = host.querySelector('input[aria-label="Search formatting rules"]') as HTMLInputElement
+      const intInput = (host.querySelector('[data-rule="indentSize"]') as HTMLElement).querySelector('input[type="number"]') as HTMLInputElement
+      for (const el of [searchInput, intInput, kwInput]) {
+        await act(async () => {
+          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+        })
+      }
+      expect(formEnterSpy).not.toHaveBeenCalled()
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it('L-R2-1: formatOnSave and formatOnPaste skip non-SQL models, missing docs, and Cross-Engine canonical file views', async () => {
+    const formatSpy = vi.fn(async () => ({ ok: true as const, value: makeFormatResult('SELECT 1;') }))
+    const svc = new SqlFormattingService(
+      { formatSql: formatSpy },
+      makeSettings({ 'textEditor.sqlFormatting.formatOnSave': true, 'textEditor.sqlFormatting.formatOnPaste': true })
+    )
+
+    // 1. Cross-Engine canonical file view skipped by formatOnSave
+    const crossDoc: QueryDocument = { id: 'cf', name: 'Cross.sql', multiMode: 'cross', crossView: 'file', dirty: true, savedVersionId: null, database: '' }
+    const sqlModel = createFakeModel('select 1', 'sql')
+    await svc.maybeFormatOnSave(crossDoc, sqlModel.model)
+    expect(formatSpy).not.toHaveBeenCalled()
+
+    // 2. Non-SQL language model skipped by formatOnSave even if doc.kind is omitted
+    const xmlModel = createFakeModel('<a/>', 'xml')
+    const plainDoc: QueryDocument = { id: 'p', name: 'Q.sql', dirty: true, savedVersionId: null, database: '' }
+    await svc.maybeFormatOnSave(plainDoc, xmlModel.model)
+    expect(formatSpy).not.toHaveBeenCalled()
+
+    // 3. formatOnPaste skips when docForModel returns undefined, Cross-Engine file view, or non-SQL language
+    const edNoDoc = createFakeCodeEditor(sqlModel.model)
+    const b1 = svc.bindEditor(edNoDoc.editor, () => undefined)
+    edNoDoc.triggerPaste({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 8 })
+    await new Promise(r => setTimeout(r, 10))
+    expect(formatSpy).not.toHaveBeenCalled()
+    b1.dispose()
+
+    const edCross = createFakeCodeEditor(sqlModel.model)
+    const b2 = svc.bindEditor(edCross.editor, () => crossDoc)
+    edCross.triggerPaste({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 8 })
+    await new Promise(r => setTimeout(r, 10))
+    expect(formatSpy).not.toHaveBeenCalled()
+    b2.dispose()
+
+    const edXml = createFakeCodeEditor(xmlModel.model)
+    const b3 = svc.bindEditor(edXml.editor, () => plainDoc)
+    edXml.triggerPaste({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 4 })
+    await new Promise(r => setTimeout(r, 10))
+    expect(formatSpy).not.toHaveBeenCalled()
+    b3.dispose()
   })
 })

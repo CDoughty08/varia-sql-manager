@@ -60,7 +60,11 @@ export default function SqlFormattingPreview({
   const [reportOpen, setReportOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [backendStatus, setBackendStatus] = useState<string>('')
-  const [result, setResult] = useState<FormatSqlResult | null>(null)
+  const [resultState, setResultState] = useState<{
+    readonly result: FormatSqlResult
+    readonly sourceSql: string
+    readonly dialect: SqlFormatDialect
+  } | null>(null)
   const [copied, setCopied] = useState(false)
   const [selectedDiffLine, setSelectedDiffLine] = useState<number | null>(null)
   const seqRef = useRef(0)
@@ -114,7 +118,7 @@ export default function SqlFormattingPreview({
           return
         }
         setBackendStatus('')
-        setResult(response.value)
+        setResultState({ result: response.value, sourceSql, dialect })
         onResultChange?.(response.value, sourceSql)
       }).catch(() => {
         if (seq !== seqRef.current) return
@@ -128,9 +132,12 @@ export default function SqlFormattingPreview({
     }
   }, [sourceSql, dialect, enabledClasses, options, behavior, baseVersion, profileName, effectiveEditorRuler, onResultChange])
 
-  const effectiveOutput = result?.aborted ? sourceSql : (result?.formattedSql ?? sourceSql)
-  const report = result?.report
-  const aborted = result?.aborted === true
+  // Never serve a stale result from another sourceSql or dialect (H-R2-1).
+  const resultMatchesSource = resultState !== null && resultState.sourceSql === sourceSql && resultState.dialect === dialect
+  const matchedResult = resultMatchesSource ? resultState.result : null
+  const effectiveOutput = matchedResult && !matchedResult.aborted ? matchedResult.formattedSql : sourceSql
+  const report = matchedResult?.report
+  const aborted = matchedResult?.aborted === true
   const badgeCount = formattingReportBadgeCount(report)
 
   const maxLineWidthMode = resolveDialectValue(options.maxLineWidthMode, dialect)
@@ -154,7 +161,12 @@ export default function SqlFormattingPreview({
   )
 
   const hoveredUi = hoveredRule ? FORMAT_RULE_UI_BY_KEY[hoveredRule] : null
-  const canApplyToEditor = sourceMode === 'currentEditor' && !aborted && Boolean(currentEditorSql?.trim())
+  const canApplyToEditor = sourceMode === 'currentEditor'
+    && !loading
+    && !backendStatus
+    && resultMatchesSource
+    && !aborted
+    && Boolean(currentEditorSql?.trim())
 
   const handleCopy = useCallback(async () => {
     if (aborted) return
@@ -238,8 +250,8 @@ export default function SqlFormattingPreview({
                 {aborted ? 'Aborted (Source Kept)' : report?.verified ? (report.idempotent ? 'Verified · Idempotent' : 'Verified · Non-idempotent') : 'Unverified'}
               </span>
             </div>
-            {aborted && result?.abortReason && (
-              <p className="sql-fmt-report-abort">{result.abortReason}</p>
+            {aborted && matchedResult?.abortReason && (
+              <p className="sql-fmt-report-abort">{matchedResult.abortReason}</p>
             )}
             {report && (
               <div className="sql-fmt-report-grid">
@@ -326,7 +338,11 @@ export default function SqlFormattingPreview({
                     ? 'Switch preview source to Current Editor SQL to apply'
                     : !currentEditorSql?.trim()
                       ? 'Active editor has no SQL to apply'
-                      : 'Apply formatted output to active editor'
+                      : loading || !resultMatchesSource
+                        ? 'Waiting for formatted output of current editor SQL…'
+                        : backendStatus
+                          ? 'Apply unavailable while formatter backend is unavailable.'
+                          : 'Apply formatted output to active editor'
               }
               onClick={() => { if (canApplyToEditor) onApplyToEditor(effectiveOutput) }}
             >
@@ -340,7 +356,7 @@ export default function SqlFormattingPreview({
       <div className="sql-fmt-preview-status" data-tone={aborted ? 'error' : backendStatus ? 'warning' : 'neutral'}>
         <span>
           {aborted
-            ? `Verification aborted — source preserved (${result?.abortReason ?? 'token mismatch'}). Apply and Copy are disabled.`
+            ? `Verification aborted — source preserved (${matchedResult?.abortReason ?? 'token mismatch'}). Apply and Copy are disabled.`
             : backendStatus
               ? backendStatus
               : loading

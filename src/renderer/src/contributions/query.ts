@@ -101,7 +101,10 @@ export function queryContribution(
           if (sqlFormatting && settings?.getSnapshot().values['textEditor.sqlFormatting.formatOnExecute']) {
             const model = documents.getModel(tab.id)
             const editor = documents.editorOf?.(tab.id)
-            return sqlFormatting.maybeFormatOnExecute(tab, model, editor).then(() => executesAttached(tab.id) ? queries.execute(tab.id) : undefined)
+            const hasSelection = !!editor && editor.getModel() === model && !(editor.getSelection()?.isEmpty() ?? true)
+            if (!hasSelection) {
+              return sqlFormatting.maybeFormatOnExecute(tab, model, editor).then(() => executesAttached(tab.id) ? queries.execute(tab.id) : undefined)
+            }
           }
           return queries.execute(tab.id)
         }
@@ -124,12 +127,6 @@ export function queryContribution(
           notifications?.notify({ severity: 'error', message: 'Statement resolution is unavailable.' })
           return
         }
-        if (sqlFormatting && settings?.getSnapshot().values['textEditor.sqlFormatting.formatOnExecute']) {
-          const model = documents.getModel(tab.id)
-          const editor = documents.editorOf?.(tab.id)
-          await sqlFormatting.maybeFormatOnExecute(tab, model, editor)
-          if (!executesAttached(tab.id)) return
-        }
         statementPreview.clear()
         const version = queries.executionVersion(tab.id)
         const choice = await statementPreview.resolveForExecution(tab.id)
@@ -141,6 +138,7 @@ export function queryContribution(
           return
         }
         if (choice.kind === 'selection') {
+          // Never format before executing an explicit user selection (C-R2-1).
           return queries.execute(tab.id)
         }
         if (choice.kind === 'error') {
@@ -155,13 +153,52 @@ export function queryContribution(
           if (choice.hasText) notifications?.notify({ severity: 'info', message: 'No executable statement at the caret.' })
           return
         }
-        const { resolved } = choice
+        let resolved = choice.resolved
         if (resolved.fallbackToBatch) {
           notifications?.notify({
             severity: 'warning',
             message: resolved.notes.join(' ') || 'Could not isolate the current statement. Select text or press F5 to run the full batch.'
           })
           return
+        }
+        // Format ONLY the resolved statement's range so lines above startLine never shift into a preceding statement (C-R2-1).
+        if (sqlFormatting && settings?.getSnapshot().values['textEditor.sqlFormatting.formatOnExecute'] && resolved.primaryRange) {
+          const model = documents.getModel(tab.id)
+          const editor = documents.editorOf?.(tab.id)
+          const r = resolved.primaryRange
+          const formatted = await sqlFormatting.maybeFormatOnExecute(tab, model, editor, {
+            startLineNumber: r.startLine,
+            startColumn: r.startColumn,
+            endLineNumber: r.endLine,
+            endColumn: r.endColumn
+          })
+          if (!executesAttached(tab.id)) return
+          if (formatted && model && !model.isDisposed()) {
+            // Re-resolve at the invariant statement start `(r.startLine, r.startColumn)` so we execute the newly formatted SQL.
+            if (api.resolveStatement) {
+              const refreshed = await api.resolveStatement({
+                sql: model.getValue(),
+                line: r.startLine,
+                column: r.startColumn,
+                dialect: documentProvider(tab) === 'bigquery' ? 'bigquery' : 'sqlserver',
+                includeBatchSetPreamble: settings.getSnapshot().values['queryExecution.statementAtCaret.includeBatchSetPreamble'] ?? true
+              })
+              if (!executesAttached(tab.id)) return
+              if (refreshed.ok && refreshed.value.primaryRange && !refreshed.value.fallbackToBatch) {
+                resolved = refreshed.value
+              }
+            } else {
+              // Anchor caret at the invariant statement start before re-resolving via statementPreview.
+              if (editor && editor.getModel() === model) {
+                editor.setPosition?.({ lineNumber: r.startLine, column: r.startColumn })
+              }
+              const retry = await statementPreview.resolveForExecution(tab.id)
+              if (!executesAttached(tab.id)) return
+              if (retry.kind === 'statement' && !retry.resolved.fallbackToBatch) {
+                resolved = retry.resolved
+              }
+            }
+          }
         }
         statementPreview.flashExecuted(tab.id, resolved)
         const startLine = resolved.primaryRange?.startLine ?? 1

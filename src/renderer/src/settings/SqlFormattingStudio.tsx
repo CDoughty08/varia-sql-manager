@@ -77,6 +77,9 @@ const commaOverrideChoices = [
 export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudioProps) {
   const workbench = useOptionalWorkbench()
   const activeDoc = workbench?.documents?.active
+  const activeSqlDoc = activeDoc && !activeDoc.kind && !(activeDoc.multiMode === 'cross' && activeDoc.crossView === 'file')
+    ? activeDoc
+    : undefined
   const activeConnection = activeDoc?.connectionId ? workbench?.connections?.get(activeDoc.connectionId) : undefined
   const activeConnectionKey = activeConnection
     ? (activeConnection.providerId === 'bigquery' ? `bq:${activeConnection.server}` : `sql:${activeConnection.server}`)
@@ -84,18 +87,18 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const activeConnectionLabel = activeConnection ? activeConnection.server : null
   const activeEditorDialect: SqlFormatDialect = useMemo(() => {
     try {
-      const model = activeDoc ? workbench?.documents?.getModel(activeDoc.id) : undefined
+      const model = activeSqlDoc ? workbench?.documents?.getModel(activeSqlDoc.id) : undefined
       if (model?.getLanguageId() === googleSqlLanguageId) return 'bigquery'
     } catch { /* ignore */ }
     return activeConnection?.providerId === 'bigquery' ? 'bigquery' : 'tsql'
-  }, [activeDoc, activeConnection?.providerId, workbench])
+  }, [activeSqlDoc, activeConnection?.providerId, workbench])
   const currentEditorSql = useMemo(() => {
     try {
-      return activeDoc ? workbench?.documents?.getModel(activeDoc.id)?.getValue() : undefined
+      return activeSqlDoc ? workbench?.documents?.getModel(activeSqlDoc.id)?.getValue() : undefined
     } catch {
       return undefined
     }
-  }, [activeDoc, workbench])
+  }, [activeSqlDoc, workbench])
 
   const [profilesState, setProfilesState] = useState<SqlFormatProfilesState>({
     builtInProfiles: BUILT_IN_FORMAT_PROFILES,
@@ -483,9 +486,9 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   }
 
   const handleApplyToEditor = useCallback((formattedSql: string) => {
-    if (!activeDoc || !workbench?.documents) return
-    const activeModel = workbench.documents.getModel(activeDoc.id)
-    const editor = workbench.documents.editorOf?.(activeDoc.id) ?? workbench.documents.boundEditor
+    if (!activeSqlDoc || !workbench?.documents) return
+    const activeModel = workbench.documents.getModel(activeSqlDoc.id)
+    const editor = workbench.documents.editorOf?.(activeSqlDoc.id) ?? workbench.documents.boundEditor
     if (!editor || !activeModel || activeModel.isDisposed() || editor.getModel() !== activeModel) {
       setStatusMessage('Active editor is no longer available for apply.')
       return
@@ -504,7 +507,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       selections
     })
     setStatusMessage('Applied formatted SQL to the active editor.')
-  }, [activeDoc, currentEditorSql, workbench])
+  }, [activeSqlDoc, currentEditorSql, workbench])
 
   const handlePreviewResult = useCallback((_res: FormatSqlResult | null, sql: string) => {
     lastPreviewSqlRef.current = sql
@@ -602,6 +605,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             onKeyDown={event => {
               if (event.key === 'Enter') {
                 event.preventDefault()
+                event.stopPropagation()
                 commitDraft((event.target as HTMLInputElement).value)
               }
             }}
@@ -669,6 +673,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       const draftKey = `${selectedProfile.id}:${meta.key}`
       const displayVal = kwDrafts[draftKey] ?? serialized
       const commitKw = (raw: string) => {
+        // Ignore blur/Enter when no draft edit was made (prevents auto-cloning built-in profiles on focus/blur — M-R2-2).
+        if (!(draftKey in kwDrafts)) return
         const parsed: Record<string, 'preserve' | 'upper' | 'lower' | 'capitalize'> = {}
         let count = 0
         for (const part of raw.split(',')) {
@@ -688,7 +694,10 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           delete next[draftKey]
           return next
         })
-        onChange(parsed)
+        const prevKeys = Object.keys(record)
+        const nextKeys = Object.keys(parsed)
+        const unchanged = prevKeys.length === nextKeys.length && nextKeys.every(k => record[k] === parsed[k])
+        if (!unchanged) onChange(parsed)
       }
       return (
         <input
@@ -703,6 +712,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           onKeyDown={event => {
             if (event.key === 'Enter') {
               event.preventDefault()
+              event.stopPropagation()
               commitKw((event.target as HTMLInputElement).value)
             }
           }}
@@ -775,7 +785,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                   placeholder="New profile name…"
                   aria-label="New profile name"
                   onChange={event => setNewProfileName(event.target.value)}
-                  onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void handleCreateProfile() } }}
+                  onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleCreateProfile() } }}
                 />
                 <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleCreateProfile()}>
                   Create
@@ -815,7 +825,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                   placeholder="Rename profile…"
                   aria-label="Rename profile"
                   onChange={event => setRenameText(event.target.value)}
-                  onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void handleRenameProfile() } }}
+                  onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleRenameProfile() } }}
                 />
                 <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleRenameProfile()}>
                   Save Name
@@ -1058,6 +1068,12 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             placeholder="Filter rules…"
             value={ruleSearch}
             onChange={event => setRuleSearch(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                event.stopPropagation()
+              }
+            }}
           />
         </div>
       </div>
@@ -1199,7 +1215,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           currentEditorSql={currentEditorSql}
           editorRulerColumn={editorRulerColumn}
           theme={theme}
-          onApplyToEditor={activeDoc ? handleApplyToEditor : undefined}
+          onApplyToEditor={activeSqlDoc ? handleApplyToEditor : undefined}
           onResultChange={handlePreviewResult}
         />
       </div>

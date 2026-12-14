@@ -692,7 +692,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     } else if (target === search.current && (event.key === 'ArrowDown' || event.key === 'Enter')) {
       event.preventDefault()
       tree.current?.querySelector<HTMLElement>(`[data-page="${focusId}"]`)?.focus()
-    } else if (event.key === 'Enter' && !(isElement(target) && (target.tagName === 'SELECT' || target.tagName === 'BUTTON' || target.tagName === 'TEXTAREA'))) {
+    } else if (!event.defaultPrevented && event.key === 'Enter' && !(isElement(target) && (target.tagName === 'SELECT' || target.tagName === 'BUTTON' || target.tagName === 'TEXTAREA'))) {
       event.preventDefault()
       if (!(isElement(target) && target.closest(`[${propertyGridAttribute}]`))) void commit(false)
     }

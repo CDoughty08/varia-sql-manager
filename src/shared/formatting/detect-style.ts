@@ -293,7 +293,7 @@ function stripTriviaPerLine(sql: string, dialect: SqlFormatDialect): {
       codeBuf += ' '
       i++
       while (i < len && sql[i] !== '\r' && sql[i] !== '\n') {
-        if (sql[i] === '\\' && i + 1 < len) {
+        if (sql[i] === '\\' && i + 1 < len && sql[i + 1] !== '\r' && sql[i + 1] !== '\n') {
           codeBuf += '  '
           i += 2
           continue
