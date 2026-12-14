@@ -1564,6 +1564,95 @@ internal static class SqlFormatCoreChecks
         }
         check(overlongProfileThrew, "language.formatSql RPC rejects profileName exceeding 64 characters with INVALID_PARAMS");
 
+        // M1 (QOL-07c R3): BigQuery SqlFormatLexer preserves `>>` as a single bitwise-shift operator outside generics,
+        // while splitting `>>` into `[">", ">"]` inside `ARRAY<...>` / `STRUCT<...>` / `RANGE<...>` / `TABLE<...>`!
+        var bqShiftSplitRejected = SqlFormatVerifier.Verify(
+            "SELECT a >> 2;",
+            "SELECT a > > 2;",
+            SqlFormatDialect.BigQuery,
+            new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: true));
+        check(!bqShiftSplitRejected.Verified,
+            "M1: BigQuery verifier rejects splitting bitwise right-shift `>>` into `> >` outside generic types");
+
+        var bqGenericBreakAllowed = SqlFormatVerifier.Verify(
+            "SELECT CAST(x AS STRUCT<a INT64, b ARRAY<INT64>>);",
+            "SELECT CAST(x AS STRUCT<\n    a INT64,\n    b ARRAY<INT64>\n>);",
+            SqlFormatDialect.BigQuery,
+            new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: true));
+        check(bqGenericBreakAllowed.Verified,
+            "M1: BigQuery verifier allows breaking nested generic `STRUCT<..., ARRAY<INT64>>` across lines");
+
+        // M1 (QOL-07c R4): SqlFormatCore.Fits measures TrailingBlockCommentDoc before HardLine identically to Pass-2 LineSuffixDoc
+        // `"a" + " " + "b" = 3; " /* c */" = 8 (total 11); "  -- c" = 6 (total 9). At MaxLineWidth = 10, BOTH must stay flat!
+        var m1Pass1Doc = Doc.Concat(
+            Doc.Group(Doc.Concat(Doc.Text("a"), Doc.Line, Doc.Text("b"))),
+            new TrailingBlockCommentDoc("/* c */", "/* c */", "-- c", Gap: 2),
+            Doc.HardLine,
+            Doc.Text("x"));
+        var m1Pass2Doc = Doc.Concat(
+            Doc.Group(Doc.Concat(Doc.Text("a"), Doc.Line, Doc.Text("b"))),
+            Doc.LineSuffix("-- c", minGap: 2, isLineComment: true),
+            Doc.HardLine,
+            Doc.Text("x"));
+        var m1Cfg = new DocPrintConfig(MaxLineWidth: 10);
+        var m1Out1 = SqlFormatCore.Print(m1Pass1Doc, m1Cfg);
+        var m1Out2 = SqlFormatCore.Print(m1Pass2Doc, m1Cfg);
+        check(m1Out1.Text == "a b  -- c\nx" && m1Out2.Text == "a b  -- c\nx",
+            $"M1 (R4): SqlFormatCore.Fits measures TrailingBlockCommentDoc before HardLine identically to LineSuffixDoc (p1={m1Out1.Text} | p2={m1Out2.Text})");
+
+        // PR #987 Nit #1: BigQuery verifier lexer MUST NOT open generic depth on `r.range < 5`, `(range < 5)`, or `SELECT range < 5, a >> 2`,
+        // so mutating right-shift `>>` into `> >` is strictly rejected while genuine nested `ARRAY<STRUCT<...>>` still verifies.
+        var bqAllClasses = new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: true);
+        var badShiftMember = SqlFormatVerifier.Verify(
+            "SELECT r.range < 5 OR a >> 2 FROM t;",
+            "SELECT r.range < 5 OR a > > 2 FROM t;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var badShiftParen = SqlFormatVerifier.Verify(
+            "SELECT (range < 5) OR a >> 2 FROM t;",
+            "SELECT (range < 5) OR a > > 2 FROM t;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var badShiftComma = SqlFormatVerifier.Verify(
+            "SELECT range < 5, a >> 2 FROM t;",
+            "SELECT range < 5, a > > 2 FROM t;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var badShiftTable = SqlFormatVerifier.Verify(
+            "SELECT table < 5, a >> 2 FROM t;",
+            "SELECT table < 5, a > > 2 FROM t;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var badShiftTableNoSpace = SqlFormatVerifier.Verify(
+            "SELECT table<5, a >> 2 FROM t;",
+            "SELECT table<5, a > > 2 FROM t;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var validTvfTableReturn = SqlFormatVerifier.Verify(
+            "CREATE TABLE FUNCTION ds.f() RETURNS TABLE<a INT64, b ARRAY<INT64>> AS SELECT 1, [2];",
+            "CREATE TABLE FUNCTION ds.f() RETURNS TABLE<a INT64, b ARRAY<INT64> > AS SELECT 1, [2];",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var validNestedGeneric = SqlFormatVerifier.Verify(
+            "SELECT CAST(x AS ARRAY<STRUCT<a NUMERIC(10, 2), b ARRAY<INT64>>>) FROM t;",
+            "SELECT CAST(x AS ARRAY<STRUCT<a NUMERIC(10, 2), b ARRAY<INT64> >>) FROM t;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var validDeclareGeneric = SqlFormatVerifier.Verify(
+            "DECLARE x ARRAY<STRUCT<a NUMERIC(10, 2), b INT64>>;",
+            "DECLARE x ARRAY<STRUCT<\n    a NUMERIC(10, 2),\n    b INT64\n>>;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var validDeclareGenericCollapse = SqlFormatVerifier.Verify(
+            "DECLARE x ARRAY<STRUCT<\n    a NUMERIC(10, 2),\n    b INT64\n>>;",
+            "DECLARE x ARRAY<STRUCT<a NUMERIC(10, 2), b INT64>>;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        check(!badShiftMember.Verified && !badShiftParen.Verified && !badShiftComma.Verified
+            && !badShiftTable.Verified && !badShiftTableNoSpace.Verified && validTvfTableReturn.Verified
+            && validNestedGeneric.Verified && validDeclareGeneric.Verified && validDeclareGenericCollapse.Verified,
+            $"PR987 Nit #1 / H4: BigQuery verifier rejects `>>` -> `> >` after `r.range < 5`, `(range < 5)`, `range < 5,`, and `table < 5,` while accepting `RETURNS TABLE<...>` and nested `ARRAY<STRUCT<a NUMERIC(10, 2), ...>>` (mem={badShiftMember.Verified}, paren={badShiftParen.Verified}, comma={badShiftComma.Verified}, tbl={badShiftTable.Verified}, tblNs={badShiftTableNoSpace.Verified}, tvf={validTvfTableReturn.Verified}, gen={validNestedGeneric.Verified}, decl={validDeclareGeneric.Verified}, collapse={validDeclareGenericCollapse.Verified})");
+
         // C5: Per-edit token-delta verification rejects tampering even when colAliasStyle declares ("a AS b", "b = a")
         var normClasses = new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: false);
         var swapEdit = new DeclaredTokenEdit("normalize", "colAliasStyle", "a AS b", "b = a");
@@ -1710,6 +1799,32 @@ internal static class SqlFormatCoreChecks
                 new DeclaredTokenEdit("rewrite", "injected", null, "= 1")
             ]);
         check(!r4M1.Verified, "Round 4 M1: Reversed-token smuggling `= 1` -> `1 =` after unshifted `b =` in same hunk is REJECTED");
+
+        // PR #987 Round 3 Should fix 4: Default SqlFormatService() registers AST formatters for BOTH T-SQL and BigQuery
+        var defaultAstService = new SqlFormatService();
+        var defaultTsqlRes = defaultAstService.Format(new FormatSqlArgs(
+            "select a, b from dbo.t where a = 1",
+            Dialect: Providers.SqlServer));
+        var defaultBqRes = defaultAstService.Format(new FormatSqlArgs(
+            "select a, b from ds.t where a = 1",
+            Dialect: Providers.BigQuery));
+        check(!defaultTsqlRes.Aborted && defaultTsqlRes.Report.Verified && defaultTsqlRes.Report.Idempotent
+            && !defaultTsqlRes.Report.InactiveRules.Any(r => r.Reason == "requiresDialectAst")
+            && defaultTsqlRes.FormattedSql.Contains('\n')
+            && !defaultBqRes.Aborted && defaultBqRes.Report.Verified && defaultBqRes.Report.Idempotent
+            && !defaultBqRes.Report.InactiveRules.Any(r => r.Reason == "requiresDialectAst")
+            && defaultBqRes.FormattedSql.Contains('\n'),
+            $"PR987 R3-SF4: Default SqlFormatService() resolves AST formatters for BOTH sqlserver and bigquery (tsql={defaultTsqlRes.AbortReason ?? "ok"}, bq={defaultBqRes.AbortReason ?? "ok"})");
+
+        // Stack Adv L1: Layout-OFF + T-SQL colAliasStyle='equalsLeft' + colAliasAs='always' never duplicates colAliasAs in inactiveRules
+        var l1NoDup = defaultAstService.Format(new FormatSqlArgs(
+            "SELECT a AS b FROM dbo.t;",
+            Dialect: Providers.SqlServer,
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { colAliasStyle = "equalsLeft", colAliasAs = "always" }, WireJson)));
+        var colAliasAsEntries = l1NoDup.Report.InactiveRules.Count(r => r.Rule == "colAliasAs");
+        check(!l1NoDup.Aborted && colAliasAsEntries == 1,
+            $"Stack-Adv-L1: colAliasAs appears once (not duplicated) in report.inactiveRules under Layout-OFF + equalsLeft (count={colAliasAsEntries})");
     }
 
     private sealed class SecondPassParseErrorFormatter(SqlFormatDialect dialect) : ISqlDialectFormatter

@@ -1,6 +1,16 @@
 namespace Varia.Backend.Language.Formatting;
 
 /// <summary>
+/// Tracks T-SQL <c>SET QUOTED_IDENTIFIER</c> state across batches and range boundaries.
+/// </summary>
+internal enum QuotedIdentifierState
+{
+    On,
+    Off,
+    Unknown
+}
+
+/// <summary>
 /// Optional catalog table metadata supplied by a connected session (or test fixture) to
 /// metadata-backed Rewrite rules (<c>qualifyColumns</c>, <c>autoGenAliases</c>,
 /// <c>qualifyDefaultSchema</c>, <c>identCase</c>).
@@ -10,13 +20,6 @@ internal sealed record SqlFormatCatalogTable(
     string Name,
     IReadOnlyList<string> Columns,
     bool ColumnsComplete = true);
-
-internal enum QuotedIdentifierState
-{
-    On,
-    Off,
-    Unknown
-}
 
 internal sealed record SqlFormatCatalogMetadata(
     string DefaultSchema,
@@ -89,7 +92,9 @@ internal sealed record DialectFormatOutput(
     IReadOnlyList<string> AmbiguousColumns,
     bool HadParseErrors,
     string? ParseErrorMessage = null,
-    IReadOnlyList<FormatSqlInactiveRule>? InactiveRules = null);
+    IReadOnlyList<FormatSqlInactiveRule>? InactiveRules = null,
+    bool Aborted = false,
+    string? AbortReason = null);
 
 /// <summary>
 /// Extension seam for Wave 3 dialect AST/Doc-IR formatters (<c>TsqlFormatter</c> in QOL-07b
@@ -97,7 +102,15 @@ internal sealed record DialectFormatOutput(
 /// </summary>
 internal interface ISqlDialectFormatter
 {
+    private static readonly IReadOnlySet<string> EmptyRuleSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
     SqlFormatDialect Dialect { get; }
+
+    /// <summary>When true, <see cref="SqlFormatService"/> also delegates Layout-OFF calls to this formatter for AST-accurate in-place Casing/Normalize without modifying whitespace.</summary>
+    bool SupportsLayoutOff => false;
+
+    /// <summary>Optional rule keys not supported by this dialect formatter (reported honestly as <c>unsupportedDialect</c> when active).</summary>
+    IReadOnlySet<string> UnsupportedRules => EmptyRuleSet;
 
     DialectFormatOutput Format(
         string maskedSql,

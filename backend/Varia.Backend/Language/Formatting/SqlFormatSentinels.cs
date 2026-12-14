@@ -60,6 +60,7 @@ internal static class SqlFormatSentinels
         var line = 1;
         var atLineStart = startsAtLineStart;
         var seenCode = startsAfterCode;
+        var seenSqlCode = startsAfterCode;
         var iter = 0;
 
         string AddEntry(string kind, string original, int startLine, int endLine, int origStart, int origEnd, bool isCommentWrapped, bool isBlockWrapped, bool isProtected)
@@ -147,12 +148,17 @@ internal static class SqlFormatSentinels
                     var original = sql[i..end];
                     var spanLines = CountNewlines(original);
                     var kind = kindChar == '#' ? "JC" : kindChar == '%' ? "JB" : "JE";
-                    var isBlock = kindChar is '#' or '%';
+                    var isStandalonePreamble = kindChar == '{'
+                        && atLineStart
+                        && !seenSqlCode
+                        && IsFollowedOnlyByRestOfLineTrivia(sql, end, dialect);
+                    var isBlock = kindChar is '#' or '%' || isStandalonePreamble;
                     sb.Append(AddEntry(kind, original, line, line + spanLines, i, end, isCommentWrapped: false, isBlockWrapped: isBlock, isProtected: true));
                     line += spanLines;
                     i = end;
                     atLineStart = false;
                     seenCode = true;
+                    if (!isBlock) seenSqlCode = true;
                     continue;
                 }
             }
@@ -169,6 +175,7 @@ internal static class SqlFormatSentinels
                     i = end;
                     atLineStart = false;
                     seenCode = true;
+                    seenSqlCode = true;
                     continue;
                 }
             }
@@ -187,6 +194,7 @@ internal static class SqlFormatSentinels
                     i = end;
                     atLineStart = false;
                     seenCode = true;
+                    seenSqlCode = true;
                     continue;
                 }
             }
@@ -300,6 +308,7 @@ internal static class SqlFormatSentinels
                 i = literalEnd;
                 atLineStart = false;
                 seenCode = true;
+                seenSqlCode = true;
                 continue;
             }
 
@@ -307,6 +316,7 @@ internal static class SqlFormatSentinels
             i++;
             atLineStart = false;
             seenCode = true;
+            seenSqlCode = ch != ';';
         }
 
         SqlFormatMetrics.AddWork(iter);
@@ -443,6 +453,17 @@ internal static class SqlFormatSentinels
         SqlFormatMetrics.AddWork(iter + entries.Count);
         var missingCount = (entries.Count - foundCount) + invalidCount;
         return new SentinelRestoreResult(sb.ToString(), AllRestored: missingCount == 0, MissingCount: missingCount);
+    }
+
+    private static bool IsFollowedOnlyByRestOfLineTrivia(string sql, int pos, SqlFormatDialect dialect)
+    {
+        var p = pos;
+        while (p < sql.Length && sql[p] is ' ' or '\t') p++;
+        if (p >= sql.Length) return true;
+        if (sql[p] is '\r' or '\n') return true;
+        if (sql[p] == '-' && p + 1 < sql.Length && sql[p + 1] == '-') return true;
+        if (dialect == SqlFormatDialect.BigQuery && sql[p] == '#') return true;
+        return false;
     }
 
     private static string ChooseCollisionFreePrefix(string sql)

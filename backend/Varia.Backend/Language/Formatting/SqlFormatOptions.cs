@@ -744,6 +744,30 @@ internal static class SqlFormatOptionsParser
             }
             AddLayout("trailCommentGap", options.TrailCommentGap != 2);
             AddLayout("commentWrapAtWidth", options.CommentWrapAtWidth);
+
+            // Structural Normalize / Rewrite rules that require the AST layout pass (skipped by Layout-OFF in-place mode)
+            if (classes.Normalize)
+            {
+                AddLayout("colAliasAs", options.ColAliasAs != "preserve" && !(options.Dialect == SqlFormatDialect.Tsql && options.ColAliasStyle == "equalsLeft"));
+                AddLayout("tableAliasAs", options.TableAliasAs != "preserve");
+                AddLayout("joinInner", options.JoinInner != "preserve");
+                AddLayout("joinOuter", options.JoinOuter != "preserve");
+                AddLayout("explicitAsc", options.ExplicitAsc != "preserve");
+                var semicolonsUnsupported = (options.Dialect == SqlFormatDialect.Tsql && options.Semicolons == "finalOptional")
+                    || (options.Dialect == SqlFormatDialect.BigQuery && options.Semicolons == "onlyWhereRequired");
+                AddLayout("semicolons", options.Semicolons != "preserve" && !semicolonsUnsupported);
+                if (options.Dialect == SqlFormatDialect.BigQuery)
+                    AddLayout("bqTrailingComma", options.BqTrailingComma != "preserve");
+            }
+            if (classes.Rewrite)
+            {
+                var whereUnsupported = options.Dialect == SqlFormatDialect.Tsql && options.WhereAnchor == "TRUE";
+                var havingUnsupported = options.Dialect == SqlFormatDialect.Tsql && options.HavingAnchor == "TRUE";
+                AddLayout("whereAnchor", options.WhereAnchor != "preserve" && !whereUnsupported);
+                AddLayout("havingAnchor", options.HavingAnchor != "preserve" && !havingUnsupported);
+                if (options.Dialect == SqlFormatDialect.BigQuery)
+                    AddLayout("qualifyAnchor", options.QualifyAnchor != "preserve");
+            }
         }
 
         if (classes.Rewrite && !hasMetadata)

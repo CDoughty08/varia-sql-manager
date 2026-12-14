@@ -59,6 +59,8 @@ internal static class SqlFormatLexer
         var line = 1;
         var col = 1;
         var iter = 0;
+        var genericStack = new List<(int ParenDepth, bool AllowsComma)>();
+        var parenDepth = 0;
 
         while (i < sql.Length)
         {
@@ -94,6 +96,20 @@ internal static class SqlFormatLexer
                 while (i < sql.Length && sql[i] is not ('\r' or '\n') && (sql[i] is ' ' or '\t' or '\v' or '\f' || char.IsWhiteSpace(sql[i]))) { i++; col++; }
                 tokens.Add(new SqlFormatToken(SqlTokenKind.Whitespace, sql[start..i], start, i - start, startLine, startCol));
                 continue;
+            }
+
+            // 2b. Jinja template comments (`{# ... #}`): lex as a single block comment BEFORE the
+            // BigQuery `#` line-comment rule so inline `{# note #} from t` never swallows trailing SQL.
+            if (ch == '{' && i + 1 < sql.Length && sql[i + 1] == '#')
+            {
+                var closeIdx = sql.IndexOf("#}", i + 2, StringComparison.Ordinal);
+                if (closeIdx >= 0)
+                {
+                    var end = closeIdx + 2;
+                    while (i < end) Advance(sql, ref i, ref line, ref col);
+                    tokens.Add(new SqlFormatToken(SqlTokenKind.BlockComment, sql[start..i], start, i - start, startLine, startCol));
+                    continue;
+                }
             }
 
             // 3. Line comments (`--` both dialects; `#` BigQuery only)
@@ -274,7 +290,8 @@ internal static class SqlFormatLexer
             {
                 var two = sql.Substring(i, 2);
                 var isMultiOp = two is "<>" or "!=" or "<=" or ">=" or "||" or "::" or "|>" or "=>"
-                    or "+=" or "-=" or "*=" or "/=" or "%=" or "&=" or "|=" or "^=" or "<<" or ">>" or "!<" or "!>";
+                    or "+=" or "-=" or "*=" or "/=" or "%=" or "&=" or "|=" or "^=" or "<<" or "!<" or "!>"
+                    || (two == ">>" && (dialect != SqlFormatDialect.BigQuery || genericStack.Count == 0));
                 if (isMultiOp)
                 {
                     i += 2; col += 2;
@@ -286,12 +303,49 @@ internal static class SqlFormatLexer
             // 10. Single-character punctuation vs operators
             if (ch is '(' or ')' or ',' or ';' or '.' or ':' or '{' or '}' or '[' or ']')
             {
+                if (dialect == SqlFormatDialect.BigQuery)
+                {
+                    if (ch == ';')
+                    {
+                        genericStack.Clear();
+                        parenDepth = 0;
+                    }
+                    else if (ch == '(')
+                    {
+                        parenDepth++;
+                    }
+                    else if (ch == ')')
+                    {
+                        if (parenDepth > 0)
+                        {
+                            parenDepth--;
+                            while (genericStack.Count > 0 && genericStack[^1].ParenDepth > parenDepth)
+                                genericStack.RemoveAt(genericStack.Count - 1);
+                        }
+                        else
+                        {
+                            genericStack.Clear();
+                        }
+                    }
+                    else if (ch == ',')
+                    {
+                        while (genericStack.Count > 0 && genericStack[^1].ParenDepth == parenDepth && !genericStack[^1].AllowsComma)
+                            genericStack.RemoveAt(genericStack.Count - 1);
+                    }
+                }
                 i++; col++;
                 tokens.Add(new SqlFormatToken(SqlTokenKind.Punctuation, ch.ToString(), start, 1, startLine, startCol));
                 continue;
             }
             if (ch is '=' or '<' or '>' or '+' or '-' or '*' or '/' or '%' or '&' or '|' or '^' or '~' or '!' or '?')
             {
+                if (dialect == SqlFormatDialect.BigQuery)
+                {
+                    if (ch == '<' && IsPrecededByBqGenericType(tokens, out var allowsComma))
+                        genericStack.Add((parenDepth, allowsComma));
+                    else if (ch == '>' && genericStack.Count > 0)
+                        genericStack.RemoveAt(genericStack.Count - 1);
+                }
                 i++; col++;
                 tokens.Add(new SqlFormatToken(SqlTokenKind.Operator, ch.ToString(), start, 1, startLine, startCol));
                 continue;
@@ -303,6 +357,68 @@ internal static class SqlFormatLexer
 
         SqlFormatMetrics.AddWork(iter);
         return tokens;
+    }
+
+    private static readonly HashSet<string> BqNonTypePrevKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "WHERE", "AND", "OR", "NOT", "ON", "HAVING", "QUALIFY", "WHEN", "THEN", "ELSE",
+        "CASE", "SET", "VALUES", "DISTINCT", "ALL", "FROM", "JOIN", "BY", "LIMIT", "OFFSET", "RETURN"
+    };
+
+    private static bool IsPrecededByBqGenericType(List<SqlFormatToken> tokens, out bool allowsComma)
+    {
+        allowsComma = false;
+        var sawTrivia = false;
+        for (var k = tokens.Count - 1; k >= 0; k--)
+        {
+            var kind = tokens[k].Kind;
+            if (kind is SqlTokenKind.Whitespace or SqlTokenKind.Newline or SqlTokenKind.LineComment or SqlTokenKind.BlockComment)
+            {
+                sawTrivia = true;
+                continue;
+            }
+            if (kind != SqlTokenKind.Word) return false;
+            var t = tokens[k].Text;
+            var isArrayOrRange = t.Equals("ARRAY", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("RANGE", StringComparison.OrdinalIgnoreCase);
+            var isStruct = t.Equals("STRUCT", StringComparison.OrdinalIgnoreCase);
+            var isTable = t.Equals("TABLE", StringComparison.OrdinalIgnoreCase);
+            if (!isArrayOrRange && !isStruct && !isTable) return false;
+
+            // Member access (`r.range < 5`, `t.array < 1`) is a column comparison, never a generic type!
+            SqlFormatToken? prevNonTrivia = null;
+            for (var p = k - 1; p >= 0; p--)
+            {
+                var pKind = tokens[p].Kind;
+                if (pKind is SqlTokenKind.Whitespace or SqlTokenKind.Newline or SqlTokenKind.LineComment or SqlTokenKind.BlockComment)
+                    continue;
+                prevNonTrivia = tokens[p];
+                break;
+            }
+
+            if (prevNonTrivia is { Kind: SqlTokenKind.Punctuation, Text: "." })
+                return false;
+
+            // TABLE is not reserved in GoogleSQL (`SELECT table < 5, a >> 2 FROM t` is a column comparison):
+            // only open a TABLE<...> generic frame in type position (`RETURNS TABLE<...>`, or `param TABLE<...>`
+            // with no whitespace before `<` and preceded by a non-clause identifier).
+            if (isTable)
+            {
+                var isReturnsTable = prevNonTrivia is { Kind: SqlTokenKind.Word } pt
+                    && pt.Text.Equals("RETURNS", StringComparison.OrdinalIgnoreCase);
+                if (!isReturnsTable)
+                {
+                    if (sawTrivia) return false;
+                    if (prevNonTrivia is not { Kind: SqlTokenKind.Word } prevWord
+                        || BqNonTypePrevKeywords.Contains(prevWord.Text))
+                        return false;
+                }
+            }
+
+            allowsComma = isStruct || isTable;
+            return true;
+        }
+        return false;
     }
 
     private static int DetectBqStringPrefix(string sql, int i)
@@ -528,26 +644,55 @@ internal static class SqlFormatVerifier
         // 5. Normalize and/or Rewrite enabled:
         //    5a. Partition declared edits into comment edits vs code edits and extract ordered per-edit diff hunks.
         var commentEdits = new List<DeclaredTokenEdit>();
-        var declaredSubHunks = new List<DeclaredSubHunk>();
+        var declaredSubHunks = new List<DeclaredSubHunk>(edits.Count);
         var nextGroupId = 0;
         var hasDeclaredStringEdit = false;
         var structuralInsertDeleteCount = 0;
         var editsContainNewline = false;
+        Dictionary<string, (List<SqlFormatToken> Parts, List<SqlFormatToken> CodeParts, bool AllComments, bool HasString)>? editTokenCache =
+            edits.Count > 16 ? new Dictionary<string, (List<SqlFormatToken>, List<SqlFormatToken>, bool, bool)>(Math.Min(edits.Count, 256), StringComparer.Ordinal) : null;
+        var emptyTokenList = new List<SqlFormatToken>(0);
 
-        foreach (var edit in edits)
+        (List<SqlFormatToken> Parts, List<SqlFormatToken> CodeParts, bool AllComments, bool HasString) TokenizeEditFragment(string? text)
         {
-            var origParts = string.IsNullOrEmpty(edit.OriginalText)
-                ? []
-                : SqlFormatLexer.Tokenize(edit.OriginalText, dialect, cancellationToken).Where(t => !t.IsTrivia).ToList();
-            var newParts = string.IsNullOrEmpty(edit.NewText)
-                ? []
-                : SqlFormatLexer.Tokenize(edit.NewText, dialect, cancellationToken).Where(t => !t.IsTrivia).ToList();
+            if (string.IsNullOrEmpty(text)) return (emptyTokenList, emptyTokenList, false, false);
+            if (editTokenCache is not null && editTokenCache.TryGetValue(text, out var cached))
+                return cached;
+
+            var raw = SqlFormatLexer.Tokenize(text, dialect, cancellationToken);
+            var parts = new List<SqlFormatToken>(raw.Count);
+            var codeParts = new List<SqlFormatToken>(raw.Count);
+            var allComments = true;
+            var hasString = false;
+            for (var tIdx = 0; tIdx < raw.Count; tIdx++)
+            {
+                var tok = raw[tIdx];
+                if (tok.IsTrivia) continue;
+                parts.Add(tok);
+                if (!tok.IsComment)
+                {
+                    allComments = false;
+                    codeParts.Add(tok);
+                    if (tok.Kind == SqlTokenKind.StringLiteral) hasString = true;
+                }
+            }
+            var entry = (parts, codeParts, parts.Count > 0 && allComments, hasString);
+            if (editTokenCache is not null && editTokenCache.Count < 4096)
+                editTokenCache[text] = entry;
+            return entry;
+        }
+
+        for (var eIdx = 0; eIdx < edits.Count; eIdx++)
+        {
+            if ((eIdx & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var edit = edits[eIdx];
+            var (origParts, origCodeParts, origAllComments, origHasString) = TokenizeEditFragment(edit.OriginalText);
+            var (newParts, newCodeParts, newAllComments, newHasString) = TokenizeEditFragment(edit.NewText);
 
             if ((edit.OriginalText?.Contains('\n') ?? false) || (edit.NewText?.Contains('\n') ?? false))
                 editsContainNewline = true;
 
-            var isCommentEdit = (origParts.Count > 0 && origParts.All(t => t.IsComment))
-                || (newParts.Count > 0 && newParts.All(t => t.IsComment));
+            var isCommentEdit = origAllComments || newAllComments;
 
             if (isCommentEdit)
             {
@@ -556,23 +701,26 @@ internal static class SqlFormatVerifier
             }
             else
             {
-                // Strip interior comments from span edits (e.g. `SELECT a /* note */ AS b` -> `b = a /* note */`)
-                // because comments are verified independently in step 5c and must never pollute code-token hunks.
-                var origCodeParts = origParts.Where(t => !t.IsComment).ToList();
-                var newCodeParts = newParts.Where(t => !t.IsComment).ToList();
-
                 if (origCodeParts.Count == 0 && newCodeParts.Count == 0)
                     continue;
 
                 if (origCodeParts.Count == 0)
                 {
-                    if (newCodeParts.Any(t => t.Kind == SqlTokenKind.StringLiteral)) hasDeclaredStringEdit = true;
+                    if (newHasString) hasDeclaredStringEdit = true;
                     declaredSubHunks.Add(new DeclaredSubHunk(nextGroupId++, 0, 0, [], newCodeParts));
                 }
                 else if (newCodeParts.Count == 0)
                 {
-                    if (origCodeParts.Any(t => t.Kind == SqlTokenKind.StringLiteral)) hasDeclaredStringEdit = true;
+                    if (origHasString) hasDeclaredStringEdit = true;
                     declaredSubHunks.Add(new DeclaredSubHunk(nextGroupId++, 0, 0, origCodeParts, []));
+                }
+                else if (origCodeParts.Count == 1 && newCodeParts.Count == 1)
+                {
+                    if (!SingleTokenMatches(origCodeParts[0], newCodeParts[0], classes.Casing))
+                    {
+                        if (origHasString || newHasString) hasDeclaredStringEdit = true;
+                        declaredSubHunks.Add(new DeclaredSubHunk(nextGroupId++, 0, 1, origCodeParts, newCodeParts));
+                    }
                 }
                 else
                 {
@@ -628,29 +776,47 @@ internal static class SqlFormatVerifier
             }
         }
 
+        //    5c-5e. Single-pass partition of origTokens and fmtTokens into comments, string literals, and code tokens.
+        var origComments = new List<string>();
+        var fmtComments = new List<string>();
+        var origStrings = new List<string>();
+        var fmtStrings = new List<string>();
+        var origCode = new List<SqlFormatToken>(origTokens.Count);
+        var fmtCode = new List<SqlFormatToken>(fmtTokens.Count);
+
+        for (var k = 0; k < origTokens.Count; k++)
+        {
+            if ((k & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var tok = origTokens[k];
+            if (tok.IsTrivia) continue;
+            if (tok.IsComment) { origComments.Add(tok.Text); continue; }
+            if (!hasDeclaredStringEdit && tok.Kind == SqlTokenKind.StringLiteral) origStrings.Add(tok.Text);
+            origCode.Add(tok);
+        }
+        for (var k = 0; k < fmtTokens.Count; k++)
+        {
+            if ((k & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var tok = fmtTokens[k];
+            if (tok.IsTrivia) continue;
+            if (tok.IsComment) { fmtComments.Add(tok.Text); continue; }
+            if (!hasDeclaredStringEdit && tok.Kind == SqlTokenKind.StringLiteral) fmtStrings.Add(tok.Text);
+            fmtCode.Add(tok);
+        }
+
         //    5c. Verify comment tokens against exact declared comment edits (handles comment movement cleanly!).
-        var origComments = origTokens.Where(t => t.IsComment).Select(t => t.Text).ToList();
-        var fmtComments = fmtTokens.Where(t => t.IsComment).Select(t => t.Text).ToList();
         if (!VerifyCommentsWithDeclaredEdits(origComments, fmtComments, commentEdits, out var commentError))
         {
             return new SqlVerificationResult(false, true, commentError, ZeroCounts);
         }
 
         //    5d. Protect string literals unless explicitly declared in code edits.
-        if (!hasDeclaredStringEdit)
+        if (!hasDeclaredStringEdit && !origStrings.SequenceEqual(fmtStrings, StringComparer.Ordinal))
         {
-            var origStrings = origTokens.Where(t => t.Kind == SqlTokenKind.StringLiteral).Select(t => t.Text).ToList();
-            var fmtStrings = fmtTokens.Where(t => t.Kind == SqlTokenKind.StringLiteral).Select(t => t.Text).ToList();
-            if (!origStrings.SequenceEqual(fmtStrings, StringComparer.Ordinal))
-            {
-                return new SqlVerificationResult(false, true, "Formatting unexpectedly modified a string literal.", ZeroCounts);
-            }
+            return new SqlVerificationResult(false, true, "Formatting unexpectedly modified a string literal.", ZeroCounts);
         }
 
         //    5e. Anchor-resyncing diff over code tokens (`!IsTrivia && !IsComment`) matched against ordered contiguous
         //        declared diff hunks (preserving token order, hunk adjacency, and multi-hunk group locality).
-        var origCode = origTokens.Where(t => !t.IsTrivia && !t.IsComment).ToList();
-        var fmtCode = fmtTokens.Where(t => !t.IsTrivia && !t.IsComment).ToList();
         var (casingCount, actualHunks) = DiffCodeTokensToHunks(origCode, fmtCode, classes.Casing, cancellationToken);
 
         if (!HunksMatchDeclaredEdits(origCode, fmtCode, actualHunks, declaredSubHunks, nextGroupId, classes.Casing, cancellationToken))
@@ -770,8 +936,12 @@ internal static class SqlFormatVerifier
         CodeDiffHunk? openHunk = null;
         var i = 0;
         var j = 0;
+        var origEnd = orig.Count;
+        var fmtEnd = fmt.Count;
         var iter = 0;
         int[,]? dp = null;
+        Dictionary<(SqlTokenKind Kind, string Key), List<int>>? origPositions = null;
+        Dictionary<(SqlTokenKind Kind, string Key), List<int>>? fmtPositions = null;
 
         void AddRemoved(int origIdx, int fmtIdx)
         {
@@ -793,7 +963,47 @@ internal static class SqlFormatVerifier
             openHunk.Inserted.Add(fmt[fmtIdx]);
         }
 
-        while (i < orig.Count && j < fmt.Count)
+        // O(N) common-prefix and common-suffix stripping resolves single-site large deletions/insertions
+        // (e.g. 40..5,000 stacked WHERE anchors even when trailing expressions contain `AND` or `=`) directly!
+        while (i < origEnd && j < fmtEnd && SingleTokenMatches(orig[i], fmt[j], allowCaseDiff))
+        {
+            if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (!string.Equals(orig[i].Text, fmt[j].Text, StringComparison.Ordinal)) casing++;
+            i++;
+            j++;
+        }
+
+        // Strip a single trailing inserted or removed `;` (e.g. semicolons=always / finalOptional) before common-suffix
+        // stripping ONLY when the immediately preceding token matches the other side's tail (so removing `END` after
+        // an existing `;` like `BEGIN SET @x = 1; END` -> `SET @x = 1;` does not misclassify the existing `;` as inserted).
+        var trailingSemiInsertedIdx = -1;
+        var trailingSemiRemovedIdx = -1;
+        if (fmtEnd - 1 > j && origEnd > i
+            && fmt[fmtEnd - 1] is { Kind: SqlTokenKind.Punctuation, Text: ";" }
+            && orig[origEnd - 1] is not { Kind: SqlTokenKind.Punctuation, Text: ";" }
+            && SingleTokenMatches(orig[origEnd - 1], fmt[fmtEnd - 2], allowCaseDiff))
+        {
+            trailingSemiInsertedIdx = --fmtEnd;
+        }
+        else if (origEnd - 1 > i && fmtEnd > j
+            && orig[origEnd - 1] is { Kind: SqlTokenKind.Punctuation, Text: ";" }
+            && fmt[fmtEnd - 1] is not { Kind: SqlTokenKind.Punctuation, Text: ";" }
+            && SingleTokenMatches(orig[origEnd - 2], fmt[fmtEnd - 1], allowCaseDiff))
+        {
+            trailingSemiRemovedIdx = --origEnd;
+        }
+
+        var suffixMatched = 0;
+        while (origEnd > i && fmtEnd > j && SingleTokenMatches(orig[origEnd - 1], fmt[fmtEnd - 1], allowCaseDiff))
+        {
+            if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (!string.Equals(orig[origEnd - 1].Text, fmt[fmtEnd - 1].Text, StringComparison.Ordinal)) casing++;
+            origEnd--;
+            fmtEnd--;
+            suffixMatched++;
+        }
+
+        while (i < origEnd && j < fmtEnd)
         {
             if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
 
@@ -807,28 +1017,28 @@ internal static class SqlFormatVerifier
             }
 
             // O(1) resync probes for common 1-2 token insertions/deletions and 1-to-1 / 3-to-1 replacements
-            // (e.g. `;`, `AS`, `WITH`, `o`, `o.`, `!=` -> `<>`, `Orders` -> `o`, `dbo.Orders` -> `o`)
-            // requiring a 2-token contiguous sync (or exact EOF) so we never run the 64x64 LCS DP window on routine edits.
-            if (StrongSyncAt(orig, fmt, i, j + 1, allowCaseDiff))
+            // (e.g. `;`, `,`, `AS`, `WITH`, `o`, `o.`, `!=` -> `<>`, `'a'` -> `"a"`, `Orders` -> `o`, `dbo.Orders` -> `o`)
+            // requiring a 2-token contiguous sync (or exact slice end) so we never run the 64x64 LCS DP window on routine edits.
+            if (StrongSyncAt(orig, origEnd, fmt, fmtEnd, i, j + 1, allowCaseDiff))
             {
                 AddInserted(i, j);
                 j++;
                 continue;
             }
-            if (j + 2 <= fmt.Count && StrongSyncAt(orig, fmt, i, j + 2, allowCaseDiff))
+            if (j + 2 <= fmtEnd && StrongSyncAt(orig, origEnd, fmt, fmtEnd, i, j + 2, allowCaseDiff))
             {
                 AddInserted(i, j);
                 AddInserted(i, j + 1);
                 j += 2;
                 continue;
             }
-            if (StrongSyncAt(orig, fmt, i + 1, j, allowCaseDiff))
+            if (StrongSyncAt(orig, origEnd, fmt, fmtEnd, i + 1, j, allowCaseDiff))
             {
                 AddRemoved(i, j);
                 i++;
                 continue;
             }
-            if (IsSingleTokenReplacementPair(orig[i], fmt[j]) && StrongSyncAt(orig, fmt, i + 1, j + 1, allowCaseDiff))
+            if (IsSingleTokenReplacementPair(orig[i], fmt[j]) && StrongSyncAt(orig, origEnd, fmt, fmtEnd, i + 1, j + 1, allowCaseDiff))
             {
                 AddRemoved(i, j);
                 AddInserted(i, j);
@@ -836,16 +1046,16 @@ internal static class SqlFormatVerifier
                 j++;
                 continue;
             }
-            if (i + 2 <= orig.Count && StrongSyncAt(orig, fmt, i + 2, j, allowCaseDiff))
+            if (i + 2 <= origEnd && StrongSyncAt(orig, origEnd, fmt, fmtEnd, i + 2, j, allowCaseDiff))
             {
                 AddRemoved(i, j);
                 AddRemoved(i + 1, j);
                 i += 2;
                 continue;
             }
-            if (i + 3 <= orig.Count
+            if (i + 3 <= origEnd
                 && IsThreeToOneQualifiedReplacement(orig, i, fmt[j])
-                && StrongSyncAt(orig, fmt, i + 3, j + 1, allowCaseDiff))
+                && StrongSyncAt(orig, origEnd, fmt, fmtEnd, i + 3, j + 1, allowCaseDiff))
             {
                 AddRemoved(i, j);
                 AddRemoved(i + 1, j);
@@ -857,8 +1067,8 @@ internal static class SqlFormatVerifier
             }
 
             // Compute exact LCS over bounded lookahead window [i..i+m) x [j..j+n) using a single reused DP buffer.
-            var m = Math.Min(ResyncLookahead, orig.Count - i);
-            var n = Math.Min(ResyncLookahead, fmt.Count - j);
+            var m = Math.Min(ResyncLookahead, origEnd - i);
+            var n = Math.Min(ResyncLookahead, fmtEnd - j);
             dp ??= new int[ResyncLookahead + 1, ResyncLookahead + 1];
             for (var b = 0; b <= n; b++) dp[m, b] = 0;
             for (var a = 0; a < m; a++) dp[a, n] = 0;
@@ -874,14 +1084,85 @@ internal static class SqlFormatVerifier
                 }
             }
 
-            if (dp[0, 0] == 0)
+            var largeSkewWeakMatch = Math.Abs((origEnd - i) - (fmtEnd - j)) > ResyncLookahead / 2
+                && dp[0, 0] < Math.Max(2, Math.Min(m, n) / 4);
+
+            if (dp[0, 0] == 0 || largeSkewWeakMatch)
             {
-                // No common token inside the window: skip the whole window instead of one token per DP.
-                for (var a = 0; a < m; a++) AddRemoved(i + a, j);
-                for (var b = 0; b < n; b++) AddInserted(i + m, j + b);
-                i += m;
-                j += n;
-                continue;
+                // Large contiguous deletion or insertion (> ResyncLookahead tokens, e.g. stripping 40..5000 stacked
+                // WHERE anchors even when a trailing `AND`/`=` accidentally matches once inside the 64-token window):
+                // lazily index token positions once in O(N) and find the nearest resync anchor in O(log N)!
+                if (i + m < origEnd || j + n < fmtEnd)
+                {
+                    origPositions ??= BuildTokenPositionIndex(orig, allowCaseDiff, cancellationToken);
+                    fmtPositions ??= BuildTokenPositionIndex(fmt, allowCaseDiff, cancellationToken);
+
+                    var requirePairMatch = dp[0, 0] > 0;
+                    var bestCost = int.MaxValue;
+                    var bestK = -1;
+                    var bestL = -1;
+
+                    if (i + m < origEnd)
+                    {
+                        for (var b = 0; b < n; b++)
+                        {
+                            var k = FindNextAnchorPosition(origPositions, orig, origEnd, fmt, fmtEnd, j + b, i + m, allowCaseDiff, requirePairMatch);
+                            if (k >= 0)
+                            {
+                                var cost = (k - i) + b;
+                                if (cost < bestCost)
+                                {
+                                    bestCost = cost;
+                                    bestK = k;
+                                    bestL = j + b;
+                                }
+                            }
+                        }
+                    }
+
+                    if (j + n < fmtEnd)
+                    {
+                        for (var a = 0; a < m; a++)
+                        {
+                            var l = FindNextAnchorPosition(fmtPositions, fmt, fmtEnd, orig, origEnd, i + a, j + n, allowCaseDiff, requirePairMatch);
+                            if (l >= 0)
+                            {
+                                var cost = a + (l - j);
+                                if (cost < bestCost)
+                                {
+                                    bestCost = cost;
+                                    bestK = i + a;
+                                    bestL = l;
+                                }
+                            }
+                        }
+                    }
+
+                    if (bestK >= 0 && bestL >= 0)
+                    {
+                        while (i < bestK)
+                        {
+                            if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+                            AddRemoved(i++, j);
+                        }
+                        while (j < bestL)
+                        {
+                            if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+                            AddInserted(i, j++);
+                        }
+                        continue;
+                    }
+                }
+
+                if (dp[0, 0] == 0)
+                {
+                    // No common token inside the window or further ahead: skip the whole window instead of one token per DP.
+                    for (var a = 0; a < m; a++) AddRemoved(i + a, j);
+                    for (var b = 0; b < n; b++) AddInserted(i + m, j + b);
+                    i += m;
+                    j += n;
+                    continue;
+                }
             }
 
             // Follow optimal LCS traceback until we hit the first matching anchor token (and consume it).
@@ -936,9 +1217,65 @@ internal static class SqlFormatVerifier
         }
 
         SqlFormatMetrics.AddWork(iter);
-        while (i < orig.Count) AddRemoved(i++, j);
-        while (j < fmt.Count) AddInserted(i, j++);
+        while (i < origEnd) AddRemoved(i++, j);
+        while (j < fmtEnd) AddInserted(i, j++);
+        if (suffixMatched > 0) openHunk = null;
+        if (trailingSemiInsertedIdx >= 0) AddInserted(orig.Count, trailingSemiInsertedIdx);
+        else if (trailingSemiRemovedIdx >= 0) AddRemoved(trailingSemiRemovedIdx, fmt.Count);
         return (casing, hunks);
+    }
+
+    private static Dictionary<(SqlTokenKind Kind, string Key), List<int>> BuildTokenPositionIndex(
+        List<SqlFormatToken> tokens,
+        bool allowCaseDiff,
+        CancellationToken cancellationToken)
+    {
+        var map = new Dictionary<(SqlTokenKind Kind, string Key), List<int>>(Math.Min(tokens.Count, 4096));
+        for (var idx = 0; idx < tokens.Count; idx++)
+        {
+            if ((idx & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var tok = tokens[idx];
+            var key = (tok.Kind, allowCaseDiff && IsCaseable(tok.Kind) ? tok.Text.ToUpperInvariant() : tok.Text);
+            if (!map.TryGetValue(key, out var list))
+            {
+                list = new List<int>(2);
+                map[key] = list;
+            }
+            list.Add(idx);
+        }
+        return map;
+    }
+
+    private static int FindNextAnchorPosition(
+        Dictionary<(SqlTokenKind Kind, string Key), List<int>> targetIndex,
+        List<SqlFormatToken> target,
+        int targetEnd,
+        List<SqlFormatToken> probe,
+        int probeEnd,
+        int probeIdx,
+        int minTargetPos,
+        bool allowCaseDiff,
+        bool requirePairMatch)
+    {
+        var tok = probe[probeIdx];
+        var key = (tok.Kind, allowCaseDiff && IsCaseable(tok.Kind) ? tok.Text.ToUpperInvariant() : tok.Text);
+        if (!targetIndex.TryGetValue(key, out var positions)) return -1;
+        var posIdx = positions.BinarySearch(minTargetPos);
+        if (posIdx < 0) posIdx = ~posIdx;
+        if (!requirePairMatch || probeIdx + 1 >= probeEnd)
+            return posIdx < positions.Count && positions[posIdx] < targetEnd ? positions[posIdx] : -1;
+
+        var nextProbe = probe[probeIdx + 1];
+        // Check a bounded number of candidate occurrences for a 2-token match so O(1) lookup stays strictly linear overall
+        var limit = Math.Min(positions.Count, posIdx + 8);
+        for (var p = posIdx; p < limit; p++)
+        {
+            var candidate = positions[p];
+            if (candidate >= targetEnd) break;
+            if (candidate + 1 < targetEnd && SingleTokenMatches(target[candidate + 1], nextProbe, allowCaseDiff))
+                return candidate;
+        }
+        return -1;
     }
 
     private static bool IsIdentToken(SqlFormatToken tok) =>
@@ -946,6 +1283,7 @@ internal static class SqlFormatVerifier
 
     private static bool IsSingleTokenReplacementPair(SqlFormatToken a, SqlFormatToken b) =>
         (a.Kind == SqlTokenKind.Operator && b.Kind == SqlTokenKind.Operator)
+        || (a.Kind == SqlTokenKind.StringLiteral && b.Kind == SqlTokenKind.StringLiteral)
         || (IsIdentToken(a) && IsIdentToken(b));
 
     private static bool IsThreeToOneQualifiedReplacement(List<SqlFormatToken> orig, int i, SqlFormatToken fmtTok) =>
@@ -957,17 +1295,19 @@ internal static class SqlFormatVerifier
 
     private static bool StrongSyncAt(
         List<SqlFormatToken> orig,
+        int origEnd,
         List<SqlFormatToken> fmt,
+        int fmtEnd,
         int oi,
         int fj,
         bool allowCaseDiff)
     {
-        if (oi > orig.Count || fj > fmt.Count) return false;
-        if (oi == orig.Count && fj == fmt.Count) return true;
-        if (oi == orig.Count || fj == fmt.Count) return false;
+        if (oi > origEnd || fj > fmtEnd) return false;
+        if (oi == origEnd && fj == fmtEnd) return true;
+        if (oi == origEnd || fj == fmtEnd) return false;
         if (!SingleTokenMatches(orig[oi], fmt[fj], allowCaseDiff)) return false;
-        if (oi + 1 == orig.Count && fj + 1 == fmt.Count) return true;
-        return oi + 1 < orig.Count && fj + 1 < fmt.Count
+        if (oi + 1 == origEnd && fj + 1 == fmtEnd) return true;
+        return oi + 1 < origEnd && fj + 1 < fmtEnd
             && SingleTokenMatches(orig[oi + 1], fmt[fj + 1], allowCaseDiff);
     }
 
