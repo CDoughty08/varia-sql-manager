@@ -81,7 +81,7 @@ export function finishConnectionDetails(connections: ConnectionService, opened: 
 /** Only the query whose explicit Execute opened Connect may run after the accepted connection is ready, on either engine: a
  *  BigQuery query still goes through Execute's estimate and cost prompts, so a connect starts a job only as Execute would.
  *  When `kind === 'statement'` (Ctrl+Shift+Enter on a disconnected tab), invokes `executeStatement` so only the caret statement runs, never the whole buffer. */
-export async function executePendingQuery({ tabId, kind = 'batch', opened, connections, documents, targets, queries, executeStatement }: {
+export async function executePendingQuery({ tabId, kind = 'batch', opened, connections, documents, targets, queries, executeBatch, executeStatement }: {
   tabId: string
   kind?: 'batch' | 'statement'
   opened: OpenedConnection
@@ -89,6 +89,7 @@ export async function executePendingQuery({ tabId, kind = 'batch', opened, conne
   documents: Pick<DocumentService, 'get' | 'getSnapshot'>
   targets: Pick<TargetService, 'changeConnection'>
   queries: Pick<QueryService, 'isRunning' | 'execute' | 'holdsUnattachedJobs'>
+  executeBatch?: (tabId: string) => void | Promise<unknown>
   executeStatement?: (tabId: string) => void | Promise<unknown>
 }): Promise<void> {
   const accepted = connections.get(opened.targetId ?? opened.id), waiting = documents.get(tabId)
@@ -109,6 +110,10 @@ export async function executePendingQuery({ tabId, kind = 'batch', opened, conne
     && !documents.getSnapshot().busy && !queries.isRunning(tabId) && !queries.holdsUnattachedJobs(tabId)) {
     if (kind === 'statement') {
       if (executeStatement) void executeStatement(tabId)
+      return
+    }
+    if (executeBatch) {
+      void executeBatch(tabId)
       return
     }
     void queries.execute(tabId)

@@ -21,7 +21,7 @@ editor.context, for the query editor
   Ca&ncel Executing Query  --+-
   Pa&rse  ⌥⌘F5  -+--
   &Display Estimated Execution Plan  ⌘L  -+--
-  Display Estimated Plan in &Query Session  -+--
+  Display &Estimated Plan in Query Session  -+--
   ---
   Cu&t  ⌘X  ++++
   &Copy  ⌘C  ++++
@@ -30,7 +30,7 @@ editor.context, for the query editor
   Toggle &Brackets  ⌘[  ++++
   &Move Commas to Front  ++++
   Mo&ve Commas to End  ++++
-  Format Docum&ent  ⌃⇧F  +++-
+  Format Document  ⌃⇧F  +++-
   Format &With Profile…  ⌘K F  +++-
   ---
   Comm&and Palette…  ⇧⌘P  ++++

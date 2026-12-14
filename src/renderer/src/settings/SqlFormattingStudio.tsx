@@ -47,7 +47,7 @@ import {
   minimalEditsToTextEdits
 } from '../editor/text-ops'
 import { googleSqlLanguageId } from '../languages/googlesql'
-import { describeSkippedFallbackSpans, isReadOnlyEditor } from '../services/sql-formatting'
+import { describeSkippedFallbackSpans, isReadOnlyEditor, type RewriteConfirmationRequest } from '../services/sql-formatting'
 import type { OptionsDraft } from './options-form'
 import SqlFormattingPreview, { type LastRunFormattingReport, type PreviewDetectSource } from './SqlFormattingPreview'
 
@@ -463,15 +463,28 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     return activeConnection?.providerId === 'bigquery' ? 'bigquery' : 'tsql'
   }, [activeSqlDoc, activeModel, activeConnection?.providerId])
 
+  const activeModelVersion = activeModel && !activeModel.isDisposed?.() && typeof activeModel.getAlternativeVersionId === 'function'
+    ? activeModel.getAlternativeVersionId()
+    : undefined
+
   const lastRunReport = useMemo<LastRunFormattingReport | null>(() => {
-    if (!formattingSnap?.lastReport || !formattingSnap.lastReportMeta) return null
+    if (!activeSqlDoc) return null
+    const scoped = formattingSnap?.lastReportsByDocId?.[activeSqlDoc.id]
+    const report = scoped?.report
+      ?? (formattingSnap?.lastReport && formattingSnap.lastReportMeta?.docId === activeSqlDoc.id ? formattingSnap.lastReport : undefined)
+    const meta = scoped?.meta
+      ?? (formattingSnap?.lastReportMeta?.docId === activeSqlDoc.id ? formattingSnap.lastReportMeta : undefined)
+    if (!report || !meta) return null
+    if (meta.docVersion !== undefined && activeModelVersion !== undefined && meta.docVersion !== activeModelVersion) return null
     return {
-      report: formattingSnap.lastReport,
-      profileName: formattingSnap.lastReportMeta.profileName,
-      dialect: formattingSnap.lastReportMeta.dialect,
-      sourceLabel: formattingSnap.lastReportMeta.sourceLabel
+      report,
+      profileName: meta.profileName,
+      dialect: meta.dialect,
+      sourceLabel: meta.sourceLabel,
+      docId: meta.docId,
+      docVersion: meta.docVersion
     }
-  }, [formattingSnap?.lastReport, formattingSnap?.lastReportMeta])
+  }, [activeSqlDoc, activeModelVersion, formattingSnap?.lastReport, formattingSnap?.lastReportMeta, formattingSnap?.lastReportsByDocId])
 
   const lastRunFallbackNotice = useMemo(() => {
     const spans = lastRunReport?.report.skippedSpans.filter(s => s.kind !== 'fmtOff' && s.kind !== 'fmtSkip') ?? []
@@ -493,6 +506,23 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const [modifiedOnly, setModifiedOnly] = useState(false)
   const [ruleSearch, setRuleSearch] = useState('')
   const [previewDialect, setPreviewDialect] = useState<SqlFormatDialect>(() => activeEditorDialect)
+  const [pendingRewriteConfirm, setPendingRewriteConfirm] = useState<{
+    readonly request: RewriteConfirmationRequest
+    readonly resolve: (confirmed: boolean) => void
+  } | null>(null)
+  const pendingRewriteRef = useRef<typeof pendingRewriteConfirm>(null)
+  pendingRewriteRef.current = pendingRewriteConfirm
+  const rewriteApplyBtnRef = useRef<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    if (pendingRewriteConfirm) {
+      rewriteApplyBtnRef.current?.focus()
+    }
+  }, [pendingRewriteConfirm])
+
+  useEffect(() => () => {
+    pendingRewriteRef.current?.resolve(false)
+  }, [])
   const [hoveredRule, setHoveredRule] = useState<SqlFormatRuleKey | null>(null)
   const [statusMessage, setStatusMessage] = useState('')
   const [detectEvidence, setDetectEvidence] = useState<string>('')
@@ -917,11 +947,17 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       reportError('Cannot apply formatting to a read-only editor.')
       return
     }
-    // Pass draft Engine Behavior with lintOnlyMode: false so Apply runs the exact same behavior the preview showed (SF3).
+    // Pass draft Engine Behavior (with lintOnlyMode: false), draft ruler width, and a Studio-local Rewrite confirmation
+    // modal so Apply matches the preview and keeps confirmation inside the Options window (SF1, SF2).
     const applyOpts = {
       overrideProfileId: selectedProfile.id,
       overrideBehavior: { ...behavior, lintOnlyMode: false },
-      skipLintOnly: true
+      overrideEditorRulerColumn: editorRulerColumn ?? null,
+      skipLintOnly: true,
+      confirmRewrite: (request: RewriteConfirmationRequest) => new Promise<boolean>(resolve => {
+        if (!mountedRef.current) { resolve(false); return }
+        setPendingRewriteConfirm({ request, resolve })
+      })
     }
     if (workbench.sqlFormatting) {
       if (typeof workbench.sqlFormatting.formatDocumentDetailed === 'function') {
@@ -953,7 +989,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       selections
     })
     setStatusMessage('Applied formatted SQL to the active editor.')
-  }, [activeSqlDoc, selectedProfile.id, selectedProfile.name, behavior, workbench, reportError])
+  }, [activeSqlDoc, selectedProfile.id, selectedProfile.name, behavior, editorRulerColumn, workbench, reportError])
 
   // Filter rules based on Tier (Essentials 12 vs Show All), Dialect, Class, Modified, Search.
   const filteredRules = useMemo(() => {
@@ -1481,6 +1517,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           profileName={selectedProfile.name}
           hoveredRule={hoveredRule}
           activeEditorModel={activeSqlDoc ? activeModel : undefined}
+          activeEditorDocId={activeSqlDoc?.id}
           activeEditorConnectionId={activeSqlDoc?.connectionId}
           editorRulerColumn={editorRulerColumn}
           theme={theme}
@@ -1489,6 +1526,93 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           onApplyToEditor={activeSqlDoc ? handleApplyToEditor : undefined}
         />
       </div>
+
+      {pendingRewriteConfirm && (
+        <div
+          className="sql-fmt-confirm-backdrop"
+          data-studio-rewrite-confirm="true"
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              const cur = pendingRewriteConfirm
+              setPendingRewriteConfirm(null)
+              cur.resolve(false)
+            }
+          }}
+        >
+          <div
+            className="sql-fmt-confirm-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sql-fmt-rewrite-confirm-title"
+          >
+            <h4 id="sql-fmt-rewrite-confirm-title" className="sql-fmt-confirm-title">
+              Apply {pendingRewriteConfirm.request.rewriteCount} Rewrite change{pendingRewriteConfirm.request.rewriteCount === 1 ? '' : 's'}?
+            </h4>
+            <p className="sql-fmt-confirm-desc">
+              Profile &ldquo;{pendingRewriteConfirm.request.profileName}&rdquo; includes Rewrite rules — inspect the preview below before applying.
+            </p>
+            <ul className="sql-fmt-confirm-hunks" aria-label="Rewrite diff preview">
+              {pendingRewriteConfirm.request.selectedHunks.slice(0, 6).map((entry, idx) => {
+                const lineNo = entry.newLine ?? entry.oldLine ?? 0
+                const sign = entry.kind === 'added' ? '+' : '-'
+                const ruleSummary = entry.attributedRules
+                  .slice(0, 2)
+                  .map(k => FORMAT_RULE_UI_BY_KEY[k]?.label ?? k)
+                  .join(', ')
+                const trimmed = entry.text.trim()
+                const snippet = trimmed.length > 72 ? `${trimmed.slice(0, 71)}…` : trimmed
+                return (
+                  <li key={`${entry.kind}-${lineNo}-${idx}`} className={`sql-fmt-confirm-hunk is-${entry.kind}`}>
+                    <code>L{lineNo} {sign} {snippet || '(blank)'}</code>
+                    {ruleSummary && <span className="sql-fmt-confirm-rule">{ruleSummary}</span>}
+                  </li>
+                )
+              })}
+              {(pendingRewriteConfirm.request.selectedHunks.length > 6 || pendingRewriteConfirm.request.otherFormattingChanges > 0) && (
+                <li className="sql-fmt-confirm-summary">
+                  …and {[
+                    pendingRewriteConfirm.request.selectedHunks.length > 6
+                      ? `${pendingRewriteConfirm.request.selectedHunks.length - 6} more rewrite line${pendingRewriteConfirm.request.selectedHunks.length - 6 === 1 ? '' : 's'}`
+                      : '',
+                    pendingRewriteConfirm.request.otherFormattingChanges > 0
+                      ? `${pendingRewriteConfirm.request.otherFormattingChanges} other formatting change${pendingRewriteConfirm.request.otherFormattingChanges === 1 ? '' : 's'}`
+                      : ''
+                  ].filter(Boolean).join(' and ')}
+                </li>
+              )}
+            </ul>
+            <div className="sql-fmt-confirm-actions">
+              <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                onClick={() => {
+                  const cur = pendingRewriteConfirm
+                  setPendingRewriteConfirm(null)
+                  cur.resolve(false)
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                ref={rewriteApplyBtnRef}
+                type="button"
+                className="ui-button"
+                data-control-variant="primary"
+                onClick={() => {
+                  const cur = pendingRewriteConfirm
+                  setPendingRewriteConfirm(null)
+                  cur.resolve(true)
+                }}
+              >
+                Apply Rewrite changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

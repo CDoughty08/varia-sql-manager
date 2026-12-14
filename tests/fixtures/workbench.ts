@@ -25,6 +25,7 @@ import { keptSession } from '../../src/renderer/src/services/session'
 import { RecentFilesService } from '../../src/renderer/src/services/recent-files'
 import { RecoveryService } from '../../src/renderer/src/services/recovery'
 import { QueryService, type QueryApi } from '../../src/renderer/src/services/queries'
+import { SqlFormattingService } from '../../src/renderer/src/services/sql-formatting'
 import { QueryHistoryService } from '../../src/renderer/src/services/query-history'
 import { queryHistoryContribution } from '../../src/renderer/src/contributions/query-history'
 import { TargetService } from '../../src/renderer/src/services/targets'
@@ -455,6 +456,32 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     checkSqlFiles: vi.fn<VariaApi['checkSqlFiles']>(async () => ({ ok: true, value: [] })),
     reloadSqlFile: vi.fn<VariaApi['reloadSqlFile']>(async () => ({ ok: false, error: 'Not in this fixture.' })),
     confirmReload: vi.fn<VariaApi['confirmReload']>(async () => ({ ok: true, value: 'no' })),
+    formatSql: vi.fn<VariaApi['formatSql']>(async req => ({
+      ok: true,
+      value: {
+        dialect: req.dialect === 'bigquery' ? 'bigquery' : 'sqlserver',
+        formattedSql: req.sql,
+        changed: false,
+        wouldChange: false,
+        aborted: false,
+        report: {
+          verified: true,
+          idempotent: true,
+          changed: false,
+          wouldChange: false,
+          lintOnly: false,
+          aborted: false,
+          linesOverWidth: 0,
+          changedTokensByClass: { layout: 0, casing: 0, normalize: 0, rewrite: 0 },
+          inactiveRules: [],
+          conflicts: [],
+          skippedSpans: [],
+          ambiguousColumns: [],
+          directivesSeen: [],
+          sentinelsMasked: 0
+        }
+      }
+    })),
     ...recentFilesApi(),
     ...recoveryApi(options.recovery),
     ...settingsApi(options.settings),
@@ -722,7 +749,17 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
   const queryStore = new QueryStoreService({ documents, connections, notifications, files, api })
   const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
+  const sqlFormatting = new SqlFormattingService(
+    api,
+    settings,
+    notifications,
+    { pick: opts => quickInput.pick(opts) },
+    id => id ? connections.get(id) : undefined,
+    undefined,
+    () => settings.openDialog('textEditor.sqlFormatting')
+  )
   const workbench = {
+    sqlFormatting,
     retainedPlans,
     planHistory,
     sqlLanguage,
@@ -976,12 +1013,14 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     help.dispose()
     queryHistory.dispose()
     documents.dispose()
+    sqlFormatting.dispose()
     backend.dispose()
     connections.dispose()
     connectionTargets.dispose()
   }
   return {
     ...doc,
+    sqlFormatting,
     sqlLanguage,
     indexCompletion,
     bigQueryCost,

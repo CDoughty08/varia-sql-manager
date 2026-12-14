@@ -38,7 +38,7 @@ import {
 } from '../src/renderer/src/services/sql-formatting'
 import { computeMinimalTextEdit, offsetToPositionInText, positionToOffsetInText } from '../src/renderer/src/editor/text-ops'
 import { editingContribution } from '../src/renderer/src/contributions/editing'
-import SqlFormattingPreview, { capPreviewSql, PREVIEW_MAX_CHARS, PREVIEW_MAX_LINES } from '../src/renderer/src/settings/SqlFormattingPreview'
+import SqlFormattingPreview, { capPreviewSql, PREVIEW_MAX_CHARS, PREVIEW_MAX_LINES, readCappedModelSql } from '../src/renderer/src/settings/SqlFormattingPreview'
 import SqlFormattingStudio from '../src/renderer/src/settings/SqlFormattingStudio'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import {
@@ -2630,8 +2630,16 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       expect(statusText).toContain('unsupported construct')
       expect(statusText).toContain('lines 1–4')
 
-      // Open Formatting Report popover (portaled to document.body) and verify last editor run skipped spans are rendered
+      // While preview source is T-SQL Sample, last editor run skipped spans must NOT pollute the preview badge or popover (SF4)!
       const reportBtn = host.querySelector('[data-sql-fmt-report-trigger="true"]') as HTMLButtonElement
+      expect(reportBtn.textContent).toContain('Report · 0')
+
+      // Switch preview source to Current Editor SQL -> now last editor run skipped spans ARE counted and surfaced in popover!
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      await act(async () => {
+        sourceSelect.value = 'currentEditor'
+        sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
       await act(async () => { reportBtn.click() })
       expect(document.querySelector('[data-last-run-report="true"]')?.textContent).toContain('unsupportedConstruct')
     } finally {
@@ -2737,7 +2745,6 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     const root = createRoot(host)
     const lines600 = Array.from({ length: 600 }, (_, i) => `select col_${i} from t;`)
     const sql600 = lines600.join('\n')
-    const sql600EditedPastCap = [...lines600.slice(0, 599), 'select edited_line_600 from t;'].join('\n')
 
     const cancelSpy = vi.fn(async () => ({ cancelled: 1 }))
     let holdFirst = false
@@ -2758,8 +2765,10 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       writeClipboardText: vi.fn(async () => ({ ok: true as const, value: undefined }))
     }
 
+    // SF5: Drive with a real Monaco model via `activeEditorModel` (testing real `onDidChangeContent` -> `readCappedModelSql` -> snapshot dedupe)!
+    const realModel = monacoApi.editor.createModel(sql600, 'sql')
     try {
-      const renderPreview = (editorSql: string, onResult = vi.fn()) =>
+      const renderPreview = (onResult = vi.fn()) =>
         createElement(SqlFormattingPreview, {
           dialect: 'tsql',
           activeEditorDialect: 'tsql',
@@ -2770,12 +2779,12 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
           baseVersion: 1,
           profileName: 'Calm Pro',
           hoveredRule: null,
-          currentEditorSql: editorSql,
+          activeEditorModel: realModel,
           onApplyToEditor: vi.fn(),
           onResultChange: onResult
         })
 
-      await act(async () => { root.render(renderPreview(sql600)) })
+      await act(async () => { root.render(renderPreview()) })
       const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
@@ -2789,9 +2798,15 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       })
       const callsAfterInitial = formatSpy.mock.calls.length
 
-      // Edit line 600 (past 500-line cap) AND pass a fresh onResultChange closure -> 0 additional formatSql calls!
-      await act(async () => { root.render(renderPreview(sql600EditedPastCap, vi.fn())) })
-      await new Promise(r => setTimeout(r, 220))
+      // Edit line 600 (past 500-line cap) directly on the real Monaco model AND re-render with a fresh onResultChange closure -> 0 additional formatSql calls!
+      await act(async () => {
+        realModel.applyEdits([{
+          range: { startLineNumber: 600, startColumn: 1, endLineNumber: 600, endColumn: realModel.getLineMaxColumn(600) },
+          text: 'select edited_line_600 from t;'
+        }])
+        root.render(renderPreview(vi.fn()))
+      })
+      await new Promise(r => setTimeout(r, 340))
       expect(formatSpy).toHaveBeenCalledTimes(callsAfterInitial)
 
       // Open Formatting Report (portaled to document.body) -> explicitly labels report as covering previewed slice only
@@ -2799,18 +2814,25 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       await act(async () => { reportBtn.click() })
       expect(document.querySelector('[data-report-truncated-slice="true"]')?.textContent).toContain('previewed slice only')
 
-      // Superseded in-flight request triggers languageCancel with the previous requestId!
+      // Superseded in-flight request via live model edit triggers languageCancel with the previous requestId!
       holdFirst = true
-      await act(async () => { root.render(renderPreview(oneLiner)) })
+      await act(async () => {
+        realModel.setValue(oneLiner)
+      })
       await vi.waitFor(() => {
         expect(formatSpy.mock.calls.length).toBeGreaterThan(callsAfterInitial)
       })
       const firstInFlightId = formatSpy.mock.calls.at(-1)?.[0]?.requestId
       expect(firstInFlightId).toBeTruthy()
-      await act(async () => { root.render(renderPreview('select 1;')) })
-      expect(cancelSpy).toHaveBeenCalledWith([firstInFlightId])
+      await act(async () => {
+        realModel.setValue('select 1;')
+      })
+      await vi.waitFor(() => {
+        expect(cancelSpy).toHaveBeenCalledWith([firstInFlightId])
+      })
     } finally {
       await act(async () => { root.unmount() })
+      realModel.dispose()
       host.remove()
       ;(window as unknown as { varia: unknown }).varia = prevVaria
     }
@@ -3203,6 +3225,461 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       expect(formatDocumentDetailedSpy).toHaveBeenCalledWith(ed2.editor, doc2, expect.objectContaining({ overrideProfileId: 'varia-calm' }))
     } finally {
       await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it('Round 3 MF2: buildAttributedDiff stays linear on a ~30K-char 1-line SELECT formatted to ~4K lines', () => {
+    const colCount = 4_000
+    const cols = Array.from({ length: colCount }, (_, i) => `c${i}`)
+    const oneLineSource = `select ${cols.join(', ')} from t;`
+    expect(oneLineSource.length).toBeGreaterThan(25_000)
+    const formattedMultiLine = `SELECT\n${cols.map((c, idx) => `    ${c}${idx < cols.length - 1 ? ',' : ''}`).join('\n')}\nFROM dbo.t;`
+    const opts: SqlFormatStyleOptions = {
+      ...defaultSqlFormatStyleOptions,
+      qualifyDefaultSchema: 'connectionDefault'
+    }
+
+    const t0 = performance.now()
+    const fullDiff = buildAttributedDiff(oneLineSource, formattedMultiLine, opts, 'tsql', undefined, {
+      layout: true, casing: true, normalize: true, rewrite: true
+    })
+    const fullMs = performance.now() - t0
+    expect(fullDiff.length).toBe(colCount + 3)
+    expect(fullDiff.at(-1)?.attributedRules).toContain('qualifyDefaultSchema')
+    expect(fullMs).toBeLessThan(500)
+
+    const t1 = performance.now()
+    const previewCapped = buildAttributedDiff(oneLineSource, formattedMultiLine, opts, 'tsql', undefined, {
+      layout: true, casing: true, normalize: true, rewrite: true
+    }, { maxRows: PREVIEW_MAX_LINES + 1 })
+    const previewMs = performance.now() - t1
+    expect(previewCapped).toHaveLength(PREVIEW_MAX_LINES + 1)
+    expect(previewMs).toBeLessThan(250)
+
+    const t2 = performance.now()
+    const confirmDiff = buildAttributedDiff(oneLineSource, formattedMultiLine, opts, 'tsql', undefined, {
+      layout: true, casing: true, normalize: true, rewrite: true
+    }, { rewriteOnly: true, maxAttributedLines: 25_000 })
+    const confirmMs = performance.now() - t2
+    const hunks = selectRewriteConfirmationHunks(confirmDiff)
+    expect(hunks.hasAttributedRewrite).toBe(true)
+    expect(hunks.selectedHunks.some(h => h.text.includes('dbo.t'))).toBe(true)
+    expect(confirmMs).toBeLessThan(500)
+  })
+
+  it('Round 3 SF1: Studio preview and Apply send identical editorRulerColumn when ruler is off (0) and when set (88)', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const m = createFakeModel('select a, b from t;')
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'sf1-ruler-doc', name: 'Ruler.sql', dirty: false, savedVersionId: null, database: 'master' }
+    const previewRulers: Array<number | undefined> = []
+    const applyRulers: Array<number | undefined> = []
+
+    const rulerProfile: SqlFormatProfile = {
+      id: 'custom-editor-ruler',
+      name: 'Editor Ruler Profile',
+      description: 'Tests maxLineWidthMode: editorRuler with 120-col fallback',
+      baseVersion: 1,
+      extends: 'compact',
+      overrides: {
+        maxLineWidthMode: 'editorRuler',
+        maxLineWidth: 120
+      }
+    }
+    const formatApi = vi.fn(async (req: { sql: string; editorRulerColumn?: number }) => {
+      applyRulers.push(req.editorRulerColumn)
+      return { ok: true as const, value: makeFormatResult(req.sql.toUpperCase()) }
+    })
+    const svc = new SqlFormattingService(
+      {
+        formatSql: formatApi,
+        formattingProfiles: {
+          listState: vi.fn(async () => ({
+            ok: true as const,
+            value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [rulerProfile], defaults: defaultScopedDefaults }
+          }))
+        } as unknown as SqlFormattingApi['formattingProfiles']
+      },
+      makeSettings({ 'textEditor.monaco.rulerColumn': 0 }),
+      { notify: vi.fn() }
+    )
+    await svc.ensureLoaded()
+
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn(async (req: { sql: string; editorRulerColumn?: number }) => {
+        previewRulers.push(req.editorRulerColumn)
+        return { ok: true as const, value: makeFormatResult(req.sql.toUpperCase()) }
+      }),
+      formattingProfiles: {
+        listState: vi.fn(async () => ({
+          ok: true as const,
+          value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [rulerProfile], defaults: defaultScopedDefaults }
+        })),
+        listTrustedFolders: vi.fn(async () => ({ ok: true as const, value: [] })),
+        resolveFolderConfig: vi.fn(async () => ({ ok: true as const, value: null }))
+      }
+    }
+
+    try {
+      const fakeWb = {
+        documents: { active: doc, getModel: () => m.model, editorOf: () => ed.editor },
+        connections: { get: () => undefined },
+        sqlFormatting: svc,
+        notifications: { notify: vi.fn() }
+      } as unknown as Workbench
+
+      // 1. Ruler off (0) + profile with `maxLineWidthMode: 'editorRuler'`, `maxLineWidth: 120`
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: fakeWb,
+          children: createElement(SqlFormattingStudio, { draft: { ...defaultSettings, 'textEditor.monaco.rulerColumn': 0 } })
+        }))
+      })
+      const profileSelect = host.querySelector('.sql-fmt-profile-select') as HTMLSelectElement
+      await vi.waitFor(() => {
+        expect([...profileSelect.options].some(o => o.value === 'custom-editor-ruler')).toBe(true)
+      })
+      await act(async () => {
+        profileSelect.value = 'custom-editor-ruler'
+        profileSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      await act(async () => {
+        sourceSelect.value = 'currentEditor'
+        sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      await vi.waitFor(() => {
+        expect(previewRulers.length).toBeGreaterThan(0)
+        expect(applyBtn.disabled).toBe(false)
+      })
+      // Preview must NOT fabricate 100 when ruler is 0!
+      expect(previewRulers.at(-1)).toBeUndefined()
+      expect(host.querySelector('.sql-fmt-preview-status-text')?.textContent).toContain('120 cols (profile default — editor ruler off)')
+      await act(async () => { applyBtn.click() })
+      expect(applyRulers.at(-1)).toBeUndefined()
+      expect(previewRulers.at(-1)).toBe(applyRulers.at(-1))
+
+      // 2. Draft ruler set to 88 -> BOTH preview and Apply send `editorRulerColumn: 88`!
+      m.model.setValue('select x, y from t;')
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: fakeWb,
+          children: createElement(SqlFormattingStudio, { draft: { ...defaultSettings, 'textEditor.monaco.rulerColumn': 88 } })
+        }))
+      })
+      await vi.waitFor(() => {
+        expect(previewRulers.at(-1)).toBe(88)
+        expect(applyBtn.disabled).toBe(false)
+      })
+      expect(host.querySelector('.sql-fmt-preview-status-text')?.textContent).toContain('Ruler 88 cols (editor)')
+      await act(async () => { applyBtn.click() })
+      expect(applyRulers.at(-1)).toBe(88)
+      expect(previewRulers.at(-1)).toBe(applyRulers.at(-1))
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it('Round 3 SF2: Apply in Studio with confirmRewriteDiff opens confirmation inside Studio DOM (not main-window quickInput)', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const m = createFakeModel('select a from t;')
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'sf2-modal-doc', name: 'Modal.sql', dirty: false, savedVersionId: null, database: 'master' }
+    const mainQuickInputPick = vi.fn(async () => ({ id: 'apply', label: 'Apply' }))
+    const rewriteFormatted = 'SELECT a\nFROM dbo.t;\n'
+    const rewriteResult = makeFormatResult(rewriteFormatted, {
+      report: {
+        verified: true,
+        idempotent: true,
+        changed: true,
+        wouldChange: true,
+        lintOnly: false,
+        aborted: false,
+        linesOverWidth: 0,
+        changedTokensByClass: { layout: 1, casing: 2, normalize: 0, rewrite: 1 },
+        inactiveRules: [],
+        conflicts: [],
+        skippedSpans: [],
+        ambiguousColumns: [],
+        directivesSeen: [],
+        sentinelsMasked: 0
+      }
+    })
+    const svc = new SqlFormattingService(
+      { formatSql: vi.fn(async () => ({ ok: true as const, value: rewriteResult })) },
+      makeSettings({ 'textEditor.sqlFormatting.confirmRewriteDiff': true }),
+      { notify: vi.fn() },
+      { pick: mainQuickInputPick as unknown as Workbench['quickInput']['pick'] }
+    )
+    await svc.ensureLoaded()
+
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn(async () => ({ ok: true as const, value: rewriteResult })),
+      formattingProfiles: {
+        listState: vi.fn(async () => ({ ok: true as const, value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [], defaults: defaultScopedDefaults } })),
+        listTrustedFolders: vi.fn(async () => ({ ok: true as const, value: [] })),
+        resolveFolderConfig: vi.fn(async () => ({ ok: true as const, value: null }))
+      }
+    }
+
+    try {
+      const fakeWb = {
+        documents: { active: doc, getModel: () => m.model, editorOf: () => ed.editor },
+        connections: { get: () => undefined },
+        sqlFormatting: svc,
+        notifications: { notify: vi.fn() }
+      } as unknown as Workbench
+
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: fakeWb,
+          children: createElement(SqlFormattingStudio, { draft: { ...defaultSettings, 'textEditor.sqlFormatting.confirmRewriteDiff': true } })
+        }))
+      })
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      await act(async () => {
+        sourceSelect.value = 'currentEditor'
+        sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      await vi.waitFor(() => { expect(applyBtn.disabled).toBe(false) })
+
+      // 1. Click Apply -> Studio modal renders inside Studio DOM, main-window quickInput.pick NOT called!
+      await act(async () => { applyBtn.click() })
+      const modal = host.querySelector('[data-studio-rewrite-confirm="true"]') as HTMLElement | null
+      expect(modal).not.toBeNull()
+      expect(modal?.querySelector('[role="dialog"]')).not.toBeNull()
+      expect(mainQuickInputPick).not.toHaveBeenCalled()
+
+      // Cancel keeps source unchanged
+      const cancelBtn = [...modal!.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Cancel') as HTMLButtonElement
+      await act(async () => { cancelBtn.click() })
+      expect(host.querySelector('[data-studio-rewrite-confirm="true"]')).toBeNull()
+      expect(m.model.getValue()).toBe('select a from t;')
+
+      // 2. Click Apply again -> confirm inside Studio modal -> applies to editor!
+      await act(async () => { applyBtn.click() })
+      const modal2 = host.querySelector('[data-studio-rewrite-confirm="true"]') as HTMLElement
+      const confirmBtn = [...modal2.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Rewrite')) as HTMLButtonElement
+      await act(async () => { confirmBtn.click() })
+      expect(host.querySelector('[data-studio-rewrite-confirm="true"]')).toBeNull()
+      expect(mainQuickInputPick).not.toHaveBeenCalled()
+      expect(m.model.getValue()).toBe(rewriteFormatted)
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it('Round 3 SF4: background Save All skipped span on Tab B does not pollute Tab A, Canned Sample, or Custom SQL preview badge/tone', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const mA = createFakeModel('SELECT 1;')
+    const edA = createFakeCodeEditor(mA.model)
+    const docA: QueryDocument = { id: 'tab-a', name: 'TabA.sql', dirty: false, savedVersionId: null, database: 'master' }
+    const mB = createFakeModel('select broken from')
+    const docB: QueryDocument = { id: 'tab-b', name: 'TabB.sql', dirty: true, savedVersionId: null, database: 'master' }
+
+    const svc = new SqlFormattingService(
+      {
+        formatSql: vi.fn(async (req: { sql: string }) => ({
+          ok: true as const,
+          value: makeFormatResult(req.sql, {
+            changed: false,
+            wouldChange: false,
+            report: {
+              verified: true,
+              idempotent: true,
+              changed: false,
+              wouldChange: false,
+              lintOnly: false,
+              aborted: false,
+              linesOverWidth: 0,
+              changedTokensByClass: { layout: 0, casing: 0, normalize: 0, rewrite: 0 },
+              inactiveRules: [],
+              conflicts: [],
+              skippedSpans: [{ kind: 'parseError', startLine: 1, endLine: 1, reason: 'Syntax error in Tab B' }],
+              ambiguousColumns: [],
+              directivesSeen: [],
+              sentinelsMasked: 0
+            }
+          })
+        }))
+      },
+      makeSettings({ 'textEditor.sqlFormatting.formatOnSave': true }),
+      { notify: vi.fn() }
+    )
+    await svc.ensureLoaded()
+    // Background Save All on Tab B produces a parseError skipped span on docB!
+    await svc.maybeFormatOnSave(docB, mB.model)
+    expect(svc.getSnapshot().lastReportMeta?.docId).toBe('tab-b')
+    expect(svc.getSnapshot().lastReport?.skippedSpans).toHaveLength(1)
+
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn(async (req: { sql: string }) => ({ ok: true as const, value: makeFormatResult(req.sql) })),
+      formattingProfiles: {
+        listState: vi.fn(async () => ({ ok: true as const, value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [], defaults: defaultScopedDefaults } })),
+        listTrustedFolders: vi.fn(async () => ({ ok: true as const, value: [] })),
+        resolveFolderConfig: vi.fn(async () => ({ ok: true as const, value: null }))
+      }
+    }
+
+    try {
+      const fakeWb = {
+        documents: { active: docA, getModel: (id: string) => id === 'tab-a' ? mA.model : mB.model, editorOf: () => edA.editor },
+        connections: { get: () => undefined },
+        sqlFormatting: svc,
+        notifications: { notify: vi.fn() }
+      } as unknown as Workbench
+
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, { workbench: fakeWb, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
+      })
+      const reportBtn = host.querySelector('[data-sql-fmt-report-trigger="true"]') as HTMLButtonElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+
+      // Check T-SQL Sample, Custom SQL, and Tab A Current Editor SQL -> ALL stay at Report · 0!
+      for (const mode of ['tsqlSample', 'custom', 'currentEditor'] as const) {
+        await act(async () => {
+          sourceSelect.value = mode
+          sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+        })
+        await vi.waitFor(() => {
+          expect(reportBtn.textContent).toContain('Report · 0')
+        })
+        expect(host.querySelector('.sql-fmt-feedback-strip')?.textContent ?? '').not.toContain('Syntax error in Tab B')
+      }
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it('Round 3 SF5: readCappedModelSql enforces 500-line cap, 32 KB char cap, CRLF endings, and surrogate-safe cut', () => {
+    // (a) 500-line cap
+    const mLines = monacoApi.editor.createModel(Array.from({ length: 650 }, (_, i) => `SELECT ${i};`).join('\n'), 'sql')
+    try {
+      const snap = readCappedModelSql(mLines)
+      expect(snap.truncated).toBe(true)
+      expect(snap.truncatedByLines).toBe(true)
+      expect(snap.totalLines).toBe(650)
+      expect(snap.text.split('\n')).toHaveLength(PREVIEW_MAX_LINES)
+    } finally {
+      mLines.dispose()
+    }
+
+    // (b) 32 KB char cap
+    const mChars = monacoApi.editor.createModel(`SELECT '${'a'.repeat(40_000)}';`, 'sql')
+    try {
+      const snap = readCappedModelSql(mChars)
+      expect(snap.truncated).toBe(true)
+      expect(snap.truncatedByChars).toBe(true)
+      expect(snap.text.length).toBeLessThanOrEqual(PREVIEW_MAX_CHARS)
+    } finally {
+      mChars.dispose()
+    }
+
+    // (c) CRLF line endings preserved accurately
+    const mCrlf = monacoApi.editor.createModel('SELECT 1;\r\nSELECT 2;\r\nSELECT 3;', 'sql')
+    try {
+      mCrlf.setEOL(monacoApi.editor.EndOfLineSequence.CRLF)
+      const snap = readCappedModelSql(mCrlf)
+      expect(snap.truncated).toBe(false)
+      expect(snap.text).toBe('SELECT 1;\r\nSELECT 2;\r\nSELECT 3;')
+      expect(snap.totalLines).toBe(3)
+    } finally {
+      mCrlf.dispose()
+    }
+
+    // (d) Surrogate pair (😀 = \uD83D\uDE00) straddling the exact 32 KB cut boundary is never split!
+    const prefix = 'a'.repeat(PREVIEW_MAX_CHARS - 1)
+    const mSurrogate = monacoApi.editor.createModel(`${prefix}😀tail`, 'sql')
+    try {
+      const snap = readCappedModelSql(mSurrogate)
+      expect(snap.truncated).toBe(true)
+      expect(snap.truncatedByChars).toBe(true)
+      expect(snap.text.length).toBe(PREVIEW_MAX_CHARS - 1)
+      const lastCode = snap.text.charCodeAt(snap.text.length - 1)
+      expect(lastCode & 0xfc00).not.toBe(0xd800)
+    } finally {
+      mSurrogate.dispose()
+    }
+  })
+
+  it('Round 3 Nit 1: selectRewriteConfirmationHunks preserves original block order [-L3, -L4, +L3]', () => {
+    const res = selectRewriteConfirmationHunks([
+      { kind: 'removed', oldLine: 3, text: 'select a from t;', attributedRules: [] },
+      { kind: 'removed', oldLine: 4, text: 'where 1 = 1', attributedRules: ['whereAnchor'] },
+      { kind: 'added', newLine: 3, text: 'SELECT a FROM dbo.t;', attributedRules: ['qualifyDefaultSchema'] }
+    ])
+    expect(res.selectedHunks.map(h => `${h.kind === 'removed' ? '-' : '+'}L${h.oldLine ?? h.newLine}`)).toEqual([
+      '-L3',
+      '-L4',
+      '+L3'
+    ])
+  })
+
+  it('Round 3 Nit 4: Current Editor SQL on an empty editor shows "Active editor is empty" instead of T-SQL canned sample', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const emptyModel = monacoApi.editor.createModel('   \n  ', 'sql')
+    const formatSpy = vi.fn(async (req: { sql: string }) => ({ ok: true as const, value: makeFormatResult(req.sql) }))
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: formatSpy,
+      writeClipboardText: vi.fn(async () => ({ ok: true as const, value: undefined }))
+    }
+
+    try {
+      await act(async () => {
+        root.render(createElement(SqlFormattingPreview, {
+          dialect: 'bigquery',
+          activeEditorDialect: 'bigquery',
+          onDialectChange: vi.fn(),
+          options: defaultSqlFormatStyleOptions,
+          enabledClasses: defaultEnabledStyleClasses,
+          behavior: sqlFormatBehaviorFromSettings(defaultSettings),
+          baseVersion: 1,
+          profileName: 'Calm Pro',
+          hoveredRule: null,
+          activeEditorModel: emptyModel,
+          onApplyToEditor: vi.fn()
+        }))
+      })
+      const callsBeforeSwitch = formatSpy.mock.calls.length
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      await act(async () => {
+        sourceSelect.value = 'currentEditor'
+        sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await new Promise(r => setTimeout(r, 200))
+      expect(formatSpy).toHaveBeenCalledTimes(callsBeforeSwitch)
+      expect(host.querySelector('[data-empty-current-editor="true"]')?.textContent).toContain('Active editor is empty')
+      expect(host.querySelector('.sql-fmt-preview-status-text')?.textContent).toBe('Active editor is empty')
+      expect(host.textContent).not.toContain('dbo.Orders')
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Copy') as HTMLButtonElement
+      expect(applyBtn.disabled).toBe(true)
+      expect(copyBtn.disabled).toBe(true)
+    } finally {
+      await act(async () => { root.unmount() })
+      emptyModel.dispose()
       host.remove()
       ;(window as unknown as { varia: unknown }).varia = prevVaria
     }

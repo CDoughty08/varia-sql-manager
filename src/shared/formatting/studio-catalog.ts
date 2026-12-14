@@ -1249,6 +1249,94 @@ interface RemovedBlockTokenIndex {
   readonly unqualifiedWords: ReadonlySet<string>
   readonly hasStar: boolean
   readonly wordRawCases: ReadonlyMap<string, ReadonlySet<string>>
+  readonly hasWhereAnchor: boolean
+  readonly hasHavingAnchor: boolean
+  readonly hasQualifyAnchor: boolean
+}
+
+interface RemovedLineMeta {
+  readonly raw: string
+  readonly trim: string
+  readonly trimStart: string
+  readonly clean: string
+  readonly beginEndCount: number
+  readonly hasWhereAnchor: boolean
+  readonly hasHavingAnchor: boolean
+  readonly hasQualifyAnchor: boolean
+  readonly startsWithBeginEnd: boolean
+  readonly startsWithComma: boolean
+  readonly endsWithComma: boolean
+  readonly hasInnerJoin: boolean
+  readonly hasTopParens: boolean
+  readonly hasNolockWith: boolean
+  readonly hasLtGt: boolean
+  readonly hasBangEq: boolean
+  readonly endsWithSemi: boolean
+  readonly startsWithSemiWith: boolean
+  readonly hasAs: boolean
+  readonly hasBracket: boolean
+  readonly hasBacktick: boolean
+  readonly startsWithHash: boolean
+  readonly hasSingleQuote: boolean
+  readonly hasDoubleQuote: boolean
+  readonly hasBqCanonicalType: boolean
+  noWs?: string
+  lower?: string
+}
+
+interface AddedBlockRemoveFlags {
+  readonly hasBeginEnd: boolean
+  readonly hasWhereAnchor: boolean
+  readonly hasHavingAnchor: boolean
+  readonly hasQualifyAnchor: boolean
+}
+
+export interface BuildAttributedDiffOptions {
+  /** Stop emitting diff rows once this many rows have been produced (e.g. preview 500-row cap + 1). */
+  readonly maxRows?: number
+  /** Skip non-Rewrite rule attribution (used on the Rewrite confirmation path). */
+  readonly rewriteOnly?: boolean
+  /** Upper bound on changed lines to run token attribution on; excess lines still appear with empty rules. */
+  readonly maxAttributedLines?: number
+}
+
+const WHERE_ANCHOR_RE = /\bWHERE\s+(1\s*=\s*1|TRUE)\b/i
+const HAVING_ANCHOR_RE = /\bHAVING\s+(1\s*=\s*1|TRUE)\b/i
+const QUALIFY_ANCHOR_RE = /\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i
+const BEGIN_END_RE = /\b(BEGIN|END)\b/i
+const BEGIN_END_GLOBAL_RE = /\b(BEGIN|END)\b/gi
+
+function buildRemovedLineMeta(raw: string, dialect: SqlFormatDialect, precomputedClean?: string): RemovedLineMeta {
+  const trim = raw.trim()
+  const trimStart = raw.trimStart()
+  const clean = precomputedClean ?? tokenizeSqlForAttribution(raw, dialect).clean
+  return {
+    raw,
+    trim,
+    trimStart,
+    clean,
+    beginEndCount: (clean.match(BEGIN_END_GLOBAL_RE) ?? []).length,
+    hasWhereAnchor: WHERE_ANCHOR_RE.test(clean),
+    hasHavingAnchor: HAVING_ANCHOR_RE.test(clean),
+    hasQualifyAnchor: QUALIFY_ANCHOR_RE.test(clean),
+    startsWithBeginEnd: /^(BEGIN|END;?)\b/i.test(trim),
+    startsWithComma: trim.startsWith(','),
+    endsWithComma: trim.endsWith(','),
+    hasInnerJoin: /\bINNER\s+JOIN\b/i.test(trim),
+    hasTopParens: /\bTOP\s*\(/i.test(trim),
+    hasNolockWith: /\bWITH\s*\(\s*NOLOCK\s*\)/i.test(trim),
+    hasLtGt: trim.includes('<>'),
+    hasBangEq: trim.includes('!='),
+    endsWithSemi: trim.endsWith(';'),
+    startsWithSemiWith: /^;WITH\b/i.test(trim),
+    hasAs: /\bAS\b/i.test(trim),
+    hasBracket: trim.includes('['),
+    hasBacktick: trim.includes('`'),
+    startsWithHash: trim.startsWith('#'),
+    hasSingleQuote: trim.includes("'"),
+    hasDoubleQuote: trim.includes('"'),
+    hasBqCanonicalType: /\b(INT64|BOOL|NUMERIC|BIGNUMERIC)\b/i.test(trim)
+  }
 }
 
 function indexRemovedBlockTokens(removedBlockText: string, dialect: SqlFormatDialect): RemovedBlockTokenIndex {
@@ -1310,70 +1398,90 @@ function indexRemovedBlockTokens(removedBlockText: string, dialect: SqlFormatDia
       }
     }
   }
-  return { clean, tokens, qualifiedPairs, unqualifiedTables, tableFollowTokens, unqualifiedWords, hasStar, wordRawCases }
+  return {
+    clean,
+    tokens,
+    qualifiedPairs,
+    unqualifiedTables,
+    tableFollowTokens,
+    unqualifiedWords,
+    hasStar,
+    wordRawCases,
+    hasWhereAnchor: WHERE_ANCHOR_RE.test(clean),
+    hasHavingAnchor: HAVING_ANCHOR_RE.test(clean),
+    hasQualifyAnchor: QUALIFY_ANCHOR_RE.test(clean)
+  }
 }
 
 function attributeLineChange(
-  removedText: string | undefined,
+  removedMeta: RemovedLineMeta | undefined,
   addedText: string,
   options: SqlFormatStyleOptions,
   dialect: SqlFormatDialect,
   enabledClasses?: EnabledStyleClasses,
-  removedBlock?: RemovedBlockTokenIndex
+  removedBlock?: RemovedBlockTokenIndex,
+  rewriteOnly = false
 ): SqlFormatRuleKey[] {
   const reasons = new Set<SqlFormatRuleKey>()
   const addedTrim = addedText.trim()
-  const removedTrim = removedText?.trim() ?? ''
   const casingEnabled = enabledClasses ? enabledClasses.casing : true
   const rewriteEnabled = enabledClasses ? enabledClasses.rewrite : true
   const kwCase = resolveDialectValue(options.kwCase, dialect)
   const typeCase = resolveDialectValue(options.typeCase, dialect)
   const fnCase = resolveDialectValue(options.fnCase, dialect)
 
-  const addedLex = tokenizeSqlForAttribution(addedText, dialect)
-  const removedLineClean = removedText ? tokenizeSqlForAttribution(removedText, dialect).clean : ''
-  const removedClean = removedBlock?.clean ?? removedLineClean
+  const whereAnchorOpt = resolveDialectValue(options.whereAnchor, dialect)
+  const havingAnchorOpt = resolveDialectValue(options.havingAnchor, dialect)
+  const qualifyAnchorActive = dialect === 'bigquery' && options.qualifyAnchor !== 'preserve'
+  const forceBeginEndActive = dialect === 'tsql' && options.forceBeginEnd !== 'preserve'
+  const qualifySchemaActive = resolveDialectValue(options.qualifyDefaultSchema, dialect) !== 'preserve'
+  const qualifyColsActive = resolveDialectValue(options.qualifyColumns, dialect) !== 'preserve'
+  const autoAliasActive = resolveDialectValue(options.autoGenAliases, dialect) !== 'preserve'
+  const identCaseActive = resolveDialectValue(options.identCase, dialect) !== 'preserve'
+
+  const needsAddedLex = rewriteEnabled
+    ? (whereAnchorOpt !== 'preserve'
+      || havingAnchorOpt !== 'preserve'
+      || qualifyAnchorActive
+      || forceBeginEndActive
+      || (removedBlock !== undefined && (qualifySchemaActive || qualifyColsActive || autoAliasActive || identCaseActive)))
+    : !enabledClasses
+
+  const addedLex = needsAddedLex ? tokenizeSqlForAttribution(addedText, dialect) : undefined
+  const blockHasWhereAnchor = removedBlock ? removedBlock.hasWhereAnchor : (removedMeta?.hasWhereAnchor ?? false)
+  const blockHasHavingAnchor = removedBlock ? removedBlock.hasHavingAnchor : (removedMeta?.hasHavingAnchor ?? false)
+  const blockHasQualifyAnchor = removedBlock ? removedBlock.hasQualifyAnchor : (removedMeta?.hasQualifyAnchor ?? false)
 
   if (rewriteEnabled) {
-    const whereAnchorOpt = resolveDialectValue(options.whereAnchor, dialect)
-    if (whereAnchorOpt !== 'preserve') {
-      const addedHas = /\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean)
-      const removedHas = /\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)
-      if ((addedHas && !removedHas)
-        || (!addedHas && removedHas && (/\bWHERE\b/i.test(addedLex.clean) || /\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(removedLineClean)))) {
+    if (whereAnchorOpt !== 'preserve' && addedLex) {
+      const addedHas = WHERE_ANCHOR_RE.test(addedLex.clean)
+      if ((addedHas && !blockHasWhereAnchor)
+        || (!addedHas && blockHasWhereAnchor && (/\bWHERE\b/i.test(addedLex.clean) || (removedMeta?.hasWhereAnchor ?? false)))) {
         reasons.add('whereAnchor')
       }
     }
-    const havingAnchorOpt = resolveDialectValue(options.havingAnchor, dialect)
-    if (havingAnchorOpt !== 'preserve') {
-      const addedHas = /\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean)
-      const removedHas = /\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)
-      if ((addedHas && !removedHas)
-        || (!addedHas && removedHas && (/\bHAVING\b/i.test(addedLex.clean) || /\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(removedLineClean)))) {
+    if (havingAnchorOpt !== 'preserve' && addedLex) {
+      const addedHas = HAVING_ANCHOR_RE.test(addedLex.clean)
+      if ((addedHas && !blockHasHavingAnchor)
+        || (!addedHas && blockHasHavingAnchor && (/\bHAVING\b/i.test(addedLex.clean) || (removedMeta?.hasHavingAnchor ?? false)))) {
         reasons.add('havingAnchor')
       }
     }
-    if (dialect === 'bigquery' && options.qualifyAnchor !== 'preserve') {
-      const addedHas = /\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean)
-      const removedHas = /\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)
-      if ((addedHas && !removedHas)
-        || (!addedHas && removedHas && (/\bQUALIFY\b/i.test(addedLex.clean) || /\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(removedLineClean)))) {
+    if (qualifyAnchorActive && addedLex) {
+      const addedHas = QUALIFY_ANCHOR_RE.test(addedLex.clean)
+      if ((addedHas && !blockHasQualifyAnchor)
+        || (!addedHas && blockHasQualifyAnchor && (/\bQUALIFY\b/i.test(addedLex.clean) || (removedMeta?.hasQualifyAnchor ?? false)))) {
         reasons.add('qualifyAnchor')
       }
     }
-    if (dialect === 'tsql' && options.forceBeginEnd !== 'preserve') {
-      const countBe = (s: string) => (s.match(/\b(BEGIN|END)\b/gi) ?? []).length
-      if (countBe(addedLex.clean) !== countBe(removedLineClean)) {
+    if (forceBeginEndActive && addedLex) {
+      const addedBeCount = (addedLex.clean.match(BEGIN_END_GLOBAL_RE) ?? []).length
+      if (addedBeCount !== (removedMeta?.beginEndCount ?? 0)) {
         reasons.add('forceBeginEnd')
       }
     }
 
-    const qualifySchemaActive = resolveDialectValue(options.qualifyDefaultSchema, dialect) !== 'preserve'
-    const qualifyColsActive = resolveDialectValue(options.qualifyColumns, dialect) !== 'preserve'
-    const autoAliasActive = resolveDialectValue(options.autoGenAliases, dialect) !== 'preserve'
-    const identCaseActive = resolveDialectValue(options.identCase, dialect) !== 'preserve'
-
-    if (removedBlock && (qualifySchemaActive || qualifyColsActive || autoAliasActive || identCaseActive)) {
+    if (removedBlock && addedLex && (qualifySchemaActive || qualifyColsActive || autoAliasActive || identCaseActive)) {
       const toks = addedLex.tokens
       for (let i = 0; i < toks.length; i++) {
         const tok = toks[i]!
@@ -1427,89 +1535,97 @@ function attributeLineChange(
         }
       }
     }
-  } else {
+  } else if (!enabledClasses && addedLex) {
     // Still attribute visible anchor/BEGIN-END additions in preview when enabledClasses is omitted.
-    if (!enabledClasses) {
-      if (/\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean) && !/\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)) {
-        reasons.add('whereAnchor')
-      }
-      if (/\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean) && !/\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)) {
-        reasons.add('havingAnchor')
-      }
-      if (/\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean) && !/\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)) {
-        reasons.add('qualifyAnchor')
-      }
-      if (dialect === 'tsql' && /^(BEGIN|END;?)\b/i.test(addedTrim) && !/^(BEGIN|END;?)\b/i.test(removedTrim)) {
-        reasons.add('forceBeginEnd')
-      }
+    if (WHERE_ANCHOR_RE.test(addedLex.clean) && !blockHasWhereAnchor) {
+      reasons.add('whereAnchor')
+    }
+    if (HAVING_ANCHOR_RE.test(addedLex.clean) && !blockHasHavingAnchor) {
+      reasons.add('havingAnchor')
+    }
+    if (QUALIFY_ANCHOR_RE.test(addedLex.clean) && !blockHasQualifyAnchor) {
+      reasons.add('qualifyAnchor')
+    }
+    if (dialect === 'tsql' && /^(BEGIN|END;?)\b/i.test(addedTrim) && !(removedMeta?.startsWithBeginEnd ?? false)) {
+      reasons.add('forceBeginEnd')
     }
   }
-  if (addedTrim.startsWith(',') && !removedTrim.startsWith(',')) {
+
+  if (rewriteOnly) return [...reasons]
+
+  if (addedTrim.startsWith(',') && !(removedMeta?.startsWithComma ?? false)) {
     reasons.add('commaPos')
-  } else if (addedTrim.endsWith(',') && !removedTrim.endsWith(',')) {
+  } else if (addedTrim.endsWith(',') && !(removedMeta?.endsWithComma ?? false)) {
     reasons.add(dialect === 'bigquery' && options.bqTrailingComma === 'add' ? 'bqTrailingComma' : 'commaPos')
   }
   if (/^(AND|OR)\b/i.test(addedTrim) || /\b(AND|OR)$/i.test(addedTrim)) {
     reasons.add('boolPos')
   }
-  if (/\bINNER\s+JOIN\b/i.test(addedTrim) && !/\bINNER\s+JOIN\b/i.test(removedTrim)) {
+  if (/\bINNER\s+JOIN\b/i.test(addedTrim) && !(removedMeta?.hasInnerJoin ?? false)) {
     reasons.add('joinInner')
   }
-  if (/\bTOP\s*\(/i.test(addedTrim) && !/\bTOP\s*\(/i.test(removedTrim)) {
+  if (/\bTOP\s*\(/i.test(addedTrim) && !(removedMeta?.hasTopParens ?? false)) {
     reasons.add('topParens')
   }
-  if (/\bWITH\s*\(\s*NOLOCK\s*\)/i.test(addedTrim) && !/\bWITH\s*\(\s*NOLOCK\s*\)/i.test(removedTrim)) {
+  if (/\bWITH\s*\(\s*NOLOCK\s*\)/i.test(addedTrim) && !(removedMeta?.hasNolockWith ?? false)) {
     reasons.add('nolockWith')
   }
-  if (addedTrim.includes('<>') && removedTrim.includes('!=')) {
+  if (addedTrim.includes('<>') && (removedMeta?.hasBangEq ?? false)) {
     reasons.add('inequalityOp')
-  } else if (addedTrim.includes('!=') && removedTrim.includes('<>')) {
+  } else if (addedTrim.includes('!=') && (removedMeta?.hasLtGt ?? false)) {
     reasons.add('inequalityOp')
   }
-  if (addedTrim.endsWith(';') && !removedTrim.endsWith(';')) {
+  if (addedTrim.endsWith(';') && !(removedMeta?.endsWithSemi ?? false)) {
     reasons.add('semicolons')
   }
-  if (/^;WITH\b/i.test(addedTrim) && !/^;WITH\b/i.test(removedTrim)) {
+  if (/^;WITH\b/i.test(addedTrim) && !(removedMeta?.startsWithSemiWith ?? false)) {
     reasons.add('semicolonWith')
   }
-  if (/\bAS\b/i.test(addedTrim) && !/\bAS\b/i.test(removedTrim)) {
+  if (/\bAS\b/i.test(addedTrim) && !(removedMeta?.hasAs ?? false)) {
     reasons.add(/\b(FROM|JOIN)\b/i.test(addedTrim) ? 'tableAliasAs' : 'colAliasAs')
   }
-  if (dialect === 'tsql' && addedTrim.includes('[') && !removedTrim.includes('[')) {
+  if (dialect === 'tsql' && addedTrim.includes('[') && !(removedMeta?.hasBracket ?? false)) {
     reasons.add('sqlBrackets')
   }
-  if (dialect === 'bigquery' && addedTrim.includes('`') !== removedTrim.includes('`')) {
+  if (dialect === 'bigquery' && addedTrim.includes('`') !== (removedMeta?.hasBacktick ?? false)) {
     reasons.add('bqBackticks')
   }
-  if (dialect === 'bigquery' && addedTrim.startsWith('--') && removedTrim.startsWith('#')) {
+  if (dialect === 'bigquery' && addedTrim.startsWith('--') && (removedMeta?.startsWithHash ?? false)) {
     reasons.add('bqHashComments')
   }
-  if (dialect === 'bigquery' && options.bqStringQuotes !== 'preserve' && (addedTrim.includes("'") !== removedTrim.includes("'") || addedTrim.includes('"') !== removedTrim.includes('"'))) {
+  if (dialect === 'bigquery' && options.bqStringQuotes !== 'preserve' && (addedTrim.includes("'") !== (removedMeta?.hasSingleQuote ?? false) || addedTrim.includes('"') !== (removedMeta?.hasDoubleQuote ?? false))) {
     reasons.add('bqStringQuotes')
   }
-  if (dialect === 'bigquery' && options.bqTypeAliases === 'canonical' && /\b(INT64|BOOL|NUMERIC|BIGNUMERIC)\b/i.test(addedTrim) && !/\b(INT64|BOOL|NUMERIC|BIGNUMERIC)\b/i.test(removedTrim)) {
+  if (dialect === 'bigquery' && options.bqTypeAliases === 'canonical' && /\b(INT64|BOOL|NUMERIC|BIGNUMERIC)\b/i.test(addedTrim) && !(removedMeta?.hasBqCanonicalType ?? false)) {
     reasons.add('bqTypeAliases')
   }
   if (/^\s*(SELECT|FROM|WHERE|JOIN|GROUP BY|ORDER BY|HAVING|QUALIFY|LIMIT)\b/i.test(addedText)) {
     const align = resolveDialectValue(options.clauseAlign, dialect)
     if (align === 'river' || align === 'riverIndent') reasons.add('clauseAlign')
   }
-  if (removedTrim && addedTrim.replace(/\s+/g, '') === removedTrim.replace(/\s+/g, '') && addedTrim !== removedTrim) {
-    if (/[=<>!+\-*/]/.test(addedTrim)) reasons.add('opSpacing')
-    else if (addedTrim.includes(',')) reasons.add('commaSpacing')
+  if (removedMeta && removedMeta.trim.length > 0 && addedTrim !== removedMeta.trim) {
+    const addedNoWs = addedTrim.replace(/\s+/g, '')
+    const removedNoWs = (removedMeta.noWs ??= removedMeta.trim.replace(/\s+/g, ''))
+    if (addedNoWs === removedNoWs) {
+      if (/[=<>!+\-*/]/.test(addedTrim)) reasons.add('opSpacing')
+      else if (addedTrim.includes(',')) reasons.add('commaSpacing')
+    }
+    if (casingEnabled && addedTrim.length === removedMeta.trim.length) {
+      const removedLower = (removedMeta.lower ??= removedMeta.trim.toLowerCase())
+      if (addedTrim.toLowerCase() === removedLower) {
+        if (typeCase !== 'preserve' && /\b(int|bigint|decimal|numeric|varchar|nvarchar|int64|string|bool|date|timestamp)\b/i.test(addedTrim)) {
+          reasons.add('typeCase')
+        }
+        if (fnCase !== 'preserve' && /\b[A-Za-z_][A-Za-z0-9_]*\s*\(/.test(addedTrim)) {
+          reasons.add('fnCase')
+        }
+        if (kwCase !== 'preserve') {
+          reasons.add('kwCase')
+        }
+      }
+    }
   }
-  if (removedTrim && addedTrim.toLowerCase() === removedTrim.toLowerCase() && addedTrim !== removedTrim && casingEnabled) {
-    if (typeCase !== 'preserve' && /\b(int|bigint|decimal|numeric|varchar|nvarchar|int64|string|bool|date|timestamp)\b/i.test(addedTrim)) {
-      reasons.add('typeCase')
-    }
-    if (fnCase !== 'preserve' && /\b[A-Za-z_][A-Za-z0-9_]*\s*\(/.test(addedTrim)) {
-      reasons.add('fnCase')
-    }
-    if (kwCase !== 'preserve') {
-      reasons.add('kwCase')
-    }
-  }
-  if (removedText !== undefined && addedText.trimStart() === removedText.trimStart() && addedText !== removedText) {
+  if (removedMeta !== undefined && addedText !== removedMeta.raw && addedText.trimStart() === removedMeta.trimStart) {
     reasons.add('indentSize')
   }
   if (reasons.size === 0) {
@@ -1523,33 +1639,33 @@ function attributeLineChange(
 }
 
 function attributeRemovedLineRewrite(
-  removedLine: string,
-  addedBlockClean: string,
+  removedMeta: RemovedLineMeta,
+  addedFlags: AddedBlockRemoveFlags,
   options: SqlFormatStyleOptions,
   dialect: SqlFormatDialect,
   enabledClasses?: EnabledStyleClasses
 ): SqlFormatRuleKey[] {
   if (enabledClasses && !enabledClasses.rewrite) return []
   const reasons: SqlFormatRuleKey[] = []
-  const clean = tokenizeSqlForAttribution(removedLine, dialect).clean
-  if (dialect === 'tsql' && options.forceBeginEnd === 'removeRedundant' && /\b(BEGIN|END)\b/i.test(clean) && !/\b(BEGIN|END)\b/i.test(addedBlockClean)) {
+  if (dialect === 'tsql' && options.forceBeginEnd === 'removeRedundant' && removedMeta.beginEndCount > 0 && !addedFlags.hasBeginEnd) {
     reasons.push('forceBeginEnd')
   }
-  if (resolveDialectValue(options.whereAnchor, dialect) === 'removeExisting' && /\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(clean) && !/\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(addedBlockClean)) {
+  if (resolveDialectValue(options.whereAnchor, dialect) === 'removeExisting' && removedMeta.hasWhereAnchor && !addedFlags.hasWhereAnchor) {
     reasons.push('whereAnchor')
   }
-  if (resolveDialectValue(options.havingAnchor, dialect) === 'removeExisting' && /\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(clean) && !/\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(addedBlockClean)) {
+  if (resolveDialectValue(options.havingAnchor, dialect) === 'removeExisting' && removedMeta.hasHavingAnchor && !addedFlags.hasHavingAnchor) {
     reasons.push('havingAnchor')
   }
-  if (dialect === 'bigquery' && options.qualifyAnchor === 'removeExisting' && /\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(clean) && !/\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(addedBlockClean)) {
+  if (dialect === 'bigquery' && options.qualifyAnchor === 'removeExisting' && removedMeta.hasQualifyAnchor && !addedFlags.hasQualifyAnchor) {
     reasons.push('qualifyAnchor')
   }
   return reasons
 }
 
 /**
- * Computes a linear-space Myers + Patience line diff between source SQL and formatted SQL, attributing every
+ * Computes a linear-space Myers + Patience/Histogram line diff between source SQL and formatted SQL, attributing every
  * changed line to the specific formatting rule(s) responsible ("why did this line change?").
+ * Tokenization and metadata for deleted lines are cached once per line index so 1-line-to-N-lines diffs stay linear.
  */
 export function buildAttributedDiff(
   sourceSql: string,
@@ -1557,15 +1673,53 @@ export function buildAttributedDiff(
   options: SqlFormatStyleOptions,
   dialect: SqlFormatDialect,
   _report?: FormatSqlResult['report'],
-  enabledClasses?: EnabledStyleClasses
+  enabledClasses?: EnabledStyleClasses,
+  limits?: BuildAttributedDiffOptions
 ): AttributedDiffLine[] {
   const oldLines = sourceSql.replace(/\r\n|\r/g, '\n').split('\n')
   const newLines = formattedSql.replace(/\r\n|\r/g, '\n').split('\n')
   const ops = diffLines(oldLines, newLines)
 
+  const maxRows = limits?.maxRows
+  const rewriteOnly = limits?.rewriteOnly === true
+  const maxAttributedLines = limits?.maxAttributedLines
+  const rewriteEnabled = enabledClasses ? enabledClasses.rewrite : true
+  const needsRemovedBlock = !enabledClasses || (rewriteEnabled && (
+    resolveDialectValue(options.whereAnchor, dialect) !== 'preserve'
+    || resolveDialectValue(options.havingAnchor, dialect) !== 'preserve'
+    || (dialect === 'bigquery' && options.qualifyAnchor !== 'preserve')
+    || resolveDialectValue(options.qualifyDefaultSchema, dialect) !== 'preserve'
+    || resolveDialectValue(options.qualifyColumns, dialect) !== 'preserve'
+    || resolveDialectValue(options.autoGenAliases, dialect) !== 'preserve'
+    || resolveDialectValue(options.identCase, dialect) !== 'preserve'
+  ))
+  const needsRemoveRewriteCheck = rewriteEnabled && (
+    (dialect === 'tsql' && options.forceBeginEnd === 'removeRedundant')
+    || resolveDialectValue(options.whereAnchor, dialect) === 'removeExisting'
+    || resolveDialectValue(options.havingAnchor, dialect) === 'removeExisting'
+    || (dialect === 'bigquery' && options.qualifyAnchor === 'removeExisting')
+  )
+  const emptyAddedFlags: AddedBlockRemoveFlags = {
+    hasBeginEnd: false,
+    hasWhereAnchor: false,
+    hasHavingAnchor: false,
+    hasQualifyAnchor: false
+  }
+  const removedMetaCache = new Map<number, RemovedLineMeta>()
+  const getRemovedMeta = (leftIndex: number, precomputedClean?: string): RemovedLineMeta => {
+    let cached = removedMetaCache.get(leftIndex)
+    if (!cached) {
+      cached = buildRemovedLineMeta(oldLines[leftIndex]!, dialect, precomputedClean)
+      removedMetaCache.set(leftIndex, cached)
+    }
+    return cached
+  }
+
   const diff: AttributedDiffLine[] = []
+  let attributedLines = 0
   let idx = 0
   while (idx < ops.length) {
+    if (maxRows !== undefined && diff.length >= maxRows) break
     const op = ops[idx]!
     if (op.kind === 'equal') {
       diff.push({
@@ -1586,28 +1740,58 @@ export function buildAttributedDiff(
       if (cur.kind === 'delete') deletes.push(cur.leftIndex)
       else inserts.push(cur.rightIndex)
     }
-    const removedBlockText = deletes.map(i => oldLines[i]!).join('\n')
-    const removedBlock = deletes.length > 0 ? indexRemovedBlockTokens(removedBlockText, dialect) : undefined
-    const addedBlockClean = inserts.length > 0 ? tokenizeSqlForAttribution(inserts.map(i => newLines[i]!).join('\n'), dialect).clean : ''
+
+    const canAttributeThisHunk = maxAttributedLines === undefined || attributedLines < maxAttributedLines
+    const removedBlock = canAttributeThisHunk && needsRemovedBlock && deletes.length > 0
+      ? indexRemovedBlockTokens(deletes.map(i => oldLines[i]!).join('\n'), dialect)
+      : undefined
+    const singleDeleteClean = deletes.length === 1 && removedBlock ? removedBlock.clean : undefined
+
+    let addedFlags = emptyAddedFlags
+    if (canAttributeThisHunk && needsRemoveRewriteCheck && deletes.length > 0 && inserts.length > 0) {
+      const addedBlockClean = tokenizeSqlForAttribution(inserts.map(i => newLines[i]!).join('\n'), dialect).clean
+      addedFlags = {
+        hasBeginEnd: BEGIN_END_RE.test(addedBlockClean),
+        hasWhereAnchor: WHERE_ANCHOR_RE.test(addedBlockClean),
+        hasHavingAnchor: HAVING_ANCHOR_RE.test(addedBlockClean),
+        hasQualifyAnchor: QUALIFY_ANCHOR_RE.test(addedBlockClean)
+      }
+    }
 
     for (const leftIndex of deletes) {
+      if (maxRows !== undefined && diff.length >= maxRows) break
       const text = oldLines[leftIndex]!
+      let attributedRules: SqlFormatRuleKey[] = []
+      if (needsRemoveRewriteCheck && (maxAttributedLines === undefined || attributedLines < maxAttributedLines)) {
+        attributedLines++
+        const meta = getRemovedMeta(leftIndex, leftIndex === deletes[0] ? singleDeleteClean : undefined)
+        attributedRules = attributeRemovedLineRewrite(meta, addedFlags, options, dialect, enabledClasses)
+      }
       diff.push({
         kind: 'removed',
         oldLine: leftIndex + 1,
         text,
-        attributedRules: attributeRemovedLineRewrite(text, addedBlockClean, options, dialect, enabledClasses)
+        attributedRules
       })
     }
     for (let k = 0; k < inserts.length; k++) {
+      if (maxRows !== undefined && diff.length >= maxRows) break
       const rightIndex = inserts[k]!
-      const pairedRemoved = deletes.length > 0 ? oldLines[deletes[Math.min(k, deletes.length - 1)]!] : undefined
       const text = newLines[rightIndex]!
+      let attributedRules: SqlFormatRuleKey[] = []
+      if (maxAttributedLines === undefined || attributedLines < maxAttributedLines) {
+        attributedLines++
+        const pairedDeleteIdx = deletes.length > 0 ? deletes[Math.min(k, deletes.length - 1)]! : undefined
+        const pairedMeta = pairedDeleteIdx !== undefined
+          ? getRemovedMeta(pairedDeleteIdx, pairedDeleteIdx === deletes[0] ? singleDeleteClean : undefined)
+          : undefined
+        attributedRules = attributeLineChange(pairedMeta, text, options, dialect, enabledClasses, removedBlock, rewriteOnly)
+      }
       diff.push({
         kind: 'added',
         newLine: rightIndex + 1,
         text,
-        attributedRules: attributeLineChange(pairedRemoved, text, options, dialect, enabledClasses, removedBlock)
+        attributedRules
       })
     }
   }

@@ -117,6 +117,74 @@ function findPatienceAnchors(
   return anchors
 }
 
+/**
+ * Histogram-style lowest-occurrence anchor pass: when Myers hits its step limit and Patience finds no
+ * unique lines (`count === 1`), selects the shared line with the lowest total frequency across both sides
+ * (breaking ties in favour of non-blank lines such as `GO`/`BEGIN`/`END`) and pairs its occurrences
+ * monotonically so repeated-separator scripts split into small per-hunk regions instead of 1 full replace.
+ */
+function findHistogramAnchors(
+  left: readonly string[],
+  a0: number,
+  a1: number,
+  right: readonly string[],
+  b0: number,
+  b1: number
+): readonly { readonly leftIndex: number; readonly rightIndex: number }[] {
+  const leftCounts = new Map<string, number>()
+  for (let i = a0; i < a1; i++) {
+    const line = left[i]!
+    leftCounts.set(line, (leftCounts.get(line) ?? 0) + 1)
+  }
+  const rightCounts = new Map<string, number>()
+  for (let j = b0; j < b1; j++) {
+    const line = right[j]!
+    if (!leftCounts.has(line)) continue
+    rightCounts.set(line, (rightCounts.get(line) ?? 0) + 1)
+  }
+  let bestLine: string | undefined
+  let bestScore = Number.POSITIVE_INFINITY
+  let bestNonBlank = false
+  for (const [line, rc] of rightCounts) {
+    const score = leftCounts.get(line)! + rc
+    const nonBlank = line.trim().length > 0
+    if (score < bestScore || (score === bestScore && nonBlank && !bestNonBlank)) {
+      bestLine = line
+      bestScore = score
+      bestNonBlank = nonBlank
+    }
+  }
+  if (bestLine === undefined) return []
+
+  const leftIdx: number[] = []
+  for (let i = a0; i < a1; i++) {
+    if (left[i] === bestLine) leftIdx.push(i)
+  }
+  const rightIdx: number[] = []
+  for (let j = b0; j < b1; j++) {
+    if (right[j] === bestLine) rightIdx.push(j)
+  }
+  const p = leftIdx.length
+  const q = rightIdx.length
+  if (p === 0 || q === 0) return []
+  if (p === q) {
+    const anchors = new Array<{ leftIndex: number; rightIndex: number }>(p)
+    for (let t = 0; t < p; t++) {
+      anchors[t] = { leftIndex: leftIdx[t]!, rightIndex: rightIdx[t]! }
+    }
+    return anchors
+  }
+  const k = Math.min(p, q, 64)
+  const anchors = new Array<{ leftIndex: number; rightIndex: number }>(k)
+  for (let t = 0; t < k; t++) {
+    anchors[t] = {
+      leftIndex: leftIdx[Math.floor(((t + 0.5) * p) / k)]!,
+      rightIndex: rightIdx[Math.floor(((t + 0.5) * q) / k)]!
+    }
+  }
+  return anchors
+}
+
 function diffLinesRange(
   left: readonly string[],
   a0: number,
@@ -164,7 +232,10 @@ function diffLinesRange(
       }
       diffLinesRange(left, snake.u, midA1, right, snake.v, midB1, vf, vb, offset, out, depth, budget)
     } else if (depth < MAX_DIFF_FALLBACK_DEPTH) {
-      const anchors = findPatienceAnchors(left, a0, midA1, right, b0, midB1)
+      const patienceAnchors = findPatienceAnchors(left, a0, midA1, right, b0, midB1)
+      const anchors = patienceAnchors.length > 0
+        ? patienceAnchors
+        : findHistogramAnchors(left, a0, midA1, right, b0, midB1)
       if (anchors.length > 0) {
         let curA = a0
         let curB = b0

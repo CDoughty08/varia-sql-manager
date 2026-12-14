@@ -253,4 +253,53 @@ describe('computeMinimalTextEdits & O(n + C log L) selection mapping (SF1, SF8)'
     expect(mapped[999]).toEqual(selection(cursors[999]!.selectionStartLineNumber + 1, 5, cursors[999]!.positionLineNumber + 1, 12))
     expect(elapsedMs).toBeLessThan(200)
   })
+
+  it('uses histogram lowest-occurrence anchors when Myers hits step cap and no line is unique (SF6)', () => {
+    // 13,000+ lines where every 3rd line changes (> 4,096 changed lines!) and all unchanged lines are
+    // repeated `GO` / `BEGIN` / `END` / blank lines (zero unique lines -> Patience finds 0 anchors!).
+    const beforeLines: string[] = []
+    const afterLines: string[] = []
+    const separators = ['BEGIN', 'END', 'GO', '']
+    const totalBlocks = 4_500 // 4,500 * 3 = 13,500 lines, 4,500 changed lines (> 4,096!)
+    const goLines: number[] = []
+    for (let i = 0; i < totalBlocks; i++) {
+      beforeLines.push(`select ${i} as col_${i} from dbo.t;`)
+      afterLines.push(`SELECT ${i} AS col_${i} FROM dbo.t;`)
+      const sep1 = separators[i % separators.length]!
+      const sep2 = separators[(i + 2) % separators.length]!
+      beforeLines.push(sep1)
+      afterLines.push(sep1)
+      if (sep1 === 'GO') goLines.push(beforeLines.length)
+      beforeLines.push(sep2)
+      afterLines.push(sep2)
+      if (sep2 === 'GO') goLines.push(beforeLines.length)
+    }
+    const before = beforeLines.join('\n')
+    const after = afterLines.join('\n')
+
+    const edits = computeMinimalTextEdits(before, after)
+    // Must emit many disjoint per-hunk edits (NOT 1 whole-document replacement!)
+    expect(edits.length).toBeGreaterThan(2_000)
+
+    // Applying the edits in reverse offset order reproduces `after` byte-for-byte
+    let rebuilt = before
+    for (let i = edits.length - 1; i >= 0; i--) {
+      const e = edits[i]!
+      rebuilt = rebuilt.slice(0, e.startOffset) + e.text + rebuilt.slice(e.endOffset)
+    }
+    expect(rebuilt).toBe(after)
+
+    // None of the edits may touch any `GO` line (preserving bookmarks on GO lines!)
+    const monacoEdits = minimalEditsToTextEdits(before, edits)
+    const touchedLines = new Set<number>()
+    for (const me of monacoEdits) {
+      for (let ln = me.range.startLineNumber; ln <= me.range.endLineNumber; ln++) {
+        touchedLines.add(ln)
+      }
+    }
+    expect(goLines.length).toBeGreaterThan(1_000)
+    for (const goLine of goLines) {
+      expect(touchedLines.has(goLine), `GO line ${goLine} was mutated`).toBe(false)
+    }
+  })
 })

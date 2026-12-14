@@ -52,10 +52,21 @@ export interface ActiveTabProfileResolution {
 
 export type FormatOnExecuteStatus = 'applied' | 'unchanged' | 'stale' | 'aborted'
 
+export interface RewriteConfirmationRequest {
+  readonly profileName: string
+  readonly rewriteCount: number
+  readonly selectedHunks: readonly AttributedDiffLine[]
+  readonly otherFormattingChanges: number
+}
+
 export interface FormatDocumentOptions {
   readonly overrideProfileId?: string
   readonly overrideBehavior?: Partial<SqlFormatBehavior>
   readonly skipLintOnly?: boolean
+  /** Override editor ruler column for Apply parity with Studio draft settings (`null` explicitly means ruler off/0). */
+  readonly overrideEditorRulerColumn?: number | null
+  /** Optional window-local Rewrite confirmation callback (e.g. Studio/Options modal instead of main-window quickInput). */
+  readonly confirmRewrite?: (request: RewriteConfirmationRequest) => Promise<boolean>
 }
 
 export interface FormatDocumentOutcome {
@@ -64,11 +75,25 @@ export interface FormatDocumentOutcome {
   readonly report?: FormatSqlResult['report']
 }
 
+export interface LastReportMeta {
+  readonly profileName: string
+  readonly dialect: SqlFormatDialect
+  readonly sourceLabel: string
+  readonly docId?: string
+  readonly docVersion?: number
+}
+
+export interface ScopedLastFormattingReport {
+  readonly report: FormatSqlResult['report']
+  readonly meta: LastReportMeta
+}
+
 export interface SqlFormattingSnapshot {
   readonly state: SqlFormatProfilesState
   readonly loaded: boolean
   readonly lastReport?: FormatSqlResult['report']
-  readonly lastReportMeta?: { readonly profileName: string; readonly dialect: SqlFormatDialect; readonly sourceLabel: string }
+  readonly lastReportMeta?: LastReportMeta
+  readonly lastReportsByDocId?: Readonly<Record<string, ScopedLastFormattingReport>>
 }
 
 type SkippedSpan = FormatSqlResult['report']['skippedSpans'][number]
@@ -120,26 +145,27 @@ export function selectRewriteConfirmationHunks(diffLines: readonly AttributedDif
     }
 
     const includedRemoved = new Set<number>()
+    const includedAdded = new Set<number>()
     const isRewriteEntry = (e: AttributedDiffLine) =>
       e.attributedRules.some(k => FORMAT_RULES_BY_KEY[k]?.changeClass === 'rewrite')
 
     for (let r = 0; r < removedBlock.length; r++) {
       if (isRewriteEntry(removedBlock[r]!)) {
         includedRemoved.add(r)
-        rewriteHunks.push(removedBlock[r]!)
       }
     }
     for (let k = 0; k < addedBlock.length; k++) {
-      const added = addedBlock[k]!
-      if (!isRewriteEntry(added)) continue
+      if (!isRewriteEntry(addedBlock[k]!)) continue
+      includedAdded.add(k)
       if (removedBlock.length > 0) {
-        const pairIdx = Math.min(k, removedBlock.length - 1)
-        if (!includedRemoved.has(pairIdx)) {
-          includedRemoved.add(pairIdx)
-          rewriteHunks.push(removedBlock[pairIdx]!)
-        }
+        includedRemoved.add(Math.min(k, removedBlock.length - 1))
       }
-      rewriteHunks.push(added)
+    }
+    for (let r = 0; r < removedBlock.length; r++) {
+      if (includedRemoved.has(r)) rewriteHunks.push(removedBlock[r]!)
+    }
+    for (let k = 0; k < addedBlock.length; k++) {
+      if (includedAdded.has(k)) rewriteHunks.push(addedBlock[k]!)
     }
   }
 
@@ -367,6 +393,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       readonly range?: IRange
       readonly overrideProfileId?: string
       readonly overrideBehavior?: Partial<SqlFormatBehavior>
+      readonly overrideEditorRulerColumn?: number | null
+      readonly confirmRewrite?: (request: RewriteConfirmationRequest) => Promise<boolean>
       readonly sourceLabel: string
       readonly silentNoChange?: boolean
       readonly skipLintOnly?: boolean
@@ -419,7 +447,9 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       ? { ...resolved.enabledClasses, rewrite: false }
       : resolved.enabledClasses
     const modelOptions = model.getOptions()
-    const rawRuler = Number(this.settings.getSnapshot().values['textEditor.monaco.rulerColumn'])
+    const rawRuler = opts.overrideEditorRulerColumn !== undefined
+      ? (opts.overrideEditorRulerColumn ?? 0)
+      : Number(this.settings.getSnapshot().values['textEditor.monaco.rulerColumn'])
     const editorRulerColumn = Number.isFinite(rawRuler) && rawRuler >= 40 && rawRuler <= 240 ? Math.trunc(rawRuler) : undefined
 
     const sql = model.getValue()
@@ -452,11 +482,26 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     }
 
     const formatted = res.value
-    this.publish({
-      ...this.getSnapshot(),
-      lastReport: formatted.report,
-      lastReportMeta: { profileName: resolved.name, dialect: resolution.dialect, sourceLabel: opts.sourceLabel }
-    })
+    const publishReport = (docVersion: number) => {
+      const meta: LastReportMeta = {
+        profileName: resolved.name,
+        dialect: resolution.dialect,
+        sourceLabel: opts.sourceLabel,
+        ...doc?.id ? { docId: doc.id } : {},
+        docVersion
+      }
+      const prev = this.getSnapshot()
+      const nextByDocId = doc?.id
+        ? { ...(prev.lastReportsByDocId ?? {}), [doc.id]: { report: formatted.report, meta } }
+        : prev.lastReportsByDocId
+      this.publish({
+        ...prev,
+        lastReport: formatted.report,
+        lastReportMeta: meta,
+        ...nextByDocId ? { lastReportsByDocId: nextByDocId } : {}
+      })
+    }
+    publishReport(model.getAlternativeVersionId())
 
     // Hard abort invariant: NEVER mutate editor buffer when verification aborts!
     if (formatted.aborted) {
@@ -530,7 +575,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
 
     // Confirm Rewrite diff before applying when Rewrite tokens fired and confirmRewriteDiff is enabled.
     if (!opts.isAutomatic && effectiveBehavior.confirmRewriteDiff && formatted.report.changedTokensByClass.rewrite > 0) {
-      if (!this.quickInput) {
+      if (!opts.confirmRewrite && !this.quickInput) {
         // Fail closed when confirmation UI is unavailable.
         const message = 'SQL formatting cancelled: Rewrite confirmation UI is unavailable.'
         this.notifications?.notify({ severity: 'warning', message })
@@ -543,65 +588,78 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         resolved.options,
         resolution.dialect,
         formatted.report,
-        effectiveEnabledClasses
+        effectiveEnabledClasses,
+        { rewriteOnly: true, maxAttributedLines: 25_000 }
       )
       const { selectedHunks, otherFormattingChanges } = selectRewriteConfirmationHunks(diffLines)
-      const previewItems: QuickPickItem[] = selectedHunks.slice(0, 6).map((entry, idx) => {
-        const lineNo = entry.newLine ?? entry.oldLine ?? 0
-        const sign = entry.kind === 'added' ? '+' : '-'
-        const ruleSummary = entry.attributedRules
-          .slice(0, 2)
-          .map(k => FORMAT_RULE_UI_BY_KEY[k]?.label ?? k)
-          .join(', ')
-        const trimmed = entry.text.trim()
-        const snippet = trimmed.length > 72 ? `${trimmed.slice(0, 71)}…` : trimmed
-        return {
-          id: `preview-${idx}`,
-          label: `L${lineNo} ${sign} ${snippet || '(blank)'}`,
-          ...ruleSummary ? { description: ruleSummary } : {},
-          group: 'Rewrite diff preview',
-          disabled: true,
-          disabledHint: 'Choose Apply or Cancel above.'
-        }
-      })
-      const extraRewriteHunks = Math.max(0, selectedHunks.length - previewItems.length)
-      if (otherFormattingChanges > 0 || extraRewriteHunks > 0) {
-        const parts: string[] = []
-        if (extraRewriteHunks > 0) parts.push(`${extraRewriteHunks} more rewrite line${extraRewriteHunks === 1 ? '' : 's'}`)
-        if (otherFormattingChanges > 0) parts.push(`${otherFormattingChanges} other formatting change${otherFormattingChanges === 1 ? '' : 's'}`)
-        previewItems.push({
-          id: 'preview-summary',
-          label: `…and ${parts.join(' and ')}`,
-          group: 'Rewrite diff preview',
-          disabled: true,
-          disabledHint: 'Choose Apply or Cancel above.'
+      if (opts.confirmRewrite) {
+        const confirmed = await opts.confirmRewrite({
+          profileName: resolved.name,
+          rewriteCount,
+          selectedHunks,
+          otherFormattingChanges
         })
-      }
-      const choice = await this.quickInput.pick({
-        ariaLabel: 'Confirm SQL formatting Rewrite changes',
-        title: `Apply ${rewriteCount} Rewrite change${rewriteCount === 1 ? '' : 's'}?`,
-        placeholder: `Profile "${resolved.name}" includes Rewrite rules — inspect preview below and confirm`,
-        noun: 'actions',
-        sort: 'none',
-        items: [
-          {
-            id: 'apply',
-            label: 'Apply formatting with Rewrite changes',
-            description: `${rewriteCount} rewrite token(s)${otherFormattingChanges > 0 ? ` · +${otherFormattingChanges} other change(s)` : ''}`,
-            icon: 'check',
-            group: 'Action'
-          },
-          {
-            id: 'cancel',
-            label: 'Cancel (keep source unchanged)',
-            icon: 'close',
-            group: 'Action'
-          },
-          ...previewItems
-        ]
-      })
-      if (!choice || choice.id !== 'apply') {
-        return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
+        if (!confirmed) {
+          return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
+        }
+      } else {
+        const previewItems: QuickPickItem[] = selectedHunks.slice(0, 6).map((entry, idx) => {
+          const lineNo = entry.newLine ?? entry.oldLine ?? 0
+          const sign = entry.kind === 'added' ? '+' : '-'
+          const ruleSummary = entry.attributedRules
+            .slice(0, 2)
+            .map(k => FORMAT_RULE_UI_BY_KEY[k]?.label ?? k)
+            .join(', ')
+          const trimmed = entry.text.trim()
+          const snippet = trimmed.length > 72 ? `${trimmed.slice(0, 71)}…` : trimmed
+          return {
+            id: `preview-${idx}`,
+            label: `L${lineNo} ${sign} ${snippet || '(blank)'}`,
+            ...ruleSummary ? { description: ruleSummary } : {},
+            group: 'Rewrite diff preview',
+            disabled: true,
+            disabledHint: 'Choose Apply or Cancel above.'
+          }
+        })
+        const extraRewriteHunks = Math.max(0, selectedHunks.length - previewItems.length)
+        if (otherFormattingChanges > 0 || extraRewriteHunks > 0) {
+          const parts: string[] = []
+          if (extraRewriteHunks > 0) parts.push(`${extraRewriteHunks} more rewrite line${extraRewriteHunks === 1 ? '' : 's'}`)
+          if (otherFormattingChanges > 0) parts.push(`${otherFormattingChanges} other formatting change${otherFormattingChanges === 1 ? '' : 's'}`)
+          previewItems.push({
+            id: 'preview-summary',
+            label: `…and ${parts.join(' and ')}`,
+            group: 'Rewrite diff preview',
+            disabled: true,
+            disabledHint: 'Choose Apply or Cancel above.'
+          })
+        }
+        const choice = await this.quickInput!.pick({
+          ariaLabel: 'Confirm SQL formatting Rewrite changes',
+          title: `Apply ${rewriteCount} Rewrite change${rewriteCount === 1 ? '' : 's'}?`,
+          placeholder: `Profile "${resolved.name}" includes Rewrite rules — inspect preview below and confirm`,
+          noun: 'actions',
+          sort: 'none',
+          items: [
+            {
+              id: 'apply',
+              label: 'Apply formatting with Rewrite changes',
+              description: `${rewriteCount} rewrite token(s)${otherFormattingChanges > 0 ? ` · +${otherFormattingChanges} other change(s)` : ''}`,
+              icon: 'check',
+              group: 'Action'
+            },
+            {
+              id: 'cancel',
+              label: 'Cancel (keep source unchanged)',
+              icon: 'close',
+              group: 'Action'
+            },
+            ...previewItems
+          ]
+        })
+        if (!choice || choice.id !== 'apply') {
+          return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
+        }
       }
     }
 
@@ -688,6 +746,9 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     } finally {
       this.formattingPaste = false
     }
+    if (!model.isDisposed()) {
+      publishReport(model.getAlternativeVersionId())
+    }
     const appliedMsg = fallbackSpans.length > 0
       ? `Formatted SQL (${describeSkippedFallbackSpans(fallbackSpans)}).`
       : `Applied "${resolved.name}" to the active editor.`
@@ -711,6 +772,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     return this.runFormat(target, model, doc, {
       overrideProfileId: opts?.overrideProfileId,
       overrideBehavior: opts?.overrideBehavior,
+      overrideEditorRulerColumn: opts?.overrideEditorRulerColumn,
+      confirmRewrite: opts?.confirmRewrite,
       skipLintOnly: opts?.skipLintOnly,
       sourceLabel: 'varia.formatDocument'
     })

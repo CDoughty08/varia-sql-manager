@@ -365,4 +365,62 @@ describe('explicit Execute after reconnect', () => {
     expect(documents.get(query.id)?.connectionId).toBe(next.id)
     expect(documents.get(offline.id)).toMatchObject({ connectionId: undefined, attachWanted: true, targetId: opened.targetId })
   })
+
+  it('runs formatOnExecute before executing a pending batch after connect when routed through query.execute (SF3)', async () => {
+    const formatCalls: string[] = []
+    const workbench = workbenchFixture({ settings: { 'textEditor.sqlFormatting.formatOnExecute': true } })
+    cleanups.push(workbench.dispose)
+    workbench.api.formatSql.mockImplementation(async req => {
+      formatCalls.push(req.sql)
+      return {
+        ok: true as const,
+        value: {
+          dialect: 'sqlserver' as const,
+          formattedSql: req.sql.toUpperCase(),
+          changed: true,
+          wouldChange: true,
+          aborted: false,
+          report: {
+            verified: true,
+            idempotent: true,
+            changed: true,
+            wouldChange: true,
+            lintOnly: false,
+            aborted: false,
+            linesOverWidth: 0,
+            changedTokensByClass: { layout: 0, casing: 1, normalize: 0, rewrite: 0 },
+            inactiveRules: [],
+            conflicts: [],
+            skippedSpans: [],
+            ambiguousColumns: [],
+            directivesSeen: [],
+            sentinelsMasked: 0
+          }
+        }
+      }
+    })
+    const opened = open(workbench.connections)!
+    const query = workbench.documents.create('disconnected.sql', 'select 1;', 'Sales')
+    workbench.documents.update(query.id, { targetId: opened.targetId, attachWanted: true })
+    workbench.targets.attachTarget(opened.targetId!, opened.id)
+
+    let sqlAtExecute = ''
+    const execute = vi.spyOn(workbench.queries, 'execute').mockImplementation(async id => {
+      sqlAtExecute = workbench.documents.getModel(id ?? query.id)?.getValue() ?? ''
+    })
+
+    await executePendingQuery({
+      ...workbench,
+      tabId: query.id,
+      opened,
+      executeBatch: id => workbench.commands.execute('query.execute', { tabId: id }, 'keybinding')
+    })
+
+    await vi.waitFor(() => {
+      expect(execute).toHaveBeenCalledExactlyOnceWith(query.id)
+    })
+    expect(formatCalls).toEqual(['select 1;'])
+    expect(sqlAtExecute).toBe('SELECT 1;')
+    expect(workbench.documents.getModel(query.id)?.getValue()).toBe('SELECT 1;')
+  })
 })

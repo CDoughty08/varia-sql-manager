@@ -701,6 +701,7 @@ export default function App() {
           documents,
           targets,
           queries,
+          executeBatch: id => workbench.commands.execute('query.execute', { tabId: id }, 'keybinding'),
           executeStatement: id => workbench.commands.execute('query.executeStatementAtCaret', { tabId: id }, 'keybinding')
         })
         opened.association?.complete()
