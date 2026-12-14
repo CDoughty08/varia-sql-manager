@@ -726,9 +726,11 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         if (!conn || !connections.isLiveBigQuery(doc.connectionId)) return undefined
         if (conn.options.provider === 'bigquery' && conn.options.readOnly) return undefined
         const entry = tab.sets.find(s => s.key === args?.outputEntry?.key) ?? results.focusedEntry(tabId) ?? tab.sets[0]
-        if (!entry || entry.descriptor.kind === 'diff') return undefined
+        if (!entry || entry.descriptor.kind !== 'rows' || entry.sample) return undefined
         const activeHandle = results.drawnViewOf?.(tabId, entry.key) ?? entry.handle
-        const isRemote = activeHandle.getSnapshot().residence === 'remote'
+        const snap = activeHandle.getSnapshot()
+        if (snap.state === 'released' || snap.state === 'lost') return undefined
+        const isRemote = snap.residence === 'remote'
         const job = tab.summary?.job
         if (!isRemote && (!job?.jobId || job.statementType === 'SCRIPT' || activeHandle !== entry.handle)) return undefined
         return { doc, conn, entry, activeHandle, isRemote, job }

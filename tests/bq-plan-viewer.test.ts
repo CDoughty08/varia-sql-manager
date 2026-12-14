@@ -555,13 +555,14 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     expect(callIdx).toBeGreaterThanOrEqual(3)
 
     // C-1 & M-2: outputContribution blocks bigquery.saveResultsToTable for readOnlyLock, connection.readOnly, non-completed, and diff entries
-    const makeOutputCommands = (opts: { readOnlyLock?: boolean; connReadOnly?: boolean; status?: string; kind?: string }) => {
+    const makeOutputCommands = (opts: { readOnlyLock?: boolean; connReadOnly?: boolean; status?: string; kind?: string; sample?: boolean; state?: string }) => {
       const cmds = new CommandService()
       const openSpy = vi.fn()
       const entry = {
         key: 'e1', ordinal: 1,
-        descriptor: { resultId: 1, generation: 1, kind: opts.kind ?? 'query', columns: [] },
-        handle: { key: { resultId: 1, generation: 1 }, getSnapshot: () => ({ residence: 'remote' }) }
+        sample: opts.sample ?? false,
+        descriptor: { resultId: 1, generation: 1, kind: opts.kind ?? 'rows', columns: [] },
+        handle: { key: { resultId: 1, generation: 1 }, getSnapshot: () => ({ state: opts.state ?? 'complete', residence: 'remote' }) }
       }
       const doc = { id: 't1', kind: 'sql', name: 'Q1.sql', connectionId: 'c1', database: 'sales', readOnlyLock: opts.readOnlyLock ?? false }
       const tab = { queryId: 'q1', status: opts.status ?? 'completed', sets: [entry], summary: { job: { jobId: 'j1', location: 'US' } } }
@@ -592,6 +593,21 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
 
     const diffEntry = makeOutputCommands({ kind: 'diff' })
     expect(diffEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+
+    const pivotEntry = makeOutputCommands({ kind: 'pivot' })
+    expect(pivotEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+
+    const combinedEntry = makeOutputCommands({ kind: 'combined' })
+    expect(combinedEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+
+    const sampleEntry = makeOutputCommands({ sample: true })
+    expect(sampleEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+
+    const releasedEntry = makeOutputCommands({ state: 'released' })
+    expect(releasedEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+
+    const lostEntry = makeOutputCommands({ state: 'lost' })
+    expect(lostEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
 
     const allowedTab = makeOutputCommands({})
     expect(allowedTab.cmds.canRun('bigquery.saveResultsToTable')).toBe(true)
@@ -655,7 +671,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       }
       const entry = {
         key: 'r1', ordinal: 1, number: 1,
-        descriptor: { resultId: 10, generation: 2, kind: 'query', columns: [{ name: 'region', type: 'STRING' }] },
+        descriptor: { resultId: 10, generation: 2, kind: 'rows', columns: [{ name: 'region', type: 'STRING' }] },
         handle: baseHandle
       }
       const tab = { queryId: 'q1', status: 'completed', sets: [entry], focused: 'r1' }
@@ -721,14 +737,14 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       const openSpy = vi.fn()
       const baseHandle = {
         key: { resultId: 10, generation: 3 },
-        getSnapshot: () => ({ residence: opts.residence ?? 'memory' })
+        getSnapshot: () => ({ state: 'complete', residence: opts.residence ?? 'memory' })
       }
       const derivedHandle = opts.drawnResidence
-        ? { key: { resultId: 42, generation: 3 }, getSnapshot: () => ({ residence: opts.drawnResidence }) }
+        ? { key: { resultId: 42, generation: 3 }, getSnapshot: () => ({ state: 'complete', residence: opts.drawnResidence }) }
         : undefined
       const entry = {
         key: 'e1', ordinal: 1,
-        descriptor: { resultId: 10, generation: 3, kind: 'query', columns: [] },
+        descriptor: { resultId: 10, generation: 3, kind: 'rows', columns: [] },
         handle: baseHandle
       }
       const doc = { id: 't1', kind: 'sql', name: 'Q1.sql', connectionId: 'c1', database: 'sales', readOnlyLock: false }
