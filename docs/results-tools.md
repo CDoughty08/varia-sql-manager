@@ -348,6 +348,8 @@ with " (exact text)" after them when Exact text is on.
   Memory). Pinning shares immutable page payloads copy-on-write so pinning is fast. A baseline reserves its full size on
   its own against both the 25% baseline limit and overall result memory until unpinned (or the backend restarts); while
   its source result is still open, those rows are counted twice.
+  Opening **Compare Results** from the Command Palette while naming a baseline replaces the naming dialog.
+  An unfinished name is discarded. A pin you already submitted can still finish in the background.
 - First pick: your last choice on that result in this tab (partner and direction), else the nearest earlier result in the
   tab (which **Compare with Previous Result** compares at once), else the first matching pinned baseline or other-tab
   result. Exact text keeps your last explicit choice in the tab; otherwise cross-engine pairs (SQL Server paired with

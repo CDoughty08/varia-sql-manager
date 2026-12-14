@@ -12,19 +12,23 @@ import type { ProviderId } from '../src/shared/providers'
 import type { PortMessage } from '../src/shared/ipc/port-messages'
 import { validateRequest, validateResult } from '../src/main/validation'
 import { baselineRequestFor, checkBaselineOwnership, ResultsPortHost, settleBaselineOwnership, type PortMainLike, type ResultsBackend } from '../src/main/backend/results-port'
+import { dismissOutput } from '../src/renderer/src/contributions/output-focus'
 import { EventBus } from '../src/renderer/src/core/events'
+import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import ComparePopover from '../src/renderer/src/results/ComparePopover'
 import { CompareService, maxPinnedBaselines } from '../src/renderer/src/results/CompareService'
 import { DerivedJobs } from '../src/renderer/src/results/derived-jobs'
+import OutputPane from '../src/renderer/src/results/OutputPane'
 import { ResultClient, type PortMessageEvent, type WindowLike, type WorkerLike } from '../src/renderer/src/results/ResultClient'
 import { ResultsService } from '../src/renderer/src/results/ResultsService'
 import type { WorkerRequest, WorkerResponse } from '../src/renderer/src/results/worker-protocol'
 import { PinnedBaselinesSection, NerdDetails } from '../src/renderer/src/results/NerdMetrics'
 import { nerdMetrics } from '../src/renderer/src/results/memory-details'
 import { descriptor, fakeResultClient, summaryOf, type FakeHandle } from './fixtures/results'
-import { manualTimers } from './fixtures/workbench'
+import { deferred } from './fixtures/documents'
+import { manualTimers, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -102,6 +106,248 @@ function makeFixture() {
   }
   return { client, api, results, compare, tabNames, tabProviders, loadTab, pinBaseline, unpinBaseline, renameBaseline, remoteQuery }
 }
+
+function pickerWorkbench({ results, compare }: ReturnType<typeof makeFixture>) {
+  return {
+    results, compare,
+    documents: { getSnapshot: () => ({ activeId: 't1' }), get: () => ({ kind: 'sql' }) },
+    queries: { executionVersion: () => 1 },
+    output: { onScreen: () => true }
+  } as unknown as Workbench
+}
+
+function pinFixture(local = [descriptor(1), descriptor(2)]) {
+  const f = makeFixture()
+  const [key] = f.loadTab('t1', 'q1', local)
+  f.compare.openPinPicker('t1', key, 'toolbar')
+  const workbench = pickerWorkbench(f)
+  const container = document.body.appendChild(document.createElement('div'))
+  container.dataset.outputOwner = 't1'
+  const trigger = container.appendChild(document.createElement('button'))
+  trigger.className = 'results-pin-baseline'
+  trigger.getBoundingClientRect = () => new DOMRect(700, 10, 30, 24)
+  const main = container.appendChild(document.createElement('div'))
+  const root = createRoot(main)
+  drawnFixtures.add(() => {
+    act(() => { root.unmount(); container.remove() })
+    f.compare.dispose()
+  })
+  act(() => {
+    root.render(createElement(StrictMode, null, createElement(WorkbenchProvider, {
+      workbench, children: createElement(ComparePopover, { tabId: 't1', tab: f.results.getSnapshot().t1 })
+    })))
+  })
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Pin as Baseline"]')
+  const submit = () => dialog()!.querySelector<HTMLButtonElement>('button[type="submit"]')!
+  const delayPin = (success = true) => {
+    const gate = deferred<void>()
+    const pin = f.pinBaseline.getMockImplementation()!
+    f.pinBaseline.mockImplementationOnce(async args => {
+      await gate.promise
+      return success ? pin(args) : { ok: false, error: 'Earlier request failed.' }
+    })
+    act(() => submit().click())
+    expect(f.pinBaseline).toHaveBeenCalledOnce()
+    return () => act(async () => { gate.resolve() })
+  }
+  return { ...f, key, container, main, trigger, dialog, submit, delayPin }
+}
+
+describe('Comparison picker ownership', () => {
+  it('replaces an initially open pin form with a visible, focused Compare dialog in the same output', () => {
+    const f = pinFixture()
+    act(() => {
+      const [other] = f.loadTab('t2', 'q2', [descriptor(3)])
+      f.compare.open('t2', other)
+    })
+    expect(f.dialog()).not.toBeNull()
+    act(() => f.compare.open('t1', f.key))
+    const compare = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Compare"]')
+    expect(compare).not.toBeNull()
+    expect(compare?.contains(document.activeElement)).toBe(true)
+    expect(f.compare.getSnapshot().pinPicker).toBeUndefined()
+    expect(f.dialog()).toBeNull()
+    expect(f.compare.getSnapshot().pickers.t2).toBeDefined()
+  })
+
+  it.each(['loadable', 'expired'])('focuses an available action when the only BigQuery peer is %s', async state => {
+    const f = pinFixture([descriptor(1)])
+    act(() => {
+      const [remote] = f.loadTab('t3', 'q3', [descriptor(2, { residence: 'remote', rowsStored: 0 })])
+      if (state === 'expired') f.results.markExpired('t3', remote)
+      f.compare.open('t1', f.key)
+    })
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Compare"]')!
+    expect(dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true)
+    expect(document.activeElement).toBe(dialog.querySelector(state === 'expired' ? 'button[aria-label="Close Compare"]' : '.compare-load-remote'))
+    expect(document.activeElement?.closest('[aria-disabled="true"]')).toBeNull()
+    if (state === 'expired') return
+    const gate = deferred<Awaited<ReturnType<typeof f.remoteQuery>>>()
+    f.remoteQuery.mockReturnValueOnce(gate.promise)
+    const load = dialog.querySelector<HTMLButtonElement>('.compare-load-remote')!
+    act(() => load.click())
+    expect(load.disabled).toBe(true)
+    expect(document.activeElement).toBe(dialog.querySelector('button[aria-label="Close Compare"]'))
+    await act(async () => { gate.resolve({ ok: false, error: 'Insufficient memory.' }) })
+    expect(dialog.querySelector('[role="status"]')?.textContent).toContain('Insufficient memory.')
+  })
+
+  it('keeps a late load error out of a new Compare dialog on the same result', async () => {
+    const f = pinFixture([descriptor(1)])
+    const gate = deferred<Awaited<ReturnType<typeof f.remoteQuery>>>()
+    f.remoteQuery.mockReturnValueOnce(gate.promise)
+    act(() => {
+      f.loadTab('t3', 'q3', [descriptor(2, { residence: 'remote', rowsStored: 0 })])
+      f.compare.open('t1', f.key)
+    })
+    act(() => document.querySelector<HTMLButtonElement>('.compare-load-remote')!.click())
+    expect(f.remoteQuery).toHaveBeenCalledOnce()
+    act(() => {
+      f.compare.openPinPicker('t1', f.key)
+      f.compare.open('t1', f.key)
+    })
+    await act(async () => { gate.resolve({ ok: false, error: 'Earlier request failed.' }) })
+    expect(document.querySelector('[aria-label="Compare"] [role="status"]')?.textContent).toBe('')
+  })
+
+  it.each(['success', 'failure'])('ignores a late %s in a new pin form for the same result', async outcome => {
+    const f = pinFixture()
+    const finish = f.delayPin(outcome === 'success')
+    // A command can replace the picker without React committing an intermediate closed state.
+    act(() => {
+      f.compare.closePinPicker()
+      f.compare.openPinPicker('t1', f.key, 'toolbar')
+    })
+    const replacement = f.compare.getSnapshot().pinPicker
+    const input = f.dialog()!.querySelector('input')!
+    expect(f.submit().disabled).toBe(false)
+    expect(f.submit().hasAttribute('aria-disabled')).toBe(false)
+    await finish()
+    expect(f.compare.getSnapshot().baselines).toHaveLength(outcome === 'success' ? 1 : 0)
+    expect(f.compare.getSnapshot().pinPicker).toBe(replacement)
+    expect(f.dialog()?.querySelector('[role="status"]')?.textContent).toBe('')
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('does not give focus back to the toolbar after the user opens another dialog while pinning', async () => {
+    const f = pinFixture()
+    const finish = f.delayPin()
+    const palette = f.container.appendChild(document.createElement('div'))
+    palette.setAttribute('role', 'dialog')
+    const input = palette.appendChild(document.createElement('input'))
+    act(() => input.focus())
+    await finish()
+    expect(f.dialog()).toBeNull()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('yields focus to newer input even when the palette has already closed', async () => {
+    const f = pinFixture()
+    const finish = f.delayPin()
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F1' })) })
+    await finish()
+    expect(f.dialog()).toBeNull()
+    expect(document.activeElement).not.toBe(f.trigger)
+  })
+
+  it('keeps the submit button focused through a delayed refusal and Escape restores the toolbar', async () => {
+    const f = pinFixture()
+    const submit = f.submit(), input = f.dialog()!.querySelector('input')!
+    act(() => submit.focus())
+    const finish = f.delayPin(false)
+    expect(submit.disabled).toBe(false)
+    expect(submit.getAttribute('aria-disabled')).toBe('true')
+    expect(input.readOnly).toBe(true)
+    act(() => submit.click())
+    expect(f.pinBaseline).toHaveBeenCalledOnce()
+    await finish()
+    expect(f.dialog()?.querySelector('[role="status"]')?.textContent).toContain('Earlier request failed.')
+    expect(document.activeElement).toBe(submit)
+    expect(submit.hasAttribute('aria-disabled')).toBe(false)
+    expect(input.readOnly).toBe(false)
+    act(() => { submit.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(f.dialog()).toBeNull()
+    expect(document.activeElement).toBe(f.trigger)
+  })
+
+  it('keeps the pin form inside its window on resize and follows the anchor on scroll', () => {
+    const width = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(900)
+    try {
+      const f = pinFixture()
+      expect(f.dialog()?.style.left).toBe('390px')
+      width.mockReturnValue(400)
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(f.dialog()?.style.left).toBe('52px')
+      f.trigger.getBoundingClientRect = () => new DOMRect(350, 40, 30, 24)
+      act(() => { f.container.dispatchEvent(new Event('scroll')) })
+      expect(f.dialog()?.style.left).toBe('40px')
+      expect(f.dialog()?.style.top).toBe('68px')
+    } finally { width.mockRestore() }
+  })
+
+  it('foregrounds the owner and dismisses only when that output moves to a different window', () => {
+    const focus = vi.spyOn(window, 'focus')
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    try {
+      const f = pinFixture()
+      expect(focus).toHaveBeenCalled()
+      act(() => windows.adopted())
+      expect(f.dialog()).not.toBeNull()
+      const other = document.implementation.createHTMLDocument('popout')
+      act(() => { other.body.append(f.container); windows.adopted() })
+      expect(f.dialog()).toBeNull()
+      expect(f.compare.getSnapshot().pinPicker).toBeUndefined()
+    } finally { focus.mockRestore(); focused.mockRestore() }
+  })
+
+  it('repositions when an editor group resizes and its toolbar subsequently folds the trigger', () => {
+    const callbacks = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly resize: () => void) {}
+      observe(target: Element) { callbacks.set(target, this.resize) }
+      disconnect() { for (const [element, callback] of callbacks) if (callback === this.resize) callbacks.delete(element) }
+    })
+    try {
+      const f = pinFixture()
+      f.trigger.getBoundingClientRect = () => new DOMRect(450, 10, 30, 24)
+      act(() => callbacks.get(f.container)?.())
+      expect(f.dialog()?.style.left).toBe('140px')
+      f.trigger.getBoundingClientRect = () => new DOMRect()
+      f.main.getBoundingClientRect = () => new DOMRect(10, 90, 450, 200)
+      act(() => callbacks.get(f.trigger)?.())
+      expect(f.dialog()?.style.left).toBe('108px')
+      expect(f.dialog()?.style.top).toBe('94px')
+      act(() => f.compare.closePinPicker())
+      expect(callbacks.size).toBe(0)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('dismisses the pin form as soon as its own output hides', async () => {
+    const f = workbenchFixture()
+    const tab = f.documents.create('Orders.sql', 'SELECT 1', 'master')
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    const release = f.output.mount(tab.id, document)
+    drawnFixtures.add(() => {
+      act(() => { root.unmount(); container.remove() })
+      release()
+      f.dispose()
+    })
+    f.results.begin(tab.id, 'q1')
+    await f.results.finish(tab.id, 'q1', { summary: summaryOf([descriptor(1)]) })
+    f.output.show(tab.id, 'results')
+    act(() => {
+      root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench,
+        children: createElement(OutputPane, { tabId: tab.id, name: tab.name, cross: false, axis: 'below', activate: () => {} }) }))
+    })
+    const key = f.results.getSnapshot()[tab.id].sets[0].key
+    act(() => f.compare.openPinPicker(tab.id, key))
+    act(() => dismissOutput(document.body))
+    expect(f.compare.getSnapshot().pinPicker).toBeDefined()
+    act(() => dismissOutput(container.querySelector<HTMLElement>('[data-output-owner]')!))
+    expect(f.compare.getSnapshot().pinPicker).toBeUndefined()
+  })
+})
 
 describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
   it('pins, renames, unpins, enforces the 8-baseline cap, and clears baselines on backend restart', async () => {
@@ -222,7 +468,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     ;(f.results as unknown as { loadIntoMemory: typeof loadIntoMemory }).loadIntoMemory = loadIntoMemory
     f.compare.open('t1', k2)
 
-    const workbench = { results: f.results, compare: f.compare } as unknown as Workbench
+    const workbench = pickerWorkbench(f)
     const container = document.createElement('div')
     container.setAttribute('data-output-owner', 't1')
     document.body.append(container)
@@ -275,7 +521,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     expect(pinDialog.querySelector('[role="status"]')?.textContent).toContain('Over baseline budget.')
     expect(pinInput.value).toBe('Custom Label')
 
-    // Submitting successfully unmounts PinBaselinePopover via CompareService.pinBaseline AND restores focus to pinTrigger
+    // A successful submission closes its own form and restores focus to the trigger.
     await act(async () => { pinSubmit.click(); await Promise.resolve() })
     expect(f.pinBaseline).toHaveBeenCalledTimes(3)
     expect(document.querySelector('.pin-baseline-popover')).toBeNull()

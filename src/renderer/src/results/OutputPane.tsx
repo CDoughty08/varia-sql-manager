@@ -379,6 +379,7 @@ function OutputPane(props: Props) {
     const element = root.current
     const dismiss = () => {
       if (compare.getSnapshot().pickers[tabId]) compare.close(tabId)
+      if (compare.getSnapshot().pinPicker?.tabId === tabId) compare.closePinPicker()
       if (compare.getSnapshot().matchMenu?.tabId === tabId) compare.closeMatchMenu()
     }
     element?.addEventListener('varia-dismiss-output', dismiss)
