@@ -37,10 +37,10 @@ import type { CustomDocumentProvider, DocumentService } from '../services/docume
 import { agentLimits, platformSubsystems } from '../../../shared/agent/catalog.ts'
 import { environmentPreset } from '../../../shared/environments.ts'
 import {
-  buildPromoteDraft, buildPromoteUpdateDraft, runPromotePreflight, suggestedPromoteJobName,
+  buildPromoteDraft, buildPromoteUpdateDraft, insertKeptDestinationStep, runPromotePreflight, suggestedPromoteJobName,
   type PromoteContext, type PromotePreflightReport, type PromoteSsisStatus
 } from '../../../shared/agent/job-promote.ts'
-import { addStep, agentStepProblems, deleteStep, initialStepsDraft, moveStep, newStepDraft, newStepKey, stepDraftOf, undoStepDeletion, withSubsystem, type AgentStepDraft, type AgentStepProblem, type StepAction, type StepDeletion } from '../../../shared/agent/steps.ts'
+import { addStep, agentStepProblems, deleteStep, initialStepsDraft, moveStep, newStepDraft, newStepKey, undoStepDeletion, withSubsystem, type AgentStepDraft, type AgentStepProblem, type StepAction, type StepDeletion } from '../../../shared/agent/steps.ts'
 import type { FlowFix } from '../../../shared/agent/flow.ts'
 import type { HistoryRunKey } from '../../../shared/agent/history.ts'
 import { buildSsisCommand, parseSsisCommand, ssisParameterRows, ssisProblems } from '../../../shared/agent/ssis-step.ts'
@@ -280,6 +280,16 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   private readonly contexts = new Map<string, { readonly template: AgentJobDraft; readonly context: SeveralContext }>()
   /** A step name asked for before the job's first describe lands (Search Objects › Open Step in Job). */
   private readonly pendingSteps = new Map<string, string>()
+  /** Memoized Destination Preflight report per document so problems(), problemSections(), canSave(), UI, and Script preview share one run per revision. */
+  private readonly preflightMemo = new Map<string, {
+    readonly promote: PromoteContext
+    readonly model: AgentJobDocumentModel
+    readonly draft: AgentJobDraft
+    readonly destinationServer: string
+    readonly destinationProduction: boolean
+    readonly promoteSsis: Readonly<Record<string, PromoteSsisStatus>> | undefined
+    readonly report: PromotePreflightReport
+  }>()
   private disposed = false
   /** The History section of each job document (AG-6d). */
   readonly history: JobHistoryService
@@ -651,18 +661,45 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     return conn?.server ?? this.get(id)?.server ?? ''
   }
 
-  /** Runs Destination Preflight checks for a cross-server Copy Job draft. */
+  /** Runs Destination Preflight checks for a cross-server Copy Job draft (memoized per document inputs). */
   promotePreflight(id: string): PromotePreflightReport | undefined {
     const state = this.get(id)
-    if (!state?.promote || !state.model || !state.draft) return undefined
-    return runPromotePreflight({
+    if (!state?.promote || !state.model || !state.draft) {
+      this.preflightMemo.delete(id)
+      return undefined
+    }
+    const destinationServer = this.destinationHost(id)
+    const destinationProduction = this.isProductionDestination(id)
+    const cached = this.preflightMemo.get(id)
+    if (
+      cached
+      && cached.promote === state.promote
+      && cached.model === state.model
+      && cached.draft === state.draft
+      && cached.destinationServer === destinationServer
+      && cached.destinationProduction === destinationProduction
+      && cached.promoteSsis === state.promoteSsis
+    ) {
+      return cached.report
+    }
+    const report = runPromotePreflight({
       context: state.promote,
       destination: state.model,
       draft: state.draft,
-      destinationServer: this.destinationHost(id),
-      destinationProduction: this.isProductionDestination(id),
+      destinationServer,
+      destinationProduction,
       ...(state.promoteSsis ? { ssisPackages: state.promoteSsis } : {})
     })
+    this.preflightMemo.set(id, {
+      promote: state.promote,
+      model: state.model,
+      draft: state.draft,
+      destinationServer,
+      destinationProduction,
+      promoteSsis: state.promoteSsis,
+      report
+    })
+    return report
   }
 
   /** Verifies SSIS step catalog packages on the destination server via `describeSsis`. Already-checked keys (found, missing, or checking) are skipped unless `force` is true or the destination connection changed. */
@@ -745,25 +782,26 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.schedulePreview(id, 0)
   }
 
-  /** Keeps a destination-only step in an update-mode draft so Save does not delete it. */
+  /** Keeps a destination-only step in an update-mode draft at its destination position and restores predecessor flow so Save does not delete or skip it. */
   keepPromoteDestinationStep(id: string, destStepId: number): void {
     const state = this.get(id)
     if (!state?.promote || !state.model || !state.draft || !this.canAddStep(id)) return
-    if (state.draft.steps.steps.some(step => step.from === destStepId)) return
-    const destStep = state.model.steps.find(step => step.id === destStepId)
-    if (!destStep) return
-    const kept = stepDraftOf(destStep)
-    this.updateDraft(id, { steps: addStep(state.draft.steps, kept) })
+    const inserted = insertKeptDestinationStep(state.draft.steps, state.model, destStepId)
+    if (!inserted) return
+    const existingKept = state.promote.keptDestinationStepKeys ?? []
+    const nextKept = existingKept.includes(inserted.keptKey) ? existingKept : [...existingKept, inserted.keptKey]
     const confirmed = state.promote.confirmedRemovedStepIds
-    if (confirmed?.includes(destStepId)) {
-      const rest = confirmed.filter(item => item !== destStepId)
-      const latest = this.get(id)
-      if (latest?.promote) {
-        this.patch(id, {
-          promote: { ...latest.promote, ...(rest.length ? { confirmedRemovedStepIds: rest } : { confirmedRemovedStepIds: undefined }) }
-        })
+    const restConfirmed = confirmed?.filter(item => item !== destStepId)
+    this.patch(id, {
+      promote: {
+        ...state.promote,
+        keptDestinationStepKeys: nextKept,
+        ...(confirmed?.includes(destStepId)
+          ? (restConfirmed?.length ? { confirmedRemovedStepIds: restConfirmed } : { confirmedRemovedStepIds: undefined })
+          : {})
       }
-    }
+    })
+    this.updateDraft(id, { steps: inserted.steps })
   }
 
   /** Confirms that a promoted SSIS step's `/ENVREFERENCE` ID is valid on the destination SSISDB. */
@@ -842,14 +880,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state?.model || !state.draft) return []
     const base = [...agentJobProblems(state.model, state.draft, this.ssisProblems(state)), ...state.source ? createFromProblems(state.source) : []]
     if (!state.promote) return base
-    const preflight = runPromotePreflight({
-      context: state.promote,
-      destination: state.model,
-      draft: state.draft,
-      destinationServer: this.destinationHost(id),
-      destinationProduction: this.isProductionDestination(id),
-      ...(state.promoteSsis ? { ssisPackages: state.promoteSsis } : {})
-    })
+    const preflight = this.promotePreflight(id)
+    if (!preflight) return base
     const promoteProblems: AgentJobProblem[] = preflight.findings
       .filter(finding =>
         finding.id !== 'source:truncated'
@@ -1592,6 +1624,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
     this.pendingSteps.delete(id)
+    this.preflightMemo.delete(id)
     this.restartScheduleReads(id)
     this.scheduleReads.delete(id)
     this.scheduleGenerations.delete(id)
@@ -1623,6 +1656,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.previews.clear()
     this.previewTimers.clear()
     this.pendingSteps.clear()
+    this.preflightMemo.clear()
     this.registration.dispose()
     this.unsubscribe.forEach(unsubscribe => unsubscribe())
     this.clearListeners()
@@ -2240,6 +2274,7 @@ function remapPromoteAfterRebase(
   const sourceSsisEnvRefs = promote.sourceSsisEnvRefs ? remapRecord(promote.sourceSsisEnvRefs) : undefined
   const acceptedServiceAccountKeys = remapKeys(promote.acceptedServiceAccountKeys)
   const confirmedSsisEnvKeys = remapKeys(promote.confirmedSsisEnvKeys)
+  const keptDestinationStepKeys = remapKeys(promote.keptDestinationStepKeys)
   const confirmedRemovedStepIds = promote.confirmedRemovedStepIds
     ? [...new Set(promote.confirmedRemovedStepIds
         .map(oldId => {
@@ -2255,6 +2290,7 @@ function remapPromoteAfterRebase(
     ...(sourceSsisEnvRefs ? { sourceSsisEnvRefs } : {}),
     ...(acceptedServiceAccountKeys ? { acceptedServiceAccountKeys } : { acceptedServiceAccountKeys: undefined }),
     ...(confirmedSsisEnvKeys ? { confirmedSsisEnvKeys } : { confirmedSsisEnvKeys: undefined }),
+    ...(keptDestinationStepKeys ? { keptDestinationStepKeys } : { keptDestinationStepKeys: undefined }),
     ...(confirmedRemovedStepIds?.length ? { confirmedRemovedStepIds } : { confirmedRemovedStepIds: undefined })
   }
 }

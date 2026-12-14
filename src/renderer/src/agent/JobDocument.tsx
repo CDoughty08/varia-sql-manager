@@ -341,6 +341,7 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
   const warnings = preflight?.warningCount ?? 0
   const isUpdate = state.promote!.mode === 'update' || !!state.model?.job
   const removedSteps = isUpdate && state.model ? removedDestinationSteps(state.model, state.draft!) : []
+  const proxyChanges = (preflight?.findings ?? []).filter(finding => finding.id.startsWith('proxy:changed:'))
   return <div className="modal-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget) service.cancelProductionSave(state.id) }}>
     <div className="modal agent-suspend-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}
       onKeyDown={event => {
@@ -362,6 +363,9 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
         </p>
         {removedSteps.length > 0 && <p className="agent-suspend-prod-warn" role="note">
           <Icon name="warning" /><strong>{removedSteps.length === 1 ? 'Destination step to be deleted:' : `${removedSteps.length} destination steps to be deleted:`}</strong> {removedSteps.map(step => `${step.id} · ${step.name}`).join(', ')}.
+        </p>}
+        {proxyChanges.length > 0 && <p className="agent-suspend-prod-warn" role="note">
+          <Icon name="info" /><strong>{proxyChanges.length === 1 ? 'Step proxy change:' : `${proxyChanges.length} step proxy changes:`}</strong> {proxyChanges.map(item => item.title).join('; ')}.
         </p>}
         <p className="field-note">
           State {isUpdate ? 'after save' : 'on creation'}: <strong>{state.draft!.enabled ? 'Enabled' : 'Disabled'}</strong> · {state.draft!.steps.steps.length} {state.draft!.steps.steps.length === 1 ? 'step' : 'steps'} · {state.draft!.schedules.filter(s => !s.remove).length} {state.draft!.schedules.filter(s => !s.remove).length === 1 ? 'schedule' : 'schedules'}.

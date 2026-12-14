@@ -375,29 +375,68 @@ describe('Live filter recompute & UI interaction regressions', () => {
       runDuration: '00:01:00',
       runMessage: 'The job succeeded.  The Job was invoked by Schedule 4 (Nightly).  The last step to run was step 1 (Extract).'
     }))
-    const baseRunTable = historyTable(0, rows1000)
+    const stepRows = [historyRow(1, { stepInstance: '1000', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded' })]
+    const usualRows = [historyRow(3, { usualStep: '0', usualSeconds: '60', usualRuns: '10' })]
     const readBytes: { count: number; utf16Bytes: number }[] = []
-    const measuredRunTable = {
-      ...baseRunTable,
-      handle: {
-        getWindow: async (first: number, count: number, opts?: unknown) => {
-          const result = await (baseRunTable.handle as { getWindow: (f: number, c: number, o?: unknown) => Promise<{ count: number; text: string[] }> }).getWindow(first, count, opts)
-          const utf16Bytes = result.text.reduce((sum, cell) => sum + cell.length * 2, 0)
-          readBytes.push({ count: result.count, utf16Bytes })
-          return result
+    const makeMeasuredRunTable = (rows: ReturnType<typeof historyRow>[], revision: number) => {
+      const base = historyTable(0, rows)
+      return {
+        ...base,
+        revision,
+        handle: {
+          getWindow: async (first: number, count: number, opts?: unknown) => {
+            const result = await (base.handle as { getWindow: (f: number, c: number, o?: unknown) => Promise<{ count: number; text: string[] }> }).getWindow(first, count, opts)
+            const utf16Bytes = result.text.reduce((sum, cell) => sum + cell.length * 2, 0)
+            readBytes.push({ count: result.count, utf16Bytes })
+            return result
+          }
         }
       }
     }
-    handle.tables.set(`${agentHistoryProbe}:0`, measuredRunTable as never)
-    handle.tables.set(`${agentHistoryProbe}:1`, historyTable(1, [historyRow(1, { stepInstance: '1000', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded' })]))
-    handle.tables.set(`${agentHistoryProbe}:3`, historyTable(3, [historyRow(3, { usualStep: '0', usualSeconds: '60', usualRuns: '10' })]))
-    // Initial tick at default window 50 -> reads only 50 rows (~20x less than 1,000).
-    await act(async () => {
-      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1000, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15000 }] })
-      await settled()
-    })
+    const deliverBackendTick = async (seq: number, sampledAt: number, runRows: ReturnType<typeof historyRow>[]) => {
+      handle.tables.set(`${agentHistoryProbe}:0`, makeMeasuredRunTable(runRows, seq) as never)
+      handle.tables.set(`${agentHistoryProbe}:1`, { ...historyTable(1, stepRows), revision: seq } as never)
+      handle.tables.set(`${agentHistoryProbe}:3`, { ...historyTable(3, usualRows), revision: seq } as never)
+      await act(async () => {
+        handle.deliver({
+          type: 'live.tick',
+          seq,
+          sampledAt,
+          samples: [{
+            probe: agentHistoryProbe,
+            costMs: 1,
+            effectiveIntervalMs: 15000,
+            tables: [
+              { table: 0, revision: seq, rows: runRows.length },
+              { table: 1, revision: seq, rows: stepRows.length },
+              { table: 2, revision: seq, rows: 0 },
+              { table: 3, revision: seq, rows: usualRows.length }
+            ] as never
+          }]
+        })
+        await settled()
+      })
+    }
+
+    // Initial backend-shaped tick at default window 50 -> reads only 50 rows (~20x less than 1,000); follow-up tick loads step rows for selected run 1000.
+    await deliverBackendTick(1, 1000, rows1000)
+    await deliverBackendTick(2, 2000, rows1000)
     expect(readBytes[0]!.count).toBe(50)
-    // Switch to All -> reads 1,000 rows, chart stays 1 canvas (0 per-bar DOM buttons).
+
+    // Deliver 5 REAL backend-shaped unchanged ticks (fresh LiveTable + incremented revision + tables [0,1,2,3]) at default window 50:
+    // 0 React renders and 0 row renders, with 1 bounded 50-row getWindow read per tick.
+    const before50 = renders
+    const readsBefore50 = readBytes.length
+    rowRenders = 0
+    for (let i = 0; i < 5; i++) {
+      await deliverBackendTick(3 + i, 17000 + i * 15000, rows1000)
+    }
+    expect(renders).toBe(before50)
+    expect(rowRenders).toBe(0)
+    expect(readBytes.length - readsBefore50).toBe(5)
+    expect(readBytes.slice(readsBefore50).every(r => r.count === 50)).toBe(true)
+
+    // Switch to All -> reads 1,000 rows, chart stays 1 canvas (0 per-bar DOM buttons), and runs rail caps initial DOM rows at 200 with Show more.
     await act(async () => {
       history.setWindow('doc-1', 'all')
       await settled()
@@ -406,27 +445,28 @@ describe('Live filter recompute & UI interaction regressions', () => {
     expect(readBytes.at(-1)!.utf16Bytes).toBeGreaterThan(readBytes[0]!.utf16Bytes * 15)
     expect(host.querySelectorAll('canvas')).toHaveLength(1)
     expect(host.querySelectorAll('.agent-job-history-bar')).toHaveLength(0)
+    expect(host.querySelectorAll('.agent-job-history-runs > li')).toHaveLength(200)
 
-    // Deliver 10 REAL unchanged agent.history.list ticks with 1,000 rows + 15 handle snapshot updates:
-    // BOTH render count AND run-table getWindow call count must stay completely flat (0 reads, 0 renders)!
-    const before = renders
-    const getWindowBefore = readBytes.length
+    // Deliver 10 REAL backend-shaped unchanged ticks under All + 15 handle snapshot updates:
+    // 0 React renders and 0 row renders; exactly 1 bounded 1,000-row getWindow read per backend sample (0 for snapshot updates).
+    const beforeAll = renders
+    const readsBeforeAll = readBytes.length
+    rowRenders = 0
     for (let i = 0; i < 10; i++) {
-      await act(async () => {
-        handle.deliver({ type: 'live.tick', seq: 2 + i, sampledAt: 2000 + i * 15000, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15000 }] })
-        await settled()
-      })
+      await deliverBackendTick(10 + i, 100000 + i * 15000, rows1000)
     }
     for (let i = 0; i < 15; i++) {
       await act(async () => {
-        handle.set({ probes: { ...handle.getSnapshot().probes, [agentHistoryProbe]: { state: 'fresh', intervalMs: 15000, effectiveIntervalMs: 15000, lastSampleAt: 200000 + i * 1000, costMs: 5 } } })
+        handle.set({ probes: { ...handle.getSnapshot().probes, [agentHistoryProbe]: { state: 'fresh', intervalMs: 15000, effectiveIntervalMs: 15000, lastSampleAt: 300000 + i * 1000, costMs: 5 } } })
       })
     }
-    expect(readBytes.length - getWindowBefore).toBe(0)
-    expect(renders).toBe(before)
+    expect(readBytes.length - readsBeforeAll).toBe(10)
+    expect(readBytes.slice(readsBeforeAll).every(r => r.count === 1000)).toBe(true)
+    expect(renders).toBe(beforeAll)
+    expect(rowRenders).toBe(0)
 
-    // Changed tick under All (1 new run prepended to 1,000-row table): unchanged runs keep object identity
-    // and HistoryRunRow renders stay bounded (new row + old selected row only, NOT all 1,000!).
+    // Changed backend-shaped tick under All (1 new run prepended to 1,000-row table): unchanged runs keep object identity
+    // and HistoryRunRow renders stay bounded (new row + old selected row only, NOT all 200/1,000!).
     const prevRuns = history.get('doc-1')!.runs
     const rowsWithNew = [
       historyRow(0, {
@@ -439,12 +479,8 @@ describe('Live filter recompute & UI interaction regressions', () => {
       }),
       ...rows1000.slice(0, 999)
     ]
-    handle.tables.set(`${agentHistoryProbe}:0`, historyTable(0, rowsWithNew))
     rowRenders = 0
-    await act(async () => {
-      handle.deliver({ type: 'live.tick', seq: 12, sampledAt: 200000, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15000 }] })
-      await settled()
-    })
+    await deliverBackendTick(20, 400000, rowsWithNew)
     const nextRuns = history.get('doc-1')!.runs
     expect(nextRuns).toHaveLength(1000)
     expect(nextRuns[0]!.key.instance).toBe(1001)
@@ -463,12 +499,8 @@ describe('Live filter recompute & UI interaction regressions', () => {
       }),
       ...rows1000.slice(0, 999)
     ]
-    handle.tables.set(`${agentHistoryProbe}:0`, historyTable(0, rowsUpdatedTop))
     rowRenders = 0
-    await act(async () => {
-      handle.deliver({ type: 'live.tick', seq: 13, sampledAt: 215000, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15000 }] })
-      await settled()
-    })
+    await deliverBackendTick(21, 415000, rowsUpdatedTop)
     expect(rowRenders).toBe(1)
 
     // When the stream ends with a failure, JobHistory DOES re-render to display the error.

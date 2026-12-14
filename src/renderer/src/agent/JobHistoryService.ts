@@ -82,7 +82,7 @@ export const jobHistoryText = {
 export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> implements Disposable {
   private readonly views = new Map<string, { readonly jobId: string; readonly handle: LiveHandle; readonly stop: () => void }>()
   private readonly reads = new Map<string, number>()
-  // Last read tables & limits per document so unchanged live ticks skip getWindow reads completely.
+  // Last read tables & limits per document so non-table ticks and covered window changes reuse prior cells; unchanged backend samples skip React re-renders via value equality.
   private readonly lastReads = new Map<string, LastHistoryRead>()
   // Set when sendArgs asked the backend for a new run or filter so the next sample re-reads even if a fake handle reuses its table object.
   private readonly argsDirty = new Map<string, { readonly reason: 'run' | 'filter'; readonly seq: number }>()
@@ -333,7 +333,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     }
   }
 
-  /** After each sample: reads only tables whose snapshot/revision/limit or filter changed; skips unchanged live ticks without calling getWindow or publishing. */
+  /** After each sample: reads only tables whose snapshot/revision/limit or filter changed; skips re-rendering unchanged live ticks by preserving snapshot identity. */
   private async read(id: string, changedTableIndices?: readonly number[]): Promise<void> {
     const handle = this.views.get(id)?.handle
     const before = this.get(id)
@@ -350,7 +350,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const needUsual = !last || !before.loaded || !!changedTables?.has(3) || usualTable !== last.usualTable || usualTable?.revision !== last.usualRevision
 
     if (!needRuns && !needSteps && !needUsual) {
-      // Unchanged live tick: record the All sample time so switching to Failed later reports the latest sample without re-reading or re-rendering now.
+      // Non-table or same-revision tick: record the All sample time so switching to Failed later reports the latest sample without re-reading or re-rendering now.
       if (!before.failedOnly && settlingBefore === undefined) this.lastAllSampleAt.set(id, Date.now())
       return
     }

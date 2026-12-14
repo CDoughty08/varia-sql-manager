@@ -541,6 +541,15 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     })
     expect(host.textContent).toContain('Newest 1,000 runs')
     expect(host.textContent).not.toContain('All 1,000 runs')
+    // Rail caps initial DOM rows at 200 with "Show more" while KPIs & chart keep all 1,000 runs
+    expect(host.querySelectorAll('.agent-job-history-runs > li')).toHaveLength(200)
+    const showMoreBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Show more')!
+    expect(showMoreBtn).not.toBeNull()
+    await act(async () => {
+      showMoreBtn.click()
+      await settled()
+    })
+    expect(host.querySelectorAll('.agent-job-history-runs > li')).toHaveLength(400)
   })
 
   it('Adversarial fixes H1, M1, M4, L1: setWindow re-homes orphaned selection, historical failures do not falsely flag newer failure, and chart canvas exposes SR browse-mode instructions + guards clicks/boundary keys', async () => {

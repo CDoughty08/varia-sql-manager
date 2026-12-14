@@ -587,6 +587,7 @@ const windowSegments = jobHistoryWindows.map(value => ({
   value: String(value),
   label: value === 'all' ? 'All runs' : String(value)
 }))
+const railPageSize = 200
 
 /** The History section: opens its live view when it first shows, then draws Run History analytics + run inspector. */
 export default function JobHistory({ state, model, service, onRowRender }: {
@@ -608,6 +609,13 @@ export default function JobHistory({ state, model, service, onRowRender }: {
   const analyticsSource = view?.spark.length ? view.spark : (view?.runs ?? [])
   const analytics = useMemo(() => computeJobHistoryAnalytics(analyticsSource, windowValue), [analyticsSource, windowValue])
   const visibleRuns = useMemo(() => view ? sliceHistoryWindow(view.runs, windowValue) : [], [view, windowValue])
+  const railKey = `${state.id}:${windowValue}:${view?.failedOnly ? 1 : 0}`
+  const [railState, setRailState] = useState<{ readonly key: string; readonly limit: number }>(() => ({ key: railKey, limit: railPageSize }))
+  const baseRailLimit = railState.key === railKey ? railState.limit : railPageSize
+  const selectedIndex = view?.selected ? visibleRuns.findIndex(run => sameRun(run.key, view.selected)) : -1
+  const effectiveRailLimit = selectedIndex >= baseRailLimit ? Math.ceil((selectedIndex + 1) / railPageSize) * railPageSize : baseRailLimit
+  const railRuns = useMemo(() => visibleRuns.length > effectiveRailLimit ? visibleRuns.slice(0, effectiveRailLimit) : visibleRuns, [visibleRuns, effectiveRailLimit])
+  const railHasMore = visibleRuns.length > railRuns.length
   const handleSelectRun = useCallback((key: HistoryRunKey) => history.selectRun(state.id, key), [history, state.id])
   const handleSelectRunFromChart = useCallback((key: HistoryRunKey) => history.selectRunFromChart(state.id, key), [history, state.id])
 
@@ -688,7 +696,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
         railLabel="Runs"
         rail={<>
           {visibleRuns.length === 0 ? !ended && (view.filtering ? <Skeleton rows={3} label="Reading failed runs" /> : <p className="field-note agent-job-history-empty">{view.failedOnly ? jobHistoryCopy.noneFailed : jobHistoryCopy.none}</p>)
-            : <ul className="agent-job-history-runs" aria-label="Runs">{visibleRuns.map(run => (
+            : <ul className="agent-job-history-runs" aria-label="Runs">{railRuns.map(run => (
               <HistoryRunRow
                 key={historyRunKeyText(run.key)}
                 run={run}
@@ -697,7 +705,15 @@ export default function JobHistory({ state, model, service, onRowRender }: {
                 onRender={onRowRender}
               />
             ))}</ul>}
-          {(view.more || hiddenCount > 0) && !view.filtering && visibleRuns.length > 0 && (
+          {railHasMore && !view.filtering && (
+            <p className="field-note agent-job-history-more">
+              Showing {railRuns.length.toLocaleString('en-US')} of {visibleRuns.length.toLocaleString('en-US')} runs.{' '}
+              <button type="button" className="link-button" onClick={() => setRailState({ key: railKey, limit: effectiveRailLimit + railPageSize })}>
+                Show more
+              </button>
+            </p>
+          )}
+          {!railHasMore && (view.more || hiddenCount > 0) && !view.filtering && visibleRuns.length > 0 && (
             <p className="field-note agent-job-history-more">
               Showing the newest {visibleRuns.length.toLocaleString('en-US')} runs.
             </p>

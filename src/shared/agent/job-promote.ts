@@ -16,9 +16,10 @@ import {
   agentGateOpen, agentLimits, platformSubsystems, stepFlags, subsystems, type AgentPlatform, type SubsystemId
 } from './catalog.ts'
 import { copiedScheduleKey } from './create-from.ts'
+import { flowNeverRuns, stepsFlow } from './flow.ts'
 import { formatDate, formatTime, freq, scheduleSentence } from './schedule.ts'
 import { parseSsisCommand, ssisPackagePath } from './ssis-step.ts'
-import { stepActionLabel, stepTypeShort, type AgentStepDraft, type StepAction } from './steps.ts'
+import { newStepKey, stepActionLabel, stepDraftOf, stepTypeShort, type AgentStepDraft, type AgentStepsDraft, type StepAction } from './steps.ts'
 
 export const agentPlatformLabels: { readonly [P in AgentPlatform]: string } = {
   windows: 'SQL Server on Windows',
@@ -532,6 +533,8 @@ export interface PromoteContext {
   readonly confirmedSsisEnvKeys?: readonly string[]
   /** Destination step IDs whose deletion in update mode has been explicitly confirmed by the user. */
   readonly confirmedRemovedStepIds?: readonly number[]
+  /** Step keys of destination-only steps explicitly kept in an update-mode draft via Keep destination step. */
+  readonly keptDestinationStepKeys?: readonly string[]
 }
 
 /** Destination steps that an update-mode save will delete (`planAgentSteps` deletes every destination step not claimed via `step.from`). */
@@ -544,6 +547,111 @@ export function removedDestinationSteps(
   return [...destination.steps]
     .filter(step => !keptIds.has(step.id))
     .sort((a, b) => a.id - b.id)
+}
+
+/**
+ * Inserts a kept destination-only step into an update-mode draft at its destination position and restores the
+ * destination flow (predecessor next-step / go-to edges and start step when applicable) so the kept step runs.
+ */
+export function insertKeptDestinationStep(
+  draftSteps: AgentStepsDraft,
+  destination: AgentJobDocumentModel,
+  destStepId: number
+): { readonly steps: AgentStepsDraft; readonly keptKey: string } | undefined {
+  if (draftSteps.steps.some(step => step.from === destStepId)) return undefined
+  const destSteps = [...destination.steps].sort((a, b) => a.id - b.id)
+  const destIdx = destSteps.findIndex(step => step.id === destStepId)
+  if (destIdx < 0) return undefined
+  const destStep = destSteps[destIdx]!
+  const keptBase = stepDraftOf(destStep)
+  const keptKey = draftSteps.steps.some(step => step.key === keptBase.key) ? newStepKey(draftSteps.steps) : keptBase.key
+
+  let insertAt = draftSteps.steps.length
+  let placed = false
+  for (let j = destIdx - 1; j >= 0; j--) {
+    const predIdx = draftSteps.steps.findIndex(step => step.from === destSteps[j]!.id)
+    if (predIdx >= 0) {
+      insertAt = predIdx + 1
+      placed = true
+      break
+    }
+  }
+  if (!placed) {
+    for (let j = destIdx + 1; j < destSteps.length; j++) {
+      const succIdx = draftSteps.steps.findIndex(step => step.from === destSteps[j]!.id)
+      if (succIdx >= 0) {
+        insertAt = succIdx
+        break
+      }
+    }
+  }
+
+  const isLast = insertAt === draftSteps.steps.length
+  const kept: AgentStepDraft = {
+    ...keptBase,
+    key: keptKey,
+    ...(isLast && keptBase.onSuccess === 3 ? { onSuccess: 1 as const } : {}),
+    ...(isLast && keptBase.onFail === 3 ? { onFail: 2 as const } : {})
+  }
+
+  const combined = [...draftSteps.steps]
+  combined.splice(insertAt, 0, kept)
+
+  const destById = new Map(destSteps.map(step => [step.id, step]))
+  const immediatePredId = destIdx > 0 ? destSteps[destIdx - 1]!.id : undefined
+  const nextSteps = combined.map((step, idx) => {
+    if (idx === insertAt || step.from === undefined) return step
+    const orig = destById.get(step.from)
+    if (!orig) return step
+    let onSuccess = step.onSuccess
+    let onSuccessTarget = step.onSuccessTarget
+    let onFail = step.onFail
+    let onFailTarget = step.onFailTarget
+    let changed = false
+
+    if (orig.onSuccessAction === 4 && orig.onSuccessStepId === destStepId) {
+      onSuccess = 4
+      onSuccessTarget = keptKey
+      changed = true
+    } else if (step.from === immediatePredId && idx === insertAt - 1 && orig.onSuccessAction === 3) {
+      onSuccess = 3
+      onSuccessTarget = undefined
+      changed = true
+    }
+
+    if (orig.onFailAction === 4 && orig.onFailStepId === destStepId) {
+      onFail = 4
+      onFailTarget = keptKey
+      changed = true
+    } else if (step.from === immediatePredId && idx === insertAt - 1 && orig.onFailAction === 3) {
+      onFail = 3
+      onFailTarget = undefined
+      changed = true
+    }
+
+    if (!changed) return step
+    const { onSuccessTarget: _s, onFailTarget: _f, ...rest } = step
+    return {
+      ...rest,
+      onSuccess,
+      onFail,
+      ...(onSuccess === 4 && onSuccessTarget ? { onSuccessTarget } : {}),
+      ...(onFail === 4 && onFailTarget ? { onFailTarget } : {})
+    }
+  })
+
+  const destStartId = destination.job?.startStepId ?? destSteps[0]?.id
+  let startKey = draftSteps.startKey ?? keptKey
+  if (destStepId === destStartId && startKey !== keptKey) {
+    const flowBefore = stepsFlow(draftSteps)
+    const reachableBefore = draftSteps.steps.filter((_, idx) => flowBefore.reachable[idx]).map(step => step.key)
+    const candidate: AgentStepsDraft = { steps: nextSteps, startKey: keptKey }
+    const flowWithKeptStart = stepsFlow(candidate)
+    const reachableAfter = new Set(nextSteps.filter((_, idx) => flowWithKeptStart.reachable[idx]).map(step => step.key))
+    if (reachableBefore.every(key => reachableAfter.has(key))) startKey = keptKey
+  }
+
+  return { steps: { steps: nextSteps, ...(startKey ? { startKey } : {}) }, keptKey }
 }
 
 /**
@@ -643,8 +751,10 @@ export function buildPromoteDraft(
 
 /**
  * Builds an update draft on an existing `destination` job (`destination.job` present) with `source`'s values applied.
- * - Keeps destination's `name` (so Save updates this job in place with its `version`/`modified` STALE guard), `enabled`
- *   state (never silently flipping an existing job's enabled state), and existing `schedules` (never detaching shared schedules).
+ * - Keeps destination's `name` (so Save updates this job in place with its `version`/`modified` STALE guard), `owner`
+ *   (preserving the destination security context), `enabled` state (never silently flipping an existing job's enabled state),
+ *   notification/cleanup settings (`email*`, `page*`, `netSend*`, `eventLogLevel`, `deleteLevel`, so DEV without alerting
+ *   never silently disables Production failure alerting), and existing `schedules` (never detaching shared schedules).
  * - Matches source steps to destination steps by name so unchanged/edited steps keep their `from` id (`key = s<from>`) for minimal
  *   `sp_update_jobstep` plans, assigns `n<k>` to unmatched source steps, remaps go-to targets, `startKey`, `sourceProxyNames`,
  *   `destinationProxyNames`, and `sourceSsisEnvRefs` onto the rekeyed step keys, and preserves a matched destination step's active
@@ -760,38 +870,23 @@ export function buildPromoteUpdateDraft(
     ? (stepKeyMap[from.steps.startKey] ?? steps[0]?.key)
     : steps[0]?.key
 
-  let owner = destBase.owner
-  if (destination.sysadmin && from.owner.trim()) {
-    if (!destination.owners) {
-      owner = from.owner
-    } else {
-      const matchedOwner = destination.owners.find(candidate => candidate.toLowerCase() === from.owner.toLowerCase())
-      if (matchedOwner) owner = matchedOwner
-    }
-  }
-
   const matchedCategory = destination.categories.find(cat => cat.toLowerCase() === from.category.toLowerCase())
   const category = matchedCategory ?? (from.category || uncategorizedCategory)
 
-  const matchOperator = (name: string): string => {
-    if (!name) return ''
-    return destination.operators?.find(op => op.name.toLowerCase() === name.toLowerCase())?.name ?? name
-  }
-
   const draft: AgentJobDraft = {
     name: destBase.name,
-    owner,
+    owner: destBase.owner,
     category,
     description: from.description,
     enabled: destBase.enabled,
-    emailLevel: from.emailLevel,
-    emailOperator: from.emailLevel ? matchOperator(from.emailOperator) : '',
-    pageLevel: from.pageLevel,
-    pageOperator: from.pageLevel ? matchOperator(from.pageOperator) : '',
-    netSendLevel: from.netSendLevel,
-    netSendOperator: from.netSendLevel ? matchOperator(from.netSendOperator) : '',
-    eventLogLevel: from.eventLogLevel,
-    deleteLevel: from.deleteLevel,
+    emailLevel: destBase.emailLevel,
+    emailOperator: destBase.emailOperator,
+    pageLevel: destBase.pageLevel,
+    pageOperator: destBase.pageOperator,
+    netSendLevel: destBase.netSendLevel,
+    netSendOperator: destBase.netSendOperator,
+    eventLogLevel: destBase.eventLogLevel,
+    deleteLevel: destBase.deleteLevel,
     removeAlerts: [],
     steps: destination.stepsTruncated
       ? destBase.steps
@@ -878,6 +973,7 @@ export function runPromotePreflight(input: {
   const acceptedServiceKeys = new Set(context.acceptedServiceAccountKeys ?? [])
   const confirmedSsisEnvKeys = new Set(context.confirmedSsisEnvKeys ?? [])
   const confirmedRemovedStepIds = new Set(context.confirmedRemovedStepIds ?? [])
+  const keptDestinationStepKeys = new Set(context.keptDestinationStepKeys ?? [])
   const splitHostPort = (raw: string): { readonly host: string; readonly port?: string } => {
     const match = /^(.*?),\s*(\d+)$/.exec(raw.trim())
     return match ? { host: match[1]!.trim().toLowerCase(), port: match[2]! } : { host: raw.trim().toLowerCase() }
@@ -1056,6 +1152,22 @@ export function runPromotePreflight(input: {
             missingName: destProxyName
           })
         }
+      } else if (proxiesSupported && step.proxyId > 0 && context.mode === 'update' && destProxyName) {
+        const chosenProxyName = destination.proxies?.find(item => item.id === step.proxyId)?.name ?? `Proxy #${step.proxyId}`
+        if (chosenProxyName.toLowerCase() !== destProxyName.toLowerCase()) {
+          findings.push({
+            id: `proxy:changed:${step.key}`,
+            category: 'proxy',
+            severity: 'info',
+            field: 'steps',
+            title: `${stepLabel}: proxy changes from "${destProxyName}" to "${chosenProxyName}"`,
+            message: `On destination, ${stepLabel} currently runs under proxy "${destProxyName}", and this update maps it to "${chosenProxyName}".`,
+            remediation: 'Verify that the mapped proxy has the intended privileges on destination, or change Run as on this step before saving.',
+            stepKey: step.key,
+            stepNumber,
+            missingName: destProxyName
+          })
+        }
       }
     }
 
@@ -1177,6 +1289,27 @@ export function runPromotePreflight(input: {
           missingName: destStep.name
         })
       }
+    }
+
+    if (keptDestinationStepKeys.size > 0) {
+      const flow = stepsFlow(draft.steps)
+      draft.steps.steps.forEach((step, index) => {
+        if (!keptDestinationStepKeys.has(step.key) || !flowNeverRuns(flow, index)) return
+        const stepNumber = index + 1
+        const stepLabel = `Step ${stepNumber} '${step.name || `Step ${stepNumber}`}'`
+        findings.push({
+          id: `step:kept:unreachable:${step.key}`,
+          category: 'steps',
+          severity: isProduction ? 'error' : 'warning',
+          field: 'steps',
+          title: `${stepLabel}: kept destination step never runs`,
+          message: `${stepLabel} was kept from the destination job, but no reachable step flows to it, so it will be skipped on every scheduled run.`,
+          remediation: `Update a preceding step's On success or On failure action to reach ${stepLabel}, or make it the Start step.`,
+          stepKey: step.key,
+          stepNumber,
+          missingName: step.name
+        })
+      })
     }
   }
 

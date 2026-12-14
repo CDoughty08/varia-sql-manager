@@ -5,8 +5,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import { platformSubsystems } from '../src/shared/agent/catalog'
 import { copyScheduleChoice, createFromCompare, jobCopySource, withCopyScheduleChoice } from '../src/shared/agent/create-from'
+import { flowChecks, stepsFlow } from '../src/shared/agent/flow'
 import {
-  buildPromoteDraft, buildPromoteUpdateDraft, diffAgentJobs, formatJobDiffSummary, runPromotePreflight, suggestedPromoteJobName,
+  buildPromoteDraft, buildPromoteUpdateDraft, diffAgentJobs, formatJobDiffSummary, insertKeptDestinationStep, runPromotePreflight, suggestedPromoteJobName,
   type PromoteContext
 } from '../src/shared/agent/job-promote'
 import { maxPickerDescribeConcurrency } from '../src/renderer/src/agent/JobDiffService'
@@ -1406,14 +1407,40 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(modal).not.toBeNull()
     expect(modal.textContent).toContain('Prod Notify')
 
-    // Cancel modal and test "Keep destination step" brings 'Prod Notify' back into draft
+    // Cancel modal and test "Keep destination step" brings 'Prod Notify' back into draft AND restores predecessor flow so it is reachable
     await act(async () => {
       fixture.jobDocuments.cancelProductionSave(prodUpdId)
       fixture.jobDocuments.keepPromoteDestinationStep(prodUpdId, 3)
       await settled()
     })
-    expect(fixture.jobDocuments.get(prodUpdId)?.draft?.steps.steps.some(s => s.from === 3 && s.name === 'Prod Notify')).toBe(true)
+    const keptDraft = fixture.jobDocuments.get(prodUpdId)!.draft!
+    expect(keptDraft.steps.steps.map(s => [s.key, s.from, s.name, s.onSuccess])).toEqual([
+      ['s1', 1, 'Extract', 3],
+      ['s2', 2, 'Load', 3],
+      ['s3', 3, 'Prod Notify', 1]
+    ])
+    expect(stepsFlow(keptDraft.steps).reachable).toEqual([true, true, true])
+    expect(flowChecks(keptDraft.steps)).toEqual([])
+    expect(fixture.jobDocuments.stepProblems(prodUpdId).some(p => p.key === 's3')).toBe(false)
     expect(fixture.jobDocuments.promotePreflight(prodUpdId)?.findings.some(f => f.category === 'steps')).toBe(false)
+    expect(fixture.jobDocuments.canSave(prodUpdId)).toBe(true)
+
+    // Defense-in-depth: if user later edits s2 back to Quit reporting success so kept s3 becomes unreachable, Production Save blocks with step:kept:unreachable:s3
+    await act(async () => {
+      fixture.jobDocuments.updateStep(prodUpdId, 's2', { onSuccess: 1 })
+      await settled()
+    })
+    const unreachableReport = fixture.jobDocuments.promotePreflight(prodUpdId)!
+    expect(unreachableReport.ready).toBe(false)
+    expect(unreachableReport.findings.find(f => f.id === 'step:kept:unreachable:s3')?.severity).toBe('error')
+    expect(fixture.jobDocuments.canSave(prodUpdId)).toBe(false)
+    // Restoring s2 -> next step clears the blocking unreachable error
+    await act(async () => {
+      fixture.jobDocuments.updateStep(prodUpdId, 's2', { onSuccess: 3 })
+      await settled()
+    })
+    expect(fixture.jobDocuments.promotePreflight(prodUpdId)?.ready).toBe(true)
+    expect(fixture.jobDocuments.canSave(prodUpdId)).toBe(true)
 
     // Verify JobDiffDocument UI shows "Command was cut" (never "Identical" / "Command identical") for cut step commands
     fixture.api.describeObject.mockImplementation(async req => ({
@@ -1584,5 +1611,160 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(pill.textContent).toContain('Truncated (steps & commands cut)')
     expect(pill.getAttribute('title')).toContain('50 steps')
     expect(pill.getAttribute('title')).toContain('step commands were cut')
+  })
+
+  it('Round 3 fixes: preserves destination owner & notifications on update, handles kept start/onFail/unreachable steps, flags proxy:changed in preflight & Production modal, and memoizes promotePreflight', async () => {
+    // Should fix 1: DEV (CORP\dev, no alerting) -> PROD (CORP\svc_prod, DBA OnCall email/page/netSend/eventLog) preserves destination owner & notifications
+    const devSrc = makeJobModel({
+      alerts: [],
+      owners: ['sa', 'CORP\\dev'],
+      steps: [{ id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 2;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }]
+    }, {
+      name: 'Nightly Billing',
+      owner: 'CORP\\dev',
+      enabled: false,
+      emailLevel: 0,
+      emailOperator: '',
+      pageLevel: 0,
+      pageOperator: '',
+      netSendLevel: 0,
+      netSendOperator: '',
+      eventLogLevel: 0,
+      deleteLevel: 0
+    })
+    const prodDst = makeJobModel({
+      alerts: [],
+      owners: ['sa', 'CORP\\svc_prod', 'CORP\\dev'],
+      operators: [
+        { name: 'DBA OnCall', enabled: true, email: true, pager: false, netSend: true, pagerDays: 127, weekday: { start: 0, end: 235959 }, saturday: { start: 0, end: 235959 }, sunday: { start: 0, end: 235959 } },
+        { name: 'Pager Ops', enabled: true, email: false, pager: true, netSend: false, pagerDays: 127, weekday: { start: 0, end: 235959 }, saturday: { start: 0, end: 235959 }, sunday: { start: 0, end: 235959 } }
+      ],
+      steps: [{ id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 1;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }]
+    }, {
+      jobId: '77777777-7777-7777-7777-777777777777',
+      name: 'Nightly Billing',
+      owner: 'CORP\\svc_prod',
+      enabled: true,
+      emailLevel: 2,
+      emailOperator: 'DBA OnCall',
+      pageLevel: 2,
+      pageOperator: 'Pager Ops',
+      netSendLevel: 2,
+      netSendOperator: 'DBA OnCall',
+      eventLogLevel: 2,
+      deleteLevel: 0
+    })
+    const preservedUpdate = buildPromoteUpdateDraft(devSrc, prodDst)
+    expect(preservedUpdate.draft.owner).toBe('CORP\\svc_prod')
+    expect(preservedUpdate.draft.enabled).toBe(true)
+    expect(preservedUpdate.draft.emailLevel).toBe(2)
+    expect(preservedUpdate.draft.emailOperator).toBe('DBA OnCall')
+    expect(preservedUpdate.draft.pageLevel).toBe(2)
+    expect(preservedUpdate.draft.pageOperator).toBe('Pager Ops')
+    expect(preservedUpdate.draft.netSendLevel).toBe(2)
+    expect(preservedUpdate.draft.netSendOperator).toBe('DBA OnCall')
+    expect(preservedUpdate.draft.eventLogLevel).toBe(2)
+
+    // Must fix 1 additional shapes: kept start step & kept onFail go-to target + non-Production warning for unreachable kept step
+    const prodWithStartAndFail = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'PreCheck', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 0;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 1;', onSuccessAction: 1, onFailAction: 4, onFailStepId: 3, proxyId: 0 },
+        { id: 3, name: 'AlertFail', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Alert;', onSuccessAction: 2, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { name: 'Nightly Billing', startStepId: 1 })
+    const startBuilt = buildPromoteUpdateDraft(devSrc, prodWithStartAndFail)
+    // Keeping step 1 (PreCheck) inserts at index 0 and restores startKey to s1 so PreCheck -> Extract both run
+    const withPreCheck = insertKeptDestinationStep(startBuilt.draft.steps, prodWithStartAndFail, 1)!
+    expect(withPreCheck.steps.steps.map(s => s.key)).toEqual(['s1', 's2'])
+    expect(withPreCheck.steps.startKey).toBe('s1')
+    expect(stepsFlow(withPreCheck.steps).reachable).toEqual([true, true])
+    // Keeping step 3 (AlertFail) restores Extract's onFail -> go to step s3 so AlertFail is reachable
+    const withAlertFail = insertKeptDestinationStep(withPreCheck.steps, prodWithStartAndFail, 3)!
+    expect(withAlertFail.steps.steps.map(s => s.key)).toEqual(['s1', 's2', 's3'])
+    expect(withAlertFail.steps.steps[1]).toMatchObject({ onFail: 4, onFailTarget: 's3' })
+    expect(stepsFlow(withAlertFail.steps).reachable).toEqual([true, true, true])
+    expect(flowChecks(withAlertFail.steps)).toEqual([])
+    // Non-Production unreachable kept step surfaces warning (not blocking error)
+    const brokenSteps = {
+      ...withAlertFail.steps,
+      steps: withAlertFail.steps.steps.map(s => s.key === 's2' ? { ...s, onFail: 2 as const, onFailTarget: undefined } : s)
+    }
+    const stagingUnreachable = runPromotePreflight({
+      context: {
+        mode: 'update', sourceConnectionId: 'c-dev', sourceServer: 'DEV-SQL', destinationEnvironment: 'Staging',
+        sourcePlatform: 'windows', sourceJobName: 'Nightly Billing', sourceModel: devSrc,
+        sourceProxyNames: {}, keptDestinationStepKeys: ['s3']
+      },
+      destination: prodWithStartAndFail,
+      draft: { ...startBuilt.draft, steps: brokenSteps }
+    })
+    expect(stagingUnreachable.ready).toBe(true)
+    expect(stagingUnreachable.findings.find(f => f.id === 'step:kept:unreachable:s3')?.severity).toBe('warning')
+
+    // Nit 1: proxy:changed:<stepKey> info note in preflight and Production modal when update maps destination proxy to a different proxy by name
+    const srcAdminProxy = makeJobModel({
+      alerts: [],
+      proxies: [{ id: 1, name: 'Admin', enabled: true, subsystems: ['CmdExec'] }],
+      steps: [{ id: 1, name: 'Export', subsystem: 'CmdExec', databaseName: '', command: 'export.exe', onSuccessAction: 1, onFailAction: 2, proxyId: 1 }]
+    }, { name: 'Export Job', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const prodLeastPriv = makeJobModel({
+      alerts: [],
+      proxies: [
+        { id: 9, name: 'LeastPriv', enabled: true, subsystems: ['CmdExec'] },
+        { id: 10, name: 'Admin', enabled: true, subsystems: ['CmdExec'] }
+      ],
+      steps: [{ id: 1, name: 'Export', subsystem: 'CmdExec', databaseName: '', command: 'export_old.exe', onSuccessAction: 1, onFailAction: 2, proxyId: 9 }]
+    }, { jobId: '88888888-8888-8888-8888-888888888888', name: 'Export Job', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0, version: 2 })
+
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect({ ...connectionInfo('c-dev'), server: 'DEV-SQL', displayName: 'DEV-SQL', environment: 'Development', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-prod'), server: 'PROD-SQL', displayName: 'PROD-SQL', environment: 'Production', engineEdition: 3 })
+    fixture.api.describeObject.mockImplementation(async req => ({
+      ok: true,
+      value: { agentJobDocument: req.connectionId === 'c-prod' ? prodLeastPriv : srcAdminProxy, elapsedMs: 1 }
+    }))
+
+    const proxyDocId = fixture.jobDocuments.promoteUpdateJob('c-dev', 'Export Job', 'c-prod', 'Export Job', srcAdminProxy)
+    await settled()
+    const proxyReport = fixture.jobDocuments.promotePreflight(proxyDocId)!
+    expect(proxyReport.ready).toBe(true)
+    expect(proxyReport.findings.find(f => f.id === 'proxy:changed:s1')).toMatchObject({
+      severity: 'info',
+      category: 'proxy',
+      stepKey: 's1'
+    })
+    expect(proxyReport.findings.find(f => f.id === 'proxy:changed:s1')?.title).toContain('LeastPriv')
+    expect(proxyReport.findings.find(f => f.id === 'proxy:changed:s1')?.title).toContain('Admin')
+
+    // Nit 2: promotePreflight is memoized across repeated calls (problems / problemSections / canSave / promotePreflight) and invalidates on draft edit
+    expect(fixture.jobDocuments.promotePreflight(proxyDocId)).toBe(proxyReport)
+    fixture.jobDocuments.problems(proxyDocId)
+    fixture.jobDocuments.problemSections(proxyDocId)
+    fixture.jobDocuments.canSave(proxyDocId)
+    expect(fixture.jobDocuments.promotePreflight(proxyDocId)).toBe(proxyReport)
+
+    const host = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: proxyDocId }))
+    await act(async () => {
+      await fixture.jobDocuments.save(proxyDocId)
+      await settled()
+    })
+    const modal = host.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(modal).not.toBeNull()
+    expect(modal.textContent).toContain('LeastPriv')
+    expect(modal.textContent).toContain('Admin')
+
+    // Editing draft invalidates the memo and returns a fresh PromotePreflightReport
+    await act(async () => {
+      fixture.jobDocuments.cancelProductionSave(proxyDocId)
+      fixture.jobDocuments.updateStep(proxyDocId, 's1', { proxyId: 9 })
+      await settled()
+    })
+    const afterRevert = fixture.jobDocuments.promotePreflight(proxyDocId)!
+    expect(afterRevert).not.toBe(proxyReport)
+    expect(afterRevert.findings.some(f => f.id === 'proxy:changed:s1')).toBe(false)
   })
 })

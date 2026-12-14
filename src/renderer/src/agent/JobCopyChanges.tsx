@@ -76,6 +76,9 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
     }
     if (finding.category === 'proxy' && finding.stepKey) {
       const stepKey = finding.stepKey
+      if (finding.id.startsWith('proxy:changed:')) {
+        return <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Edit step</button>
+      }
       const step = draft.steps.steps.find(item => item.key === stepKey)
       const stepSub = step ? canonicalSub(step.subsystem) : ''
       const eligibleProxies = (model.proxies ?? []).filter(proxy =>
@@ -122,6 +125,10 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
     if (finding.id.startsWith('proxy:unsupported:') && finding.stepKey) {
       const stepKey = finding.stepKey
       return <button type="button" onClick={() => service.acceptPromoteServiceAccount(state.id, stepKey)}>Use Agent Service Account</button>
+    }
+    if (finding.category === 'steps' && finding.id.startsWith('step:kept:unreachable:') && finding.stepKey) {
+      const stepKey = finding.stepKey
+      return <button type="button" onClick={() => goTo('steps', stepKey)}>Edit step</button>
     }
     if (finding.category === 'steps' && finding.removedStepId !== undefined) {
       const destStepId = finding.removedStepId
@@ -257,7 +264,12 @@ function JobFields({ state, model, draft, editable, problems, service }: Props) 
   const nameError = problems.find(problem => problem.field === 'name' && problem.severity === 'error')?.message
   const name = { description: isUpdate ? 'The job\'s name on this server.' : 'The new job\'s name, unique on this server.', ...nameError ? { error: nameError } : {} }
   const ownerChanged = draft.owner !== source.owner
-  const owner = { description: isUpdate ? 'The login the job belongs to on this server.' : 'The login the new job belongs to.', note: model.sysadmin ? createFromText.ownerSource(source.owner) : `${createFromText.ownerSource(source.owner)} ${createFromText.ownerYou}` }
+  const owner = {
+    description: isUpdate ? 'The login the job belongs to on this server.' : 'The login the new job belongs to.',
+    note: isUpdate
+      ? (model.sysadmin ? `Keeps the destination job's current owner by default. ${createFromText.ownerSource(source.owner)}` : `${createFromText.ownerSource(source.owner)} ${createFromText.ownerYou}`)
+      : (model.sysadmin ? createFromText.ownerSource(source.owner) : `${createFromText.ownerSource(source.owner)} ${createFromText.ownerYou}`)
+  }
   const enabled = {
     description: isUpdate ? 'Whether the job runs on its schedules after saving.' : 'Whether the new job runs on its schedules once it is created.',
     note: isUpdate ? 'Keeps the destination job\'s current enabled state by default.' : createFromText.enableHint
