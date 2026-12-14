@@ -1588,7 +1588,14 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       this.gated.set(tabId, { queryId, stop, before })
       const stopped = new Promise<false>(resolve => { stop.signal.addEventListener('abort', () => resolve(false), { once: true }) })
       let run = false
-      try { run = await Promise.race([this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf, lineMap, builtParams), stopped]) } catch { run = true }
+      try {
+        const gateCall = builtParams !== undefined
+          ? this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf, lineMap, builtParams)
+          : lineMap !== undefined
+            ? this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf, lineMap)
+            : this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf)
+        run = await Promise.race([gateCall, stopped])
+      } catch { run = true }
       if (stop.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
         if (this.gated.get(tabId)?.queryId === queryId) this.gated.delete(tabId)
         return
