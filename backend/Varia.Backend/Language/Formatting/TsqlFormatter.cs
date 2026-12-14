@@ -886,7 +886,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                             {
                                 cfStack[^1] = top with { Phase = CfPhase.IfElseParen, SimpleStarter = null };
                             }
-                            else if (top.Phase is CfPhase.IfPred or CfPhase.WhilePred
+                            else if (parenDepth == 0
+                                && top.Phase is CfPhase.IfPred or CfPhase.WhilePred
                                 && IsParenQueryBodyStart(tokens, i, prevSig, inCase: blockKindStack.Count > 0 && blockKindStack[^1] == DepthBlockKind.Case))
                             {
                                 cfStack[^1] = top with
@@ -1067,7 +1068,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 continue;
             }
 
-            var boundaryAllowed = IsExpressionBoundaryAllowed(prevSig);
+            var boundaryAllowed = IsExpressionBoundaryAllowed(prevSig) && !IsAfterAtTimeZone(tokens, i, prevSig);
 
             if (t.Text.Equals("NOT", StringComparison.OrdinalIgnoreCase))
             {
@@ -1160,15 +1161,13 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 {
                     var isBeginTry = nextWord is not null && nextWord.Equals("TRY", StringComparison.OrdinalIgnoreCase);
                     var isBeginCatch = nextWord is not null && nextWord.Equals("CATCH", StringComparison.OrdinalIgnoreCase);
-                    var prevWasElse = prevSig is { Kind: SqlTokenKind.Word } bElse
-                        && bElse.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase);
                     if (!isBeginCatch)
                     {
                         // `BEGIN CATCH` continues the composite `BEGIN TRY ... END TRY BEGIN CATCH ... END CATCH` statement;
                         // do NOT pop the enclosing IF/WHILE frame on `BEGIN CATCH`.
+                        // Never release `elseIfChainByBlock` on `BEGIN`: a `BEGIN` (or `BEGIN TRY`) can be the body of
+                        // an IF/ELSE branch, while sibling resets happen cleanly on non-ELSE `IF`/`WHILE`, `END`, and `GO`.
                         PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
-                        if (!prevWasElse)
-                            ReleaseBlockElseIfIfUnnested();
                         if (cfStack.Count > 0)
                         {
                             var top = cfStack[^1];
@@ -1383,6 +1382,40 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         continue;
                     }
                 }
+                else if (t.Text.Equals("SEND", StringComparison.OrdinalIgnoreCase))
+                {
+                    // `SEND` is non-reserved; the Service Broker statement is always `SEND ON CONVERSATION ...`.
+                    var nextWord = FindNextWord(tokens, i + 1);
+                    if (nextWord is null || !nextWord.Equals("ON", StringComparison.OrdinalIgnoreCase))
+                    {
+                        prevSig = t;
+                        continue;
+                    }
+                }
+                else if (t.Text.Equals("ENABLE", StringComparison.OrdinalIgnoreCase)
+                    || t.Text.Equals("DISABLE", StringComparison.OrdinalIgnoreCase))
+                {
+                    // `ENABLE`/`DISABLE` are non-reserved; the DDL statement is always `ENABLE|DISABLE TRIGGER ...`.
+                    var nextWord = FindNextWord(tokens, i + 1);
+                    if (nextWord is null || !nextWord.Equals("TRIGGER", StringComparison.OrdinalIgnoreCase))
+                    {
+                        prevSig = t;
+                        continue;
+                    }
+                }
+                else if (t.Text.Equals("THROW", StringComparison.OrdinalIgnoreCase)
+                    || t.Text.Equals("REVERT", StringComparison.OrdinalIgnoreCase)
+                    || t.Text.Equals("RECEIVE", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Guard non-reserved starters when used as identifiers/functions in expressions (e.g. `throw.fn()`, `revert = 1`).
+                    var nextSig = FindNextSignificantToken(tokens, i + 1);
+                    if (nextSig is { Kind: SqlTokenKind.Punctuation, Text: "." or "(" }
+                        || (nextSig is { Kind: SqlTokenKind.Operator } && !(t.Text.Equals("RECEIVE", StringComparison.OrdinalIgnoreCase) && nextSig.Value.Text == "*")))
+                    {
+                        prevSig = t;
+                        continue;
+                    }
+                }
 
                 if (parenDepth == 0)
                 {
@@ -1540,7 +1573,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         if (prevSig is null) return true;
         var prev = prevSig.Value;
         if (prev.Kind == SqlTokenKind.Operator) return false;
-        if (prev.Kind == SqlTokenKind.Punctuation && prev.Text is "." or "::" or "(" or ",") return false;
+        if (prev.Kind == SqlTokenKind.Punctuation && prev.Text is "." or "(" or ",") return false;
         if (prev.Kind == SqlTokenKind.Word)
         {
             if (prev.Text.Equals("AS", StringComparison.OrdinalIgnoreCase)
@@ -1555,12 +1588,42 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 || prev.Text.Equals("COLLATE", StringComparison.OrdinalIgnoreCase)
                 || prev.Text.Equals("ESCAPE", StringComparison.OrdinalIgnoreCase)
                 || prev.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
-                || prev.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase))
+                || prev.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("FROM", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("FOR", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
         }
         return true;
+    }
+
+    private static bool IsAfterAtTimeZone(IReadOnlyList<SqlFormatToken> tokens, int currentIndex, SqlFormatToken? prevSig)
+    {
+        if (prevSig is not { Kind: SqlTokenKind.Word } pz || !pz.Text.Equals("ZONE", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var foundZone = false;
+        var foundTime = false;
+        for (var k = currentIndex - 1; k >= 0; k--)
+        {
+            var tok = tokens[k];
+            if (tok.IsTrivia || tok.IsComment) continue;
+            if (!foundZone)
+            {
+                if (tok.Kind != SqlTokenKind.Word || !tok.Text.Equals("ZONE", StringComparison.OrdinalIgnoreCase)) return false;
+                foundZone = true;
+            }
+            else if (!foundTime)
+            {
+                if (tok.Kind != SqlTokenKind.Word || !tok.Text.Equals("TIME", StringComparison.OrdinalIgnoreCase)) return false;
+                foundTime = true;
+            }
+            else
+            {
+                return tok.Kind == SqlTokenKind.Word && tok.Text.Equals("AT", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        return false;
     }
 
     private static bool IsUnaryOperatorPosition(SqlFormatToken? prevSig)
@@ -1754,7 +1817,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
     private static bool IsPostParenExpressionContinuation(SqlFormatToken tok, bool inCase)
     {
         if (tok.Kind == SqlTokenKind.Operator) return true;
-        if (tok.Kind == SqlTokenKind.Punctuation && tok.Text is "." or "::" or ",") return true;
+        if (tok.Kind == SqlTokenKind.Punctuation && tok.Text is "." or ",") return true;
         if (tok.Kind == SqlTokenKind.Word)
         {
             if (tok.Text.Equals("AND", StringComparison.OrdinalIgnoreCase)
@@ -2376,7 +2439,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 continue;
             }
 
-            var boundaryAllowed = IsExpressionBoundaryAllowed(prevSig);
+            var boundaryAllowed = IsExpressionBoundaryAllowed(prevSig) && !IsAfterAtTimeZone(fullTokens, i, prevSig);
 
             if (parenDepth == 0 && caseDepth == 0 && boundaryAllowed)
             {
