@@ -4,6 +4,8 @@ import { editorGroupLimits, windowGroupId } from '../../../shared/editor-groups'
 import { isSsisDocumentKind } from '../../../shared/ssis/catalog.ts'
 import { tabEmphasisInputFromSettings, tabEmphasisPresentation } from '../../../shared/theme/tab-emphasis'
 import ActivityMonitor from '../activity/ActivityMonitor'
+import QueryStoreDocument from '../query-store/QueryStoreDocument'
+import PlanComparisonTab from '../query-store/PlanComparisonTab'
 import AgentOverview from '../agent/AgentOverview'
 import AlertDocument from '../agent/AlertDocument'
 import CredentialDocument from '../agent/CredentialDocument'
@@ -136,6 +138,8 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     {isSsisDocumentKind(kind) && <SsisProperties documentId={id} />}
     {kind === 'ssisCatalogProperties' && <CatalogProperties documentId={id} />}
     {kind === 'activityMonitor' && <ActivityMonitor documentId={id} />}
+    {kind === 'queryStore' && <QueryStoreDocument documentId={id} />}
+    {kind === 'planComparison' && <PlanComparisonTab documentId={id} />}
     {kind === 'deadlocks' && <RecentDeadlocksDocument documentId={id} />}
     {kind === 'objectSearch' && <ObjectSearch documentId={id} />}
     {kind === 'objectDiff' && <ObjectDiffDocument documentId={id} />}

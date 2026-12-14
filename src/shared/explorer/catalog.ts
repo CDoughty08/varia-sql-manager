@@ -18,7 +18,7 @@ export const nodeKinds = [
   'database',
   'user', 'databaseRole', 'applicationRole', 'schema', 'assembly', 'asymmetricKey', 'certificate', 'symmetricKey', 'columnMasterKey', 'columnEncryptionKey',
   'databaseAuditSpecification', 'databaseTrigger', 'externalDataSource', 'externalFileFormat', 'fullTextCatalog', 'fullTextStoplist', 'partitionScheme',
-  'partitionFunction', 'searchPropertyList', 'planGuide',
+  'partitionFunction', 'searchPropertyList', 'planGuide', 'queryStoreView',
   'table', 'view', 'synonym', 'procedure', 'function', 'sequence', 'type', 'tableType', 'xmlSchemaCollection', 'rule', 'default', 'securityPolicy',
   'column', 'key', 'constraint', 'trigger', 'index', 'statistic', 'parameter', 'returnValue',
   'ssisCatalog', 'ssisFolder', 'ssisProject', 'ssisPackage', 'ssisEnvironment',
@@ -76,7 +76,7 @@ export const folderIds = [
   'synonyms',
   'programmability', 'storedProcedures', 'systemStoredProcedures', 'functions', 'tableValuedFunctions', 'scalarValuedFunctions', 'aggregateFunctions',
   'databaseTriggers', 'assemblies', 'types', 'userDefinedDataTypes', 'userDefinedTableTypes', 'userDefinedTypes', 'xmlSchemaCollections', 'rules', 'defaults',
-  'planGuides', 'sequences',
+  'planGuides', 'sequences', 'queryStore',
   'storage', 'fullTextCatalogs', 'partitionSchemes', 'partitionFunctions', 'fullTextStoplists', 'searchPropertyLists',
   'databaseSecurity', 'users', 'roles', 'databaseRoles', 'applicationRoles', 'schemas', 'asymmetricKeys', 'certificates', 'symmetricKeys',
   'alwaysEncryptedKeys', 'columnMasterKeys', 'columnEncryptionKeys', 'databaseAuditSpecifications', 'securityPolicies',
@@ -113,7 +113,7 @@ export const queryIds = [
   'tables', 'systemTables', 'fileTables', 'externalTables', 'graphTables', 'droppedLedgerTables', 'historyTable',
   'views', 'systemViews', 'droppedLedgerViews', 'externalDataSources', 'externalFileFormats', 'synonyms',
   'procedures', 'systemProcedures', 'tableValuedFunctions', 'scalarFunctions', 'aggregateFunctions', 'databaseTriggers', 'assemblies',
-  'aliasTypes', 'tableTypes', 'clrTypes', 'xmlSchemaCollections', 'rules', 'defaults', 'planGuides', 'sequences',
+  'aliasTypes', 'tableTypes', 'clrTypes', 'xmlSchemaCollections', 'rules', 'defaults', 'planGuides', 'sequences', 'queryStoreViews',
   'fullTextCatalogs', 'partitionSchemes', 'partitionFunctions', 'fullTextStoplists', 'searchPropertyLists',
   'users', 'databaseRoles', 'applicationRoles', 'schemas', 'schemaGroups', 'asymmetricKeys', 'certificates', 'symmetricKeys', 'columnMasterKeys', 'columnEncryptionKeys',
   'databaseAuditSpecifications', 'securityPolicies',
@@ -230,7 +230,7 @@ export interface SingletonSpec {
   readonly platforms?: readonly AgentPlatform[]
 }
 /** The documents a leaf kind opens on Enter or double-click (`KindSpec.opens`); the lane that builds each registers its opener. */
-export const explorerDocuments = ['agentJobActivity'] as const
+export const explorerDocuments = ['agentJobActivity', 'queryStore'] as const
 export type ExplorerDocument = typeof explorerDocuments[number]
 export interface KindSpec {
   readonly kind: NodeKind
@@ -325,6 +325,7 @@ const folderData: { readonly [F in FolderId]: Omit<FolderSpec, 'id'> } = {
   defaults: { label: 'Defaults', owner: 'database', parent: 'programmability', order: 7, list: 'defaults', rows: ['default'], filter: schemaNamed },
   planGuides: { label: 'Plan Guides', owner: 'database', parent: 'programmability', order: 8, list: 'planGuides', rows: ['planGuide'], filter: named },
   sequences: { label: 'Sequences', owner: 'database', parent: 'programmability', order: 9, list: 'sequences', rows: ['sequence'], filter: full },
+  queryStore: { label: 'Query Store', owner: 'database', order: 7, since: 13, list: 'queryStoreViews', rows: ['queryStoreView'] },
   storage: { label: 'Storage', owner: 'database', order: 9 },
   fullTextCatalogs: { label: 'Full Text Catalogs', owner: 'database', parent: 'storage', order: 1, list: 'fullTextCatalogs', rows: ['fullTextCatalog'], filter: named },
   partitionSchemes: { label: 'Partition Schemes', owner: 'database', parent: 'storage', order: 2, list: 'partitionSchemes', rows: ['partitionScheme'], filter: named },
@@ -397,7 +398,6 @@ export const laterFolders: readonly LaterFolder[] = [
   { label: 'Endpoints', owner: 'server', parent: 'serverObjects', order: 2, contents: ['System Endpoints', 'Database Mirroring', 'Service Broker', 'TSQL'] },
   { label: 'Providers', owner: 'server', parent: 'linkedServers', order: 1 },
   { label: 'Database Diagrams', owner: 'database', order: 1 },
-  { label: 'Query Store', owner: 'database', order: 7, since: 13 },
   { label: 'Service Broker', owner: 'database', order: 8 },
   { label: 'External Libraries', owner: 'database', parent: 'externalResources', order: 3 },
   { label: 'External Languages', owner: 'database', parent: 'externalResources', order: 4 },
@@ -431,7 +431,7 @@ const kindData: { readonly [K in NodeKind]: KindData } = {
   serverErrorLog: { title: 'SQL Server Log', scope: 'serverObject', icon: 'output', scriptable: false, insert: 'none' },
   database: {
     title: 'Database', scope: 'database', icon: 'database', subtypes: ['system', 'snapshot'], subtypeIcons: { snapshot: 'device-camera' },
-    folders: ['tables', 'views', 'externalResources', 'synonyms', 'programmability', 'storage', 'databaseSecurity'], smo: 'Database', insert: 'onePart'
+    folders: ['tables', 'views', 'externalResources', 'synonyms', 'programmability', 'queryStore', 'storage', 'databaseSecurity'], smo: 'Database', insert: 'onePart'
   },
   user: { title: 'User', scope: 'databaseObject', icon: 'person', smo: 'User', insert: 'onePart' },
   databaseRole: { title: 'Database Role', scope: 'databaseObject', icon: 'role', smo: 'DatabaseRole', insert: 'onePart' },
@@ -453,6 +453,7 @@ const kindData: { readonly [K in NodeKind]: KindData } = {
   partitionFunction: { title: 'Partition Function', scope: 'databaseObject', icon: 'symbol-ruler', smo: 'PartitionFunction', insert: 'onePart' },
   searchPropertyList: { title: 'Search Property List', scope: 'databaseObject', icon: 'list-flat', smo: 'SearchPropertyList', insert: 'onePart' },
   planGuide: { title: 'Plan Guide', scope: 'databaseObject', icon: 'milestone', smo: 'PlanGuide', insert: 'onePart' },
+  queryStoreView: { title: 'Query Store View', scope: 'databaseObject', icon: 'graph', opens: 'queryStore', scriptable: false, insert: 'none' },
   table: {
     title: 'Table', scope: 'schemaObject', icon: 'table',
     subtypes: ['systemVersioned', 'history', 'updatableLedger', 'appendOnlyLedger', 'ledgerHistory', 'graphNode', 'graphEdge', 'fileTable', 'external', 'droppedLedger', 'system'],

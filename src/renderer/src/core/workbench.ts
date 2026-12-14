@@ -63,6 +63,8 @@ import { RetainedPlansService } from '../plans/RetainedPlansService'
 import { PlanPreparationCache } from '../plans/preparation'
 import { ActivityMonitorService } from '../activity/ActivityMonitorService'
 import { activityContribution } from '../contributions/activity'
+import { QueryStoreService } from '../query-store/QueryStoreService'
+import { queryStoreContribution } from '../contributions/query-store'
 import { DeadlockService } from '../deadlocks/DeadlockService'
 import { deadlocksContribution } from '../contributions/deadlocks'
 import { searchContribution } from '../contributions/search'
@@ -375,6 +377,8 @@ export interface Workbench extends Disposable {
   readonly restore: RestoreService
   /** The Activity Monitors: one per connection, each a live view of its server. */
   readonly activity: ActivityMonitorService
+  /** Query Store Dashboard and 1-click native Pixi Plan Comparison (QOL-18). */
+  readonly queryStore: QueryStoreService
   /** Deadlock Graph Viewer tabs (QOL-17): live system_health recent deadlocks per connection. */
   readonly deadlocks: DeadlockService
   /** Integration Services Operations (Active Operations, All Executions…): each connection's document, filters and Stop Operation. */
@@ -974,6 +978,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     }),
     focusQueryEditor: () => focusLater(() => documents.focusActive())
   })
+  const queryStore = new QueryStoreService({ documents, connections, notifications, files })
   const jobDiff = new JobDiffService({
     api, documents, connections, quickInput, notifications,
     onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => {
@@ -1285,6 +1290,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     peekTabs,
     bigQueryProperties,
     objectDiff,
+    queryStore,
     inspector,
     profilePeek,
     editorPeek,
@@ -1389,6 +1395,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       tableProperties.dispose()
       bigQueryProperties.dispose()
       objectDiff.dispose()
+      queryStore.dispose()
       inspector.dispose()
       results.dispose()
       resultMemory.dispose()
@@ -1535,6 +1542,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     designerContribution(workbench),
     ssisContribution(workbench),
     activityContribution(workbench),
+    queryStoreContribution(workbench),
     deadlocksContribution(workbench),
     agentContribution(workbench),
     jobCategoryContribution({ commands, explorer, jobActivity, quickInput, categories: jobCategories }),
