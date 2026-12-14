@@ -8,6 +8,8 @@ import {
 import { agentJobsProbe, agentServiceProbe } from '../src/shared/agent/jobs'
 import { liveProbes } from '../src/shared/live/catalog'
 import { FleetJobActivityService } from '../src/renderer/src/agent/FleetJobActivityService'
+import { AgentJobStarts } from '../src/renderer/src/agent/AgentJobStarts'
+import { AgentJobStatusService } from '../src/renderer/src/agent/AgentJobStatusService'
 import { buildBoundedFleetTable, buildFleetRowRemap } from '../src/renderer/src/agent/FleetJobActivity'
 import { SuspendSnapshotService } from '../src/renderer/src/agent/SuspendSnapshotService'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
@@ -251,6 +253,129 @@ describe('Fleet KPIs, filtering and per-server bulk grouping', () => {
 })
 
 describe('FleetJobActivityService live subscriptions and per-server bulk execution', () => {
+  it.each(['enable', 'startJob'] as const)('keeps healthy replies and queued %s jobs when another server drops', async verb => {
+    const { documents } = documentFixture()
+    const servers = ['A', 'B'].map(id => makeLiveConnection({ id, targetId: id, server: id }))
+    const connections = new MutableConnectionsStore(servers)
+    let reply!: () => void
+    const success = { ok: true as const, value: { steps: [], messages: [], elapsedMs: 1 } }
+    const executeObjectAction = vi.fn(async () => success)
+    executeObjectAction.mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve(success) }))
+    const api = { executeObjectAction }
+    const status = new AgentJobStatusService({ connections, api, live: fakeLive() })
+    const starts = new AgentJobStarts({ connections, api, status, workspace: { active: 'sql', switchTo: () => true }, notifications: { notify: vi.fn() }, view: vi.fn() })
+    const service = new FleetJobActivityService({ api, documents, panes: new PaneService(), live: fakeLive(), connections, starts })
+    service.open()
+    const rows = ['A1', 'A2', 'B1'].map(name => makeFleetRow({ name, connectionId: name[0], serverLabel: name[0], jobId: crypto.randomUUID() }))
+    const run = service.runBulk(verb, rows)
+    expect(executeObjectAction).toHaveBeenCalledTimes(1)
+    connections.set([servers[0]])
+    reply()
+    await run
+    const lines = service.getSnapshot().bulk!.lines
+    expect(lines.map(line => [line.name, line.state])).toEqual([['A1', 'done'], ['A2', 'done'], ['B1', 'skipped']])
+    expect(executeObjectAction).toHaveBeenCalledTimes(2)
+    if (verb === 'startJob') expect(lines[0].activity?.label).toBe('View activity')
+    service.dispose()
+    starts.dispose()
+    status.dispose()
+  })
+
+  it.each(['cancel', 'close', 'replace', 'confirm', 'relabel'] as const)('never lets an old Fleet batch send or publish across %s', async mode => {
+    const { documents } = documentFixture()
+    const connection = makeLiveConnection({ id: 'conn-1', targetId: 'target', server: 'SQL01', environment: 'Production' })
+    const connections = new MutableConnectionsStore([connection])
+    const live = fakeLive()
+    let reply!: () => void
+    const success = { ok: true as const, value: { steps: [], messages: [], elapsedMs: 1 } }
+    const executeObjectAction = vi.fn(async () => success)
+    executeObjectAction.mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve(success) }))
+    const api = { executeObjectAction }
+    const status = new AgentJobStatusService({ connections, api, live: fakeLive() })
+    const notifications = { notify: vi.fn() }
+    const starts = new AgentJobStarts({ connections, api, status, workspace: { active: 'sql', switchTo: () => true }, notifications, view: vi.fn() })
+    const service = new FleetJobActivityService({ api, documents, panes: new PaneService(), live, connections, starts, notifications })
+    const id = service.open()
+    const rows = ['First', 'Second'].map(name => makeFleetRow({ name, serverEnvironment: 'Production', jobId: crypto.randomUUID(), targetId: 'target' }))
+    const review = service.prepareBulk('startJob', rows)
+    const replace = () => connections.set([{ ...connection, generation: 2, lifecycle: { state: 'connected', handle: { id: connection.id, generation: 2 } } }])
+    if (mode === 'confirm' || mode === 'relabel') {
+      if (mode === 'confirm') replace()
+      else {
+        connections.set([{ ...connection, environment: 'Test' }])
+        connections.set([connection])
+      }
+      await review.confirm()
+      await review.confirm()
+      expect(executeObjectAction).not.toHaveBeenCalled()
+      expect(notifications.notify).toHaveBeenCalledOnce()
+      expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'warning', message: expect.stringContaining('selected servers changed') }))
+    } else {
+      const run = review.confirm()
+      expect(executeObjectAction).toHaveBeenCalledTimes(1)
+      if (mode === 'cancel') service.stopBulk()
+      else if (mode === 'replace') replace()
+      else { service.closed(id); service.open() }
+      if (mode !== 'cancel') {
+        await service.runBulk('enable', [rows[1]])
+        expect(service.getSnapshot().bulk?.verb).toBe('enable')
+      }
+      const next = live.handles.at(-1)!, refreshes = next.refreshes
+      reply()
+      await run
+      if (mode === 'cancel') expect(service.getSnapshot().bulk?.lines.map(line => line.state)).toEqual(['done', 'skipped'])
+      else {
+        expect(service.getSnapshot().bulk?.verb).toBe('enable')
+        expect(next.refreshes).toBe(refreshes)
+      }
+      expect(executeObjectAction).toHaveBeenCalledTimes(mode === 'cancel' ? 1 : 2)
+      await service.runBulk('startJob', [rows[1]])
+      expect(service.getSnapshot().bulk?.lines[0].state).toBe('done')
+    }
+    service.dispose()
+    starts.dispose()
+    status.dispose()
+  })
+
+  it('allows all five jobs to start again after a fresh Fleet list and server clock, including displaced jobs', async () => {
+    const { documents } = documentFixture()
+    const connection = makeLiveConnection({ id: 'conn-1', targetId: 'target', server: 'SQL01' })
+    const connections = new MutableConnectionsStore([connection])
+    const live = fakeLive(), watches = fakeLive()
+    const api = { executeObjectAction: vi.fn(async () => ({ ok: true as const, value: { steps: [], messages: [], elapsedMs: 1 } })) }
+    const status = new AgentJobStatusService({ connections, api, live: watches })
+    const starts = new AgentJobStarts({ connections, api, status, workspace: { active: 'sql', switchTo: () => true }, notifications: { notify: vi.fn() }, view: vi.fn() })
+    const service = new FleetJobActivityService({ api, documents, panes: new PaneService(), live, connections, starts })
+    try {
+      service.open()
+      const jobs = Array.from({ length: 5 }, (_, index) => makeFleetRow({ name: `Job ${index}`, jobId: crypto.randomUUID() }))
+      await service.runBulk('startJob', jobs)
+      expect(api.executeObjectAction).toHaveBeenCalledTimes(5)
+      const metrics = Array.from({ length: 3 }, () => [1, 1, 2, 20261214090010, 1, 20261201020000]).flat()
+      watches.handles.at(-1)!.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [
+        { probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 5000, metrics: [...metrics, 20261214090012] }
+      ] })
+      expect(starts.unresolvedCount).toBe(0)
+      await service.runBulk('startJob', jobs.slice(0, 2))
+      expect(api.executeObjectAction).toHaveBeenCalledTimes(5)
+      const list = live.handles[0]!
+      const table = makeJobsTable(jobs.map(job => jobCols.map(col =>
+        col.id === 'lastRun' ? '2026-12-14 09:00:10' : String(job[col.id as keyof FleetJobRow] ?? ''))))
+      list.tables.set(`${agentJobsProbe}:0`, table as never)
+      list.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [
+        { probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 0, descriptor: table.descriptor as never, revision: 1 }] }
+      ] })
+      await vi.waitFor(() => expect(service.getSnapshot().rows).toHaveLength(5))
+      expect(starts.unresolvedCount).toBe(0)
+      await service.runBulk('startJob', jobs)
+      expect(api.executeObjectAction).toHaveBeenCalledTimes(10)
+    } finally {
+      service.dispose()
+      starts.dispose()
+      status.dispose()
+    }
+  })
+
   it('subscribes only to Agent-capable servers with >= 15 s poll interval, respects cap 16 -> 24, merges rows and runs per-server bulk actions', async () => {
     const { documents } = documentFixture()
     const panes = new PaneService()
@@ -280,8 +405,11 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
       })
     }
     const suspendSnapshots = new SuspendSnapshotService({})
+    const status = new AgentJobStatusService({ api: api as never, live: fakeLive(), connections: connectionsStore })
+    const starts = new AgentJobStarts({ api: api as never, status, connections: connectionsStore, workspace: { active: 'sql', switchTo: () => true }, notifications: { notify: vi.fn() }, view: vi.fn() })
     const service = new FleetJobActivityService({
       api: api as never,
+      starts,
       documents,
       panes,
       live,
@@ -347,6 +475,9 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
     ])
     expect(service.getSnapshot().bulk?.running).toBe(false)
     expect(service.getSnapshot().bulk?.lines.every(line => line.state === 'done')).toBe(true)
+    expect(status.getSnapshot().jobs).toHaveLength(2)
+    starts.dispose()
+    status.dispose()
 
     // Single-server Maintenance Suspend from Fleet JAM disables only enabled jobs and records snapshot.
     const conn1Rows = service.getSnapshot().rows.filter(r => r.connectionId === 'conn-1')

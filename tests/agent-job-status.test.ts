@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import AgentJobStatus from '../src/renderer/src/agent/AgentJobStatus'
+import AgentStartReviews from '../src/renderer/src/agent/AgentStartReviews'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -15,6 +16,47 @@ const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
 
 describe("The status bar's Agent stopped item", () => {
+  it('lists unresolved starts and acknowledges only the selected item or connection target without sending', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    for (const id of ['c1', 'c2']) fixture.connect({ ...connectionInfo(id), login: `login-${id}` })
+    fixture.api.executeObjectAction.mockResolvedValue({ ok: false, code: 'BACKEND_LOST', error: 'Lost reply' })
+    const jobs = ['c1', 'c1', 'c2'].map((connectionId, index) => ({ connectionId, name: `Nightly ${index}`, id: crypto.randomUUID() }))
+    const batch = fixture.starts.batch(jobs)
+    for (const [index, item] of jobs.entries()) await batch.send(index, item.id)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(AgentStartReviews) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => { host.querySelector('button')!.click() })
+    const popover = document.querySelector('.agent-start-reviews')!
+    expect(popover.querySelector('select')!.textContent).toContain('login-c1')
+    expect(popover.querySelector('select')!.textContent).toContain('login-c2')
+    expect(popover.textContent).toContain('Nightly 0')
+    expect(popover.textContent).not.toContain('Nightly 2')
+    const click = async (label: string) => act(async () => {
+      Array.from(popover.querySelectorAll('button')).find(button => button.textContent?.startsWith(label))!.click()
+    })
+    await click('Acknowledge')
+    expect(fixture.starts.unresolvedCount).toBe(2)
+    await click('Acknowledge all')
+    expect(fixture.starts.unresolvedCount).toBe(1)
+    expect(popover.textContent).toContain('Choose another connection target')
+    expect(popover.textContent).not.toContain('Nightly 2')
+    expect(popover.querySelector('button')).toBeNull()
+    const targets = popover.querySelector('select')!
+    await act(async () => {
+      targets.value = fixture.starts.reviewGroups()[0].target
+      targets.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(popover.textContent).toContain('Nightly 2')
+    await click('Acknowledge all')
+    expect(host.querySelector('button')).toBeNull()
+    expect(fixture.api.executeObjectAction).toHaveBeenCalledTimes(3)
+  })
   it('opens Job Activity Monitor on the server whose Agent is stopped', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())

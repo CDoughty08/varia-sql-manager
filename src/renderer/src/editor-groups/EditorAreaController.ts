@@ -244,12 +244,12 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
 
   private routeNewDocument(doc: TabDocumentItem): { readonly windowId?: string; readonly localGroupId?: string } {
     const allowPopout = this.adapter.canOpenInPopout ? this.adapter.canOpenInPopout(doc.id) : doc.canPopOut
-    if (!allowPopout) return {}
     const target = this.adapter.editorGroups.pendingTargetGroup()
     if (target) {
-      const parsed = parseWindowGroupId(target)
-      if (!parsed.windowId || this.popoutCoordinator.popoutById(parsed.windowId)) return parsed
+      const { windowId, localId } = parseWindowGroupId(target)
+      if (!windowId || (allowPopout && this.popoutCoordinator.popoutById(windowId))) return { windowId, localGroupId: localId }
     }
+    if (!allowPopout) return {}
     const activeWin = windows.active()
     const popout = activeWin ? this.popoutCoordinator.findByWindow(activeWin) : undefined
     return popout ? { windowId: popout.id } : {}

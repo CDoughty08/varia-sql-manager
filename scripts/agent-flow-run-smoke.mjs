@@ -1,7 +1,7 @@
 // Steps › Flow's run overlays (docs/sql-server-agent.md › Steps › Flow; mocks rx-flow-lastrun, rx-flow-running) against the fake backend's
 // agent-flow-runs Nightly (tests/fixtures/backend.mjs): four steps whose newest run failed after a loop. Run draws that run with its
 // passes and the failed step; the run box picks an older run, and History's Show in Flow comes back to it. Start begins a run that moves a
-// step a watched sample: Live run turns on by itself, the current step moves on, and the view goes back to Run when the run ends,
+// step after each observed pass. Live run turns on by itself, the current step moves on, and the view goes back to Run when the run ends,
 // now drawing the run that just finished. Screenshots in Dark and Light go to artifacts/; VARIA_SMOKE_RECORD=1 also records the window as
 // artifacts/agent-flow-run.png, an animated PNG (scripts/fixtures/recording.mjs).
 import { electron, expect } from './fixtures/smoke.mjs'
@@ -16,6 +16,8 @@ const profile = await mkdtemp(resolve('artifacts', 'agent-flow-run-profile-'))
 const control = await mkdtemp(resolve('artifacts', 'agent-flow-run-backend-'))
 await writeFile(resolve(control, 'agent-node'), '')
 await writeFile(resolve(control, 'agent-flow-runs'), '')
+// A delayed first render or an extra refresh must never skip the pass the test is inspecting.
+const completePass = index => writeFile(resolve(control, `agent-flow-complete-${index}`), '')
 const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile, VARIA_TEST_BACKEND: 'workbench', VARIA_TEST_NODE: process.execPath, VARIA_TEST_BACKEND_DIR: control }
 delete env.ELECTRON_RUN_AS_NODE
 const app = await electron.launch({ args: ['.'], env, chromiumSandbox: process.getuid?.() !== 0 })
@@ -100,8 +102,12 @@ try {
   await expect(item(3)).toHaveAccessibleName(/This run: waiting\.$/)
   await expect(item(4)).toHaveAccessibleName(/This run: runs only after a failure\.$/)
   // Step 2 fails back to step 1, then step 2 runs again: its earlier pass stays drawn beside the current one.
+  await completePass(0)
   await expect(item(2)).toHaveAccessibleName(/This run: running for 00:00:04, usual 00:00:30\.$/, { timeout: 30000 })
   await shot('live-dark')
+  await completePass(1)
+  await expect(item(1)).toHaveAccessibleName(/This run: succeeded in 00:00:13; now running for 00:00:04, usual 00:00:12\.$/, { timeout: 30000 })
+  await completePass(2)
   await expect(item(2)).toHaveAccessibleName(/This run: failed in 00:00:09; now running for 00:00:04, usual 00:00:30\.$/, { timeout: 30000 })
   await expect(item(1)).toHaveAccessibleName(/This run: ran 2 times: succeeded in 00:00:13, then succeeded in 00:00:12\.$/)
   await theme('light')
@@ -109,6 +115,9 @@ try {
   await theme('dark')
 
   step = 'run ends'
+  await completePass(3)
+  await expect(item(3)).toHaveAccessibleName(/This run: running for 00:00:04, usual 00:00:06\.$/, { timeout: 30000 })
+  await completePass(4)
   // The run ends: the view goes back to Run, which now draws the run that just finished (step 3 quit reporting success).
   await expect(show.getByRole('radio', { name: 'Run', exact: true })).toHaveAttribute('aria-checked', 'true', { timeout: 45000 })
   await expect(show.getByRole('radio', { name: 'Live run' })).toBeDisabled()

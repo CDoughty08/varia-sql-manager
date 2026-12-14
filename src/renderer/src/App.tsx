@@ -29,7 +29,7 @@ import BackendBanner from './BackendBanner'
 import MemoryIndicator from './results/MemoryIndicator'
 import DiscardStatus from './results/DiscardStatus'
 import AgentJobStatus from './agent/AgentJobStatus'
-import SsisExecutionStatus from './ssis/SsisExecutionStatus'
+import AgentStartReviews from './agent/AgentStartReviews'
 import IndexStatus from './search/IndexStatus'
 import UpdateStatus from './updates/UpdateStatus'
 import AboutDialog from './about/AboutDialog'
@@ -274,7 +274,7 @@ function SsisFooterSegments() {
       {ssisWorkspaces.length} solutions
     </span>}
     <span className="ssis-status-spacer" />
-    <ScriptingStatus /><IndexStatus /><AgentJobStatus /><SsisExecutionStatus />
+    <ScriptingStatus /><IndexStatus /><AgentStartReviews /><AgentJobStatus />
     <span className="ssis-status-segment">SSIS Studio</span>
     <UpdateStatus />
   </>
@@ -282,7 +282,7 @@ function SsisFooterSegments() {
 
 function SqlFooterSegments({ queryStatusBar, queryStatus }: { readonly queryStatusBar: boolean; readonly queryStatus: ReactNode }) {
   return <>
-    {!queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus /><EditorStatus /><DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentJobStatus /><SsisExecutionStatus />
+    {!queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus /><EditorStatus /><DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentStartReviews /><AgentJobStatus />
   </>
 }
 

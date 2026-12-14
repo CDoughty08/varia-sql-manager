@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { StartJobPage } from '../src/renderer/src/dialogs/pages/AgentPages'
 import { actionMenuReasons, actionMenuState, agentServiceRules, type ActionTarget } from '../src/shared/actions/catalog'
 import { actionExecuteRequestSchema, type AgentJobFacts } from '../src/shared/actions/schema'
 import type { ApiResult } from '../src/shared/contracts'
@@ -98,6 +103,14 @@ describe('Start Job at Step and the service dialogs', () => {
     steps: Array.from({ length: steps }, (_, index) => ({ id: index + 1, name: `Step ${index + 1}` })), ...changes
   })
   const target = { kind: 'agentJob', name: 'Nightly' } as const
+  it('disables View current run when a loaded Start dialog loses the connection', () => {
+    const render = (editable: boolean) => renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench: {} as Workbench,
+      children: createElement(StartJobPage, { open: { model: facts(1, { running: true }), draft: { step: 1 } }, editable } as never)
+    }))
+    expect(render(false)).toMatch(/<button[^>]*disabled[^>]*>View current run/)
+    expect(render(true)).toContain('<button type="button">View current run')
+  })
   it('starts a one-step job as it opens, and always names the chosen step (the job\'s start step need not be the first)', () => {
     const runOnOpen = startJobAtStepDefinition.runOnOpen as (model: AgentJobFacts) => boolean
     expect([runOnOpen(facts(1)), runOnOpen(facts(3)), runOnOpen(facts(1, { running: true }))]).toEqual([true, false, false])

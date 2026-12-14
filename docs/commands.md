@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (675)
+## Commands (677)
 
 ### File
 
@@ -507,7 +507,9 @@ keys it uses are listed below.
 | Pause Operations | `ssis.pauseOperations` | — | — | — | `activeDocumentIsSsisOperations && ssisOperationsPausable`; checked when `ssisOperationsPaused` | Integration Services Operations context menu › Pause |
 | Copy Operations | `ssis.copyOperations` | — | — | — | `activeDocumentIsSsisOperations` | Integration Services Operations context menu › Copy |
 | Copy Operations with Headers | `ssis.copyOperationsWithHeaders` | — | — | — | `activeDocumentIsSsisOperations` | Integration Services Operations context menu › Copy with Headers |
-| Open Execution | `ssis.openExecution` | — | — | — | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open |
+| Open Execution | `ssis.openExecution` | Enter (`activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsJobHistory && ssisPlace == 'list' && liveGridFocus`) | Enter (`activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsJobHistory && ssisPlace == 'list' && liveGridFocus`) | ↩ (`activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsJobHistory && ssisPlace == 'list' && liveGridFocus`) | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open |
+| Open Execution in Tab | `ssis.openRunTab` | — | — | — | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open in tab |
+| Open Execution Beside | `ssis.openRunBeside` | — | — | — | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open beside |
 | Compare Executions… | `ssis.compareExecutions` | — | — | — | `backendReady && hasConnection` | Integration Services Operations context menu › Compare With… |
 | Go Back | `ssis.goBack` | Alt+Left (`activeDocumentIsSsisOperations && !textInputFocus`) | Alt+Left (`activeDocumentIsSsisOperations && !textInputFocus`) | ⌘[ (`activeDocumentIsSsisOperations && !textInputFocus`) | `activeDocumentIsSsisOperations && ssisCanGoBack` | — |
 | Go Forward | `ssis.goForward` | Alt+Right (`activeDocumentIsSsisOperations && !textInputFocus`) | Alt+Right (`activeDocumentIsSsisOperations && !textInputFocus`) | ⌘] (`activeDocumentIsSsisOperations && !textInputFocus`) | `activeDocumentIsSsisOperations && ssisCanGoForward` | — |
@@ -1485,8 +1487,10 @@ Right-click the Integration Services Operations grid (a right-click outside the 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
 | `1_operation` | **O**pen | `ssis.openExecution` | Always |
-| `1_operation` | **S**top Operation | `ssis.stopOperation` | Always |
+| `1_operation` | Open in **t**ab | `ssis.openRunTab` | Always |
 | `1_operation` | Co**m**pare With… | `ssis.compareExecutions` | Always |
+| `1_operation` | Open **b**eside | `ssis.openRunBeside` | Always |
+| `1_operation` | **S**top Operation | `ssis.stopOperation` | Always |
 | `5_copy` | **C**opy | `ssis.copyOperations` | Always |
 | `5_copy` | Copy with **H**eaders | `ssis.copyOperationsWithHeaders` | Always |
 | `8_view` | **R**efresh | `ssis.refreshOperations` | Always |

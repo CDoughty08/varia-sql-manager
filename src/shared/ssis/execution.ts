@@ -110,12 +110,12 @@ export const messageColumns: readonly { readonly title: string; readonly value: 
   { title: 'Package', value: message => message.package ?? '' }
 ]
 
-export type ExecutionCommandId = 'ssis.openExecution' | 'ssis.compareExecutions' | 'ssis.goBack' | 'ssis.goForward' | 'ssis.executePackage' | 'ssis.runExecutePackage' | 'ssis.stopExecutePackage' | 'ssis.refreshExecutePackage' | 'ssis.packageExecutions' | 'ssis.lastRun' | 'ssis.currentExecution'
+export type ExecutionCommandId = 'ssis.openExecution' | 'ssis.openRunTab' | 'ssis.openRunBeside' | 'ssis.compareExecutions' | 'ssis.goBack' | 'ssis.goForward' | 'ssis.executePackage' | 'ssis.runExecutePackage' | 'ssis.stopExecutePackage' | 'ssis.refreshExecutePackage' | 'ssis.packageExecutions' | 'ssis.lastRun' | 'ssis.currentExecution'
 /** A command catalogue entry, in the shape of `CommandDescriptor`. */
 export interface ExecutionCommandEntry {
   readonly title: string
   readonly category: 'Integration Services'
-  readonly icon: 'output' | 'arrow-left' | 'arrow-right' | 'history' | 'go-to-file' | 'play' | 'pulse' | 'refresh' | 'debug-stop' | 'git-compare'
+  readonly icon: 'output' | 'arrow-left' | 'arrow-right' | 'history' | 'go-to-file' | 'play' | 'pulse' | 'refresh' | 'debug-stop' | 'split-horizontal' | 'git-compare'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -137,7 +137,18 @@ export function executionCommandEntries(): { readonly [K in ExecutionCommandId]:
     'ssis.openExecution': {
       title: 'Open Execution', category: 'Integration Services', icon: 'output', keywords: ['ssis', 'execution', 'messages', 'errors', 'log', 'report', 'overview', 'tasks', 'parameters'],
       precondition: 'backendReady && activeDocumentIsSsisOperations', unavailableHint: 'Select an execution in Integration Services.',
+      keybindings: [{ key: 'enter', when: "activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsJobHistory && ssisPlace == 'list' && liveGridFocus" }],
       menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 1, title: 'Open', mnemonic: 'o' }]
+    },
+    'ssis.openRunTab': {
+      title: 'Open Execution in Tab', category: 'Integration Services', icon: 'go-to-file', keywords: ['ssis', 'run', 'monitor'],
+      precondition: 'backendReady && activeDocumentIsSsisOperations', unavailableHint: 'Select an execution in Operations.',
+      menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 2, title: 'Open in tab', mnemonic: 't' }]
+    },
+    'ssis.openRunBeside': {
+      title: 'Open Execution Beside', category: 'Integration Services', icon: 'split-horizontal', keywords: ['ssis', 'run', 'monitor', 'compare'],
+      precondition: 'backendReady && activeDocumentIsSsisOperations', unavailableHint: 'Select an execution in Operations.',
+      menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 4, title: 'Open beside', mnemonic: 'b' }]
     },
     'ssis.compareExecutions': {
       title: 'Compare Executions…', category: 'Integration Services', icon: 'git-compare', keywords: ['ssis', 'ssisdb', 'compare', 'diff', 'executions', 'runs', 'regression', 'delta'],

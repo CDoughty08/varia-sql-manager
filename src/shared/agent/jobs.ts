@@ -188,6 +188,8 @@ export interface WatchedJob {
   readonly idleSamples: number
   /** The job was seen running since the start. */
   readonly seenRunning: boolean
+  /** First execution start actually observed. A successor's history cannot verify this request. */
+  readonly observedStart?: number
   /** The Start's time in server time (yyyymmddhhmmss, from the first watched sample's clock less the time since): a run that
    *  started before it is not this Start's, however recent. Unset until a sample carries the clock. */
   readonly requested?: number
@@ -212,15 +214,21 @@ export function watchedPhase(job: WatchedJob, sample: WatchedSample | undefined,
   }
   const status = sample.status ?? 4
   if ((runningExecutionStatuses as readonly number[]).includes(status)) {
-    // A last run older than this run's start is the one before it: the true baseline, which the grid's (read up to a sample or
-    // more earlier) may predate, as when a scheduled run ended in between. Not while completing (7) or with no start: msdb may
-    // already hold this run's own last run then.
-    const prior = status !== 7 && sample.started !== undefined && sample.lastRun !== undefined && sample.lastRun < sample.started ? sample.lastRun : 0
-    return { phase: { phase: 'running', step: sample.step || undefined, steps: sample.steps || undefined, retrying: status === 3 }, job: { ...job, seenRunning: true, idleSamples: 0, before: Math.max(job.before, prior) } }
+    // The grid's baseline can be stale or absent. A last run seen while active may predate this request even
+    // while completing (7). Even matching stamps on the first active sample are ambiguous at second precision.
+    // Only history appearing after a previously observed start can establish completion.
+    const observedStart = job.observedStart ?? sample.started
+    const prior = sample.lastRun && sample.lastRun !== job.observedStart ? sample.lastRun : 0
+    return { phase: { phase: 'running', step: sample.step || undefined, steps: sample.steps || undefined, retrying: status === 3 },
+      job: { ...job, seenRunning: true, idleSamples: 0, before: Math.max(job.before, prior), ...observedStart ? { observedStart } : {} } }
   }
   const lastRun = sample.lastRun ?? 0
-  // Seen running since the Start, the newer run is the Start's (Start is refused while a job runs), whatever the clocks say.
-  if (lastRun > job.before && (job.seenRunning || job.requested === undefined || lastRun >= job.requested) && sample.lastOutcome !== undefined) return { phase: { phase: 'ended', outcome: sample.lastOutcome, lastRun }, job }
+  // Properties and Object Explorer supply no grid baseline. Without the server clock either, an initial
+  // idle sample could be showing history from arbitrarily long before this request.
+  const dated = job.before > 0 || job.requested !== undefined || job.observedStart !== undefined
+  if (dated && lastRun > job.before && (!job.observedStart || lastRun === job.observedStart)
+    && (job.seenRunning || job.requested === undefined || lastRun >= job.requested) && sample.lastOutcome !== undefined)
+    return { phase: { phase: 'ended', outcome: sample.lastOutcome, lastRun }, job }
   // An idle read without a newer run is not yet an end: msdb may show the job idle a sample before its last run is written.
   const next = { ...job, idleSamples: job.idleSamples + 1 }
   if (next.idleSamples > watchStartSamples) return { phase: { phase: 'unknown', reason: 'gone' }, job: next }
@@ -257,7 +265,7 @@ export function watchedText(name: string, phase: WatchedPhase, today?: number): 
     }
     case 'unknown': return phase.reason === 'agentStopped' ? `${name}: Agent stopped, job outcome unknown`
       : phase.reason === 'xpsOff' ? `${name}: Agent XPs off, job progress unavailable`
-      : phase.reason === 'unreadable' ? `${name}: Agent stopped or Agent XPs off, job progress unavailable`
+      : phase.reason === 'unreadable' ? `${name}: job progress unavailable`
       : `${name}: job outcome unknown`
   }
 }
