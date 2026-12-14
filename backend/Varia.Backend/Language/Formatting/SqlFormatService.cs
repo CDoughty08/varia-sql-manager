@@ -185,30 +185,36 @@ internal sealed class SqlFormatService
         var preserveLeadingSliceNewlines = isRange && prefix.Length > 0 && !prefix.EndsWith('\n');
         var preserveTrailingSliceNewlines = isRange && suffix.Length > 0 && suffix[0] is not ('\r' or '\n');
 
-        // Sub-statement T-SQL range selections (e.g. a single column, predicate, or range ending before a table alias)
+        // Sub-statement range selections (e.g. a single column, predicate, or range ending before a table alias)
         // must never be parsed as standalone scripts by either Layout-ON or Layout-OFF AST passes.
         var effectiveAstFormatter = astFormatter;
-        var isCompleteStatementRange = true;
-        if (isRange && astFormatter is TsqlFormatter
-            && !TsqlFormatter.IsCompleteStatementRange(
+        var rangeStatus = StatementRangeStatus.Complete;
+        var rangeParseErrorLine = 1;
+        string? rangeParseErrorMessage = null;
+        if (isRange && astFormatter is TsqlFormatter)
+        {
+            rangeStatus = TsqlFormatter.CheckCompleteStatementRange(
                 rangeSlice.FullMaskedSql ?? args.Sql,
                 rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedStartOffset : rangeSlice.StartOffset,
                 rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedEndOffset : rangeSlice.EndOffset,
                 QuotedIdentifierState.On,
-                cancellationToken))
-        {
-            effectiveAstFormatter = null;
-            isCompleteStatementRange = false;
+                cancellationToken,
+                out rangeParseErrorLine,
+                out rangeParseErrorMessage);
+            if (rangeStatus != StatementRangeStatus.Complete)
+                effectiveAstFormatter = null;
         }
-        else if (isRange && astFormatter is BigQueryFormatter
-            && !BigQueryFormatter.IsCompleteStatementRange(
+        else if (isRange && astFormatter is BigQueryFormatter)
+        {
+            rangeStatus = BigQueryFormatter.CheckCompleteStatementRange(
                 rangeSlice.FullMaskedSql ?? args.Sql,
                 rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedStartOffset : rangeSlice.StartOffset,
                 rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedEndOffset : rangeSlice.EndOffset,
-                cancellationToken))
-        {
-            isCompleteStatementRange = false;
+                cancellationToken,
+                out rangeParseErrorLine,
+                out rangeParseErrorMessage);
         }
+        var isCompleteStatementRange = rangeStatus == StatementRangeStatus.Complete;
 
         var documentDefaultLineEnding = ResolveLineEnding(args.Sql, behavior.LineEndings);
 
@@ -234,6 +240,38 @@ internal sealed class SqlFormatService
             cancellationToken,
             documentLineEnding: documentDefaultLineEnding,
             isCompleteStatementRange: isCompleteStatementRange);
+
+        if (isRange && rangeStatus != StatementRangeStatus.Complete)
+        {
+            var astPassRequested = classes.Layout
+                || (classes.Normalize && (
+                    (options.ColAliasAs != "preserve" && options.ColAliasStyle != "equalsLeft" && inactiveDisabledRules?.Contains("colAliasAs") != true)
+                    || (options.TableAliasAs != "preserve" && inactiveDisabledRules?.Contains("tableAliasAs") != true)))
+                || (classes.Rewrite && options.QualifyColumns == "qualify" && inactiveDisabledRules?.Contains("qualifyColumns") != true);
+            if (rangeStatus == StatementRangeStatus.ParseError && !run.SkippedSpans.Any(s => s.Kind == "parseError"))
+            {
+                var errLine = Math.Max(1, rangeParseErrorLine);
+                run = run with
+                {
+                    SkippedSpans =
+                    [
+                        .. run.SkippedSpans,
+                        new FormatSqlSkippedSpan("parseError", errLine, errLine, rangeParseErrorMessage ?? "Syntax error prevents formatting this range.")
+                    ]
+                };
+            }
+            else if (rangeStatus == StatementRangeStatus.Partial && astPassRequested)
+            {
+                run = run with
+                {
+                    Conflicts =
+                    [
+                        .. run.Conflicts,
+                        new FormatSqlConflict("partialStatementRange", "Selection does not cover complete statements.")
+                    ]
+                };
+            }
+        }
 
         var mergedInactiveRules = MergeInactiveRules(inactiveRules, run.ExtraInactiveRules);
 

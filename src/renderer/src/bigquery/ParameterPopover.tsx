@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import {
   BIGQUERY_PARAMETER_SCALAR_TYPES,
   placeholderForParameterType,
@@ -24,30 +24,56 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
   const { bigQueryParameters } = useWorkbench()
   const state = useServiceSelector(bigQueryParameters ?? EMPTY_PARAMS_STORE, snapshot => (tabId ? snapshot.get(tabId) : undefined))
   const [open, setOpen] = useState(false)
+  const [autoFocusFromRequest, setAutoFocusFromRequest] = useState(false)
   const [draftArrayItem, setDraftArrayItem] = useState<Record<string, string>>({})
   const lastOpenReq = useRef(state?.openRequestSeq ?? 0)
+  const focusedOpenReq = useRef(state?.openRequestSeq ?? 0)
+  const listRef = useRef<HTMLDivElement | null>(null)
+
+  const focusFirstInput = useCallback((node: HTMLDivElement | null, seq: number) => {
+    if (!node || focusedOpenReq.current === seq) return
+    const target = node.querySelector<HTMLElement>('[data-autofocus]:not(:disabled)')
+      ?? node.querySelector<HTMLElement>('.bigquery-params-row[data-unset] .bigquery-params-input:not(:disabled)')
+      ?? node.querySelector<HTMLElement>('.bigquery-params-input:not(:disabled)')
+    if (target) {
+      focusedOpenReq.current = seq
+      target.focus({ preventScroll: true })
+    }
+  }, [])
 
   useEffect(() => {
     setOpen(false)
+    setAutoFocusFromRequest(false)
     setDraftArrayItem({})
-    lastOpenReq.current = bigQueryParameters?.stateFor(tabId)?.openRequestSeq ?? 0
+    const seq = bigQueryParameters?.stateFor(tabId)?.openRequestSeq ?? 0
+    lastOpenReq.current = seq
+    focusedOpenReq.current = seq
   }, [tabId, bigQueryParameters])
 
   useEffect(() => {
     if (!state) {
       setOpen(false)
+      setAutoFocusFromRequest(false)
       lastOpenReq.current = 0
+      focusedOpenReq.current = 0
       return
     }
     if (state.openRequestSeq > lastOpenReq.current) {
       lastOpenReq.current = state.openRequestSeq
+      setAutoFocusFromRequest(true)
       setOpen(true)
     }
   }, [state])
 
+  useLayoutEffect(() => {
+    if (!open || !autoFocusFromRequest || !state) return
+    focusFirstInput(listRef.current, state.openRequestSeq)
+  }, [open, autoFocusFromRequest, state, focusFirstInput])
+
   useEffect(() => {
     if (open && (!state || state.extracted.mode === 'none')) {
       setOpen(false)
+      setAutoFocusFromRequest(false)
     }
   }, [open, state])
 
@@ -79,15 +105,22 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
     setDraftArrayItem(prev => ({ ...prev, [key]: '' }))
   }
 
+  const firstFocusKey = state.rows.find(r => r.unset && !r.binding.isNull)?.key
+    ?? state.rows.find(r => !r.binding.isNull)?.key
+
   return (
     <StateChipPopover
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={next => {
+        setOpen(next)
+        if (!next) setAutoFocusFromRequest(false)
+      }}
       tone={tone}
       placement="below"
       align="start"
       dismissOnOutsideClick
       dismissOnModal
+      autoFocusPopover={autoFocusFromRequest}
       autoFocusOnKeyboard
       triggerClassName="ui-button query-bar-action bigquery-params-chip"
       triggerTitle={chipTitle}
@@ -124,12 +157,19 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
         </div>
       )}
 
-      <div className="bigquery-params-list">
+      {state.count > state.rows.length && (
+        <div className="bigquery-params-session-note">
+          Showing first {state.rows.length} of {state.count} parameters.
+        </div>
+      )}
+
+      <div className="bigquery-params-list" ref={listRef}>
         {state.rows.map(row => {
           const { binding } = row
           const draft = draftArrayItem[row.key] ?? ''
           const errorId = row.error ? `bq-param-err-${tabId}-${row.key.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined
           const canSetEmpty = row.unset && !binding.isArray && !binding.isNull && (binding.type === 'STRING' || binding.type === 'BYTES')
+          const isAutoFocusRow = row.key === firstFocusKey
           return (
             <div
               key={row.key}
@@ -218,6 +258,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
                     <input
                       type="text"
                       className="ui-field bigquery-params-input"
+                      data-autofocus={isAutoFocusRow ? '' : undefined}
                       aria-label={`Add item to ${row.label}`}
                       aria-invalid={row.error ? true : undefined}
                       aria-describedby={errorId}
@@ -239,7 +280,21 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
                     >
                       <Icon name="add" /> Add
                     </button>
+                    {binding.arrayValues.length === 0 && !binding.allowEmptyArray && (
+                      <button
+                        type="button"
+                        className="ui-button bigquery-params-set-empty"
+                        title={`Explicitly bind ${row.label} to an empty ARRAY<${binding.type}>`}
+                        aria-label={`Confirm empty array for ${row.label}`}
+                        onClick={() => bigQueryParameters.updateBinding(tabId, row.key, { allowEmptyArray: true })}
+                      >
+                        []
+                      </button>
+                    )}
                   </div>
+                  {binding.arrayValues.length === 0 && binding.allowEmptyArray && (
+                    <div className="bigquery-params-session-note">Bound as empty array ([])</div>
+                  )}
                 </div>
               ) : binding.type === 'BOOL' ? (() => {
                 const normalizedBool = binding.value.trim().toLowerCase()
@@ -247,6 +302,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
                 return (
                   <select
                     className="ui-field bigquery-params-input"
+                    data-autofocus={isAutoFocusRow ? '' : undefined}
                     aria-label={`Value for ${row.label}`}
                     aria-invalid={row.error ? true : undefined}
                     aria-describedby={errorId}
@@ -267,6 +323,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
                   <input
                     type="text"
                     className="ui-field bigquery-params-input"
+                    data-autofocus={isAutoFocusRow ? '' : undefined}
                     aria-label={`Value for ${row.label}`}
                     aria-invalid={row.error ? true : undefined}
                     aria-describedby={errorId}

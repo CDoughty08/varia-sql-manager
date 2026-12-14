@@ -3938,8 +3938,36 @@ internal static class TsqlFormatterChecks
             Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
             Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)),
             catalog: CiCatalog);
-        check(!partialRes.Aborted && !partialRes.FormattedSql.Contains("Orders.Total", StringComparison.Ordinal),
-            $"PR1001 SF8: T-SQL Layout-OFF partial range ending before alias never qualifies Total as Orders.Total (got: {partialRes.FormattedSql})");
+        check(!partialRes.Aborted && !partialRes.FormattedSql.Contains("Orders.Total", StringComparison.Ordinal)
+            && partialRes.Report.Conflicts.Any(c => c.Rule == "partialStatementRange"),
+            $"PR1001 SF8/R2 SF1: T-SQL Layout-OFF partial range ending before alias never qualifies Total and reports partialStatementRange conflict (got: {partialRes.FormattedSql})");
+
+        // PR #1001 R2 SF1: Broken sibling statement in T-SQL:
+        // (a) Separated by `;`: narrows cleanly to line 3 and normalizes line 3 just like BigQuery!
+        const string brokenSiblingSemi = "SELECT a b FROM t x;\nSELEC oops FROM;\nSELECT c d FROM u y;";
+        var brokenSemiRes = service.Format(new FormatSqlArgs(
+            Sql: brokenSiblingSemi,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(3, 1, 3, 21),
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", colAliasAs = "always", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)));
+        check(!brokenSemiRes.Aborted && brokenSemiRes.Changed
+            && brokenSemiRes.FormattedSql == "SELECT a b FROM t x;\nSELEC oops FROM;\nSELECT c AS d FROM u AS y;",
+            $"PR1001 R2 SF1a: T-SQL ranged Normalize AS succeeds on valid statement after semicolon-terminated broken sibling (got: {brokenSemiRes.AbortReason ?? brokenSemiRes.FormattedSql})");
+
+        // (b) Unseparated syntax error (no `;` before line 3): fails closed AND reports parseError in skippedSpans!
+        const string brokenSiblingNoSemi = "SELECT a b FROM t x;\nSELEC oops FROM\nSELECT c d FROM u y;";
+        var brokenNoSemiRes = service.Format(new FormatSqlArgs(
+            Sql: brokenSiblingNoSemi,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(3, 1, 3, 21),
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", colAliasAs = "always", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)));
+        check(!brokenNoSemiRes.Aborted && !brokenNoSemiRes.Changed
+            && brokenNoSemiRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1001 R2 SF1b: T-SQL ranged Normalize AS reports parseError skippedSpan when unseparated syntax error blocks parsing (skipped={brokenNoSemiRes.Report.SkippedSpans.Count})");
 
         // Should Fix #9: Chained CTEs in T-SQL Layout-OFF push each CTE into scope before visiting subsequent CTE bodies
         const string chainedCteSql = "WITH x AS (SELECT Total FROM dbo.Orders), y AS (SELECT Total, Region FROM x JOIN dbo.Customers c ON 1=1) SELECT Total FROM y;";

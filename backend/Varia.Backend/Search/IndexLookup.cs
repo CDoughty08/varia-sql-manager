@@ -614,12 +614,33 @@ internal sealed class IndexLookup
         var answer = Objects(database, schema, name, kinds);
         if (answer.Value.Count == 0) return null;
         var chosen = PickSummaryObject(answer.Value, schema);
-        var ambiguous = schema is null && answer.Value
-            .Where(item => item.Kind is "table" or "view" or "synonym")
-            .Select(item => item.Schema ?? "")
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Skip(1)
-            .Any();
+        var schemaComparer = answer.Database.CaseSensitive == true
+            ? StringComparer.Ordinal
+            : StringComparer.OrdinalIgnoreCase;
+        var ambiguous = false;
+        if (schema is null)
+        {
+            var dotted = answer.Database.CaseSensitive != true && answer.Database.DottedI;
+            string? firstSchema = null;
+            foreach (var item in answer.Value)
+            {
+                if (item.Kind is not ("table" or "view" or "synonym")) continue;
+                var s = item.Schema ?? "";
+                if (firstSchema is null)
+                {
+                    firstSchema = s;
+                    continue;
+                }
+                var sameSchema = dotted
+                    ? TurkishCase.Same(firstSchema, s)
+                    : schemaComparer.Equals(firstSchema, s);
+                if (!sameSchema)
+                {
+                    ambiguous = true;
+                    break;
+                }
+            }
+        }
         return new(answer.Database, chosen, Columns(chosen), Parameters(chosen), Indexes(chosen), ForeignKeys(chosen), ReferencedBy(chosen), ambiguous);
     }
 

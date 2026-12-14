@@ -55,7 +55,7 @@ internal static partial class BigQueryParameterLimits
 /// </summary>
 internal static class BigQueryParameters
 {
-    public static (string? ParameterMode, IList<QueryParameter>? QueryParameters) Build(IReadOnlyList<BigQueryQueryParameterDto>? parameters)
+    public static (string? ParameterMode, IList<QueryParameter>? QueryParameters) Build(IReadOnlyList<BigQueryQueryParameterDto>? parameters, bool validateScalarFormats = true)
     {
         if (parameters is null || parameters.Count == 0) return (null, null);
         if (parameters.Count > BigQueryParameterLimits.MaxCount)
@@ -93,34 +93,35 @@ internal static class BigQueryParameters
                 ? new QueryParameterType { Type = "ARRAY", ArrayType = new QueryParameterType { Type = item.Type } }
                 : new QueryParameterType { Type = item.Type };
 
+            var label = item.Name is not null ? $"@{item.Name}" : $"?{i + 1}";
             QueryParameterValue parameterValue;
             if (item.IsNull)
             {
                 if (item.Value is not null || item.ArrayValues is not null)
-                    throw Invalid("A NULL query parameter cannot also specify a value.");
+                    throw Invalid($"Parameter {label}: a NULL query parameter cannot also specify a value.");
                 parameterValue = new QueryParameterValue();
             }
             else if (item.IsArray)
             {
                 if (item.Value is not null || item.ArrayValues is null)
-                    throw Invalid("An ARRAY query parameter must specify arrayValues and no scalar value.");
+                    throw Invalid($"Parameter {label}: an ARRAY query parameter must specify arrayValues and no scalar value.");
                 if (item.ArrayValues.Count > BigQueryParameterLimits.MaxArrayItems)
-                    throw Invalid($"An ARRAY query parameter may contain at most {BigQueryParameterLimits.MaxArrayItems} items.");
+                    throw Invalid($"Parameter {label}: an ARRAY query parameter may contain at most {BigQueryParameterLimits.MaxArrayItems} items.");
                 var arrayValues = new List<QueryParameterValue>(item.ArrayValues.Count);
                 for (var j = 0; j < item.ArrayValues.Count; j++)
                 {
-                    var elem = item.ArrayValues[j] ?? throw Invalid("An ARRAY query parameter cannot contain a null element.");
-                    ValidateScalar(item.Type, elem, ref totalChars);
-                    arrayValues.Add(new QueryParameterValue { Value = NormalizeScalar(item.Type, elem) });
+                    var elem = item.ArrayValues[j] ?? throw Invalid($"Parameter {label}: an ARRAY query parameter cannot contain a null element.");
+                    ValidateScalar(item.Type, elem, ref totalChars, validateScalarFormats, label);
+                    arrayValues.Add(new QueryParameterValue { Value = validateScalarFormats ? NormalizeScalar(item.Type, elem) : elem });
                 }
                 parameterValue = new QueryParameterValue { ArrayValues = arrayValues };
             }
             else
             {
                 if (item.ArrayValues is not null || item.Value is null)
-                    throw Invalid("A scalar query parameter must specify a value and no arrayValues.");
-                ValidateScalar(item.Type, item.Value, ref totalChars);
-                parameterValue = new QueryParameterValue { Value = NormalizeScalar(item.Type, item.Value) };
+                    throw Invalid($"Parameter {label}: a scalar query parameter must specify a value and no arrayValues.");
+                ValidateScalar(item.Type, item.Value, ref totalChars, validateScalarFormats, label);
+                parameterValue = new QueryParameterValue { Value = validateScalarFormats ? NormalizeScalar(item.Type, item.Value) : item.Value };
             }
 
             list.Add(new QueryParameter
@@ -212,17 +213,20 @@ internal static class BigQueryParameters
                 }
             }
         }
-        var (mode, built) = Build(dtos);
+        // Values recovered from BigQuery jobs.get already passed BigQuery's own validation (e.g. YYYY-M-D or named time zones);
+        // keep all size/count/type/mode bounds while skipping strict Varia format regexes.
+        var (mode, built) = Build(dtos, validateScalarFormats: false);
         return (dtos, mode!, built!);
     }
 
-    private static void ValidateScalar(string type, string raw, ref long totalChars)
+    private static void ValidateScalar(string type, string raw, ref long totalChars, bool validateFormat, string label)
     {
         if (raw.Length > BigQueryParameterLimits.MaxValueChars)
-            throw Invalid($"A query parameter value exceeds {BigQueryParameterLimits.MaxValueChars} characters.");
+            throw Invalid($"Parameter {label}: value exceeds {BigQueryParameterLimits.MaxValueChars} characters.");
         totalChars += raw.Length;
         if (totalChars > BigQueryParameterLimits.MaxTotalValueChars)
             throw Invalid($"Total query parameter values exceed {BigQueryParameterLimits.MaxTotalValueChars} characters.");
+        if (!validateFormat) return;
 
         switch (type)
         {

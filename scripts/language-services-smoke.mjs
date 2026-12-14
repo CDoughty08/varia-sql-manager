@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, outputPane, paneMenuButton, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -555,11 +555,31 @@ try {
   const lookups = await languageCalls('language.lookup')
   expect(lookups.filter(call => call.params.connectionId === bigQueryId).length).toBeGreaterThan(0)
   expect((await languageCalls('language.complete')).filter(call => call.params.context.connectionId === bigQueryId)).toEqual([])
-  // Lightbulb Quick Fix menu (Ctrl+. / ⌘.): verifies Expand SELECT * edit + Qualify/Normalize/FormatStatement IPC wiring in real Electron.
+  // Lightbulb Quick Fix menu: exercise edit.quickFix via both the editor context menu and Command Palette,
+  // then verify Expand SELECT * edit + Qualify/Normalize/FormatStatement IPC wiring in real Electron.
   await setText(page, page, 'SELECT * FROM orders o')
   await caretAt('SELECT '.length)
-  await page.keyboard.press(`${mod}+Period`)
   const qf = quickFixMenu(page)
+  if (process.platform !== 'darwin') {
+    await page.keyboard.press('Shift+F10')
+    const ctxMenu = openMenus(page).first()
+    await expect(ctxMenu).toBeVisible()
+    await ctxMenu.getByRole('menuitem', { name: 'Quick Fix…', exact: true }).click()
+    await expect(qf).toBeVisible()
+    await expect(qf).toContainText('Expand SELECT *')
+    await page.keyboard.press('Escape')
+    await expect(qf).toBeHidden()
+  }
+  await page.keyboard.press('F1')
+  await expect(quickInputBox(page)).toBeVisible()
+  await page.keyboard.type('Quick Fix')
+  await expect(quickInputRows(page).filter({ hasText: 'Quick Fix…' }).first()).toBeVisible()
+  await page.keyboard.press('Enter')
+  await expect(qf).toBeVisible()
+  await expect(qf).toContainText('Expand SELECT *')
+  await page.keyboard.press('Escape')
+  await expect(qf).toBeHidden()
+  await page.keyboard.press(`${mod}+Period`)
   await expect(qf).toBeVisible()
   await expect(qf).toContainText('Expand SELECT *')
   await expect(qf).toContainText('Qualify Unqualified Columns')

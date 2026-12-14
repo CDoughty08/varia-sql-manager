@@ -3455,11 +3455,9 @@ internal static class GoogleSqlScanner
 
         if (sql.Length > StatementScopeResolver.MaxScriptCharacters)
             return StatementScopeResolver.Refused(Providers.BigQuery, "Script exceeds statement resolver limit",
-                [$"Cannot isolate statement: script exceeds the {StatementScopeResolver.MaxScriptCharacters.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)}-character limit."]);
-
-        if (formatMode && !TryTokenizeStrict(sql, out _, out _, out var lexErr))
-            return new ResolveStatementResult(Providers.BigQuery, Found: false, PrimaryRange: null, PreambleRanges: [], BatchRange: null,
-                EffectiveSql: "", LineMap: [], Summary: "No statement at the caret", Notes: [lexErr], FallbackToBatch: false);
+                [formatMode
+                    ? $"Cannot isolate statement for formatting: script exceeds the {StatementScopeResolver.MaxScriptCharacters.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)}-character limit."
+                    : $"Cannot isolate statement: script exceeds the {StatementScopeResolver.MaxScriptCharacters.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)}-character limit."]);
 
         var scan = ScanScript(sql, sourceStartLine: 1);
         cancellationToken.ThrowIfCancellationRequested();
@@ -3521,8 +3519,21 @@ internal static class GoogleSqlScanner
         if (formatMode)
         {
             var fmtStmt = scan.Statements[primaryIndex];
+            var fmtStartLine = sliceStartLines[primaryIndex];
+            // Only refuse on a lexer error if it occurs in or before the caret's statement (not an unterminated literal on a later line).
+            if (!TryTokenizeStrict(sql, out _, out var lexErrLine, out var lexErr)
+                && lexErrLine <= Math.Max(caretLine, fmtStmt.EndLine))
+            {
+                return new ResolveStatementResult(Providers.BigQuery, Found: false, PrimaryRange: null, PreambleRanges: [], BatchRange: null,
+                    EffectiveSql: "", LineMap: [], Summary: "No statement at the caret", Notes: [lexErr], FallbackToBatch: false);
+            }
+            if (caretLine < fmtStartLine || caretLine > fmtStmt.EndLine)
+            {
+                return new ResolveStatementResult(Providers.BigQuery, Found: false, PrimaryRange: null, PreambleRanges: [], BatchRange: null,
+                    EffectiveSql: "", LineMap: [], Summary: "No statement at the caret", Notes: ["No statement at the caret."], FallbackToBatch: false);
+            }
             var fmtEndCol = ColumnOfOffset(lineStarts, fmtStmt.EndLine, fmtStmt.EndOffset);
-            var fmtPrimaryRange = new StatementRange(sliceStartLines[primaryIndex], sliceStartCols[primaryIndex], fmtStmt.EndLine, fmtEndCol, fmtStmt.Kind);
+            var fmtPrimaryRange = new StatementRange(fmtStartLine, sliceStartCols[primaryIndex], fmtStmt.EndLine, fmtEndCol, fmtStmt.Kind);
             var fmtFirstStmt = scan.Statements[0];
             var fmtLastStmt = scan.Statements[^1];
             var fmtLastEndCol = ColumnOfOffset(lineStarts, fmtLastStmt.EndLine, fmtLastStmt.EndOffset);

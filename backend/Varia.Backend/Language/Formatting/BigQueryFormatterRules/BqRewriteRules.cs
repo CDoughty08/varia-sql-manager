@@ -628,7 +628,7 @@ internal static class BqRewriteRules
             _ => null
         };
         if (found is not { ColumnsComplete: true, Columns.Count: > 0 }) return null;
-        return new HashSet<string>(found.Columns, StringComparer.OrdinalIgnoreCase);
+        return found.ColumnsIgnoreCase;
     }
 
     private static List<string> SplitTableNameParts(GoogleSqlNameNode name)

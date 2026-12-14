@@ -10,6 +10,13 @@ internal enum QuotedIdentifierState
     Unknown
 }
 
+internal enum StatementRangeStatus
+{
+    Complete,
+    Partial,
+    ParseError
+}
+
 /// <summary>
 /// Optional catalog table metadata supplied by a connected session (or test fixture) to
 /// metadata-backed Rewrite rules (<c>qualifyColumns</c>, <c>autoGenAliases</c>,
@@ -19,7 +26,22 @@ internal sealed record SqlFormatCatalogTable(
     string Schema,
     string Name,
     IReadOnlyList<string> Columns,
-    bool ColumnsComplete = true);
+    bool ColumnsComplete = true)
+{
+    private HashSet<string>? columnsIgnoreCase;
+
+    /// <summary>Cached case-insensitive column-name set for O(1) lookups across repeated table references.</summary>
+    internal HashSet<string> ColumnsIgnoreCase
+    {
+        get
+        {
+            var cached = Volatile.Read(ref columnsIgnoreCase);
+            if (cached is not null) return cached;
+            var built = new HashSet<string>(Columns, StringComparer.OrdinalIgnoreCase);
+            return Interlocked.CompareExchange(ref columnsIgnoreCase, built, null) ?? built;
+        }
+    }
+}
 
 internal sealed record SqlFormatCatalogMetadata(
     string DefaultSchema,

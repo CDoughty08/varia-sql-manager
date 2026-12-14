@@ -182,6 +182,8 @@ const groups = {
     'editorWhitespace.foreground': ['V', '$textMuted/50', 'Whitespace glyphs when View White Space is on.', 'monaco'],
     'editorBookmark.foreground': ['X', '$accent', 'Bookmark glyph in the editor\'s indicator margin.', 'css'],
     'editorLightBulb.foreground': ['V', '$warning', 'Quick Fix lightbulb glyph in the editor margin.', 'monaco'],
+    'editorLightBulbAutoFix.foreground': ['V', '$accent', 'Auto-fix lightbulb glyph in the editor margin when a preferred Quick Fix is available.', 'monaco'],
+    'editorLightBulbAi.foreground': ['V', '@editorLightBulb.foreground', 'AI Quick Fix lightbulb glyph in the editor margin.', 'monaco'],
     'editorBracketHighlight.foreground1': ['V', '$syntaxBracket1', 'Matched brackets at the outermost level: parentheses, braces, and square brackets, including those around identifiers. Deeper levels take the next color, cycling through all six.', 'monaco'],
     'editorBracketHighlight.foreground2': ['V', '$syntaxBracket2', 'Brackets one level in.', 'monaco'],
     'editorBracketHighlight.foreground3': ['V', '$syntaxBracket3', 'Brackets two levels in.', 'monaco'],

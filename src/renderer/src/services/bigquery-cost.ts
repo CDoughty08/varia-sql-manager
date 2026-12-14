@@ -34,6 +34,7 @@ export type EstimateState =
   | { readonly phase: 'estimate'; readonly bytes: number; readonly incomplete?: IncompleteReason; readonly faked?: true }
   | { readonly phase: 'ran'; readonly bytes: number }
   | { readonly phase: 'refused'; readonly message: string }
+  | { readonly phase: 'parameters'; readonly message: string; readonly unset?: boolean }
   | { readonly phase: 'unavailable'; readonly message: string }
 export type EstimateSnapshot = ReadonlyMap<string, EstimateState>
 
@@ -523,7 +524,12 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     const builtParams = prebuiltParams ?? this.deps.parameters?.buildForSql(entry.id, sql, slice)
     if (builtParams && !builtParams.ok) {
       this.clearMarkers(entry)
-      this.putDocumentState(entry, { phase: 'refused', message: builtParams.error })
+      const unset = builtParams.reason === 'unset'
+      this.putDocumentState(entry, {
+        phase: 'parameters',
+        message: unset ? 'Set the query parameters to estimate.' : builtParams.error,
+        ...unset ? { unset: true } : {}
+      })
       return undefined
     }
     const paramSig = builtParams?.ok ? builtParams.signature : ''
@@ -628,7 +634,12 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     const builtParams = prebuiltParams ?? this.deps.parameters?.buildForSql(tabId, sql, slice)
     if (builtParams && !builtParams.ok) {
       this.clearMarkers(entry)
-      this.putDocumentState(entry, { phase: 'refused', message: builtParams.error })
+      const unset = builtParams.reason === 'unset'
+      this.putDocumentState(entry, {
+        phase: 'parameters',
+        message: unset ? 'Set the query parameters to estimate.' : builtParams.error,
+        ...unset ? { unset: true } : {}
+      })
       return false
     }
     const paramSig = builtParams?.ok ? builtParams.signature : ''

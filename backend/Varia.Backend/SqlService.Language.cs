@@ -32,7 +32,8 @@ internal sealed partial class SqlService
     {
         private readonly object gate = new();
         internal ConditionalWeakTable<ObjectTable, CachedBqDatasetTables> DatasetTables { get; } = new();
-        private readonly Dictionary<string, CachedAssembledBqCatalog> assembled = new(StringComparer.Ordinal);
+        // Keyed weakly by the anchor hot ObjectTable so evicted/reloaded/disconnected indexes release every assembled catalog to GC.
+        private readonly ConditionalWeakTable<ObjectTable, Dictionary<string, CachedAssembledBqCatalog>> assembledByAnchor = new();
         private const int MaxAssembledEntries = 32;
 
         internal sealed record SnapshotEntry(WeakReference<ObjectTable>? TableRef, bool NamesHot, bool HasChildren, bool IsBilling);
@@ -45,6 +46,44 @@ internal sealed partial class SqlService
             SnapshotEntry[] Snapshots,
             SqlFormatCatalogMetadata? Catalog);
 
+        private static ObjectTable? FindAnchor(
+            List<(string Project, string Dataset, ObjectTable Table, BigQueryFacts? Facts, bool NamesHot, bool HasChildren, bool IsBilling)> current)
+        {
+            for (var i = 0; i < current.Count; i++)
+            {
+                if (current[i].NamesHot) return current[i].Table;
+            }
+            return null;
+        }
+
+        private static bool HasDeadSnapshot(SnapshotEntry[] snapshots)
+        {
+            for (var i = 0; i < snapshots.Length; i++)
+            {
+                var snap = snapshots[i];
+                if (snap.NamesHot && (snap.TableRef is null || !snap.TableRef.TryGetTarget(out _)))
+                    return true;
+            }
+            return false;
+        }
+
+        private static void PruneDeadEntries(Dictionary<string, CachedAssembledBqCatalog> map)
+        {
+            List<string>? dead = null;
+            foreach (var (k, v) in map)
+            {
+                if (HasDeadSnapshot(v.Snapshots))
+                {
+                    dead ??= [];
+                    dead.Add(k);
+                }
+            }
+            if (dead is not null)
+            {
+                foreach (var k in dead) map.Remove(k);
+            }
+        }
+
         internal bool TryGetAssembled(
             string key,
             string billingProject,
@@ -54,39 +93,55 @@ internal sealed partial class SqlService
             List<(string Project, string Dataset, ObjectTable Table, BigQueryFacts? Facts, bool NamesHot, bool HasChildren, bool IsBilling)> current,
             out SqlFormatCatalogMetadata? catalog)
         {
+            var anchor = FindAnchor(current);
+            if (anchor is null)
+            {
+                catalog = null;
+                return false;
+            }
             lock (gate)
             {
-                if (assembled.TryGetValue(key, out var entry)
-                    && string.Equals(entry.BillingProject, billingProject, StringComparison.Ordinal)
-                    && string.Equals(entry.DefaultDataset, defaultDataset, StringComparison.Ordinal)
-                    && entry.MaxTables == maxTables
-                    && entry.MaxColumns == maxColumns
-                    && entry.Snapshots.Length == current.Count)
+                if (assembledByAnchor.TryGetValue(anchor, out var assembled))
                 {
-                    var match = true;
-                    for (var i = 0; i < current.Count; i++)
+                    if (assembled.TryGetValue(key, out var entry))
                     {
-                        var snap = entry.Snapshots[i];
-                        var cur = current[i];
-                        if (snap.NamesHot != cur.NamesHot || snap.HasChildren != cur.HasChildren || snap.IsBilling != cur.IsBilling)
+                        if (HasDeadSnapshot(entry.Snapshots))
                         {
-                            match = false;
-                            break;
+                            assembled.Remove(key);
                         }
-                        if (cur.NamesHot)
+                        else if (string.Equals(entry.BillingProject, billingProject, StringComparison.Ordinal)
+                            && string.Equals(entry.DefaultDataset, defaultDataset, StringComparison.Ordinal)
+                            && entry.MaxTables == maxTables
+                            && entry.MaxColumns == maxColumns
+                            && entry.Snapshots.Length == current.Count)
                         {
-                            if (snap.TableRef is null || !snap.TableRef.TryGetTarget(out var cachedTable) || !ReferenceEquals(cachedTable, cur.Table))
+                            var match = true;
+                            for (var i = 0; i < current.Count; i++)
                             {
-                                match = false;
-                                break;
+                                var snap = entry.Snapshots[i];
+                                var cur = current[i];
+                                if (snap.NamesHot != cur.NamesHot || snap.HasChildren != cur.HasChildren || snap.IsBilling != cur.IsBilling)
+                                {
+                                    match = false;
+                                    break;
+                                }
+                                if (cur.NamesHot)
+                                {
+                                    if (snap.TableRef is null || !snap.TableRef.TryGetTarget(out var cachedTable) || !ReferenceEquals(cachedTable, cur.Table))
+                                    {
+                                        match = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (match)
+                            {
+                                catalog = entry.Catalog;
+                                return true;
                             }
                         }
                     }
-                    if (match)
-                    {
-                        catalog = entry.Catalog;
-                        return true;
-                    }
+                    PruneDeadEntries(assembled);
                 }
             }
             catalog = null;
@@ -102,6 +157,8 @@ internal sealed partial class SqlService
             List<(string Project, string Dataset, ObjectTable Table, BigQueryFacts? Facts, bool NamesHot, bool HasChildren, bool IsBilling)> current,
             SqlFormatCatalogMetadata? catalog)
         {
+            var anchor = FindAnchor(current);
+            if (anchor is null) return;
             var snaps = new SnapshotEntry[current.Count];
             for (var i = 0; i < current.Count; i++)
             {
@@ -114,9 +171,37 @@ internal sealed partial class SqlService
             }
             lock (gate)
             {
+                var assembled = assembledByAnchor.GetValue(anchor, static _ => new Dictionary<string, CachedAssembledBqCatalog>(StringComparer.Ordinal));
+                PruneDeadEntries(assembled);
                 if (assembled.Count >= MaxAssembledEntries && !assembled.ContainsKey(key))
                     assembled.Clear();
                 assembled[key] = new CachedAssembledBqCatalog(billingProject, defaultDataset, maxTables, maxColumns, snaps, catalog);
+            }
+        }
+
+        internal void ForgetConnection(string connectionId)
+        {
+            if (string.IsNullOrEmpty(connectionId)) return;
+            var prefix = string.Concat(connectionId, "\0");
+            lock (gate)
+            {
+                foreach (var (_, map) in assembledByAnchor)
+                {
+                    List<string>? toRemove = null;
+                    foreach (var k in map.Keys)
+                    {
+                        if (k.StartsWith(prefix, StringComparison.Ordinal))
+                        {
+                            toRemove ??= [];
+                            toRemove.Add(k);
+                        }
+                    }
+                    if (toRemove is not null)
+                    {
+                        foreach (var k in toRemove) map.Remove(k);
+                    }
+                    PruneDeadEntries(map);
+                }
             }
         }
     }

@@ -18,12 +18,13 @@ import {
 } from '../src/shared/googlesql/cost-hygiene'
 import { optionsAllow } from '../src/shared/ipc/methods'
 import { bigQueryJobSettledEventSchema, queryResultSchema } from '../src/shared/ipc/port-messages'
+import { forwardBigQueryJobSettled } from '../src/main/bigquery-job-settled'
 import { requestSchemas } from '../src/main/validation'
 import type { IndexLookup } from '../src/shared/completion/model'
 import type { LanguageLookupAnswer, LanguageLookupObject, LanguageLookupPath } from '../src/shared/language-lookup'
 import { EventBus } from '../src/renderer/src/core/events'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
-import BigQueryCostChip from '../src/renderer/src/BigQueryCostChip'
+import BigQueryCostChip, { costChip } from '../src/renderer/src/BigQueryCostChip'
 import ParameterPopover from '../src/renderer/src/bigquery/ParameterPopover'
 import { BigQuerySpendService, formatTodaySpendLabel } from '../src/renderer/src/bigquery/BigQuerySpendService'
 import { BigQueryParameterService, positionalOffsetBefore } from '../src/renderer/src/bigquery/BigQueryParameterService'
@@ -317,8 +318,8 @@ describe('BigQuery free Cost-Hygiene analyzer (Section 6.3)', () => {
   })
 })
 
-describe('Today\'s BigQuery Spend Counter (Section 6.3)', () => {
-  it('accumulates ONLY top-level jobs (parentJobId == null), deduplicates by (connectionId, jobId), honors Bytes only, and supports Reset Today', () => {
+describe('Today\'s BigQuery Spend Counter', () => {
+  it('accumulates only top-level jobs (parentJobId == null), deduplicates by (project, jobId), honors Bytes only, and supports Reset Today', () => {
     let clock = new Date(2026, 11, 14, 10, 0, 0).getTime()
     const spend = new BigQuerySpendService({ now: () => clock })
 
@@ -451,7 +452,7 @@ describe('Today\'s BigQuery Spend Counter (Section 6.3)', () => {
     spend.dispose()
   })
 
-  it('H2: ignores detached/superseded/stub events so re-attach records real spend, and never falls back to bytesProcessed', () => {
+  it('ignores detached, superseded, and incomplete stub events so terminal completion records real spend without falling back to bytesProcessed', () => {
     const listeners = new Set<(e: unknown) => void>()
     const nowMs = new Date(2026, 11, 14, 14, 0, 0).getTime()
     const spend = new BigQuerySpendService({
@@ -496,7 +497,7 @@ describe('Today\'s BigQuery Spend Counter (Section 6.3)', () => {
     spend.dispose()
   })
 
-  it('M5: caps recentJobs at 25 while preserving O(1) running totals across >25 jobs', () => {
+  it('caps recentJobs at 25 while preserving O(1) running totals across more than 25 jobs', () => {
     const nowMs = new Date(2026, 11, 14, 15, 0, 0).getTime()
     const spend = new BigQuerySpendService({ now: () => nowMs, enableTimers: false })
     for (let i = 0; i < 40; i++) {
@@ -518,8 +519,8 @@ describe('Today\'s BigQuery Spend Counter (Section 6.3)', () => {
   })
 })
 
-describe('Round 1 adversarial review regression tests', () => {
-  it('L4: validates DATE years 0001-0099 accurately and rejects hex literals in FLOAT64', () => {
+describe('BigQuery parameter validation, statement mapping, and cost-hygiene edge cases', () => {
+  it('validates DATE years 0001-0099 accurately and rejects hex literals in FLOAT64', () => {
     expect(validateBigQueryScalarValue('DATE', '0001-01-01')).toBeUndefined()
     expect(validateBigQueryScalarValue('DATE', '0004-02-29')).toBeUndefined()
     expect(validateBigQueryScalarValue('DATE', '0005-02-29')).toBeDefined()
@@ -544,12 +545,18 @@ describe('Round 1 adversarial review regression tests', () => {
     expect(inBegin.named.map(p => p.name)).toEqual(['x', 'y'])
   })
 
-  it('H1 & M1 & M4: maps Statement 2 positional ? to pos:1, clears bindings on connection switch/disconnect, and enforces renderer bounds', () => {
+  it('maps Statement 2 positional ? to pos:1 via lineMap and selection, preserves bindings on disconnect/reconnect to the same project, clears on project switch, and enforces renderer bounds', () => {
     const fullSql = 'SELECT ? AS first_val;\nSELECT ? AS second_val;'
     expect(positionalOffsetBefore(fullSql, 2, 1)).toBe(1)
 
-    let currentConn: string | undefined = 'conn-dev'
+    let currentConn: string | undefined = 'conn-dev-1'
+    const connMap = new Map<string, { id: string; targetId: string; server: string; options: { provider: 'bigquery'; project: string } }>([
+      ['conn-dev-1', { id: 'conn-dev-1', targetId: 'target-dev', server: 'proj-dev', options: { provider: 'bigquery', project: 'proj-dev' } }],
+      ['conn-dev-2', { id: 'conn-dev-2', targetId: 'target-dev', server: 'proj-dev', options: { provider: 'bigquery', project: 'proj-dev' } }],
+      ['conn-prod', { id: 'conn-prod', targetId: 'target-prod', server: 'proj-prod', options: { provider: 'bigquery', project: 'proj-prod' } }]
+    ])
     const docListeners = new Set<() => void>()
+    const connListeners = new Set<() => void>()
     const model = {
       getValue: () => fullSql,
       isDisposed: () => false,
@@ -561,11 +568,15 @@ describe('Round 1 adversarial review regression tests', () => {
       getSnapshot: () => ({ documents: [{ id: 'tab-1', kind: 'sql', provider: 'bigquery', connectionId: currentConn, database: 'analytics' }] }) as never,
       subscribe: (cb: () => void) => { docListeners.add(cb); return () => { docListeners.delete(cb) } }
     }
-    const params = new BigQueryParameterService(docs)
+    const connections = {
+      get: (id: string) => connMap.get(id) as never,
+      subscribe: (cb: () => void) => { connListeners.add(cb); return () => { connListeners.delete(cb) } }
+    }
+    const params = new BigQueryParameterService(docs, { connections })
     params.updateBinding('tab-1', 'pos:0', { type: 'STRING', value: 'secret-first' })
     params.updateBinding('tab-1', 'pos:1', { type: 'INT64', value: '777' })
 
-    // H1: Statement 2 via lineMap maps its `?` to pos:1 ('777'), NOT pos:0 ('secret-first')!
+    // Statement 2 via lineMap maps its `?` to pos:1 ('777'), not pos:0 ('secret-first').
     const stmt2ByLineMap = params.buildForSql('tab-1', 'SELECT ? AS second_val;', {
       startLine: 2,
       startColumn: 1,
@@ -576,14 +587,14 @@ describe('Round 1 adversarial review regression tests', () => {
       expect(stmt2ByLineMap.parameters).toEqual([{ type: 'INT64', value: '777' }])
     }
 
-    // H1: Selection Execute starting at line 2 col 1 also maps `?` to pos:1 ('777')!
+    // Selection Execute starting at line 2 col 1 also maps `?` to pos:1 ('777').
     const stmt2BySelection = params.buildForSql('tab-1', 'SELECT ? AS second_val;', { startLine: 2, startColumn: 1 })
     expect(stmt2BySelection.ok).toBe(true)
     if (stmt2BySelection.ok) {
       expect(stmt2BySelection.parameters).toEqual([{ type: 'INT64', value: '777' }])
     }
 
-    // M4: Enforce maxCount (128), maxNameChars (128), and maxTotalValueChars (262,144) in buildForSql
+    // Enforce maxCount (128) and maxNameChars (128) in buildForSql.
     const tooManySql = `SELECT ${Array.from({ length: 129 }, (_, i) => `@p${i}`).join(', ')}`
     const tooMany = params.buildForSql('tab-1', tooManySql)
     expect(tooMany.ok).toBe(false)
@@ -594,7 +605,21 @@ describe('Round 1 adversarial review regression tests', () => {
     expect(badName.ok).toBe(false)
     if (!badName.ok) expect(badName.error).toContain('128')
 
-    // M1: Switching connection from conn-dev -> conn-prod clears session-only bindings (back to unset -> blocks)!
+    // Disconnect and reconnect to the same project preserves bindings through the wired connections path.
+    currentConn = undefined
+    for (const cb of docListeners) cb()
+    const whileDisconnected = params.buildForSql('tab-1', 'SELECT ? AS first_val;', { startLine: 1, startColumn: 1 })
+    expect(whileDisconnected.ok).toBe(true)
+
+    currentConn = 'conn-dev-2'
+    for (const cb of docListeners) cb()
+    const afterSameProjectReconnect = params.buildForSql('tab-1', 'SELECT ? AS second_val;', { startLine: 2, startColumn: 1 })
+    expect(afterSameProjectReconnect.ok).toBe(true)
+    if (afterSameProjectReconnect.ok) {
+      expect(afterSameProjectReconnect.parameters).toEqual([{ type: 'INT64', value: '777' }])
+    }
+
+    // Switching to a different project/target clears session-only bindings back to unset.
     currentConn = 'conn-prod'
     for (const cb of docListeners) cb()
     const afterSwitch = params.buildForSql('tab-1', 'SELECT ? AS second_val;', { startLine: 2, startColumn: 1 })
@@ -602,20 +627,10 @@ describe('Round 1 adversarial review regression tests', () => {
     if (!afterSwitch.ok) {
       expect(afterSwitch.error).toBe('Positional parameter #2 has no value')
     }
-
-    // M1: Re-bind and disconnect (connectionId -> undefined without target tracking) clears bindings (back to unset -> blocks)!
-    params.updateBinding('tab-1', 'pos:0', { type: 'STRING', value: 'prod-secret' })
-    currentConn = undefined
-    for (const cb of docListeners) cb()
-    const afterDisconnect = params.buildForSql('tab-1', 'SELECT ? AS first_val;', { startLine: 1, startColumn: 1 })
-    expect(afterDisconnect.ok).toBe(false)
-    if (!afterDisconnect.ok) {
-      expect(afterDisconnect.error).toBe('Positional parameter #1 has no value')
-    }
     params.dispose()
   })
 
-  it('H3 & L3: handles CASE WHEN in WHERE/ON, excludes HAVING/QUALIFY from partition pruning, and supports 3/4-part column qualifiers', async () => {
+  it('handles CASE WHEN in WHERE/ON, excludes HAVING/QUALIFY from partition pruning, and supports 3/4-part column qualifiers', async () => {
     const lookup = makeLookup({
       'proj.analytics.events': {
         object: {
@@ -654,7 +669,7 @@ describe('Round 1 adversarial review regression tests', () => {
     expect(await analyzeBigQueryCostHygiene(fourPart, { project: 'proj', dataset: 'analytics' }, lookup)).toEqual([])
   })
 
-  it('M2: BigQueryCostHygieneService.expandStarHint routes >200-column tables through confirmation and notifies on failure', async () => {
+  it('routes Expand SELECT * on >200-column tables through confirmation and notifies on failure', async () => {
     const wide210 = Array.from({ length: 210 }, (_, i) => ({ name: `col_${i}`, kind: 'bqColumn' as const, type: 'STRING', nullable: true }))
     const sql = 'SELECT * FROM analytics.huge_table'
     let modelText = sql
@@ -739,7 +754,7 @@ describe('Round 1 adversarial review regression tests', () => {
     service.dispose()
   })
 
-  it('L5: BigQueryCostService.estimateFor invalidates cached bytes when parameter values change', async () => {
+  it('invalidates cached dry-run estimate bytes when parameter values change', async () => {
     const sql = 'SELECT @p'
     const model = {
       getValue: () => sql,
@@ -800,7 +815,7 @@ describe('Round 1 adversarial review regression tests', () => {
     params.dispose()
   })
 
-  it('R2-M1/L1/L2: preserves offline parameter bindings on initial connect, exposes globalError >128, clears preview on invalid params, and ignores CASE THEN declare ELSE', async () => {
+  it('preserves offline parameter bindings on initial connect, exposes globalError >128, clears preview on invalid params, and ignores CASE THEN declare ELSE', async () => {
     // 1. Offline tab (connectionId: undefined) -> initial connect ('conn-1') preserves bindings;
     //    subsequent switch ('conn-1' -> 'conn-2') and disconnect ('conn-2' -> undefined) clear them.
     let currentConn: string | undefined = undefined
@@ -894,8 +909,8 @@ describe('Round 1 adversarial review regression tests', () => {
   })
 })
 
-describe('PR #1002 code review fixes, integration, accessibility & benchmarks', () => {
-  it('MF2: queryResultSchema accepts BigQuery job summary with parentJobId and bigQueryJobSettledEventSchema validates settled jobs', () => {
+describe('BigQuery parameters, spend, accessibility, and performance integration', () => {
+  it('validates parentJobId on queryResultSchema and settled jobs on bigQueryJobSettledEventSchema', () => {
     const parsed = queryResultSchema.safeParse({
       resultSets: [],
       discardedResultSets: 0,
@@ -934,7 +949,7 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     expect(settled.success).toBe(true)
   })
 
-  it('MF3 + SF8 + SF9 + Nit2: unset @email blocks Execute before queryExecute, bound params reach queryExecute once, and parameterized errors are redacted in Query History', async () => {
+  it('blocks Execute on unset @email before queryExecute, forwards bound parameters once, and redacts parameterized errors in Query History', async () => {
     const events = new EventBus()
     const sqlText = 'UPDATE ds.people SET email = @email WHERE id = 7'
     const model = {
@@ -961,7 +976,7 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     expect(params.stateFor('tab-u')?.hasErrors).toBe(true)
     expect(params.stateFor('tab-u')?.rows[0].unset).toBe(true)
     expect(params.stateFor('tab-u')?.rows[0].error).toBe('Parameter @email has no value')
-    expect(params.buildForSql('tab-u', sqlText)).toEqual({ ok: false, error: 'Parameter @email has no value' })
+    expect(params.buildForSql('tab-u', sqlText)).toEqual({ ok: false, error: 'Parameter @email has no value', reason: 'unset' })
 
     const executeMock = vi.fn(async () => ({
       ok: true as const,
@@ -1051,7 +1066,7 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     params.dispose()
   })
 
-  it('MF4 + MF5: Spend counts cancelled settled jobs, multi-target jobs, remoteQuery reruns; dedups across connection handles; skips Job History Open Results', async () => {
+  it('counts cancelled settled jobs, multi-target jobs, and remoteQuery reruns; dedups across connection handles; skips Job History Open Results', async () => {
     const events = new EventBus()
     const nowMs = new Date(2026, 11, 14, 16, 0, 0).getTime()
     let settledCb: ((job: { project: string; jobId: string; location?: string; bytesBilled?: number; endedAt?: number; cacheHit?: boolean }) => void) | undefined
@@ -1156,7 +1171,7 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     spend.dispose()
   })
 
-  it('SF4: preserves typed parameter bindings across reconnect / backend recovery to the same project, clears only on target/project change', () => {
+  it('preserves typed parameter bindings across reconnect to the same project and clears only on target/project change', () => {
     let currentConn: string | undefined = 'conn-guid-1'
     const connMap = new Map<string, { id: string; targetId?: string; server: string; options: { provider: 'bigquery'; project: string } }>([
       ['conn-guid-1', { id: 'conn-guid-1', targetId: 'target-alpha', server: 'proj-a', options: { provider: 'bigquery', project: 'proj-a' } }],
@@ -1192,7 +1207,7 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     params.dispose()
   })
 
-  it('SF5: handles MERGE ON/WHEN predicates and CTE/subquery outer WHERE predicates without false positives', async () => {
+  it('handles MERGE ON/WHEN predicates and CTE/subquery outer WHERE predicates without false positives', async () => {
     const lookup = makeLookup({
       'proj.ds.events': {
         object: {
@@ -1231,7 +1246,7 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     expect(renamedHints[0].detail).toContain('outer WHERE')
   })
 
-  it('SF6 + SF7: BigQueryCostChip preserves role="status" live region alongside separate hints button; ParameterPopover exposes accessible error count and aria-invalid/describedby', () => {
+  it('preserves role="status" live region alongside separate hints button and exposes accessible error counts on ParameterPopover', () => {
     const estimateMap = new Map([['tab-1', { phase: 'estimate' as const, bytes: 100 * MiB }]])
     const hygieneMap = new Map([['tab-1', [{
       code: 'unfiltered-partition' as const, severity: 'info' as const,
@@ -1279,7 +1294,7 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     params.dispose()
   })
 
-  it('SF8: BigQueryCostService forwards parameters to bigQueryDryRun in beforeExecute and Ctrl+Shift previewStatement', async () => {
+  it('forwards parameters to bigQueryDryRun in beforeExecute and Ctrl+Shift previewStatement', async () => {
     const sql = 'SELECT @a;\nSELECT @b;'
     const model = {
       getValue: () => sql,
@@ -1331,14 +1346,14 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     params.dispose()
   })
 
-  it('Nit1: enforces JSON nesting depth cap of 64 matching C# MaxDepth = 64', () => {
+  it('enforces JSON nesting depth cap of 64 matching backend MaxDepth = 64', () => {
     const depth64 = '['.repeat(MAX_JSON_PARAMETER_DEPTH) + ']'.repeat(MAX_JSON_PARAMETER_DEPTH)
     const depth65 = '['.repeat(MAX_JSON_PARAMETER_DEPTH + 1) + ']'.repeat(MAX_JSON_PARAMETER_DEPTH + 1)
     expect(validateBigQueryScalarValue('JSON', depth64)).toBeUndefined()
     expect(validateBigQueryScalarValue('JSON', depth65)).toContain('64')
   })
 
-  it('Nit6: BigQueryCostHygieneService skips no-op republish and setModelMarkers when hints are unchanged', async () => {
+  it('skips no-op republish and setModelMarkers when cost-hygiene hints are unchanged', async () => {
     const setMarkers = vi.fn()
     const sql = 'SELECT id FROM analytics.events'
     const model = {
@@ -1391,7 +1406,7 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     service.dispose()
   })
 
-  it('Perf1 & Perf2: debounces 50 rapid keystrokes to 1 extraction with 0 redundant publishes, caps live scan at 250K, and measures 250K & 1M char timings', () => {
+  it('debounces rapid keystrokes to one extraction with zero redundant publishes when shape is unchanged and extracts on demand above 250K chars', () => {
     // 1. Debounced keystroke churn test (50 rapid edits, shape unchanged -> 1 scheduled timer, 0 store publishes!)
     let sql = 'SELECT @region FROM ds.t WHERE id = 1'
     let onContent: (() => void) | undefined
@@ -1463,7 +1478,7 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     expect(ms1m).toBeLessThan(2_000)
   })
 
-  it('Adversarial follow-ups (M1, L4, L5): BOOL NULL/ARRAY toggle resets unset cleanly, Spend dedup is case-insensitive on project/location, and MERGE ignores CASE WHEN inside THEN UPDATE SET', async () => {
+  it('resets BOOL NULL/ARRAY toggles cleanly, deduplicates Spend case-insensitively on project without splitting on location, and ignores CASE WHEN inside MERGE UPDATE SET', async () => {
     // M1: BOOL + NULL on -> off resets unset cleanly (never displays "false" while rejecting "")
     const model = { getValue: () => 'SELECT @flag', getValueLength: () => 12, isDisposed: () => false, onDidChangeContent: () => ({ dispose: () => {} }) }
     const docs = {
@@ -1482,7 +1497,7 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     params.updateBinding('tab-bool', 'named:flag', { isNull: false })
     expect(params.stateFor('tab-bool')?.rows[0].unset).toBe(true)
     expect(params.stateFor('tab-bool')?.rows[0].binding.set).toBe(false)
-    expect(params.buildForSql('tab-bool', 'SELECT @flag')).toEqual({ ok: false, error: 'Parameter @flag has no value' })
+    expect(params.buildForSql('tab-bool', 'SELECT @flag')).toEqual({ ok: false, error: 'Parameter @flag has no value', reason: 'unset' })
 
     // Same for ARRAY on -> off on BOOL with empty scalar value
     params.updateBinding('tab-bool', 'named:flag', { isArray: true })
@@ -1518,5 +1533,280 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     `
     const hints = await analyzeBigQueryCostHygiene(mergeWithCaseSet, { project: 'proj', dataset: 'ds' }, lookup)
     expect(hints.map(h => h.code)).toContain('unfiltered-partition')
+  })
+
+  it('keeps never-valued STRING and BYTES parameters unset after NULL or ARRAY toggles and treats zero-item ARRAY as unset until explicitly confirmed', () => {
+    const model = {
+      getValue: () => 'UPDATE ds.people SET email = @email, raw = @raw WHERE id NOT IN UNNEST(@keep_ids)',
+      getValueLength: () => 82,
+      isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => {} })
+    }
+    const docs = {
+      get: () => ({ id: 'tab-toggles', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-toggles', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+
+    // (a) NULL on then off on never-valued STRING and BYTES returns to set: false and blocks execution.
+    params.updateBinding('tab-toggles', 'named:email', { isNull: true })
+    expect(params.stateFor('tab-toggles')?.rows.find(r => r.key === 'named:email')?.unset).toBe(false)
+    expect(params.buildForSql('tab-toggles', 'SELECT @email').ok).toBe(true)
+    params.updateBinding('tab-toggles', 'named:email', { isNull: false })
+    const emailAfterNull = params.stateFor('tab-toggles')?.rows.find(r => r.key === 'named:email')
+    expect(emailAfterNull?.binding.set).toBe(false)
+    expect(emailAfterNull?.unset).toBe(true)
+    expect(params.buildForSql('tab-toggles', 'SELECT @email')).toEqual({ ok: false, error: 'Parameter @email has no value', reason: 'unset' })
+
+    params.updateBinding('tab-toggles', 'named:raw', { type: 'BYTES' })
+    params.updateBinding('tab-toggles', 'named:raw', { isNull: true })
+    params.updateBinding('tab-toggles', 'named:raw', { isNull: false })
+    expect(params.stateFor('tab-toggles')?.rows.find(r => r.key === 'named:raw')?.binding.set).toBe(false)
+    expect(params.buildForSql('tab-toggles', 'SELECT @raw').ok).toBe(false)
+
+    // Previously typed value IS restored when unchecking NULL.
+    params.updateBinding('tab-toggles', 'named:email', { value: 'alice@example.com' })
+    params.updateBinding('tab-toggles', 'named:email', { isNull: true })
+    params.updateBinding('tab-toggles', 'named:email', { isNull: false })
+    const restoredEmail = params.buildForSql('tab-toggles', 'SELECT @email')
+    expect(restoredEmail.ok).toBe(true)
+    if (restoredEmail.ok) expect(restoredEmail.parameters).toEqual([{ name: 'email', type: 'STRING', value: 'alice@example.com' }])
+
+    // (b) ARRAY on then off on never-valued STRING and BYTES returns to set: false and blocks execution.
+    params.updateBinding('tab-toggles', 'named:keep_ids', { isArray: true })
+    // (c) ARRAY ticked with 0 items (without explicit empty-array confirmation) MUST be unset and fail buildForSql.
+    const arrRow = params.stateFor('tab-toggles')?.rows.find(r => r.key === 'named:keep_ids')
+    expect(arrRow?.unset).toBe(true)
+    expect(arrRow?.binding.set).toBe(false)
+    expect(params.buildForSql('tab-toggles', 'SELECT @keep_ids')).toEqual({ ok: false, error: 'Parameter @keep_ids has no value', reason: 'unset' })
+
+    // Explicit empty-array confirmation allows sending arrayValues: [].
+    params.updateBinding('tab-toggles', 'named:keep_ids', { allowEmptyArray: true })
+    const confirmedEmpty = params.buildForSql('tab-toggles', 'SELECT @keep_ids')
+    expect(confirmedEmpty.ok).toBe(true)
+    if (confirmedEmpty.ok) expect(confirmedEmpty.parameters).toEqual([{ name: 'keep_ids', type: 'STRING', isArray: true, arrayValues: [] }])
+
+    // Unchecking ARRAY returns never-valued parameter to set: false, ok: false.
+    params.updateBinding('tab-toggles', 'named:keep_ids', { isArray: false })
+    expect(params.stateFor('tab-toggles')?.rows.find(r => r.key === 'named:keep_ids')?.binding.set).toBe(false)
+    expect(params.buildForSql('tab-toggles', 'SELECT @keep_ids').ok).toBe(false)
+
+    // ARRAY on then off on BYTES also returns to set: false, ok: false.
+    params.updateBinding('tab-toggles', 'named:raw', { isArray: true })
+    params.updateBinding('tab-toggles', 'named:raw', { isArray: false })
+    expect(params.stateFor('tab-toggles')?.rows.find(r => r.key === 'named:raw')?.binding.set).toBe(false)
+    expect(params.buildForSql('tab-toggles', 'SELECT @raw').ok).toBe(false)
+    params.dispose()
+  })
+
+  it('never substitutes fabricated default values when switching parameter type on invalid text', () => {
+    const model = {
+      getValue: () => 'DELETE FROM ds.events WHERE event_date = @d AND id = @id',
+      getValueLength: () => 56,
+      isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => {} })
+    }
+    const docs = {
+      get: () => ({ id: 'tab-type', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-type', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+
+    // '2026-1-5' as STRING -> DATE keeps raw text and fails validation (never produces '2026-01-01').
+    params.updateBinding('tab-type', 'named:d', { type: 'STRING', value: '2026-1-5' })
+    params.updateBinding('tab-type', 'named:d', { type: 'DATE' })
+    const dateRow = params.stateFor('tab-type')?.rows.find(r => r.key === 'named:d')
+    expect(dateRow?.binding.value).toBe('2026-1-5')
+    expect(dateRow?.error).toContain('YYYY-MM-DD')
+    const builtDate = params.buildForSql('tab-type', 'SELECT @d')
+    expect(builtDate.ok).toBe(false)
+
+    // 'A-1009' as STRING -> INT64 keeps raw text and fails validation (never produces '0').
+    params.updateBinding('tab-type', 'named:id', { type: 'STRING', value: 'A-1009' })
+    params.updateBinding('tab-type', 'named:id', { type: 'INT64' })
+    const intRow = params.stateFor('tab-type')?.rows.find(r => r.key === 'named:id')
+    expect(intRow?.binding.value).toBe('A-1009')
+    expect(intRow?.error).toContain('64-bit integer')
+    const builtInt = params.buildForSql('tab-type', 'SELECT @id')
+    expect(builtInt.ok).toBe(false)
+    params.dispose()
+  })
+
+  it('extracts parameters on demand via requestOpen on documents over 250K characters in a single pass and caps rendered rows at 128', () => {
+    const bigSql = '/* ' + 'x'.repeat(260_000) + ' */\nSELECT * FROM ds.t WHERE id = @id'
+    expect(bigSql.length).toBeGreaterThan(250_000)
+    let getValueCalls = 0
+    const model = {
+      getValue: () => { getValueCalls++; return bigSql },
+      getValueLength: () => bigSql.length,
+      isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => {} })
+    }
+    const docs = {
+      get: () => ({ id: 'tab-260k', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-260k', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+    // Live extraction skipped above 250K characters -> mode starts as none without reading getValue().
+    expect(getValueCalls).toBe(0)
+    expect(params.stateFor('tab-260k')?.extracted.mode).toBe('none')
+    expect(params.buildForSql('tab-260k', bigSql).ok).toBe(false)
+
+    // requestOpen runs ONE on-demand extraction, returns true, and publishes the @id row (without calling updateBinding).
+    expect(params.requestOpen('tab-260k')).toBe(true)
+    expect(getValueCalls).toBe(1)
+    const state = params.stateFor('tab-260k')
+    expect(state?.extracted.mode).toBe('named')
+    expect(state?.rows.map(r => r.label)).toEqual(['@id'])
+    params.dispose()
+
+    // requestOpen on a >250K document with no parameters runs once, returns false, and does not bump openRequestSeq.
+    const noParamBigSql = '/* ' + 'y'.repeat(260_000) + ' */\nSELECT 1'
+    let noParamReads = 0
+    const noParamModel = { getValue: () => { noParamReads++; return noParamBigSql }, getValueLength: () => noParamBigSql.length, isDisposed: () => false, onDidChangeContent: () => ({ dispose: () => {} }) }
+    const noParamDocs = {
+      get: () => ({ id: 'tab-260k-none', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => noParamModel as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-260k-none', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const noParamService = new BigQueryParameterService(noParamDocs, { debounceMs: 0 })
+    expect(noParamService.requestOpen('tab-260k-none')).toBe(false)
+    expect(noParamReads).toBe(1)
+    expect(noParamService.stateFor('tab-260k-none')?.openRequestSeq).toBe(0)
+    noParamService.dispose()
+
+    // Row cap: 200 parameters keep true count = 200 while capping rows at 128.
+    const manySql = `SELECT ${Array.from({ length: 200 }, (_, i) => `@p${i}`).join(', ')}`
+    const manyModel = { getValue: () => manySql, getValueLength: () => manySql.length, isDisposed: () => false, onDidChangeContent: () => ({ dispose: () => {} }) }
+    const manyDocs = {
+      get: () => ({ id: 'tab-200', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => manyModel as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-200', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const manyParams = new BigQueryParameterService(manyDocs, { debounceMs: 0 })
+    const manyState = manyParams.stateFor('tab-200')
+    expect(manyState?.count).toBe(200)
+    expect(manyState?.rows).toHaveLength(bigQueryParameterLimits.maxCount)
+    expect(manyState?.globalError).toContain('128')
+    manyParams.dispose()
+  })
+
+  it('shows a neutral cost-chip state instead of a red dry-run error when parameters are unset', async () => {
+    const sql = 'SELECT * FROM ds.t WHERE id = @id'
+    const model = {
+      getValue: () => sql,
+      getVersionId: () => 1,
+      getLineCount: () => 1,
+      getLineMaxColumn: () => sql.length + 1,
+      isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => {} })
+    }
+    const docs = {
+      get: () => ({ id: 'tab-unset-cost', kind: 'sql', provider: 'bigquery', connectionId: 'c-bq', database: 'ds' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-unset-cost', kind: 'sql', provider: 'bigquery', connectionId: 'c-bq', database: 'ds' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const dryRunSpy = vi.fn()
+    const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+    const cost = new BigQueryCostService({
+      api: { bigQueryDryRun: dryRunSpy } as never,
+      documents: docs as never,
+      connections: {
+        isLive: () => true,
+        get: () => ({ id: 'c-bq', providerId: 'bigquery', options: { provider: 'bigquery', project: 'proj' } }) as never,
+        subscribe: () => () => {}
+      } as never,
+      settings: {
+        get: (k: string) => (defaultSettings as Record<string, unknown>)[k],
+        getSnapshot: () => ({ values: defaultSettings }),
+        subscribe: () => () => {}
+      } as never,
+      events: new EventBus(),
+      monaco: { editor: { setModelMarkers: vi.fn() }, MarkerSeverity: { Error: 8 } } as never,
+      ask: vi.fn(),
+      optOut: costOptOut({} as never, () => {}),
+      parameters: params
+    })
+
+    const allowed = await cost.beforeExecute('tab-unset-cost', sql)
+    expect(allowed).toBe(false)
+    expect(dryRunSpy).not.toHaveBeenCalled()
+    const estState = cost.getSnapshot().get('tab-unset-cost')
+    expect(estState).toEqual({ phase: 'parameters', unset: true, message: 'Set the query parameters to estimate.' })
+    const chip = costChip(estState!, defaultSettings)
+    expect(chip.tone).toBe('neutral')
+    expect(chip.label).toBe('Set parameters to estimate')
+    expect(chip.title).not.toContain('from a free dry run')
+    cost.dispose()
+    params.dispose()
+  })
+
+  it('excludes Job History re-attaches and Hot Exit restores from Today Spend, handles midnight forward clock skew, and deduplicates without location', () => {
+    const events = new EventBus()
+    let clock = new Date(2026, 11, 14, 23, 59, 58).getTime()
+    const spend = new BigQuerySpendService({
+      events,
+      now: () => clock,
+      enableTimers: false
+    })
+
+    const finishSummary = (jobId: string, bytesBilled: number, location?: string) => ({
+      resultSets: [], discardedResultSets: 0, messages: [], recordsAffected: 0, elapsedMs: 10,
+      status: 'completed' as const, completedBatches: 1, totalBatches: 1, database: '', messagesTruncated: false,
+      budget: { usedBytes: 0, globalBytes: 1024, queryBytes: 1024, seq: 1, generation: 1 }, completedAt: '2026-12-14T23:59:58Z',
+      job: { project: 'proj-a', jobId, ...location ? { location } : {}, bytesBilled, endedAt: clock, cacheHit: false }
+    })
+
+    // Job History Re-attach (adopt: true, origin: 'jobHistory') MUST be skipped.
+    events.emit({ type: 'query.finished', tabId: 't1', queryId: 'q1', attach: { adopt: true, origin: 'jobHistory' }, summary: finishSummary('console_job_1', 20 * GiB, 'US') })
+    // Hot Exit restore (adopt: true, origin: 'restore') MUST be skipped.
+    events.emit({ type: 'query.finished', tabId: 't2', queryId: 'q2', attach: { adopt: true, origin: 'restore' }, summary: finishSummary('restored_job_1', 30 * GiB, 'US') })
+    expect(spend.getSnapshot().jobCount).toBe(0)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(0)
+
+    // Small forward clock skew (+5 s across local midnight) IS recorded into today.
+    expect(spend.recordJob({ project: 'proj-a', location: 'US', jobId: 'midnight_skew_job', bytesBilled: 5 * GiB, completedAt: clock + 5_000 })).toBe(true)
+    // Large forward clock skew (+10 min into tomorrow) is rejected.
+    expect(spend.recordJob({ project: 'proj-a', location: 'US', jobId: 'far_future_job', bytesBilled: 5 * GiB, completedAt: clock + 10 * 60_000 })).toBe(false)
+
+    // Deduplication drops location so 'US' and undefined never double-count the same project:jobId.
+    expect(spend.recordJob({ project: 'proj-a', location: 'US', jobId: 'loc_dedup_job', bytesBilled: 2 * GiB, completedAt: clock })).toBe(true)
+    expect(spend.recordJob({ project: 'proj-a', location: undefined, jobId: 'loc_dedup_job', bytesBilled: 2 * GiB, completedAt: clock })).toBe(false)
+    expect(spend.getSnapshot().jobCount).toBe(2)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(7 * GiB)
+    spend.dispose()
+  })
+
+  it('forwards valid bigquery.jobSettled events in main, drops invalid payloads, ignores destroyed windows, and passes unrelated events through', () => {
+    const sent: unknown[] = []
+    const liveTarget = { isDestroyed: () => false, send: (ch: string, job: unknown) => { sent.push([ch, job]) } }
+    const validEvent = {
+      type: 'bigquery.jobSettled',
+      job: { project: 'proj-a', jobId: 'job_settled_1', location: 'US', bytesBilled: 10 * MiB, endedAt: 1_700_000_000_000, cacheHit: false }
+    }
+    expect(forwardBigQueryJobSettled(validEvent, liveTarget)).toBe(true)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toEqual(['varia:bigquery-job-settled', validEvent.job])
+
+    // Invalid schema payload is consumed (returns true) without forwarding.
+    expect(forwardBigQueryJobSettled({ type: 'bigquery.jobSettled', job: { project: '' } }, liveTarget)).toBe(true)
+    expect(sent).toHaveLength(1)
+
+    // Destroyed window does not throw or forward.
+    const destroyedSend = vi.fn()
+    expect(forwardBigQueryJobSettled(validEvent, { isDestroyed: () => true, send: destroyedSend })).toBe(true)
+    expect(destroyedSend).not.toHaveBeenCalled()
+
+    // Unrelated event returns false so caller continues to other global handlers.
+    expect(forwardBigQueryJobSettled({ type: 'memory', bytes: 123 }, liveTarget)).toBe(false)
   })
 })

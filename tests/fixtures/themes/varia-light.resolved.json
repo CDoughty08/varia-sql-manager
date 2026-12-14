@@ -152,6 +152,8 @@
     "editorWhitespace.foreground": "#5c637080",
     "editorBookmark.foreground": "#4453d0",
     "editorLightBulb.foreground": "#875800",
+    "editorLightBulbAutoFix.foreground": "#4453d0",
+    "editorLightBulbAi.foreground": "#875800",
     "editorBracketHighlight.foreground1": "#7a5c00",
     "editorBracketHighlight.foreground2": "#8338b4",
     "editorBracketHighlight.foreground3": "#1d68ad",

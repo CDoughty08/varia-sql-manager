@@ -2643,13 +2643,17 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
     /// selections (such as a single column in a SELECT list or a WHERE predicate) return <see langword="false"/>
     /// so range formatting never parses them as standalone scripts or inserts mid-statement semicolons.
     /// </summary>
-    internal static bool IsCompleteStatementRange(
+    internal static StatementRangeStatus CheckCompleteStatementRange(
         string fullSql,
         int startOffset,
         int endOffset,
         QuotedIdentifierState initialQi,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        out int parseErrorLine,
+        out string? parseErrorMessage)
     {
+        parseErrorLine = 1;
+        parseErrorMessage = null;
         // Trim whitespace and comments inside [startOffset, endOffset) to find the exact code span.
         var fullTokens = SqlFormatLexer.Tokenize(fullSql, SqlFormatDialect.Tsql, cancellationToken);
         var codeStart = -1;
@@ -2664,7 +2668,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             codeEnd = t.Start + t.Length;
         }
         if (codeStart < 0 || codeEnd <= codeStart)
-            return true; // Comments/whitespace only
+            return StatementRangeStatus.Complete; // Comments/whitespace only
 
         // Split on GO lines and locate all batches overlapping [codeStart, codeEnd) using a single forward
         // token cursor (O(tokens) total instead of O(batches × tokens)) and local statement-window slicing
@@ -2732,8 +2736,13 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             var parseSlice = parseAbsStart == segStart && parseAbsEnd == segEnd
                 ? seg.Text
                 : fullSql[parseAbsStart..parseAbsEnd];
-            if (CheckNestingDepth(parseSlice, seg.StartLine, cancellationToken) is not null)
-                return false;
+            var depthErr = CheckNestingDepth(parseSlice, seg.StartLine, cancellationToken);
+            if (depthErr is not null)
+            {
+                parseErrorLine = seg.StartLine;
+                parseErrorMessage = depthErr;
+                return StatementRangeStatus.ParseError;
+            }
 
             var sliceQi = parseAbsStart > segStart
                 ? ScanQuotedIdentifierStateFromTokens(fullTokens, segStart, parseAbsStart, qi, startTokenIndex: tokCursor)
@@ -2752,27 +2761,82 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 parseAbsStart = segStart;
                 parseAbsEnd = segEnd;
                 parseSlice = seg.Text;
-                if (CheckNestingDepth(parseSlice, seg.StartLine, cancellationToken) is not null)
-                    return false;
+                var fullDepthErr = CheckNestingDepth(parseSlice, seg.StartLine, cancellationToken);
+                if (fullDepthErr is not null)
+                {
+                    parseErrorLine = seg.StartLine;
+                    parseErrorMessage = fullDepthErr;
+                    return StatementRangeStatus.ParseError;
+                }
                 parser = parsers.Get(qi != QuotedIdentifierState.Off);
                 using var fullReader = new StringReader(parseSlice);
                 frag = parser.Parse(fullReader, out errs);
+            }
+            // Conversely, if a small batch failed to parse because of a broken sibling statement elsewhere in the batch,
+            // try narrowing strictly to the selected statement's semicolon-delimited window (matching BigQuery).
+            else if ((errs.Count > 0 || frag is not TSqlScript) && !narrowedHeuristic && (relAbsEnd - relAbsStart) < seg.Text.Length)
+            {
+                var usedHeuristic = TryNarrowToEnclosingStatementWindow(
+                    fullTokens, tokCursor, segStart, segEnd, relAbsStart, relAbsEnd,
+                    out var winStart, out var winEnd);
+                if (!usedHeuristic && (winStart > segStart || winEnd < segEnd))
+                {
+                    var winSlice = fullSql[winStart..winEnd];
+                    if (CheckNestingDepth(winSlice, seg.StartLine, cancellationToken) is null)
+                    {
+                        var winQi = winStart > segStart
+                            ? ScanQuotedIdentifierStateFromTokens(fullTokens, segStart, winStart, qi, startTokenIndex: tokCursor)
+                            : qi;
+                        var winParser = parsers.Get(winQi != QuotedIdentifierState.Off);
+                        TSqlFragment winFrag;
+                        IList<ParseError> winErrs;
+                        using (var winReader = new StringReader(winSlice))
+                            winFrag = winParser.Parse(winReader, out winErrs);
+                        if (winErrs.Count == 0 && winFrag is TSqlScript)
+                        {
+                            parseAbsStart = winStart;
+                            parseAbsEnd = winEnd;
+                            frag = winFrag;
+                            errs = winErrs;
+                        }
+                    }
+                }
             }
 
             qi = ScanQuotedIdentifierStateFromTokens(fullTokens, segStart, segEnd, qi, startTokenIndex: tokCursor);
 
             if (errs.Count > 0 || frag is not TSqlScript script)
-                return false;
+            {
+                if (errs.Count > 0)
+                {
+                    parseErrorLine = seg.StartLine + Math.Max(0, errs[0].Line - 1);
+                    parseErrorMessage = FormatParseErrorMessage(parseErrorLine, errs[0].Column, errs[0].Message);
+                }
+                else
+                {
+                    parseErrorLine = seg.StartLine;
+                    parseErrorMessage = "Syntax error prevents formatting this range.";
+                }
+                return StatementRangeStatus.ParseError;
+            }
 
             var stream = frag.ScriptTokenStream ?? [];
             if (!RangeMatchesStatementList(script, stream, relAbsStart - parseAbsStart, relAbsEnd - parseAbsStart))
-                return false;
+                return StatementRangeStatus.Partial;
 
             matchedAny = true;
         }
 
-        return matchedAny;
+        return matchedAny ? StatementRangeStatus.Complete : StatementRangeStatus.Partial;
     }
+
+    internal static bool IsCompleteStatementRange(
+        string fullSql,
+        int startOffset,
+        int endOffset,
+        QuotedIdentifierState initialQi,
+        CancellationToken cancellationToken) =>
+        CheckCompleteStatementRange(fullSql, startOffset, endOffset, initialQi, cancellationToken, out _, out _) == StatementRangeStatus.Complete;
 
     /// <summary>
     /// Narrows a large batch to the enclosing statement window around <c>[relAbsStart, relAbsEnd)</c>.

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -171,6 +172,49 @@ internal static class BigQueryParameterChecks
                 Name = $"p{i}", ParameterType = new QueryParameterType { Type = "INT64" }, ParameterValue = new QueryParameterValue { Value = "1" }
             }).ToList()
         }), "FromJobQuery enforces MaxCount parameter bound");
+
+        // Console / jobs.get values (e.g. single-digit DATE or named time zone TIMESTAMP) are accepted on rerun while keeping size bounds.
+        var fromConsole = BigQueryParameters.FromJobQuery(new JobConfigurationQuery
+        {
+            ParameterMode = "NAMED",
+            QueryParameters =
+            [
+                new QueryParameter { Name = "d", ParameterType = new QueryParameterType { Type = "DATE" }, ParameterValue = new QueryParameterValue { Value = "2026-1-5" } },
+                new QueryParameter { Name = "ts", ParameterType = new QueryParameterType { Type = "TIMESTAMP" }, ParameterValue = new QueryParameterValue { Value = "2026-01-05 10:00:00 America/New_York" } }
+            ]
+        });
+        check(fromConsole is { ParameterMode: "NAMED", QueryParameters.Count: 2 }
+            && fromConsole.Value.QueryParameters[0].ParameterValue.Value == "2026-1-5"
+            && fromConsole.Value.QueryParameters[1].ParameterValue.Value == "2026-01-05 10:00:00 America/New_York",
+            "FromJobQuery accepts Console DATE and named-timezone TIMESTAMP values without strict regex rejection");
+
+        ExpectInvalid(check, () => BigQueryParameters.FromJobQuery(new JobConfigurationQuery
+        {
+            ParameterMode = "NAMED",
+            QueryParameters = [new QueryParameter { Name = "big", ParameterType = new QueryParameterType { Type = "STRING" }, ParameterValue = new QueryParameterValue { Value = new string('x', BigQueryParameterLimits.MaxValueChars + 1) } }]
+        }), "FromJobQuery still enforces MaxValueChars bound");
+
+        // BigQueryJobSettledNotifier queues events when publish returns false without spinning and delivers them on Tick.
+        var delivered = new List<BigQueryJobSettledEvent>();
+        var publishAttempts = 0;
+        var acceptPublish = false;
+        var notifier = new BigQueryJobSettledNotifier(ev =>
+        {
+            publishAttempts++;
+            if (!acceptPublish) return false;
+            if (ev is BigQueryJobSettledEvent settled) delivered.Add(settled);
+            return true;
+        });
+        notifier.Enqueue(new BigQueryJobSummary("varia-alpha", "queued_job_1", "US", BytesBilled: 20_971_520, EndedAt: 1700000010000));
+        check(notifier.PendingCount == 1 && delivered.Count == 0 && publishAttempts == 1,
+            $"BigQueryJobSettledNotifier backs off after 1 refused publish instead of spinning (attempts={publishAttempts}, pending={notifier.PendingCount})");
+        notifier.Enqueue(new BigQueryJobSummary("varia-alpha", "queued_job_2", "US", BytesBilled: 10_485_760, EndedAt: 1700000011000));
+        check(notifier.PendingCount == 2 && delivered.Count == 0 && publishAttempts == 2,
+            $"BigQueryJobSettledNotifier backs off once per enqueue while lane is full (attempts={publishAttempts}, pending={notifier.PendingCount})");
+        acceptPublish = true;
+        notifier.Tick();
+        check(notifier.PendingCount == 0 && delivered.Count == 2 && delivered[0].Job.JobId == "queued_job_1" && delivered[1].Job.JobId == "queued_job_2" && delivered[0].Job.BytesBilled == 20_971_520,
+            "BigQueryJobSettledNotifier delivers all queued settled events in order on Tick");
     }
 
     private static async Task WireAndSqlServerRejectionAsync(Action<bool, string> check)
@@ -178,6 +222,7 @@ internal static class BigQueryParameterChecks
         using var rsa = System.Security.Cryptography.RSA.Create(2048);
         var key = BigQueryCredentialChecks.Key(rsa.ExportPkcs8PrivateKeyPem());
         var seenBodies = new List<JsonNode>();
+        var insertedQueryByJobId = new System.Collections.Concurrent.ConcurrentDictionary<string, JsonObject>(StringComparer.Ordinal);
         var fake = BigQueryFake.Google();
         fake.On("GET", Base + "/datasets/varia_fixture", new BigQueryFake.Reply(200, "{\"datasetReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"varia_fixture\"}}"));
         fake.On("POST", Base + "/jobs", request =>
@@ -186,6 +231,12 @@ internal static class BigQueryParameterChecks
             seenBodies.Add(parsed);
             var isDryRun = parsed["configuration"]?["dryRun"]?.GetValue<bool>() == true;
             var jobId = parsed["jobReference"]?["jobId"]?.GetValue<string>() ?? "dry_job_1";
+            if (!isDryRun && parsed["configuration"]?["query"] is JsonObject qObj)
+            {
+                var cloned = JsonNode.Parse(qObj.ToJsonString())!.AsObject();
+                cloned["destinationTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_anon_fake", ["tableId"] = "res_1" };
+                insertedQueryByJobId[jobId] = cloned;
+            }
             var reply = new JsonObject
             {
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
@@ -209,6 +260,15 @@ internal static class BigQueryParameterChecks
         var holdAttachJobId = (string?)null;
         var heldQueryEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var heldQueryRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowCancelPolls = 0;
+        var slowCancelAllowDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var freshDetachedPolls = 0;
+        var heldTailPolls = 0;
+        var disconnectWatcherPolled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelSeenForOpenResults = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelSeenForAdoptedExternal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelSeenForCloseNonReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closeNonReportPolls = 0;
         fake.Hold = async (request, token) =>
         {
             if (holdAttachJobId is not null && request.Url.Contains("/queries/" + holdAttachJobId, StringComparison.Ordinal))
@@ -255,13 +315,122 @@ internal static class BigQueryParameterChecks
                         ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "non_adopting_detach_job", ["location"] = "US" },
                         ["user_email"] = key["client_email"]!.GetValue<string>(),
                         ["status"] = new JsonObject { ["state"] = "RUNNING" }
+                    },
+                    new JsonObject
+                    {
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "open_results_stop_job", ["location"] = "US" },
+                        ["user_email"] = key["client_email"]!.GetValue<string>(),
+                        ["status"] = new JsonObject { ["state"] = "RUNNING" }
+                    },
+                    new JsonObject
+                    {
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "adopted_external_cancel_job", ["location"] = "US" },
+                        ["user_email"] = key["client_email"]!.GetValue<string>(),
+                        ["status"] = new JsonObject { ["state"] = "RUNNING" }
+                    },
+                    new JsonObject
+                    {
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "adopted_external_detach_job", ["location"] = "US" },
+                        ["user_email"] = key["client_email"]!.GetValue<string>(),
+                        ["status"] = new JsonObject { ["state"] = "RUNNING" }
+                    },
+                    new JsonObject
+                    {
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "attached_console_job_1", ["location"] = "US" },
+                        ["user_email"] = key["client_email"]!.GetValue<string>(),
+                        ["status"] = new JsonObject { ["state"] = "DONE" }
                     }
                 }
             }.ToJsonString()));
         fake.On("GET", Base + "/jobs/[^/]+", request =>
         {
             var jobId = request.Url[(request.Url.LastIndexOf('/') + 1)..];
-            var state = jobId == "non_adopting_detach_job" && holdAttachJobId == jobId ? "RUNNING" : "DONE";
+            var state = "DONE";
+            long bytesBilled = 10485760L;
+            if ((jobId == "non_adopting_detach_job" || jobId == "open_results_stop_job" || jobId == "adopted_external_cancel_job" || jobId == "adopted_external_detach_job") && holdAttachJobId == jobId)
+            {
+                state = "RUNNING";
+            }
+            else if (jobId == "slow_cancel_job_1")
+            {
+                var n = Interlocked.Increment(ref slowCancelPolls);
+                if (!slowCancelAllowDone.Task.IsCompleted || n < 3) state = "RUNNING";
+                bytesBilled = 73400320L;
+            }
+            else if (jobId == "fresh_detached_job_1")
+            {
+                if (Interlocked.Increment(ref freshDetachedPolls) <= 2) state = "RUNNING";
+                bytesBilled = 31457280L;
+            }
+            else if (jobId == "held_tail_job_1")
+            {
+                if (Interlocked.Increment(ref heldTailPolls) <= 1) state = "RUNNING";
+                bytesBilled = 41943040L;
+            }
+            else if (jobId == "settle_tail_job_1")
+            {
+                state = "DONE";
+                bytesBilled = 52428800L;
+            }
+            else if (jobId == "disconnect_watch_job")
+            {
+                state = "RUNNING";
+                disconnectWatcherPolled.TrySetResult();
+            }
+            else if (jobId == "close_non_report_tail_job")
+            {
+                if (Interlocked.Increment(ref closeNonReportPolls) == 1) state = "RUNNING";
+                bytesBilled = 62914560L;
+            }
+            JsonObject queryConfig;
+            if (jobId == "attached_console_job_1")
+            {
+                queryConfig = new JsonObject
+                {
+                    ["query"] = "SELECT @d, @ts",
+                    ["useLegacySql"] = false,
+                    ["parameterMode"] = "NAMED",
+                    ["queryParameters"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["name"] = "d",
+                            ["parameterType"] = new JsonObject { ["type"] = "DATE" },
+                            ["parameterValue"] = new JsonObject { ["value"] = "2026-1-5" }
+                        },
+                        new JsonObject
+                        {
+                            ["name"] = "ts",
+                            ["parameterType"] = new JsonObject { ["type"] = "TIMESTAMP" },
+                            ["parameterValue"] = new JsonObject { ["value"] = "2026-01-05 10:00:00 America/New_York" }
+                        }
+                    },
+                    ["destinationTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_anon_fake", ["tableId"] = "res_1" }
+                };
+            }
+            else if (insertedQueryByJobId.TryGetValue(jobId, out var recordedQuery))
+            {
+                queryConfig = JsonNode.Parse(recordedQuery.ToJsonString())!.AsObject();
+            }
+            else
+            {
+                queryConfig = new JsonObject
+                {
+                    ["query"] = "SELECT @x",
+                    ["useLegacySql"] = false,
+                    ["parameterMode"] = "NAMED",
+                    ["queryParameters"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["name"] = "x",
+                            ["parameterType"] = new JsonObject { ["type"] = "INT64" },
+                            ["parameterValue"] = new JsonObject { ["value"] = "42" }
+                        }
+                    },
+                    ["destinationTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_anon_fake", ["tableId"] = "res_1" }
+                };
+            }
             var reply = new JsonObject
             {
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
@@ -270,30 +439,15 @@ internal static class BigQueryParameterChecks
                 ["configuration"] = new JsonObject
                 {
                     ["jobType"] = "QUERY",
-                    ["query"] = new JsonObject
-                    {
-                        ["query"] = "SELECT @x",
-                        ["useLegacySql"] = false,
-                        ["parameterMode"] = "NAMED",
-                        ["queryParameters"] = new JsonArray
-                        {
-                            new JsonObject
-                            {
-                                ["name"] = "x",
-                                ["parameterType"] = new JsonObject { ["type"] = "INT64" },
-                                ["parameterValue"] = new JsonObject { ["value"] = "42" }
-                            }
-                        },
-                        ["destinationTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_anon_fake", ["tableId"] = "res_1" }
-                    }
+                    ["query"] = queryConfig
                 },
                 ["statistics"] = new JsonObject
                 {
                     ["creationTime"] = "1700000000000",
                     ["startTime"] = "1700000000100",
                     ["endTime"] = "1700000001000",
-                    ["totalBytesProcessed"] = "1048576",
-                    ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "1048576", ["totalBytesBilled"] = "10485760" }
+                    ["totalBytesProcessed"] = bytesBilled.ToString(CultureInfo.InvariantCulture),
+                    ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = bytesBilled.ToString(CultureInfo.InvariantCulture), ["totalBytesBilled"] = bytesBilled.ToString(CultureInfo.InvariantCulture), ["cacheHit"] = false }
                 }
             };
             return new BigQueryFake.Reply(200, reply.ToJsonString());
@@ -306,13 +460,17 @@ internal static class BigQueryParameterChecks
         {
             var segments = request.Uri.AbsolutePath.Split('/');
             var jobId = segments[^2];
+            if (jobId == "open_results_stop_job") cancelSeenForOpenResults.TrySetResult();
+            if (jobId == "adopted_external_cancel_job") cancelSeenForAdoptedExternal.TrySetResult();
+            if (jobId == "close_non_report_tail_job") cancelSeenForCloseNonReport.TrySetResult();
+            var isSlow = jobId == "slow_cancel_job_1";
             var reply = new JsonObject
             {
                 ["kind"] = "bigquery#jobCancelResponse",
                 ["job"] = new JsonObject
                 {
                     ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
-                    ["status"] = new JsonObject { ["state"] = "DONE" },
+                    ["status"] = new JsonObject { ["state"] = isSlow ? "RUNNING" : "DONE" },
                     ["statistics"] = new JsonObject
                     {
                         ["endTime"] = "1700000005000",
@@ -325,9 +483,28 @@ internal static class BigQueryParameterChecks
         });
 
         var published = new System.Collections.Concurrent.ConcurrentQueue<object>();
+        var settledSignals = new System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource<BigQueryJobSettledEvent>>(StringComparer.Ordinal);
+        var settledCounts = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        Task<BigQueryJobSettledEvent> WaitSettledAsync(string targetJobId) =>
+            settledSignals.GetOrAdd(targetJobId, _ => new TaskCompletionSource<BigQueryJobSettledEvent>(TaskCreationOptions.RunContinuationsAsynchronously))
+                .Task.WaitAsync(TimeSpan.FromSeconds(5));
         var env = new BigQueryEnvironment(null, fake.Factory, new SubjectTokens([]));
-        using var service = new SqlService(store: CheckStores.Unprobed(), publish: ev => { published.Enqueue(ev); return true; }, bigQuery: env);
+        using var service = new SqlService(store: CheckStores.Unprobed(), publish: ev =>
+        {
+            published.Enqueue(ev);
+            if (ev is BigQueryJobSettledEvent s)
+            {
+                settledCounts.AddOrUpdate(s.Job.JobId, 1, (_, c) => c + 1);
+                settledSignals.GetOrAdd(s.Job.JobId, _ => new TaskCompletionSource<BigQueryJobSettledEvent>(TaskCreationOptions.RunContinuationsAsynchronously))
+                    .TrySetResult(s);
+            }
+            return true;
+        }, bigQuery: env);
         service.BigQuery.RetryDelay = TimeSpan.FromMilliseconds(1);
+        service.BigQuery.DonePoll = TimeSpan.FromMilliseconds(10);
+        service.BigQuery.HeldPoll = TimeSpan.FromMilliseconds(10);
+        service.BigQuery.DetachedPollMax = TimeSpan.FromMilliseconds(20);
+        service.BigQuery.CancelSettleLimit = TimeSpan.FromMilliseconds(35);
 
         async Task<(string Code, object? Result, string Message)> Dispatch(string method, JsonNode payload)
         {
@@ -513,23 +690,14 @@ internal static class BigQueryParameterChecks
                 $"re-attached parameterized result rerun execute recovers parameters from jobs.get ({attRerunCode}: {attRerunMsg})");
         }
 
-        // 7. Must Fix 4: CancelJob emits bigquery.jobSettled with final bytesBilled when BigQuery reports DONE.
+        // 7. CancelJob emits bigquery.jobSettled with final bytesBilled when BigQuery reports DONE.
         var bqConn = service.BigQuery.Find(connId)!;
         service.BigQuery.CancelJob(bqConn, "varia-alpha", "cancelled_scan_job_1", "US");
-        BigQueryJobSettledEvent? settledEvent = null;
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < deadline)
-        {
-            while (published.TryDequeue(out var ev))
-                if (ev is BigQueryJobSettledEvent s && s.Job.JobId == "cancelled_scan_job_1") settledEvent = s;
-            if (settledEvent is not null) break;
-            await Task.Delay(15);
-        }
-        check(settledEvent is not null && settledEvent.Type == "bigquery.jobSettled" && settledEvent.Job.BytesBilled == 5368709120L,
-            $"CancelJob emits bigquery.jobSettled with final bytesBilled ({settledEvent?.Job.BytesBilled})");
+        var settledEvent = await WaitSettledAsync("cancelled_scan_job_1");
+        check(settledEvent.Type == "bigquery.jobSettled" && settledEvent.Job.BytesBilled == 5368709120L && settledCounts.GetValueOrDefault("cancelled_scan_job_1") == 1,
+            $"CancelJob emits bigquery.jobSettled with final bytesBilled ({settledEvent.Job.BytesBilled})");
 
-        // 8. Medium 2: Detached non-adopting attach (AdoptSession: false) MUST NOT start WatchDetachedJob or emit bigquery.jobSettled!
-        while (published.TryDequeue(out _)) { }
+        // 8. Detached non-adopting attach (AdoptSession: false) MUST NOT start WatchDetachedJob or emit bigquery.jobSettled (checked synchronously without sleep).
         holdAttachJobId = "non_adopting_detach_job";
         var detachQueryId = Guid.NewGuid().ToString("D");
         var attachTask = Dispatch("query.attach", new JsonObject
@@ -550,13 +718,213 @@ internal static class BigQueryParameterChecks
         var (detCode, detObj, detMsg) = await attachTask;
         var detResult = detObj as QueryResult;
         holdAttachJobId = null;
-        // Give any accidental background task a brief moment to fire; WatchDetachedJob must NOT have been started.
-        await Task.Delay(50);
-        var leakedSettled = false;
-        while (published.TryDequeue(out var ev))
-            if (ev is BigQueryJobSettledEvent s && s.Job.JobId == "non_adopting_detach_job") leakedSettled = true;
-        check(detCode == "ok" && detResult?.Status == "detached" && service.BigQuery.DetachedWatcherCount == 0 && !leakedSettled,
-            $"detached non-adopting attach does not start WatchDetachedJob or emit bigquery.jobSettled ({detCode}: {detMsg}, status={detResult?.Status}, watchers={service.BigQuery.DetachedWatcherCount}, leaked={leakedSettled})");
+        check(detCode == "ok" && detResult?.Status == "detached" && service.BigQuery.DetachedWatcherCount == 0 && settledCounts.GetValueOrDefault("non_adopting_detach_job") == 0,
+            $"detached non-adopting attach does not start WatchDetachedJob or emit bigquery.jobSettled ({detCode}: {detMsg}, status={detResult?.Status}, watchers={service.BigQuery.DetachedWatcherCount})");
+
+        // 9. Early Stop during an Open Results (AdoptSession: false) attach passes reportSettled: false to CancelJob and NEVER emits jobSettled.
+        heldQueryEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        heldQueryRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        holdAttachJobId = "open_results_stop_job";
+        var stopOpenQueryId = Guid.NewGuid().ToString("D");
+        var stopOpenTask = Dispatch("query.attach", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = stopOpenQueryId,
+            ["jobKey"] = Guid.NewGuid().ToString("D"),
+            ["project"] = "varia-alpha",
+            ["jobId"] = "open_results_stop_job",
+            ["location"] = "US",
+            ["adoptSession"] = false,
+            ["maxRows"] = 0
+        });
+        await heldQueryEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Dispatch("query.cancel", new JsonObject { ["queryId"] = stopOpenQueryId });
+        heldQueryRelease.TrySetResult();
+        await stopOpenTask;
+        await cancelSeenForOpenResults.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        holdAttachJobId = null;
+        check(service.BigQuery.DetachedWatcherCount == 0 && settledCounts.GetValueOrDefault("open_results_stop_job") == 0,
+            $"Open Results attach early Stop never emits jobSettled (watchers={service.BigQuery.DetachedWatcherCount}, count={settledCounts.GetValueOrDefault("open_results_stop_job")})");
+
+        // 10. Slow-to-cancel job stays RUNNING past CancelSettleLimit, hands off to WatchDetachedJob, then turns DONE and emits jobSettled with final bytesBilled.
+        service.BigQuery.CancelJob(bqConn, "varia-alpha", "slow_cancel_job_1", "US");
+        var handoffDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < handoffDeadline && service.BigQuery.DetachedWatcherCount == 0)
+            await Task.Delay(5);
+        var handedOff = service.BigQuery.DetachedWatcherCount > 0;
+        slowCancelAllowDone.TrySetResult();
+        var slowSettled = await WaitSettledAsync("slow_cancel_job_1");
+        var drainDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < drainDeadline && service.BigQuery.DetachedWatcherCount > 0)
+            await Task.Delay(5);
+        check(handedOff && slowSettled.Job.BytesBilled == 73400320L && settledCounts.GetValueOrDefault("slow_cancel_job_1") == 1 && service.BigQuery.DetachedWatcherCount == 0,
+            $"slow-to-cancel job hands off to WatchDetachedJob after settle limit and emits exact bytesBilled once DONE (handedOff={handedOff}, bytes={slowSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault("slow_cancel_job_1")})");
+
+        // 11. Positive WatchDetachedJob check (Fresh detach): emits exactly one jobSettled with final bytesBilled once DONE.
+        service.BigQuery.WatchDetachedJob(bqConn, "varia-alpha", "fresh_detached_job_1", "US");
+        var freshSettled = await WaitSettledAsync("fresh_detached_job_1");
+        drainDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < drainDeadline && service.BigQuery.DetachedWatcherCount > 0)
+            await Task.Delay(5);
+        check(freshSettled.Job.BytesBilled == 31457280L && settledCounts.GetValueOrDefault("fresh_detached_job_1") == 1 && service.BigQuery.DetachedWatcherCount == 0,
+            $"WatchDetachedJob emits exact bytesBilled once DONE and clears watcher (bytes={freshSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault("fresh_detached_job_1")})");
+
+        // 12. Positive WatchHeld check (session tail turning DONE): emits jobSettled with final bytesBilled.
+        var heldSession = new BigQueryTabSession(Guid.NewGuid().ToString("D"), bqConn);
+        var heldTail = new BigQueryTail("held_tail_job_1", "US", cancelled: false, created: true);
+        heldSession.Tail = heldTail;
+        service.BigQuery.WatchHeld(heldSession, heldTail);
+        var heldSettled = await WaitSettledAsync("held_tail_job_1");
+        check(heldSettled.Job.BytesBilled == 41943040L && heldTail.Finished,
+            $"WatchHeld emits jobSettled with final bytesBilled when session tail turns DONE (bytes={heldSettled.Job.BytesBilled})");
+
+        // 13. Positive SettleAsync check: emits jobSettled with final bytesBilled.
+        var settleSession = new BigQueryTabSession(Guid.NewGuid().ToString("D"), bqConn);
+        settleSession.Tail = new BigQueryTail("settle_tail_job_1", "US", cancelled: false, created: true);
+        await service.BigQuery.SettleAsync(settleSession, CancellationToken.None);
+        var settleEv = await WaitSettledAsync("settle_tail_job_1");
+        check(settleEv.Job.BytesBilled == 52428800L && settledCounts.GetValueOrDefault("settle_tail_job_1") == 1,
+            $"SettleAsync emits jobSettled with final bytesBilled (bytes={settleEv.Job.BytesBilled})");
+
+        // 14. WatchDetachedJob exits cleanly on Disconnect so credentials are not polled after connection closes.
+        var (conn2Code, conn2Obj, _) = await Dispatch("connections.connect", new JsonObject
+        {
+            ["provider"] = "bigquery",
+            ["project"] = "varia-alpha",
+            ["authentication"] = "serviceAccountKey",
+            ["keyFile"] = Guid.NewGuid().ToString("D"),
+            ["dataset"] = "varia_fixture",
+            ["credential"] = new JsonObject { ["source"] = "file", ["json"] = key.ToJsonString() }
+        });
+        var connId2 = ((ConnectionInfo)conn2Obj!).Id;
+        var bqConn2 = service.BigQuery.Find(connId2)!;
+        service.BigQuery.WatchDetachedJob(bqConn2, "varia-alpha", "disconnect_watch_job", "US");
+        await disconnectWatcherPolled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Dispatch("connections.disconnect", new JsonObject { ["connectionId"] = connId2 });
+        drainDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < drainDeadline && service.BigQuery.DetachedWatcherCount > 0)
+            await Task.Delay(5);
+        check(conn2Code == "ok" && service.BigQuery.DetachedWatcherCount == 0,
+            $"WatchDetachedJob exits cleanly when connection disconnects (watchers={service.BigQuery.DetachedWatcherCount})");
+
+        // 15. Adopting query.attach (Job History Re-attach / Hot Exit restore) for a job NOT inserted by this backend MUST NOT emit bigquery.jobSettled on cancel or detach!
+        heldQueryEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        heldQueryRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        holdAttachJobId = "adopted_external_cancel_job";
+        var adoptedCancelQid = Guid.NewGuid().ToString("D");
+        var adoptedCancelTask = Dispatch("query.attach", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = adoptedCancelQid,
+            ["jobKey"] = Guid.NewGuid().ToString("D"),
+            ["project"] = "varia-alpha",
+            ["jobId"] = "adopted_external_cancel_job",
+            ["location"] = "US",
+            ["adoptSession"] = true,
+            ["maxRows"] = 0
+        });
+        await heldQueryEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Dispatch("query.cancel", new JsonObject { ["queryId"] = adoptedCancelQid });
+        heldQueryRelease.TrySetResult();
+        await adoptedCancelTask;
+        await cancelSeenForAdoptedExternal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        holdAttachJobId = null;
+        check(service.BigQuery.DetachedWatcherCount == 0 && settledCounts.GetValueOrDefault("adopted_external_cancel_job") == 0,
+            $"cancelling an adopting attach of an external/restored job never emits jobSettled (watchers={service.BigQuery.DetachedWatcherCount}, count={settledCounts.GetValueOrDefault("adopted_external_cancel_job")})");
+
+        heldQueryEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        heldQueryRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        holdAttachJobId = "adopted_external_detach_job";
+        var adoptedDetachQid = Guid.NewGuid().ToString("D");
+        var adoptedDetachTask = Dispatch("query.attach", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = adoptedDetachQid,
+            ["jobKey"] = Guid.NewGuid().ToString("D"),
+            ["project"] = "varia-alpha",
+            ["jobId"] = "adopted_external_detach_job",
+            ["location"] = "US",
+            ["adoptSession"] = true,
+            ["maxRows"] = 0
+        });
+        await heldQueryEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Dispatch("query.cancel", new JsonObject { ["queryId"] = adoptedDetachQid, ["detach"] = true });
+        heldQueryRelease.TrySetResult();
+        var (adDetCode, adDetObj, _) = await adoptedDetachTask;
+        holdAttachJobId = null;
+        check(adDetCode == "ok" && (adDetObj as QueryResult)?.Status == "detached" && service.BigQuery.DetachedWatcherCount == 0 && settledCounts.GetValueOrDefault("adopted_external_detach_job") == 0,
+            $"detaching an adopting attach of an external/restored job never starts WatchDetachedJob or emits jobSettled (watchers={service.BigQuery.DetachedWatcherCount}, count={settledCounts.GetValueOrDefault("adopted_external_detach_job")})");
+
+        // Non-reporting BigQueryTail (reportSettled: false) settled via SettleAsync never emits jobSettled.
+        var nonReportSession = new BigQueryTabSession(Guid.NewGuid().ToString("D"), bqConn);
+        nonReportSession.Tail = new BigQueryTail("non_report_tail_job", "US", cancelled: false, created: true, reportSettled: false);
+        await service.BigQuery.SettleAsync(nonReportSession, CancellationToken.None);
+        check(settledCounts.GetValueOrDefault("non_report_tail_job") == 0,
+            $"SettleAsync does not emit jobSettled for a non-reporting tail (count={settledCounts.GetValueOrDefault("non_report_tail_job")})");
+
+        // Closing a session with cancelJob: true while holding a non-reporting BigQueryTail cancels it without emitting jobSettled or spawning WatchDetachedJob.
+        var closeSessionId = Guid.NewGuid().ToString("D");
+        var closeSession = service.BigQuery.Session(closeSessionId, bqConn);
+        closeSession.Tail = new BigQueryTail("close_non_report_tail_job", "US", cancelled: false, created: true, reportSettled: false);
+        await service.BigQuery.CloseAsync(closeSessionId, transaction: null, abortOnRefusedCommit: false, token: CancellationToken.None, cancelJob: true);
+        await cancelSeenForCloseNonReport.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        check(service.BigQuery.DetachedWatcherCount == 0 && settledCounts.GetValueOrDefault("close_non_report_tail_job") == 0,
+            $"CloseAsync(cancelJob: true) on a non-reporting tail cancels without emitting jobSettled or spawning WatchDetachedJob (watchers={service.BigQuery.DetachedWatcherCount}, count={settledCounts.GetValueOrDefault("close_non_report_tail_job")})");
+
+        // 16. Two consecutive reruns of a re-attached Console parameterized job (DATE '2026-1-5' and named-timezone TIMESTAMP) both succeed!
+        var (conAttCode, conAttObj, conAttMsg) = await Dispatch("query.attach", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = Guid.NewGuid().ToString("D"),
+            ["jobKey"] = Guid.NewGuid().ToString("D"),
+            ["project"] = "varia-alpha",
+            ["jobId"] = "attached_console_job_1",
+            ["location"] = "US",
+            ["adoptSession"] = false,
+            ["maxRows"] = 0,
+            ["residence"] = "windowed"
+        });
+        var conAttResultId = (conAttObj as QueryResult)?.ResultSets.FirstOrDefault()?.ResultId ?? 0;
+        check(conAttCode == "ok" && conAttResultId > 0, $"re-attached Console parameterized job opens windowed result ({conAttCode}: {conAttMsg})");
+        if (conAttResultId > 0)
+        {
+            var (rr1Code, rr1Obj, rr1Msg) = await Dispatch("results.remoteQuery", new JsonObject
+            {
+                ["resultId"] = conAttResultId,
+                ["kind"] = "rerun",
+                ["queryId"] = Guid.NewGuid().ToString("D")
+            });
+            var rr1ResultId = (rr1Obj as QueryResult)?.ResultSets.FirstOrDefault()?.ResultId ?? 0;
+            var rr1Params = seenBodies[^1]["configuration"]?["query"]?["queryParameters"];
+            check(rr1Code == "ok" && rr1ResultId > 0
+                && rr1Params?[0]?["parameterValue"]?["value"]?.GetValue<string>() == "2026-1-5"
+                && rr1Params?[1]?["parameterValue"]?["value"]?.GetValue<string>() == "2026-01-05 10:00:00 America/New_York",
+                $"first rerun of re-attached Console job succeeds with Console DATE & named-timezone TIMESTAMP ({rr1Code}: {rr1Msg})");
+
+            if (rr1ResultId > 0)
+            {
+                var (rr2DryCode, _, rr2DryMsg) = await Dispatch("bigquery.dryRun", new JsonObject
+                {
+                    ["connectionId"] = connId,
+                    ["remote"] = new JsonObject { ["resultId"] = rr1ResultId, ["kind"] = "rerun" }
+                });
+                var (rr2Code, rr2Obj, rr2Msg) = await Dispatch("results.remoteQuery", new JsonObject
+                {
+                    ["resultId"] = rr1ResultId,
+                    ["kind"] = "rerun",
+                    ["queryId"] = Guid.NewGuid().ToString("D")
+                });
+                var rr2Params = seenBodies[^1]["configuration"]?["query"]?["queryParameters"];
+                check(rr2DryCode == "ok" && rr2Code == "ok" && (rr2Obj as QueryResult)?.Status == "completed"
+                    && rr2Params?[0]?["parameterValue"]?["value"]?.GetValue<string>() == "2026-1-5"
+                    && rr2Params?[1]?["parameterValue"]?["value"]?.GetValue<string>() == "2026-01-05 10:00:00 America/New_York",
+                    $"second rerun dryRun and execute of re-attached Console job succeed without strict regex rejection (dry={rr2DryCode}: {rr2DryMsg}, exec={rr2Code}: {rr2Msg})");
+            }
+        }
     }
 
     private static void FactSlotSizeAndCodec(Action<bool, string> check)
