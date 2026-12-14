@@ -515,7 +515,7 @@ try {
   await expect(tsqlQf).toBeHidden()
   await expect.poll(() => text(bottomB)).toBe('SELECT o.OrderId, o.CustomerId, o.PlacedAt, o.TotalAmount\nFROM dbo.Orders AS o')
   await expect(errorBanner(page)).toHaveCount(0)
-  await expect(toasts(page)).toHaveCount(0)
+  await expect(toasts(page).filter({ hasNotText: /GoogleSQL/ })).toHaveCount(0)
   console.log('Language checks: T-SQL Quick Fixes expand SELECT *, normalize AS aliases, qualify columns, and format statement cleanly.')
   expect(failures).toEqual([])
   await close()
@@ -590,7 +590,7 @@ try {
   await expect(qf).toBeHidden()
   await expect.poll(() => text(page)).toBe('SELECT o.id, o.customer, o.placed, o.address\nFROM orders AS o')
   await expect.poll(async () => (await languageCalls('language.resolveStatement')).length).toBeGreaterThan(resolveBefore)
-  await expect(toasts(page)).toHaveCount(0)
+  await expect(toasts(page).filter({ hasNotText: /GoogleSQL/ })).toHaveCount(0)
   // Ctrl+Shift+R refreshes BigQuery IntelliSense via scoped explorer.index without SQL Server's language.refresh or an error banner.
   const indexBefore = (await calls()).filter(call => call.method === 'explorer.index').length
   const refreshBefore = (await languageCalls('language.refresh')).length

@@ -19,12 +19,12 @@ namespace Varia.Backend.Search;
 internal readonly record struct SqlSync(bool Definitions, bool Children, int DatabaseId, long Created, Guid Broker, int Collation, byte[] Digest, byte Containment = 0, byte[]? Permissions = null,
     bool PartsLeftOut = false)
 {
-    /// <summary>2: the hardened hashes, identity, permissions and post-read check (version 1's files are read whole once).</summary>
-    public const byte Version = 2;
+    /// <summary>3: adds column is_hidden and is_column_set flags to the column batch (older files are read whole once).</summary>
+    public const byte Version = 3;
     /// <summary>What <see cref="ObjectSearchSql.Batch"/> read when <see cref="Version"/> was last set (the first hex digits of its
     /// SHA-256, pinned by a check): a change to what the batch indexes must raise the version too, or an unchanged fingerprint
     /// would keep files read the old way.</summary>
-    public const string BatchShape = "9D89AF9D48F43F56";
+    public const string BatchShape = "7C54C4951C9C9908";
     public const int Bytes = 67;
     public const int DigestBytes = 16;
 

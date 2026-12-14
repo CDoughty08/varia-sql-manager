@@ -566,7 +566,7 @@ try {
   await selectToken.click({ button: 'right', force: true })
   const editorMenu = menu('Query editor')
   await expect(editorMenu).toBeVisible()
-  expect(await menuItemNames(editorMenu)).toEqual(['Insert Snippet…', 'Surround With…', 'Connection', 'Go To Definition', 'Peek Definition', 'Open Definition in Peek Tab', 'Execute', 'Execute Current Statement', 'Cancel Executing Query', 'Parse', 'Display Estimated Execution Plan', 'Display Estimated Plan in Query Session', 'Cut', 'Copy', 'Paste', 'Toggle Brackets', 'Move Commas to Front', 'Move Commas to End', 'Command Palette…'])
+  expect(await menuItemNames(editorMenu)).toEqual(['Insert Snippet…', 'Surround With…', 'Quick Fix…', 'Connection', 'Go To Definition', 'Peek Definition', 'Open Definition in Peek Tab', 'Execute', 'Execute Current Statement', 'Cancel Executing Query', 'Parse', 'Display Estimated Execution Plan', 'Display Estimated Plan in Query Session', 'Cut', 'Copy', 'Paste', 'Toggle Brackets', 'Move Commas to Front', 'Move Commas to End', 'Command Palette…'])
   // The query is not connected: Execute connects it first; nothing is running to cancel.
   await expect(editorMenu.getByRole('menuitem', { name: 'Execute', exact: true })).not.toHaveAttribute('aria-disabled', 'true')
   await expect(editorMenu.getByRole('menuitem', { name: 'Cancel Executing Query', exact: true })).toHaveAttribute('aria-disabled', 'true')
@@ -1198,7 +1198,7 @@ try {
     ['Window by mouse', fromEditor(() => tap(menubarItem('Window'))), textbox()],
     ['the editor by mouse', () => rightClick(editorViewLines(page).getByText('SELECT', { exact: true }).first()), textbox()],
     ['the editor by Shift+F10', fromEditor(() => page.keyboard.press('Shift+F10')), textbox()],
-    ['the editor\'s Connection by the context-menu key', fromEditor(async () => { for (const key of ['ContextMenu', 'ArrowDown', 'ArrowDown', 'ArrowRight']) await page.keyboard.press(key); await expect(menu('Connection')).toBeVisible() }), textbox()],
+    ['the editor\'s Connection by the context-menu key', fromEditor(async () => { for (const key of ['ContextMenu', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowRight']) await page.keyboard.press(key); await expect(menu('Connection')).toBeVisible() }), textbox()],
     ['a query tab by mouse', async () => { await revealQueryTab(firstTab); await rightClick(firstTab, { force: false }) }, firstTab],
     ['a query tab by Shift+F10', async () => { await revealQueryTab(firstTab); await page.keyboard.press('Shift+F10') }, firstTab],
     ['a panel tab by mouse', () => rightClick(paneTab(page, 'explorer')), dockTab('explorer')],

@@ -1188,7 +1188,7 @@ export const commandCatalog = {
     title: 'Quick Fix…', category: 'Edit', keywords: ['expand', 'star', 'qualify', 'alias', 'as', 'format', 'statement', 'codeaction', 'refactor', 'lightbulb'],
     precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst, providers: both,
     keybindings: [{ key: 'mod+.', when: 'editorFocus', native: true }],
-    menus: [{ menu: 'edit.intellisense', group: '0_quickfix', order: 1, mnemonic: 'q' }, { menu: 'editor.context', group: '0_quickfix', order: 1, mnemonic: 'q' }]
+    menus: [{ menu: 'edit.intellisense', group: '1_snippets', order: 3, mnemonic: 'q' }, { menu: 'editor.context', group: '0_snippets', order: 3, mnemonic: 'q' }]
   },
   'edit.insertSnippet': {
     title: 'Insert Snippet…', category: 'Edit', icon: 'symbol-snippet', keywords: ['template', 'create'], precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst,
