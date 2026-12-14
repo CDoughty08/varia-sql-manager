@@ -929,6 +929,9 @@ describe('H-02, H-05, H-06 & M-36: SSISDB reconnect rebinding, bridge ConnectDia
     // stop() while rebinding to conn-3 refreshes conn-3's live handle after await completes.
     const key = watched.getSnapshot().runs[0].key
     const stopPromise = watched.stop(key)
+    expect(executeSsis).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: 'conn-2', action: { verb: 'stopOperation', operationId: 99, expectedExecution: { folder: 'F', project: 'P', package: 'Pkg.dtsx' } }
+    }))
     connList = [{ ...connectionInfo('conn-3'), displayName: 'srv-3', targetId: 'target-1', options: blankSql }]
     connListeners.forEach(fn => fn())
     resolveStop()

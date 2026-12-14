@@ -19,7 +19,12 @@ export const ssisDescribeSchema = z.object({ connectionId: z.uuid(), requestId: 
   }) satisfies z.ZodType<SsisDescribeRequest>
 
 /** Stop Operation: the operation's id (`catalog.operations.operation_id`, a bigint; ids past 2^53 - 1 cannot cross JSON exactly). */
-export interface SsisStopOperation { readonly verb: 'stopOperation'; readonly operationId: number }
+export interface SsisStopOperation {
+  readonly verb: 'stopOperation'
+  readonly operationId: number
+  /** A run-specific stop must still name exactly this execution in the catalog. */
+  readonly expectedExecution?: { readonly folder: string; readonly project: string; readonly package: string }
+}
 /** Create Catalog: the master key's encryption password (a secret: the request is sensitive, and nothing stores or logs it),
  *  whether the user agreed to enable CLR integration (needed only when it is off), and whether `sp_ssis_startup` runs at
  *  SQL Server startup (SSMS's "Enable automatic execution of Integration Services stored procedure at SQL Server startup"). */
@@ -320,7 +325,12 @@ const ssisClearObjectParameterValueSchema = z.object({
   }
 }) satisfies z.ZodType<SsisClearObjectParameterValue>
 export const ssisActionSchema = z.discriminatedUnion('verb', [
-  z.object({ verb: z.literal('stopOperation'), operationId }).strict(),
+  z.object({
+    verb: z.literal('stopOperation'), operationId,
+    expectedExecution: z.object({
+      folder: catalogName.refine(wellFormed), project: catalogName.refine(wellFormed), package: packageNameField.refine(wellFormed)
+    }).strict().optional()
+  }).strict(),
   z.object({ verb: z.literal('createCatalog'), password: catalogPassword, enableClr: z.boolean(), startupProcedure: z.boolean() }).strict(),
   z.object({
     verb: z.literal('configureCatalog'),
@@ -418,6 +428,8 @@ export interface SsisExecutionRequest {
   readonly connectionId: string
   readonly requestId: string
   readonly executionId: number
+  /** Read only the committed overview to check an uncertain start. Message filters do not apply. */
+  readonly verifyStart?: boolean
   readonly types?: readonly number[]
   readonly source?: string
   /** Lean read mode: omits event_messages, 30-run history and usual-duration medians (for Execution Compare & SSIS Studio deep links). */
@@ -426,6 +438,7 @@ export interface SsisExecutionRequest {
 const messageTypeCodes = messageTypes.map(type => type.code) as [number, ...number[]]
 export const ssisExecutionSchema = z.object({
   connectionId: z.uuid(), requestId: z.uuid(), executionId: operationId,
+  verifyStart: z.boolean().optional(),
   types: z.array(z.number().int().refine(code => messageTypeCodes.includes(code), 'Unknown message type.')).min(1).max(messageTypeCodes.length)
     .refine(distinct, 'Each type may be named once.').optional(),
   source: z.string().min(1).max(ssisLimits.executionMessageChars).optional(),
@@ -433,6 +446,9 @@ export const ssisExecutionSchema = z.object({
 }).strict().superRefine((request, ctx) => {
   if (request.summaryOnly && (request.types !== undefined || request.source !== undefined)) {
     ctx.addIssue({ code: 'custom', path: ['summaryOnly'], message: 'summaryOnly cannot be combined with types or source.' })
+  }
+  if (request.verifyStart && (request.summaryOnly || request.types !== undefined || request.source !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['verifyStart'], message: 'Checking a start does not accept message filters or a summary read.' })
   }
 }) satisfies z.ZodType<SsisExecutionRequest>
 
@@ -758,6 +774,8 @@ export interface SsisPackageRunsResult {
  *  not read, CATALOG_MISSING without SSISDB, PERMISSION_DENIED or NO_DB_ACCESS without access. */
 export interface SsisExecutionResult {
   readonly model?: SsisExecutionModel
+  /** Only for verifyStart. A Created row or a missing start time cannot confirm a launch. */
+  readonly verification?: SsisExecutionOverview
   readonly elapsedMs: number
   readonly error?: SsisError
 }
@@ -787,6 +805,10 @@ export interface SsisCatalogSetupResult {
 export interface SsisExecuteResult {
   readonly steps: readonly ActionStep[]
   readonly elapsedMs: number
+  /** Only for executePackage. Missing or inconsistent evidence leaves the launch unconfirmed. */
+  readonly startDisposition?: 'notStarted' | 'started' | 'unknown'
+  /** A returned start command on an intact connection. Only a subsequent committed Created read can clear this uncertainty. */
+  readonly startSettled?: boolean
   /** Created execution id for `executePackage`. */
   readonly executionId?: number
   readonly error?: SsisError

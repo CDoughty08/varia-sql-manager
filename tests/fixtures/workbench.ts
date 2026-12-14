@@ -107,6 +107,8 @@ import { RestoreService } from '../../src/renderer/src/restore/RestoreService'
 import { ActionProgressService } from '../../src/renderer/src/actions/ActionProgressService'
 import { ActivityMonitorService } from '../../src/renderer/src/activity/ActivityMonitorService'
 import { activityContribution } from '../../src/renderer/src/contributions/activity'
+import { QueryStoreService } from '../../src/renderer/src/query-store/QueryStoreService'
+import { queryStoreContribution } from '../../src/renderer/src/contributions/query-store'
 import { DeadlockService } from '../../src/renderer/src/deadlocks/DeadlockService'
 import { deadlocksContribution } from '../../src/renderer/src/contributions/deadlocks'
 import { searchContribution } from '../../src/renderer/src/contributions/search'
@@ -395,6 +397,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     deadlocksList: vi.fn<VariaApi['deadlocksList']>(async () => ({ ok: true, value: { state: 'empty', entries: [], elapsedMs: 1 } })),
     deadlocksGet: vi.fn<VariaApi['deadlocksGet']>(async params => ({ ok: true, value: { state: 'notFound', deadlockId: params.deadlockId, elapsedMs: 1 } })),
     cancelActivity: vi.fn<VariaApi['cancelActivity']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
+    queryStoreQuery: vi.fn<VariaApi['queryStoreQuery']>(async params => ({ ok: true, value: { operation: params.operation, database: params.database, elapsedMs: 1 } })),
+    cancelQueryStore: vi.fn<VariaApi['cancelQueryStore']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
     revealSqlFile: vi.fn<VariaApi['revealSqlFile']>(async () => ({ ok: true, value: undefined })),
     tableColumns: vi.fn<VariaApi['tableColumns']>(async () => ({ ok: true, value: { columns: [{ name: 'Id', dataType: 'int' }, { name: 'CustomerName', dataType: 'nvarchar' }], truncated: false } })),
     explorerChildren: vi.fn<VariaApi['explorerChildren']>(async params => ({ ok: true, value: explorerAnswer(params) })),
@@ -557,7 +561,10 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const page = { hidden: () => false, workspaceHidden: workspace.sqlHidden.hidden, subscribe: workspace.sqlHidden.subscribe }
   const live = { ...fakeLive(), page, pageHidden: page.hidden, workspaceHidden: page.workspaceHidden }
   const ssisPlaces = new SsisPlacesService({ api })
-  const operations = new SsisOperationsService({ api, documents, panes, live, places: ssisPlaces, connections, settings, targetIdOf })
+  const operations = new SsisOperationsService({
+    api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
+    notify: toast => { notifications.notify(toast) }
+  })
   const agentJobs = new AgentJobStatusService({ api, live, connections })
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const starts = createAgentJobStarts({ api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
@@ -593,10 +600,11 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const ssisExplorer = new SsisExplorerStatusService({ connections, live, settings, events, visibility: { get: () => panes.getSnapshot().explorer, subscribe: panes.subscribe } })
   const ssisWatched = new SsisWatchedService({ api, live, connections })
   const ssisExecute = new SsisExecutePackageService({
-    api, documents, files, connections, targetIdOf,
+    dismissNotice: key => notifications.dismissByKey(key),
+    api, documents, files, connections, targetIdOf, targets, workspace,
     notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
-    onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }
+    onOpenMonitor: (connectionId, executionId) => { workspace.switchTo('sql'); operations.openExecution(connectionId, executionId) }
   })
   const objectSearch = new ObjectSearchService({ api, documents, connections, settings, targetIdOf })
   const inputMode = new InputModeService(fakeInputMode())
@@ -708,6 +716,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   // BigQuery's estimate chip: no estimates (the cost service's own tests cover it).
   const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {}, beforeScript: vi.fn(async (_connectionId: string, _estimate: unknown, _signal?: AbortSignal) => ({ run: true })) }
   const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
+  const queryStore = new QueryStoreService({ documents, connections, notifications, files, api })
   const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
   const workbench = {
     retainedPlans,
@@ -790,6 +799,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     help,
     gestures,
     activity,
+    queryStore,
     deadlocks,
     operations,
     jobHistory,
@@ -848,6 +858,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     designerContribution(workbench),
     ssisContribution(workbench),
     activityContribution(workbench),
+    queryStoreContribution(workbench),
     deadlocksContribution(workbench),
     agentContribution(workbench),
     jobCategoryContribution({ commands, explorer, jobActivity: workbench.jobActivity, quickInput: workbench.quickInput, categories: jobCategories }),
@@ -1029,6 +1040,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     restore,
     actionProgress,
     activity,
+    queryStore,
     deadlocks,
     liveViews,
     operations,

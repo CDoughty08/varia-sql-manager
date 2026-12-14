@@ -190,14 +190,16 @@ internal static class SsisChecks
     }
 
     /// <summary>A host whose connections never reach a server: <see cref="Hold"/> keeps opens waiting until released.</summary>
-    internal sealed class FakeHost(int major = 16, bool linux = false, string auth = "integrated", int edition = 3) : ISsisHost
+    internal sealed class FakeHost(int major = 16, bool linux = false, string auth = "integrated", int edition = 3, bool connected = true) : ISsisHost
     {
         public SemaphoreSlim? Hold { get; set; }
         public int Opens;
         /// <summary>Writes' own connections asked for, and the catalog database each named.</summary>
         public int ActionConnections;
         public string? ActionCatalog;
-        public ServerProfile Profile(string connectionId) => new(major, major + ".0.1.1", edition, "sa", false, true, false, ExplorerCatalog.MinBand, linux);
+        public ServerProfile Profile(string connectionId) => connected
+            ? new(major, major + ".0.1.1", edition, "sa", false, true, false, ExplorerCatalog.MinBand, linux)
+            : throw new RequestException("NOT_CONNECTED", "Connect to a SQL Server first.");
         public SqlConnection SsisConnection(string connectionId, string catalogDatabase) => new("Data Source=" + Unreachable.Source + ";Connect Timeout=1;Pooling=false;Encrypt=false;Initial Catalog=" + catalogDatabase);
         public SqlConnection SsisActionConnection(string connectionId, string catalogDatabase)
         {

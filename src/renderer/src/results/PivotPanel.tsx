@@ -9,6 +9,8 @@ import { pivotable, windowedPivotText } from './PivotService'
 import { entryName, entryOf, pivotName, type TabResults } from './ResultsService'
 import { formatCount, resultRows } from './status'
 
+export const pivotPanelWidth = 280
+
 const nameOf = (column: ResultColumn | undefined) => column?.name || '(No column name)'
 
 /**
@@ -59,7 +61,7 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
   const facts = entry ? pivotFacts(resultRows(entry.handle.getSnapshot()), sort?.view?.rows) : ''
   // Busy is the draft's controls only: the foot's live notes (waiting, the backend busy) are announced while it builds.
   const waiting = state.queued === 'place' ? 'Waiting for other pivots and comparisons to finish: four build at once.' : state.queued === 'busy' ? 'The backend is busy, so the pivot is asked again in a moment.' : undefined
-  return <aside className="profile-panel pivot-panel" aria-label="Pivot">
+  return <aside className="profile-panel pivot-panel" style={{ flexBasis: pivotPanelWidth }} aria-label="Pivot">
     <div className="profile-head">
       <span className="profile-title">Pivot</span>
       <span className="profile-facts" title={facts}>{facts}</span>

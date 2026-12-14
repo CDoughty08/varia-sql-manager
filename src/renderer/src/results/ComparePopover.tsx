@@ -1,13 +1,14 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { focusGuard, focusOutput } from '../contributions/output-focus'
+import { focusWindowOf } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { windows } from '../core/windows'
+import { observeResize, windows } from '../core/windows'
 import { trapFocus } from '../trap-focus'
 import type { UnpairedColumn } from './compare-pairing'
-import { isCrossEnginePair, maxPinnedBaselines, type CompareAnchor, type CompareSide, type PinBaselinePicker } from './CompareService'
+import { isCrossEnginePair, maxPinnedBaselines, type CompareAnchor, type ComparePicker, type CompareSide, type PinBaselinePicker } from './CompareService'
 import { comparedNames, comparisonName, distinctName, entryName, entryOf, entrySecondary, numberedName, targetOfEntry, type ResultSetEntry, type TabResults } from './ResultsService'
 import { formatBytes, formatCount, resultRows } from './status'
 
@@ -79,34 +80,47 @@ function unpairedWhy(column: UnpairedColumn, own: CompareSide, other: CompareSid
 /** Fallback store for isolated tests that mount ComparePopover without a resultMemory service. */
 const emptyResultMemory = new SnapshotStore<undefined>(undefined)
 
+/** Both cards follow their anchor as the owning window resizes or a results stack scrolls. */
+function usePopoverMeasure(home: RefObject<HTMLElement | null>, host: HTMLElement | undefined, measure: () => void) {
+  const latest = useRef(measure)
+  useLayoutEffect(() => { latest.current = measure; measure() })
+  useLayoutEffect(() => {
+    if (!host) return
+    const doc = host.ownerDocument, view = doc.defaultView
+    const again = () => latest.current()
+    // Resizing a group can fold or restore the toolbar buttons after the window resize event.
+    const pane = home.current?.closest('[data-output-owner]')
+    const watch = pane && observeResize([pane, ...pane.querySelectorAll('.results-pin-baseline, .results-compare')], again)
+    view?.addEventListener('resize', again)
+    doc.addEventListener('scroll', again, true)
+    return () => { watch?.dispose(); view?.removeEventListener('resize', again); doc.removeEventListener('scroll', again, true) }
+  }, [home, host])
+}
+
 /** Floating zero-shift `.state-chip-popover` for pinning a result Table as a Baseline with an editable label. */
 function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabResults; picker: PinBaselinePicker }) {
   const workbench = useWorkbench()
   const { compare } = workbench
   const state = useServiceSnapshot(compare)
   const home = useRef<HTMLSpanElement>(null), card = useRef<HTMLFormElement>(null), input = useRef<HTMLInputElement>(null)
-  const dismissedRef = useRef(false)
   const [host, setHost] = useState<HTMLElement | undefined>()
   const [place, setPlace] = useState<CSSProperties | undefined>()
   const [label, setLabel] = useState(picker.defaultLabel)
   const [pinning, setPinning] = useState(false)
-  const [error, setError] = useState<string | undefined>(picker.error)
+  const [error, setError] = useState<string | undefined>()
   useLayoutEffect(() => { setHost(home.current?.ownerDocument.body) }, [])
-  useLayoutEffect(() => { setLabel(picker.defaultLabel) }, [picker.entryKey, picker.defaultLabel])
-  useLayoutEffect(() => { setError(picker.error) }, [picker.entryKey, picker.error])
   const entry = entryOf(tab.sets, picker.entryKey)
-  const measure = useRef<() => void>(() => {})
-  measure.current = () => {
+  usePopoverMeasure(home, host, () => {
     const element = home.current, form = card.current
     if (!element || !host) return
     const view = element.ownerDocument.defaultView ?? window
     const { rect, area, button: trigger } = anchorOf(element, picker.anchor, tabId, picker.entryKey, '.results-pin-baseline')
     const next: CSSProperties = { ...placePopover({ anchor: rect, ...area ? { area } : {}, trigger: !!trigger, width: view.innerWidth, height: view.innerHeight, cardWidth: Math.min(340, view.innerWidth - 2 * margin), wanted: form ? form.scrollHeight : 180 }) }
     setPlace(current => current && JSON.stringify(current) === JSON.stringify(next) ? current : next)
-  }
-  useLayoutEffect(() => { measure.current() })
+  })
   useLayoutEffect(() => {
     if (!place) return
+    focusWindowOf(input.current)
     input.current?.focus({ preventScroll: true })
     input.current?.select()
   }, [!!place])
@@ -118,26 +132,24 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
       const at = event.target as Element | null
       if (card.current?.contains(at)) return
       if (at?.closest('.results-pin-baseline') && element.closest('[data-output-owner]')?.contains(at)) return
-      dismissedRef.current = true
-      compare.closePinPicker()
+      compare.closePinPicker(picker)
     }
-    const blur = () => { dismissedRef.current = true; compare.closePinPicker() }
+    const blur = () => compare.closePinPicker(picker)
     doc.addEventListener('pointerdown', press, true)
     view?.addEventListener('blur', blur)
     return () => { doc.removeEventListener('pointerdown', press, true); view?.removeEventListener('blur', blur) }
-  }, [compare])
+  }, [compare, picker])
   useEffect(() => {
     if (!host) return
-    const adoption = windows.onDidAdopt(() => { if (home.current?.ownerDocument.body !== host) { dismissedRef.current = true; compare.closePinPicker() } })
+    const adoption = windows.onDidAdopt(() => { if (home.current?.ownerDocument.body !== host) compare.closePinPicker(picker) })
     return () => adoption.dispose()
-  }, [compare, host])
+  }, [compare, host, picker])
 
   const leave = (event: FocusEvent<HTMLFormElement>) => {
     const to = event.relatedTarget as Element | null
     if (!to || event.currentTarget.contains(to) || to.closest('[role="dialog"]')) return
     if (to.closest('.results-pin-baseline') && home.current?.closest('[data-output-owner]')?.contains(to)) return
-    dismissedRef.current = true
-    compare.closePinPicker()
+    compare.closePinPicker(picker)
   }
 
   const restoreAnchorFocus = (owner: Document | undefined, trigger: HTMLElement | undefined) => {
@@ -149,10 +161,11 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
   }
 
   const dismiss = () => {
-    dismissedRef.current = true
+    if (compare.getSnapshot().pinPicker !== picker) return
     const element = home.current
-    const trigger = element ? anchorOf(element, picker.anchor, tabId, picker.entryKey, '.results-pin-baseline').button : undefined
-    compare.closePinPicker()
+    const trigger = element && workbench.output.onScreen(tabId, 'results')
+      ? anchorOf(element, picker.anchor, tabId, picker.entryKey, '.results-pin-baseline').button : undefined
+    compare.closePinPicker(picker)
     restoreAnchorFocus(element?.ownerDocument, trigger)
   }
 
@@ -160,29 +173,27 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
     if (pinning) return
     const trimmed = label.trim()
     if (!trimmed) { setError('Enter a name for this baseline.'); return }
-    const element = home.current, form = card.current, owner = element?.ownerDocument
-    const pane = element?.closest<HTMLElement>('[data-output-owner]') ?? element?.parentElement
-    const trigger = element ? anchorOf(element, picker.anchor, tabId, picker.entryKey, '.results-pin-baseline').button : undefined
-    dismissedRef.current = false
     setPinning(true)
     setError(undefined)
     const outcome = await compare.pinBaseline(tabId, picker.entryKey, trimmed)
+    if (compare.getSnapshot().pinPicker !== picker || !home.current?.isConnected || home.current.ownerDocument.body !== host) {
+      if (!('error' in outcome)) return
+      const message = `Could not pin baseline “${trimmed}”. ${outcome.error}`
+      // A notice in hidden Results can expire unseen, and the tab may already show another run.
+      const source = workbench.results.currentEntry(tabId, picker.entryKey)
+      if (source && source.handle === entry?.handle && workbench.output.onScreen(tabId, 'results')) workbench.results.notify(tabId, message)
+      else workbench.notifications.notify({ severity: 'error', message })
+      return
+    }
     if ('error' in outcome) {
-      if (!home.current) return
       setPinning(false)
       setError(outcome.error)
       return
     }
-    if (home.current) {
-      setPinning(false)
-      dismiss()
-      return
-    }
-    if (!dismissedRef.current && pane?.isConnected) {
-      const at = owner?.activeElement
-      const lost = !at || at === owner.body || !at.isConnected || !!form?.contains(at)
-      if (lost) restoreAnchorFocus(owner, trigger)
-    }
+    // Tabbing within this form or returning to it from the palette still leaves us responsible for focus.
+    const owner = home.current.ownerDocument, at = owner.activeElement
+    if (at?.isConnected && at !== owner.body && !card.current?.contains(at)) compare.closePinPicker(picker)
+    else dismiss()
   }
 
   const snap = entry?.handle.getSnapshot()
@@ -201,7 +212,7 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
       <div className="pin-baseline-body">
         <label className="pin-baseline-field">
           <span>Baseline name</span>
-          <input ref={input} type="text" className="pin-baseline-input" maxLength={128} value={label} placeholder="Baseline name…"
+          <input ref={input} type="text" className="pin-baseline-input" maxLength={128} value={label} readOnly={pinning} placeholder="Baseline name…"
             spellCheck={false} autoComplete="off" onChange={event => { setLabel(event.target.value); if (error) setError(undefined) }} />
         </label>
         <p className="pin-baseline-meta">
@@ -213,7 +224,7 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
       <div className="compare-foot">
         <span className="compare-gap" />
         <button type="button" onClick={dismiss}>Cancel</button>
-        <button type="submit" className="primary" disabled={pinning || !label.trim()}>
+        <button type="submit" className="primary" disabled={!label.trim()} aria-disabled={pinning || undefined}>
           {pinning ? <><Icon name="loading" spin /> Pinning…</> : <><Icon name="pin" /> Pin Baseline</>}
         </button>
       </div>
@@ -236,13 +247,38 @@ const drawn = new Map<string, number>()
  * comparison takes the focus; while the comparison runs it stays, offering Cancel, and says a failure.
  */
 export default function ComparePopover({ tabId, tab }: { tabId: string; tab: TabResults }) {
+  const { compare } = useWorkbench()
+  const { pickers, pinPicker } = useServiceSnapshot(compare)
+  const picker = pickers[tabId]
+  // Gone while its picker is open (its pane hidden, another document shown): the picker closes too, so it does not come
+  // back, taking the focus, when the view does.
+  useEffect(() => {
+    drawn.set(tabId, (drawn.get(tabId) ?? 0) + 1)
+    return () => {
+      const left = (drawn.get(tabId) ?? 1) - 1
+      if (left > 0) drawn.set(tabId, left)
+      else drawn.delete(tabId)
+      queueMicrotask(() => {
+        if (!drawn.has(tabId)) {
+          compare.close(tabId)
+          if (compare.getSnapshot().pinPicker?.tabId === tabId) compare.closePinPicker()
+        }
+      })
+    }
+  }, [compare, tabId])
+
+  if (picker) return <CompareResultsPopover key={picker.id} tabId={tabId} tab={tab} picker={picker} />
+  return pinPicker?.tabId === tabId ? <PinBaselinePopover key={pinPicker.id} tabId={tabId} tab={tab} picker={pinPicker} /> : null
+}
+
+function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: TabResults; picker: ComparePicker }) {
   const workbench = useWorkbench()
   const { compare, results, resultMemory } = workbench
-  const state = useServiceSnapshot(compare)
   const allTabs = useServiceSnapshot(results)
   useServiceSnapshot(resultMemory ?? emptyResultMemory)
   const ids = useId()
   const home = useRef<HTMLSpanElement>(null), card = useRef<HTMLFormElement>(null), button = useRef<HTMLButtonElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
   const [place, setPlace] = useState<CSSProperties | undefined>()
   const [filter, setFilter] = useState('')
   const [renamingId, setRenamingId] = useState<number | null>(null)
@@ -254,9 +290,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
   // The window it opens in: the one its results are drawn in (the main window, or a popout's).
   const [host, setHost] = useState<HTMLElement | undefined>()
   useLayoutEffect(() => { setHost(home.current?.ownerDocument.body) }, [])
-  const picker = state.pickers[tabId]
-  const pinPicker = state.pinPicker?.tabId === tabId ? state.pinPicker : undefined
-  const active = picker ? entryOf(tab.sets, picker.active) : undefined
+  const active = entryOf(tab.sets, picker.active)
   // With its number when another result of the run has its name, so the heading says which of them is compared.
   const name = active ? distinctName(active, tab.sets) : ''
   const targets = active ? compare.targetsOf(tabId, active.key) : []
@@ -284,82 +318,52 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
     : remoteOtherTabs
   const shownCount = shownTargets.length + shownBaselines.length + shownOtherTabs.length + shownRemoteOtherTabs.length
   const sides = compare.sidesOf(tabId)
-  const running = !!sides && !!picker && compare.isRunning(tabId, sides.oldSide.id, sides.newSide.id)
-  const shown = sides && picker ? compare.existing(tabId, sides.oldSide.id, sides.newSide.id) : undefined
+  const running = !!sides && compare.isRunning(tabId, sides.oldSide.id, sides.newSide.id)
+  const shown = sides ? compare.existing(tabId, sides.oldSide.id, sides.newSide.id) : undefined
   // Show It on the run's comparison of the pair applies Exact text (D13): Update when that would change it.
-  const update = !!shown && !!picker && compare.stateOf(tabId, shown)?.exact !== picker.exact
+  const update = !!shown && compare.stateOf(tabId, shown)?.exact !== picker.exact
   const crossEngine = !!sides && (sides.crossEngine ?? (sides.oldSide.kind === 'sameTab' && sides.newSide.kind === 'sameTab' && isCrossEnginePair(tab, sides.old, sides.neu)))
   const canPinActive = !!active && compare.canPinBaseline(tabId, active.key).ok
 
   // Placed under its anchor when it fits, else above it; clamped to the window, scrolling inside when short. Measured
   // after every render (any of its content can change its height; an unchanged place is not set again) and on resize and
   // scroll.
-  const measure = useRef<() => void>(() => {})
-  measure.current = () => {
+  usePopoverMeasure(home, host, () => {
     const element = home.current, form = card.current
-    if (!element || !picker || !host) return
+    if (!element || !host) return
     const view = element.ownerDocument.defaultView ?? window
     const { rect, area, button: trigger } = anchorOf(element, picker.anchor, tabId, picker.active)
     const next: CSSProperties = { ...placePopover({ anchor: rect, ...area ? { area } : {}, trigger: !!trigger, width: view.innerWidth, height: view.innerHeight, cardWidth: Math.min(width, view.innerWidth - 2 * margin), wanted: form ? naturalHeight(form) : 0 }) }
     setPlace(current => current && JSON.stringify(current) === JSON.stringify(next) ? current : next)
-  }
-  useLayoutEffect(() => { measure.current() })
-  useLayoutEffect(() => {
-    const element = home.current
-    if (!element || !picker || !host) return
-    const view = element.ownerDocument.defaultView ?? window
-    const again = () => measure.current()
-    view.addEventListener('resize', again)
-    element.ownerDocument.addEventListener('scroll', again, true)
-    return () => { view.removeEventListener('resize', again); element.ownerDocument.removeEventListener('scroll', again, true) }
-  }, [host, !!picker])
+  })
 
-  // Closed, it is placed afresh (and takes the focus again) when it next opens.
-  useLayoutEffect(() => { if (!picker) setPlace(undefined) }, [!!picker])
-  useLayoutEffect(() => { setFilter(''); setRenamingId(null); setStatusError(undefined) }, [!!picker, picker?.active])
   // The focus goes in once it is placed, and again when it opens on another Table: to the picked target when there is a
-  // list, else to Compare.
+  // list, else to Compare. When the only peers are windowed, focus Load or Close.
   const placed = !!place
   useLayoutEffect(() => {
     if (!placed) return
     const form = card.current
-    const into = form?.querySelector<HTMLInputElement>('input[type="radio"]:checked') ?? form?.querySelector<HTMLInputElement>('input[type="radio"]') ?? button.current
+    const into = form?.querySelector<HTMLInputElement>('input[type="radio"]:checked') ?? form?.querySelector<HTMLInputElement>('input[type="radio"]')
+      ?? (button.current?.disabled ? form?.querySelector<HTMLButtonElement>('.compare-load-remote:not(:disabled)') ?? closeButton.current : button.current)
     // Opened from another window (the palette in the main window over a popped-out query): that window comes forward,
     // else the keys would stay where they were and the popover could not be reached or dismissed by keyboard.
     const doc = form?.ownerDocument
     if (doc && !doc.hasFocus()) doc.defaultView?.focus()
     into?.focus({ preventScroll: true })
-  }, [placed, picker?.active, picker?.anchor])
+  }, [placed])
 
   // Its pane moving to another window (popping out, docking back) closes it: its listeners and anchor are in the old one.
   useEffect(() => {
-    if (!picker || !host) return
+    if (!host) return
     const adoption = windows.onDidAdopt(() => { if (home.current?.ownerDocument.body !== host) compare.close(tabId) })
     return () => adoption.dispose()
-  }, [compare, tabId, !!picker, host])
-
-  // Gone while its picker is open (its pane hidden, another document shown): the picker closes too, so it does not come
-  // back, taking the focus, when the view does.
-  useEffect(() => {
-    drawn.set(tabId, (drawn.get(tabId) ?? 0) + 1)
-    return () => {
-      const left = (drawn.get(tabId) ?? 1) - 1
-      if (left > 0) drawn.set(tabId, left)
-      else drawn.delete(tabId)
-      queueMicrotask(() => {
-        if (!drawn.has(tabId)) {
-          compare.close(tabId)
-          if (compare.getSnapshot().pinPicker?.tabId === tabId) compare.closePinPicker()
-        }
-      })
-    }
-  }, [compare, tabId])
+  }, [compare, tabId, host])
 
   // A press outside closes it, leaving the focus where the press put it, as does the window losing the focus; the
   // toolbar's Compare closes it itself.
   useEffect(() => {
     const element = home.current
-    if (!element || !picker) return
+    if (!element) return
     const doc = element.ownerDocument
     const press = (event: PointerEvent) => {
       const at = event.target as Element | null
@@ -374,9 +378,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
     doc.addEventListener('pointerdown', press, true)
     view?.addEventListener('blur', blur)
     return () => { doc.removeEventListener('pointerdown', press, true); view?.removeEventListener('blur', blur) }
-  }, [compare, tabId, !!picker])
-
-  if (!picker) return pinPicker ? <PinBaselinePopover tabId={tabId} tab={tab} picker={pinPicker} /> : null
+  }, [compare, tabId])
 
   /** The focus moving out by key (F6, F8, a shortcut to another view) closes it, as a press outside does. Not a move into
    *  another dialog (the command palette, a modal), which gives the focus back; not the toolbar's Compare, a toggle that
@@ -496,7 +498,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
         <span className="compare-head-actions">
           {canPinActive && active && <button type="button" className="icon-button" aria-label="Pin as baseline" title="Pin as Baseline… (keep snapshot for cross-tab comparison)"
             onClick={() => compare.openPinPicker(tabId, active.key, picker.anchor)}><Icon name="pin" /></button>}
-          <button type="button" className="icon-button" aria-label="Close Compare" title="Close (Escape)" onClick={dismiss}><Icon name="close" /></button>
+          <button ref={closeButton} type="button" className="icon-button" aria-label="Close Compare" title="Close (Escape)" onClick={dismiss}><Icon name="close" /></button>
         </span>
       </div>
       <div className="compare-body">
@@ -595,15 +597,16 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
                 const busy = loadingRemote === target.id || !!allTabs[target.tabId]?.loads?.has(target.entry.key)
                 const expired = typeof results.isExpired === 'function' && results.isExpired(target.tabId, target.entry.key)
                 const needsRoom = !expired && typeof results.loadNeedsRoom === 'function' && results.loadNeedsRoom(target.tabId, target.entry.key)
-                return <div key={target.id} className="compare-target compare-target-remote" aria-disabled="true">
+                return <div key={target.id} className="compare-target compare-target-remote">
                   <span className="compare-target-body">
                     <span className="compare-target-name" title={`${cleanTab} · ${entryName(target.entry)}`}>{cleanTab} · {entryName(target.entry)}</span>
                     <span className="compare-target-meta">
                       <span className="compare-chip">{expired ? 'Expired in BigQuery' : needsRoom ? 'Exceeds free memory' : 'Windowed BigQuery'}</span>
                       <button type="button" className="compare-load-remote" disabled={busy || expired || needsRoom}
                         title={expired ? 'BigQuery no longer keeps this result. Re-run its query in that tab.' : needsRoom ? 'Projected size exceeds free result memory. Close other results first.' : undefined}
-                        onClick={() => {
+                        onClick={event => {
                           if (typeof results.loadIntoMemory !== 'function' || expired || needsRoom) return
+                          if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) closeButton.current?.focus({ preventScroll: true })
                           setStatusError(undefined)
                           setLoadingRemote(target.id)
                           void results.loadIntoMemory(target.tabId, target.entry.key, { returnFailure: true }).then(refused => {
@@ -657,6 +660,5 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
         </button>
       </div>
     </form>, host)}
-    {pinPicker && <PinBaselinePopover tabId={tabId} tab={tab} picker={pinPicker} />}
   </>
 }

@@ -835,7 +835,7 @@ internal sealed record ActionArgs(string Action, string ConnectionId, string Req
     AgentPropertiesChangesDto? AgentProperties = null, AgentHistoryPurgeDto? AgentPurge = null, AgentHistoryDeleteDto? AgentHistory = null, AgentJobSaveDto? AgentJob = null,
     AgentAlertSaveDto? AgentAlert = null, AgentOperatorSaveDto? AgentOperator = null, AgentRecommendedDto? AgentRecommended = null, int? AgentObjectId = null, string? ReassignTo = null,
     AgentScheduleSaveDto? AgentSchedule = null, AgentProxySaveDto? AgentProxy = null, CredentialSaveDto? Credential = null, int? ProxyId = null,
-    string? JobOwner = null, string? JobCategory = null);
+    string? JobOwner = null, string? JobCategory = null, long? QueryId = null, long? PlanId = null);
 /// <summary>The alert document's Save (AG-7, src/shared/actions/agent-alert.ts AgentAlertSave): an existing alert's changed arguments, New Alert's every one
 /// it sets. NewOperators are created first and Notifications applied last, each one msdb call.</summary>
 internal sealed record AgentAlertSaveDto(string? Name = null, bool? Enabled = null, int? MessageId = null, int? Severity = null, string? Database = null, string? Keyword = null,
@@ -1465,6 +1465,7 @@ internal sealed record SsisCloneVariableDto(string Name, string DataType, bool S
         return true;
     }
 }
+internal sealed record SsisExpectedExecution(string Folder, string Project, string Package);
 /// <summary>ssis.execute's action (src/shared/ssis/schema.ts SsisAction): the verb and its own members, null for other verbs'.
 /// SsisActionService.Validate refuses a member its verb does not take.
 /// Sensitive fields (Password, Value, PropertyValue, Parameters, PropertyOverrides, Variables) are never printed.</summary>
@@ -1475,7 +1476,8 @@ internal sealed record SsisActionDto(string Verb, long? OperationId = null, stri
     List<SsisExecuteParameterDto>? Parameters = null, List<SsisPropertyOverrideDto>? PropertyOverrides = null,
     string? Description = null, string? VariableName = null, string? DataType = null, bool? Sensitive = null, string? Value = null,
     string? PropertyName = null, string? PropertyValue = null, string? TargetFolder = null, string? TargetEnvironment = null,
-    List<SsisCloneVariableDto>? Variables = null, int? ObjectType = null, string? ParameterName = null, string? ValueType = null)
+    List<SsisCloneVariableDto>? Variables = null, int? ObjectType = null, string? ParameterName = null, string? ValueType = null,
+    SsisExpectedExecution? ExpectedExecution = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -1491,15 +1493,27 @@ internal sealed record SsisActionDto(string Verb, long? OperationId = null, stri
 }
 /// <summary>ssis.execute: Revision is a describe's, only for a verb that takes one.</summary>
 internal sealed record SsisExecuteArgs(string ConnectionId, string RequestId, SsisActionDto Action, string? Revision = null);
-/// <summary>The steps the write ran, in order (none when it was refused first), optional ExecutionId for executePackage, or Error.</summary>
-internal sealed record SsisExecuteResult(List<ActionStepDto> Steps, long ElapsedMs, SsisError? Error = null, long? ExecutionId = null);
+/// <summary>Evidence from executePackage's call to catalog.start_execution, independent of which optional steps ran.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<SsisStartDisposition>))]
+internal enum SsisStartDisposition
+{
+    [JsonStringEnumMemberName("notStarted")] NotStarted,
+    [JsonStringEnumMemberName("started")] Started,
+    [JsonStringEnumMemberName("unknown")] Unknown
+}
+/// <summary>The steps the write ran, in order (none when it was refused first). Only executePackage supplies StartDisposition and a known ExecutionId.</summary>
+internal sealed record SsisExecuteResult(List<ActionStepDto> Steps, long ElapsedMs, SsisError? Error = null, long? ExecutionId = null,
+    SsisStartDisposition? StartDisposition = null, bool? StartSettled = null);
 /// <summary>ssis.catalogSetup (src/shared/ssis/schema.ts): what Create Catalog's dialog reads.</summary>
 internal sealed record SsisCatalogSetupArgs(string ConnectionId, string RequestId);
 /// <summary>What Create Catalog will do on the server: SsisCatalogSetup in src/shared/ssis/schema.ts.</summary>
 internal sealed record SsisCatalogSetupDto(string Catalog, bool ClrEnabled, bool StartupDefault, string BackupFile, string DataFile, string LogFile);
 internal sealed record SsisCatalogSetupResult(SsisCatalogSetupDto? Setup, long ElapsedMs, SsisError? Error = null);
-/// <summary>ssis.execution (src/shared/ssis/schema.ts SsisExecutionRequest): one execution's run page; Types null keeps every type, Source null every task. SummaryOnly omits messages, run history and usual-duration medians for lean compare/Studio reads.</summary>
-internal sealed record SsisExecutionArgs(string ConnectionId, string RequestId, long ExecutionId, List<int>? Types = null, string? Source = null, bool? SummaryOnly = null);
+/// <summary>ssis.execution (src/shared/ssis/schema.ts SsisExecutionRequest) reads a run page with optional message filters.
+/// SummaryOnly omits messages, run history and usual-duration medians for compare and Studio. VerifyStart reads only the committed overview.
+/// These two modes are mutually exclusive and neither accepts message filters.</summary>
+internal sealed record SsisExecutionArgs(string ConnectionId, string RequestId, long ExecutionId, List<int>? Types = null, string? Source = null,
+    bool? SummaryOnly = null, bool VerifyStart = false);
 /// <summary>SsisExecutionOverview in src/shared/ssis/schema.ts.</summary>
 internal sealed record SsisExecutionOverviewDto(long Id, string Folder, string Project, string Package, string? EnvironmentFolder, string? Environment, string ExecutedAs, string Caller,
     bool Use32bit, int Status, string? Created, string? Started, string? Ended, string? StoppedBy, string? Server, string? Machine, string Now);
@@ -1517,7 +1531,7 @@ internal sealed record SsisPackageRunDto(long Id, int Status, string? Created, s
 internal sealed record SsisExecutionModel(SsisExecutionOverviewDto Overview, List<SsisMessageCountDto> Counts, List<int>? Types, string? Source, List<SsisExecutionMessageDto> Messages, bool Truncated,
     List<SsisExecutionTaskDto> Tasks, bool TasksTruncated, List<SsisExecutionParameterDto> Parameters, List<SsisPackageRunDto> Runs, long? Newer, SsisExecutionMessageDto? FirstError = null,
     List<SsisExecutionDataFlowDto>? DataFlows = null);
-internal sealed record SsisExecutionResult(SsisExecutionModel? Model, long ElapsedMs, SsisError? Error = null);
+internal sealed record SsisExecutionResult(SsisExecutionModel? Model, long ElapsedMs, SsisError? Error = null, SsisExecutionOverviewDto? Verification = null);
 /// <summary>ssis.packageRuns (src/shared/ssis/schema.ts SsisPackageRunsRequest): one package's newest runs.</summary>
 internal sealed record SsisPackageRunsArgs(string ConnectionId, string RequestId, string Folder, string Project, string Package);
 internal sealed record SsisPackageRunsModel(string Folder, string Project, string Package, List<SsisPackageRunDto> Runs, bool Truncated, string Now);
@@ -1590,6 +1604,34 @@ internal sealed record DeadlocksListResult(string State, List<DeadlockListEntryD
     bool? Truncated = null, bool? RingBufferTruncated = null, bool? CoverageLost = null, string? Note = null, ActivityError? Error = null);
 internal sealed record DeadlocksGetResult(string State, string DeadlockId, long ElapsedMs, string? TimestampUtc = null, string? Source = null,
     string? Xml = null, long? XmlBytes = null, DeadlockGraphDto? Graph = null, string? Note = null, ActivityError? Error = null);
+
+/// <summary>queryStore.query (src/shared/query-store/schema.ts): DB-scoped parameterized Query Store read requests.</summary>
+internal sealed record QueryStoreQueryArgs(string ConnectionId, string RequestId, string Database, string Operation,
+    string? View = null, string? Window = null, string? Metric = null, string? Statistic = null, int? Top = null,
+    long? QueryId = null, long? PlanId = null, string? SearchText = null);
+internal sealed record QueryStoreError(string Code, string Message, bool Retryable);
+internal sealed record QueryStoreOptionsDto(int ActualState, string ActualStateDesc, int DesiredState, string DesiredStateDesc,
+    int ReadonlyReason, long CurrentStorageSizeMb, long MaxStorageSizeMb, long FlushIntervalSeconds, long IntervalLengthMinutes,
+    long StaleQueryThresholdDays, long MaxPlansPerQuery, string QueryCaptureModeDesc, string SizeBasedCleanupModeDesc,
+    string? WaitStatsCaptureModeDesc = null);
+internal sealed record QueryStoreCapabilitiesDto(bool SupportsWaitStats, bool CanRead, bool CanWrite, string? WriteBlockedReason = null);
+internal sealed record QueryStoreSummaryDto(long TotalQueries, long TotalPlans, long ForcedPlans, long FailedForcedPlans);
+internal sealed record QueryStoreRankedRowDto(long QueryId, int ObjectId, string? ObjectName, string SqlPreview, long Executions,
+    double MetricValue, double? RecentMetricValue, double? HistoryMetricValue, double? RegressionDelta, int PlanCount,
+    bool HasForcedPlan, bool HasForceFailure, string? LastExecutionTime);
+internal sealed record QueryStorePlanDto(long PlanId, long QueryId, bool IsForcedPlan, int ForceFailureCount,
+    string? LastForceFailureReasonDesc, bool IsTrivialPlan, bool IsParallelPlan, int CompatibilityLevel, string? EngineVersion,
+    long CountCompiles, string? LastExecutionTime, long Executions, double MetricValue, double AvgDurationMs, double AvgCpuMs,
+    double AvgLogicalReads, double? AvgWaitTimeMs = null);
+internal sealed record QueryStoreIntervalPointDto(long IntervalId, string StartTime, string EndTime, long PlanId, long Executions,
+    double MetricValue, double AvgDurationMs, double AvgCpuMs, double AvgLogicalReads, double? AvgWaitTimeMs = null);
+internal sealed record QueryStoreDetailDto(long QueryId, int ObjectId, string? ObjectName, string SqlText, bool? SqlTruncated,
+    List<QueryStorePlanDto> Plans, List<QueryStoreIntervalPointDto> Intervals, bool? IntervalsTruncated = null, bool? PlansTruncated = null);
+internal sealed record QueryStorePlanXmlDto(long QueryId, long PlanId, string PlanXml, long XmlBytes);
+internal sealed record QueryStoreQueryResult(string Operation, string Database, long ElapsedMs,
+    QueryStoreOptionsDto? Options = null, QueryStoreCapabilitiesDto? Capabilities = null, QueryStoreSummaryDto? Summary = null,
+    List<QueryStoreRankedRowDto>? Rows = null, bool? Truncated = null, QueryStoreDetailDto? Detail = null,
+    QueryStorePlanXmlDto? Plan = null, QueryStoreError? Error = null);
 
 /// <summary>What the Connect dialog shows under a failed connection: SQL Server's error number, state and class (level), and
 /// the server that answered, plus <c>Reason</c> "certificate" when the server's TLS certificate was not trusted (the dialog

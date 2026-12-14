@@ -505,6 +505,13 @@ const explorerRows = {
   databaseSnapshots: () => [explorerObject({ kind: 'database', name: 'AppData_Snapshot' }, 'AppData_Snapshot', { subtype: 'snapshot', icon: 'device-camera', hasChildren: true })],
   databases: () => [explorerObject({ kind: 'database', name: 'AppData' }, 'AppData', { hasChildren: true })],
   tables: owner => [explorerObject({ kind: 'table', database: owner.name, schema: 'dbo', name: 'Orders' }, 'dbo.Orders', { hasChildren: true, created: '2024-05-01T09:30:00' })],
+  queryStore: owner => [
+    explorerObject({ kind: 'queryStoreView', database: owner.name, name: 'regressed' }, 'Regressed Queries', { icon: 'graph', detail: 'Queries whose performance regressed over the time window' }),
+    explorerObject({ kind: 'queryStoreView', database: owner.name, name: 'topResource' }, 'Top Resource Consuming Queries', { icon: 'layers', detail: 'Queries with the highest resource consumption' }),
+    explorerObject({ kind: 'queryStoreView', database: owner.name, name: 'tracked' }, 'Tracked Queries', { icon: 'milestone', detail: 'Inspect specific queries by query_id or SQL text' }),
+    explorerObject({ kind: 'queryStoreView', database: owner.name, name: 'forcedPlans' }, 'Queries With Forced Plans', { icon: 'pass', detail: 'Queries with forced execution plans in Query Store' }),
+    explorerObject({ kind: 'queryStoreView', database: owner.name, name: 'overview' }, 'Query Store Overview', { icon: 'history', detail: 'Configuration, storage usage, and summary metrics' })
+  ],
   columns: owner => [
     explorerObject({ kind: 'column', database: owner.database, parent: { kind: owner.kind, schema: owner.schema, name: owner.name }, name: 'Id' }, 'Id', { sublabel: '(PK, int, not null)', icon: 'key' }),
     explorerObject({ kind: 'column', database: owner.database, parent: { kind: owner.kind, schema: owner.schema, name: owner.name }, name: 'CustomerName' }, 'CustomerName', { sublabel: '(nvarchar(100), null)' })
@@ -590,7 +597,7 @@ function explorerObject(object, label, fields = {}) { return { ref: { type: 'obj
 async function explorerChildren({ node, subtype, filter }) {
   const owner = node.type === 'object' ? node.object : node.owner
   const statics = staticChildren(node.type === 'object' ? { kind: node.object.kind, subtype } : { folder: node.folder }, explorerProfile)
-    .map(folder => ({ ref: { type: 'folder', owner, folder }, label: folderSpecs[folder].label, icon: 'folder', hasChildren: true }))
+    .map(folder => ({ ref: { type: 'folder', owner, folder }, label: folderSpecs[folder].label, icon: 'folder', hasChildren: true, ...folder === 'queryStore' ? { sublabel: 'Enabled' } : {} }))
   if (node.type === 'folder' && node.folder === 'audits' && !await controlled(join('allow', 'audits'))) {
     return { nodes: statics, elapsedMs: 1, error: { code: 'PERMISSION_DENIED', message: 'You do not have permission to view Audits.', retryable: true } }
   }
@@ -1632,6 +1639,58 @@ function activitySessionPlan(params) {
     requestId: params.sqlRequestId ?? 0, database: row.database, xmlBytes: Buffer.byteLength(xml, 'utf8')
   }
 }
+function queryStoreFixture(params) {
+  const db = params.database || 'AppData'
+  if (params.operation === 'overview') {
+    return {
+      operation: 'overview', database: db, elapsedMs: 9,
+      options: {
+        actualState: 2, actualStateDesc: 'READ_WRITE', desiredState: 2, desiredStateDesc: 'READ_WRITE',
+        readonlyReason: 0, currentStorageSizeMb: 64, maxStorageSizeMb: 1000, flushIntervalSeconds: 900,
+        intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200,
+        queryCaptureModeDesc: 'AUTO', sizeBasedCleanupModeDesc: 'AUTO', waitStatsCaptureModeDesc: 'ON'
+      },
+      capabilities: { supportsWaitStats: true, canRead: true, canWrite: true },
+      summary: { totalQueries: 318, totalPlans: 486, forcedPlans: 3, failedForcedPlans: 0 }
+    }
+  }
+  if (params.operation === 'ranked') {
+    const rows = [
+      { queryId: 42, objectId: 101, objectName: 'dbo.usp_GetCustomerOrders', sqlPreview: 'SELECT c.CustomerId, SUM(o.Amount) AS TotalAmount FROM dbo.Orders o JOIN dbo.Customers c ON c.Id = o.CustomerId WHERE o.Status = @Status GROUP BY c.CustomerId', executions: 4820, metricValue: 248.4, recentMetricValue: 248.4, historyMetricValue: 34.2, regressionDelta: 214.2, planCount: 2, hasForcedPlan: true, hasForceFailure: false, lastExecutionTime: '2026-12-13T18:15:00.000Z' },
+      { queryId: 108, objectId: 204, objectName: 'dbo.usp_ReconcileInvoices', sqlPreview: 'SELECT i.InvoiceId, i.Amount, p.PaidDate FROM dbo.Invoices i LEFT JOIN dbo.Payments p ON p.InvoiceId = i.InvoiceId WHERE i.CreatedAt >= @Since', executions: 1290, metricValue: 162.8, recentMetricValue: 162.8, historyMetricValue: 48.5, regressionDelta: 114.3, planCount: 3, hasForcedPlan: false, hasForceFailure: false, lastExecutionTime: '2026-12-13T18:12:00.000Z' },
+      { queryId: 215, objectId: 0, sqlPreview: 'SELECT TOP (500) AuditId, EventType, Payload FROM dbo.AuditTrail WHERE TenantId = @p0 ORDER BY CreatedUtc DESC', executions: 9410, metricValue: 88.6, recentMetricValue: 88.6, historyMetricValue: 19.4, regressionDelta: 69.2, planCount: 2, hasForcedPlan: false, hasForceFailure: false, lastExecutionTime: '2026-12-13T18:14:00.000Z' },
+      { queryId: 309, objectId: 312, objectName: 'dbo.usp_RefreshInventory', sqlPreview: 'UPDATE dbo.Inventory SET ReservedQty = ReservedQty + @Qty WHERE WarehouseId = @WarehouseId AND SkuId = @SkuId', executions: 640, metricValue: 54.1, recentMetricValue: 54.1, historyMetricValue: 12.8, regressionDelta: 41.3, planCount: 2, hasForcedPlan: true, hasForceFailure: false, lastExecutionTime: '2026-12-13T18:10:00.000Z' }
+    ]
+    const filtered = params.view === 'forcedPlans' ? rows.filter(r => r.hasForcedPlan) : rows
+    return { operation: 'ranked', database: db, elapsedMs: 14, rows: filtered }
+  }
+  if (params.operation === 'detail') {
+    const qid = params.queryId ?? 42
+    const now = Date.parse('2026-12-13T18:15:00.000Z')
+    const intervals = [
+      { intervalId: 1, startTime: new Date(now - 55 * 60_000).toISOString(), endTime: new Date(now - 50 * 60_000).toISOString(), planId: 107, executions: 610, metricValue: 32.4, avgDurationMs: 32.4, avgCpuMs: 14.1, avgLogicalReads: 410, avgWaitTimeMs: 4.2 },
+      { intervalId: 2, startTime: new Date(now - 45 * 60_000).toISOString(), endTime: new Date(now - 40 * 60_000).toISOString(), planId: 107, executions: 640, metricValue: 35.1, avgDurationMs: 35.1, avgCpuMs: 15.2, avgLogicalReads: 430, avgWaitTimeMs: 4.8 },
+      { intervalId: 3, startTime: new Date(now - 35 * 60_000).toISOString(), endTime: new Date(now - 30 * 60_000).toISOString(), planId: 107, executions: 590, metricValue: 34.8, avgDurationMs: 34.8, avgCpuMs: 14.9, avgLogicalReads: 425, avgWaitTimeMs: 4.5 },
+      { intervalId: 4, startTime: new Date(now - 25 * 60_000).toISOString(), endTime: new Date(now - 20 * 60_000).toISOString(), planId: 112, executions: 920, metricValue: 218.6, avgDurationMs: 218.6, avgCpuMs: 96.4, avgLogicalReads: 9240, avgWaitTimeMs: 36.1 },
+      { intervalId: 5, startTime: new Date(now - 15 * 60_000).toISOString(), endTime: new Date(now - 10 * 60_000).toISOString(), planId: 112, executions: 1040, metricValue: 264.2, avgDurationMs: 264.2, avgCpuMs: 118.2, avgLogicalReads: 10420, avgWaitTimeMs: 45.4 },
+      { intervalId: 6, startTime: new Date(now - 5 * 60_000).toISOString(), endTime: new Date(now).toISOString(), planId: 112, executions: 1020, metricValue: 248.4, avgDurationMs: 248.4, avgCpuMs: 110.5, avgLogicalReads: 9880, avgWaitTimeMs: 41.2 }
+    ]
+    return {
+      operation: 'detail', database: db, elapsedMs: 11,
+      detail: {
+        queryId: qid, objectId: 101, objectName: 'dbo.usp_GetCustomerOrders',
+        sqlText: 'SELECT c.CustomerId, SUM(o.Amount) AS TotalAmount\nFROM dbo.Orders AS o\nJOIN dbo.Customers AS c ON c.Id = o.CustomerId\nWHERE o.Status = @Status\nGROUP BY c.CustomerId;',
+        plans: [
+          { planId: 107, queryId: qid, isForcedPlan: true, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, engineVersion: '16.0.4150.1', countCompiles: 4, lastExecutionTime: new Date(now - 30 * 60_000).toISOString(), executions: 1840, metricValue: 34.2, avgDurationMs: 34.2, avgCpuMs: 14.7, avgLogicalReads: 422, avgWaitTimeMs: 4.5 },
+          { planId: 112, queryId: qid, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: true, compatibilityLevel: 160, engineVersion: '16.0.4150.1', countCompiles: 2, lastExecutionTime: new Date(now).toISOString(), executions: 2980, metricValue: 248.4, avgDurationMs: 248.4, avgCpuMs: 108.4, avgLogicalReads: 9846, avgWaitTimeMs: 40.9 }
+        ],
+        intervals
+      }
+    }
+  }
+  const xml = `<?xml version="1.0" encoding="utf-16"?><ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan"><BatchSequence><Batch><Statements><StmtSimple StatementText="SELECT c.CustomerId, SUM(Amount) FROM dbo.Orders WHERE PlanId = ${params.planId}"/></Statements></Batch></BatchSequence></ShowPlanXML>`
+  return { operation: 'planXml', database: db, elapsedMs: 6, plan: { queryId: params.queryId ?? 42, planId: params.planId ?? 107, planXml: xml, xmlBytes: Buffer.byteLength(xml, 'utf8') } }
+}
 function activityBufferPoolSnapshot() {
   const databases = [
     { databaseId: 5, database: 'SalesDb', cachedMb: 256.5, dirtyMb: 12.25, cleanMb: 244.25, freeSpaceMb: 18.4, sharePercent: 64.1, pageCount: 32832 },
@@ -2067,6 +2126,12 @@ function ssisSample(live, probe, n) {
 /** ssis.execute's stopOperation against the fake catalog, as SsisActionService's preflight and the catalog answer. */
 function ssisExecute(params) {
   const action = params.action
+  if (action.verb === 'executePackage') {
+    return {
+      steps: [{ title: 'Create the execution', status: 'done' }, { title: 'Start the execution', status: 'done' }],
+      startDisposition: 'started', executionId: 48215, elapsedMs: 1
+    }
+  }
   if (action.verb === 'addReference') {
     ssisReferences.push({ id: Math.max(0, ...ssisReferences.map(item => item.id)) + 1, type: action.type, ...action.type === 'A' ? { folder: action.environmentFolder } : {}, environment: action.environment, validationStatus: 'N' })
     return { steps: [{ status: 'done', title: 'Add the environment reference' }], elapsedMs: 1 }
@@ -2743,6 +2808,11 @@ const ssisParameter = (name, fields = {}) => ({ name, dataType: 'String', requir
 /** The project's environment references, which Add Reference and Remove Reference (ssis.execute) change for the process's life. */
 const ssisReferences = [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }]
 const ssisModels = {
+  packageExecute: target => ({
+    view: 'packageExecute', id: 42, folder: target.ssisFolder, project: target.ssisProject, name: target.name,
+    entryPoint: true, auth: 'integrated', cloud: false, scaleOutSupported: false,
+    projectParameters: [], packageParameters: [], references: [], environmentVariables: [], customizedLoggingLevels: [], truncated: false
+  }),
   folder: target => ({ view: 'folder', id: 1, name: target.name, description: 'Nightly finance loads', createdBy: 'CONTOSO\\etl', created: ssisTime, projects: 1, environments: 1 }),
   project: target => ({
     view: 'project', id: 3, folder: target.ssisFolder, name: target.name, description: 'Loads the ledger', formatVersion: 1, deployedBy: 'CONTOSO\\etl', deployed: ssisTime, created: ssisTime,
@@ -2818,7 +2888,7 @@ const ssisPackageRuns = [
   { id: 102, status: 7, created: '2026-11-13T02:30:58.000Z', started: '2026-11-13T02:31:00.000Z', ended: '2026-11-13T02:31:03.000Z', caller: 'CONTOSO\\agent', errors: 0, warnings: 0 }
 ]
 
-async function ssisExecution(id, { executionId, types, source, summaryOnly }) {
+async function ssisExecution(id, { executionId, types, source, summaryOnly, verifyStart }) {
   if (await controlled(join('ssis', 'missing'))) return respond(id, { elapsedMs: 1, error: { code: 'NOT_FOUND', message: `Execution ${executionId} is not in the SSIS Catalog: the catalog's retention cleanup may have removed it, or this login may not read it.`, retryable: false } })
   const keep = message => (!types || types.includes(message.type)) && (!source || message.source === source)
   const counts = [...new Set(ssisExecutionMessages.map(message => message.type))].sort((a, b) => a - b).map(type => ({ type, count: ssisExecutionMessages.filter(message => message.type === type).length }))
@@ -2826,10 +2896,14 @@ async function ssisExecution(id, { executionId, types, source, summaryOnly }) {
   const runs = summaryOnly ? [] : [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
   const newer = summaryOnly ? undefined : ssisPackageRuns.filter(item => item.id > executionId).at(-1)?.id
   const failed = (run?.status ?? 4) === 4
+  const overview = {
+    id: executionId, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'CONTOSO\\agent', caller: 'CONTOSO\\agent', use32bit: false, status: run?.status ?? 4,
+    created: run?.created ?? '2026-11-15T02:30:58.000Z', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z'
+  }
+  if (verifyStart) return respond(id, { verification: overview, elapsedMs: 1 })
   return respond(id, {
     model: {
-      overview: { id: executionId, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'CONTOSO\\agent', caller: 'CONTOSO\\agent', use32bit: false, status: run?.status ?? 4,
-        created: run?.created ?? '2026-11-15T02:30:58.000Z', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z' },
+      overview,
       counts, ...!summaryOnly && types ? { types } : {}, ...!summaryOnly && source ? { source } : {}, messages: summaryOnly ? [] : ssisExecutionMessages.filter(keep), truncated: false,
       tasks: [
         { path: '\\Load', name: 'Load', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', durationMs: failed ? 6000 : 3000, runs: 1, failed, usualMs: 3500, executableGuid: '{10000000-0000-0000-0000-000000000001}' },
@@ -3624,6 +3698,9 @@ GO
         case 'credential': return respond(id, { text: `USE [master]\nGO\n${params.target.kind === 'server' ? 'CREATE' : 'ALTER'} CREDENTIAL [${params.credential.name ?? params.target.name}] WITH IDENTITY = N'${params.credential.identity}', SECRET = <secret>\nGO\n`, database: 'master', warnings: [] })
         case 'agentProperties': return respond(id, { text: "USE [msdb]\nGO\nEXEC msdb.dbo.sp_set_sqlagent_properties @monitor_autostart = 1\nGO\n", database: 'msdb', warnings: [] })
         case 'properties': return respond(id, { text: `USE [master]\r\nGO\r\nALTER DATABASE [${params.target.name}] SET RECOVERY SIMPLE WITH NO_WAIT\r\nGO\r\n`, database: 'master', warnings: [] })
+        case 'queryStoreForcePlan': return respond(id, { text: `-- Force Query Store plan ${params.planId} for query ${params.queryId} in database ${params.target.name}\nEXEC sys.sp_query_store_force_plan @query_id = ${params.queryId}, @plan_id = ${params.planId};\n`, database: params.target.name, warnings: [] })
+        case 'queryStoreUnforcePlan': return respond(id, { text: `-- Unforce Query Store plan ${params.planId} for query ${params.queryId} in database ${params.target.name}\nEXEC sys.sp_query_store_unforce_plan @query_id = ${params.queryId}, @plan_id = ${params.planId};\n`, database: params.target.name, warnings: [] })
+        case 'queryStoreRemovePlan': return respond(id, { text: `-- Remove Query Store plan ${params.planId} for query ${params.queryId} in database ${params.target.name}\nEXEC sys.sp_query_store_remove_plan @plan_id = ${params.planId};\n`, database: params.target.name, warnings: [] })
         default: return respond(id, { text: 'DROP TABLE [dbo].[Orders]', database: params.target.database ?? 'master', warnings: [] })
       }
     // Progress EVENTs as a long step's STATS sends them, at once: main pushes step 0's first at once, holds its second (inside its
@@ -3638,6 +3715,9 @@ GO
       if (params.action === 'deleteJobHistory') return respond(id, agentDeleteHistory(params))
       if (params.action === 'recycleAgentErrorLog') return respond(id, agentRecycleErrorLog())
       if (params.action === 'recycleServerErrorLog') return respond(id, serverRecycleErrorLog())
+      if (params.action === 'queryStoreForcePlan' || params.action === 'queryStoreUnforcePlan' || params.action === 'queryStoreRemovePlan') {
+        return respond(id, { steps: [{ status: 'done', title: `${params.action} plan ${params.planId}` }], messages: [], elapsedMs: 5 })
+      }
       if (params.action === 'agentAlert' || params.action === 'agentOperator' || params.action === 'notifyOperator' || params.action === 'addRecommendedAlerts') return respond(id, agentObjectSave(params))
       for (const [step, percent] of [[0, 25], [0, 100], [0, 101], [1, 40]]) write(FrameKind.EVENT, id, 0, { type: 'action.progress', step, percent })
       return respond(id, { steps: [{ status: 'done', title: 'Drop the object' }], messages: [], elapsedMs: 1 })
@@ -3665,6 +3745,7 @@ GO
     case 'activity.kill': return respond(id, activityKill(params))
     case 'activity.sessionPlan': return respond(id, activitySessionPlan(params))
     case 'activity.bufferPoolSnapshot': return respond(id, activityBufferPoolSnapshot())
+    case 'queryStore.query': return respond(id, queryStoreFixture(params))
     case 'deadlocks.list': return respond(id, deadlocksList(params))
     case 'deadlocks.get': return respond(id, deadlocksGet(params))
     // SQL Server Agent's capability read: a sysadmin on Windows with Agent XPs on, in no Agent role (sysadmin is dbo in msdb).
@@ -3674,7 +3755,10 @@ GO
       return respond(id, { logs: list.map((log, archive) => ({ archive, date: log.date, bytes: log.rows.length * 120 })), archives: true, elapsedMs: 1 })
     }
     case 'agent.profile': return respond(id, { profile: { platform: 'windows', engineEdition: 3, msdbAccess: true, sysadmin: true, userRole: false, readerRole: false, operatorRole: false, purgeHistory: true, serverServices: true, sessions: true, alterAnyCredential: true, clustered: false, agentXps: true, databaseMailXps: false, databaseMail: true }, elapsedMs: 1 })
-    case 'ssis.execute': return respond(id, ssisExecute(params))
+    case 'ssis.execute':
+      if (params.action.verb === 'executePackage' && await controlled('ssis-after-dispatch-loss', true))
+        return fail(id, 'CONNECTION_LOST', 'Connection closed after Start was sent.')
+      return respond(id, ssisExecute(params))
     case 'query.execute': {
       // As the real backend's crash handler does: a best-effort GOAWAY, then exit 70.
       if (await controlled('crash-next', true)) return exitAfter(encodeFrame(FrameKind.GOAWAY, 0, 0, encodeControl({ code: 'BACKEND_CRASH', message: 'The SQL backend failed unexpectedly (Exception).' })), 70)

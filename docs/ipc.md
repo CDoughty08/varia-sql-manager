@@ -401,6 +401,7 @@ noted where it matters.
 | `deadlocks.list` | invoke; `cancelActivity` (Refresh, tab close or disconnect); SQL Server only (2016+ box and Managed Instance; gated off on Azure SQL Database) | unary | live (live gates) | 20 s, budget 15 s; materializes `system_health` `ring_buffer` once into `@doc xml` via `TRY_CAST` before server-side `@doc.nodes('/RingBufferTarget/event[@name="xml_deadlock_report"]')` shredding (detecting both valid-XML `/RingBufferTarget/@truncated="1"` output capping and invalid-XML NULL / error 9400 linear raw-text salvage) and supplements from the single latest rollover `.xel` file newest-first with `OPTION (MAXDOP 1)` under a linked `.xel` time budget (preserving `ring_buffer` entries on slow `.xel` scans) and a 16 Mi-character read budget (~16 Mi chars plus up to one in-flight row of at most 4 Mi chars per source); returns up to `limit` (1 – 50, default 25) deduplicated entries, separates normal `> limit` pagination (`truncated`) from actual coverage loss (`coverageLost`: `.xel` failure/timeout/unavailability on a truncated ring buffer or read/cache budget cap), and populates the per-connection 8 MiB UTF-16 XML cache ([Deadlock Graph Viewer](deadlock-viewer.md)) |
 | `deadlocks.get` | invoke; `cancelActivity` (superseded selection, tab close or disconnect); SQL Server only | unary | live (live gates) | 20 s, budget 15 s; serves raw deadlock XML (`<= 4,194,304` chars) from the per-connection cache (no duplicated parsed graph on the wire) or re-reads a `xel:<offset>:<hash>` entry from the single latest rollover `.xel` file filtered by `file_offset` and verified by SHA-256 hash |
 | `activity.kill` | invoke | unary | actions (own gates) | 30 s, budget 25 s, answered with the outcomes of the sessions tried. Never re-sent |
+| `queryStore.query` | invoke; `cancelQueryStore` (`varia:query-store-cancel`); SQL Server only | unary | metadata (Query Store gates: 2 per connection, 6 in all) | 35 s, budget 30 s; database-scoped parameterized DMV reads (`overview`, `ranked`, `detail`, `planXml`) on Query Store's dedicated ` - Query Store` pool (`LOCK_TIMEOUT 1000`, `DEADLOCK_PRIORITY LOW`); capped at 200 ranked queries, 100 plans, 100 distinct intervals, 262,144-char SQL text, and 16 MiB − 64 KiB Showplan XML ([Query Store](query-store.md)) |
 | `agent.profile` | invoke | unary: one login's SQL Server Agent facts ([SQL Server Agent](sql-server-agent.md)); SQL Server only | explorer, on its own slot per connection (never behind the tree's paging) | 15 s, budget 10 s from when it has the slot (`agentLimits.profileMs`). Main checks the answer (`agentProfileResultSchema`) |
 | `language.parse` | invoke (the job step editor's Parse) | unary | metadata | 15 s; ScriptDom's parser only, no connection, nothing runs. Takes `{ text }` of at most `parseChars`; answers `{ errors: [{ line, column, number, message }], truncated }` with at most `parseErrors` errors ([SQL Server Agent](sql-server-agent.md)) |
 | `agent.errorLogs` | invoke | unary: lists SQL Server Agent (`source: 'agent'`, default, `xp_enumerrorlogs 2`) or SQL Server (`source: 'server'`, `xp_enumerrorlogs 1`) error logs for the Log File Viewer's sources ([SQL Server Agent](sql-server-agent.md)); SQL Server only (box, Express, Managed Instance) | metadata (the actions path, read-only) | 45 s, budget 40 s (the describe budget). Where the server lists none (Linux, Managed Instance) the answer is Current alone with `archives: false` |
@@ -509,6 +510,7 @@ sent right after it; one for an unseen id is a 60 s tombstone, and that request 
 | `ActionRequests` | `varia:actions-cancel` | 1–16 | 64 | 128 | `actions.describe`, `.script`, `.execute` |
 | `SsisRequests` | `varia:ssis-cancel` | 1–64 | 64 | 256 | every `ssis.*` |
 | `ActivityRequests` | `varia:activity-cancel` | 1–16 | 64 | 32 | `activity.details`, `activity.sessionPlan`, `activity.bufferPoolSnapshot`, `deadlocks.list`, `deadlocks.get` |
+| `RendererRequests('Query Store')` | `varia:query-store-cancel` | 1–16 | 128 | 32 | `queryStore.query` |
 
 **Connect cancellation.** The Connect dialog's Stop, a changed form, and a closed dialog cancel a connect or Load
 databases.
@@ -615,8 +617,8 @@ the SSIS read pool (program name + " - Integration Services", Initial Catalog th
 - The SSIS profile is read once per connection (role checks `LOCK_TIMEOUT 1000`). `result.error` codes:
   `CATALOG_MISSING`, `NO_DB_ACCESS`, `DATABASE_UNAVAILABLE`, `BLOCKED`, `TIMEOUT`, `PERMISSION_DENIED`, `NOT_FOUND`,
   `NOT_SUPPORTED` (before 2016, Linux), `CONNECTION_LOST`, `AUTH_KERBEROS`, `AUTH_UNSUPPORTED`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `SQL_ERROR`.
-- `ssis.execution { connectionId, requestId, executionId: 1 – 2^53 − 1, types?: message type codes [1..all, distinct], source?: task name ≤ 4,000, summaryOnly?: boolean }`
-  answers `{ model?, elapsedMs, error? }` on the same pool and prologue as `ssis.describe`: the execution's overview, its
+- `ssis.execution { connectionId, requestId, executionId: 1 – 2^53 − 1, types?: message type codes [1..all, distinct], source?: task name ≤ 4,000, summaryOnly?: boolean, verifyStart?: boolean }`
+  normally answers `{ model?, elapsedMs, error? }` on the same pool and prologue as `ssis.describe`: the execution's overview, its
   messages counted by type, the newest ≤ 5,000 of the chosen types and task (all when left out), each message and path
   ≤ 4,000 characters (a longer one ends in "…"; past the row bound or about 4,000,000 bytes, `truncated`), its tasks
   (≤ 1,000, each carrying `executableGuid` ≤ 38 characters from `catalog.executables.executable_guid` when present), the
@@ -627,6 +629,12 @@ the SSIS read pool (program name + " - Integration Services", Initial Catalog th
   and usual-duration medians (returning empty `messages` and `runs` with `truncated: false`, while still aggregating
   message counts, earliest error, and live PreExecute/PostExecute status). A missing (purged) execution is `NOT_FOUND`;
   the other codes are describe's.
+  With `verifyStart: true`, omit both message filters and leave `summaryOnly` off. The response is `{ verification?: SsisExecutionOverview, elapsedMs, error? }`.
+  This reads only the requested execution at READ COMMITTED even without RCSI, with a 5-second lock timeout and
+  the existing read budget. Confirmation requires the original connection, execution ID and full package path, a start
+  time and a status consistent with Start. A Failed row with both times retains the receipt for review since
+  the catalog sets the start time before launching the package. A matching Created row without start or end times can release the form
+  only after the original reply explicitly confirms `startSettled`. Failed reads and monitoring updates cannot release it.
 - `ssis.packageRuns { connectionId, requestId, folder, project ≤ 128, package ≤ 260 }` answers `{ model?, elapsedMs, error? }`:
   one package's runs, newest first (≤ 1,000, then `truncated`), each with its error and warning counts; the codes are describe's.
 - **SSIS cancellation** is `varia:ssis-cancel`: an attention, answered `CANCELLED`.
@@ -636,7 +644,16 @@ revision? }` (`revision` 64 lowercase hex, only for verbs that take one; verbs i
 `src/shared/ssis/catalog.ts`, covering Stop Operation, Configure Catalog, Create Catalog, Add/Remove Reference, Execute Package,
 Create Folder, Create/Delete/Clone Environment, Create/Set Value/Set Property/Set Protection/Delete Environment Variable, and Set/Clear Object
 Parameter Value) answers `{ steps: { status: done | failed | skipped | cancelled, message? }[], elapsedMs,
-executionId?, error? }`. Sensitive (request wire frames are zeroed on both sides).
+executionId?, startDisposition?, startSettled?, error? }`. Sensitive (request wire frames are zeroed on both sides).
+
+- **Execute Package** supplies `startDisposition`. Only `started` with a positive safe `executionId` and no error confirms
+  that `catalog.start_execution` returned success. A `notStarted` refusal covers local validation (`INVALID_PARAMS`),
+  capacity or gate refusals (`BUSY`), and a nonfatal SQL refusal on an open Start connection. A prior Create may
+  still have returned an ID. After dispatch, cancellation or an error can leave the outcome `unknown`. Preserve any
+  known ID, check it with `verifyStart` and never retry automatically. A missing or inconsistent reply also leaves
+  the outcome unknown. An unknown reply can carry `startSettled: true` when the command completed on an intact
+  connection, including a SqlClient cancellation acknowledged on that connection. The action connection is disposed
+  before the reply. A transport failure, timeout or expired cancellation grace period supplies no such proof.
 
 - **Execute Package presets (main-only Electron IPC, no backend RPC):** `varia:ssis-presets-list`, `varia:ssis-presets-save`,
   and `varia:ssis-presets-delete` persist saved Execute Package presets atomically in `<userData>/ssis-execute-presets.json`
@@ -647,7 +664,11 @@ executionId?, error? }`. Sensitive (request wire frames are zeroed on both sides
 - SSIS write gates (1 per connection, 2 in all; 64 registered); own unpooled, unretried connection, no command timeout,
   program name + " - Integration Services Actions". Preflight READ COMMITTED, `LOCK_TIMEOUT 10000` (`BLOCKED`), 25 s
   (`TIMEOUT`); steps are constant `SsisSql` templates, `LOCK_TIMEOUT -1`, no outer transaction.
-- Stop Operation: no row `NOT_FOUND`; type not 200, 300 or 301 `NOT_SUPPORTED`; ended or stopping `ALREADY_FINAL`
+- Stop Operation accepts `operationId` and optional `expectedExecution: { folder, project, package }`. An execution
+  stop supplies the full path. Preflight joins `catalog.operations` to `catalog.executions` for these requests,
+  requires a readable execution of type 200 at that ID and compares each name ordinally in C#. A missing or mismatched
+  row returns `NOT_FOUND`. Only running and pending operations can be stopped. Unsupported operation types and
+  unrecognized statuses return `NOT_SUPPORTED`. Ended or stopping operations return `ALREADY_FINAL`
   (information); a created execution nobody started (it never runs) `NOT_STARTED` (not retryable). On 27124 or 27126 it re-reads: `ALREADY_FINAL`, `NOT_RUNNING` (retryable)
   if pending, else the refusal. Permission errors `PERMISSION_DENIED`; a lost connection `CONNECTION_LOST` (before the
   step: nothing changed; during: unknown).
@@ -708,6 +729,20 @@ pool. Refusals: Azure SQL Database, Managed Instance and other cloud editions, b
 - Value codes: `BLOCKED`, `TIMEOUT`, `PERMISSION_DENIED`, `CONNECTION_LOST`, `DATABASE_UNAVAILABLE`, `LOGIN_FAILED`,
   `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `NOT_SUPPORTED`, `SQL_ERROR`. Envelope: `INVALID_PARAMS`, `NOT_CONNECTED`, `BUSY`,
   `CANCELLED`, `TIMEOUT`, `BACKEND_ERROR`. Nothing about a session is logged.
+
+**Query Store reads** ([docs/query-store.md](query-store.md)).
+- `queryStore.query { connectionId, requestId, database, operation: overview | ranked | detail | planXml, view?, window?,
+  metric?, statistic?, top?: 1–200, queryId?, planId?, searchText? ≤ 200 }` runs on Query Store's own dedicated
+  ` - Query Store` database-scoped pool (`READ UNCOMMITTED`, `LOCK_TIMEOUT 1000`, `DEADLOCK_PRIORITY LOW`) under Query
+  Store's concurrency gates (2 per connection, 6 in all) within a 30 s backend budget (35 s header deadline), cancellable
+  via preload `cancelQueryStore` → `varia:query-store-cancel` → `RendererRequests('Query Store')` (1–16 ids per call, 32
+  running, 128 tombstones). Requires SQL Server 2016+ / Azure SQL Database / Azure SQL Managed Instance (`waitTime` gated
+  strictly to SQL Server 2017+ / Azure SQL Database / Azure SQL Managed Instance, returning `NOT_SUPPORTED` before opening
+  a connection otherwise). Answers `{ operation, database, elapsedMs, options?, capabilities?, summary?, rows? (≤ 200),
+  truncated?, detail? (≤ 100 plans, ≤ 100 distinct intervals, ≤ 262,144-char SQL text), plan? (≤ 16,711,680 UTF-8 bytes),
+  error? }`. Value codes: `NOT_SUPPORTED`, `PERMISSION_DENIED`, `DATABASE_UNAVAILABLE`, `QUERY_STORE_OFF`, `BLOCKED`,
+  `TIMEOUT`, `NOT_FOUND`, `TOO_LARGE`, `CONNECTION_LOST`, `SQL_ERROR`. Envelope: `INVALID_PARAMS`, `NOT_CONNECTED`,
+  `UNSUPPORTED_PROVIDER`, `BUSY`, `CANCELLED`, `TIMEOUT`, `BACKEND_ERROR`.
 
 **Object action dialogs.** The dialogs below add no method: each is `actions.describe { connectionId, requestId, dialog,
 target, … }` and `actions.script` / `actions.execute { action, connectionId, requestId, target, … }`
@@ -3249,6 +3284,9 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   detail requests at posting. Both rounds verify that hiding all outputs releases every grid and resizing
   the window twice adds no reads. Recovery figures measure collected heap growth and both caches with
   one remaining grid. `grid.output.longTasks` covers remounts and split workloads separately.
+  After those measurements, `grid.output.foldedJumpP95Ms` reports the p95 of 40 jumps in a single
+  W1 grid with output docked right below 440 px. Column Profile and Pivot stay enabled and folded
+  into buttons. The benchmark checks that the grid has at least 160 px and both overlays stay closed.
   Use `npm run bench:grid -- --stress` to exercise 16 visible queries before cleanup on a larger
   emulated desktop. The JSON and summary identify stress runs. Compare recovery figures only within
   the same mode.

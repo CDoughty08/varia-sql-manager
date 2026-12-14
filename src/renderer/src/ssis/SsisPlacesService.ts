@@ -25,6 +25,8 @@ const emptyGrid = (): GridViewState => ({ topRow: 0, virtualTop: 0, scrollLeft: 
 interface PlaceRead<M> {
   readonly key: string
   readonly connectionId: string
+  /** A restored handle can keep its id while peer tabs still hold the previous connection's snapshots. */
+  readonly generation?: number
   readonly loading: boolean
   readonly model?: M
   readonly error?: SsisPlaceError
@@ -89,10 +91,10 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
   compare(key: string | undefined): SsisCompareState | undefined { const state = this.get(key); return state?.kind === 'compare' ? state : undefined }
 
   /** A run page shown: read it unless its read is kept (Back to it) on this connection. */
-  showRun(key: string, connectionId: string, executionId: number, types: readonly number[] | undefined, source: string | undefined): void {
+  showRun(key: string, connectionId: string, executionId: number, types: readonly number[] | undefined, source: string | undefined, generation?: number): void {
     const state = this.run(key)
-    if (state && state.connectionId === connectionId && state.executionId === executionId) return
-    this.put({ kind: 'execution', key, connectionId, executionId, loading: false, gone: false, grids: { messages: emptyGrid(), dataFlows: emptyGrid(), parameters: emptyGrid() } })
+    if (state && state.connectionId === connectionId && state.generation === generation && state.executionId === executionId) return
+    this.put({ kind: 'execution', key, connectionId, generation, executionId, loading: false, gone: false, grids: { messages: emptyGrid(), dataFlows: emptyGrid(), parameters: emptyGrid() } })
     void this.read(key, types, source)
   }
   /** A package page shown: read it unless its read is kept on this connection (or `forceRefresh` is requested). */
@@ -108,9 +110,9 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
 
 
   /** Finds an already-loaded finished execution model on this connection so compare can reuse it without re-reading. */
-  private findLoadedExecution(connectionId: string, executionId: number): SsisExecutionModel | undefined {
+  private findLoadedExecution(connectionId: string, executionId: number, generation?: number): SsisExecutionModel | undefined {
     for (const place of Object.values(this.getSnapshot().places)) {
-      if (place.connectionId !== connectionId || place.gone || !place.model) continue
+      if (place.connectionId !== connectionId || place.generation !== generation || place.gone || !place.model) continue
       if (place.kind === 'execution' && place.executionId === executionId && !executionRunning(place.model.overview.status)) {
         return place.model
       }
@@ -159,11 +161,11 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
   }
 
   /** A compare page shown: reuses any already-loaded finished side and reads missing side(s) in lean summaryOnly mode. */
-  showCompare(key: string, connectionId: string, leftExecutionId: number, rightExecutionId: number): void {
+  showCompare(key: string, connectionId: string, leftExecutionId: number, rightExecutionId: number, generation?: number): void {
     const state = this.compare(key)
-    if (state && state.connectionId === connectionId && state.leftExecutionId === leftExecutionId && state.rightExecutionId === rightExecutionId) return
-    const seededLeft = this.findLoadedExecution(connectionId, leftExecutionId)
-    const seededRight = this.findLoadedExecution(connectionId, rightExecutionId)
+    if (state && state.connectionId === connectionId && state.generation === generation && state.leftExecutionId === leftExecutionId && state.rightExecutionId === rightExecutionId) return
+    const seededLeft = this.findLoadedExecution(connectionId, leftExecutionId, generation)
+    const seededRight = this.findLoadedExecution(connectionId, rightExecutionId, generation)
     const grids = { parameters: emptyGrid(), dataFlows: emptyGrid() }
     if (seededLeft && seededRight) {
       const pending = this.requests.get(key)
@@ -175,6 +177,7 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
         kind: 'compare',
         key,
         connectionId,
+        generation,
         leftExecutionId,
         rightExecutionId,
         loading: false,
@@ -185,7 +188,7 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
       })
       return
     }
-    this.put({ kind: 'compare', key, connectionId, leftExecutionId, rightExecutionId, loading: false, gone: false, grids })
+    this.put({ kind: 'compare', key, connectionId, generation, leftExecutionId, rightExecutionId, loading: false, gone: false, grids })
     void this.read(key, undefined, undefined, { ...(seededLeft ? { left: seededLeft } : {}), ...(seededRight ? { right: seededRight } : {}) })
   }
 
@@ -215,6 +218,18 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
 
   /** Refresh (F5), Retry, a run page's new filters: read once more; the shown model stays until the answer. */
   refresh(key: string, types?: readonly number[], source?: string): void { if (this.get(key)) void this.read(key, types, source) }
+
+  /** Transfer a kept view, never its in-flight read. Back to the source later gets a fresh read. */
+  transferRun(from: string, to: string): void {
+    const run = this.run(from)
+    if (!run || this.get(to)) return
+    const request = this.requests.get(from)
+    this.requests.delete(from)
+    if (request) this.cancel(request)
+    const { [from]: _old, ...places } = this.getSnapshot().places
+    const ready = !run.loading && run.model && !run.error
+    this.publish({ places: ready ? { ...places, [to]: { ...run, key: to } } : places })
+  }
 
   /** Reads still going on a connection that went away end, and their pages keep what they showed. */
   stopReads(keys: Iterable<string>): void {
@@ -300,7 +315,13 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
     const current = this.get(key)
     if (!current || current.connectionId !== state.connectionId) return
     const model = result.ok ? result.value.model : undefined
-    if (model && (current.kind !== 'execution' || (model as SsisExecutionModel).overview.id === current.executionId)) {
+    if (model) {
+      if (current.kind === 'execution' && (model as SsisExecutionModel).overview.id !== current.executionId) {
+        // A contradictory identity invalidates the saved path even if the last good read was running.
+        const error = { code: 'BACKEND_ERROR', message: 'The catalog returned a different execution. Refresh to check the run.', retryable: true }
+        this.patch(key, { loading: false, model: undefined, loadedAt: undefined, gone: false, error })
+        return
+      }
       const filterMeta = current.kind === 'execution'
         ? { fetchedTypes: types ? [...types] : undefined, fetchedSource: source }
         : {}

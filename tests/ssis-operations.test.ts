@@ -20,6 +20,7 @@ import {
 } from '../src/renderer/src/ssis/SsisOperationsService'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { SsisOperationsArgs } from '../src/shared/ssis/schema'
+import { deferred } from './fixtures/documents'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
@@ -28,6 +29,13 @@ const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
 
 const base: SsisOperationsFilters = { windowHours: 24, limit: 1000 }
+const finished = (id: number, caller: string) => ({
+  overview: {
+    id, status: 7, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'etl', caller, use32bit: false,
+    now: '2026-05-01T10:00:05Z', started: '2026-05-01T10:00:00Z', ended: '2026-05-01T10:00:05Z'
+  },
+  counts: [], messages: [], truncated: false, tasks: [], tasksTruncated: false, parameters: [], runs: [], dataFlows: []
+})
 const ssisdb = (connectionId: string, lost = false): ExplorerMenuNode => ({
   id: 9, lost, kind: 'ssisCatalog', connectionId, label: 'SSISDB', ref: { type: 'object', object: { kind: 'ssisCatalog', name: 'SSISDB' } }
 })
@@ -116,6 +124,43 @@ describe('Integration Services Operations filters', () => {
 })
 
 describe('Integration Services Operations documents', () => {
+  it('reuses a finished tab in a comparison only within the same connection generation', async () => {
+    const { operations: service, api, ssisPlaces, connections } = operations()
+    let caller = 'original'
+    api.executionSsis.mockImplementation(async ({ executionId }) => ({ ok: true, value: { model: finished(executionId, caller), elapsedMs: 1 } }))
+    // Operations follows the replacement first, while the old fixed tab is still in the shared cache.
+    const list = service.open('c1', 'executions')
+    const fixed = service.openRunTab('c1', 103)
+    const runKey = service.place(fixed)!.key
+    await vi.waitFor(() => expect(ssisPlaces.run(runKey)?.model?.overview.caller).toBe('original'))
+    service.go(fixed, { kind: 'compare', leftExecutionId: 102, rightExecutionId: 103 })
+    const key = service.place(list)!.key
+    await vi.waitFor(() => expect(ssisPlaces.compare(key)?.model?.right.overview.caller).toBe('original'))
+    expect(api.executionSsis.mock.calls.map(([args]) => args.executionId)).toEqual([103, 102])
+
+    caller = 'restored'
+    connections.replace('c1', connectionInfo('c1', 2), connectionOptions)
+    await vi.waitFor(() => expect(ssisPlaces.compare(key)?.model?.left.overview.caller).toBe('restored'))
+    await vi.waitFor(() => expect(ssisPlaces.run(runKey)?.model?.overview.caller).toBe('restored'))
+    expect(ssisPlaces.compare(key)?.model?.right.overview.caller).toBe('restored')
+  })
+  it('cancels an in-flight read when moving to a fixed tab and ignores its late result', async () => {
+    const { operations: service, api, ssisPlaces } = operations()
+    const pending = deferred<Awaited<ReturnType<typeof api.executionSsis>>>()
+    api.executionSsis.mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ok: true, value: { model: finished(103, 'fresh'), elapsedMs: 1 } })
+    const list = service.openExecution('c1', 103)
+    const original = service.place(list)!.key
+    const [request] = api.executionSsis.mock.calls[0]!
+    const fixed = service.openRunTab('c1', 103)
+    const key = service.place(fixed)!.key
+    expect(api.cancelSsis).toHaveBeenCalledExactlyOnceWith([request.requestId])
+    await vi.waitFor(() => expect(ssisPlaces.run(key)?.model?.overview.caller).toBe('fresh'))
+    pending.resolve({ ok: true, value: { model: finished(103, 'stale'), elapsedMs: 1 } })
+    await settled()
+    expect(ssisPlaces.get(original)).toBeUndefined()
+    expect(ssisPlaces.run(key)?.model?.overview.caller).toBe('fresh')
+  })
   it('open one document per connection, subscribed with the preset\'s filters and the settings\' window, limit and interval', () => {
     const { operations: service, documents, handle, live } = operations({ 'integrationServices.operationsWindowHours': 48, 'integrationServices.operationsLimit': 500, 'integrationServices.operationsRefreshSeconds': 5 })
     const id = service.open('c1', 'active')
@@ -160,17 +205,20 @@ describe('Integration Services Operations documents', () => {
     }
   })
   it('reads the selected operation from the grid and stops it after asking, saying what the catalog answered', async () => {
-    const { operations: service, handle, api, context, commands } = operations()
+    const { operations: service, handle, api, context, commands, notifications } = operations()
     const id = service.open('c1', 'active')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
     grid.select('42', ['42', 'Create and start execution', 'Running', 'Finance', 'Loads', 'Daily.dtsx', ''])
     await settled()
-    expect(service.get(id)?.selected).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx', folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' })
+    const expectedExecution = { folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' }
+    expect(service.get(id)?.selected).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx', expectedExecution })
+    // Compare With uses the same package path as Stop to list other runs of this package.
+    expect(await service.selectedExecution(id)).toEqual({ connectionId: 'c1', executionId: 42, ...expectedExecution })
     expect(context.getState().ssisOperationStoppable).toBe(true)
     expect(evaluateWhen(compileWhen(commandDescriptor('ssis.stopOperation').precondition!), context.getState())).toBe(true)
     await commands.execute('ssis.stopOperation', undefined, 'api')
-    expect(service.get(id)?.confirm).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx', folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' })
+    expect(service.get(id)?.confirm).toMatchObject({ id: 42, type: 200, status: 2, name: 'Daily.dtsx', expectedExecution, connectionId: 'c1' })
     expect(operationsText.stopQuestion('Daily.dtsx')).toBe('Stop Daily.dtsx? It stops after its current work.')
     // Keep running: nothing is sent.
     service.answerStop(id, false)
@@ -180,8 +228,9 @@ describe('Integration Services Operations documents', () => {
     expect(service.get(id)?.stopping).toEqual([42])
     expect(context.getState().ssisOperationStoppable).toBe(false)
     await settled()
-    expect(api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'c1', action: { verb: 'stopOperation', operationId: 42 } }))
-    expect(service.get(id)).toMatchObject({ stopping: [], notice: { tone: 'info', text: operationsText.stopSent(42) } })
+    expect(api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'c1', action: { verb: 'stopOperation', operationId: 42, expectedExecution } }))
+    expect(service.get(id)?.stopping).toEqual([])
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain(operationsText.stopSent(42))
     // The row turns Stopping on the next sample; reading at once shows it sooner.
     expect(handle().refreshes).toBe(1)
     // A created, a stopping or a finished operation is not offered.
@@ -196,7 +245,7 @@ describe('Integration Services Operations documents', () => {
     expect(service.get(id)?.selected).toBeUndefined()
   })
   it('treats nothing left to stop as information and a refusal as an error, and stops at once when Options says not to ask', async () => {
-    const { operations: service, api } = operations({ 'integrationServices.confirmStop': false })
+    const { operations: service, api, notifications } = operations({ 'integrationServices.confirmStop': false })
     const id = service.open('c1', 'active')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
@@ -206,7 +255,7 @@ describe('Integration Services Operations documents', () => {
     await service.requestStop(id)
     expect(service.get(id)?.confirm).toBeUndefined()
     await settled()
-    expect(service.get(id)?.notice).toEqual({ tone: 'info', text: 'Operation 7 has already ended.', code: 'ALREADY_FINAL' })
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain('Operation 7 has already ended.')
     const operation = { id: 7, name: 'Loads' }
     expect(stopNotice(operation, { ok: true, value: { steps: [], elapsedMs: 1, error: { code: 'NOT_STARTED', message: 'Never started.', retryable: false } } })).toMatchObject({ tone: 'info', code: 'NOT_STARTED' })
     expect(stopNotice(operation, { ok: true, value: { steps: [], elapsedMs: 1, error: { code: 'WINDOWS_AUTH_REQUIRED', message: 'Use Windows authentication.', retryable: false } } }))
@@ -214,7 +263,7 @@ describe('Integration Services Operations documents', () => {
     expect(stopNotice(operation, { ok: false, error: 'The backend restarted.', code: 'BACKEND_LOST' })).toEqual({ tone: 'error', text: 'Stop Operation failed: The backend restarted.', code: 'BACKEND_LOST' })
   })
   it('offers Stop Operation while the chosen row is read, and decides once its cells are there', async () => {
-    const { operations: service, context, api } = operations()
+    const { operations: service, context, api, notifications } = operations()
     const id = service.open('c1', 'operations')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
@@ -227,7 +276,8 @@ describe('Integration Services Operations documents', () => {
     release()
     await asked
     // Canceled: nothing to stop, said as information; nothing is asked or sent.
-    expect(service.get(id)).toMatchObject({ selected: { id: 105, status: 3 }, notice: { tone: 'info', text: operationsText.notStoppable(105) } })
+    expect(service.get(id)?.selected).toMatchObject({ id: 105, status: 3 })
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain(operationsText.notStoppable(105))
     expect(service.get(id)?.confirm).toBeUndefined()
     expect(api.executeSsis).not.toHaveBeenCalled()
     expect(context.getState().ssisOperationStoppable).toBe(false)
@@ -297,7 +347,7 @@ describe('Integration Services Operations documents', () => {
     await settled()
     expect(service.get(id)?.stopping).toEqual([])
     expect(service.canCancelStop(id, 42)).toBe(false)
-    expect(service.get(id)?.notice).toEqual({ tone: 'info', text: cancelMessage, code: 'CANCELLED' })
+    expect(fixture.notifications.getSnapshot().visible.at(-1)?.message).toContain(cancelMessage)
     expect(stopNotice({ id: 42, name: 'Daily.dtsx' }, { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' }))
       .toEqual({ tone: 'info', text: 'The operation was cancelled.', code: 'CANCELLED' })
   })

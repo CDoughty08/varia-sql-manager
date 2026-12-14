@@ -6,10 +6,10 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import { EventBus } from '../src/renderer/src/core/events'
+import { Emitter, EventBus } from '../src/renderer/src/core/events'
 import DiscardStatus from '../src/renderer/src/results/DiscardStatus'
 import OutputPane, { DiscardNotice, discardNotice, hasResultsView, outputViewOf } from '../src/renderer/src/results/OutputPane'
-import { ResultsService } from '../src/renderer/src/results/ResultsService'
+import { ResultsService, type PanelRequest } from '../src/renderer/src/results/ResultsService'
 import type { DocumentService } from '../src/renderer/src/services/documents'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import type { VariaApi } from '../src/shared/contracts'
@@ -255,7 +255,7 @@ describe('discard results after execution', () => {
     const queries = Object.assign(store({}), { statistics: store({}) })
     const workbench = {
       settings, panes, queries, output, connections: store([]), resultVisibility: { outputChanged: vi.fn() },
-      results: Object.assign(store({}), { operations: store({}) }),
+      results: Object.assign(store({}), { operations: store({}), panelRequests: new Emitter<PanelRequest>() }),
       queryPlans: store({}),
       retainedPlans: store({ entries: [] }),
       pivot: store({ tabs: {} }),

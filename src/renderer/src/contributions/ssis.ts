@@ -299,25 +299,41 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
       const execution = await operations.selectedExecution(id)
       if (execution) operations.go(id, { kind: 'execution', executionId: execution.executionId })
     }, id => operations.executionSelected(id))),
+    commands.register('ssis.openRunTab', on(id => operations.openSelectedTab(id), id => operations.canOpenTab(id))),
+    commands.register('ssis.openRunBeside', on(id => operations.openSelectedTab(id, true), id => operations.canOpenTab(id))),
     commands.register('ssis.compareExecutions', {
       when: args => {
         const docId = documentOf(args)
         if (docId) {
           const op = operations.get(docId)
-          if (!op?.connectionId || !connections.isLiveSqlServer(op.connectionId)) return false
+          if (!op?.connectionId || !operations.connected(docId) || !connections.isLiveSqlServer(op.connectionId)) return false
           // When invoked on the Operations list context menu, require a real execution row (not Validation/Deploy).
           if (args?.target && operations.place(docId)?.kind === 'list') {
             return operations.executionSelected(docId)
           }
           return true
         }
-        return !!connectionFor(args)
+        return !args?.tabId && !!connectionFor(args)
       },
       run: async args => {
         const docId = documentOf(args)
-        const op = docId ? operations.get(docId) : undefined
-        const connectionId = (op?.connectionId && connections.isLiveSqlServer(op.connectionId) ? op.connectionId : undefined) ?? connectionFor(args)
-        if (!connectionId) return
+        if (args?.tabId && !docId) return
+        const place = docId ? operations.place(docId) : undefined
+        if (docId && (!place || !operations.connected(docId))) return
+        const connectionId = docId ? operations.get(docId)?.connectionId : connectionFor(args)
+        if (!connectionId || !connections.isLiveSqlServer(connectionId)) return
+        const connection = connections.get(connectionId)
+        if (!connection || connection.id !== connectionId) return
+        // Execution IDs are local to a catalog. A reconnect can reuse the handle while either picker is open.
+        const { targetId: sourceTargetId, generation } = connection
+        const placeKey = place?.key
+        const sourceCurrent = () => {
+          const live = connections.get(connectionId)
+          return live?.id === connectionId && live.targetId === sourceTargetId && live.generation === generation
+            && connections.isLiveSqlServer(connectionId)
+            && (!docId || (documentOf(args) === docId && operations.connected(docId)
+              && operations.get(docId)?.connectionId === connectionId && operations.place(docId)?.key === placeKey))
+        }
 
         // Gather known runs and optional pre-selected target execution ID from context.
         let knownRuns: readonly SsisPackageRun[] = []
@@ -326,8 +342,7 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
         if (args?.ssisExecutionId !== undefined && isExecutionId(args.ssisExecutionId)) {
           fixedRightId = args.ssisExecutionId
         }
-        if (docId && op) {
-          const place = operations.place(docId)
+        if (docId) {
           if (place?.kind === 'execution') {
             const runModel = ssisPlaces.run(place.key)?.model
             if (runModel) knownRuns = runModel.runs
@@ -351,6 +366,7 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
               const maybe = await operations.selectedExecution(docId)
               if (maybe && maybe.executionId === fixedRightId) selected = maybe
             }
+            if (!sourceCurrent()) return
             if (selected?.folder && selected.project && selected.package && typeof ssisPlaces.fetchPackageRuns === 'function') {
               const { folder, project, package: pkg } = selected
               loadRuns = signal => ssisPlaces.fetchPackageRuns(connectionId, folder, project, pkg, { signal, throwOnError: true })
@@ -408,8 +424,9 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
                 }
                 signal.addEventListener('abort', clearBusy, { once: true })
                 try {
+                  if (!sourceCurrent()) return []
                   const runs = await loadRuns!(signal)
-                  if (signal.aborted || !pickerOpen) return []
+                  if (signal.aborted || !pickerOpen || !sourceCurrent()) return []
                   knownRuns = runs
                   loadedItems = runs.filter(r => r.id !== excludeId).map(runItem)
                   return loadedItems
@@ -436,6 +453,10 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
               pickerOpen = false
             },
             onDidAccept: item => {
+              if (!sourceCurrent()) {
+                commands.reportWarning('The SSIS page or connection changed. Start the comparison again.')
+                return
+              }
               if (item.id.startsWith('pair:')) {
                 const [, a, b] = item.id.split(':')
                 const leftId = Number.parseInt(a!, 10)

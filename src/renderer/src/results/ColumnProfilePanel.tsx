@@ -8,6 +8,7 @@ import { selectedColumns } from '../grid/selection'
 import { filterHiddenColumns } from '../grid/column-layout'
 import Icon from '../Icon'
 import { ResultError, type OperationProgressListener, type ResultHandle, type ResultSnapshot, type ResultView } from './ResultClient'
+import { isRemoteView } from './remote-views'
 import { entryOf, entryTitle, filtersIdentity, setKey, type EntryKey, type ResultSetEntry, type TabResults } from './ResultsService'
 import { chunked, columnChangeCounts, columnChangeShares, columnChangeText, histogramCaptions, histogramHeights, profileLines, profileList, profileStrip, rowSizeText, type ColumnChangeCounts } from './profile-format'
 import { measureCards, playCardMoves, revealCard, type CardPlace } from './profile-motion'
@@ -16,17 +17,20 @@ import { isHiddenColumn, visibleColumnCount } from '../grid/hidden-columns'
 import { diffKeyFlags } from '../grid/diff-gutter'
 import { SplitSash } from '../kit/ResizableSplit'
 import { clampSplitWidth } from '../kit/resizable-split'
+import { cellPreviewWidthBounds } from './cell-preview'
 import { observeResize } from '../core/windows'
 import { useMenuTarget } from '../menus/useMenuTarget'
 
 interface Profiled { readonly profile: ColumnProfile; readonly rows: number }
 
 interface Profiles {
-  /** The result the figures are of (its own handle, never a view's) and the rows they describe there (`profiledRows`). */
+  /** The stored result the figures are of and the rows they describe there (`profiledRows`). */
   readonly base: ResultHandle
   readonly of: ProfiledRows
   readonly rows?: number
   readonly complete?: boolean
+  /** Every chunk covered the same completed result. `complete` alone describes the latest chunk. */
+  readonly reusable?: boolean
   readonly rowBytes?: ProfileLengths
   /** Each column's figures with the rows they were computed over: requests of 32 columns each see the rows sealed when
    *  they ran, so a set still loading gives each chunk its own count. */
@@ -121,13 +125,14 @@ export const profiledRevision = (settled: string): string => settled.slice(0, se
 export const profileWidthBounds = { defaultWidth: 300, minWidth: 200, maxWidth: 800, minOtherWidth: 160, maxShare: 0.5 } as const
 /** The width the panel draws at: the one asked for, held to half of the room the results leave beside the panels next to
  *  it (Pivot), so a narrow pane draws the width its sash says. */
-export const profileWidthIn = (width: number, results: number | undefined, beside = 0): number =>
-  clampSplitWidth(width, profileWidthBounds, results === undefined ? undefined : Math.max(0, results - beside))
+const besidePreview = { ...profileWidthBounds, minOtherWidth: profileWidthBounds.minOtherWidth + cellPreviewWidthBounds.minWidth }
+export const profileWidthIn = (width: number, results: number | undefined, beside = 0, previewOpen = false): number =>
+  clampSplitWidth(width, previewOpen ? besidePreview : profileWidthBounds, results === undefined ? undefined : Math.max(0, results - beside))
 /** How long the width waits after the last arrow key (or drag) before it is saved, so a held key writes settings once. */
 const widthSaveDelay = 300
 
-export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivotOpen = false, paneVisible = true }: {
-  tabId: string; tab: TabResults; shown?: EntryKey; pivotOpen?: boolean; paneVisible?: boolean
+export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivotOpen = false, previewOpen = false, paneVisible = true }: {
+  tabId: string; tab: TabResults; shown?: EntryKey; pivotOpen?: boolean; previewOpen?: boolean; paneVisible?: boolean
 }) {
   const { results, commands, settings, profilePeek, gestures, compare } = useWorkbench()
   useServiceSnapshot(results)
@@ -175,7 +180,10 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     return () => watch.dispose()
   }, [pivotOpen, paneVisible])
   const containerWidth = room ? Math.max(0, room.results - room.beside) : undefined
-  const width = profileWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside)
+  // Reserve Preview's minimum first. Preview measures the actual Profile width, so the two
+  // sashes cannot chase each other and a constrained layout never writes back to preferences.
+  const bounds = previewOpen ? besidePreview : profileWidthBounds
+  const width = profileWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside, previewOpen)
   // Moving to the other side moves the panel's element or the grids' (React keeps one in place), and the page drops the
   // focus and scroll offsets of what it moved: they are read before the move and put back after it, the grids' included.
   const side = useRef(docksLeft), restore = useRef<{ focus: HTMLElement | null; scrolls: [Element, number, number][] } | undefined>(undefined)
@@ -221,8 +229,9 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     const keys = diffKeyFlags(compared.match, entry.descriptor.columns.slice(0, visibleColumnCount(entry.descriptor)).map(column => column.name))
     return keys.map((isKey, column) => ({ isKey, changes: columnChangeCounts(compared, column) }))
   }, [compared, entry])
-  const base = entry?.handle
   const view = entry ? results.sortOf(tabId, entry.key)?.view : undefined
+  // A remote view is a new query result, even when it represents the same sort and filters.
+  const base = isRemoteView(view) ? view : entry?.handle
   const handle = view ?? base
   const snapshot = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noSnapshot)
   const [profiles, setProfiles] = useState<Profiles | undefined>(undefined)
@@ -256,10 +265,20 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     // An interrupted refresh still carries earlier cards. Only a finished request can satisfy a later reveal.
     if (!enabled || !base || !handle || !held || key === undefined) return
     const wanted = columnKey ? columnKey.split(',').map(Number) : []
+    const hasAll = (columns: Profiles['columns']) => columns.size === wanted.length && wanted.every(col => columns.has(col))
+    const completeSource = snapshot.state === 'complete' && (!view || view.complete)
     const existing = latest.current
     if (existing && existing.base === base && existing.of.filters === filters && existing.of.settled === settled && !existing.loading) {
       if (existing.cancelled || existing.failed === handle) return
-      if (!existing.error && existing.columns.size === wanted.length && wanted.every(col => existing.columns.has(col))) return
+      // Streaming cards may show different row counts until the result finishes.
+      const valid = !completeSource || existing.reusable && existing.rows === snapshot.rowsAvailable
+      if (valid && !existing.error && hasAll(existing.columns)) return
+    }
+    const state = results.viewState(tabId)
+    const cached = state.lastProfile?.get(base)
+    if (completeSource && cached && cached.of.filters === filters && cached.of.settled === settled && cached.rows === snapshot.rowsAvailable && hasAll(cached.columns)) {
+      setProfiles({ ...cached, base, complete: true, reusable: true, loading: false })
+      return
     }
     const abort = new AbortController()
     const of: ProfiledRows = { filters, settled }
@@ -279,6 +298,8 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
       setProfiles({ ...current, loading: false, cancelled: true })
     } })
     const parts = wanted.length ? chunked(wanted, wire.profile.maxColumns) : [[]]
+    // Never promote carried cards or a partially loaded result to a completed scan on remount.
+    let reusable = completeSource
     void (async () => {
       try {
         for (const [at, part] of parts.entries()) {
@@ -298,12 +319,15 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
             result = await reader.profile(part, abort.signal, onProgress)
           }
           if (abort.signal.aborted) return
+          reusable &&= result.complete && result.rows === snapshot.rowsAvailable
+            && part.every(index => result.columns.some(column => column.column === index))
           const merged = new Map(current.columns)
           for (const column of result.columns) merged.set(column.column, { profile: column, rows: result.rows })
           current = { base, of, rows: result.rows, complete: result.complete, rowBytes: result.rowBytes, columns: merged, loading: true }
           setProfiles(current)
         }
-        setProfiles({ ...current, loading: false })
+        if (reusable) state.lastProfile = new WeakMap([[base, { of, rows: snapshot.rowsAvailable, rowBytes: current.rowBytes, columns: current.columns }]])
+        setProfiles({ ...current, reusable, loading: false })
         outcome = 'done'
       } catch (error) {
         if (abort.signal.aborted) return
@@ -437,7 +461,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   const toggleTitle = peekWords === 'off' ? 'Selected Columns Only' : `Selected Columns Only (${peekWords} the panel to peek)`
   const moveTo = docksLeft ? 'Right' : 'Left'
   // On the edge that faces the grid, and in Tab order where it is seen: first docked right, last docked left.
-  const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize column profile" value={width} bounds={profileWidthBounds}
+  const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize column profile" value={width} bounds={bounds}
     containerWidth={containerWidth} step={16} shiftStep={48} revertOnCancel
     // A drag that ends where it began, or is cancelled, falls back to a width still being saved, not the older saved one.
     onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }} onDragCancel={() => { dragging.current = false; setDragWidth(pendingSave.current?.width) }} onCommit={saveWidth}

@@ -251,6 +251,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'activity.kill': { kind: 'unary', lane: 'actions', deadlineMs: 30_000 },
   'activity.sessionPlan': { kind: 'unary', lane: 'live', deadlineMs: 20_000 },
   'activity.bufferPoolSnapshot': { kind: 'unary', lane: 'live', deadlineMs: 65_000 },
+  // Query Store read queries: DB-scoped parameterized reads under a 30 s backend budget (SQL Server only).
+  'queryStore.query': { kind: 'unary', lane: 'metadata', deadlineMs: 35_000 },
   // Deadlock graph reads (system_health ring_buffer + bounded latest .xel rollover file; SQL Server only).
   'deadlocks.list': { kind: 'unary', lane: 'live', deadlineMs: 20_000 },
   'deadlocks.get': { kind: 'unary', lane: 'live', deadlineMs: 20_000 },
