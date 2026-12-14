@@ -419,7 +419,9 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
     The last failed step opens with its full message (`agent.historyMessage` retrieves text cut in the grid), **Copy**,
     **Edit step** (the step of that name as the job is now) and **Start at step**.
 
-  A step whose complete message identifies a single SSIS Catalog execution offers **SSIS execution**. Choose the connected server
+  A step whose complete message identifies a single SSIS Catalog execution offers **SSIS execution**.
+  After a disconnect, Job History hides the server link in the message and disables the step table’s **SSIS #** buttons
+  until fresh rows arrive. Choose the connected server
   that hosts the catalog, then **Inspect candidate** or **Inspect beside**. The same execution number can exist on different
   servers. Compare the package and time with the job step before relying on the messages. This read-only snapshot has no
   Stop or Re-run actions. **Compare Executions** cannot use the candidate tab as its source because the server is

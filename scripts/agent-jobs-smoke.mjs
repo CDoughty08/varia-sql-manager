@@ -208,6 +208,19 @@ try {
   const results = frame().getByRole('log', { name: 'Start Jobs results', exact: true })
   await expect(results.getByRole('listitem')).toHaveCount(2)
   await expect(results.getByRole('listitem').filter({ hasText: 'Start requested' })).toHaveCount(2)
+  for (const job of ['Nightly', 'Backup']) {
+    const row = results.getByRole('listitem').filter({ hasText: job })
+    const activity = row.getByRole('button', { name: /^View activity for / })
+    await expect(activity).toHaveAttribute('data-control-variant', 'secondary')
+    expect(await activity.evaluate(button => {
+      const style = getComputedStyle(button)
+      return style.borderTopStyle !== 'none' && parseFloat(style.borderTopWidth) > 0
+        && style.borderTopColor !== 'rgba(0, 0, 0, 0)'
+    }), 'View activity has a visible button border').toBe(true)
+    const centers = await Promise.all([row.getByText(job, { exact: true }), row.getByText('Start requested'), activity]
+      .map(async element => { const box = await element.boundingBox(); return box.y + box.height / 2 }))
+    expect(Math.max(...centers) - Math.min(...centers), 'job, state and activity action line up').toBeLessThanOrEqual(1)
+  }
   const starts = (await calls('actions.execute')).filter(call => call.action === 'startJob')
   expect(starts.map(call => ({ name: call.target.name, kind: call.target.kind, jobId: call.agentIdentity.jobId }))).toEqual([
     { name: 'Nightly', kind: 'agentJob', jobId: 'a1b2c3d4-0000-4000-8000-000000000001' }, { name: 'Backup', kind: 'agentJob', jobId: 'a1b2c3d4-0000-4000-8000-000000000002' }

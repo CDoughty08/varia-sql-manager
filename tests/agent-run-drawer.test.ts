@@ -177,6 +177,16 @@ describe('Job Activity Monitor run drawer', () => {
     expect(button('Open beside').disabled).toBe(true)
   })
 
+  it('recovers the SSIS link after a Last run message is cut before a surrogate pair', async () => {
+    const { fixture, host, list } = await mount()
+    const prefix = 'x'.repeat(agentLimits.gridMessageChars - 2)
+    const message = prefix + '😀 Package execution on IS Server failed. Execution ID: 42, Execution Status:4.'
+    fixture.api.agentHistoryMessage.mockResolvedValueOnce({ ok: true, value: { message, elapsedMs: 1 } })
+    await sample(list, 1, { 1: [result(91, 'Outcome'), ['90', '1', 'Extract', 'Failed', stamp, '00:00:02', prefix + '…', 'error']] })
+    expect(host.textContent).toContain(message)
+    expect(host.textContent).toContain('SSIS execution 42')
+  })
+
   it('cancels an obsolete message, discards a mismatched reply and validates the source for Open beside', async () => {
     const { fixture, host, list, button, id } = await mount()
     const clipped = 'x'.repeat(agentLimits.gridMessageChars - 1) + '…'

@@ -659,7 +659,14 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
         ]);
     }
 
-    private static string? Cut(string? text, int max) => text is { } value && value.Length > max ? value[..(max - 1)] + "…" : text;
+    internal static string? Cut(string? text, int max)
+    {
+        if (text is null || text.Length <= max) return text;
+        // Keep the prefix intact through serialization so the client can verify the full message.
+        var end = max - 1;
+        if (end > 0 && char.IsSurrogatePair(text, end - 1)) end--;
+        return text[..end] + "…";
+    }
 
     // --- Grouping --------------------------------------------------------------------------------------------------------
 

@@ -442,6 +442,18 @@ describe("the History section's service on its own", () => {
     expect(history.get('d1')?.message?.state).toBe('failed')
     stop()
   })
+  it('reads an SSIS reference beyond a grid cut just before a surrogate pair', async () => {
+    const { history, api, connect, deliver } = service()
+    connect('c1')
+    history.attach('d1', job)
+    const prefix = 'x'.repeat(agentLimits.gridMessageChars - 2)
+    const message = prefix + '😀 Package execution on IS Server failed. Execution ID: 42, Execution Status:4.'
+    api.agentHistoryMessage.mockResolvedValueOnce({ ok: true, value: { message } })
+    await deliver({ 0: table(0, [runRow(20)]), 1: table(1, []), 3: table(3, []) })
+    await deliver({ 1: table(1, [stepRow(20, 0), stepRow(18, 1, { stepTone: 'error', stepMessage: prefix + '…' })]) })
+    expect(history.get('d1')?.message).toMatchObject({ state: 'ready', text: message })
+    expect(ssisExecutionId(history.messageText('d1') ?? '')).toBe(42)
+  })
   it('keeps a complete message readable while disconnect invalidates its source', async () => {
     const { history, connect, deliver } = service()
     connect('c1')

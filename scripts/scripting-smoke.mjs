@@ -29,7 +29,7 @@ async function launch() {
   application = await electron.launch(launchOptions)
   page = await application.firstWindow()
   page.setDefaultTimeout(15000)
-  page.on('pageerror', error => failures.push(error.message))
+  page.on('pageerror', error => failures.push(error.stack ?? error.message))
   await expect(backendReady(page)).toBeVisible({ timeout: 30000 })
   await expectEditorShown(page)
 }

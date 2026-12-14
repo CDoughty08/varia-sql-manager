@@ -87,8 +87,8 @@ export const historyActiveFilters = (filters: HistoryFilters): number =>
 
 // --- One row's whole message ------------------------------------------------------------------------------------------
 
-/** Whether a grid cell's message was truncated at `agentLimits.gridMessageChars` and needs `agent.historyMessage`. */
-export const isHistoryMessageCut = (message: string): boolean => message.length >= agentLimits.gridMessageChars && message.endsWith('…')
+/** The reader backs up one UTF-16 unit if the usual cut would split a surrogate pair. */
+export const isHistoryMessageCut = (message: string): boolean => message.length >= agentLimits.gridMessageChars - 1 && message.endsWith('…')
 
 /** Whether an msdb `run_date` integer (`yyyymmdd`) is a valid calendar date in msdb's range (1990-01-01 to 9999-12-31). */
 export function isValidHistoryRunDate(value: number): boolean {
