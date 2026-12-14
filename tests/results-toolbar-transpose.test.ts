@@ -21,7 +21,8 @@ import { workbenchFixture } from './fixtures/workbench'
 const realSetHighlights = GridView.prototype.setHighlights
 const mounted = new Set<() => void>()
 afterEach(() => {
-  for (const unmount of mounted) unmount()
+  // Unsubscribe React before disposing the workbench services it watches.
+  for (const unmount of [...mounted].reverse()) unmount()
   mounted.clear()
   document.body.replaceChildren()
   vi.restoreAllMocks()

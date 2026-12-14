@@ -131,15 +131,17 @@ it('reveals a host-linked selection in the virtual outline and the graph without
   expect(select).toHaveBeenCalledExactlyOnceWith('n99')
   await render(props({ selected: 'n99' }))
   expect(tree.scrollTop).toBeGreaterThan(0)
-  await act(async () => {
-    const find = host.querySelector<HTMLInputElement>('[aria-label="Find plan operators"]')!
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(find, 'Operator 9')
-    find.dispatchEvent(new Event('input', { bubbles: true }))
-  })
+  vi.useFakeTimers()
+  try {
+    await act(async () => {
+      const find = host.querySelector<HTMLInputElement>('[aria-label="Find plan operators"]')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(find, 'Operator 9')
+      find.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(150) })
+  } finally { vi.useRealTimers() }
   // Operator 9 and 90 to 99 match; the selected Operator 99 is the eleventh row, just below the viewport.
-  await vi.waitFor(() => {
-    expect(host.querySelector('[role="status"].plan-outline-summary')?.textContent).toContain('11 matching')
-  })
+  expect(host.querySelector('[role="status"].plan-outline-summary')?.textContent).toContain('11 matching')
   expect(tree.scrollTop).toBe(0)
   await act(async () => { if (!settings.values['queryResults.plan.outline']) button(host, 'Outline').click() })
 })

@@ -6,6 +6,7 @@ import {
   patchDockviewMultiWindow,
   patchMonacoDom,
   patchMonacoDomStylesheets,
+  patchMonacoEditorService,
   patchMonacoHoverService,
   patchMonacoStandaloneLayoutService,
   patchMonacoStandaloneServices,
@@ -17,6 +18,7 @@ const monacoFiles = {
   window: 'node_modules/monaco-editor/esm/vs/base/browser/window.js',
   dom: 'node_modules/monaco-editor/esm/vs/base/browser/dom.js',
   domStylesheets: 'node_modules/monaco-editor/esm/vs/base/browser/domStylesheets.js',
+  editorService: 'node_modules/monaco-editor/esm/vs/editor/browser/services/abstractCodeEditorService.js',
   standaloneServices: 'node_modules/monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js',
   standaloneLayoutService: 'node_modules/monaco-editor/esm/vs/editor/standalone/browser/standaloneLayoutService.js',
   hoverService: 'node_modules/monaco-editor/esm/vs/platform/hover/browser/hoverService.js'
@@ -72,6 +74,13 @@ describe('multi-window Vite patches', () => {
     expect(() => patchMonacoDomStylesheets(raw.replace('getWindows, sharedMutationObserver', 'drifted'))).toThrow(/patchMonacoDomStylesheets\(import\)/)
     expect(() => patchMonacoDomStylesheets(raw.replace('const globalStylesheets = new Map();', 'drifted'))).toThrow(/patchMonacoDomStylesheets\(onDidRegisterWindow\)/)
     expect(() => patchMonacoDomStylesheets(raw.replace('beforeAppend?.(style);', 'drifted'))).toThrow(/patchMonacoDomStylesheets\(tagGlobalStyle\)/)
+  })
+
+  it('narrows only the focused-editor scan to the input window and fails closed on drift', () => {
+    const raw = readFileSync(monacoFiles.editorService, 'utf8')
+    const patched = patchMonacoEditorService(raw)
+    expect(patched).toMatch(/getFocusedCodeEditor\(\) \{\s+let editorWithWidgetFocus = null;\s+const editors = variaWindows\.editorsForInput\(this\.listCodeEditors\(\)\);/)
+    expect(() => patchMonacoEditorService(raw.replace('const editors = this.listCodeEditors();', 'drifted'))).toThrow(/patchMonacoEditorService\(getFocusedCodeEditor\)/)
   })
 
   it('patches Monaco 0.58 standaloneServices.js _documentHasFocus() to read getActiveDocument() and fails closed on drift', () => {
@@ -155,6 +164,7 @@ describe('multi-window Vite patches', () => {
       `import * as monacoDom from ${JSON.stringify(resolve(monacoFiles.dom))}`,
       `export { ensureCodeWindow } from ${JSON.stringify(resolve(monacoFiles.window))}`,
       `export { createStyleSheet } from ${JSON.stringify(resolve(monacoFiles.domStylesheets))}`,
+      `export { AbstractCodeEditorService } from ${JSON.stringify(resolve(monacoFiles.editorService))}`,
       `export { StandaloneServices } from ${JSON.stringify(resolve(monacoFiles.standaloneServices))}`,
       `export { EditorScopedLayoutService } from ${JSON.stringify(resolve(monacoFiles.standaloneLayoutService))}`,
       `export { HoverService } from ${JSON.stringify(resolve(monacoFiles.hoverService))}`,
@@ -179,6 +189,7 @@ describe('multi-window Vite patches', () => {
       expect(code).toMatch(/\bregisterWindow\s*:\s*[\w$]+/)
       expect(code).toMatch(/\.dataset\.monacoStyle=["'`]1["'`]/)
       expect(code).toMatch(/\(\{\s*window\s*:\s*([\w$]+)\s*,\s*disposables\s*:\s*([\w$]+)\s*\}\)\s*=>\s*\{\s*if\s*\(\1\s*(?:!==\s*[\w$]+\)|===\s*[\w$]+\)\s*return;)\s*for\s*\(\s*(?:const|let)\s*\[\s*([\w$]+)\s*,\s*([\w$]+)\s*\]\s*of\s+[\w$]+\s*\)\s*\2\.add\([\w$]+\(\3,\s*\4,\s*\1\)\)/)
+      expect(code).toMatch(/\.editorsForInput\(this\.listCodeEditors\(\)\)/)
       expect(code).toMatch(/_documentHasFocus\(\)\{return\s+[\w$]+\(\)\.hasFocus\(\)\}/)
       expect(code).toMatch(/getContainer\(([\w$]+)\)\{if\(!\1\)return\s+this\.activeContainer;/)
       expect(code).toMatch(/\.closest\?\.\(["'`]\[aria-modal="true"\]["'`]\)\?\.parentElement\?\?[\w$]+\([\w$]+\)\.document\?\.body/)
@@ -216,6 +227,9 @@ describe('multi-window Vite patches', () => {
     }, 120_000)
 
     it('fails closed in generateBundle when standaloneServices.js or standaloneLayoutService.js alone is skipped', async () => {
+      const skipEditorsOnly = monacoPluginWithCustomTransform(cleanId => (cleanId.endsWith('/monaco-editor/esm/vs/editor/browser/services/abstractCodeEditorService.js') ? null : undefined))
+      await expect(bundleChunks([virtualEntry('virtual:monaco-multiwindow', monacoEntry), skipEditorsOnly], 'virtual:monaco-multiwindow')).rejects.toThrow(/input-window routing in getFocusedCodeEditor/)
+
       const skipServicesOnly = monacoPluginWithCustomTransform(cleanId => (cleanId.endsWith('/monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js') ? null : undefined))
       await expect(bundleChunks([virtualEntry('virtual:monaco-multiwindow', monacoEntry), skipServicesOnly], 'virtual:monaco-multiwindow')).rejects.toThrow(/StandaloneKeybindingService\._documentHasFocus/)
 

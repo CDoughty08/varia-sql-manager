@@ -280,7 +280,7 @@ export type CarryHighlights = (tabId: string, key: EntryKey, o: { readonly prune
  * Compare… opens a popover (`open`) on a Table: the Table is the new side and the one picked the old, which the popover can
  * swap. Compare with Previous Result compares a Table with the nearest earlier one at once. Both start through
  * `comparePair`: one comparison per pair and exact-text choice at a time (asking again while it runs does nothing), at most
- * `derivedLimits.parallel` at once per window (`DerivedJobs`, shared with Pivot builds, which retries a busy refusal), and
+ * `derivedLimits.parallel` at once across the workbench (`DerivedJobs`, shared with Pivot builds, which retries a busy refusal), and
  * none that would take the run past `resultLimits.sets` results counting those in flight and first Pivots being built. Each is given up when its run ends or either input closes.
  */
 export class CompareService extends SnapshotStore<CompareSnapshot> implements Disposable {
@@ -306,8 +306,6 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   private readonly carry: CarryHighlights | undefined
   /** The announcements' counter. */
   private announced = 0
-  /** The last announcement each comparison's live region said, so a toolbar mounted again does not say it again. */
-  private readonly spoken = new Map<EntryKey, number>()
   /** The rows a new comparison keeps (`queryResults.compare.rows`). */
   private readonly rows: () => CompareRows
   /** Per tab, for the session: the last match applied per ordered pair of input names, most recent last (D3). */
@@ -402,9 +400,8 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const info = this.getSnapshot().info, kept = info.size ? this.shown(info) : info
     if (kept.size !== info.size) this.publish({ ...this.getSnapshot(), info: kept })
     const { notices, announcements, refused, dismissed, matchMenu, positions } = this.getSnapshot()
-    if (notices.size || announcements.size || this.spoken.size || refused.size || dismissed.size || matchMenu || positions.size || this.activeRows.size) {
+    if (notices.size || announcements.size || refused.size || dismissed.size || matchMenu || positions.size || this.activeRows.size) {
       const keys = new Set(Object.values(snapshot).flatMap(run => run.comparisons.map(slot => slot.key)))
-      for (const key of this.spoken.keys()) if (!keys.has(key)) this.spoken.delete(key)
       for (const key of this.activeRows.keys()) if (!keys.has(key)) this.activeRows.delete(key)
       const nextPositions = shownOnly(positions, keys)
       if (nextPositions !== positions) this.publish({ ...this.getSnapshot(), positions: nextPositions })
@@ -1153,7 +1150,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       if (abort.signal.aborted) return undefined
       return fail(error instanceof Error ? error.message : 'The results could not be compared.', error instanceof ResultError ? error.code : undefined)
     } finally {
-      ticket.end(done ? 'done' : item.cancelled ? 'cancelled' : 'dropped')
+      ticket.end(done ? 'done' : item.cancelled ? 'cancelled' : 'dropped', done || item.replaces !== undefined)
       if (items.get(id) === item) items.delete(id)
       if (items.size === 0 && this.inFlight.get(tabId) === items) this.inFlight.delete(tabId)
       this.publishRunning()
@@ -1261,7 +1258,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       else this.say(key, `The comparison was not changed: ${message}`)
       return undefined
     } finally {
-      ticket.end(done ? 'done' : item.cancelled ? 'cancelled' : 'dropped')
+      ticket.end(done ? 'done' : item.cancelled ? 'cancelled' : 'dropped', done || item.replaces !== undefined)
       // A menu opened while it ran lists the pairs it would have made: cancelled or refused, those pairs are stale, and
       // landed, its grid and toolbar are drawn again, which would reset the menu's ticks under the user.
       if (this.getSnapshot().matchMenu?.key === key) this.closeMatchMenu()
@@ -1276,14 +1273,6 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     this.say(key, rowsRefusedText)
     this.refusedChanges.set(key, change)
     this.publish({ ...this.getSnapshot(), refused: new Set(this.getSnapshot().refused).add(key) })
-  }
-
-  /** Whether a comparison's live region is to say its announcement `at`: once per announcement, so a toolbar mounted again
-   *  (another tab shown and back, a popout) does not say it again. */
-  speak(key: EntryKey, at: number): boolean {
-    if ((this.spoken.get(key) ?? 0) >= at) return false
-    this.spoken.set(key, at)
-    return true
   }
 
   /** Sets a comparison's notice (when `notice` is given) and announces `text`, by default the notice, in its live region.

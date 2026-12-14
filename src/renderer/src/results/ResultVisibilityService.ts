@@ -198,6 +198,9 @@ export class ResultVisibilityService implements Disposable {
     this.changed()
   }
 
+  /** A query changed views without resizing. Read visibility after React commits the DOM changes. */
+  outputChanged(): void { this.changed() }
+
   private changed(): void {
     if (this.disposed || this.flushing) return
     this.flushing = true

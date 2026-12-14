@@ -208,16 +208,12 @@ describe('H34: App & DockWorkspace isolate unrelated store emissions and resize 
     }
     const explorer = createElement(ExplorerProbe)
     const editor = createElement('div', null, 'Editor')
-    const results = createElement('div', null, 'Results')
-    const messages = createElement('div', null, 'Messages')
-    const plan = createElement('div', null, 'Plan')
-    const statistics = createElement('div', null, 'Stats')
     const view = mountIn(createElement(WorkbenchProvider, {
       workbench: f as unknown as Workbench,
       children: createElement(Profiler, {
         id: 'dock',
         onRender: () => { dockRenders++ },
-        children: createElement(DockWorkspace, { ref: handleRef, hidden: false, explorer, editor, results, messages, plan, statistics })
+        children: createElement(DockWorkspace, { ref: handleRef, hidden: false, explorer, editor })
       })
     }))
     await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve() })
@@ -230,7 +226,7 @@ describe('H34: App & DockWorkspace isolate unrelated store emissions and resize 
       children: createElement(Profiler, {
         id: 'dock',
         onRender: () => { dockRenders++ },
-        children: createElement(DockWorkspace, { ref: handleRef, hidden: false, explorer, editor, results, messages, plan, statistics })
+        children: createElement(DockWorkspace, { ref: handleRef, hidden: false, explorer, editor })
       })
     }))
     expect(explorerRenders).toBe(explorerAfterReady)
@@ -249,10 +245,13 @@ describe('H34: App & DockWorkspace isolate unrelated store emissions and resize 
     expect(dockRenders).toBe(dockBeforeNoise)
 
     // Switching workspaces changes visibility even though the dock's selected panel stays the same.
-    act(() => f.panes.set({ ...f.panes.getSnapshot(), results: true }))
-    expect(f.panes.onScreen('results')).toBe(true)
+    const tab = f.documents.create('Test.sql', '', 'master')
+    f.output.show(tab.id)
+    const release = f.output.mount(tab.id, document)
+    cleanups.push(release)
+    expect(f.output.onScreen(tab.id)).toBe(true)
     const changes: boolean[] = []
-    const stop = f.panes.subscribeResultsVisibility(() => changes.push(f.panes.onScreen('results')))
+    const stop = f.output.subscribe(() => changes.push(f.output.onScreen(tab.id)))
     try {
       act(() => { f.workspace.switchTo('ssis') })
       act(() => { f.workspace.switchTo('sql') })

@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import PlanViewer, { type PlanViewerHandle, type PlanViewerProps } from '../src/renderer/src/plans/PlanViewer'
+import { PlanReservation } from '../src/renderer/src/plans/mounted-plans'
 import { PlanPreparationCache } from '../src/renderer/src/plans/preparation'
 import { layoutPlans, type LayoutStatement } from '../src/renderer/src/plans/layout'
 import type { QueryPlanState } from '../src/renderer/src/plans/QueryPlansService'
@@ -382,14 +383,14 @@ it.each(['visible', 'hidden', 'Statement SQL', 'finished', 'same topology', 'no 
   }
 })
 
-it.each(['captured SQL', 'captured SQL with operator', 'captured graph', 'focused live SQL', 'other query', 'inactive window', 'hidden viewer', 'hidden ancestor'])('preserves Statement SQL or returns focus locally on release (%s)', async scenario => {
+it.each(['captured SQL', 'captured SQL with operator', 'captured paused SQL', 'captured graph', 'focused live SQL', 'other query', 'inactive window', 'hidden viewer', 'hidden ancestor'])('preserves Statement SQL or returns focus locally on release (%s)', async scenario => {
   const localCache = new PlanPreparationCache(), localHost = document.createElement('div'), elsewhere = document.createElement('button')
   document.body.append(localHost, elsewhere)
   const localRoot = createRoot(localHost)
   const localWorkbench = { ...workbench, planPreparation: localCache } as unknown as Workbench
   const captured = scenario.startsWith('captured')
   const graphOnly = scenario === 'captured graph'
-  const selectOperator = graphOnly || scenario === 'captured SQL with operator' || scenario === 'focused live SQL'
+  const selectOperator = graphOnly || scenario === 'captured paused SQL' || scenario === 'captured SQL with operator' || scenario === 'focused live SQL'
   const selection = createRef<PlanViewerHandle>()
   const first = { ...model.statements[0], sourceKey: input.key, sourceStatementIndex: 0, batchNumber: 1, queryHash: 'first', text: 'select first' }
   const second = { ...first, sourceStatementIndex: 1, queryHash: 'second', text: 'select second' }
@@ -429,6 +430,20 @@ it.each(['captured SQL', 'captured SQL with operator', 'captured graph', 'focuse
     // An ancestor can hide before the visibility observer has delivered a change.
     vi.spyOn(sql.closest('section')!, 'getClientRects').mockReturnValue(scenario === 'hidden ancestor' ? [] as unknown as DOMRectList : rects)
     expect(sql.textContent).toBe(captured ? 'select second' : 'select live_only')
+    if (scenario === 'captured paused SQL') {
+      const other = new PlanReservation(localCache.mounted)
+      const full = () => [{ ...first, nodes: Array(10_000).fill(first.nodes[0]) }]
+      other.active = true
+      expect(other.reserve([full()], [full()])).toBe(false)
+      await act(async () => { other.load(); other.reserve([full()], [full()]) })
+      await release()
+      await act(async () => Array.from(localHost.querySelectorAll('button')).find(b => b.textContent === 'Load plan')!.click())
+      await act(async () => mocks.observe?.(true, false))
+      expect(localHost.querySelector('.plan-sql-view pre')?.textContent).toBe('select second')
+      expect(selectedOperator()).toBeTruthy()
+      expect(selection.current?.getSelectedOperator()).toBe(selectedOperator())
+      return
+    }
     await act(async () => (scenario === 'other query' ? elsewhere : sql).focus())
     if (captured) {
       const range = document.createRange()
@@ -627,17 +642,19 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
 
     // M1 + P6: typing a search query debounces before passing matchedIds to PlanCanvas.setFilter.
     const searchInput = localHost.querySelector<HTMLInputElement>('input[aria-label="Find plan operators"]')!
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      setter.call(searchInput, 'Seek')
-      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
-      searchInput.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-    await vi.waitFor(() => {
-      const lastFilter = mocks.setFilter.mock.lastCall?.[0] as ReadonlySet<string> | undefined
-      expect(lastFilter).toBeDefined()
-      expect([...lastFilter!]).toEqual(['s1:1'])
-    })
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+        setter.call(searchInput, 'Seek')
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+        searchInput.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => vi.advanceTimersByTimeAsync(150))
+    } finally { vi.useRealTimers() }
+    const lastFilter = mocks.setFilter.mock.lastCall?.[0] as ReadonlySet<string> | undefined
+    expect(lastFilter).toBeDefined()
+    expect([...lastFilter!]).toEqual(['s1:1'])
     // While Outline is open, the collapsed-outline filter pill is hidden.
     expect(localHost.querySelector('.plan-filter-pill')).toBeNull()
 
@@ -682,6 +699,171 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     await act(async () => localRoot.unmount())
     expect(terminatedWorkers).toBe(1)
     localCache.dispose()
+    localHost.remove()
+  }
+})
+
+it.each([false, true])('keeps a growing live sample admitted beside a peer (explicit load %s)', async requested => {
+  const preparation = new PlanPreparationCache(), peer = new PlanReservation(preparation.mounted)
+  const localHost = document.body.appendChild(document.createElement('div')), localRoot = createRoot(localHost)
+  const wb = { ...workbench, documents: { get: () => true }, planPreparation: preparation } as unknown as Workbench
+  const original = model.statements[0], node = original.nodes[0]
+  const render = async (count: number) => {
+    const nodes = Array.from({ length: count }, (_, i) => ({ ...node, id: 'n' + i, nodeId: String(i), parentId: i ? 'n0' : null }))
+    const live = { queryId: 'growing', running: true, note: '', model: { ...emptyLivePlan,
+      statements: [{ ...original, nodes, id: 'partial', sourceKey: 'live', partial: true }] } }
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb,
+      children: createElement(PlanViewer, { identity: 'growing', sources: [input], live }) })))
+  }
+  try {
+    peer.active = true
+    const claim = (n: number) => [{ ...original, nodes: Array(n).fill(node) }]
+    if (requested) peer.reserve([claim(10_000)], [claim(10_000)])
+    else peer.reserve([claim(10_000)], [claim(9_990)])
+    await render(3)
+    await act(async () => mocks.observe?.(true, false))
+    if (requested) {
+      await act(async () => { peer.reserve([claim(10_000)], [claim(9_990)]) })
+      await act(async () => Array.from(localHost.querySelectorAll('button')).find(b => b.textContent === 'Load plan')!.click())
+      await act(async () => mocks.observe?.(true, false))
+    }
+    expect(preparation.mounted.stats.viewers).toBe(2)
+    await render(12)
+    expect(peer.isPaused()).toBe(true)
+    expect(localHost.textContent).not.toContain('Plan paused')
+    expect(preparation.mounted.stats.nodes).toBe(13)
+  } finally {
+    await act(async () => localRoot.unmount())
+    preparation.dispose()
+    localHost.remove()
+  }
+})
+
+it('uses a single Load action for live plus actual and restores a finished query’s explicit Live choice', async () => {
+  const preparation = new PlanPreparationCache(), localHost = document.body.appendChild(document.createElement('div'))
+  const localRoot = createRoot(localHost), wb = { ...workbench, documents: { get: () => true }, planPreparation: preparation } as unknown as Workbench
+  const replace = new PlanReservation(preparation.mounted)
+  const original = model.statements[0], node = original.nodes[0]
+  const left = [{ ...original, nodes: Array(10_000).fill(node) }]
+  const right = [{ ...original, nodes: Array(9_999).fill(node) }]
+  const live = { queryId: 'q', running: false, note: '', model: { ...emptyLivePlan, statements: [
+    { ...original, id: 'partial', sourceKey: 'live', partial: true }
+  ] } }
+  const resumed = vi.fn(), paused = vi.fn(() => resumed)
+  const button = (text: string) => Array.from(localHost.querySelectorAll('button')).find(b => b.textContent === text)!
+  try {
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb,
+      children: createElement(PlanViewer, { identity: 'q', sources: [input], live, onPause: paused }) })))
+    await act(async () => mocks.observe?.(true, false))
+    await act(async () => button('Live').click())
+    expect(preparation.mounted.stats.nodes).toBe(2)
+    replace.active = true
+    expect(replace.reserve([left], [right])).toBe(false)
+    await act(async () => { replace.load(); expect(replace.reserve([left], [right])).toBe(true) })
+    expect(paused).toHaveBeenCalledOnce()
+    expect(localHost.querySelector('[role="status"]')?.textContent).toContain('Plan paused to free memory. Choose Load plan')
+    await act(async () => { button('Load plan').focus(); button('Load plan').click() })
+    await act(async () => mocks.observe?.(true, false))
+    expect(resumed).toHaveBeenCalledOnce()
+    expect(replace.isPaused()).toBe(true)
+    expect(button('Live').getAttribute('aria-pressed')).toBe('true')
+    expect(preparation.mounted.stats.nodes).toBe(2)
+    expect(document.activeElement).toBe(button('Outline'))
+  } finally {
+    await act(async () => localRoot.unmount())
+    preparation.dispose()
+    localHost.remove()
+  }
+})
+
+it('drops a mismatched layout while hidden instead of showing it again until the worker responds', async () => {
+  const preparation = new PlanPreparationCache(), localHost = document.body.appendChild(document.createElement('div'))
+  const localRoot = createRoot(localHost), wb = { ...workbench, planPreparation: preparation } as Workbench
+  const replies: (() => void)[] = []
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: { data: unknown }) => void
+    postMessage({ id, statements }: { id: number; statements: LayoutStatement[] }) {
+      replies.push(() => this.onmessage?.({ data: { id, ok: true, layout: layoutPlans(statements) } }))
+    }
+    terminate() {}
+  })
+  const show = async (id: string) => {
+    const prepared = { notices: [], statements: [{ ...model.statements[0], id, sourceKey: id }] }
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb,
+      children: createElement(PlanViewer, { identity: 'doc', sources: [], prepared }) })))
+  }
+  try {
+    mocks.canvas.mockClear()
+    await show('first')
+    await act(async () => mocks.observe?.(true))
+    await act(async () => replies[0]())
+    expect(mocks.canvas).toHaveBeenCalledOnce()
+    await act(async () => mocks.observe?.(true, false))
+    await show('second')
+    await act(async () => mocks.observe?.(true))
+    expect(mocks.canvas).toHaveBeenCalledOnce()
+    await act(async () => replies[1]())
+    expect(mocks.canvas.mock.calls[1][0].statements[0].id).toBe('second')
+  } finally {
+    await act(async () => localRoot.unmount())
+    preparation.dispose()
+    localHost.remove()
+  }
+})
+
+it('restores the user selection, camera and filters after yielding an active viewer, without replaying old XML navigation', async () => {
+  const preparation = new PlanPreparationCache(), localHost = document.body.appendChild(document.createElement('div'))
+  const localRoot = createRoot(localHost), wb = { ...workbench, planPreparation: preparation } as Workbench
+  const local = createRef<PlanViewerHandle>(), replace = new PlanReservation(preparation.mounted)
+  const replies: (() => void)[] = []
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: { data: unknown }) => void
+    postMessage({ id, statements }: { id: number; statements: LayoutStatement[] }) {
+      const answer = this.onmessage
+      replies.push(() => answer?.({ data: { id, ok: true, layout: layoutPlans(statements) } }))
+    }
+    terminate() {}
+  })
+  const original = model.statements[0], node = original.nodes[0]
+  const prepared = { notices: [], statements: [{ ...original, sourceKey: 's', sourceStatementIndex: 0,
+    nodes: [node, { ...node, parentId: node.id, id: 'second', nodeId: '1' }] }] }
+  const full = () => [{ ...original, nodes: Array(10_000).fill(node) }]
+  const camera = { x: 51, y: 6, scale: 0.4 }
+  try {
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb,
+      children: createElement(PlanViewer, { identity: 'doc', sources: [], controllerRef: local, prepared,
+        xmlNavigation: { statement: 0, operator: 0, nodeId: '0' } }) })))
+    await act(async () => mocks.observe?.(true))
+    expect(local.current!.getSelectedOperator()).toBe(node.id)
+    await act(async () => {
+      local.current!.selectOperator('second')
+      local.current!.restoreCamera(camera)
+      const ranking = localHost.querySelector<HTMLSelectElement>('[aria-label="Operator ranking"]')!
+      ranking.value = 'cpu'
+      ranking.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(replies).toHaveLength(1)
+    replace.active = true
+    const left = full(), right = full()
+    expect(replace.reserve([left], [right])).toBe(false)
+    await act(async () => { replace.load(); expect(replace.reserve([left], [right])).toBe(true) })
+    expect(local.current).toBeNull()
+    await act(async () => replies[0]())
+    expect(preparation.stats.layouts.entries).toBe(0)
+    const load = Array.from(localHost.querySelectorAll('button')).find(button => button.textContent === 'Load plan')!
+    await act(async () => load.click())
+    await act(async () => mocks.observe?.(true))
+    expect(replace.isPaused()).toBe(true)
+    expect(replies).toHaveLength(2)
+    await act(async () => replies[1]())
+    expect(local.current!.getSelectedOperator()).toBe('second')
+    expect(local.current!.getCamera()).toEqual(camera)
+    expect(localHost.querySelector<HTMLSelectElement>('[aria-label="Operator ranking"]')!.value).toBe('cpu')
+    expect(preparation.mounted.stats.nodes).toBe(2)
+  } finally {
+    await act(async () => localRoot.unmount())
+    expect(preparation.mounted.stats.viewers).toBe(0)
+    preparation.dispose()
     localHost.remove()
   }
 })

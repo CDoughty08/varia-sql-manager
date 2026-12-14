@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
+import { useCallback, useLayoutEffect, useRef, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
 import type { DiffKindName, DiffLayout } from '../../../shared/contracts'
 import Icon from '../Icon'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
@@ -47,7 +47,6 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
   goTo(key: EntryKey, targetTabId?: string): void
 }) {
   const { compare, results, commands, settings } = useWorkbench()
-  const announcement = useSyncExternalStore(compare.subscribe, () => compare.getSnapshot().announcements.get(entry.key))
   // While a change runs, the controls show what it asks for, and the next change builds on it.
   const pending = useSyncExternalStore(compare.subscribe, () => compare.pendingChange(tabId, entry.key))
   const state = pending ?? info
@@ -91,9 +90,6 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
   // The first control is the toolbar's Tab stop; with the old side closed or a non-link baseline, Swap is (a fold moves it to the first shown).
   const swapStop = sources?.[0]?.entry === undefined
   const unavailable = (title: string) => reason ? { 'aria-disabled': true, title: `${title}: unavailable because ${reason}` } : { title }
-  // The same sentence twice is read out twice: a live region reads a change of its text, so each announcement alternates a
-  // trailing no-break space.
-  const spoken = useLiveText(announcement, at => compare.speak(entry.key, at))
   const label = matchLabel(pending ? { ...pending.asked ? { asked: pending.asked } : {}, match: { columns: pending.match.columns } } : info)
   const matchButton = useRef<HTMLButtonElement>(null)
   // The match menu is drawn beside Match, or beside ⋯ when it opened there or Match has folded away.
@@ -177,7 +173,6 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
         onClick={() => { focusGrid(); void commands.execute('output.toggleColumnProfile', undefined, 'toolbar') }}><Icon name="graph" /></button>
       <button type="button" className="results-icon-toggle" data-control="save" data-fold-group="save" aria-label="Save Results As" tabIndex={-1} title="Save Results As: the comparison, with its change markers and input row numbers"
         onClick={event => { focusGrid(); void commands.execute('output.saveResultsAs', { target: { kind: 'output', tabId, view: 'grid', entry: entry.key, result: entry.handle.key, selectedText: '', element: event.currentTarget } }, 'toolbar') }}><Icon name="save-as" /></button>
-      <span className="visually-hidden" role="status" aria-live="polite">{spoken}</span>
     </div>
     <NoticeStrip tabId={tabId} entryKey={entry.key} info={info} reason={reason} change={change} toolbar={ref} opener={opener} />
     {menu && !reason && <MatchMenu tabId={tabId} entryKey={entry.key} state={pending ?? info} anchor={anchor} focusBack={focusBack} onClose={closeMenu} />}
@@ -335,22 +330,6 @@ function useComparisonFold(ref: RefObject<HTMLDivElement | null>): void {
     added?.observe(element, { childList: true, subtree: true, characterData: true })
     return () => { added?.disconnect(); watched.dispose() }
   }, [])
-}
-
-/**
- * A comparison's live region text: empty on its first render, then each announcement not yet said. A change remounts the
- * toolbar (it is keyed by the result it shows), and a region inserted with its sentence already in it is not read out;
- * mounted empty, the sentence that follows is a change screen readers announce. A remount without a new announcement
- * (another tab shown and back, a popout) says nothing. The same sentence twice is read twice: each alternates a trailing
- * no-break space, so the region's text changes.
- */
-export function useLiveText(announcement: { readonly text: string; readonly at: number } | undefined, speak: (at: number) => boolean): string {
-  const [shown, setShown] = useState('')
-  useEffect(() => {
-    if (announcement && speak(announcement.at)) setShown(announcement.text + (announcement.at % 2 ? ' ' : ''))
-    // Only a new announcement is offered: `speak` is a fresh function each render.
-  }, [announcement])
-  return shown
 }
 
 /**

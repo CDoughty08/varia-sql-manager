@@ -360,11 +360,11 @@ describe('command execution', () => {
     expect(commands.isEnabled('explorer.refresh')).toBe(false)
     connections.add(connectionInfo('server-a'), connectionOptions)
     await commands.execute('explorer.refresh', undefined, 'keybinding')
-    for (const id of ['window.explorer', 'window.results', 'window.messages', 'window.plan', 'layout.save', 'layout.load', 'layout.reset'] as const) await commands.execute(id, undefined, 'menu')
+    for (const id of ['window.explorer', 'layout.save', 'layout.load', 'layout.reset'] as const) await commands.execute(id, undefined, 'menu')
     await commands.execute('window.close', undefined, 'menu')
     expect([host.showConnect, host.resetLayout, host.flushLayout].map(fn => vi.mocked(fn).mock.calls.length)).toEqual([1, 1, 1])
     // Object Explorer also takes focus (SSMS's F8), so a following F5 refreshes it.
-    expect(vi.mocked(host.reveal).mock.calls).toEqual([['explorer', { focus: true }], ['results', { raise: true }], ['messages', { raise: true }], ['plan', { raise: true }]])
+    expect(vi.mocked(host.reveal).mock.calls).toEqual([['explorer', { focus: true }]])
     // Search Objects' Reveal shows it and leaves focus in its hits, raising a popout that holds it without activating it.
     await commands.execute('window.explorer', { keepFocus: true }, 'toolbar')
     expect(vi.mocked(host.reveal).mock.lastCall).toEqual(['explorer', { raiseInactive: true }])
@@ -438,6 +438,7 @@ describe('context keys', () => {
     const element = (tag: 'input' | 'textarea' | 'button' | 'div', options: { pane?: string; editorOwner?: string; editable?: boolean; grid?: boolean; designer?: boolean; queryBar?: boolean; monitor?: boolean; tab?: boolean; hits?: boolean; messages?: boolean; strip?: boolean; live?: boolean; liveGrid?: boolean; tree?: 'idle' | 'typing' | 'server' | 'server-true' | 'server-false'; options?: boolean; picker?: boolean; steps?: boolean; flow?: boolean; monaco?: boolean } = {}): FocusElement & { tag: string } => ({
       tag, matches: selector => selector.split(', ').includes(tag),
       closest: selector => selector === '[data-pane]' ? options.pane === undefined ? null : { getAttribute: () => options.pane! }
+        : selector === '[data-output-owner]' ? options.picker || ['results', 'plan', 'messages'].includes(options.pane ?? '') ? { getAttribute: name => name === 'data-output-panel' ? options.pane ?? 'results' : 'query' } : null
         : selector === '[data-query-editor-id]' ? options.editorOwner === undefined ? null : { getAttribute: () => options.editorOwner! }
         : selector === '[data-result-grid]' ? options.grid ? { getAttribute: () => '' } : null : selector === '[data-designer]' ? options.designer ? { getAttribute: () => 'tab' } : null
           : selector === '[data-query-bar]' ? options.queryBar ? { getAttribute: () => '' } : null
@@ -506,7 +507,7 @@ describe('context keys', () => {
     expect(focusFacts(element('div', { pane: 'results', strip: true, messages: true }), editor(false))).toMatchObject({ activePanel: 'output', messagesFocus: true, resultsFocus: false })
     // Its toggle too, the strip's one focusable element while it is collapsed.
     expect(focusFacts(element('button', { pane: 'results', strip: true }), editor(false))).toMatchObject({ activePanel: 'output', resultsFocus: false })
-    expect(focusFacts(element('input', { picker: true }), editor(false))).toMatchObject({ activePanel: '', inputFocus: true, resultsFocus: true })
+    expect(focusFacts(element('input', { picker: true }), editor(false))).toMatchObject({ activePanel: 'output', inputFocus: true, resultsFocus: true })
     expect(focusFacts(element('div', { pane: 'plan' }), editor(false))).toMatchObject({ activePanel: 'output', resultsFocus: false })
     expect(focusFacts(element('div', { pane: 'explorer', tree: 'idle' }), editor(false))).toMatchObject({ activePanel: 'explorer', explorerFocus: true, explorerTypeAhead: false, explorerServerFocus: false })
     expect(focusFacts(element('div', { pane: 'explorer', tree: 'typing' }), editor(false))).toMatchObject({ explorerFocus: true, explorerTypeAhead: true, explorerServerFocus: false })

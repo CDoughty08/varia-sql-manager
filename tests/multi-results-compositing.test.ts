@@ -34,7 +34,6 @@ import { workbenchFixture } from './fixtures/workbench'
 vi.mock('../src/renderer/src/grid/ResultGrid', async () => {
   const { createElement } = await import('react')
   return {
-    focusResultGrid: () => {},
     default: (props: ResultGridProps) => createElement('div', {
       'data-grid': props.entry.key,
       'data-result-grid': '',
@@ -268,7 +267,6 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     cleanups.add(f.dispose)
     const doc = f.documents.create('deploy.sql', 'SELECT 1\nCREATE INDEX ix ON dbo.T(Id)', 'SalesDB')
     const setView = vi.spyOn(f.results, 'setView')
-    const selectPane = vi.spyOn(f.panes, 'select')
     const onSelectTarget = vi.fn()
 
     f.results.begin(doc.id, 'q1', undefined, { multi: { mode: 'transaction', targets: sqlTargets } })
@@ -307,7 +305,7 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     const msgBtn = [...host.querySelectorAll<HTMLButtonElement>('.multi-target-link')].find(btn => btn.textContent?.includes('Messages'))!
     act(() => { msgBtn.click() })
     expect(setView).toHaveBeenCalledWith(doc.id, 'messages')
-    expect(selectPane).toHaveBeenCalledWith('messages')
+    expect(f.output.get(doc.id)).toMatchObject({ shown: true, view: 'messages' })
   })
 
   it('disables grid-only controls, dismisses open menus, and moves tabIndex=0 to .results-more when switching to Summary', async () => {
@@ -365,6 +363,11 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     await act(async () => { await f.settings.choose('queryResults.grid.columnProfile', true) })
     const emptyRetained = { entries: [] }
     const emptyQueryPlans = {}
+    act(() => {
+      const unmount = f.output.mount(doc.id, document)
+      cleanups.add(() => { act(() => unmount()) })
+      f.output.show(doc.id, 'results')
+    })
     const paneWorkbench = {
       ...f,
       retainedPlans: { subscribe: () => () => {}, getSnapshot: () => emptyRetained },
@@ -372,7 +375,7 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     } as unknown as Workbench
     const paneHost = mount(createElement(WorkbenchProvider, {
       workbench: paneWorkbench,
-      children: createElement(OutputPane, { pane: 'results', tabId: doc.id, query: true, connected: true })
+      children: createElement(OutputPane, { tabId: doc.id, name: doc.name, axis: 'below', cross: false, activate: vi.fn() })
     }))
     expect(paneHost.querySelector('[data-multi-summary]')).not.toBeNull()
     expect(paneHost.querySelector('.column-profile')).toBeNull()
@@ -526,7 +529,7 @@ describe('CompareService & ComparePopover for multi-server & cross-engine runs',
     const cxWorkbench = { results, compare } as unknown as Workbench
     mount(createElement(WorkbenchProvider, {
       workbench: cxWorkbench,
-      children: createElement('div', { 'data-pane': 'results' }, createElement(ComparePopover, { tabId: 'cx', tab: results.getSnapshot().cx }))
+      children: createElement('div', { 'data-output-owner': 'cx' }, createElement(ComparePopover, { tabId: 'cx', tab: results.getSnapshot().cx }))
     }))
     expect(document.querySelector('.compare-cross-collation')?.textContent).toContain('Cross-engine comparison defaults to Exact text')
 
@@ -552,7 +555,7 @@ describe('CompareService & ComparePopover for multi-server & cross-engine runs',
     })
     mount(createElement(WorkbenchProvider, {
       workbench: manyWorkbench,
-      children: createElement('div', { 'data-pane': 'results' }, createElement(ComparePopover, { tabId: 'many', tab: manyResults.getSnapshot().many }))
+      children: createElement('div', { 'data-output-owner': 'many' }, createElement(ComparePopover, { tabId: 'many', tab: manyResults.getSnapshot().many }))
     }))
     const search = document.querySelector<HTMLInputElement>('input.compare-search')!
     expect(search).not.toBeNull()
@@ -913,10 +916,10 @@ describe('Round 1 adversarial regression checks (Domain 4: Results & CSS)', () =
 
     const runSpy = vi.spyOn(compare, 'run')
     compare.open('t1', summaryEntryKey, 'grid')
-    const workbench = { results, compare } as unknown as Workbench
+    const workbench = { results, compare, queries: { executionVersion: () => 1 }, output: {} } as unknown as Workbench
     const host = mount(createElement(WorkbenchProvider, {
       workbench,
-      children: createElement('div', { 'data-pane': 'results' },
+      children: createElement('div', { 'data-output-owner': 't1' },
         createElement('div', { 'data-multi-summary': '', 'data-tab-id': 't1', 'data-pane-focus': 'selected', tabIndex: 0 }),
         createElement(ComparePopover, { tabId: 't1', tab: results.getSnapshot().t1 })
       )
@@ -1439,10 +1442,10 @@ describe('Round 2 adversarial regression checks (Domain 4: Results & CSS)', () =
 
     compare.open('t1', keys[0], 'grid')
     compare.pick('t1', keys[4]) // node-5 is checked (not first visible radio)
-    const workbench = { results, compare } as unknown as Workbench
+    const workbench = { results, compare, queries: { executionVersion: () => 1 }, output: {} } as unknown as Workbench
     mount(createElement(WorkbenchProvider, {
       workbench,
-      children: createElement('div', { 'data-pane': 'results' }, createElement(ComparePopover, { tabId: 't1', tab: results.getSnapshot().t1 }))
+      children: createElement('div', { 'data-output-owner': 't1' }, createElement(ComparePopover, { tabId: 't1', tab: results.getSnapshot().t1 }))
     }))
 
     // 1. Enter in .compare-search focuses the checked radio first when visible.
@@ -2040,6 +2043,9 @@ describe('Round 3 adversarial regression fixes (R3-1 through R3-12)', () => {
 
     const emptyRetained = { entries: [] }
     const emptyQueryPlans = {}
+    const unmount = f.output.mount(doc.id, document)
+    cleanups.add(unmount)
+    f.output.show(doc.id, 'results')
     const paneWorkbench = {
       ...f,
       retainedPlans: { subscribe: () => () => {}, getSnapshot: () => emptyRetained },
@@ -2047,7 +2053,7 @@ describe('Round 3 adversarial regression fixes (R3-1 through R3-12)', () => {
     } as unknown as Workbench
     const host = mount(createElement(WorkbenchProvider, {
       workbench: paneWorkbench,
-      children: createElement(OutputPane, { pane: 'results', tabId: doc.id, query: true, connected: true })
+      children: createElement(OutputPane, { tabId: doc.id, name: doc.name, axis: 'below', cross: false, activate: vi.fn() })
     }))
     // Grid active in Tabs layout: PivotPanel renders.
     expect(host.querySelector('.pivot-panel')).not.toBeNull()
@@ -2456,7 +2462,6 @@ describe('Round 5 adversarial regression checks (Domain 4: Results & CSS)', () =
     cleanups.add(f.dispose)
     const doc = f.documents.create('multi.sql', 'SELECT 1', 'master')
     const setViewSpy = vi.spyOn(f.results, 'setView')
-    const selectPaneSpy = vi.spyOn(f.panes, 'select')
 
     f.results.begin(doc.id, 'q1', undefined, { multi: { mode: 'fireAndForget', targets: sqlTargets.slice(0, 2) } })
     void f.results.finish(doc.id, 'q1', { error: 'IPC channel closed before targets responded.' })
@@ -2475,7 +2480,7 @@ describe('Round 5 adversarial regression checks (Domain 4: Results & CSS)', () =
     expect(messagesBtn.textContent).toContain('Messages')
     act(() => { messagesBtn.click() })
     expect(setViewSpy).toHaveBeenCalledWith(doc.id, 'messages')
-    expect(selectPaneSpy).toHaveBeenCalledWith('messages')
+    expect(f.output.get(doc.id)).toMatchObject({ shown: true, view: 'messages' })
 
     // When a target already carries an errorMessage, do not duplicate a run-level error banner.
     const withTargetError = {

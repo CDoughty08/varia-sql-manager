@@ -4,15 +4,15 @@
 // the tabs with the focus moving on, a row of more tabs than fit scrolling to the selected one, the overflow picker and
 // Go to Result…, Next and Previous Result, the Messages strip opening beside the two rows of tabs, and Stacked again from
 // the palette.
-// results-smoke.mjs covers the stacked layout and pins it. No assertion depends on absolute pixel sizes.
+// results-smoke.mjs covers the stacked layout and pins it. Width checks measure the output itself, independent of window chrome.
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { enlargeOutput, sizeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
-  anyResultGrid, backendReady, captionFits, connectDialogWindow, searchPlaceholderFit, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, movePane, nameCut, namedResultGrid, dockPopoutBack, popoutTabs, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
-  paneMenuButton, resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, editorTextbox } from './fixtures/ui.mjs'
+  anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
+  resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'grouped-results-profile-'))
@@ -60,10 +60,10 @@ try {
   await dialog.getByLabel('Server Name', { exact: true }).fill('server-a')
   await dialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
   await submitConnect(connectWin, dialog)
-  await enlargeOutput(page)
 
   // 1. Tabs is the default; the results toolbar's Tabs turns it off and on, and the setting keeps it.
   await run('-- varia-fake: sets=W1*100,N1*10,W1*20')
+  await enlargeOutput(page)
   await expect(resultTabs(page)).toHaveCount(1)
   await expect(anyResultGrid(page)).toHaveCount(1)
   await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'true')
@@ -72,7 +72,7 @@ try {
   await show('Tabs').click()
   await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'false')
   await expect.poll(() => page.evaluate(() => window.varia.getSettings().then(result => result.value.values['queryResults.grid.layout']))).toBe('stacked')
-  await expect(page.locator(part.resultStack)).toHaveCount(1)
+  await expect(outputPane(page).locator(part.resultStack)).toHaveCount(1)
   await expect(anyResultGrid(page)).toHaveCount(3)
   // Every group of the toolbar fits, its last one (with Tabs) clear of the status after it; report geometry and fonts if not.
   const toolsLayout = await show('Tabs').evaluate(button => {
@@ -91,14 +91,14 @@ try {
   await show('Tabs').click()
   await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'true')
   await expect.poll(() => page.evaluate(() => window.varia.getSettings().then(result => result.value.values['queryResults.grid.layout']))).toBe('tabs')
-  await expect(page.locator(part.resultStack)).toHaveCount(0)
+  await expect(outputPane(page).locator(part.resultStack)).toHaveCount(0)
   await expect(resultTabs(page).getByRole('tab')).toHaveText(['Result 1', 'Result 2', 'Result 3'])
   await expect(resultTab(page, 'Result 1')).toHaveAttribute('aria-selected', 'true')
   // Smart 2-Bar: solo Table with no Pivot or filters hides the redundant view bar and labels the panel by its result tab.
   await expect(viewTabs(page)).toHaveCount(0)
   // One grid is mounted: the selected view's, in the panel its active tab names.
   await expect(anyResultGrid(page)).toHaveCount(1)
-  await expect(resultTabPanel(page).locator(resultGrid(page, 'Result 1', 'table'))).toHaveCount(1)
+  await expect(resultGrid(resultTabPanel(page), 'Result 1', 'table')).toHaveCount(1)
   await expect(resultTabPanel(page)).toHaveAttribute('aria-labelledby', await resultTab(page, 'Result 1').getAttribute('id'))
   console.log('Grouped results checks: the results toolbar\'s Tabs shows one result at a time under a row of result tabs, with one grid mounted.')
 
@@ -281,7 +281,7 @@ try {
   await gridCell(resultGrid(page, 'Result 30'), 1, 0).click()
   await expect(resultGrid(page, 'Result 30')).toBeFocused()
   await toggleFromPalette()
-  await expect(page.locator(part.resultStack)).toHaveCount(1)
+  await expect(outputPane(page).locator(part.resultStack)).toHaveCount(1)
   await expect(resultGrid(page, 'Result 30')).toBeFocused()
   // Stacked takes the same keys: the stack scrolls to the result picked and its grid takes the focus.
   await page.keyboard.press('Control+Alt+PageDown')
@@ -383,14 +383,14 @@ try {
   await gridCell(resultGrid(page, 'Result 1'), 1, 0).click()
   await expect(resultGrid(page, 'Result 1')).toBeFocused()
   await toggleFromPalette()
-  await expect(page.locator(part.resultStack)).toHaveCount(1)
+  await expect(outputPane(page).locator(part.resultStack)).toHaveCount(1)
   await expect(resultGrid(page, 'Result 1')).toBeFocused()
   await toggleFromPalette()
   await expect(resultTabs(page)).toHaveCount(1)
   await expect(resultGrid(page, 'Result 1')).toBeFocused()
   await textbox().focus()
   await toggleFromPalette()
-  await expect(page.locator(part.resultStack)).toHaveCount(1)
+  await expect(outputPane(page).locator(part.resultStack)).toHaveCount(1)
   await expect(resultTabs(page)).toHaveCount(0)
   await expect(anyResultGrid(page)).toHaveCount(2)
   await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'false')
@@ -436,7 +436,7 @@ try {
   await moreResultsTools(page).click()
   await expect(tabsItem()).toHaveAttribute('aria-checked', 'true')
   await tabsItem().click()
-  await expect(page.locator(part.resultStack)).toHaveCount(1)
+  await expect(outputPane(page).locator(part.resultStack)).toHaveCount(1)
   expect(await captionFits(resultToggle(page, `${name128}, Result 1`))).toEqual({ fits: true, ellipsis: true })
   expect(await nameCut(resultToggle(page, `${name128}, Result 1`))).toBe(true)
   await toggleFromPalette()
@@ -471,19 +471,40 @@ try {
   console.log('Grouped results checks: a narrow pane folds the results toolbar with ⋯ holding every tool, a 128-character name is cut in its tab, caption and picker row without pushing anything out, the search field keeps its whole placeholder, and a short pane keeps the toolbar one row and Build Pivot whole.')
 
   // 10. Popped out, Results shows the same names, and its toolbar folds to the popout's width, its ⋯ opening there.
-  const opened = application.waitForEvent('window', { timeout: 30000 })
-  await movePane(page, 'results', 'window')
-  const popout = await opened
+  const popout = await moveQueryToWindow(application, activeDocument(page))
   popout.setDefaultTimeout(30000)
   popout.on('pageerror', error => failures.push(error.message))
-  await expect(popoutTabs(popout)).toBeVisible()
+  await expect(outputPane(popout)).toBeVisible()
   const poppedTab = resultTab(popout, `${name128}, Result 1`)
   await expect(poppedTab).toHaveText(name128)
   await expect(poppedTab).toHaveAttribute('title', `${name128} · Result 1`)
   await expect(resultTab(popout, 'Result 2')).toBeVisible()
-  // Progressive disclosure keeps Compare & Transposed visible at 640 px; 600 px exercises folding through `view` while keeping the 3-button `show` group visible across font metrics.
-  await application.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().sort((a, b) => b.id - a.id)[0].setContentSize(600, 480) })
-  await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toMatch(/^layout tight view/)
+  // An OS query window has a minimum width. Use the Right split to test narrower toolbars.
+  const popoutWidth = async width => {
+    await application.evaluate(({ BrowserWindow }, width) => {
+      BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === 'about:blank').setContentSize(width, 600)
+    }, width)
+    await expect.poll(() => popout.evaluate(() => innerWidth)).toBe(width)
+  }
+  const measuredWidth = async () => (await outputPane(popout).boundingBox()).width
+  const checkWidth = async width => {
+    await sizeOutput(popout, width)
+    await expect.poll(measuredWidth).toBe(width)
+    await expect(hideOutput(popout)).toBeInViewport({ ratio: 1 })
+    await expect(outputPosition(popout)).toBeInViewport({ ratio: 1 })
+    await expect.poll(async () => (await resultsToolbarFit(popout)).fits).toBe(true)
+  }
+  await popoutWidth(900)
+  await outputPosition(popout).click()
+  await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'vertical')
+  // A non-round split can produce a 399.98px CSS box that offsetWidth reports as 400.
+  // Use exactly 1,000px for the two surfaces and measure CSS widths at the actual container breakpoints.
+  const available = () => outputSash(popout).evaluate(sash => sash.parentElement.clientWidth - sash.offsetWidth)
+  const wideWindow = 900 + 1000 - await available()
+  await popoutWidth(wideWindow)
+  await expect.poll(available).toBe(1000)
+  await checkWidth(600)
+  await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toMatch(/^layout/)
   expect((await resultsToolbarFit(popout)).fits).toBe(true)
   expect(await searchPlaceholderFit(popout)).toMatchObject({ fits: true })
   // A group growing from inside a toolbar already as wide as its pane (Headers appearing, a pressed choice turning bold;
@@ -493,6 +514,8 @@ try {
   expect(before).not.toMatch(/\bshow\b/)
   await grown.evaluate(group => { const wide = group.ownerDocument.createElement('span'); wide.dataset.smokeGrowth = ''; wide.style.cssText = 'display: inline-block; width: 400px'; group.append(wide) })
   await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toBe('layout tight view sort space show')
+  // Compact mode hides the magnifier even after Monaco loads its more specific codicon display rule.
+  await expect(resultsToolbar(popout).locator(part.resultsSearchIcon)).toBeHidden()
   expect((await resultsToolbarFit(popout)).fits).toBe(true)
   await expect(moreResultsTools(popout)).toBeInViewport({ ratio: 1 })
   await resultsToolbar(popout).evaluate(tools => tools.querySelector('[data-smoke-growth]').remove())
@@ -506,14 +529,12 @@ try {
   // While White space shows, its chosen button is the toolbar's Tab stop; narrower still, it folds away with the stop and
   // ⋯ takes it, so Tab still reaches the toolbar.
   await expect(moreResultsTools(popout)).toHaveAttribute('tabindex', /\bspace\b/.test((await resultsToolbarFit(popout)).fold) ? '0' : '-1')
-  const popoutWidth = width => application.evaluate(({ BrowserWindow }, width) => { BrowserWindow.getAllWindows().sort((a, b) => b.id - a.id)[0].setContentSize(width, 480) }, width)
-  // At 400 px the toolbar fits with the views and summary on the same row.
-  await popoutWidth(400)
+  await checkWidth(400)
   await expect.poll(() => resultsToolbarFit(popout)).toMatchObject({ fits: true, rows: tall })
   await expect(moreResultsTools(popout)).toBeInViewport({ ratio: 1 })
-  // At the supported minimum width the tools have a second row and remain usable, including with a search count.
-  await popoutWidth(240)
-  await expect.poll(() => popout.evaluate(() => innerWidth)).toBe(240)
+  await checkWidth(399)
+  await expect.poll(async () => (await resultsToolbarFit(popout)).rows).toBeGreaterThan(tall)
+  await checkWidth(240)
   await expect.poll(async () => (await resultsToolbarFit(popout)).rows).toBeGreaterThan(tall)
   const narrowTools = resultsToolbar(popout)
   await narrowTools.getByRole('button', { name: 'Columns', exact: true }).click()
@@ -540,12 +561,72 @@ try {
   await moreResultsTools(popout).click()
   await expect(resultsToolsMenu(popout)).toBeVisible()
   await popout.keyboard.press('Escape')
-  await paneMenuButton(popout, 'results').click()
-  await expect(popout.getByRole('menuitem', { name: 'Move Back into Main Window', exact: true })).toBeVisible()
-  await popout.keyboard.press('Escape')
-  await dockPopoutBack(popout)
+  await popoutWidth(440)
+  await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'horizontal')
+  await expect(outputPosition(popout)).toHaveAccessibleName(/below/i)
+  await sizeOutput(popout, 120)
+  await popoutWidth(wideWindow)
+  await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'vertical')
+  await expect.poll(measuredWidth).toBe(240)
+  await outputPosition(popout).click()
+  await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'horizontal')
+  await expect.poll(async () => Math.round((await outputPane(popout).boundingBox()).height)).toBeCloseTo(120, -1)
+  await dockQueryPopoutBack(popout)
   await expect(resultTab(page, `${name128}, Result 1`)).toBeVisible()
   console.log('Grouped results checks: popped out, Results shows the same names, and its toolbar folds to the width of the popout with ⋯ opening there.')
+
+  // 11. One pool serves both visible editors. A focused preview keeps its model, displacing the other
+  // until a deliberate Load makes that editor active again.
+  await resizeContent(application, page, 1500, 900)
+  await enlargeOutput(page)
+  const largeCell = '-- varia-fake: sets=L2*1'
+  await run(largeCell)
+  const firstId = await documentTabId(activeDocument(page))
+  const first = editorGroupForDocument(page, { id: firstId })
+  await expect(gridCell(resultGrid(first), 0, 0)).toContainText('<n><n>')
+  await newQueryInGroupButton(first).click()
+  await expect(first).toHaveCount(0)
+  await run(largeCell)
+  const secondId = await documentTabId(activeDocument(page))
+  const second = editorGroupForDocument(page, { id: secondId })
+  await editorTextbox(second).focus()
+  await page.keyboard.press('ControlOrMeta+\\')
+  await expect(first).toBeVisible()
+  await expect(second).toBeVisible()
+  const loaded = async group => {
+    const preview = cellPreview(group)
+    await expect(preview.getByRole('button', { name: 'Pretty', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(preview.getByRole('textbox')).toBeVisible()
+  }
+  const paused = async group => {
+    const preview = cellPreview(group)
+    await expect(preview.getByRole('status')).toContainText('Cell Preview paused to free memory')
+    await expect(preview.getByRole('textbox')).toHaveCount(0)
+    const load = preview.getByRole('button', { name: 'Load Cell Preview', exact: true })
+    await expect(load).toBeVisible()
+    return load
+  }
+  // Opening Cell Preview is a shared setting. Select a value in each grid before the first link
+  // opens both drawers. The second must yield its model even if its worker finishes first.
+  for (const group of [second, first]) {
+    const grid = resultGrid(group), large = gridCell(grid, 0, 0)
+    await expect(large).toContainText('<n><n>')
+    await grid.focus()
+    await page.keyboard.press('ControlOrMeta+Home')
+    await expect(large).toHaveAttribute('aria-selected', 'true')
+    await large.hover()
+    await expect(large).toHaveAttribute('title', 'Preview cell (Enter)')
+  }
+  await gridCell(resultGrid(first), 0, 0).click()
+  await loaded(first)
+  const loadSecond = await paused(second)
+  await loadSecond.click()
+  await loaded(second)
+  const resume = await paused(first)
+  await resume.click()
+  await loaded(first)
+  await paused(second)
+  console.log('Cell Preview protects the focused query, pauses its sibling, and loads that cell again on request.')
   expect(failures).toEqual([])
   console.log('Grouped results checks passed: tabs and view tabs with one grid, state kept across switches, Find Next across tabs, closing with focus, the Messages strip, a row too long to fit, switching from a grid with its focus kept and Stacked again.')
 } catch (error) {

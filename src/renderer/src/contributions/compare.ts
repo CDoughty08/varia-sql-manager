@@ -1,12 +1,11 @@
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
-import { windows } from '../core/windows'
-import { focusResultGrid } from '../grid/ResultGrid'
+import { focusOutput } from './output-focus'
 import { stackReveals } from '../grid/result-picker'
 import { outputOf } from '../menus/targets'
 import { compareSources, fallbackText, type CompareChange } from '../results/CompareService'
 import { entryOf, hasMultiSummary, setKey, slotOf, summaryEntryKey } from '../results/ResultsService'
-import { outputRun } from './output-target'
+import { captureTool, outputRun } from './output-target'
 
 /**
  * Compare… (the picker) and Compare with Previous Result with its Exact Text form (CompareService): the menu's grid, else
@@ -15,7 +14,8 @@ import { outputRun } from './output-target'
  * Pivot, a comparison, a plan set or a Peek grid. The picker is a popover beside what opened it: the toolbar's Compare
  * button (which passes itself as `anchor`), else the grid it opens on.
  */
-export function compareContribution({ commands, compare, results, documents, menuTargets, panes }: Pick<Workbench, 'commands' | 'compare' | 'results' | 'documents' | 'menuTargets' | 'panes'>): Disposable {
+export function compareContribution({ commands, compare, results, documents, menuTargets, output, queries, editorGroups }: Pick<Workbench, 'commands' | 'compare' | 'results' | 'documents' | 'menuTargets' | 'output' | 'queries'> & Partial<Pick<Workbench, 'editorGroups'>>): Disposable {
+  const capture = (args?: CommandArgs) => captureTool({ results, documents, menuTargets }, args, 'used')
   const gridOf = (args?: CommandArgs) => {
     const run = outputRun({ results, documents, menuTargets }, args)
     if (!run || run.view?.bare || run.tab.bare || args?.target && !run.grid) return undefined
@@ -25,7 +25,7 @@ export function compareContribution({ commands, compare, results, documents, men
   const previousOf = (args?: CommandArgs) => { const target = gridOf(args); return target && compare.canCompare(target.tabId, target.key) ? target : undefined }
   // The popover is drawn in the Results panel, so it is offered only while that panel shows: opened unseen, it would wait
   // there and take the focus when the panel came back.
-  const showing = (tabId: string) => documents.getSnapshot().activeId === tabId && panes.onScreen('results')
+  const showing = (tabId: string) => output.onScreen(tabId, 'results')
   const pickerOf = (args?: CommandArgs) => {
     const target = gridOf(args)
     return target && showing(target.tabId) && compare.canPick(target.tabId, target.key) ? target : undefined
@@ -44,6 +44,7 @@ export function compareContribution({ commands, compare, results, documents, men
     return target && showing(target.tabId) ? target : undefined
   }
   const change = (of: (state: NonNullable<ReturnType<typeof comparisonOf>>['state']) => CompareChange) => ({
+    capture,
     when: (args?: CommandArgs) => !!changeable(args),
     unavailable: (args?: CommandArgs) => closedOf(args),
     run: async (args?: CommandArgs) => {
@@ -61,6 +62,7 @@ export function compareContribution({ commands, compare, results, documents, men
       return target && source?.entry !== undefined ? { tabId: source.tabId ?? target.tabId, key: source.entry } : undefined
     }
     return {
+      capture,
       when: (args?: CommandArgs) => !!inputOf(args),
       unavailable: (args?: CommandArgs) => {
         const target = comparisonOf(args)
@@ -73,10 +75,10 @@ export function compareContribution({ commands, compare, results, documents, men
       run: (args?: CommandArgs) => {
         const input = inputOf(args)
         if (!input) return
-        if (documents.getSnapshot().activeId !== input.tabId) documents.activate(input.tabId)
+        const source = results.currentEntry(input.tabId, input.key)?.handle
+        if (!source || !output.reveal(input.tabId, 'results', () => results.currentEntry(input.tabId, input.key)?.handle === source)) return
         results.focusEntry(input.tabId, input.key)
-        results.setView(input.tabId, 'results')
-        if (typeof document !== 'undefined') focusResultGrid(windows.activeElement()?.ownerDocument ?? document, input.tabId, input.key)
+        focusOutput({ documents, results, queries, output, editorGroups }, input.tabId, { entry: input.key })
       }
     }
   }
@@ -84,6 +86,7 @@ export function compareContribution({ commands, compare, results, documents, men
   // change has nowhere to go.
   const unitsOf = (target: NonNullable<ReturnType<typeof comparisonOf>>) => compare.getSnapshot().info.get(setKey(target.slot.entry.descriptor))?.units ?? 0
   const navigation = (direction: 'next' | 'previous') => ({
+    capture,
     when: (args?: CommandArgs) => { const target = comparisonOf(args); return !!target && unitsOf(target) > 0 },
     unavailable: (args?: CommandArgs) => { const target = comparisonOf(args); return target && unitsOf(target) === 0 ? 'No differences' : undefined },
     run: async (args?: CommandArgs) => {
@@ -92,6 +95,7 @@ export function compareContribution({ commands, compare, results, documents, men
     }
   })
   const command = (options: { readonly exact?: boolean }) => ({
+    capture,
     when: (args?: CommandArgs) => !!previousOf(args),
     run: async (args?: CommandArgs) => { const target = previousOf(args); if (target) await compare.compare(target.tabId, target.key, options) }
   })
@@ -99,6 +103,7 @@ export function compareContribution({ commands, compare, results, documents, men
     commands.register('output.compareWithPrevious', command({})),
     commands.register('output.compareWithPreviousExact', command({ exact: true })),
     commands.register('output.compare', {
+      capture,
       when: (args?: CommandArgs) => !!pickerOf(args),
       unavailable: (args?: CommandArgs) => {
         const target = gridOf(args)
@@ -113,10 +118,10 @@ export function compareContribution({ commands, compare, results, documents, men
         if (!target) return
         results.focusEntry(target.tabId, target.key)
         compare.open(target.tabId, target.key, args?.anchor ? 'toolbar' : 'grid')
-        results.setView(target.tabId, 'results')
       }
     }),
     commands.register('output.pinBaseline', {
+      capture,
       when: (args?: CommandArgs) => {
         const target = gridOf(args)
         return !!target && showing(target.tabId) && compare.canPinBaseline(target.tabId, target.key).ok
@@ -134,19 +139,18 @@ export function compareContribution({ commands, compare, results, documents, men
         if (!check.ok) return
         results.focusEntry(target.tabId, target.key)
         compare.openPinPicker(target.tabId, target.key, args?.anchor ? 'toolbar' : 'grid')
-        results.setView(target.tabId, 'results')
       }
     }),
     // The focused comparison's toolbar controls, for More results tools and the palette (a narrow pane folds them there).
     commands.register('output.compareMatch', {
       // Drawn in the Results panel, it is offered only while that panel shows (as Compare is).
+      capture,
       when: args => !!matchTarget(args),
       unavailable: args => closedOf(args),
       run: args => {
         const target = matchTarget(args)
         if (!target) return
         results.focusEntry(target.tabId, target.key)
-        results.setView(target.tabId, 'results')
         // Its grid is drawn first (a collapsed or scrolled-away stacked one opened and scrolled to; Tabs shows it), since
         // the menu is drawn by its toolbar and would otherwise wait unseen to show up later.
         stackReveals.request(target.tabId, target.key)
@@ -167,6 +171,7 @@ export function compareContribution({ commands, compare, results, documents, men
     commands.register('output.comparePreviousDifference', navigation('previous')),
     // The menu's row, else the active one; a partner only the chips hide is known at once, others when the backend answers.
     commands.register('output.compareGoToPossibleMatch', {
+      capture,
       when: args => { const target = comparisonOf(args); return !!target && compare.partnerUnavailable(target.tabId, target.key, outputOf(args)?.row) === undefined },
       unavailable: args => { const target = comparisonOf(args); return target ? compare.partnerUnavailable(target.tabId, target.key, outputOf(args)?.row) : undefined },
       run: async args => {

@@ -32,7 +32,8 @@ export async function parseSourceXml(xml: string, parse: (xml: string) => Promis
 }
 /** Treat a failed/truncated source separately so an earlier valid plan in the same run remains usable. */
 export async function loadPlanSources(sources: readonly PlanSource[], parse: (xml: string) => Promise<ApiResult<PlanDocument>>, signal: AbortSignal,
-  prepare?: (source: PlanSource, signal: AbortSignal, remaining: number) => Promise<{ document: PlanDocument; characters: number }>): Promise<{ statements: SourceStatement[]; notices: string[] }> {
+  prepare?: (source: PlanSource, signal: AbortSignal, remaining: number) => Promise<{ document: PlanDocument; characters: number; units?: number }>,
+  accepted?: (units: number) => void): Promise<{ statements: SourceStatement[]; notices: string[] }> {
   const statements: SourceStatement[] = [], notices: string[] = [], errors: string[] = []
   if (sources.length > maxQueryPlanDocuments)
     notices.push(`The canvas shows up to ${maxQueryPlanDocuments} plan documents. Choose an XML source to open any retained plan.`)
@@ -41,7 +42,7 @@ export async function loadPlanSources(sources: readonly PlanSource[], parse: (xm
     try {
       signal.throwIfAborted()
       const remaining = planLimits.characters * 2 - characters
-      const prepared = prepare ? await prepare(source, signal, remaining) : await (async () => {
+      const prepared: { document: PlanDocument; characters: number; units?: number } = prepare ? await prepare(source, signal, remaining) : await (async () => {
         const xml = await source.read(signal)
         signal.throwIfAborted()
         if (xml.length > remaining) throw new PlanInputBudgetError()
@@ -54,6 +55,7 @@ export async function loadPlanSources(sources: readonly PlanSource[], parse: (xm
       if (operators + count > planLimits.nodes || statements.length + prepared.document.statements.length > planLimits.statements)
         throw new Error('The combined operator or statement limit was exceeded.')
       operators += count
+      accepted?.(prepared.units ?? 0)
       for (const [sourceStatementIndex, entry] of prepared.document.statements.entries()) {
         const prefix = source.key + ':'
         statements.push({ ...entry, sourceKey: source.key, sourceStatementIndex, sourceRevision: source.revision, batchLabel: source.batchLabel, batchNumber: source.batchNumber, iteration: source.iteration, id: prefix + entry.id,

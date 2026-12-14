@@ -50,7 +50,7 @@ export interface OperationTicket {
   progress(phase: OperationPhase, percent: number | undefined): void
   /** It ended: `done` (it shows done until it has been up long enough), `cancelled` (a notice in the toolbar says the
    *  previous view was kept), or `dropped`: it failed, which its owner reports, or newer work took its place; it goes at once. */
-  end(outcome?: OperationOutcome): void
+  end(outcome?: OperationOutcome, announcedByOwner?: boolean): void
 }
 
 /** How it ended; a cancel that kept something other than the previous view says what, in place of its kind's sentence. */
@@ -119,10 +119,10 @@ export class ResultOperations extends SnapshotStore<Readonly<Record<string, TabO
         entry.operation = { ...entry.operation, phase, ...next === undefined ? { percent: undefined } : { percent: next }, updatedAt: this.now() }
         if (entry.operation.shown) this.publishTab(tabId)
       },
-      end: (outcome = 'done') => {
+      end: (outcome = 'done', announcedByOwner = false) => {
         if (ended) return
         ended = true
-        this.end(entry, outcome)
+        this.end(entry, outcome, announcedByOwner)
       }
     }
   }
@@ -211,14 +211,17 @@ export class ResultOperations extends SnapshotStore<Readonly<Record<string, TabO
     if (publish) this.publishTab(entry.operation.tabId)
   }
 
-  private end(entry: Entry, outcome: OperationOutcome): void {
+  private end(entry: Entry, outcome: OperationOutcome, announcedByOwner = false): void {
     if (entry.closed) return
     const { tabId, kind } = entry.operation
     const cancelled = outcome === 'cancelled' ? '' : typeof outcome === 'object' ? outcome.cancelled : undefined
     this.timers.clearTimeout(entry.show)
     // A cancel is said even before the operation showed: the user asked for it.
-    if (cancelled !== undefined) { const said = cancelled || nouns[kind].cancelled; this.announce(tabId, said); this.notice(tabId, said) }
-    else if (outcome === 'done' && entry.operation.shown) this.announce(tabId, nouns[kind].done)
+    if (cancelled !== undefined) {
+      const said = cancelled || nouns[kind].cancelled
+      if (!announcedByOwner) this.announce(tabId, said)
+      this.notice(tabId, said)
+    } else if (outcome === 'done' && entry.operation.shown && !announcedByOwner) this.announce(tabId, nouns[kind].done)
     const left = entry.shownAt === undefined ? 0 : g.operationMinShownMs - (this.now() - entry.shownAt)
     if (left <= 0 || outcome !== 'done') {
       this.entries.delete(entry.operation.id)

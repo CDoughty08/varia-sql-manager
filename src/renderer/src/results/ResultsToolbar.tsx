@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom'
 import type { CommandId } from '../../../shared/commands/catalog'
 import type { ViewSortMode } from '../../../shared/contracts'
+import { focusOutput } from '../contributions/output-focus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useCommandEnabled } from '../core/useCommand'
 import { observeResize, windows } from '../core/windows'
@@ -9,7 +10,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import { columnTitle } from '../grid/selection'
 import { isDefaultColumnLayout } from '../grid/column-layout'
 import { visibleColumnCount } from '../grid/hidden-columns'
-import ColumnPickerPopover, { columnPickerRequests } from '../grid/ColumnPickerPopover'
+import ColumnPickerPopover, { columnPickerRequests, type ColumnPickerRequest } from '../grid/ColumnPickerPopover'
 import type { WhitespaceMode } from '../grid/whitespace'
 import Icon from '../Icon'
 import { entryOf, isSummaryActive, selectedEntry, type TabResults } from './ResultsService'
@@ -44,7 +45,8 @@ const searchModes: readonly { readonly mode: SearchMode; readonly label: string;
  * its text.
  */
 function ResultsSearchBox({ tabId, disabled = false }: { tabId: string; disabled?: boolean }) {
-  const { resultsSearch } = useWorkbench()
+  const workbench = useWorkbench()
+  const { resultsSearch } = workbench
   const search = useServiceSnapshot(resultsSearch)[tabId] ?? resultsSearch.of(tabId)
   const inputRef = useRef<HTMLInputElement>(null)
   const focus = search.focus
@@ -63,10 +65,8 @@ function ResultsSearchBox({ tabId, disabled = false }: { tabId: string; disabled
     if (action === 'next' || action === 'previous') { resultsSearch.step(tabId, action === 'next' ? 1 : -1); return }
     event.stopPropagation()
     if (action === 'clear') { resultsSearch.clear(tabId); return }
-    // Escape in an empty box goes back to the grid that last had the focus (the one F6 focuses), in the box's own window
-    // (a popped-out Results panel has its own document).
-    const grids = [...event.currentTarget.ownerDocument.querySelectorAll<HTMLElement>(`[data-result-grid][data-tab-id="${CSS.escape(tabId)}"]`)]
-    ;(grids.find(grid => grid.dataset.paneFocus === 'selected') ?? grids[0])?.focus()
+    // Escape returns to the same result as F6, even if its grid is outside the mounted stack.
+    focusOutput(workbench, tabId)
   }
   const count = searchCount(search, formatCount)
   const modeSpec = searchModes.find(choice => choice.mode === search.mode) ?? searchModes[0]
@@ -318,7 +318,8 @@ const popoverMargin = 8
  * navigable `role="menu"` popover anchored below the button (in the button's own window for popouts), returning focus to
  * the trigger on Escape or selection.
  */
-function ToolbarChoiceMenu<T extends string>({ label, icon, choices, current, defaultMode, first, foldClass, held = false, disabled = false, open, onOpenChange, onChoose }: {
+function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, current, defaultMode, first, foldClass, held = false, disabled = false, open, onOpenChange, onChoose }: {
+  readonly tabId: string
   readonly label: string
   readonly icon: 'whitespace' | 'symbol-ruler'
   readonly choices: readonly Choice<T>[]
@@ -400,10 +401,17 @@ function ToolbarChoiceMenu<T extends string>({ label, icon, choices, current, de
       openChangeRef.current(false)
     }
     const onBlur = () => openChangeRef.current(false)
+    const owner = trigger.closest('[data-output-owner]')
+    owner?.addEventListener('varia-dismiss-output', onBlur)
     const adoption = windows.onDidAdopt(() => { if (trigger.ownerDocument.body !== host) openChangeRef.current(false) })
     doc.addEventListener('pointerdown', onPointerDown, true)
     view?.addEventListener('blur', onBlur)
-    return () => { doc.removeEventListener('pointerdown', onPointerDown, true); view?.removeEventListener('blur', onBlur); adoption.dispose() }
+    return () => {
+      owner?.removeEventListener('varia-dismiss-output', onBlur)
+      doc.removeEventListener('pointerdown', onPointerDown, true)
+      view?.removeEventListener('blur', onBlur)
+      adoption.dispose()
+    }
   }, [open, host])
 
   const closeAndFocusTrigger = () => {
@@ -466,7 +474,7 @@ function ToolbarChoiceMenu<T extends string>({ label, icon, choices, current, de
       <Icon name={icon} />{nonDefault && <span>{activeChoice.label}</span>}
     </button>
     {effectiveOpen && host && createPortal(
-      <div ref={menuRef} id={menuId} className="results-choice-menu" role="menu" aria-label={label} style={place ?? { visibility: 'hidden' }} onKeyDown={onMenuKeyDown}>
+      <div ref={menuRef} data-output-owner={tabId} id={menuId} className="results-choice-menu" role="menu" aria-label={label} style={place ?? { visibility: 'hidden' }} onKeyDown={onMenuKeyDown}>
         <div className="results-choice-head" aria-hidden="true">{label}</div>
         {choices.map((choice, index) => {
           const checked = choice.mode === current
@@ -530,7 +538,7 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const { commands, settings, results, pivot, compare } = useWorkbench()
   const values = useServiceSnapshot(settings).values
   const [openMenu, setOpenMenu] = useState<'space' | 'sort' | null>(null)
-  const [columnsOpen, setColumnsOpen] = useState<{ readonly entryKey: string; readonly anchor?: HTMLElement } | null>(null)
+  const [columnsOpen, setColumnsOpen] = useState<ColumnPickerRequest | null>(null)
   const columnsBtnRef = useRef<HTMLButtonElement>(null)
   const columnsPickerId = useId()
   // The addressed query can update while another query is active; the command hook also follows global busy state.
@@ -581,27 +589,22 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const columnsAriaLabel = columnsModified
     ? `Columns (${activeVisibleCount}/${activeTotalCols}${activePinnedCount > 0 ? `, ${activePinnedCount} pinned` : ''})`
     : 'Columns'
-  const pickerEntry = columnsOpen ? entryOf(tab?.sets, columnsOpen.entryKey) : undefined
-  const pickerTransposed = pickerEntry ? results.orientation(tabId, pickerEntry.key).transposed : false
-  const pickerValid = !!pickerEntry && !gridDisabled && !pickerTransposed && visibleColumnCount(pickerEntry.descriptor) > 0
+  const pickerEntry = columnsOpen?.tabId === tabId && columnsOpen.current() ? entryOf(tab?.sets, columnsOpen.entry) : undefined
+  const pickerValid = !!pickerEntry && !gridDisabled && visibleColumnCount(pickerEntry.descriptor) > 0
   useEffect(() => { if (gridDisabled && openMenu !== null) setOpenMenu(null) }, [gridDisabled, openMenu])
-  useEffect(() => { setColumnsOpen(null) }, [tabId, tab?.queryId])
   useEffect(() => { if (columnsOpen !== null && !pickerValid) setColumnsOpen(null) }, [columnsOpen, pickerValid])
   // Open the Columns popover when triggered via Command Palette, header context menu, or More results tools.
   useEffect(() => {
     const consume = () => {
       const req = columnPickerRequests.take(tabId)
       if (!req) return
-      const currentTab = results.getSnapshot()[tabId]
-      const target = (req.entry ? entryOf(currentTab?.sets, req.entry) : undefined) ?? (currentTab ? selectedEntry(currentTab) : undefined)
-      if (!target || results.orientation(tabId, target.key).transposed || visibleColumnCount(target.descriptor) === 0) return
       setOpenMenu(null)
-      setColumnsOpen({ entryKey: target.key, ...(req.anchor ? { anchor: req.anchor } : {}) })
+      setColumnsOpen(req)
     }
     consume()
     const sub = columnPickerRequests.subscribe(id => { if (id === tabId) consume() })
     return () => sub.dispose()
-  }, [tabId, results])
+  }, [tabId])
   const pickerEntryKey = pickerValid && pickerEntry ? pickerEntry.key : undefined
   const pickerDescriptor = pickerValid && pickerEntry ? pickerEntry.descriptor : undefined
   const pickerCols = useMemo(
@@ -611,18 +614,22 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const pickerLayout = pickerEntryKey ? results.columnLayout(tabId, pickerEntryKey) : undefined
   const pickerGridState = pickerEntryKey ? results.gridState(tabId, pickerEntryKey) : undefined
   const pickerMetrics = pickerEntryKey ? results.pinMetrics(tabId, pickerEntryKey) : undefined
-  const pickerAnchor = columnsOpen?.anchor ?? columnsBtnRef.current
-  const onPickerToggleVisible = useCallback((col: number) => { if (pickerEntryKey) results.toggleColumnVisibility(tabId, pickerEntryKey, col) }, [results, tabId, pickerEntryKey])
-  const onPickerTogglePin = useCallback((col: number) => pickerEntryKey ? results.togglePinColumn(tabId, pickerEntryKey, col) : undefined, [results, tabId, pickerEntryKey])
-  const onPickerMove = useCallback((col: number, dir: -1 | 1) => { if (pickerEntryKey) results.moveColumn(tabId, pickerEntryKey, col, dir) }, [results, tabId, pickerEntryKey])
-  const onPickerJump = useCallback((col: number) => { if (pickerEntryKey) results.jumpToColumn(tabId, pickerEntryKey, col) }, [results, tabId, pickerEntryKey])
-  const onPickerShowAll = useCallback(() => { if (pickerEntryKey) results.showAllColumns(tabId, pickerEntryKey) }, [results, tabId, pickerEntryKey])
-  const onPickerUnpinAll = useCallback(() => { if (pickerEntryKey) results.unpinAllColumns(tabId, pickerEntryKey) }, [results, tabId, pickerEntryKey])
-  const onPickerResetOrder = useCallback(() => { if (pickerEntryKey) results.resetColumnOrder(tabId, pickerEntryKey) }, [results, tabId, pickerEntryKey])
+  // A command may have originated in another window. Always anchor to this toolbar, even when Columns folded.
+  const trigger = pickerValid ? columnsBtnRef.current : null
+  const pickerAnchor = trigger?.closest('[data-fold~="view"], [data-fold~="show"]')
+    ? trigger.closest('.results-toolbar')?.querySelector<HTMLButtonElement>('.results-more') ?? trigger : trigger
+  const pickerCurrent = columnsOpen?.current
+  const onPickerToggleVisible = useCallback((col: number) => { if (pickerEntryKey && pickerCurrent?.()) results.toggleColumnVisibility(tabId, pickerEntryKey, col) }, [results, tabId, pickerEntryKey, pickerCurrent])
+  const onPickerTogglePin = useCallback((col: number) => pickerEntryKey && pickerCurrent?.() ? results.togglePinColumn(tabId, pickerEntryKey, col) : undefined, [results, tabId, pickerEntryKey, pickerCurrent])
+  const onPickerMove = useCallback((col: number, dir: -1 | 1) => { if (pickerEntryKey && pickerCurrent?.()) results.moveColumn(tabId, pickerEntryKey, col, dir) }, [results, tabId, pickerEntryKey, pickerCurrent])
+  const onPickerJump = useCallback((col: number) => { if (pickerEntryKey && pickerCurrent?.()) results.jumpToColumn(tabId, pickerEntryKey, col) }, [results, tabId, pickerEntryKey, pickerCurrent])
+  const onPickerShowAll = useCallback(() => { if (pickerEntryKey && pickerCurrent?.()) results.showAllColumns(tabId, pickerEntryKey) }, [results, tabId, pickerEntryKey, pickerCurrent])
+  const onPickerUnpinAll = useCallback(() => { if (pickerEntryKey && pickerCurrent?.()) results.unpinAllColumns(tabId, pickerEntryKey) }, [results, tabId, pickerEntryKey, pickerCurrent])
+  const onPickerResetOrder = useCallback(() => { if (pickerEntryKey && pickerCurrent?.()) results.resetColumnOrder(tabId, pickerEntryKey) }, [results, tabId, pickerEntryKey, pickerCurrent])
   const onPickerClose = useCallback((restoreFocus?: boolean) => {
     setColumnsOpen(null)
-    if (restoreFocus) pickerAnchor?.focus({ preventScroll: true })
-  }, [pickerAnchor])
+    if (restoreFocus && pickerCurrent?.()) pickerAnchor?.focus({ preventScroll: true })
+  }, [pickerAnchor, pickerCurrent])
   // Off (or Value) runs the command of the choice that is on, which turns it off.
   const choose = <T,>(choices: readonly Choice<T>[], current: T, mode: T) => {
     if (mode === current) return
@@ -646,9 +653,9 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const fold = useToolbarFold(`${whitespace}|${sortText}|${turned ? headers : ''}|${columnsBadge}|${pinnedCount}`)
   return <div ref={fold} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown}>
     <ResultsSearchBox tabId={tabId} disabled={gridDisabled} />
-    <ToolbarChoiceMenu label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled}
+    <ToolbarChoiceMenu tabId={tabId} label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled}
       open={openMenu === 'space'} onOpenChange={next => setOpenMenu(next ? 'space' : null)} onChoose={mode => choose(whitespaceChoices, whitespace, mode)} />
-    <ToolbarChoiceMenu label="Sort text by" icon="symbol-ruler" choices={sortTextChoices} current={sortText} defaultMode="value" first={false} foldClass="results-sort" held={sortHeld} disabled={gridDisabled}
+    <ToolbarChoiceMenu tabId={tabId} label="Sort text by" icon="symbol-ruler" choices={sortTextChoices} current={sortText} defaultMode="value" first={false} foldClass="results-sort" held={sortHeld} disabled={gridDisabled}
       open={openMenu === 'sort'} onOpenChange={next => setOpenMenu(next ? 'sort' : null)} onChoose={mode => choose(sortTextChoices, sortText, mode)} />
     <span className="results-divider results-show" aria-hidden="true" />
     {/* Icons only, so the toolbar folds as little as it can in a narrow pane (the Show group folds last). */}
@@ -669,11 +676,11 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
         aria-label={columnsAriaLabel} aria-haspopup="dialog" aria-expanded={pickerValid} aria-controls={pickerValid ? columnsPickerId : undefined}
         tabIndex={-1} disabled={columnsDisabled}
         title={columnsDisabled ? (turned ? 'Columns: unavailable while transposed' : 'Columns: unavailable on Summary') : `${columnsAriaLabel}: pin, hide, reorder or jump to columns`}
-        onClick={event => {
+        onClick={() => {
           if (columnsDisabled || !activeEntry) return
           if (pickerValid) { setColumnsOpen(null); return }
           setOpenMenu(null)
-          void commands.execute('output.columnPicker', { ...toolArgs, anchor: event.currentTarget }, 'toolbar')
+          void commands.execute('output.columnPicker', toolArgs, 'toolbar')
         }}>
         <Icon name="search-columns" />{columnsBadge && <span>{columnsBadge}</span>}
       </button>
@@ -708,6 +715,8 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     {pickerEntry && pickerCols && pickerLayout && (
       <ColumnPickerPopover
         id={columnsPickerId}
+        tabId={tabId}
+        canFocus={columnsOpen?.canFocus}
         columns={pickerCols}
         layout={pickerLayout}
         widths={pickerGridState?.widths}

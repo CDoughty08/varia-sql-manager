@@ -222,7 +222,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
 
     const workbench = { results: f.results, compare: f.compare } as unknown as Workbench
     const container = document.createElement('div')
-    container.setAttribute('data-pane', 'results')
+    container.setAttribute('data-output-owner', 't1')
     document.body.append(container)
     const root = createRoot(container)
     const unmount = () => { if (!drawnFixtures.delete(unmount)) return; act(() => { root.unmount(); container.remove() }) }
@@ -436,7 +436,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
 
     const workbench = { results: f.results, compare: f.compare } as unknown as Workbench
     const container = document.createElement('div')
-    container.setAttribute('data-pane', 'results')
+    container.setAttribute('data-output-owner', 't1')
     document.body.append(container)
     const root = createRoot(container)
     const unmount = () => { if (!drawnFixtures.delete(unmount)) return; act(() => { root.unmount(); container.remove() }) }
@@ -646,7 +646,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     // (both with Exact ON and when user toggles Exact OFF), and hides it for same-engine pairs.
     const workbench = { results: f.results, compare: f.compare } as unknown as Workbench
     const container = document.createElement('div')
-    container.setAttribute('data-pane', 'results')
+    container.setAttribute('data-output-owner', 't1')
     document.body.append(container)
     const root = createRoot(container)
     const unmount = () => { if (!drawnFixtures.delete(unmount)) return; act(() => { root.unmount(); container.remove() }) }
@@ -694,7 +694,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
 
     const workbench = { results: f.results, compare: f.compare } as unknown as Workbench
     const container = document.createElement('div')
-    container.setAttribute('data-pane', 'results')
+    container.setAttribute('data-output-owner', 't1')
     document.body.append(container)
     const root = createRoot(container)
     const unmount = () => { if (!drawnFixtures.delete(unmount)) return; act(() => { root.unmount(); container.remove() }) }

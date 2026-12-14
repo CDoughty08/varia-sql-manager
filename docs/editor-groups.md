@@ -22,12 +22,19 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   `Actual + Live`) (`QueryBar.tsx`).
 - **Zoom.** Ctrl+wheel over the editor (Cmd+wheel also works on macOS) enlarges or shrinks the text in every editor tab
   for this session. The **View** menu's zoom commands resize the whole workbench.
-- **Documents without query output.** Activity Monitor, Properties, Table Designer, New Database, the SSIS pages and
-  values opened from the results have no query output, so while one is active the Results, Messages and Execution plan
-  panels docked below the editor hide and it fills the area. They come back at their size when a query is active.
-  While a query shows in another editor group the panels stay. Output panels you moved elsewhere or put in their
-  own window stay where they are, as do panels with another panel docked below or beside them. **Window › Results** or
-  **Toggle Results Pane** (Ctrl+R) shows the docked panels over such documents until a query is active again.
+- **Query output.** Results, Messages, Execution plan and Client Statistics belong to the query. Two groups
+  can show different output views at once. Dragging a tab to another group or window takes its output with it.
+  Activity Monitor, designers, saved plans, opened values and other documents use their entire group.
+- **Show and hide.** Queries start with output hidden. Executing a query opens output and resizes that editor
+  to make room. **Hide output** gives the space back. Use **Toggle Results Pane** (Ctrl+R, Cmd+R on macOS) to switch,
+  or choose **Output hidden** on the Query Bar to return to the selected output view. A dot marks new content.
+  F6 switches focus between the editor and its output. On an output tab, use Left, Right, Home or End to switch views.
+- **Position and size.** Output starts below the editor. Use **Window › Toggle Output Position** or the output
+  toolbar to switch to the right. A narrow group temporarily uses Below until both sides have room. Cross-Engine
+  uses one output below both dialects. Drag the divider or focus it and use the arrow keys. Home minimizes
+  output and End maximizes it. Double-click or press Enter to restore the default size (34% below or 50% on
+  the right). Each query keeps its own choices. New outputs use the most recent position and the last size
+  chosen for each direction.
 - **Status bar.** Click **Ln/Col** to go to a line, or **INS/OVR** to switch between insert and overtype mode.
 - **SSMS query shortcuts.** SSMS's Alt+F1 `sp_help`, Ctrl+1 `sp_who` and Ctrl+2 `sp_lock` are the palette commands
   **New Query with sp_help**, **New Query with sp_who** and **New Query with sp_lock**. Each opens a new query on the
@@ -60,8 +67,9 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 - **Editors.** Each group creates its editor (`editor/create-editor.ts`) the first time it shows a text document; the
   editor moves into the panel shown and goes with the group. `DocumentService.showIn` swaps models and keeps each
   document's view state. Custom documents (Table Designer, properties, monitors, Object Search) render their own views.
-- **Active document** is the active group's shown document; Results, Messages, the status bar's Ln
-  and Col and every editing command follow it, while each visible SQL document keeps its own scoped `QueryBar`.
+- **Active document.** Editing commands and the status bar's line and column follow the active group's current
+  document. Each visible SQL document keeps its own Query Bar and [output tools](results-tools.md). Focusing
+  an output activates that query while keeping focus in the output.
 - **Focus** follows a new or moved document: focus requested before the group's editor shows it waits, unless focus goes
   elsewhere first (`dropPendingFocus`). A group editor moving into another panel takes the keyboard only when it had it,
   or when focus fell to the page from the editor area (menus, palette and dialogs aside). Focus in Object Explorer or a
@@ -163,10 +171,26 @@ Last Query, or results while focus is in the results pane):
   (preserving tab order, `tabRows` and `activeGroup`, stripping the floating box root `size`, splicing branch children
   when split orientation matches the grid root, unwrapping single-branch roots and populating finite positive node
   sizes), and omit `floating` on save.
-- Workspace layouts (`workspace-layouts.json` and exported layout files, `src/shared/layouts.ts`) arrange the
-  workspace's panels; the editor groups live inside the "Query editor" panel. `parseWorkspaceLayout` (and
-  `migrateLayoutV1` for version 1 layouts) still accepts optional legacy `floatingGroups` without quarantining the file,
-  folds single or split floating panel groups into `grid.root.data` (splicing matching-orientation splits, unwrapping
-  single-branch roots, preserving group IDs and `activeGroup` and populating finite positive node sizes), and omits
-  `floatingGroups` from normalized output.
+- [Workspace layouts](#workspace-layouts) arrange Object Explorer and the entire Query editor panel. Editor
+  groups and query windows are part of the session.
 - Custom documents are not kept by hot exit, so their places in the groups are not either.
+
+## Workspace layouts
+
+**Reset Window Layout** returns Object Explorer to the left of Query editor. Loading a named layout restores
+those panels and any Explorer window. Both actions leave query groups, OS query windows and output preferences
+alone. A layout with both panels closed stays empty. Use the Window menu to reopen either panel.
+
+Varia keeps SQL layouts in `workspace-layouts-v4.json`. On upgrade, Varia reads the older `workspace-layouts.json`
+once and leaves it in place for older versions. Changes made there after upgrading stay separate. Loading an
+export from versions 1–3 converts it, and new exports use version 4. SSIS Studio keeps its own layouts.
+
+The upgrade keeps each valid saved layout by name, even when two now look the same. It removes separate
+output panels and gives their space back to the remaining panels. An Explorer popout stays open. A single
+output group directly below the editor can supply the initial Below size if you have no saved preference.
+Named layouts and imports never set this size.
+
+If the current workspace used a different output arrangement, a reset was necessary or a saved layout was
+unreadable, a notification explains the change. Choose **Details** for any skipped layout names or **Results
+guide** for help working with output. If saving is unavailable, check disk space and profile-folder access,
+then restart Varia to retry.

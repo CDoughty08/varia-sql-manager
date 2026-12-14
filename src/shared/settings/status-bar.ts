@@ -31,12 +31,12 @@ export const statusBarSettings = [
   {
     key: 'textEditor.statusBar.queryWindow', page: 'textEditor.editorTabAndStatusBar', group: 'Status Bar Layout and Colors', label: 'Show query window status bar', type: 'boolean', default: false,
     keywords: ['classic', 'legacy', 'query status bar', 'spid'],
-    description: 'Shows a status bar in the query window, below or above the query (Status bar location), with the query\'s state, server, login, database, time and rows. Without it the window\'s status bar shows the active query\'s server, login and database, and the results head how its last execution went, its time and its rows. This option will be removed in a later release.'
+    description: 'Shows the active query’s state, server, login, database, time and row count around the main editor area. When off, the window status bar shows connection details and the output toolbar shows the run summary. Separate query windows keep their own footer.'
   },
   {
     key: 'textEditor.statusBar.location', page: 'textEditor.editorTabAndStatusBar', group: 'Status Bar Layout and Colors', label: 'Status bar location', type: 'enum', default: 'bottom', enabledBy: 'textEditor.statusBar.queryWindow',
     values: [{ value: 'bottom', label: 'Bottom' }, { value: 'top', label: 'Top' }], keywords: ['position', 'top', 'bottom'],
-    description: 'Select the location of the status bar for the editor: below the query text, or above it.'
+    description: 'Place the status bar above the main editor area or below it, including any visible output.'
   },
   {
     key: 'textEditor.editorTab.activeTabEmphasis', page: 'textEditor.editorTabAndStatusBar', group: 'Editor Tab Emphasis', label: 'Active tab emphasis', type: 'enum', default: 'abCombined',

@@ -7,6 +7,7 @@
 //   X1  300 columns cycling int, nvarchar(30) and datetime2
 //   X2  300 bit columns: the narrowest columns, so the most cells in view (fake backend only)
 //   L1  well-formed xml, json and plan documents of about 1 KB, 64 KB and 2 MB in turn
+//   L2  one deeply nested XML value to exercise Cell Preview's shared memory limit (fake backend only)
 //   T1  4,096 nvarchar(60) columns of long text: the widest result there can be, as a transposed grid draws it (fake backend only)
 //   M1  one int column (M1*n is n one-row sets)
 
@@ -81,6 +82,12 @@ export const shapes = {
     columns: [column('id', 'int'), column('doc', 'xml', 'text', 'xml'), column('data', 'json', 'text', 'json'), column('plan', 'nvarchar(max)', 'text', 'plan')],
     pageRows: 1,
     row: r => [String(r), ...documentsFor(r % documentSizes.length)]
+  },
+  L2: {
+    columns: [column('doc', 'xml', 'text', 'xml')],
+    pageRows: 1,
+    // About 1.8 million characters raw and 4 million indented. Two raw, formatted and editor copies exceed the pool.
+    row: () => ['<n>'.repeat(19) + '<item>12345678901234567890</item>'.repeat(55_000) + '</n>'.repeat(19)]
   },
   T1: {
     columns: Array.from({ length: 4096 }, (_, i) => column('t' + pad(i, 4), 'nvarchar(60)')),

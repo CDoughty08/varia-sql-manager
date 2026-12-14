@@ -334,13 +334,13 @@ export class ServerDropService extends SnapshotStore<ServerDropSnapshot> {
           results?.release(tabId)
           const count = merge.targets.length, noun = provider === 'bigquery' ? count === 1 ? 'BigQuery project' : 'BigQuery projects' : count === 1 ? 'SQL Server' : 'SQL Servers'
           const ended = from ? ` Its session on ${from} ended${had ? ' and its results were closed' : ''}.` : had ? ' Its results were closed.' : ''
-          results?.addMessage(tabId, `${doc.name} now targets ${count} ${noun}.${ended}`)
-        })
+          results?.addMessage(tabId, `${doc.name} now targets ${count} ${noun}.${ended}`, 'info', true)
+        }, true)
         if (!converted) return fail()
         this.skipped(doc.name, merge)
         return arrive()
       }
-      if (verdict.action === 'move') await targets.changeConnection(tabId, drag.connectionId)
+      if (verdict.action === 'move') await targets.changeConnection(tabId, drag.connectionId, true)
       const now = documents.get(tabId)
       if (!now || now.connectionId !== drag.connectionId) return fail()
       if (drag.database && now.database !== drag.database) targets.changeDatabase(tabId, drag.database)

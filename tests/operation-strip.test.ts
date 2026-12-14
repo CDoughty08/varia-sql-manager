@@ -6,6 +6,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { OutputAnnouncer } from '../src/renderer/src/results/OutputPane'
 import OperationStrip from '../src/renderer/src/results/OperationStrip'
 import { ResultOperations } from '../src/renderer/src/results/operations'
 import type { EntryKey } from '../src/renderer/src/results/ResultsService'
@@ -18,11 +19,13 @@ function fixture() {
   const timers = manualTimers(), clock = { now: 0 }
   const operations = new ResultOperations({ timers: timers.timers, now: () => clock.now })
   const tick = (ms: number) => act(() => { clock.now += ms; timers.advance(ms) })
-  const workbench = { results: { operations } } as unknown as Workbench
+  const store = { subscribe: () => () => {}, getSnapshot: () => ({}) }
+  const workbench = { results: { ...store, operations }, compare: { ...store, getSnapshot: () => ({ announcements: new Map() }) },
+    documents: { getSnapshot: () => ({ activeId: 'a' }) } } as unknown as Workbench
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
-  const render = (tabId: string) => act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OperationStrip, { tabId }) })) })
+  const render = (tabId: string) => act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement('div', null, createElement(OperationStrip, { tabId }), createElement(OutputAnnouncer, { tabId, name: 'Test', key: tabId })) })) })
   const live = () => container.querySelector('[aria-live="polite"]')?.textContent
   return { operations, tick, render, live, container, root }
 }
@@ -60,7 +63,8 @@ describe('operation strip', () => {
     expect(cancel.isConnected).toBe(false)
     expect(document.activeElement).toBe(grid)
     // A Cancel the user left before its operation ended gives nothing: the focus stays where they put it.
-    const next = operations.begin('a', { kind: 'filter', target: 'Result 1', entry: 'e1' as EntryKey, cancel: () => {} })
+    let next!: ReturnType<typeof operations.begin>
+    act(() => { next = operations.begin('a', { kind: 'filter', target: 'Result 1', entry: 'e1' as EntryKey, cancel: () => {} }) })
     tick(g.operationShowDelayMs)
     const again = container.querySelector<HTMLButtonElement>('button[aria-label="Cancel filter, Result 1"]')!
     act(() => { again.focus() })
@@ -69,7 +73,8 @@ describe('operation strip', () => {
     expect(again.isConnected).toBe(false)
     expect(document.activeElement).not.toBe(grid)
     // Switching to another app blurs it too, but the user did not leave it: the grid takes the focus when it goes.
-    const third = operations.begin('a', { kind: 'filter', target: 'Result 1', entry: 'e1' as EntryKey, cancel: () => {} })
+    let third!: ReturnType<typeof operations.begin>
+    act(() => { third = operations.begin('a', { kind: 'filter', target: 'Result 1', entry: 'e1' as EntryKey, cancel: () => {} }) })
     tick(g.operationShowDelayMs)
     const last = container.querySelector<HTMLButtonElement>('button[aria-label="Cancel filter, Result 1"]')!
     act(() => { last.focus() })

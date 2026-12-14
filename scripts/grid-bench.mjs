@@ -10,6 +10,7 @@ import { enlargeOutput, pinStackedResults } from './fixtures/results-pane.mjs'
 import { within } from './fixtures/smoke.mjs'
 import { backendReady, cellPreview, connectDialogWindow, documentTabs, gridCell, gridCellSelector, gridPart, jobNotice, matching, outputPane, outputStatus, part, resultGrid, resultGridSelector, statusBar, submitConnect, toolbarButton, transposedCell, transposedGridSelector, transposedName, editorTextbox } from './fixtures/ui.mjs'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
+import { revealOutput, measureOutputs } from './fixtures/output-bench.mjs'
 
 // End-to-end results grid benchmarks (npm run bench:grid): the built app in test mode at 1600 × 1000 (or the screen, if
 // smaller), its grids fed by the fake backend's synthetic sets (tests/fixtures/backend.mjs, `-- varia-fake:` scripts).
@@ -31,6 +32,7 @@ const saves = await mkdtemp(resolve('artifacts', 'grid-bench-save-'))
 const baseEnv = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile }
 delete baseEnv.ELECTRON_RUN_AS_NODE
 const metrics = {}
+const stress = process.argv.includes('--stress')
 const floors = JSON.parse(await readFile(resolve('tests/bench/floors.json'), 'utf8')).metrics
 let app, page, view
 let step = 'launch'
@@ -163,15 +165,35 @@ try {
   await dialog.getByLabel('Server Name', { exact: true }).fill('server-a')
   await dialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
   await submitConnect(connectWin, dialog)
-  await enlargeOutput(page)
-  // A first run compiles the grid's code paths; nothing is measured until the next one.
-  step = 'warm-up'
-  await run('-- varia-fake: sets=W1*100,N1*10')
+  // Report the fresh launch separately. Only warm executions enter the remount median.
+  step = 'grid warm-up'
+  const warmSql = '-- varia-fake: sets=W1*100,N1*10'
+  const fresh = await revealOutput(page, warmSql, { remount: false })
+  record('grid.output.firstRevealMs', fresh, 'ms', 'first F5 in a fresh query, including warm-up')
   await expect(cell(0, 1)).toHaveText(shapes.W1.row(0)[1])
   await page.evaluate(() => {
     window.__benchLongTasks = []
     window.__benchSegments = []
-    new PerformanceObserver(list => { for (const entry of list.getEntries()) window.__benchLongTasks.push({ ms: Math.round(entry.duration), at: entry.startTime }) }).observe({ type: 'longtask' })
+    const append = entries => {
+      for (const entry of entries) window.__benchLongTasks.push({ ms: Math.round(entry.duration), at: entry.startTime })
+    }
+    const observer = new PerformanceObserver(list => append(list.getEntries()))
+    observer.observe({ type: 'longtask' })
+    window.__benchTasks = () => {
+      append(observer.takeRecords())
+      return { tasks: window.__benchLongTasks, segments: window.__benchSegments }
+    }
+  })
+  await segment('remount output')
+  const reveals = []
+  for (let attempt = 0; attempt < 5; attempt++) {
+    reveals.push(await revealOutput(page, warmSql, { remount: true }))
+    await expect(cell(0, 1)).toHaveText(shapes.W1.row(0)[1])
+  }
+  record('grid.output.remountMs', percentile(reveals, 50), 'ms', `F5 to the first row with output unmounted, median of five warm runs: ${round(reveals)}`)
+  await enlargeOutput(page)
+  console.log(`Grid warm-up in ${view.width} × ${view.height}, output height ${(await outputPane(page).boundingBox()).height}px`)
+  await page.evaluate(() => {
     // When the results service opens each set (its resultSet.opened event), for the first paint below.
     const client = window.__variaResults, open = client.open.bind(client)
     window.__benchOpened = []
@@ -302,9 +324,9 @@ try {
   const filtering = performance.now()
   await funnel.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(funnel).toHaveCount(0)
-  await expect(page.locator(part.resultCaption)).toContainText('1,111 of 1,000,000 rows', { timeout: 60000 })
+  await expect(outputPane(page).locator(part.resultCaption)).toContainText('1,111 of 1,000,000 rows', { timeout: 60000 })
   await outputPane(page).getByRole('group', { name: 'Filters of Result 1', exact: true }).getByRole('button', { name: /^Remove filter name/ }).click()
-  await expect(page.locator(part.resultCaption)).not.toContainText(' of ')
+  await expect(outputPane(page).locator(part.resultCaption)).not.toContainText(' of ')
   record('grid.funnel.filterMs', performance.now() - filtering, 'ms', 'OK → the grid filtered to the 1,111 values ticked of 1,000,000')
 
   /**
@@ -563,9 +585,9 @@ try {
 
   await segment('stacked sets')
   await run('-- varia-fake: sets=M1*1000')
-  const lastGrid = page.getByRole('grid', { name: 'Result 1000 of 1000, 1 row, 1 column', exact: true })
+  const lastGrid = outputPane(page).getByRole('grid', { name: 'Result 1000 of 1000, 1 row, 1 column', exact: true })
   for (let index = 0; index < 400 && !(await lastGrid.count()); index++) {
-    await page.locator(part.resultStack).evaluate(stack => { stack.scrollTop += stack.clientHeight * 4 })
+    await outputPane(page).locator(part.resultStack).evaluate(stack => { stack.scrollTop += stack.clientHeight * 4 })
     await page.waitForTimeout(25)
   }
   await expect(lastGrid).toBeVisible()
@@ -588,12 +610,34 @@ try {
   // Each long task, by the segment it started in. results-smoke holds every segment to 50 ms (with one retry); here the
   // count is reported and only the longest has a floor, which a freeze would break.
   // The transposed segments report their own (grid.transposed.longTaskMaxMs), so these two stay comparable with earlier runs.
-  const all = await page.evaluate(() => ({ tasks: window.__benchLongTasks, segments: window.__benchSegments }))
+  const all = await page.evaluate(() => window.__benchTasks())
   const segments = all.segments, segmentOf = task => segments.findLast(item => item.at <= task.at)?.name ?? 'start'
-  const tasks = all.tasks.filter(task => !segmentOf(task).startsWith('transposed'))
+  const firstPaint = segments.find(item => item.name === 'first paint').at
+  const tasks = all.tasks.filter(task => task.at >= firstPaint && !segmentOf(task).startsWith('transposed'))
   const by = tasks.map(task => `${segmentOf(task)} ${task.ms} ms`)
   record('grid.longTasks', tasks.filter(task => task.ms > 50).length, 'tasks', `from the first paint to the 2 MB value: ${by.length ? by.join(', ') : 'none'}`)
   record('grid.longTaskMaxMs', Math.max(0, ...tasks.map(task => task.ms)), 'ms', `the longest of ${tasks.length} long tasks`)
+
+  // Additional scenarios run after the original long-task window so its thresholds remain comparable.
+  await segment('prepare output splits')
+  const group = await measureOutputs({ app, page, stats, resetStats, heapBytes, segment, stress })
+  const full = await page.evaluate(() => window.__benchTasks())
+  const splitStart = full.segments.find(item => item.name === 'prepare output splits').at
+  const outputTasks = full.tasks.filter(task => (task.at < firstPaint || task.at >= splitStart) && task.ms > 50)
+  const details = outputTasks.map(task => `${full.segments.findLast(item => item.at <= task.at)?.name ?? 'remount'} ${task.ms} ms`)
+  record('grid.output.longTasks', outputTasks.length, 'tasks', `over 50 ms in hidden-output and split workloads: ${details.join(', ') || 'none'}`)
+  const active = group.jumps.map(samples => samples.at(-1))
+  record('grid.output.activeJumpP95Ms', percentile(active, 95), 'ms', `active query, ${active.length} jumps with three peers: ${round(active)}`)
+  record('grid.output.peerJumpP95Ms', percentile(group.jumps.flatMap(samples => samples.slice(0, -1)), 95), 'ms', 'three other grids during the same jumps')
+  record('grid.output.frameP95Ms', percentile(group.frames, 95), 'ms', `${group.frames.length} grid frames across four queries`)
+  record('grid.output.messagesMs', percentile(group.restores, 50), 'ms', `restore Messages, median of five: ${round(group.restores)}`)
+  record('grid.output.stackMs', percentile(group.stacks, 50), 'ms', `slowest of four stacks of 1,000 results, median of five: ${round(group.stacks)}`)
+  record('grid.output.twoWindowsP95Ms', percentile(group.profileSamples.flat(), 95), 'ms', 'four grids in main plus one in a query window, profiles open, two rounds')
+  record('grid.output.readPeak', group.meter.peak, 'requests', `${group.meter.reads} worker reads including prefetch and detail`)
+  record('grid.output.heapGrowthMb', group.growth, 'MB', 'after two rounds and closing all but one query, collected at both ends')
+  record('grid.output.uiWindows', group.cache.uiWindows, 'windows', 'one remaining grid after the split editors close')
+  record('grid.output.workerMiB', group.cache.workerBytes / 1048576, 'MiB', `${group.cache.workerPages} worker pages with one remaining grid`)
+  console.log(`Integrated output scenarios took ${(group.duration / 1000).toFixed(1)} s.`)
   await close()
 
   if (live) {
@@ -645,7 +689,7 @@ try {
 
   await writeFile(output, JSON.stringify({
     harness: 'grid', date: new Date().toISOString(), platform: process.platform, arch: process.arch, node: process.version,
-    cpus: cpus().length, cpu: cpus()[0]?.model ?? 'unknown', memoryBytes: totalmem(), view, live, metrics
+    cpus: cpus().length, cpu: cpus()[0]?.model ?? 'unknown', memoryBytes: totalmem(), view, live, stress, metrics
   }, null, 2) + '\n')
   console.log(`Grid benchmarks written to ${output}.`)
 } catch (error) {

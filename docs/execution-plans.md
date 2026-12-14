@@ -7,8 +7,9 @@ works, what it needs from SQL Server, and its limits. The [Limits](#limits) sect
 ## Viewing plans
 
 The Execution Plan output and `.sqlplan` documents share one Pixi viewer. Open a captured Actual, Live or Estimated
-plan in the output pane, or open a saved `.sqlplan` file. The original XML is never changed and stays available from
-the plan document.
+plan in the query’s output, or open a saved `.sqlplan` file. The original XML is never changed and stays available from
+the plan document. In a short output area, scroll the estimate details, toolbar or outline to reach the remaining
+controls. Drag the separator toward the editor to give the graph more space.
 
 ### Canvas
 
@@ -182,9 +183,9 @@ Behaviour:
 - Sampling runs at most once a second, slowed by the scheduler's time budget, renderer acknowledgements and load
   backoff. Statements that finish between samples appear through Actual capture when available. SQL Server can return
   NULL when profiling is unavailable or the plan exceeds its XML nesting limit.
-- Hidden-view settings apply when you hide the plan, open Plan history or minimize the window showing it.
-  Switching to SSIS Studio keeps a selected docked plan sampling at most once every 30 seconds. A visible
-  plan in another window keeps its usual interval.
+- Hidden-view settings apply when you hide the plan or minimize the window showing it.
+  Switching to SSIS Studio keeps a selected plan in the main window sampling at most once every 30 seconds.
+  A visible plan in a separate query window keeps its usual interval.
 - The first sample (or a changed plan or batch) carries the parsed plan; later samples carry counters only. Live and
   completed statements match by StatementId, QueryHash, a SQL text hash, NodeId, batch and GO iteration. The text and
   literal-expression hashes together separate different SQL that reuses IDs and query hashes; a statement with an
@@ -211,7 +212,7 @@ Use **Query › Display Estimated Execution Plan**, the query bar's **Plan ▾**
 **Ctrl+L** (**⌘L** on macOS). A selection takes precedence over the whole editor. The query must be connected.
 **Cancel** stops acquisition, including compilation waiting on schema locks.
 
-Results appear in the Execution plan pane labelled **Estimated**, with the same canvas, outline, search, properties,
+Results appear in the query’s **Execution plan** tab labelled **Estimated**, with the same canvas, outline, search, properties,
 zoom and fit; runtime rows and timings are unavailable. **Open plan document** opens a `.sqlplan` document with the
 normal save and recovery behaviour. If the [XML limit](#limits) is reached, the viewer identifies any released
 estimate. To compile the current SQL again, choose **Display Estimated Execution Plan** for an isolated estimate
@@ -220,7 +221,8 @@ Plan History intact.
 
 Estimation keeps the last data grids and leaves **Include Actual Execution Plan** unchanged. The next ordinary
 execution replaces the estimate. Varia remembers the selected output view when you return to the tab or press
-**Ctrl+R**.
+**Ctrl+R** (**⌘R** on macOS). Hiding output during compilation keeps it hidden when the estimate finishes.
+**F6** moves focus between the query editor and its selected output, including a plan without any result grids.
 
 ### Isolated and query-session modes
 
@@ -280,9 +282,13 @@ capture running, and proceeding cancels, waits, then closes with rollback.
 
 ## Plan history
 
-Open **Window › Execution Plan** (or **Show Execution Plan** in the palette) and select **Plan history**. The window
-copies the original XML of completed Actual captures, Showplan results returned by SQL, and successful estimates,
-whether or not their viewer was opened. Transient live samples are not retained.
+Choose **Window › Plan History**, search for **Plan History** in the Command Palette or select
+**Plan history (N)** in an execution plan or a `.sqlplan` tab. Each opens the same Plan History tab in the main
+SQL Workbench, even after all query tabs close. From a popout, the main window comes forward and the query stays
+in its own window. Return to the query tab to execute again.
+
+The workbench copies the original XML of completed Actual captures, Showplan results returned by SQL and successful
+estimates, whether or not you opened their viewer. Transient live samples are not retained.
 
 - Select a snapshot to view it. **Open snapshot document** opens an independent `.sqlplan` document. **Save plan as…**
   saves `.sqlplan` or `.xml` directly, including XML too large for an editor. Saved files contain only the original
@@ -291,8 +297,8 @@ whether or not their viewer was opened. Transient live samples are not retained.
   keeps pins; **Clear all snapshots** removes them too. Both cancel pending copies. Opened documents and saved files are
   unaffected, and editing a document does not change its snapshot.
 - History belongs to the workbench window, across all its query tabs (popouts use their owner's). It survives
-  re-execution, closing results or tabs, disconnecting, backend loss and closing the pane. Closing or reloading the
-  window clears it, pins included; it is not part of hot exit or recovery.
+  re-execution, closing results or tabs, disconnecting, backend loss and closing Plan History. Closing or reloading
+  the window clears the history, including pins. Hot exit and AutoRecover omit the tab and its contents.
 - Each entry records, when known, its source, capture type, batch, tab, server, requested and final database, timing,
   SPID/login and the submitted SQL with its starting line. Metadata is copied at start and completion, so later edits do
   not rewrite it. SQL can contain sensitive literals; history stays in memory unless saved.
@@ -305,22 +311,27 @@ whether or not their viewer was opened. Transient live samples are not retained.
 - Acquisition: a query stays reserved until its XML copy settles, so the next F5 cannot release XML before it is
   copied. Closing a tab before its execution completes creates no history. Backend loss keeps entries already copied;
   unread sources fail with a notice, and failures do not block later documents. Clearing invalidates pending reads.
-  Excess concurrent completions are skipped with a notice rather than queued. The pane shows the latest retention issue,
-  not a full log.
+  When too many executions finish together, the workbench skips excess copies. Plan History shows the latest
+  retention issue.
 - Building a graph needs the backend parser; XML source and saving work without it.
 
 ## Comparing plans
 
-Open **Window › Execution Plan › Plan history › Compare plans**, choose left and right inputs (retained snapshots or
-open `.sqlplan` documents; **Open saved plan…** adds a file) and press **Compare selected plans**. The same input can
-be chosen twice. Similar choices are told apart by folder, start time or a short identifier; the full path or capture
-context is the tooltip. There is one comparison pane per window; closing it releases everything, and nothing is
-persisted.
+In **Window › Plan History**, select **Compare plans**. Choose left and right inputs from retained snapshots
+or open `.sqlplan` documents and press **Compare selected plans**. To add a file, choose **Open saved plan…**
+and return to Plan History. You can choose the same input twice. Similar choices show a folder, start time or
+short identifier. Hover for the full path or capture context.
 
 - Pressing Compare freezes both XML strings, including a document's unsaved edits. Later edits, saves, renames,
-  closing or history eviction do not change the comparison; Compare again to refresh. A document still loading cannot
-  be chosen. **Swap plans** reverses the sides and delta direction, reusing parses and layouts. **Open frozen XML** opens
-  one side's exact input.
+  closing a source or removing a snapshot leave the frozen inputs intact. An unavailable input cannot be used
+  for a new comparison. **Swap plans** reverses the sides and delta direction, reusing parses and layouts.
+- **Open frozen XML** opens one side's exact input. Return to Plan History to see the comparison again. While
+  hidden, the tab releases both graphs and the matching worker. Returning can reuse a parse still in progress.
+  The tab remembers the selected pair and operator, view settings and expanded details. If the comparison
+  paused, choose **Load comparison** to resume it. If it failed, the error stays visible until you choose
+  different inputs or press **Compare selected plans** to retry.
+- The active comparison keeps its own two frozen XML inputs outside the snapshot budget, even after you
+  clear history. Choosing another input, comparing again, closing the comparison or closing the tab releases them.
 - Retained inputs keep capture type, estimation mode, batch/repetition, outcome and partial/incomplete/truncated flags.
   Saved XML has none of these, and they are shown as unavailable; runtime fields do not imply a capture type.
 
@@ -367,8 +378,9 @@ Comparison does not cover live samples, semantic equivalence, manual pairing or 
 ## Client Statistics
 
 Use **Query → Include Client Statistics** (Shift+Alt+S on Windows/Linux), the palette or the toolbar. The toggle
-belongs to the query tab. Execute normally, then open **Client Statistics** beside Results and Messages or through
-**Window → Client Statistics**.
+belongs to the query tab. Execute normally. The **Client Statistics** output tab appears when the first
+attempt finishes, even if its counters are partial or unavailable. You can also use **Window → Client Statistics**.
+Turning collection off keeps the tab and its history. Reset removes the tab until another sample is ready.
 
 - The comparison is a results grid in the report's order (it does not sort): select cells or press Ctrl+A, then Ctrl+C
   or Ctrl+Shift+C to copy with headers (⇧⌘C on macOS), ready to paste into a spreadsheet, or **Save Results As** to write CSV, TSV or
@@ -415,7 +427,8 @@ belongs to the query tab. Execute normally, then open **Client Statistics** besi
 | Plan history | 32 entries and 64 MiB accounted payload (pins count; oldest unpinned evicted first; when pins fill it, new entries are rejected with a notice); 64 documents per execution; 2 acquisitions per window, 5 s deadline each |
 | Comparison | 2 frozen inputs (up to 32 MiB UTF-16 XML); 35 s preparation deadline; up to 20,000 operator entries; 50 pairing entries per page; text cells show 4,096 characters (equality uses the full value) |
 | Diagnostics | 64 items per structured list, 128 thread entries per operator, 16,384 structured entries per document, 1 Mi-character diagnostic text allowance |
-| Preparation | 2 active reads or parses across viewers and comparisons, 64 distinct requests including the queue |
+| Preparation | Up to 2 plans assembled at once and 2 active XML reads or parses, each with a limit of 64 requests including its queue |
+| Mounted viewers | 32 views, 20,000 operators and 1,024 statements across models, 24 Mi serialized text units for accepted XML models and space for 20,000 graph nodes. A comparison reserves both graphs together |
 | Parsed LRU | 64 entries, 20,000 operators, 16 Mi serialized text units |
 | Layout LRU | 32 entries, 20,000 operators, 4 Mi weighted units |
 | Labels | 128 reusable spare sprites; 2,048 fitted-text entries |
@@ -424,6 +437,18 @@ belongs to the query tab. Execute normally, then open **Client Statistics** besi
 
 Exceeding an estimate limit fails the request with advice to estimate a smaller selection. Diagnostic omissions produce
 a notice; runtime aggregates still use every thread entry, and the original XML is the complete fallback.
+
+### When a plan pauses
+
+If the open graphs reach the shared limit, Varia pauses hidden views first. If the remaining graphs are
+visible, choose **Load plan** or **Load comparison** in the view you want to use. This can pause another
+view. A paused plan waits for you to load it, so two large graphs cannot keep reloading each other.
+
+The viewer keeps its selection, outline settings, zoom and position. Compare keeps both frozen inputs.
+Loading a view does not execute SQL again. Normal limits on live snapshots, retained plans and estimates
+still apply. Live samples use the operator and layout allowances, with their own live data limits.
+A visible plan can grow as new samples arrive, pausing another graph if necessary.
+A paused live plan counts as hidden for sampling and eviction.
 
 ## Implementation notes
 
@@ -447,6 +472,10 @@ Deferral and caching:
   output releases Pixi; showing it reuses cached parses and layouts, as do Graph/XML and tab switches. GPU contexts are
   recreated on show. Pixi draws on demand, with no animation ticker, culls to the viewport and draws nothing while
   hidden.
+- The mounted-view budget is separate from both reuse caches. Shared models count once, and each
+  graph reserves its full shape even with branches collapsed. A valid plan assembled from multiple
+  sources can use the viewer alone if it exceeds the serialized text allowance. The source limits
+  still apply. Pausing unmounts graph data and cancels pending layout and matching work.
 - The viewer and both sides of Compare share two preparation slots. Compare freezes selected documents
   when you click Compare. Preparation waits for a slot before reading the source and submitting the XML.
   Leaving the view drops a waiting request when its last reader leaves. A submitted
@@ -470,7 +499,7 @@ Layout and live updates:
   missing parents and cycles. `tests/bench/plans.bench.ts` measures it against floors in `tests/bench/floors.json`.
   After a timeout, worker failure or GPU error, use the operator outline or open the XML source if available.
 - Live counter updates are linear in retained operators and invalidate one frame without rebuilding spatial indexes,
-  the scene or the layout. Selection and camera survive an output panel unmount.
+  the scene or the layout. Selection and camera survive hiding output or moving a query.
 
 Parser model:
 

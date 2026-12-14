@@ -31,6 +31,7 @@ export interface GenericLayoutState<TLayout, TVersion extends number = number> {
 export interface GenericLayoutLoad<TState> {
   state: TState
   warning?: string
+  readOnly?: boolean
 }
 
 const dimension = z.number().finite().min(0).max(32_000)
@@ -381,26 +382,6 @@ export function createLayoutStateParser<TLayout, TVersion extends number, TKind 
   }
 
   return { emptyState, parseState, formatFile, parseFile }
-}
-
-/**
- * The layout with hidden grid group `groupId` visible again at the size it had, taken back from the last visible sibling.
- */
-export function withGroupShown<TLayout>(layout: TLayout, groupId: string): TLayout {
-  type Item = { type?: string; data?: unknown; size?: number; visible?: boolean }
-  const copy = JSON.parse(JSON.stringify(layout)) as { grid: { root: Item } }
-  const branch = (item: Item): boolean => {
-    if (item?.type !== 'branch' || !Array.isArray(item.data)) return false
-    const children = item.data as Item[]
-    const leaf = children.find(child => child?.type === 'leaf' && (child.data as { id?: unknown } | undefined)?.id === groupId && child.visible === false)
-    if (!leaf) return children.some(branch)
-    delete leaf.visible
-    const sibling = children.filter(child => child !== leaf && child.visible !== false && typeof child.size === 'number').at(-1)
-    if (sibling && typeof leaf.size === 'number') sibling.size = Math.max(0, sibling.size! - leaf.size)
-    return true
-  }
-  branch(copy.grid.root)
-  return copy as unknown as TLayout
 }
 
 /**

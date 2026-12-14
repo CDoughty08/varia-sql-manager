@@ -183,11 +183,14 @@ describe('H24: ComparisonToolbar fold cache, single-element ResizeObserver & no 
     expect(bar.dataset.fold).toBe('')
     expect(foldWrites).toBeGreaterThan(0)
 
-    // Toggling aria-pressed and updating the polite live region trigger 0 reflows and 0 fold writes.
+    // Announcements belong to the query's output host. Neither its sibling live region nor
+    // aria-pressed changes inside the bar should invalidate the fold cache.
     scrollWidthReads = 0
     foldWrites = 0
     const exactBtn = bar.querySelector<HTMLButtonElement>('[data-control="exact"]')!
-    const liveRegion = bar.querySelector<HTMLElement>('[role="status"]')!
+    expect(bar.querySelector('[role="status"]')).toBeNull()
+    const liveRegion = bar.parentElement!.appendChild(document.createElement('div'))
+    liveRegion.setAttribute('role', 'status')
     for (let i = 0; i < 10; i++) {
       exactBtn.setAttribute('aria-pressed', i % 2 === 0 ? 'true' : 'false')
       liveRegion.textContent = `Announcement ${i}`

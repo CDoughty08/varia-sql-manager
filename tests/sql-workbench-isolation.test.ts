@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LayoutStore } from '../src/main/layout-store'
 import { RecoveryStore } from '../src/main/recovery-store'
-import { defaultWorkspaceLayout, emptyLayoutState, layoutFile, parseLayoutFile, parseLayoutState } from '../src/shared/layouts'
+import { SqlLayoutStore, sqlLayoutName } from '../src/main/sql-layout-store'
+import { defaultWorkspaceLayout } from '../src/shared/layouts'
 import { defaultSsisLayout, emptySsisLayoutState, parseSsisLayoutFile, parseSsisLayoutState, ssisLayoutFile } from '../src/shared/ssis-studio/layouts'
 import { limits } from '../src/shared/ipc/wire/protocol'
 import type { LiveEvent, LiveSubscribeParams } from '../src/shared/live/schema'
@@ -138,17 +139,18 @@ describe('Cross-Workspace SQL Workbench Isolation Suite (Section 5.2)', () => {
     expect(m1.getValue()).toBe('SELECT 1 AS a')
   })
 
-  it('2. isolates SQL workspace-layouts.json v3, SQL layout.reset, and SQL localStorage split keys from SSIS layouts & resizes', async () => {
+  it('2. isolates SQL workspace-layouts-v4.json, SQL layout.reset, and SQL localStorage split keys from SSIS layouts & resizes', async () => {
     const tempDir = await mkdtemp(join(tmpdir(), 'varia-sql-iso-layout-'))
     tempDirs.push(tempDir)
-    const sqlLayoutPath = join(tempDir, 'workspace-layouts.json')
+    const sqlLayoutPath = join(tempDir, sqlLayoutName)
     const ssisLayoutPath = join(tempDir, 'ssis-layouts.json')
 
-    const sqlStore = new LayoutStore(sqlLayoutPath, { parseState: parseLayoutState, emptyState: emptyLayoutState, parseFile: parseLayoutFile, formatFile: layoutFile })
+    const sqlStore = new SqlLayoutStore(tempDir, Promise.resolve())
+    await sqlStore.load()
     const ssisStore = new LayoutStore(ssisLayoutPath, { parseState: parseSsisLayoutState, emptyState: emptySsisLayoutState, parseFile: parseSsisLayoutFile, formatFile: ssisLayoutFile })
 
     const sqlCustom = {
-      version: 3 as const,
+      version: 4 as const,
       current: defaultWorkspaceLayout(1440, 900),
       saved: [{ id: randomUUID(), name: 'SQL DBA', layout: defaultWorkspaceLayout(1440, 900) }]
     }
@@ -190,7 +192,7 @@ describe('Cross-Workspace SQL Workbench Isolation Suite (Section 5.2)', () => {
     expect(ssisReset).toHaveBeenCalledTimes(1)
     expect(f.host.resetLayout).not.toHaveBeenCalled()
 
-    // SQL workspace-layouts.json and SQL localStorage split width remain untouched.
+    // SQL workspace-layouts-v4.json and SQL localStorage split width remain untouched.
     expect(await readFile(sqlLayoutPath, 'utf8')).toBe(sqlBytesBefore)
     expect((await sqlStore.load()).state).toEqual(sqlCustom)
     expect(loadSplitSize('options.nav', { defaultSize: 240, minSize: 160, maxSize: 420, minOtherSize: 200 })).toBe(310)
@@ -425,7 +427,7 @@ describe('Cross-Workspace SQL Workbench Isolation Suite (Section 5.2)', () => {
       workspace: 'sql'
     })
     const sqlDockIds = collectCommandIds(sqlDockMenu)
-    expect(sqlDockIds).toContain('pane.tabWithResults')
+    expect(sqlDockIds).toContain('pane.tabWithEditor')
     expect(sqlDockIds).not.toContain('pane.tabWithSolutionExplorer')
 
     const ssisDockMenu = menuService.resolve('dockTab.context', {
@@ -436,7 +438,7 @@ describe('Cross-Workspace SQL Workbench Isolation Suite (Section 5.2)', () => {
     })
     const ssisDockIds = collectCommandIds(ssisDockMenu)
     expect(ssisDockIds).toContain('pane.tabWithVariables')
-    expect(ssisDockIds).not.toContain('pane.tabWithResults')
+    expect(ssisDockIds).not.toContain('pane.tabWithEditor')
 
     // SQL shortcut lookup inside the focused SQL popout resolves SQL commands (`query.execute`, `file.close`, `file.save`, `file.saveAs`, `editor.splitRight`, `document.goToQuery1`, `view.toggleResultsPane`) and NEVER SSIS commands (`ssisCanvas.runPackage`).
     const kb = new KeybindingService({

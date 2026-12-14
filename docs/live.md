@@ -12,13 +12,13 @@ catalogue declares, and what each probe emits. Sources marked test only are acce
 ## Hidden views
 
 By default, most hidden views pause after 2 seconds and release their subscription after 5 minutes.
-A view can be hidden by Plan history, by a maximized group or by minimizing its window.
+A view can be hidden by another tab, by a maximized group or by minimizing its window.
 Change both delays or turn off pausing in **Environment › Live Data**. Sources using
 `statusOnly` can keep probes without tables running past both delays at 30 s or slower.
 
 Switching to SSIS Studio keeps selected docked views subscribed beyond both delays. This applies to live plans,
 Activity Monitor, SQL Server Agent overview, job activity and logs, BigQuery Job History, and SSIS operations
-and execution monitors. A visible plan popout keeps its usual interval even if the query editor is minimized.
+and execution monitors. A visible plan in a query window keeps its usual interval even if you minimize the main window.
 
 Each active docked probe requests a refresh every 30 s or slower behind SSIS Studio.
 At that interval, one probe takes about 120 samples an hour. Activity Monitor runs three probes by default.
