@@ -228,9 +228,9 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   const snapshot = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noSnapshot)
   const isRemoteBigQuery = snapshot?.residence === 'remote' && !!entry
   const tabConnectionId = useSyncExternalStore(
-    documents.subscribe,
-    () => documents.get(tabId)?.connectionId,
-    () => documents.get(tabId)?.connectionId
+    documents?.subscribe ?? noSubscribe,
+    () => documents?.get(tabId)?.connectionId,
+    () => documents?.get(tabId)?.connectionId
   )
   const [profiles, setProfiles] = useState<Profiles | undefined>(undefined)
   // The latest profiles, read when a new request starts: asking again for the same rows keeps the cards shown until each

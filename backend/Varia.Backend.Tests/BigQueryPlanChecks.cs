@@ -7,7 +7,7 @@ using Varia.Backend.BigQuery;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// Offline checks for bigquery.jobs.plan (docs/bigquery.md, Query Plan): non-duplicated partial response fields mask,
+/// Offline checks for bigquery.jobs.plan (docs/bigquery.md, Query Plan Stages & Slot Timeline): non-duplicated partial response fields mask,
 /// SendRawAsync 8 MiB byte cap, stage/step/substep/timeline bounds & truncation, Skew/Spill/Wait timing fields,
 /// multi-statement SCRIPT child-job listing & child plan selection, and error mapping.
 /// </summary>

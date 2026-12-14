@@ -149,7 +149,6 @@ export class BigQueryPlanCanvas {
     options.root.addEventListener('lostpointercapture', this.onCancelDrag)
     options.root.addEventListener('pointerleave', this.onPointerLeave)
     options.root.addEventListener('dblclick', this.onDoubleClick)
-    options.root.addEventListener('keydown', this.onKeyDown)
 
     this.host = new PixiCanvasHost({
       root: options.root,
@@ -249,7 +248,6 @@ export class BigQueryPlanCanvas {
     root.removeEventListener('lostpointercapture', this.onCancelDrag)
     root.removeEventListener('pointerleave', this.onPointerLeave)
     root.removeEventListener('dblclick', this.onDoubleClick)
-    root.removeEventListener('keydown', this.onKeyDown)
     root.style.cursor = ''
     this.host.dispose()
   }
@@ -526,7 +524,7 @@ export class BigQueryPlanCanvas {
     this.fit()
   }
 
-  private readonly onKeyDown = (event: KeyboardEvent): void => {
+  handleKeyDown(event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'preventDefault'>): void {
     if (event.altKey || event.ctrlKey || event.metaKey) return
     const nodes = this.options.layout.nodes
     if (event.key === '+' || event.key === '=') {

@@ -811,12 +811,12 @@ export const commandCatalog = {
   'explorer.bigQueryTimeTravelQuery': {
     title: 'Query at Point in Time…', category: 'Object Explorer', icon: 'history', keywords: ['bigquery', 'timetravel', 'time', 'travel', 'snapshot', 'history'], providers: ['bigquery'],
     precondition: "backendReady && explorerSelectionKind == 'bqTable' && !documentBusy", unavailableHint: 'Select a BigQuery table in Object Explorer.',
-    menus: [{ menu: 'explorer.context', group: '1_query', order: 2, mnemonic: 't', when: "explorerNode == 'bqTable' && !explorerServerLost" }]
+    menus: [{ menu: 'explorer.context', group: '1_query', order: 4, mnemonic: 't', when: "explorerNode == 'bqTable' && !explorerServerLost" }]
   },
   'explorer.bigQueryTimeTravelClone': {
     title: 'Restore / Clone at Time…', category: 'Object Explorer', icon: 'copy', keywords: ['bigquery', 'timetravel', 'clone', 'restore', 'time', 'recover'], providers: ['bigquery'],
     precondition: "backendReady && explorerSelectionKind == 'bqTable' && !documentBusy", unavailableHint: 'Select a BigQuery table in Object Explorer.',
-    menus: [{ menu: 'explorer.context', group: '1_query', order: 3, mnemonic: 'l', when: "explorerNode == 'bqTable' && !explorerServerLost" }]
+    menus: [{ menu: 'explorer.context', group: '1_query', order: 5, mnemonic: 'l', when: "explorerNode == 'bqTable' && !explorerServerLost" }]
   },
   // Zero-requery Save Results to BigQuery Table… (free copy job from unexpired query destination table).
   'bigquery.saveResultsToTable': {

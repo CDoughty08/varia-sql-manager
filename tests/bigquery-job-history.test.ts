@@ -159,9 +159,9 @@ describe('Job History rules', () => {
   })
   it('keep every action offered while a job\'s cells are read, and none once the connection is gone', () => {
     const pending = { ...row({ state: 'done', type: 'other', mine: false }), pending: true as const }
-    expect(actionKeys(pending, {}, [], true)).toEqual({ selected: true, openResults: true, reattach: true, openSql: true, rerun: true, cancel: true })
+    expect(actionKeys(pending, {}, [], true)).toEqual({ selected: true, openResults: true, reattach: true, openSql: true, rerun: true, cancel: true, viewPlan: true })
     expect(actionKeys(row({ state: 'running' }), {}, ['job_1'], true)).toMatchObject({ reattach: true, cancel: false, openResults: false })
-    expect(actionKeys(row(), {}, [], false)).toEqual({ selected: false, openResults: false, reattach: false, openSql: false, rerun: false, cancel: false })
+    expect(actionKeys(row(), {}, [], false)).toEqual({ selected: false, openResults: false, reattach: false, openSql: false, rerun: false, cancel: false, viewPlan: false })
     expect(cancelNotice(row(), { ok: true, value: { cancelled: true, state: 'running' } })).toEqual({ tone: 'info', text: jobHistoryText.cancelSent('job_1') })
     expect(cancelNotice(row(), { ok: true, value: { cancelled: true, state: 'done' } })).toEqual({ tone: 'info', text: jobHistoryText.cancelDone('job_1') })
     expect(cancelNotice(row(), { ok: true, value: { cancelled: true, state: 'cancelled' } })).toEqual({ tone: 'info', text: jobHistoryText.cancelled('job_1') })

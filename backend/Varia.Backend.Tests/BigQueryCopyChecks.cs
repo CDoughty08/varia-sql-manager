@@ -159,9 +159,11 @@ internal static class BigQueryCopyChecks
         });
 
         var holdCancelJob = false;
+        var cancelPollStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         fake.On("GET", Base + "/jobs/varia_[^/]+", req =>
         {
             copyPolls++;
+            if (holdCancelJob) cancelPollStarted.TrySetResult(true);
             var id = req.Url[(req.Url.LastIndexOf('/') + 1)..];
             return new(200, new JsonObject
             {
@@ -275,15 +277,18 @@ internal static class BigQueryCopyChecks
 
         // 9. H-2: Cancelling the copy token invokes jobs.cancel
         holdCancelJob = true;
-        using var copyCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
+        using var copyCts = new CancellationTokenSource();
+        var copyTask = service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "cancel_ds", "cancelled_tbl"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"), copyCts.Token);
+        var pollStarted = await Task.WhenAny(cancelPollStarted.Task, Task.Delay(5000)) == cancelPollStarted.Task;
+        copyCts.Cancel();
         var copyCancelled = false;
         try
         {
-            await service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "cancel_ds", "cancelled_tbl"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"), copyCts.Token);
+            await copyTask;
         }
         catch (OperationCanceledException) { copyCancelled = true; }
-        var cancelHit = await Task.WhenAny(cancelSignal.Task, Task.Delay(2000)) == cancelSignal.Task;
-        check(copyCancelled && cancelHit, "bigquery.copyToTable cancels the BigQuery copy job via jobs.cancel when its token is cancelled");
+        var cancelHit = await Task.WhenAny(cancelSignal.Task, Task.Delay(5000)) == cancelSignal.Task;
+        check(pollStarted && copyCancelled && cancelHit, "bigquery.copyToTable cancels the BigQuery copy job via jobs.cancel when its token is cancelled");
     }
 
     static void WindowedProfileSqlChecks(Action<bool, string> check)

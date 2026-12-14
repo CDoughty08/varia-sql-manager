@@ -745,7 +745,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
             connectionId: conn.id,
             defaultProject: conn.options.provider === 'bigquery' ? conn.options.project : conn.server,
             defaultDataset: doc.database || (conn.options.provider === 'bigquery' ? conn.options.dataset : undefined),
-            sourceLabel: `${doc.name} — Result ${entry.ordinal}`,
+            sourceLabel: entry.label ? `${doc.name} — ${entry.label}` : doc.name,
             environment: conn.environment,
             ...isRemote
               ? { resultId: activeHandle.key.resultId, generation: activeHandle.key.generation }

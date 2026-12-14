@@ -1283,7 +1283,7 @@ export interface RpcMethods {
   'bigquery.jobs.get': { params: JobHistoryGetParams; result: JobHistoryDetails }
   /** Job History's Cancel Job: jobs.cancel, which BigQuery answers at once. */
   'bigquery.jobs.cancel': { params: JobHistoryJobParams; result: JobHistoryCancelResult }
-  /** On-demand BigQuery Query Plan stages, slot timeline, and script child-job picker (docs/bigquery.md, Query Plan). */
+  /** On-demand BigQuery Query Plan stages, slot timeline, and script child-job picker (docs/bigquery.md, Query Plan Stages & Slot Timeline). */
   'bigquery.jobs.plan': { params: BigQueryJobPlanParams; result: BigQueryJobPlan }
   /** Zero-requery copy of an unexpired result destination table to a user-chosen BigQuery table (docs/bigquery.md). */
   'bigquery.copyToTable': { params: BigQueryCopyToTableParams; result: BigQueryCopyToTableResult }

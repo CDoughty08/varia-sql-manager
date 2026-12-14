@@ -1,14 +1,14 @@
 // BigQuery Time Travel (`FOR SYSTEM_TIME AS OF`) Helper dialog (docs/bigquery.md): supports Query at Point in Time
 // (15 min ago, 1 hr ago, 24 hr ago, custom UTC within the time-travel window) and Restore / Clone at Time
 // (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). Opens generated SQL in a new query tab.
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import type { VariaApi } from '../../../shared/contracts'
 import {
   buildTimeTravelCloneSql, buildTimeTravelQuerySql, clampTimeTravelWindowHours, formatUtcInput, timeTravelPresets,
   validateCloneDestination, validateTimeTravelTimestamp,
   type TimeTravelMode, type TimeTravelPresetId
 } from '../../../shared/bigquery/time-travel'
-import { useOptionalWorkbench, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import Segmented from '../kit/Segmented'
 import type { TimeTravelRequest } from './TimeTravelService'
@@ -176,10 +176,18 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
   </SubDialog>
 }
 
+const noSubscribe = () => () => {}
+const emptyTimeTravelState = { request: undefined } as const
+const noTimeTravelSnapshot = () => emptyTimeTravelState
+
 export default function TimeTravelDialog() {
   const { bigQueryTimeTravel } = useWorkbench()
-  const { request } = useServiceSnapshot(bigQueryTimeTravel)
-  if (!request) return null
+  const { request } = useSyncExternalStore(
+    bigQueryTimeTravel?.subscribe ?? noSubscribe,
+    bigQueryTimeTravel?.getSnapshot ?? noTimeTravelSnapshot,
+    bigQueryTimeTravel?.getSnapshot ?? noTimeTravelSnapshot
+  )
+  if (!request || !bigQueryTimeTravel) return null
   return <TimeTravelDialogContent
     key={`${request.connectionId}|${request.project}.${request.dataset}.${request.table}|${request.initialMode}`}
     request={request}

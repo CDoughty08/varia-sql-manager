@@ -1,7 +1,7 @@
 // Zero-requery "Save Results to BigQuery Table…" dialog (docs/bigquery.md): copies an unexpired query result
 // destination table via a free BigQuery copy job (bigquery.copyToTable). Includes explicit destructive overwrite
 // confirmation for WRITE_TRUNCATE, with extra Production environment safeguard.
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { VariaApi } from '../../../shared/contracts'
 import { formatBytes } from '../../../shared/bigquery/cost'
 import {
@@ -9,7 +9,7 @@ import {
   type BigQueryCopyToTableResult, type BigQueryWriteDisposition
 } from '../../../shared/bigquery/copy'
 import { isBigQueryName } from '../../../shared/bigquery/names'
-import { useOptionalWorkbench, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
 import type { SaveToTableRequest } from './SaveToTableService'
@@ -197,10 +197,18 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
   </SubDialog>
 }
 
+const noSubscribe = () => () => {}
+const emptySaveTableState = { request: undefined } as const
+const noSaveTableSnapshot = () => emptySaveTableState
+
 export default function SaveToTableDialog() {
   const { bigQuerySaveTable } = useWorkbench()
-  const { request } = useServiceSnapshot(bigQuerySaveTable)
-  if (!request) return null
+  const { request } = useSyncExternalStore(
+    bigQuerySaveTable?.subscribe ?? noSubscribe,
+    bigQuerySaveTable?.getSnapshot ?? noSaveTableSnapshot,
+    bigQuerySaveTable?.getSnapshot ?? noSaveTableSnapshot
+  )
+  if (!request || !bigQuerySaveTable) return null
   return <SaveToTableDialogContent
     key={`${request.connectionId}|${request.resultId ?? request.jobId ?? ''}`}
     request={request}

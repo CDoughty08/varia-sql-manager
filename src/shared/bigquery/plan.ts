@@ -1,4 +1,4 @@
-// BigQuery Query Plan Stages & Slot Timeline (docs/bigquery.md, Query Plan): dedicated on-demand RPC `bigquery.jobs.plan`
+// BigQuery Query Plan Stages & Slot Timeline (docs/bigquery.md, Query Plan Stages & Slot Timeline): dedicated on-demand RPC `bigquery.jobs.plan`
 // bounds, schemas, badge detectors (Skew, Shuffle Spill, Wait Contention), and pure stage/timeline formatting helpers.
 // C# holds the same bounds in BigQueryJobPlanLimits (backend/Varia.Backend/BigQuery/BigQueryJobPlan.cs). No React here.
 import { z } from 'zod'

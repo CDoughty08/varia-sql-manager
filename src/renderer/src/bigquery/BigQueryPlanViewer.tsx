@@ -459,7 +459,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
               })}
             </div>
           ) : (
-            <div className="bq-plan-canvas-host" ref={canvasHostRef} role="region" aria-label="BigQuery query plan stage DAG" tabIndex={0} />
+            <div className="bq-plan-canvas-host" ref={canvasHostRef} role="region" aria-label="BigQuery query plan stage DAG" tabIndex={0} onKeyDown={e => canvasRef.current?.handleKeyDown(e)} />
           )}
           <SlotTimelineDock timeline={activePlan?.timeline ?? []} totalSlotMs={activePlan?.totalSlotMs} />
         </div>
