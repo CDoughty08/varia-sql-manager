@@ -62,7 +62,8 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <ul className="help-ssis-action-list">
         <li><strong>Folders, Environments &amp; Variables:</strong> Right-click <code>SSISDB</code> or a folder in Object Explorer—or run <CommandRef id="ssis.newFolder" context="workbench" />, <CommandRef id="ssis.newEnvironment" context="workbench" />, or <CommandRef id="ssis.cloneEnvironment" context="workbench" />—to create folders, edit environment variables inline, or clone an environment step by step with explicit sensitive-variable handling and live T-SQL scripting.</li>
         <li><strong>Parameter Bindings:</strong> Run <CommandRef id="ssis.editParameterBinding" context="workbench" /> on a project or package to switch parameters between Design Default, Literal value, and Referenced environment variable.</li>
-        <li><strong>Execute Package Presets:</strong> Open <CommandRef id="ssis.executePackage" context="workbench" /> and use the <strong>Presets</strong> menu beside the environment picker to save and reload named parameter configurations. Sensitive parameters and secret-bearing values are scrubbed before saving and prompted for on load.</li>
+        <li>Open <CommandRef id="ssis.executePackage" context="workbench" /> and use <strong>Presets</strong> beside the environment picker to save and reload named parameter configurations. Varia omits sensitive values and asks for them on load.</li>
+        <li>Once the package starts, the form closes. Choose <strong>View run</strong> if you stayed in another tab. If you see <strong>Start unconfirmed</strong>, check the execution or Operations before trying again. Cancelling the start request can still leave a running package.</li>
       </ul>
     </>,
     'ssdt-compat': <>

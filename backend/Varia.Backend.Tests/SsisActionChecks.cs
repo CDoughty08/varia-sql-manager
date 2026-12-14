@@ -29,6 +29,7 @@ internal static class SsisActionChecks
         await RefusedFirstAsync(check);
         await GatesAsync(check);
         ExecutePackageOffline(check);
+        await LaunchEvidenceAsync(check);
         await EnvironmentAndBindingsOfflineAsync(check);
         await StepHardeningAsync(check);
     }
@@ -76,6 +77,8 @@ internal static class SsisActionChecks
         var caught = new (string Text, string Expected)[]
         {
             ("EXEC [catalog].[start_execution] @execution_id = @id;", "calls catalog.start_execution, which its verb does not allow"),
+            ("EXEC @start_result = @procedure;", "runs dynamic SQL"),
+            ("EXEC @start_result = [catalog].[start_execution] @execution_id = @id;", "calls catalog.start_execution, which its verb does not allow"),
             ("EXEC [dbo].[stop_operation] @operation_id = @operation_id;", "calls [dbo].[stop_operation], which is not a catalog procedure"),
             ("EXEC catalog.stop_operation @operation_id = @operation_id;", "calls catalog.stop_operation, which is not a catalog procedure"),
             ("EXEC sp_executesql @stmt;", "runs dynamic SQL"),
@@ -291,6 +294,9 @@ internal static class SsisActionChecks
         var held = service.ExecuteAsync(Stop(connectionId: first), CancellationToken.None);
         await Until(() => host.Opens == 1);
         var same = await Code(service.ExecuteAsync(Stop(connectionId: first), CancellationToken.None));
+        var busyLaunch = await service.ExecuteAsync(Package(first), CancellationToken.None);
+        check(busyLaunch is { StartDisposition: SsisStartDisposition.NotStarted, Error.Code: "BUSY", Steps: [] },
+            "a gate refusal before launching a package leaves its draft editable");
         var second = service.ExecuteAsync(Stop(), CancellationToken.None);
         await Until(() => host.Opens == 2);
         var third = await Code(service.ExecuteAsync(Stop(), CancellationToken.None));
@@ -330,6 +336,89 @@ internal static class SsisActionChecks
         catch (RequestException error) { check(error.Code == "CANCELLED" && service.RunningCount == 0, "a disconnect cancels the connection's writes"); }
         await Until(() => service.ActiveJobs == 0);
         check(service.ActiveJobs == 0 && service.SessionOf(Guid.NewGuid().ToString()) is null, "every write's job ends, and no session is left registered");
+    }
+
+    private static SsisExecuteArgs Package(string? connection = null) =>
+        new(connection ?? Guid.NewGuid().ToString(), Guid.NewGuid().ToString(),
+            new("executePackage", Folder: "F", Project: "P", Package: "Pkg.dtsx", Use32bit: false, Parameters: [], PropertyOverrides: []));
+
+    private static async Task LaunchEvidenceAsync(Action<bool, string> check)
+    {
+        var host = new SsisChecks.FakeHost();
+        using var reads = new SsisService(host);
+        using var service = new SsisActionService(host, reads);
+        var package = Package();
+        var disconnected = new SsisChecks.FakeHost(connected: false);
+        using var lostReads = new SsisService(disconnected);
+        using var lostService = new SsisActionService(disconnected, lostReads);
+        check(await lostService.ExecuteAsync(package, CancellationToken.None) is { StartDisposition: SsisStartDisposition.NotStarted, Error.Code: "CONNECTION_LOST" }
+            && disconnected.ActionConnections == 0, "an unknown connection handle before dispatch is an editable refusal");
+        var invalid = await service.ExecuteAsync(package with
+        {
+            Action = package.Action with { Parameters = [new(30, "Count", "Int32", "not-a-number", true)] }
+        }, CancellationToken.None);
+        var cancelled = await service.ExecuteAsync(package, new CancellationToken(true));
+        check(invalid is { StartDisposition: SsisStartDisposition.NotStarted, Error.Code: "INVALID_PARAMS" }
+            && !invalid.Error.Message.Contains("not-a-number", StringComparison.Ordinal)
+            && cancelled is { StartDisposition: SsisStartDisposition.NotStarted, Error.Code: "CANCELLED", Steps: [] }
+            && host.ActionConnections == 0, "invalid values and early cancellation cannot reach create_execution");
+        var refused = await service.ExecuteAsync(package, CancellationToken.None);
+        check(refused is { StartDisposition: SsisStartDisposition.NotStarted, Error.Code: "AUTH_KERBEROS" }
+            && JsonSerializer.Serialize(refused, Json).Contains("\"startDisposition\":\"notStarted\"", StringComparison.Ordinal),
+            "sign-in failures are typed preflight refusals");
+
+        async Task<SsisExecuteResult> Launch(Func<Task<int?>> send, CancellationToken token, bool overrides = false)
+        {
+            var progress = new SsisActionService.JobProgress();
+            var steps = new List<(string, Func<Task>)> { ("Create", () => { progress.Created(77); return Task.CompletedTask; }) };
+            if (overrides) steps.Add(("Parameters", () => Task.CompletedTask));
+            steps.Add(("Start", () => progress.StartAsync(send, token)));
+            var raw = await service.RunStepsAsync(null, steps, _ => Task.FromResult<SsisError?>(null), "execute the package", "", token);
+            return service.FinalizeExecutePackageResult(raw, progress);
+        }
+        var started = await Launch(() => Task.FromResult<int?>(0), CancellationToken.None);
+        check(started is { ExecutionId: 77, StartDisposition: SsisStartDisposition.Started, Error: null, Steps.Count: 2 }
+            && JsonSerializer.Serialize(started, Json).Contains("\"startDisposition\":\"started\"", StringComparison.Ordinal),
+            "zero overrides need only Create and a confirmed Start");
+        using var stop = new CancellationTokenSource();
+        var during = await Launch(() => { stop.Cancel(); throw new OperationCanceledException(stop.Token); }, stop.Token);
+        var failed = await Launch(() => throw new InvalidOperationException("secret"), CancellationToken.None, overrides: true);
+        var rejected = await Launch(() => Task.FromResult<int?>(1), CancellationToken.None);
+        var noReturn = await Launch(() => Task.FromResult<int?>(null), CancellationToken.None);
+        check(new[] { during, failed, rejected, noReturn }.All(result =>
+                result is { ExecutionId: 77, StartDisposition: SsisStartDisposition.Unknown, Error.Retryable: false }
+                && !result.Error.Message.Contains("was not started", StringComparison.Ordinal)
+                && !result.Error.Message.Contains("cancelled that statement", StringComparison.Ordinal)
+                && !JsonSerializer.Serialize(result, Json).Contains("secret", StringComparison.Ordinal))
+            && during.Error?.Code == "CANCELLED"
+            && JsonSerializer.Serialize(during, Json).Contains("\"startDisposition\":\"unknown\"", StringComparison.Ordinal),
+            "cancellation, exception or missing success after dispatch keeps the id and never invites a retry");
+        using var race = new CancellationTokenSource();
+        var won = await Launch(() => { race.Cancel(); return Task.FromResult<int?>(0); }, race.Token);
+        check(won is { StartDisposition: SsisStartDisposition.Started, ExecutionId: 77, Error: null },
+            "acknowledgement wins a racing cancellation");
+        var progress = new SsisActionService.JobProgress();
+        foreach (var bad in new long[] { -1, 0, MaxSafeInteger + 1 })
+        {
+            try { progress.Created(bad); check(false, "unsafe execution id accepted"); }
+            catch (InvalidOperationException) { check(progress.ExecutionId is null, "cannot dispatch an unsafe execution id"); }
+        }
+        var noEvidence = service.FinalizeExecutePackageResult(new([], 0), progress);
+        progress.Created(101);
+        var onlyCreated = service.FinalizeExecutePackageResult(new([], 0), progress);
+        var leaked = service.FinalizeExecutePackageResult(new([new("done", "Create"), new("failed", "Set parameter values", "secret-value"),
+            new("skipped", "Start")], 0, new("SQL_ERROR", "Invalid conversion of secret-value", true)), progress);
+        check(leaked is { StartDisposition: SsisStartDisposition.NotStarted, Error.Code: "SQL_ERROR", ExecutionId: 101 }
+            && !JsonSerializer.Serialize(leaked, Json).Contains("secret-value", StringComparison.Ordinal),
+            "a refused parameter or property override never echoes SQL conversion values");
+        var clipped = service.FinalizeExecutePackageResult(new([], 0, new("SQL_ERROR", new string('x', 2048), true)), progress);
+        check(clipped.Error is { Message.Length: 2048 } && clipped.Error.Message.StartsWith("Execution 101 was created in the catalog but was not started.", StringComparison.Ordinal),
+            "a long SQL error cannot crowd out the created execution id");
+        await progress.StartAsync(() => Task.FromResult<int?>(0), CancellationToken.None);
+        var conflict = service.FinalizeExecutePackageResult(new([new("failed", "Start", "Retry when it finishes.")], 0, new("CONNECTION_LOST", "lost", true)), progress);
+        check(noEvidence.StartDisposition == SsisStartDisposition.Unknown && onlyCreated.StartDisposition == SsisStartDisposition.Unknown
+            && conflict is { StartDisposition: SsisStartDisposition.Unknown, ExecutionId: 101, Error.Retryable: false, Steps: [{ Message: null }] },
+            "missing dispatch evidence and conflicting results never prove Start");
     }
 
     private static void ExecutePackageOffline(Action<bool, string> check)
@@ -704,16 +793,16 @@ internal static class SsisActionChecks
         using var service = new SsisActionService(host, reads);
 
         // 1. RunStepsAsync catches unexpected non-SqlException, records failed/skipped steps, never leaks exception message, and preserves cancellation.
-        long createdId = 0;
+        var progress = new SsisActionService.JobProgress();
         var unexpectedPlan = new List<(string Title, Func<Task> Run)>
         {
-            ("Create the execution", () => { createdId = 42; return Task.CompletedTask; }),
+            ("Create the execution", () => { progress.Created(42); return Task.CompletedTask; }),
             ("Set parameter values", () => throw new InvalidOperationException("secret-internal-detail")),
             ("Start the execution", () => Task.CompletedTask)
         };
         var unexpectedRaw = await service.RunStepsAsync(null, unexpectedPlan, _ => Task.FromResult<SsisError?>(null), "execute the package", "", CancellationToken.None);
-        var unexpected = service.FinalizeExecutePackageResult(unexpectedRaw, createdId);
-        check(unexpected.ExecutionId == 42
+        var unexpected = service.FinalizeExecutePackageResult(unexpectedRaw, progress);
+        check(unexpected.ExecutionId == 42 && unexpected.StartDisposition == SsisStartDisposition.NotStarted
             && unexpected.Steps.Select(s => s.Status).SequenceEqual(["done", "failed", "skipped"])
             && unexpected.Error is { Code: "BACKEND_ERROR" }
             && unexpected.Error.Message.Contains("Completed before the failure: Create the execution.", StringComparison.Ordinal)
@@ -731,8 +820,8 @@ internal static class SsisActionChecks
             [
                 ("Create the execution", () => { cts.Cancel(); throw new OperationCanceledException(cts.Token); }),
                 ("Start the execution", () => Task.CompletedTask)
-            ], _ => Task.FromResult<SsisError?>(null), "execute the package", "", cts.Token), executionId: 0);
-            check(cancelBeforeCreate.ExecutionId is null
+            ], _ => Task.FromResult<SsisError?>(null), "execute the package", "", cts.Token), new());
+            check(cancelBeforeCreate.ExecutionId is null && cancelBeforeCreate.StartDisposition == SsisStartDisposition.NotStarted
                 && cancelBeforeCreate.Steps.Select(s => s.Status).SequenceEqual(["cancelled", "skipped"])
                 && cancelBeforeCreate.Error is { Code: "CANCELLED" }
                 && cancelBeforeCreate.Error.Message.Contains(SsisActionService.StoppedCreateNote, StringComparison.Ordinal),
@@ -740,12 +829,13 @@ internal static class SsisActionChecks
         }
         using (var cts = new CancellationTokenSource())
         {
+            var launch = new SsisActionService.JobProgress();
             var cancelAfterCreate = service.FinalizeExecutePackageResult(await service.RunStepsAsync(null,
             [
-                ("Create the execution", () => Task.CompletedTask),
-                ("Start the execution", () => { cts.Cancel(); throw new OperationCanceledException(cts.Token); })
-            ], _ => Task.FromResult<SsisError?>(null), "execute the package", "", cts.Token), executionId: 77);
-            check(cancelAfterCreate.ExecutionId == 77
+                ("Create the execution", () => { launch.Created(77); return Task.CompletedTask; }),
+                ("Start the execution", () => { cts.Cancel(); return launch.StartAsync(() => Task.FromResult<int?>(0), cts.Token); })
+            ], _ => Task.FromResult<SsisError?>(null), "execute the package", "", cts.Token), launch);
+            check(cancelAfterCreate.ExecutionId == 77 && cancelAfterCreate.StartDisposition == SsisStartDisposition.NotStarted
                 && cancelAfterCreate.Steps.Select(s => s.Status).SequenceEqual(["done", "cancelled"])
                 && cancelAfterCreate.Error is { Code: "CANCELLED" }
                 && cancelAfterCreate.Error.Message.Contains("Execution 77 was created in the catalog but was not started.", StringComparison.Ordinal)
@@ -756,7 +846,7 @@ internal static class SsisActionChecks
         [
             ("Create the execution", () => throw new InvalidOperationException("boom")),
             ("Start the execution", () => Task.CompletedTask)
-        ], _ => Task.FromResult<SsisError?>(null), "execute the package", "", CancellationToken.None), executionId: 0);
+        ], _ => Task.FromResult<SsisError?>(null), "execute the package", "", CancellationToken.None), new());
         check(failedBeforeCreate.ExecutionId is null
             && failedBeforeCreate.Error is { Code: "BACKEND_ERROR" }
             && !failedBeforeCreate.Error.Message.Contains("was created in the catalog", StringComparison.Ordinal)

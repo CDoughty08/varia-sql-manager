@@ -311,6 +311,191 @@ describe('Object Explorer SSIS chips & run page helpers', () => {
   })
 })
 
+describe('Execute Package single-use launch', () => {
+  async function ready() {
+    const fixture = workbenchFixture({ settings: { 'ssisStudio.enabled': true } })
+    fixture.api.push(readyBackend())
+    const connection = connectionInfo('single-use')
+    fixture.connect(connection)
+    const target = { connectionId: connection.id, folder: 'Finance', project: 'Warehouse', package: 'LoadSales.dtsx' }
+    const model = { ...sampleModel(), projectParameters: [], packageParameters: [] }
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model, elapsedMs: 1 } })
+    const service = fixture.ssisExecute
+    const id = service.open(target)
+    await vi.waitFor(() => expect(service.canExecute(id)).toBe(true))
+    return { fixture, service, target, id }
+  }
+
+  const success = { ok: true, value: { startDisposition: 'started', steps: [{ status: 'done', title: 'Start' }], executionId: 42, elapsedMs: 1 } } as const
+
+  it('blocks stale settings after a failed refresh and never substitutes Prod for a removed QA reference', async () => {
+    const { fixture, service, id } = await ready()
+    const model = service.get(id)!.model!
+    service.updateDraft(id, { useEnvironment: true, referenceId: 11 })
+    fixture.api.describeSsis.mockResolvedValueOnce({ ok: false, error: 'timeout' })
+    service.refresh(id)
+    await vi.waitFor(() => expect(service.get(id)?.error).toBeDefined())
+    expect(service.canExecute(id)).toBe(false)
+    fixture.api.describeSsis.mockResolvedValueOnce({ ok: true, value: {
+      model: { ...model, references: model.references.slice(0, 1) }, elapsedMs: 1
+    } })
+    service.refresh(id)
+    await vi.waitFor(() => expect(service.get(id)?.loading).toBe(false))
+    expect(service.get(id)?.draft).toMatchObject({ useEnvironment: true, referenceId: null })
+    expect(service.canExecute(id)).toBe(false)
+    expect(service.scriptText(id)).toBe('')
+    await service.deliverScript(id, 'clipboard')
+    expect(fixture.api.writeClipboardText).not.toHaveBeenCalled()
+    expect(await service.savePreset(id, 'QA')).toBe(false)
+    expect(fixture.api.saveSsisExecutePreset).not.toHaveBeenCalled()
+    service.updateDraft(id, { referenceId: 10 })
+    expect(service.canExecute(id)).toBe(true)
+    fixture.dispose()
+  })
+
+  it('preserves a late acknowledgment without stealing focus after the form was forcibly closed', async () => {
+    const { fixture, service, target, id } = await ready()
+    let finish!: (value: typeof success) => void
+    fixture.api.executeSsis.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const first = service.execute(id)
+    await fixture.documents.close(id)
+    const active = fixture.documents.getSnapshot().activeId
+    finish(success)
+    await first
+    expect(fixture.documents.getSnapshot().activeId).toBe(active)
+    expect(fixture.ssisWatched.getSnapshot().runs[0]?.executionId).toBe(42)
+    expect(fixture.notifications.getSnapshot().visible.at(-1)?.actions?.[0].label).toBe('View run')
+    expect(service.get(service.open(target))?.unconfirmed).toBeUndefined()
+    fixture.dispose()
+  })
+
+  it('locks malformed results and recovers from a verification exception without resubmitting', async () => {
+    const { fixture, service, id } = await ready()
+    fixture.api.executeSsis.mockResolvedValue({ ok: true, value: { ...success.value, startDisposition: 'notStarted', error: {} as never } })
+    await service.execute(id)
+    fixture.api.executionSsis.mockImplementation(() => { throw new Error('offline') })
+    await service.verifyStart(id)
+    expect(service.get(id)?.unconfirmed).toMatchObject({ executionId: 42, checked: true, checking: false })
+    await service.execute(id)
+    expect(fixture.api.executeSsis).toHaveBeenCalledTimes(1)
+    fixture.dispose()
+  })
+
+  it.each(['off', 'moved'])('watches once without stealing focus (%s), protects edits and refuses duplicate commands', async mode => {
+    const { fixture, service, target, id } = await ready()
+    const { api, documents, commands } = fixture
+    service.updateDraft(id, { openLiveMonitor: mode !== 'off', loggingLevel: 3 })
+    expect(service.open(target, { loggingLevel: 1 })).toBe(id)
+    expect(service.get(id)?.draft.loggingLevel).toBe(3)
+    await documents.runTask(() => service.execute(id))
+    expect(api.executeSsis).not.toHaveBeenCalled()
+    api.executeSsis.mockResolvedValue(success)
+    const first = service.execute(id)
+    expect(service.canClose(id)).toBeTruthy()
+    expect(commands.isEnabled('ssis.runExecutePackage', { tabId: id })).toBe(false)
+    const again = service.execute(id)
+    service.updateDraft(id, { loggingLevel: 2 })
+    expect(service.open(target, { loggingLevel: 1 })).toBe(id)
+    expect(service.get(id)?.draft.loggingLevel).toBe(3)
+    const other = mode === 'moved' ? documents.newQuery() : undefined
+    await Promise.all([first, again])
+    expect(api.executeSsis).toHaveBeenCalledTimes(1)
+    expect(documents.get(id)).toBeUndefined()
+    if (other) expect(documents.active?.id).toBe(other.id)
+    expect(fixture.ssisWatched.getSnapshot().runs.map(run => run.executionId)).toEqual([42])
+    expect(fixture.notifications.getSnapshot().visible.at(-1)?.actions?.[0].label).toBe('View run')
+    expect(fixture.workspace.switchTo('ssis')).toBe(true)
+    fixture.notifications.getSnapshot().visible.at(-1)!.actions![0].run()
+    expect(fixture.workspace.active).toBe('sql')
+    expect(documents.active?.kind).toBe('ssisOperations')
+    const next = service.open(target)
+    await vi.waitFor(() => expect(service.canExecute(next)).toBe(true))
+    const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    expect(renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench, children: createElement(SsisExecutePackageView, { documentId: next })
+    }))).toContain('Start another execution')
+    fixture.dispose()
+  })
+
+  it('treats a missing disposition as unknown and verifies only a committed matching run with a start time', async () => {
+    const { fixture, service, target, id: original } = await ready()
+    const { api } = fixture
+    api.executeSsis.mockResolvedValue({ ok: true, value: { steps: [], executionId: 42, elapsedMs: 1 } })
+    service.updateDraft(original, { openLiveMonitor: false })
+    await service.execute(original)
+    await fixture.files.close(original)
+    const id = service.open(target)
+    const record = {
+      ...target, id: 42, status: 2, started: '2026-05-01T10:00:00Z', now: '2026-05-01T10:00:01Z',
+      executedAs: 'sa', caller: 'sa', use32bit: false
+    }
+    for (const change of [{ package: 'other' }, { id: 41 }, { started: undefined }, { status: 1 }, { status: 5 }]) {
+      api.executionSsis.mockResolvedValueOnce({ ok: true, value: { verification: { ...record, ...change }, elapsedMs: 1 } })
+      await service.verifyStart(id)
+      expect(service.get(id)?.unconfirmed?.checked).toBe(true)
+      expect(service.canExecute(id)).toBe(false)
+      expect(service.scriptText(id)).toBe('')
+      await service.execute(id)
+      expect(fixture.ssisWatched.getSnapshot().runs).toHaveLength(0)
+    }
+    api.executionSsis.mockResolvedValueOnce({ ok: true, value: { verification: record, elapsedMs: 1 } })
+    await service.verifyStart(id)
+    expect(api.executionSsis).toHaveBeenLastCalledWith({
+      connectionId: target.connectionId, executionId: 42, requestId: expect.any(String), verifyStart: true
+    })
+    expect(api.executeSsis).toHaveBeenCalledTimes(1)
+    expect(service.get(id)).toBeUndefined()
+    expect(fixture.ssisWatched.getSnapshot().runs[0]?.executionId).toBe(42)
+    expect(fixture.documents.active?.kind).not.toBe('ssisOperations')
+    fixture.dispose()
+  })
+
+  it('keeps the guard across forced closure and isolates a detached completion from a deliberately fresh draft', async () => {
+    const { fixture, service, target, id } = await ready()
+    const { api, files, documents } = fixture
+    let finish!: (value: typeof success) => void
+    api.executeSsis.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    service.updateDraft(id, { overrides: { sensitive: 'secret-value' } })
+    const first = service.execute(id)
+    await files.close(id)
+    expect(documents.get(id)).toBeDefined()
+    service.stop(id)
+    service.leaveUnconfirmed(id)
+    expect(service.canClose(id)).toBeUndefined()
+    await files.close(id)
+    const next = service.open(target, { overrides: { sensitive: 'prefill' } })
+    expect(next).not.toBe(id)
+    const receipt = service.get(next)?.unconfirmed
+    expect(receipt).toBeDefined()
+    expect(service.canExecute(next)).toBe(false)
+    expect(JSON.stringify(service.getSnapshot())).not.toContain('secret-value')
+    service.prepareAnother(next, receipt!.requestId)
+    await vi.waitFor(() => expect(service.canExecute(next)).toBe(true))
+    expect(service.get(next)?.draft.overrides).toEqual({})
+    finish(success)
+    await first
+    expect(service.canExecute(next)).toBe(true)
+    expect(fixture.ssisWatched.getSnapshot().runs).toHaveLength(0)
+    expect(api.executeSsis).toHaveBeenCalledTimes(1)
+    fixture.dispose()
+  })
+
+  it('keeps a consumed read-only receipt if the form cannot close', async () => {
+    const { fixture, service, id } = await ready()
+    vi.spyOn(fixture.files, 'close').mockResolvedValue(undefined)
+    fixture.api.executeSsis.mockResolvedValue(success)
+    service.updateDraft(id, { openLiveMonitor: false, overrides: { sensitive: 'secret-value' } })
+    await service.execute(id)
+    await service.execute(id)
+    expect(service.get(id)?.lastExecutionId).toBe(42)
+    expect(service.canRefresh(id)).toBe(false)
+    expect(service.scriptText(id)).toBe('')
+    expect(JSON.stringify(service.getSnapshot())).not.toContain('secret-value')
+    expect(fixture.api.executeSsis).toHaveBeenCalledTimes(1)
+    fixture.dispose()
+  })
+})
+
 describe('SsisExecutePackageService & SsisWatchedService', () => {
   it('loads packageExecute, blocks Execute while required parameters are missing, executes, and notifies watcher + Operations', async () => {
     const fixture = workbenchFixture()
@@ -318,7 +503,7 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
     const conn = connectionInfo('srv-ssis')
     fixture.connect(conn)
     fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: sampleModel(), elapsedMs: 12 } })
-    fixture.api.executeSsis.mockResolvedValue({ ok: true, value: { steps: [{ title: 'Start the execution', status: 'done' }], executionId: 901, elapsedMs: 40 } })
+    fixture.api.executeSsis.mockResolvedValue({ ok: true, value: { startDisposition: 'started', steps: [{ title: 'Start the execution', status: 'done' }], executionId: 901, elapsedMs: 40 } })
     fixture.api.executionSsis.mockResolvedValue({
       ok: true,
       value: {
@@ -345,7 +530,7 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
       connectionId: conn.id,
       action: expect.objectContaining({ verb: 'executePackage', folder: 'Finance', project: 'Warehouse', package: 'LoadSales.dtsx', referenceId: 10 })
     }))
-    expect(fixture.ssisExecute.get(docId)?.lastExecutionId).toBe(901)
+    expect(fixture.ssisExecute.get(docId)).toBeUndefined()
     // Registered in status bar watcher and opened in Operations.
     expect(fixture.ssisWatched.getSnapshot().runs[0]).toMatchObject({ executionId: 901, package: 'LoadSales.dtsx', phase: 'running' })
     expect(fixture.documents.active?.kind).toBe('ssisOperations')
@@ -361,13 +546,14 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
     fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: simpleModel, elapsedMs: 5 } })
     fixture.api.executeSsis.mockResolvedValue({
       ok: true,
-      value: { steps: [], elapsedMs: 2, error: { code: 'WINDOWS_AUTH_REQUIRED', message: 'SSISDB requires Windows authentication.', retryable: false } }
+      value: { startDisposition: 'notStarted', steps: [], elapsedMs: 2, error: { code: 'WINDOWS_AUTH_REQUIRED', message: 'SSISDB requires Windows authentication.', retryable: false } }
     })
 
     const docId = fixture.ssisExecute.open({ connectionId: conn.id, folder: 'Finance', project: 'Warehouse', package: 'LoadSales.dtsx' })
     await vi.waitFor(() => expect(fixture.ssisExecute.canExecute(docId)).toBe(true))
     await fixture.ssisExecute.execute(docId)
     expect(fixture.ssisExecute.get(docId)?.executeError?.code).toBe('WINDOWS_AUTH_REQUIRED')
+    expect(fixture.ssisExecute.canExecute(docId)).toBe(true)
     expect(fixture.ssisWatched.getSnapshot().runs).toHaveLength(0)
     fixture.dispose()
   })
@@ -443,7 +629,7 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
     fixture.ssisExecute.updateDraft(prefilledId, { loggingLevel: 100, customizedLoggingLevel: '  AuditLevel  ' })
     expect(fixture.ssisExecute.canExecute(prefilledId)).toBe(true)
     expect(fixture.ssisExecute.scriptText(prefilledId)).toContain("N'AuditLevel'")
-    fixture.api.executeSsis.mockResolvedValueOnce({ ok: true, value: { steps: [{ title: 'Start', status: 'done' }], elapsedMs: 5, executionId: 901 } })
+    fixture.api.executeSsis.mockResolvedValueOnce({ ok: true, value: { startDisposition: 'started', steps: [{ title: 'Start', status: 'done' }], elapsedMs: 5, executionId: 901 } })
     await fixture.ssisExecute.execute(prefilledId)
     expect(fixture.api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({
       action: expect.objectContaining({ verb: 'executePackage', loggingLevel: 100, customizedLoggingLevel: 'AuditLevel' })
@@ -474,7 +660,7 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
     const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
     const markup = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(SsisExecutePackageView, { documentId: docId }) }))
     expect(markup).toContain('data-command="ssis.stopExecutePackage"')
-    expect(markup).toContain('>Stop<')
+    expect(markup).toContain('>Cancel start request<')
 
     const requestId = fixture.api.executeSsis.mock.calls[0][0].requestId
     await fixture.commands.execute('ssis.stopExecutePackage', { tabId: docId }, 'toolbar')
@@ -484,9 +670,9 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
       ok: true,
       value: {
         steps: [{ title: 'Create the execution', status: 'done' }, { title: 'Start the execution', status: 'cancelled' }],
-        executionId: 404,
+        startDisposition: 'unknown', executionId: 404,
         elapsedMs: 120,
-        error: { code: 'CANCELLED', message: 'The action was stopped at "Start the execution"; SQL Server cancelled that statement. Execution 404 was created in the catalog but was not started.', retryable: true }
+        error: { code: 'CANCELLED', message: 'The action was stopped at "Start the execution"; SQL Server cancelled that statement. Execution 404 may have started.', retryable: true }
       }
     })
     await execPromise
@@ -496,7 +682,11 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
     expect(fixture.ssisExecute.get(docId)?.executeError?.message).toContain('Execution 404')
     expect(fixture.ssisWatched.getSnapshot().runs).toHaveLength(0)
 
-    // Closing the tab while Execute Package is in flight preserves intentional behavior: do NOT cancel on tab close.
+    expect(fixture.ssisExecute.canExecute(docId)).toBe(false)
+    fixture.ssisExecute.prepareAnother(docId, fixture.ssisExecute.get(docId)!.unconfirmed!.requestId)
+    await vi.waitFor(() => expect(fixture.ssisExecute.canExecute(docId)).toBe(true))
+
+    // Forced teardown leaves a receipt and never sends Stop.
     fixture.api.cancelSsis.mockClear()
     let resolveSecond!: (value: Awaited<ReturnType<typeof fixture.api.executeSsis>>) => void
     fixture.api.executeSsis.mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve }))

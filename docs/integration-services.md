@@ -30,13 +30,24 @@ T-SQL **Script** drawer):
 - **T-SQL Script drawer**: generates an SSMS-style T-SQL script (`catalog.create_execution`, parameter/property overrides,
   `catalog.start_execution`) with unquoted `<sensitive value>` placeholders (and a header comment so an unedited script fails
   to parse rather than passing placeholder text as a secret) and SSMS's commented `SYNCHRONIZED` option for copy, save, or
-  open-in-new-query. Varia's own **Execute** button always starts the package asynchronously (`SYNCHRONIZED` omitted), offers
-  **Stop** (`ssis.stopExecutePackage`) while waiting on SSISDB locks, tracks started runs in the status bar watcher
-  (`ssis.watched`, up to 3 runs per connection, `whileHidden: 'statusOnly'`), and opens the live run page inside
-  **Operations - `<server>`**. If a step fails or is stopped after `create_execution`, the error reports the created execution
-  ID that was not started.
-- On SQL Server on-premises (`box`), SSISDB requires Windows authentication for `create_execution` / `start_execution` (error
-  27123); Varia reports `WINDOWS_AUTH_REQUIRED` before connecting for SQL logins.
+  open-in-new-query. The **Execute** button starts packages asynchronously (`SYNCHRONIZED` omitted).
+
+After SQL Server confirms a start, Varia closes that form and tracks the execution in the status bar. With **Open live run
+monitor after starting** selected, Operations opens if you are still on the form. Otherwise choose **View run** in the
+notification. Open **Execute…** again for a deliberate second run. If a watched execution of that package is running,
+use its number to inspect it or choose **Start another execution**. Re-run preserves any existing edits and tells you
+when it cannot apply the requested settings.
+
+While a start is pending, wait for the reply or choose **Cancel start request**. Cancellation can race with a start.
+If the request hangs, choose **Leave start unconfirmed…** to release the tab. A definite refusal keeps your values
+editable. A created execution number by itself does not prove the package started.
+
+For **Start unconfirmed**, choose **Check execution** when an ID is available or **Check Operations** to inspect
+package activity. These checks never resubmit. If you accept the risk of a duplicate, **Prepare another execution…**
+discards the submitted settings and opens a fresh review. Closing and reopening a package in the same window retains
+the warning. After restarting Varia, check Operations before retrying.
+On SQL Server on-premises (`box`), SSISDB requires Windows authentication for `create_execution` / `start_execution` (error
+27123). Varia reports `WINDOWS_AUTH_REQUIRED` before connecting for SQL logins.
 
 ## Catalog Properties
 
@@ -508,6 +519,8 @@ change to a role's members; a sysadmin's are not evaluated.
 | `PERMISSION_DENIED` | No |
 | `NOT_FOUND` | No |
 | `NOT_SUPPORTED` | No |
+| `INVALID_PARAMS` | No |
+| `BUSY` | Yes |
 | `CONNECTION_LOST` | Yes |
 | `AUTH_KERBEROS` | Yes |
 | `AUTH_UNSUPPORTED` | No |

@@ -34,8 +34,8 @@ internal static class SsisExecutionLiveChecks
             options.CatalogDatabase = db;
             options.IgnoreLinuxHost = true;
             service.Ssis.Forget(info.Id);
-            Task<SsisExecutionResult> Read(long id, List<int>? types = null, string? connectionId = null, string? source = null) =>
-                service.Ssis.ExecutionAsync(new(connectionId ?? info.Id, Guid.NewGuid().ToString(), id, types, source), CancellationToken.None);
+            Task<SsisExecutionResult> Read(long id, List<int>? types = null, string? connectionId = null, string? source = null, bool verifyStart = false) =>
+                service.Ssis.ExecutionAsync(new(connectionId ?? info.Id, Guid.NewGuid().ToString(), id, types, source, verifyStart), CancellationToken.None);
 
             await Exec("EXEC [catalog].[varia_fake_seed] " + Literal(Folder) + ", N'Loads', N'Daily.dtsx';");
             async Task<long> Create(bool start)
@@ -54,6 +54,11 @@ internal static class SsisExecutionLiveChecks
             }
             var id = await Create(true);
             var later = await Create(false);
+            var running = await Read(id, verifyStart: true);
+            var created = await Read(later, verifyStart: true);
+            check(running is { Model: null, Error: null, Verification: { Folder: Folder, Project: "Loads", Package: "Daily.dtsx", Status: 2, Started: not null } }
+                && running.Verification.Id == id && created is { Model: null, Error: null, Verification: { Status: 1, Started: null } }
+                && created.Verification.Id == later, "verifying the exact execution distinguishes Running from a second, unstarted run of the same package");
             // This run's executables: the package, Load facts twice in a loop (one failed), and Notify, which never ran.
             await Exec("DECLARE @t datetimeoffset(7) = DATEADD(minute, -10, SYSDATETIMEOFFSET());\n"
                 + "INSERT [catalog].[executables] (execution_id, executable_name, package_name, package_path) VALUES (" + id + ", N'Daily', N'Daily.dtsx', N'\\Daily'), "
@@ -128,6 +133,8 @@ internal static class SsisExecutionLiveChecks
             await Exec("DELETE FROM [catalog].[varia_event_messages] WHERE operation_id = " + id + ";\n"
                 + "DELETE FROM [catalog].[operation_messages] WHERE operation_id = " + id + ";\nDELETE FROM [catalog].[executions] WHERE execution_id = " + id + ";\nDELETE FROM [catalog].[operations] WHERE operation_id = " + id + ";");
             var purged = await Read(id);
+            check(await Read(id, verifyStart: true) is { Error.Code: "NOT_FOUND", Verification: null, Model: null },
+                "a missing execution supplies no proof of Start");
             check(purged.Error is { Code: "NOT_FOUND", Retryable: false } && purged.Error.Message.Contains("retention cleanup", StringComparison.Ordinal) && purged.Model is null,
                 "a purged execution answers NOT_FOUND, saying the catalog's retention cleanup may have removed it: " + Dump(purged.Error));
 

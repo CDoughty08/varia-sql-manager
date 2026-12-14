@@ -590,6 +590,9 @@ export const ssisErrorRetryable = {
   PERMISSION_DENIED: false,
   NOT_FOUND: false,
   NOT_SUPPORTED: false,
+  /** Execute Package was refused at validation or at a request or connection gate, before any SQL was sent. */
+  INVALID_PARAMS: false,
+  BUSY: true,
   CONNECTION_LOST: true,
   AUTH_KERBEROS: true,
   AUTH_UNSUPPORTED: false,

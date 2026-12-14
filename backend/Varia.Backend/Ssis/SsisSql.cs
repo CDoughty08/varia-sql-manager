@@ -78,8 +78,8 @@ internal static partial class SsisSql
             "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[create_execution] @folder_name = @folder_name, @project_name = @project_name, @package_name = @package_name, @reference_id = @reference_id, @use32bitruntime = @use32bitruntime, @runinscaleout = @runinscaleout, @useanyworker = @useanyworker, @execution_id = @execution_id OUTPUT;",
             "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[set_execution_parameter_value] @execution_id = @execution_id, @object_type = @object_type, @parameter_name = @parameter_name, @parameter_value = @parameter_value;",
             "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[set_execution_property_override_value] @execution_id = @execution_id, @property_path = @property_path, @property_value = @property_value, @sensitive = @sensitive;",
-            "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[start_execution] @execution_id = @execution_id;",
-            "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[start_execution] @execution_id = @execution_id, @retry_count = @retry_count;"
+            "SET LOCK_TIMEOUT -1;\nEXEC @start_result = [catalog].[start_execution] @execution_id = @execution_id;",
+            "SET LOCK_TIMEOUT -1;\nEXEC @start_result = [catalog].[start_execution] @execution_id = @execution_id, @retry_count = @retry_count;"
         ],
         "createFolder" => ["SET LOCK_TIMEOUT -1;\nDECLARE @folder_id bigint;\nEXEC [catalog].[create_folder] @folder_name = @folder_name, @folder_id = @folder_id OUTPUT;"],
         "createEnvironment" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[create_environment] @folder_name = @folder_name, @environment_name = @environment_name, @environment_description = @environment_description;"],
@@ -213,6 +213,11 @@ internal static partial class SsisSql
     /// (Unknown), which also keeps every type the catalogue does not name.</summary>
     public static string TypeParameter(int code) => code < 0 ? "@tunknown" : "@t" + code.ToString(CultureInfo.InvariantCulture);
 
+    public const string ExecutionOverview =
+        "SELECT e.execution_id, e.folder_name, e.project_name, e.package_name, e.environment_folder_name, e.environment_name, e.executed_as_name, e.caller_name, e.use32bitruntime, "
+        + "e.status, e.created_time, e.start_time, e.end_time, e.stopped_by_name, e.server_name, e.machine_name, SYSDATETIMEOFFSET() FROM [catalog].[executions] AS e "
+        + "WHERE e.execution_id = @execution_id;";
+
     /// <summary>The run page (ssis.execution), one batch: the package the execution ran, looked up into variables; the execution's row
     /// (none when the catalog no longer has it or the login may not read it: the catalog views' row-level security); every message
     /// counted by type; the newest messages of the types whose bit parameter is 1 (and of @source's task, when it is not NULL), newest
@@ -232,9 +237,7 @@ internal static partial class SsisSql
         [
             ("DECLARE @folder sysname, @project sysname, @package nvarchar(260);\n"
                 + "SELECT @folder = e.folder_name, @project = e.project_name, @package = e.package_name FROM [catalog].[executions] AS e WHERE e.execution_id = @execution_id;", false),
-            ("SELECT e.execution_id, e.folder_name, e.project_name, e.package_name, e.environment_folder_name, e.environment_name, e.executed_as_name, e.caller_name, e.use32bitruntime, "
-                + "e.status, e.created_time, e.start_time, e.end_time, e.stopped_by_name, e.server_name, e.machine_name, SYSDATETIMEOFFSET() FROM [catalog].[executions] AS e "
-                + "WHERE e.execution_id = @execution_id;", false),
+            (ExecutionOverview, false),
             ("SELECT TOP (@take) m.message_type, COUNT_BIG(*) FROM [catalog].[event_messages] AS m WHERE m.operation_id = @execution_id GROUP BY m.message_type ORDER BY m.message_type;", true),
             ("SELECT TOP (@take) m.event_message_id, m.message_time, m.message_type, m.message_source_type, m.message_source_name, m.package_name, m.event_name, "
                 + "LEFT(m.execution_path, @chars + 1), m.message_code, LEFT(m.message, @chars + 1) FROM [catalog].[event_messages] AS m "
@@ -334,7 +337,7 @@ internal static partial class SsisSql
         return problems;
     }
 
-    [GeneratedRegex(@"\bEXEC(?:UTE)?\b\s*(\S*)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\bEXEC(?:UTE)?\b\s*(?:@start_result\s*=\s*)?(\S*)", RegexOptions.IgnoreCase)]
     private static partial Regex Calls();
     [GeneratedRegex(@"^\[catalog\]\.\[([a-z_]+)\]$")]
     private static partial Regex CatalogProcedure();
