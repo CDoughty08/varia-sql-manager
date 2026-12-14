@@ -6,6 +6,7 @@ import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { ssisDiffLanguages, type SsisDiffLanguage } from '../../../shared/ssis-studio/diff'
 import { typeScale } from '../../../shared/theme/metrics'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
+import { ownDiffEditor } from '../diff/own-diff-editor'
 import { editorFontFamily } from '../fonts'
 import { observeResize, windowOf } from '../core/windows'
 import Icon from '../Icon'
@@ -108,10 +109,6 @@ export default function MonacoDiffField({
     const id = crypto.randomUUID()
     const origUri = monacoApi.Uri.parse(`varia-diff://original/${id}`)
     const modUri = monacoApi.Uri.parse(`varia-diff://modified/${id}`)
-    const origModel = monacoApi.editor.createModel(latestOriginalRef.current, latestLangRef.current, origUri)
-    const modModel = monacoApi.editor.createModel(latestModifiedRef.current, latestLangRef.current, modUri)
-    originalModelRef.current = origModel
-    modifiedModelRef.current = modModel
 
     const baseOpts = editorOptionsService?.monacoOptions
       ? editorOptionsService.monacoOptions()
@@ -136,7 +133,13 @@ export default function MonacoDiffField({
       contextmenu: false,
       renderOverviewRuler: true
     })
-    diffEditor.setModel({ original: origModel, modified: modModel })
+    const models = ownDiffEditor(
+      diffEditor,
+      () => monacoApi.editor.createModel(latestOriginalRef.current, latestLangRef.current, origUri),
+      () => monacoApi.editor.createModel(latestModifiedRef.current, latestLangRef.current, modUri)
+    )
+    originalModelRef.current = models.original
+    modifiedModelRef.current = models.modified
     diffEditorRef.current = diffEditor
 
     const unsubscribeOptions = editorOptionsService?.subscribe
@@ -160,15 +163,8 @@ export default function MonacoDiffField({
     return () => {
       unsubscribeOptions?.()
       resizeObserver.dispose()
-      try {
-        diffEditor.setModel(null)
-      } catch {
-        // Ignore teardown races if models were already released.
-      }
-      diffEditor.dispose()
+      models.dispose()
       diffEditorRef.current = null
-      if (!origModel.isDisposed?.()) origModel.dispose()
-      if (!modModel.isDisposed?.()) modModel.dispose()
       originalModelRef.current = null
       modifiedModelRef.current = null
     }

@@ -42,7 +42,8 @@ export function fakeResultClient() {
       rowsRead: Math.max(handle.snapshot.rowsRead, value.rowsRead), rowsStored: Math.max(handle.snapshot.rowsStored, value.rowsStored), rowsAvailable: Math.max(handle.snapshot.rowsAvailable, value.rowsAvailable),
       bytesStored: value.bytesStored, truncatedCells: value.truncatedCells, state: handle.snapshot.state === 'released' || handle.snapshot.state === 'lost' ? handle.snapshot.state : final || value.state === 'complete' ? 'complete' : 'open',
       incomplete: value.incomplete, ...value.truncated ? { truncated: value.truncated } : {},
-      ...value.residence ? { residence: value.residence } : {}, ...value.projectedBytes !== undefined ? { projectedBytes: value.projectedBytes } : {}, ...(value.revision ?? handle.snapshot.revision) !== undefined ? { revision: value.revision ?? handle.snapshot.revision } : {}
+      ...value.residence ? { residence: value.residence } : {}, ...value.projectedBytes !== undefined ? { projectedBytes: value.projectedBytes } : {}, ...(value.revision ?? handle.snapshot.revision) !== undefined ? { revision: value.revision ?? handle.snapshot.revision } : {},
+      ...(value.rolledBackPreview ?? handle.snapshot.rolledBackPreview) !== undefined ? { rolledBackPreview: value.rolledBackPreview ?? handle.snapshot.rolledBackPreview } : {}
     }
   }
   const client = {
@@ -119,6 +120,9 @@ export function fakeResultClient() {
     applySummary: vi.fn((summary: QueryResult) => { for (const value of summary.resultSets) { const handle = handles.get(keyOf(value)); if (handle) settle(handle, value, true) } }),
     /** results.close for many results at once; their handles report them released (lost ones stay lost). */
     release: vi.fn(async (keys: readonly { generation: number; resultId: number }[]) => {
+      for (const key of keys) { const handle = handles.get(keyOf(key)); if (handle && handle.snapshot.state !== 'lost') handle.snapshot = { ...handle.snapshot, state: 'released' } }
+    }),
+    forget: vi.fn((keys: readonly { generation: number; resultId: number }[]) => {
       for (const key of keys) { const handle = handles.get(keyOf(key)); if (handle && handle.snapshot.state !== 'lost') handle.snapshot = { ...handle.snapshot, state: 'released' } }
     }),
     onGeneration: (listener: (generation: number) => void) => { generationListeners.add(listener); return { dispose: () => { generationListeners.delete(listener) } } },

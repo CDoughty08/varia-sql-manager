@@ -426,7 +426,7 @@ describe('menu state', () => {
       // The results toolbar's Preview, Profile and Row size toggles, also in the grid's menu.
       'output.copyRaw', 'output.copyAsQuotedTsv', 'output.copyAsCsv', 'output.copyAsJson', 'output.copyAsSqlIn', 'output.copyAsSqlInDistinct', 'output.copyAsSqlInsert', 'output.copyAsMarkdown',
       'output.previewCell', 'output.toggleCellPreview', 'output.closeCellPreview', 'output.toggleCellPreviewLeft', 'output.moveCellPreviewLeft', 'output.moveCellPreviewRight',
-      'output.toggleColumnProfile', 'output.toggleRowSize', 'output.compareWithPrevious', 'output.compareWithPreviousExact', 'output.compare', 'output.pivot', 'output.closeResult',
+      'output.toggleColumnProfile', 'output.toggleRowSize', 'output.compareWithPrevious', 'output.compareWithPreviousExact', 'output.compare', 'output.pinBaseline', 'output.pivot', 'output.closeResult',
       // The column profile's Selected Columns Only button, also in the results toolbar's ⋯ menu.
       'output.toggleProfileSelectedColumns',
       // The column profile's side: its head's Move button and right-click menu, the results toolbar's ⋯ menu and the palette.

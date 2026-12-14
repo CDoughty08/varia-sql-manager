@@ -10,6 +10,7 @@ import {
 import type { StatusTone } from '../../../shared/theme/tones'
 import { onUnexpectedError } from '../core/errors'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { ownDiffEditor } from '../diff/own-diff-editor'
 import EnvironmentTag from '../EnvironmentTag'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
@@ -88,6 +89,8 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
 
     const snapshot = latestRef.current
     const initialOptions = workbench.editorOptions.monacoOptions()
+    const modelOptions = settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions()
+    const stamp = crypto.randomUUID()
     const diffEditor = workbench.monaco.editor.createDiffEditor(host, {
       ...initialOptions,
       theme: 'varia',
@@ -105,6 +108,21 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
       enableSplitViewResizing: true,
       ariaLabel: snapshot.ariaLabel
     })
+    let models: ReturnType<typeof ownDiffEditor>
+    try {
+      models = ownDiffEditor(
+        diffEditor,
+        () => workbench.monaco.editor.createModel(snapshot.leftText, snapshot.language, workbench.monaco.Uri.parse(`varia-jobdiff://left/${stamp}`)),
+        () => workbench.monaco.editor.createModel(snapshot.rightText, snapshot.language, workbench.monaco.Uri.parse(`varia-jobdiff://right/${stamp}`)),
+        modelOptions
+      )
+    } catch (error) {
+      host.remove()
+      onUnexpectedError(error)
+      return
+    }
+    modelsRef.current = models
+    langRef.current = snapshot.language
     diffRef.current = diffEditor
 
     const unsubOptions = workbench.editorOptions.subscribe(() => {
@@ -121,41 +139,13 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
       })
     })
 
-    const modelOptions = settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions()
-    const stamp = crypto.randomUUID()
-    let original: editor.ITextModel | undefined
-    let modified: editor.ITextModel | undefined
-    let attached = false
-    try {
-      original = workbench.monaco.editor.createModel(snapshot.leftText, snapshot.language, workbench.monaco.Uri.parse(`varia-jobdiff://left/${stamp}`))
-      modified = workbench.monaco.editor.createModel(snapshot.rightText, snapshot.language, workbench.monaco.Uri.parse(`varia-jobdiff://right/${stamp}`))
-      original.updateOptions(modelOptions)
-      modified.updateOptions(modelOptions)
-      diffEditor.setModel({ original, modified })
-      modelsRef.current = { original, modified }
-      langRef.current = snapshot.language
-      attached = true
-    } catch (error) {
-      if (!attached) {
-        try { original?.dispose() } catch { /* ignore cleanup error */ }
-        try { modified?.dispose() } catch { /* ignore cleanup error */ }
-      }
-      onUnexpectedError(error)
-    }
-
     return () => {
       disposed = true
       unsubOptions()
-      const current = modelsRef.current
       modelsRef.current = undefined
       langRef.current = undefined
       diffRef.current = undefined
-      try { diffEditor.setModel(null) } catch (error) { onUnexpectedError(error) }
-      try { diffEditor.dispose() } catch (error) { onUnexpectedError(error) }
-      if (current) {
-        try { if (!current.original.isDisposed()) current.original.dispose() } catch (error) { onUnexpectedError(error) }
-        try { if (!current.modified.isDisposed()) current.modified.dispose() } catch (error) { onUnexpectedError(error) }
-      }
+      models.dispose()
       host.remove()
     }
   }, [workbench])

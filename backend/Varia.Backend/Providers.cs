@@ -15,7 +15,7 @@ internal static class Providers
     /// <summary>Methods declared for both engines: those that name a query, session or result rather than a connection, and
     /// system.health. SqlService resolves their provider from what the id names.</summary>
     internal static readonly string[] BothMethods = ["system.health", "connections.connect", "connections.disconnect", "connections.databases", "databases.list", "query.execute", "query.executeMulti", "query.cancel", "query.session.close", "query.session.state", "query.transactionAction",
-        "results.visibility", "results.read", "results.close", "results.setMemoryLimit", "results.rowBytes", "results.view", "results.viewClose",
+        "results.visibility", "results.read", "results.close", "results.pinBaseline", "results.unpinBaseline", "results.renameBaseline", "results.setMemoryLimit", "results.rowBytes", "results.view", "results.viewClose",
         "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.selectionStats", "results.pivot", "results.combine",
         "results.distinct", "results.distinctRead", "results.distinctTick", "results.distinctClose", "results.copy", "results.export",
         "results.diffSeek", "explorer.children", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "scripting.script", "live.subscribe", "live.update",

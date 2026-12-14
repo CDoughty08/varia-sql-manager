@@ -1,6 +1,6 @@
-import { useId, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import Icon from '../Icon'
-import type { Bar, BytesFormat, Counter, IndexNerdModel, NerdMetricsModel, ResultLabel, ResultTarget, Segment, Tile } from './memory-details'
+import type { Bar, BaselineRow, BytesFormat, Counter, IndexNerdModel, NerdMetricsModel, ResultLabel, ResultTarget, Segment, Tile } from './memory-details'
 
 const width = (share: number) => ({ '--memory-share': `${Math.max(0, Math.min(1, share)) * 100}%` }) as CSSProperties
 
@@ -65,6 +65,161 @@ function Counters({ counters, label }: { counters: readonly Counter[]; label: st
   </dl>
 }
 
+export interface PinnedBaselinesProps {
+  readonly baselines: readonly BaselineRow[]
+  readonly usage?: string
+  readonly pinned?: boolean
+  readonly onRename?: (resultId: number, label: string) => void | { readonly error?: string } | Promise<void | { readonly error?: string } | unknown>
+  readonly onRelease?: (resultId: number) => void | boolean | Promise<unknown>
+  readonly onReleaseAll?: (resultIds: readonly number[]) => void | boolean | Promise<unknown>
+  readonly onFocusFallback?: () => void
+}
+
+/** Dedicated Pinned Baselines section inside the Memory popover: always lists every pinned baseline (at most 8) from
+ *  `ResultMemoryDetail.baselines` independently of `largest`, with inline Rename, Release, and Release All actions. */
+export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRename, onRelease, onReleaseAll, onFocusFallback }: PinnedBaselinesProps) {
+  const [editingId, setEditingId] = useState<number | null>(null)
+  const [draft, setDraft] = useState('')
+  const [renameError, setRenameError] = useState<string | undefined>()
+  const renameButtonsRef = useRef(new Map<number, HTMLButtonElement>())
+  const releaseButtonsRef = useRef(new Map<number, HTMLButtonElement>())
+  const releaseAllRef = useRef<HTMLButtonElement>(null)
+  const pendingFocusRef = useRef<{ readonly kind: 'row'; readonly removedId: number; readonly candidates: readonly number[] } | { readonly kind: 'all' } | null>(null)
+  const tabIndex = pinned ? undefined : -1
+
+  useLayoutEffect(() => {
+    const pending = pendingFocusRef.current
+    if (!pending) return
+    if (pending.kind === 'row') {
+      const removed = releaseButtonsRef.current.get(pending.removedId)
+      if (removed && removed.isConnected && !removed.disabled) return
+      pendingFocusRef.current = null
+      for (const id of pending.candidates) {
+        const next = releaseButtonsRef.current.get(id)
+        if (next && next.isConnected && !next.disabled) { next.focus({ preventScroll: true }); return }
+      }
+      if (releaseAllRef.current && releaseAllRef.current.isConnected && !releaseAllRef.current.disabled) {
+        releaseAllRef.current.focus({ preventScroll: true })
+        return
+      }
+      onFocusFallback?.()
+      return
+    }
+    if (releaseAllRef.current && releaseAllRef.current.isConnected && !releaseAllRef.current.disabled) return
+    pendingFocusRef.current = null
+    onFocusFallback?.()
+  }, [baselines, onFocusFallback])
+
+  if (baselines.length === 0) return null
+
+  const startEdit = (row: BaselineRow) => {
+    setRenameError(undefined)
+    setEditingId(row.resultId)
+    setDraft(row.label)
+  }
+  const restoreFocus = (resultId: number) => {
+    queueMicrotask(() => renameButtonsRef.current.get(resultId)?.focus({ preventScroll: true }))
+  }
+  const commitEdit = async (resultId: number) => {
+    const trimmed = draft.trim()
+    setEditingId(null)
+    restoreFocus(resultId)
+    if (trimmed && onRename) {
+      const outcome = await onRename(resultId, trimmed)
+      if (outcome && typeof outcome === 'object' && 'error' in outcome && typeof outcome.error === 'string' && outcome.error) {
+        setRenameError(outcome.error)
+      } else {
+        setRenameError(undefined)
+      }
+    }
+  }
+  const handleRelease = (resultId: number) => {
+    setRenameError(undefined)
+    const button = releaseButtonsRef.current.get(resultId)
+    let pending: { readonly kind: 'row'; readonly removedId: number; readonly candidates: readonly number[] } | null = null
+    if (button && button.ownerDocument.activeElement === button) {
+      const ids = baselines.map(b => b.resultId)
+      const at = ids.indexOf(resultId)
+      const candidates = at === -1 ? [] : [...ids.slice(at + 1), ...ids.slice(0, at).reverse()]
+      pending = { kind: 'row', removedId: resultId, candidates }
+      pendingFocusRef.current = pending
+    }
+    const clearIfSame = () => { if (pending && pendingFocusRef.current === pending) pendingFocusRef.current = null }
+    try {
+      const result = onRelease?.(resultId)
+      if (result === false) clearIfSame()
+      else if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).then(value => { if (value === false) clearIfSame() }, clearIfSame)
+      }
+    } catch {
+      clearIfSame()
+    }
+  }
+  const handleReleaseAll = () => {
+    setRenameError(undefined)
+    let pending: { readonly kind: 'all' } | null = null
+    if (releaseAllRef.current && releaseAllRef.current.ownerDocument.activeElement === releaseAllRef.current) {
+      pending = { kind: 'all' }
+      pendingFocusRef.current = pending
+    }
+    const clearIfSame = () => { if (pending && pendingFocusRef.current === pending) pendingFocusRef.current = null }
+    try {
+      const result = onReleaseAll?.(baselines.map(b => b.resultId))
+      if (result === false) clearIfSame()
+      else if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).then(value => { if (value === false) clearIfSame() }, clearIfSame)
+      }
+    } catch {
+      clearIfSame()
+    }
+  }
+
+  return <div className="memory-group memory-baselines-group">
+    <h4>
+      <span className="memory-baselines-title"><Icon name="pin" /><span>Pinned baselines</span></span>
+      <span className="memory-group-aside">
+        {usage && <span>{usage}</span>}
+        {onReleaseAll && <button ref={releaseAllRef} type="button" className="memory-close-all" tabIndex={tabIndex} onClick={handleReleaseAll}>Release all</button>}
+      </span>
+    </h4>
+    <ul className="memory-baselines" aria-label="Pinned baselines">
+      {baselines.map(row => {
+        const editing = editingId === row.resultId
+        return <li key={row.resultId} className="memory-baseline-row">
+          {editing ? <form className="memory-baseline-edit" onSubmit={event => { event.preventDefault(); void commitEdit(row.resultId) }}>
+            <input type="text" className="memory-baseline-input" value={draft} maxLength={128} aria-label={`Rename baseline ${row.label}`} autoFocus
+              onChange={event => setDraft(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setEditingId(null)
+                  restoreFocus(row.resultId)
+                }
+              }} />
+            <button type="submit" className="memory-baseline-action" aria-label="Save baseline name" title="Save"><Icon name="check" /></button>
+            <button type="button" className="memory-baseline-action" aria-label="Cancel rename" title="Cancel" onClick={() => { setEditingId(null); restoreFocus(row.resultId) }}><Icon name="close" /></button>
+          </form> : <>
+            <div className="memory-baseline-info">
+              <span className="memory-baseline-label" title={row.label}>{row.label}</span>
+              <span className="memory-baseline-meta">{row.rows} · {row.stored} · {row.createdLabel}</span>
+            </div>
+            <span className="memory-state" data-state={row.state}>{row.stateLabel}</span>
+            <span className="memory-baseline-actions">
+              {onRename && <button ref={node => { if (node) renameButtonsRef.current.set(row.resultId, node); else renameButtonsRef.current.delete(row.resultId) }}
+                type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Rename baseline ${row.label}`} title={`Rename ${row.label}`} onClick={() => startEdit(row)}><Icon name="edit" /></button>}
+              {onRelease && <button ref={node => { if (node) releaseButtonsRef.current.set(row.resultId, node); else releaseButtonsRef.current.delete(row.resultId) }}
+                type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Release baseline ${row.label}`} title={`Release ${row.label} to free memory`} onClick={() => handleRelease(row.resultId)}><Icon name="close" /></button>}
+            </span>
+          </>}
+        </li>
+      })}
+    </ul>
+    <p className="memory-baseline-note">A baseline reserves its full size on its own; while its source result is still open, those rows are counted twice.</p>
+    <p className={renameError ? 'memory-baseline-error' : 'visually-hidden'} role="status">{renameError ?? ''}</p>
+  </div>
+}
+
 export interface NerdDetailsProps {
   readonly model: NerdMetricsModel
   readonly pinned?: boolean
@@ -73,9 +228,13 @@ export interface NerdDetailsProps {
   readonly canCloseAll?: boolean
   readonly onCloseAll?: () => void
   readonly onFocusFallback?: () => void
+  readonly hideBaselines?: boolean
+  readonly onRenameBaseline?: (resultId: number, label: string) => void | Promise<unknown>
+  readonly onReleaseBaseline?: (resultId: number) => void | Promise<unknown>
+  readonly onReleaseAllBaselines?: (resultIds: readonly number[]) => void | Promise<unknown>
 }
 
-export function NerdDetails({ model, pinned = true, targets, onRemove, canCloseAll = false, onCloseAll, onFocusFallback }: NerdDetailsProps) {
+export function NerdDetails({ model, pinned = true, targets, onRemove, canCloseAll = false, onCloseAll, onFocusFallback, hideBaselines = false, onRenameBaseline, onReleaseBaseline, onReleaseAllBaselines }: NerdDetailsProps) {
   const { bytes } = model
   const closeAllRef = useRef<HTMLButtonElement>(null)
   const rowButtonsRef = useRef(new Map<number, HTMLButtonElement>())
@@ -160,6 +319,8 @@ export function NerdDetails({ model, pinned = true, targets, onRemove, canCloseA
         })}
       </ul>}
     </div>
+    {!hideBaselines && <PinnedBaselinesSection baselines={model.baselines} usage={model.baselineUsage} pinned={pinned}
+      onRename={onRenameBaseline} onRelease={onReleaseBaseline} onReleaseAll={onReleaseAllBaselines} onFocusFallback={onFocusFallback} />}
     <div className="memory-group">
       <h4>Codec<span className="memory-group-aside">{model.codecOn ? 'since start' : 'off'}</span></h4>
       <Counters counters={model.counters} label="Codec counters" />
