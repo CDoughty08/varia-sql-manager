@@ -104,8 +104,8 @@ describe('key specs', () => {
   })
   it("list the bridge rules: Varia's own editor chords", () => {
     for (const platform of platforms) {
-      expect(bridgeRules(platform).map(rule => rule.command), platform).toEqual(['editor.splitDown', 'editor.focusNextGroup', 'editor.focusPreviousGroup', 'edit.toggleBookmark', 'edit.previousBookmark', 'edit.nextBookmark', 'edit.clearBookmarks', 'edit.insertSnippet', 'edit.surroundWith'])
-      expect(bridgeRules(platform).map(rule => rule.chords[1].split('+').at(-1)), platform).toEqual(['\\', 'right', 'left', 'k', 'p', 'n', 'l', 'x', 's'])
+      expect(bridgeRules(platform).map(rule => rule.command), platform).toEqual(['editor.splitDown', 'editor.focusNextGroup', 'editor.focusPreviousGroup', 'edit.toggleBookmark', 'edit.previousBookmark', 'edit.nextBookmark', 'edit.clearBookmarks', 'edit.insertSnippet', 'edit.surroundWith', 'edit.formatSelection', 'edit.formatWithProfile'])
+      expect(bridgeRules(platform).map(rule => rule.chords[1].split('+').at(-1)), platform).toEqual(['\\', 'right', 'left', 'k', 'p', 'n', 'l', 'x', 's', 'f', 'f'])
     }
   })
   it('apply platform overrides, null meaning unbound', () => {
@@ -234,7 +234,7 @@ describe('default keybindings', () => {
     expect(Object.isFrozen(defaultRules('darwin'))).toBe(true)
     const native = ['edit.find', 'edit.replace', 'edit.toggleLineComment', 'edit.commentLines', 'edit.uncommentLines', 'edit.moveLinesUp', 'edit.moveLinesDown', 'edit.copyLinesUp', 'edit.copyLinesDown', 'edit.deleteLines', 'edit.addSelectionToNextMatch', 'edit.moveSelectionToNextMatch', 'edit.changeAllOccurrences', 'edit.addCursorAbove', 'edit.addCursorBelow', 'edit.addCursorsToLineEnds']
     const macNative = ['edit.find', 'edit.replace', 'edit.toggleLineComment', 'edit.commentLines', 'edit.uncommentLines', 'edit.moveLinesUp', 'edit.moveLinesDown', 'edit.copyLinesUp', 'edit.copyLinesDown', 'edit.deleteLines', 'edit.joinLines', 'edit.addSelectionToNextMatch', 'edit.moveSelectionToNextMatch', 'edit.changeAllOccurrences', 'edit.addCursorAbove', 'edit.addCursorBelow', 'edit.addCursorsToLineEnds']
-    const bookmarksAndSnippets = ['edit.toggleBookmark', 'edit.previousBookmark', 'edit.nextBookmark', 'edit.clearBookmarks', 'edit.insertSnippet', 'edit.surroundWith', 'edit.refreshIntelliSense', 'edit.goToDefinition', 'edit.peekDefinition', 'edit.toggleBrackets', 'edit.nextSqlIssue', 'edit.previousSqlIssue']
+    const bookmarksAndSnippets = ['edit.toggleBookmark', 'edit.previousBookmark', 'edit.nextBookmark', 'edit.clearBookmarks', 'edit.insertSnippet', 'edit.surroundWith', 'edit.refreshIntelliSense', 'edit.goToDefinition', 'edit.peekDefinition', 'edit.toggleBrackets', 'edit.formatDocument', 'edit.formatSelection', 'edit.formatWithProfile', 'edit.nextSqlIssue', 'edit.previousSqlIssue']
     const editing = ['edit.findNext', 'edit.findPrevious', 'edit.goToLine', 'edit.makeUppercase', 'edit.makeLowercase', ...bookmarksAndSnippets]
     // macOS has ⌘G and F3 for Find Next, as Monaco does.
     const macEditing = ['edit.findNext', 'edit.findNext', 'edit.findPrevious', 'edit.findPrevious', 'edit.goToLine', 'edit.makeUppercase', 'edit.makeLowercase', ...bookmarksAndSnippets]

@@ -1241,6 +1241,31 @@ export const commandCatalog = {
     precondition: 'activeDocumentIsQuery && !activeDocumentCrossFile', unavailableHint: openFirst, providers: both,
     menus: [{ menu: 'edit.advanced', group: '5_sql', order: 3, mnemonic: 'e' }, { menu: 'editor.context', group: '3_format', order: 3, mnemonic: 'v' }]
   },
+  // Unified SQL Formatter commands (QOL-07d): platform-safe bindings passing reservedReason() on all 3 platforms.
+  // Format Document uses Ctrl+Shift+F on macOS because ⇧⌥F types Ï on macOS keyboards.
+  'edit.formatDocument': {
+    title: 'Format Document', category: 'Edit', icon: 'list-flat', keywords: ['format', 'beautify', 'pretty', 'indent', 'sql', 'profile'],
+    precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst, providers: both,
+    keybindings: [{ win: 'alt+shift+f', linux: 'alt+shift+f', mac: 'ctrl+shift+f', when: 'editorTextFocus' }],
+    menus: [{ menu: 'edit.advanced', group: '5_sql', order: 4 }, { menu: 'editor.context', group: '3_format', order: 4 }]
+  },
+  'edit.formatSelection': {
+    title: 'Format Selection', category: 'Edit', keywords: ['format', 'selection', 'range', 'sql'],
+    precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst, providers: both,
+    keybindings: [{ key: 'mod+k mod+f', native: true, bridge: true }],
+    menus: [{ menu: 'edit.advanced', group: '5_sql', order: 5 }]
+  },
+  'edit.formatStatementAtCaret': {
+    title: 'Format Statement at Caret', category: 'Edit', keywords: ['format', 'statement', 'caret', 'current', 'sql'],
+    precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst, providers: both,
+    menus: [{ menu: 'edit.advanced', group: '5_sql', order: 6 }]
+  },
+  'edit.formatWithProfile': {
+    title: 'Format With Profile…', category: 'Edit', icon: 'settings-gear', keywords: ['format', 'profile', 'picker', 'river', 'compact', 'style', 'sql'],
+    precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst, providers: both,
+    keybindings: [{ key: 'mod+k f', native: true, bridge: true }],
+    menus: [{ menu: 'edit.advanced', group: '5_sql', order: 7 }, { menu: 'editor.context', group: '3_format', order: 5, mnemonic: 'w' }]
+  },
   'edit.nextSqlIssue': {
     title: 'Next SQL Issue', category: 'Edit', keywords: ['error', 'warning', 'diagnostic', 'squiggle'], precondition: 'activeDocumentIsQuery', unavailableHint: openFirst, providers: both,
     keybindings: [{ key: 'alt+f8', native: true }], menus: [{ menu: 'edit.intellisense', group: '3_issues', order: 1, mnemonic: 'n' }]

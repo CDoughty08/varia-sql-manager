@@ -58,13 +58,17 @@ Edit
     Toggle &Brackets  Ctrl+[  ++++
     Move Commas to &Front  ++++
     Move Commas to &End  ++++
+    F&ormat Document  Shift+Alt+F  +++-
+    Format &Selection  Ctrl+K Ctrl+F  +++-
+    Format Statement &at Caret  +++-
+    Format With &Profile…  Ctrl+K F  +++-
     ---
-    M&ove Line Up  Alt+Up  ++++
-    Mo&ve Line Down  Alt+Down  ++++
+    Mo&ve Line Up  Alt+Up  ++++
+    Move Line Down  Alt+Down  ++++
     &Copy Line Up  Shift+Alt+Up  ++++
-    Co&py Line Down  Shift+Alt+Down  ++++
+    Cop&y Line Down  Shift+Alt+Down  ++++
     ---
-    &Add Selection To Next Find Match  Ctrl+D  ++++
+    Add Selection To Ne&xt Find Match  Ctrl+D  ++++
     Chan&ge All Occurrences  Ctrl+F2  ++++
   Boo&kmarks >
     &Toggle Bookmark  Ctrl+K Ctrl+K  ++++

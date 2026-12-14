@@ -10,12 +10,14 @@ import {
   sqlFormatProfileSchema,
   sqlFormatProfileStoreFileSchema,
   validateProfileInheritance,
+  VARIA_FORMAT_CONFIG_MAX_BYTES,
   type SqlFormatProfile,
   type SqlFormatProfileStoreFile,
   type SqlFormatProfilesState,
   type SqlFormatScopedDefaults
 } from '../shared/formatting'
-import { quarantine, readJsonFile, writeJsonAtomic } from './json-file'
+import { quarantine, readJsonFile, readRegularFile, writeJsonAtomic } from './json-file'
+import { checkJsonComplexity } from './varia-format-config'
 import { profilePathsRefused } from './sandbox-guard'
 
 export interface SqlFormattingProfileStoreOptions {
@@ -281,5 +283,24 @@ export class SqlFormattingProfileStore {
       await this.persist(nextFile)
       return this.toPublicState(nextFile, warning)
     })
+  }
+
+  /** Exports a validated formatting profile atomically to a user-selected file path. */
+  async exportProfileToFile(filePath: string, rawProfile: unknown): Promise<boolean> {
+    const profile = sqlFormatProfileSchema.parse(rawProfile)
+    await writeJsonAtomic(filePath, profile, VARIA_FORMAT_CONFIG_MAX_BYTES, 'Formatting profile exceeds 64 KiB export limit.')
+    return true
+  }
+
+  /** Imports and strictly validates a bounded formatting profile JSON file from a user-selected file path. */
+  async importProfileFromFile(filePath: string): Promise<SqlFormatProfile> {
+    const bytes = await readRegularFile(filePath, VARIA_FORMAT_CONFIG_MAX_BYTES, { followLinks: false })
+    if (!bytes) throw new Error('Selected path is not a regular file.')
+    if (bytes.length > VARIA_FORMAT_CONFIG_MAX_BYTES) throw new Error('Formatting profile exceeds 64 KiB limit.')
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    const parsed = JSON.parse(text)
+    const complexity = checkJsonComplexity(parsed)
+    if (!complexity.ok) throw new Error(complexity.reason)
+    return sqlFormatProfileSchema.parse(parsed)
   }
 }

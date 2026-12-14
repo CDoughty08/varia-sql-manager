@@ -151,7 +151,13 @@ const api: VariaApi = {
     listState: () => ipcRenderer.invoke('formatting:listState'),
     saveProfile: profile => ipcRenderer.invoke('formatting:saveProfile', profile),
     deleteProfile: req => ipcRenderer.invoke('formatting:deleteProfile', req),
-    setScopedDefault: req => ipcRenderer.invoke('formatting:setScopedDefault', req)
+    setScopedDefault: req => ipcRenderer.invoke('formatting:setScopedDefault', req),
+    resolveFolderConfig: fileId => ipcRenderer.invoke('formatting:resolveFolderConfig', fileId ? { fileId } : {}),
+    trustFolder: fileId => ipcRenderer.invoke('formatting:trustFolder', { fileId }),
+    listTrustedFolders: () => ipcRenderer.invoke('formatting:listTrustedFolders'),
+    revokeFolderTrust: canonicalRoot => ipcRenderer.invoke('formatting:revokeFolderTrust', { canonicalRoot }),
+    exportProfile: profile => ipcRenderer.invoke('formatting:exportProfile', profile),
+    importProfile: () => ipcRenderer.invoke('formatting:importProfile')
   },
   languageLookup: params => request('language.lookup', params),
   languageHydrate: params => request('language.hydrate', params),

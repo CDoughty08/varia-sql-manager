@@ -22,6 +22,7 @@ import PropertyGrid, { controlId } from './PropertyGrid'
 import { propertyGridAttribute } from './grid-rows'
 import MonacoAdvancedPreview from './MonacoAdvancedPreview'
 import EditorTabOptionsPreview from './EditorTabOptionsPreview'
+import SqlFormattingStudio from './SqlFormattingStudio'
 import { indexStorageNote } from './index-storage-note'
 import { ProxySignInSection } from './ProxySignInSection'
 import { QueryHistoryOptionsSection } from './QueryHistoryOptionsSection'
@@ -691,7 +692,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     } else if (target === search.current && (event.key === 'ArrowDown' || event.key === 'Enter')) {
       event.preventDefault()
       tree.current?.querySelector<HTMLElement>(`[data-page="${focusId}"]`)?.focus()
-    } else if (event.key === 'Enter' && !(isElement(target) && (target.tagName === 'SELECT' || target.tagName === 'BUTTON'))) {
+    } else if (event.key === 'Enter' && !(isElement(target) && (target.tagName === 'SELECT' || target.tagName === 'BUTTON' || target.tagName === 'TEXTAREA'))) {
       event.preventDefault()
       if (!(isElement(target) && target.closest(`[${propertyGridAttribute}]`))) void commit(false)
     }
@@ -842,6 +843,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                   </div>
                   {showMonacoPreview && <MonacoAdvancedPreview draft={draft} theme={themeState?.active} />}
                 </div>}
+                {form.page.id === 'textEditor.sqlFormatting' && <SqlFormattingStudio draft={draft} theme={themeState?.active} />}
                 {groups(visibleGroups)}
                 {form.page.id === 'environment.network' && <ProxySignInSection server={String(draft['environment.network.proxyServer'])} usesServer={usesProxyServer(draft)} />}
                 {form.page.id === 'environment.queryHistory' && <QueryHistoryOptionsSection />}

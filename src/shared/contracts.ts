@@ -61,7 +61,7 @@ import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardrails'
 import type { LineMapSegment, ResolveStatementParams, ResolveStatementResult } from './statement-scope'
-import type { DeleteProfileRequest, FormatSqlParams, FormatSqlResult, SetScopedDefaultRequest, SqlFormatProfile, SqlFormatProfilesState } from './formatting'
+import type { DeleteProfileRequest, FolderFormatResolution, FormatSqlParams, FormatSqlResult, SetScopedDefaultRequest, SqlFormatProfile, SqlFormatProfilesState, SqlTrustedFolderEntry } from './formatting'
 import type {
   QueryHistoryEntry,
   QueryHistoryListParams,
@@ -1712,12 +1712,18 @@ export interface VariaApi {
   resolveStatement(params: ResolveStatementParams): Promise<ApiResult<ResolveStatementResult>>
   /** Unified SQL formatting for T-SQL and GoogleSQL scripts (QOL-07a1). */
   formatSql(params: FormatSqlParams): Promise<ApiResult<FormatSqlResult>>
-  /** Persistent all-dialect SQL formatting profiles and scoped defaults (QOL-07a1). */
+  /** Persistent all-dialect SQL formatting profiles, scoped defaults, and hardened folder trust (QOL-07a1 / QOL-07d). */
   formattingProfiles: {
     listState(): Promise<ApiResult<SqlFormatProfilesState>>
     saveProfile(profile: SqlFormatProfile): Promise<ApiResult<SqlFormatProfilesState>>
     deleteProfile(request: DeleteProfileRequest): Promise<ApiResult<SqlFormatProfilesState>>
     setScopedDefault(request: SetScopedDefaultRequest): Promise<ApiResult<SqlFormatProfilesState>>
+    resolveFolderConfig(fileId?: string): Promise<ApiResult<FolderFormatResolution | null>>
+    trustFolder(fileId: string): Promise<ApiResult<FolderFormatResolution | null>>
+    listTrustedFolders(): Promise<ApiResult<readonly SqlTrustedFolderEntry[]>>
+    revokeFolderTrust(canonicalRoot: string): Promise<ApiResult<{ revoked: boolean }>>
+    exportProfile(profile: SqlFormatProfile): Promise<ApiResult<boolean>>
+    importProfile(): Promise<ApiResult<SqlFormatProfile | null>>
   }
   /** The Search Objects index by path, for the editor's completion and hover (BigQuery connections; src/shared/language-lookup.ts). */
   languageLookup(params: LanguageLookupRequest): Promise<ApiResult<LanguageLookupResult>>

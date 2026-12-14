@@ -35,7 +35,7 @@ describe('editor keybinding bridge', () => {
     const { monaco, commands, rules } = fakeMonaco(), execute = vi.fn(async () => true)
     const registration = registerEditorBridge(monaco, { execute }, platform)
     const expected = bridgeRules(platform)
-    expect(expected.map(rule => rule.command)).toEqual(['editor.splitDown', 'editor.focusNextGroup', 'editor.focusPreviousGroup', 'edit.toggleBookmark', 'edit.previousBookmark', 'edit.nextBookmark', 'edit.clearBookmarks', 'edit.insertSnippet', 'edit.surroundWith'])
+    expect(expected.map(rule => rule.command)).toEqual(['editor.splitDown', 'editor.focusNextGroup', 'editor.focusPreviousGroup', 'edit.toggleBookmark', 'edit.previousBookmark', 'edit.nextBookmark', 'edit.clearBookmarks', 'edit.insertSnippet', 'edit.surroundWith', 'edit.formatSelection', 'edit.formatWithProfile'])
     expect(rules).toEqual(expected.map(rule => ({ keybinding: toMonacoKeybinding(rule.chords, platform), command: bridgeCommandId(rule.command), when: 'editorTextFocus && !variaPeekEditor' })))
     expect([...commands.keys()]).toEqual(expected.map(rule => 'varia.' + rule.command))
     commands.get('varia.edit.nextBookmark')!({})

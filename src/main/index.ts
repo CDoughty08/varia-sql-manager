@@ -53,6 +53,9 @@ import { legacyCodePage } from './text-encoding'
 import { LayoutStore } from './layout-store'
 import { SqlLayoutStore } from './sql-layout-store'
 import { SqlFormattingProfileStore } from './sql-formatting-profiles'
+import { SqlFormatTrustStore } from './sql-format-trust'
+import { resolveFolderFormatConfigForFileId, trustFolderFormatConfigForFileId } from './varia-format-config'
+import { resolveFolderConfigRequestSchema, revokeFolderTrustRequestSchema, sqlFormatProfileSchema, trustFolderRequestSchema } from '../shared/formatting'
 import { InspectorVitalsStore } from './inspector-vitals-store'
 import { SuspendSnapshotStore } from './suspend-snapshot'
 import { ExplorerPinsStore } from './explorer-pins-store'
@@ -1359,6 +1362,7 @@ app.whenReady().then(async () => {
   const explorerPins = new ExplorerPinsStore(join(app.getPath('userData'), 'explorer-pins.json'), { pathsRefused })
   const connectionFolders = new ConnectionFoldersStore(join(app.getPath('userData'), 'connection-folders.json'), { pathsRefused })
   const formattingProfiles = new SqlFormattingProfileStore(join(app.getPath('userData'), 'sql-formatting-profiles.json'), { smokeProfile })
+  const formattingTrust = new SqlFormatTrustStore(join(app.getPath('userData'), 'sql-format-trust.json'), { smokeProfile })
   const connectionStore = new ConnectionStore(join(profileDirectory, profileFiles.connections.current))
   bigQueryStore = new BigQueryConnectionStore(join(profileDirectory, profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })
   const history = connectionHistory(connectionStore, bigQueryStore)
@@ -2007,6 +2011,40 @@ app.whenReady().then(async () => {
   handle('formatting:saveProfile', value => formattingProfiles.saveProfile(value))
   handle('formatting:deleteProfile', value => formattingProfiles.deleteProfile(value))
   handle('formatting:setScopedDefault', value => formattingProfiles.setScopedDefault(value))
+  handle('formatting:resolveFolderConfig', value => {
+    const req = resolveFolderConfigRequestSchema.parse(value ?? {})
+    return resolveFolderFormatConfigForFileId(req.fileId, files, formattingTrust, { smokeProfile })
+  })
+  handle('formatting:trustFolder', value => {
+    const req = trustFolderRequestSchema.parse(value)
+    return trustFolderFormatConfigForFileId(req.fileId, files, formattingTrust, { smokeProfile })
+  })
+  handle('formatting:listTrustedFolders', () => formattingTrust.list())
+  handle('formatting:revokeFolderTrust', async value => {
+    const req = revokeFolderTrustRequestSchema.parse(value)
+    return { revoked: await formattingTrust.revoke(req.canonicalRoot) }
+  })
+  handle('formatting:exportProfile', async value => {
+    const profile = sqlFormatProfileSchema.parse(value)
+    const safeName = profile.id.replace(/[^a-z0-9_-]/gi, '-') || 'profile'
+    const selection = await pageDialog(window => dialog.showSaveDialog(window, {
+      title: 'Export SQL formatting profile',
+      defaultPath: join(app.getPath('documents'), `${safeName}.varia-format.json`),
+      filters: [{ name: 'Varia SQL Formatting Profile', extensions: ['json'] }],
+      properties: ['showOverwriteConfirmation', 'createDirectory']
+    }), { canceled: true, filePath: '' })
+    if (selection.canceled || !selection.filePath) return false
+    return formattingProfiles.exportProfileToFile(selection.filePath, profile)
+  })
+  handle('formatting:importProfile', async () => {
+    const selection = await pageDialog(window => dialog.showOpenDialog(window, {
+      title: 'Import SQL formatting profile',
+      filters: [{ name: 'Varia SQL Formatting Profile', extensions: ['json'] }],
+      properties: ['openFile']
+    }), { canceled: true, filePaths: [] })
+    if (selection.canceled || !selection.filePaths[0]) return null
+    return formattingProfiles.importProfileFromFile(selection.filePaths[0])
+  })
   handle('varia:layout-import', async () => {
     const selection = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Load workspace layout', filters: [{ name: 'Varia layout', extensions: ['json'] }], properties: ['openFile'] }), { canceled: true, filePaths: [] })
     return selection.canceled || !selection.filePaths[0] ? null : layouts.import(selection.filePaths[0])

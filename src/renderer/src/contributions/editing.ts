@@ -13,6 +13,7 @@ import { lexSql } from '../../../shared/sql/lexer.ts'
 import { googleSqlTransformTokens, googleSqlTransforms, moveCommaEdits, selectedRanges, sqlTransformMessages, sqlTransformOp, statementAt, toggleBracketEdits, transformText, tsqlTransforms } from '../editor/sql-transforms'
 import { googleSqlLanguageId } from '../languages/googlesql'
 import type { QuickPickItem } from '../quickinput/QuickInputService'
+import { FormatProfileWidget } from '../editor/FormatProfileWidget'
 
 /** The part of Monaco's SnippetController2 that inserts a snippet, typed here because Monaco does not export it. */
 interface SnippetInserter { insert(template: string, options?: { undoStopBefore?: boolean; undoStopAfter?: boolean; adjustWhitespace?: boolean }): void }
@@ -50,8 +51,9 @@ const seededFindRules = (platform: Platform): ResolvedRule[] => defaultRules(pla
  * editor, focused first; with no editor or document it does nothing. Varia's own editor chords reach Monaco through the
  * keybinding bridge.
  */
-export function editingContribution(workbench: Pick<Workbench, 'commands' | 'documents' | 'editorOptions' | 'bookmarks' | 'editorDialogs' | 'quickInput' | 'platform' | 'keybindings'>, monaco: BridgeMonaco): Disposable {
-  const { commands, documents, editorOptions, bookmarks, editorDialogs, quickInput } = workbench
+export function editingContribution(workbench: Pick<Workbench, 'commands' | 'documents' | 'editorOptions' | 'bookmarks' | 'editorDialogs' | 'quickInput' | 'platform' | 'keybindings'> & Partial<Pick<Workbench, 'sqlFormatting' | 'settings'>>, monaco: BridgeMonaco): Disposable {
+  const { commands, documents, editorOptions, bookmarks, editorDialogs, quickInput, sqlFormatting, settings } = workbench
+  let activeProfileWidget: FormatProfileWidget | undefined
   const withEditor = (run: (target: editor.IStandaloneCodeEditor, model: editor.ITextModel) => void) => () => {
     const target = focusedEditor(documents), model = target?.getModel()
     if (target && model) run(target, model)
@@ -133,6 +135,52 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
       }
     })
   })
+  const formatDoc = async () => {
+    const target = focusedEditor(documents), model = target?.getModel()
+    if (!target || !model || !sqlFormatting) return
+    await sqlFormatting.formatDocument(target, documents.active)
+  }
+  const formatSel = async () => {
+    const target = focusedEditor(documents), model = target?.getModel()
+    if (!target || !model || !sqlFormatting) return
+    await sqlFormatting.formatSelection(target, documents.active)
+  }
+  const formatStmt = async () => {
+    const target = focusedEditor(documents), model = target?.getModel()
+    if (!target || !model || !sqlFormatting) return
+    await sqlFormatting.formatStatementAtCaret(target, documents.active)
+  }
+  const openFormatWithProfile = async () => {
+    const target = focusedEditor(documents), model = target?.getModel()
+    if (!target || !model || !sqlFormatting) return
+    activeProfileWidget?.dispose()
+    const doc = documents.active
+    const resolution = await sqlFormatting.resolveForDocument(model, doc)
+    const profiles = sqlFormatting.allProfiles()
+    const hasSelection = !(target.getSelection()?.isEmpty() ?? true)
+    const widget = new FormatProfileWidget(target, {
+      resolution,
+      profiles,
+      hasSelection,
+      onFormat: profileId => {
+        if (hasSelection) void sqlFormatting.formatSelection(target, doc, profileId)
+        else void sqlFormatting.formatDocument(target, doc, profileId)
+      },
+      onSetDefault: (profileId, scope) => {
+        void sqlFormatting.setScopedDefault(scope, profileId, {
+          dialect: resolution.dialect,
+          connectionKey: resolution.connectionKey
+        })
+      },
+      onOpenStudio: () => {
+        settings?.openDialog('textEditor.sqlFormatting')
+      },
+      onClose: () => {
+        if (activeProfileWidget === widget) activeProfileWidget = undefined
+      }
+    })
+    activeProfileWidget = widget
+  }
   const registrations = [
     // Varia's own editor chords follow the Shortcuts page's rules.
     followEditorBridge(monaco, commands, workbench.platform, workbench.keybindings, onUnexpectedError),
@@ -148,6 +196,10 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
     commands.register('edit.toggleBrackets', { run: toggleBrackets, when: boundModelIsTsql }),
     commands.register('edit.commasToFront', { run: moveCommas('front'), when: boundModelHasCommas }),
     commands.register('edit.commasToEnd', { run: moveCommas('end'), when: boundModelHasCommas }),
+    commands.register('edit.formatDocument', { run: formatDoc, when: boundModelHasCommas }),
+    commands.register('edit.formatSelection', { run: formatSel, when: boundModelHasCommas }),
+    commands.register('edit.formatStatementAtCaret', { run: formatStmt, when: boundModelHasCommas }),
+    commands.register('edit.formatWithProfile', { run: openFormatWithProfile, when: boundModelHasCommas }),
     commands.register('editor.toggleWhitespace', { run: () => editorOptions.toggleWhitespace() }),
     commands.register('editor.toggleLineNumbers', { run: () => editorOptions.toggleLineNumbers() }),
     commands.register('edit.toggleBookmark', { run: () => { focusedEditor(documents); bookmarks.toggle() } }),
@@ -159,5 +211,5 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
     commands.register('edit.insertSnippet', { run: pickSnippet('expansion') }),
     commands.register('edit.surroundWith', { run: pickSnippet('surround') })
   ]
-  return { dispose: () => registrations.forEach(registration => registration.dispose()) }
+  return { dispose: () => { activeProfileWidget?.dispose(); registrations.forEach(registration => registration.dispose()) } }
 }

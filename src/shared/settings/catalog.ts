@@ -21,6 +21,7 @@ import { safetySettings } from './safety'
 import { statusBarSettings } from './status-bar'
 import { textEditorSettings } from './text-editor'
 import { monacoAdvancedSettings } from './monaco-advanced'
+import { sqlFormattingSettings } from './sql-formatting'
 import { updateSettings } from './updates'
 import { networkSettings } from './network'
 import type { SettingDef, SettingPage } from './types'
@@ -35,6 +36,7 @@ const settingAreas = [
   documentSettings,
   textEditorSettings,
   monacoAdvancedSettings,
+  sqlFormattingSettings,
   statusBarSettings,
   queryExecutionSettings,
   safetySettings,

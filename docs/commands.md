@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (667)
+## Commands (671)
 
 ### File
 
@@ -93,6 +93,10 @@ keys it uses are listed below.
 | Toggle Brackets | `edit.toggleBrackets` | Ctrl+[ (`editorTextFocus`) | Ctrl+[ (`editorTextFocus`) | ⌘[ (`editorTextFocus`) | `activeDocumentIsQuery && !activeDocumentCrossFile` | Edit › Advanced › Toggle Brackets; Editor context menu › Toggle Brackets |
 | Move Commas to Front | `edit.commasToFront` | — | — | — | `activeDocumentIsQuery && !activeDocumentCrossFile` | Edit › Advanced › Move Commas to Front; Editor context menu › Move Commas to Front |
 | Move Commas to End | `edit.commasToEnd` | — | — | — | `activeDocumentIsQuery && !activeDocumentCrossFile` | Edit › Advanced › Move Commas to End; Editor context menu › Move Commas to End |
+| Format Document | `edit.formatDocument` | Shift+Alt+F (`editorTextFocus`) | Shift+Alt+F (`editorTextFocus`) | ⌃⇧F (`editorTextFocus`) | `activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile` | Edit › Advanced › Format Document; Editor context menu › Format Document |
+| Format Selection | `edit.formatSelection` | Ctrl+K Ctrl+F * | Ctrl+K Ctrl+F * | ⌘K ⌘F * | `activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile` | Edit › Advanced › Format Selection |
+| Format Statement at Caret | `edit.formatStatementAtCaret` | — | — | — | `activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile` | Edit › Advanced › Format Statement at Caret |
+| Format With Profile… | `edit.formatWithProfile` | Ctrl+K F * | Ctrl+K F * | ⌘K F * | `activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile` | Edit › Advanced › Format With Profile…; Editor context menu › Format With Profile… |
 | Next SQL Issue | `edit.nextSqlIssue` | Alt+F8 * | Alt+F8 * | ⌥F8 * | `activeDocumentIsQuery` | Edit › IntelliSense › Next SQL Issue |
 | Previous SQL Issue | `edit.previousSqlIssue` | Shift+Alt+F8 * | Shift+Alt+F8 * | ⌥⇧F8 * | `activeDocumentIsQuery` | Edit › IntelliSense › Previous SQL Issue |
 
@@ -862,11 +866,15 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `5_sql` | Toggle **B**rackets | `edit.toggleBrackets` | Always |
 | `5_sql` | Move Commas to **F**ront | `edit.commasToFront` | Always |
 | `5_sql` | Move Commas to **E**nd | `edit.commasToEnd` | Always |
-| `6_lines` | M**o**ve Line Up | `edit.moveLinesUp` | Always |
-| `6_lines` | Mo**v**e Line Down | `edit.moveLinesDown` | Always |
+| `5_sql` | F**o**rmat Document | `edit.formatDocument` | Always |
+| `5_sql` | Format **S**election | `edit.formatSelection` | Always |
+| `5_sql` | Format Statement **a**t Caret | `edit.formatStatementAtCaret` | Always |
+| `5_sql` | Format With **P**rofile… | `edit.formatWithProfile` | Always |
+| `6_lines` | Mo**v**e Line Up | `edit.moveLinesUp` | Always |
+| `6_lines` | Move Line Down | `edit.moveLinesDown` | Always |
 | `6_lines` | **C**opy Line Up | `edit.copyLinesUp` | Always |
-| `6_lines` | Co**p**y Line Down | `edit.copyLinesDown` | Always |
-| `7_selection` | **A**dd Selection To Next Find Match | `edit.addSelectionToNextMatch` | Always |
+| `6_lines` | Cop**y** Line Down | `edit.copyLinesDown` | Always |
+| `7_selection` | Add Selection To Ne**x**t Find Match | `edit.addSelectionToNextMatch` | Always |
 | `7_selection` | Chan**g**e All Occurrences | `edit.changeAllOccurrences` | Always |
 
 #### Edit › Bookmarks
@@ -1035,6 +1043,8 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 | `3_format` | Toggle **B**rackets | `edit.toggleBrackets` | Always |
 | `3_format` | **M**ove Commas to Front | `edit.commasToFront` | Always |
 | `3_format` | Mo**v**e Commas to End | `edit.commasToEnd` | Always |
+| `3_format` | Format Document | `edit.formatDocument` | Always |
+| `3_format` | Format **W**ith Profile… | `edit.formatWithProfile` | Always |
 | `9_palette` | Comm**a**nd Palette… | `workbench.showCommands` | Always |
 
 #### Object Explorer context menu (`explorer.context`)

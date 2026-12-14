@@ -903,11 +903,18 @@ both, each source only the engines its catalogue entry names (Job History's `big
 `varia:bigquery-cost-prompt` (`{ options, costPrompt }`, strict; sets only the saved entry's cost-prompt choice and answers
 whether the entry holds it), and two serve per-principal Starred Projects: `varia:bigquery-starred-projects` (`{ connectionId? }`,
 optional strict; returns only live verified principals) and `varia:bigquery-star-project` (`{ connectionId, project, starred }`,
-strict; main resolves the verified principal from the live BigQuery handle), and four main-only channels serve the atomic
+strict; main resolves the verified principal from the live BigQuery handle), and ten main-only channels serve the atomic
 `<userData>/sql-formatting-profiles.json` store (`SqlFormattingProfileStore`, bounded to `512 KiB`, at most `64` custom
-profiles, `256` scoped connection defaults, `profileId` / `name` ≤ 64 chars, `description` ≤ 256 chars, `connectionKey`
-≤ 128 chars, `kwCaseOverrides` ≤ 64 entries, honoring `profilePathsRefused` and quarantining invalid files):
-`formatting:listState`, `formatting:saveProfile`, `formatting:deleteProfile`, and `formatting:setScopedDefault`. Main records each connection's provider at connect and refuses a method whose `providers` lack the connection's
+profiles, `512` scoped connection defaults, `profileId` / `name` ≤ 64 chars, `description` ≤ 256 chars, `connectionKey`
+≤ 128 chars, `kwCaseOverrides` ≤ 64 entries, honoring `profilePathsRefused` and quarantining invalid files) and the
+dedicated `<userData>/sql-format-trust.json` folder trust store (`SqlFormatTrustStore` + hardened `.varia-format.json`
+loader resolving script directories strictly via `SqlFileStore.sessionFile(fileId)?.path`, rejecting UNC/device/ADS,
+verifying symlinks/junctions before `nativeRealpath`, enforcing `readRegularFile(..., 65_536, { followLinks: false, expect })`,
+rejecting `/tmp`/`os.tmpdir()`, capping upward walks at 16 levels and stopping at `.git`/home/root, forbidding URL/path
+`extends` and all `[B]` Engine Behavior keys):
+`formatting:listState`, `formatting:saveProfile`, `formatting:deleteProfile`, `formatting:setScopedDefault`,
+`formatting:resolveFolderConfig`, `formatting:trustFolder`, `formatting:listTrustedFolders`, `formatting:revokeFolderTrust`,
+`formatting:exportProfile`, and `formatting:importProfile`. Main records each connection's provider at connect and refuses a method whose `providers` lack the connection's
 with `UNSUPPORTED_PROVIDER` before sending (`requestProvider`, `methodAllows`). `query.execute` and `query.executeMulti` serve both, refusing each engine the other's options (`optionsAllow`; `query.executeMulti` also checks mixed targets and `crossEngineReadOnly` requirements in main and backend). `system.health`, `query.cancel`,
 `query.session.close`, `query.session.state`, `results.combine` and every other `results.*` method name no connection and are declared for
 both engines; `SqlService.DispatchAsync` resolves their provider from the query, session or result and checks every request

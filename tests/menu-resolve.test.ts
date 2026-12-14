@@ -40,8 +40,8 @@ describe('menu resolution', () => {
     const submenu = (key: string) => { const item = edit.find(entry => entry.key === key); return item?.kind === 'submenu' ? item.items : [] }
     expect(marked(submenu('edit.findReplace'))).toEqual(['&Quick Find', 'Quick &Replace', '-', 'Find &Next', 'Find &Previous'])
     expect(marked(submenu('edit.advanced'))).toEqual(['Make &Uppercase', 'Make &Lowercase', '-', 'View W&hite Space', '&Word Wrap', '-', 'Co&mment Selection', 'U&ncomment Selection', '&Toggle Line Comment', '-',
-      '&Increase Line Indent', '&Decrease Line Indent', '-', 'Toggle &Brackets', 'Move Commas to &Front', 'Move Commas to &End', '-',
-      'M&ove Line Up', 'Mo&ve Line Down', '&Copy Line Up', 'Co&py Line Down', '-', '&Add Selection To Next Find Match', 'Chan&ge All Occurrences'])
+      '&Increase Line Indent', '&Decrease Line Indent', '-', 'Toggle &Brackets', 'Move Commas to &Front', 'Move Commas to &End', 'F&ormat Document', 'Format &Selection', 'Format Statement &at Caret', 'Format With &Profile…', '-',
+      'Mo&ve Line Up', 'Move Line Down', '&Copy Line Up', 'Cop&y Line Down', '-', 'Add Selection To Ne&xt Find Match', 'Chan&ge All Occurrences'])
     expect(marked(submenu('edit.bookmarks'))).toEqual(['&Toggle Bookmark', '-', '&Previous Bookmark', '&Next Bookmark', '-', '&Clear Bookmarks', '-', 'P&revious Bookmark In Document', 'Ne&xt Bookmark In Document'])
     // Varia's bridge chords are labelled like Monaco's.
     expect(submenu('edit.bookmarks')[0]).toMatchObject({ icon: 'bookmark', keybinding: { text: 'Ctrl+K Ctrl+K' } })

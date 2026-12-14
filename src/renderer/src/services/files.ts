@@ -36,6 +36,8 @@ export interface FileServiceOptions {
   readonly ssisDirty?: SsisDirtyCloseGuard
   /** SSIS Studio files (.sln, .slnx, .dtproj, .dtsx, .ispac) received via drag-and-drop, CLI, or OS open-file. */
   readonly onSsisLaunchFiles?: (files: readonly OpenSsisLaunchFile[]) => Promise<void> | void
+  /** Optional format-on-save hook invoked before saving a SQL query document (returns undefined when inactive to preserve synchronous save dispatch). */
+  readonly beforeSave?: (id: string) => Promise<void> | undefined
 }
 /** The file banner: an error, or a warning that changes nothing (a file whose line endings were mixed). */
 export interface FileSnapshot { readonly error: string; readonly kind: 'error' | 'warning' }
@@ -248,7 +250,11 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       try { await this.documents.save(id, saveAs) } catch (error) { this.reportError(error instanceof Error ? error.message : 'The save failed.') }
       return
     }
-    await this.perform(async () => { await this.documents.save(id, saveAs) })
+    await this.perform(async () => {
+      const pending = this.options.beforeSave?.(id)
+      if (pending) await pending
+      await this.documents.save(id, saveAs)
+    })
   }
   /**
    * File › Save All: the queries with unsaved changes, in tab order, as one task. A query never saved asks for its file
@@ -262,6 +268,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       for (const { id } of this.documents.getSnapshot().documents) {
         if (this.disposed) return
         if (!this.documents.hasUnsavedEdits(id) || !this.documents.inSaveAll(id)) continue
+        const pending = this.options.beforeSave?.(id)
+        if (pending) await pending
         if (!await this.documents.save(id)) return
       }
     })

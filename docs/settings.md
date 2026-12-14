@@ -30,6 +30,7 @@ those declarations.
   - GoogleSQL
     - General (`textEditor.googleSql.general`)
   - Monaco Advanced (`textEditor.monacoAdvanced`)
+  - SQL Formatting (`textEditor.sqlFormatting`)
 - Query Execution
   - General (`queryExecution.general`)
   - SQL Server
@@ -307,6 +308,25 @@ Sections: **Highlights & Selection** (Matching text highlights, bracket pairs, a
 | Editing, Auto-Closing & Find | `textEditor.monaco.findLoop` | Wrap Find around document ends | Boolean | True | All | At once | Wraps Find Next and Find Previous automatically when reaching the start or end of the file. |
 | Editing, Auto-Closing & Find | `textEditor.monaco.autoFindInSelection` | Auto-scope Find to selection | One of `never` (Never), `multiline` (Multi-line), `always` (Always) | Multi-line | All | At once | Automatically turns on Find in Selection when opening Find while text is selected. |
 
+### Text Editor › SQL Formatting
+
+Configure all-dialect SQL formatting profiles, dialect-split rules, live preview, folder trust, and engine behavior for SQL Server and BigQuery.
+
+Sections: **Engine behavior** (Safety verification, lint mode, rewrite confirmation, and automatic formatting triggers kept outside profiles).
+
+| Section | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Engine behavior | `textEditor.sqlFormatting.parseFailurePolicy` | Parse failure policy | One of `skipStatement` (Skip failing statement), `casingOnly` (Casing only), `abort` (Abort formatting) | Skip failing statement | All | At once | How the formatter handles a statement with syntax errors: skip only that statement, apply safe token-level casing only, or abort the entire format. Named "SQL formatting parse failure policy" outside its section. |
+| Engine behavior | `textEditor.sqlFormatting.verifyFormattingOutput` | Verify formatting output | Boolean | True | All | At once | Run full dialect-aware token verification and 2nd-pass idempotence checks before applying formatted SQL; aborts safely and keeps source text unchanged on any mismatch. Named "Verify SQL formatting output" outside its section. |
+| Engine behavior | `textEditor.sqlFormatting.lintOnlyMode` | Lint-only mode (report without editing) | Boolean | False | All | At once | Inspect and report formatting differences, conflicts, and diagnostics without modifying editor text. Named "SQL formatting lint-only mode" outside its section. |
+| Engine behavior | `textEditor.sqlFormatting.confirmRewriteDiff` | Confirm before applying Rewrite rules | Boolean | False | All | At once | Ask for confirmation whenever a format run applies Rewrite-class changes such as WHERE anchors, column qualification, or identifier casing. Named "Confirm SQL formatting Rewrite rules" outside its section. |
+| Engine behavior | `textEditor.sqlFormatting.formatOnSave` | Format on save | Boolean | False | All | At once | Automatically format SQL query documents before saving to disk using the tab's resolved formatting profile. Named "Format SQL on save" outside its section. |
+| Engine behavior | `textEditor.sqlFormatting.formatOnPaste` | Format on paste | Boolean | False | All | At once | Automatically format pasted SQL text in query editors using the tab's resolved formatting profile. Named "Format SQL on paste" outside its section. |
+| Engine behavior | `textEditor.sqlFormatting.formatOnExecute` | Format on execute | Boolean | False | All | At once | Automatically format the active query document before executing it. Named "Format SQL on execute" outside its section. |
+| Engine behavior | `textEditor.sqlFormatting.trimTrailingWhitespace` | Trim trailing whitespace | Boolean | True | All | At once | Remove trailing spaces and tabs from lines when formatting SQL. Named "Trim trailing whitespace when formatting SQL" outside its section. |
+| Engine behavior | `textEditor.sqlFormatting.insertFinalNewline` | Insert final newline | Boolean | True | All | At once | Ensure formatted SQL documents end with a trailing newline. Named "Insert final newline when formatting SQL" outside its section. |
+| Engine behavior | `textEditor.sqlFormatting.lineEndings` | Line endings | One of `preserve` (Preserve), `lf` (LF (\n)), `crlf` (CRLF (\r\n)) | Preserve | All | At once | Preserve the document's existing line endings or normalize formatted output to LF or CRLF. Named "SQL formatting line endings" outside its section. |
+
 ### Query Execution › General
 
 Statement-at-caret execution options shared by SQL Server and BigQuery.
@@ -555,4 +575,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (241 today).
+A patch holds at most one entry per setting (251 today).

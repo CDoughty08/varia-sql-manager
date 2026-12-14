@@ -30,6 +30,8 @@ editor.context, for the query editor
   Toggle &Brackets  ⌘[  ++++
   &Move Commas to Front  ++++
   Mo&ve Commas to End  ++++
+  Format Document  ⌃⇧F  +++-
+  Format &With Profile…  ⌘K F  +++-
   ---
   Comm&and Palette…  ⇧⌘P  ++++
 documentTab.context, for a saved query's tab

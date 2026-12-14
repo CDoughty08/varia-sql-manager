@@ -123,6 +123,7 @@ import { editingContribution } from '../contributions/editing'
 import { BookmarkService } from '../editor/bookmarks'
 import { EditorDialogs } from '../editor/go-to-line'
 import { StatementPreviewService } from '../editor/statement-preview'
+import { SqlFormattingService } from '../services/sql-formatting'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
 import type { SettingsService } from '../settings/SettingsService'
 import { ScriptingService } from '../scripting/ScriptingService'
@@ -283,6 +284,8 @@ export interface Workbench extends Disposable {
   readonly bookmarks: BookmarkService
   /** Ctrl+Shift (⌘⇧) statement-at-caret highlight preview, QueryBar pill state, and execution flash (QOL-06). */
   readonly statementPreview: StatementPreviewService
+  /** Unified SQL Formatter profile resolution, commands, and format-on-save/paste/execute lifecycle (QOL-07d). */
+  readonly sqlFormatting: SqlFormattingService
   /** The query editor's dialogs (Go To Line). */
   readonly editorDialogs: EditorDialogs
   /** Load sample's dialog for a windowed BigQuery result. */
@@ -660,10 +663,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     if (event.type === 'documents.closed') planPreparation.close(event.tabId)
     if (event.type === 'query.started') planPreparation.forgetScope(event.tabId)
   })
+  const sqlFormatting = new SqlFormattingService(api, settings, notifications, { pick: opts => quickInput.pick(opts) }, id => id ? connections.get(id) : undefined)
   const files = new FileService(documents, queries, api, {
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],
     ssisDirty: ssisStudio.dirtyCloseGuard,
     onSsisLaunchFiles: launched => ssisStudio.openLaunchFiles(launched),
+    beforeSave: id => settings.getSnapshot().values['textEditor.sqlFormatting.formatOnSave']
+      ? sqlFormatting.maybeFormatOnSave(documents.editorOf?.(id) ?? documents.boundEditor, documents.get(id))
+      : undefined,
     // The strict workspace keeps target identity and intent, never passwords or runtime transport/session handles.
     hotExit: (final = true, cache) => {
       if (!api.hotExit) return
@@ -1248,6 +1255,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     shellOptions,
     bookmarks,
     statementPreview,
+    sqlFormatting,
     editorDialogs,
     sampleDialog,
     editorStatus,
@@ -1457,6 +1465,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       shellOptions.dispose()
       bookmarks.dispose()
       statementPreview.dispose()
+      sqlFormatting.dispose()
       editorDialogs.dispose()
       sampleDialog.dispose()
       editorStatus.dispose()

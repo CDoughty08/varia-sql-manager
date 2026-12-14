@@ -33,9 +33,9 @@ export function databaseItems(databases: readonly DatabaseInfo[], datasets = fal
 export const noDefaultDataset = '<no default dataset>'
 
 export function queryContribution(
-  { commands, queries, documents, connections, targets, quickInput, events, backend, databaseList, settings, costOptOut, costPrompts, multiExecutePrompts, safetyPrompts, notifications, bigQueryCost, statementPreview }:
+  { commands, queries, documents, connections, targets, quickInput, events, backend, databaseList, settings, costOptOut, costPrompts, multiExecutePrompts, safetyPrompts, notifications, bigQueryCost, statementPreview, sqlFormatting }:
     Pick<Workbench, 'commands' | 'queries' | 'documents' | 'connections' | 'targets' | 'quickInput' | 'events' | 'backend'>
-    & Partial<Pick<Workbench, 'databaseList' | 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'safetyPrompts' | 'notifications' | 'statementPreview'>>
+    & Partial<Pick<Workbench, 'databaseList' | 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'safetyPrompts' | 'notifications' | 'statementPreview' | 'sqlFormatting'>>
     & { readonly bigQueryCost?: Pick<Workbench['bigQueryCost'], 'getSnapshot'> & Partial<Pick<Workbench['bigQueryCost'], 'incompleteWarnings' | 'optOutForTab' | 'tabPrompt' | 'toggleTabPrompt'>> },
   api: Pick<VariaApi, 'databases'> & Partial<Pick<VariaApi, 'bigQueryDryRun' | 'classifySafety' | 'resolveStatement'>>
 ): Disposable {
@@ -97,7 +97,12 @@ export function queryContribution(
             queries.endMultiGate(tab.id, true, signal)
           }).then(() => undefined)
         }
-        if (executesAttached(tab.id)) return queries.execute(tab.id)
+        if (executesAttached(tab.id)) {
+          if (sqlFormatting && settings?.getSnapshot().values['textEditor.sqlFormatting.formatOnExecute']) {
+            return sqlFormatting.maybeFormatOnExecute(documents.boundEditor, tab).then(() => queries.execute(tab.id))
+          }
+          return queries.execute(tab.id)
+        }
         if (connectsFirst(tab.id)) events.emit({ type: 'query.connectRequested', tabId: tab.id })
       }
     }),
