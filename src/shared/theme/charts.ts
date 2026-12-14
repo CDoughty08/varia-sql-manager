@@ -10,6 +10,7 @@ export const chartSeriesColors = [...chartCategorical, 'charts.gray'] as const s
 export type ChartSeriesColor = typeof chartSeriesColors[number]
 /** Status marks a chart may draw over its series (a failed execution on a timeline); never a series' color. */
 export const chartStatusColors = ['charts.red'] as const satisfies readonly ColorKey[]
+export type ChartStatusColor = typeof chartStatusColors[number]
 /** What a chart may sit on: a document, a card in the output panel's colors, a widget, or a metric tile (the states kit's
  *  Tile, whose chart slot takes a sparkline), or a menu (the status bar Memory panel's sparkline). Its end markers are ringed in this color and its stacked bands are parted by
  *  it. */
