@@ -18,7 +18,9 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import ComparePopover from '../src/renderer/src/results/ComparePopover'
 import { CompareService, maxPinnedBaselines } from '../src/renderer/src/results/CompareService'
 import { DerivedJobs } from '../src/renderer/src/results/derived-jobs'
+import { ResultClient, type PortMessageEvent, type WindowLike, type WorkerLike } from '../src/renderer/src/results/ResultClient'
 import { ResultsService } from '../src/renderer/src/results/ResultsService'
+import type { WorkerRequest, WorkerResponse } from '../src/renderer/src/results/worker-protocol'
 import { PinnedBaselinesSection, NerdDetails } from '../src/renderer/src/results/NerdMetrics'
 import { nerdMetrics } from '../src/renderer/src/results/memory-details'
 import { descriptor, fakeResultClient, summaryOf, type FakeHandle } from './fixtures/results'
@@ -717,7 +719,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
         baselines: [{ resultId: 500, label: 'Keep Me', rows: '42 rows', logical: '4 KB', stored: '4 KB', state: 'raw', stateLabel: 'Raw', createdAt: 1797184200000, createdLabel: '12:00' }]
       }))
     })
-    expect(container.querySelector('.memory-baseline-note')?.textContent).toContain('independently of their source tab')
+    expect(container.querySelector('.memory-baseline-note')?.textContent).toBe('A baseline reserves its full size on its own; while its source result is still open, those rows are counted twice.')
     unmount()
     f.compare.dispose()
   })
@@ -763,5 +765,141 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     expect(gateAt).toBeGreaterThan(0)
     expect(requestAt).toBeGreaterThan(gateAt)
     expect(settleAt).toBeGreaterThan(requestAt)
+  })
+
+  it('preserves rolledBackPreview banner on comparisons against a rolled-back baseline or a rolled-back other-tab result (addSet and replaceComparison)', async () => {
+    const f = makeFixture()
+    const [kClean] = f.loadTab('t1', 'q1', [descriptor(1, { columns: [col('Id'), col('Name', 'nvarchar')], name: 'LiveTab' })])
+    const [kRolledOther] = f.loadTab('t2', 'q2', [descriptor(2, { columns: [col('Id'), col('Name', 'nvarchar')], name: 'RolledTab', rolledBackPreview: true })])
+
+    // 1. Cross-tab comparison against a rolled-back other-tab result inherits rolledBackPreview on addSet AND replaceComparison
+    const otherTargets = f.compare.otherTabTargetsOf('t1', kClean)
+    expect(otherTargets).toHaveLength(1)
+    f.compare.open('t1', kClean)
+    f.compare.pick('t1', otherTargets[0].id)
+    await f.compare.run('t1')
+    const crossCompKey = f.results.getSnapshot().t1.comparisons[0].key
+    expect(f.results.getSnapshot().t1.sets.find(entry => entry.key === crossCompKey)?.descriptor.rolledBackPreview).toBe(true)
+
+    // Replace in place (swap sides & toggle Exact) MUST keep rolledBackPreview = true
+    await f.compare.replace('t1', crossCompKey, { swap: true, exact: true })
+    expect(f.results.getSnapshot().t1.sets.find(entry => entry.key === crossCompKey)?.descriptor.rolledBackPreview).toBe(true)
+
+    // 2. Baseline comparison against a rolled-back pinned baseline inherits rolledBackPreview on addSet AND replaceComparison
+    f.pinBaseline.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        descriptor: descriptor(555, {
+          generation: 1,
+          index: 0,
+          name: 'Rolled Baseline',
+          columns: [col('Id'), col('Name', 'nvarchar')],
+          rowsRead: 10,
+          rowsStored: 10,
+          rowsAvailable: 10,
+          bytesStored: 1024,
+          rolledBackPreview: true
+        }),
+        label: 'Rolled Baseline',
+        createdAt: 1797184800000,
+        sourceResultId: 2,
+        baselineUsedBytes: 1024,
+        baselineLimitBytes: 64 * 1024 * 1024
+      }
+    })
+    const pinned = await f.compare.pinBaseline('t2', kRolledOther, 'Rolled Baseline')
+    expect('baseline' in pinned).toBe(true)
+    if (!('baseline' in pinned)) return
+    expect(pinned.baseline.descriptor.rolledBackPreview).toBe(true)
+
+    const baseTarget = f.compare.baselineTargetsOf('t1', kClean).find(t => t.baseline.resultId === pinned.baseline.resultId)!
+    f.compare.open('t1', kClean)
+    f.compare.pick('t1', baseTarget.id)
+    await f.compare.run('t1')
+    const baseCompKey = f.results.getSnapshot().t1.comparisons[1].key
+    expect(f.results.getSnapshot().t1.sets.find(entry => entry.key === baseCompKey)?.descriptor.rolledBackPreview).toBe(true)
+
+    // Replace in place (swap sides) MUST keep rolledBackPreview = true
+    await f.compare.replace('t1', baseCompKey, { swap: true })
+    expect(f.results.getSnapshot().t1.sets.find(entry => entry.key === baseCompKey)?.descriptor.rolledBackPreview).toBe(true)
+
+    // 3. Control: comparing two non-rolled-back results across tabs leaves rolledBackPreview unset
+    f.loadTab('t3', 'q3', [descriptor(3, { columns: [col('Id'), col('Name', 'nvarchar')], name: 'CleanOther', residence: 'memory', rowsAvailable: 2, rowsStored: 2 })])
+    const cleanOtherTarget = f.compare.otherTabTargetsOf('t1', kClean).find(t => t.tabId === 't3')!
+    f.compare.open('t1', kClean)
+    f.compare.pick('t1', cleanOtherTarget.id)
+    await f.compare.run('t1')
+    const cleanCompKey = f.results.getSnapshot().t1.comparisons[2].key
+    expect(f.results.getSnapshot().t1.sets.find(entry => entry.key === cleanCompKey)?.descriptor.rolledBackPreview).toBeFalsy()
+
+    f.compare.dispose()
+  })
+
+  it('forgets the unpinned baseline in ResultClient so trackedResults returns to its earlier value', async () => {
+    const posted: WorkerRequest[] = []
+    const worker: WorkerLike = {
+      postMessage: message => { posted.push(message) },
+      addEventListener: (_type: 'message' | 'error' | 'messageerror', _listener: (event: { data: WorkerResponse }) => void) => {},
+      terminate: () => {}
+    }
+    const winListeners = new Set<(event: PortMessageEvent) => void>()
+    const win: WindowLike = {
+      addEventListener: (_type, listener) => { winListeners.add(listener) },
+      removeEventListener: (_type, listener) => { winListeners.delete(listener) }
+    }
+    const realClient = new ResultClient({
+      api: { openResultsPort: async () => ({ ok: true, value: undefined }) },
+      createWorker: () => worker,
+      window: win,
+      schedule: callback => callback()
+    })
+    const events = new EventBus()
+    const timers = manualTimers()
+    const pinBaseline = vi.fn<VariaApi['pinBaseline']>(async (args) => ({
+      ok: true,
+      value: {
+        descriptor: descriptor(701, { generation: args.generation ?? 1, index: 0, name: args.label ?? 'Tracked Base', columns: [col('Id'), col('Name', 'nvarchar')] }),
+        label: args.label ?? 'Tracked Base',
+        createdAt: 1797184800000,
+        sourceResultId: args.resultId,
+        baselineUsedBytes: 1024,
+        baselineLimitBytes: 64 * 1024 * 1024
+      }
+    }))
+    const unpinBaseline = vi.fn<VariaApi['unpinBaseline']>(async () => ({
+      ok: true,
+      value: { unpinned: true, usedBytes: 0, baselineUsedBytes: 0, baselineLimitBytes: 64 * 1024 * 1024 }
+    }))
+    const api = {
+      copyResults: vi.fn<VariaApi['copyResults']>(),
+      saveResults: vi.fn<VariaApi['saveResults']>(),
+      cancelResultsJob: vi.fn<VariaApi['cancelResultsJob']>(),
+      onResultsJob: vi.fn<VariaApi['onResultsJob']>(() => () => {}),
+      pinBaseline,
+      unpinBaseline,
+      renameBaseline: vi.fn<VariaApi['renameBaseline']>()
+    }
+    const results = new ResultsService({ client: realClient, api, events, frame: callback => callback(), timers: timers.timers, newId: () => crypto.randomUUID() })
+    const compare = new CompareService(results, { jobs: new DerivedJobs({ timers: timers.timers }), api, client: realClient })
+
+    const srcDesc = descriptor(1, { columns: [col('Id'), col('Name', 'nvarchar')], name: 'Source' })
+    results.begin('t1', 'q1')
+    void results.finish('t1', 'q1', { summary: summaryOf([srcDesc]) })
+    const key = results.getSnapshot().t1.sets[0].key
+    const beforeTracked = realClient.trackedResults
+    expect(beforeTracked).toBe(1)
+
+    const pinned = await compare.pinBaseline('t1', key, 'Tracked Base')
+    expect('baseline' in pinned).toBe(true)
+    if (!('baseline' in pinned)) return
+    expect(realClient.trackedResults).toBe(beforeTracked + 1)
+
+    expect(await compare.unpinBaseline(pinned.baseline.resultId)).toBe(true)
+    expect(realClient.trackedResults).toBe(beforeTracked)
+    expect(posted.some(msg => msg.type === 'forget' && msg.generation === 1 && msg.resultIds.includes(701))).toBe(true)
+    expect(posted.some(msg => msg.type === 'close')).toBe(false)
+
+    compare.dispose()
+    realClient.dispose()
   })
 })

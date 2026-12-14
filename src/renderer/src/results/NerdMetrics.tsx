@@ -215,7 +215,7 @@ export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRena
         </li>
       })}
     </ul>
-    <p className="memory-baseline-note">Baselines reserve their size independently of their source tab until that tab re-runs or closes.</p>
+    <p className="memory-baseline-note">A baseline reserves its full size on its own; while its source result is still open, those rows are counted twice.</p>
     <p className={renameError ? 'memory-baseline-error' : 'visually-hidden'} role="status">{renameError ?? ''}</p>
   </div>
 }

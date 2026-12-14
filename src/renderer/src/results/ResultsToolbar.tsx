@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { CommandId } from '../../../shared/commands/catalog'
 import type { ViewSortMode } from '../../../shared/contracts'
 import { focusOutput } from '../contributions/output-focus'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useCommandEnabled } from '../core/useCommand'
 import { observeResize, windows } from '../core/windows'
 import { useMenuTarget } from '../menus/useMenuTarget'
@@ -558,10 +558,9 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const pivotOpen = !!useServiceSnapshot(pivot).tabs[tabId]?.open
   const canCompare = useCommandEnabled('output.compare', toolArgs)
   const canPinBaseline = useCommandEnabled('output.pinBaseline', toolArgs)
-  const compareState = useServiceSnapshot(compare)
-  const compareOpen = !!compareState.pickers[tabId]
-  const pinOpen = compareState.pinPicker?.tabId === tabId
-  const pinnedCount = compareState.baselines.length
+  const compareOpen = useServiceSelector(compare, state => !!state.pickers[tabId])
+  const pinOpen = useServiceSelector(compare, state => state.pinPicker?.tabId === tabId)
+  const pinnedCount = useServiceSelector(compare, state => state.baselines.length)
   // The grid the toolbar's commands act on (the one that last had the focus), while it is drawn transposed: the button is
   // pressed, and Headers beside it names the column that heads the drawn columns.
   const turned = useServiceSnapshot(results.turned)[tabId]

@@ -152,35 +152,85 @@ internal static class ResultWorkBench
         }
 
         // Cross-budget out-of-order compare: packed pinned baseline on the left, shuffled right in another query budget
-        // with 2% of rows changed. Also reports pin latency and store-charge vs managed-heap growth.
+        // with 2% of rows changed. Reports both packed and raw visible (PagePacking.Off) pin latency & store-charge delta
+        // (making the conservative double-charge visible), plus direct and end-to-end results.diff RPC timings.
         if (only is null || only.Any(name => "diff-baseline-shuffled".Contains(name, StringComparison.OrdinalIgnoreCase)))
         {
+            Column[] columns = [Id(), Int("a", 1_000), Text("t", 100_000)];
+
+            // 1. Raw visible source (PagePacking.Off): shows the full raw double-charge cost on pin.
+            var rawStore = new ResultStore(16L << 30, 16L << 30) { Packing = PagePacking.Off };
+            var rawBudget = rawStore.BeginQuery("bench-baseline-raw" + sessions++);
+            var rawSource = Fill(rawStore, rawBudget, 0, rows, row => row, columns);
+            var rawWarmup = rawStore.PinBaseline(rawSource, out _, "Warmup Raw Baseline");
+            rawStore.UnpinBaseline(rawWarmup.ResultId);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            var rawPinSamples = new long[runs];
+            long rawStoreDelta = 0, rawHeapDelta = 0, rawBaseUsed = 0;
+            var rawPageCount = 0;
+            for (var r = 0; r < runs; r++)
+            {
+                var rHeapBefore = GC.GetTotalMemory(forceFullCollection: false);
+                var rStoreBefore = rawStore.UsedBytes;
+                var rStarted = Stopwatch.GetTimestamp();
+                var rawBase = rawStore.PinBaseline(rawSource, out _, "Bench Raw Baseline");
+                rawPinSamples[r] = Stopwatch.GetTimestamp() - rStarted;
+                rawStoreDelta = rawStore.UsedBytes - rStoreBefore;
+                rawHeapDelta = Math.Max(0L, GC.GetTotalMemory(forceFullCollection: false) - rHeapBefore);
+                rawBaseUsed = rawStore.BaselineUsedBytes;
+                rawPageCount = rawBase.SealedSnapshot().Length;
+                rawStore.UnpinBaseline(rawBase.ResultId);
+            }
+            Array.Sort(rawPinSamples);
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                id = "pin-baseline-raw",
+                detail = $"{count} raw visible rows ({rawPageCount} pages) pinned as baseline",
+                rows,
+                pages = rawPageCount,
+                pinMs = Ms(rawPinSamples[rawPinSamples.Length / 2]),
+                sourceBytesStored = rawSource.BytesStored,
+                storeChargeDeltaBytes = rawStoreDelta,
+                baselineUsedBytes = rawBaseUsed,
+                managedHeapDeltaBytes = rawHeapDelta
+            }));
+            rawStore.Release([rawSource.ResultId]);
+
+            // 2. Packed source (PagePacking.EveryComplete): median pin timing + baseline kept for shuffled diff.
             var packedStore = new ResultStore(16L << 30, 16L << 30) { Packing = PagePacking.EveryComplete };
             var srcBudget = packedStore.BeginQuery("bench-baseline-src" + sessions++);
-            Column[] columns = [Id(), Int("a", 1_000), Text("t", 100_000)];
             var source = Fill(packedStore, srcBudget, 0, rows, row => row, columns);
 
-            // Warm up PinBaseline/UnpinBaseline so the timed measurement excludes cold first-call JIT noise.
             var warmup = packedStore.PinBaseline(source, out _, "Warmup Baseline");
             packedStore.UnpinBaseline(warmup.ResultId);
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
-            var heapBefore = GC.GetTotalMemory(forceFullCollection: false);
-            var storeBefore = packedStore.UsedBytes;
-            var pinStarted = Stopwatch.GetTimestamp();
-            var baseline = packedStore.PinBaseline(source, out _, "Bench Baseline");
-            var pinTicks = Stopwatch.GetTimestamp() - pinStarted;
-            var storeDelta = packedStore.UsedBytes - storeBefore;
-            var heapDelta = Math.Max(0L, GC.GetTotalMemory(forceFullCollection: false) - heapBefore);
-            var leftPages = baseline.SealedSnapshot();
+            var packedPinSamples = new long[runs];
+            long storeDelta = 0, heapDelta = 0;
+            ResultSetBuffer? baseline = null;
+            for (var r = 0; r < runs; r++)
+            {
+                if (baseline is not null) packedStore.UnpinBaseline(baseline.ResultId);
+                var heapBefore = GC.GetTotalMemory(forceFullCollection: false);
+                var storeBefore = packedStore.UsedBytes;
+                var pinStarted = Stopwatch.GetTimestamp();
+                baseline = packedStore.PinBaseline(source, out _, "Bench Baseline");
+                packedPinSamples[r] = Stopwatch.GetTimestamp() - pinStarted;
+                storeDelta = packedStore.UsedBytes - storeBefore;
+                heapDelta = Math.Max(0L, GC.GetTotalMemory(forceFullCollection: false) - heapBefore);
+            }
+            Array.Sort(packedPinSamples);
+            var leftPages = baseline!.SealedSnapshot();
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 id = "pin-baseline",
                 detail = $"{count} packed rows ({leftPages.Length} pages) pinned as baseline",
                 rows,
                 pages = leftPages.Length,
-                pinMs = Ms(pinTicks),
+                pinMs = Ms(packedPinSamples[packedPinSamples.Length / 2]),
                 sourceBytesStored = source.BytesStored,
                 storeChargeDeltaBytes = storeDelta,
                 baselineUsedBytes = packedStore.BaselineUsedBytes,
@@ -246,6 +296,45 @@ internal static class ResultWorkBench
                 baselineStillPacked = lastStillPacked,
                 baselineBudgetDeltaBytes = lastBaseDelta
             }));
+
+            // 3. End-to-end results.diff RPC path through SqlService (exercises DiffWritten's owner reservation,
+            // WorkSteps, DiffIndex.Builder, and refusal mapping).
+            using var diffService = new SqlService(packedStore);
+            var rpcArgs = JsonSerializer.SerializeToElement(new { left = baseline.ResultId, right = right.ResultId, context = 0, layout = "entry" }, HostChecks.Json);
+            long rpcUnpacks = 0;
+            bool rpcStillPacked = false;
+            long rpcBaseDelta = 0;
+            long rpcChanged = 0;
+            Case("diff-baseline-shuffled-rpc", $"{count} packed baseline rows vs {count} shuffled rows via results.diff RPC (owner reservation + index)", () =>
+            {
+                var unpacksBefore = packedStore.PackingSnapshot().PagesUnpacked;
+                var started = Stopwatch.GetTimestamp();
+                var rpcResult = (ResultsDiffResult)diffService.DispatchAsync("results.diff", rpcArgs, HostChecks.Json).GetAwaiter().GetResult()!;
+                var total = Stopwatch.GetTimestamp() - started;
+                rpcUnpacks = packedStore.PackingSnapshot().PagesUnpacked - unpacksBefore;
+                rpcStillPacked = baseline.HasPacked;
+                rpcBaseDelta = packedStore.BaselineUsedBytes - baseUsedBefore;
+                rpcChanged = rpcResult.Changed;
+                packedStore.Release(rpcResult.Descriptor.ResultId);
+                return new()
+                {
+                    ["total"] = total,
+                    ["unpacks"] = rpcUnpacks * Stopwatch.Frequency / 1000,
+                    ["pages"] = (leftPages.Length + rightPages.Length) * Stopwatch.Frequency / 1000
+                };
+            });
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                id = "diff-baseline-shuffled-rpc-meta",
+                leftPages = leftPages.Length,
+                rightPages = rightPages.Length,
+                lastUnpacks = rpcUnpacks,
+                unpacksPerPage = Math.Round((double)rpcUnpacks / Math.Max(1, leftPages.Length + rightPages.Length), 2),
+                changed = rpcChanged,
+                baselineStillPacked = rpcStillPacked,
+                baselineBudgetDeltaBytes = rpcBaseDelta
+            }));
+
             packedStore.UnpinBaseline(baseline.ResultId);
             packedStore.Release([source.ResultId, right.ResultId]);
         }

@@ -89,7 +89,8 @@ internal static partial class DiffChecks
         foreach (var id in ids.Skip(1)) Call<ResultsUnpinBaselineResult>("results.unpinBaseline", new { resultId = id, generation = 1 });
         check(store.BaselineCount == 0 && store.BaselineUsedBytes == 0, $"unpinning all baselines returns BaselineUsedBytes to 0: {store.BaselineUsedBytes}");
 
-        // 25% GlobalBytes cap: pinning a result whose charge exceeds 25% of GlobalBytes fails with TOO_LARGE and leaks 0 bytes.
+        // 25% GlobalBytes cap: pinning a result whose charge exceeds 25% of GlobalBytes fails with TOO_LARGE,
+        // names the 25% baseline memory limit, and leaks 0 bytes.
         var smallStore = new ResultStore(4L << 20, 2L << 20) { Packing = PagePacking.Off, SealBytes = 64 * 1024 };
         using var smallSvc = new SqlService(smallStore);
         var sb = smallStore.BeginQuery("cap-check");
@@ -98,10 +99,52 @@ internal static partial class DiffChecks
         var bigSet = Fill(smallStore, sb, 0, bigRows);
         var usedBefore = smallStore.UsedBytes;
         string? capCode = null;
+        string? capMessage = null;
         try { smallSvc.DispatchAsync("results.pinBaseline", JsonSerializer.SerializeToElement(new { resultId = bigSet.ResultId, generation = 1 }, HostChecks.Json), HostChecks.Json).GetAwaiter().GetResult(); }
-        catch (RequestException error) { capCode = error.Code; }
-        check(capCode == "TOO_LARGE" && smallStore.BaselineCount == 0 && smallStore.BaselineUsedBytes == 0 && smallStore.UsedBytes == usedBefore,
-            $"baseline exceeding 25% GlobalBytes fails with TOO_LARGE and leaks 0 bytes: code={capCode} baseUsed={smallStore.BaselineUsedBytes} delta={smallStore.UsedBytes - usedBefore}");
+        catch (RequestException error) { capCode = error.Code; capMessage = error.Message; }
+        check(capCode == "TOO_LARGE" && capMessage is not null && capMessage.Contains("baseline memory limit (25%", StringComparison.Ordinal)
+            && smallStore.BaselineCount == 0 && smallStore.BaselineUsedBytes == 0 && smallStore.UsedBytes == usedBefore,
+            $"single baseline exceeding 25% GlobalBytes blames 25% baseline limit and leaks 0 bytes: code={capCode} msg={capMessage} baseUsed={smallStore.BaselineUsedBytes} delta={smallStore.UsedBytes - usedBefore}");
+
+        // Combined baselines exceeding 25% GlobalBytes also blame the 25% baseline memory limit.
+        smallStore.Release(bigSet.ResultId);
+        var sb2 = smallStore.BeginQuery("cap-check-combined");
+        var medRows = Enumerable.Range(0, 600).Select(i => new string?[] { i.ToString(CultureInfo.InvariantCulture), new string('b', 1024), "1.00" }).ToArray();
+        var medSet = Fill(smallStore, sb2, 0, medRows);
+        var firstBase = (ResultsPinBaselineResult)smallSvc.DispatchAsync("results.pinBaseline", JsonSerializer.SerializeToElement(new { resultId = medSet.ResultId, generation = 1, label = "First Med" }, HostChecks.Json), HostChecks.Json).GetAwaiter().GetResult()!;
+        var usedAfterFirst = smallStore.UsedBytes;
+        string? combinedCode = null;
+        string? combinedMessage = null;
+        try { smallSvc.DispatchAsync("results.pinBaseline", JsonSerializer.SerializeToElement(new { resultId = medSet.ResultId, generation = 1, label = "Second Med" }, HostChecks.Json), HostChecks.Json).GetAwaiter().GetResult(); }
+        catch (RequestException error) { combinedCode = error.Code; combinedMessage = error.Message; }
+        check(combinedCode == "TOO_LARGE" && combinedMessage is not null && combinedMessage.Contains("baseline memory limit (25%", StringComparison.Ordinal)
+            && smallStore.BaselineCount == 1 && smallStore.UsedBytes == usedAfterFirst,
+            $"combined baselines exceeding 25% GlobalBytes blame 25% baseline limit and leak 0 bytes: code={combinedCode} msg={combinedMessage} delta={smallStore.UsedBytes - usedAfterFirst}");
+        smallStore.UnpinBaseline(firstBase.Descriptor.ResultId);
+        smallStore.Release(medSet.ResultId);
+
+        // Global budget refusal with 0 baselines pinned: pinning a result well under the 25% baseline cap MUST NOT blame the 25% baseline limit!
+        var globalStore = new ResultStore(4L << 20, 2L << 20) { Packing = PagePacking.Off, SealBytes = 64 * 1024 };
+        using var globalSvc = new SqlService(globalStore);
+        var g1 = globalStore.BeginQuery("global-fill-1");
+        var g2 = globalStore.BeginQuery("global-fill-2");
+        var g3 = globalStore.BeginQuery("global-pin-src");
+        var fillRows = Enumerable.Range(0, 1500).Select(i => new string?[] { i.ToString(CultureInfo.InvariantCulture), new string('c', 1024), "1.00" }).ToArray();
+        Fill(globalStore, g1, 0, fillRows);
+        Fill(globalStore, g2, 0, fillRows);
+        // ~600 KiB source is well below the 1 MiB (25%) baseline cap, while globalStore has ~3.6 MiB / 4 MiB used so pinning exceeds GlobalBytes.
+        var pinSrc = Fill(globalStore, g3, 0, medRows);
+        var globalUsedBefore = globalStore.UsedBytes;
+        string? globalCode = null;
+        string? globalMessage = null;
+        try { globalSvc.DispatchAsync("results.pinBaseline", JsonSerializer.SerializeToElement(new { resultId = pinSrc.ResultId, generation = 1, label = "Global Full" }, HostChecks.Json), HostChecks.Json).GetAwaiter().GetResult(); }
+        catch (RequestException error) { globalCode = error.Code; globalMessage = error.Message; }
+        check(globalCode == "TOO_LARGE" && globalMessage is not null
+            && !globalMessage.Contains("baseline memory limit", StringComparison.OrdinalIgnoreCase)
+            && !globalMessage.Contains("25%", StringComparison.Ordinal)
+            && globalMessage.Contains("Close other results", StringComparison.Ordinal)
+            && globalStore.BaselineCount == 0 && globalStore.BaselineUsedBytes == 0 && globalStore.UsedBytes == globalUsedBefore,
+            $"pin refusal from full global budget uses global-budget wording (not 25% baseline limit) and leaks 0 bytes: code={globalCode} msg={globalMessage} used={globalStore.UsedBytes}/{globalStore.GlobalBytes}");
     }
 
     private static void BaselinePackedCloning(Action<bool, string> check)

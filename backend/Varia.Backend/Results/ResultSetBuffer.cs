@@ -235,11 +235,15 @@ internal sealed class ResultSetBuffer
                 snap[i] = (p.FirstRow, p.Rows, p.Length, form, p.Lengths, p.KeptRaw);
             }
         }
-        if (!store.TryReserve(baselineQueryBudget, totalCharge, checkSystem: true, out var reason, out _))
+        if (!store.TryReserve(baselineQueryBudget, totalCharge, checkSystem: true, out var reason, out var refusedBytes))
         {
+            var hitBaselineCap = reason == TruncationReason.QueryBudget
+                || (reason == TruncationReason.GlobalBudget && (refusedBytes == store.BaselineBytes || store.BaselineUsedBytes + totalCharge > store.BaselineBytes));
             throw new RequestException("TOO_LARGE", reason == TruncationReason.SystemMemory
                 ? SqlService.LowMemory
-                : "Pinning this baseline exceeds the baseline memory limit (25% of result memory). Unpin a baseline or close other results and try again.");
+                : hitBaselineCap
+                    ? "Pinning this baseline exceeds the baseline memory limit (25% of result memory). Unpin a baseline or close other results and try again."
+                    : "There is not enough result memory to pin this baseline. Close other results and try again.");
         }
         try
         {

@@ -263,7 +263,7 @@ interface Running {
 
 type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'replaceComparison' | 'discard' | 'notify' | 'focusEntry' | 'operations' | 'sortOf' | 'setKindFilter' | 'comparing'> & Partial<Pick<ResultsService, 'diffControls' | 'columnLayout' | 'setBaselineChecker' | 'refreshComparing'>>
 type BaselineApi = Pick<VariaApi, 'pinBaseline' | 'unpinBaseline' | 'renameBaseline'>
-type BaselineClient = Pick<ResultClient, 'open' | 'onGeneration'>
+type BaselineClient = Pick<ResultClient, 'open' | 'onGeneration'> & Partial<Pick<ResultClient, 'forget'>>
 /** A move between a comparison's differences: its entry and details, its mounted grid, the handle the grid shows, and the
  *  signal a newer move aborts. */
 interface DiffTarget { readonly entry: ResultSetEntry; readonly grid: DiffGridControls; readonly handle: ResultHandle; readonly info: CompareInfo; readonly abort: AbortController }
@@ -563,6 +563,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       this.results.refreshComparing?.()
       this.sync()
     }
+    this.client?.forget?.([{ generation: gen, resultId }])
     return { unpinned: res.value.unpinned }
   }
 
@@ -1646,7 +1647,8 @@ function otherTabToSide(tabId: string, tabName: string, entry: ResultSetEntry): 
 }
 function toExternalRef(side: CompareSide, name: string): SourceRef | undefined {
   if (!side.external) return undefined
-  return { key: side.id, set: setKey(side.entry.descriptor), number: side.entry.number, name, external: side.external }
+  const rolledBackPreview = !!(side.entry.descriptor.rolledBackPreview || side.entry.handle.getSnapshot().rolledBackPreview)
+  return { key: side.id, set: setKey(side.entry.descriptor), number: side.entry.number, name, external: side.external, ...rolledBackPreview ? { rolledBackPreview: true } : {} }
 }
 
 /** The entry of a run under its key while it holds its rows (not closed, released or lost). */

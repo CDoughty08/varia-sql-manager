@@ -345,9 +345,9 @@ with " (exact text)" after them when Exact text is on.
   memory first). Baselines survive tab re-execution and tab close, and clear automatically if the SQL backend restarts.
   Both the Compare popover (**Pinned Baselines**) and the status bar's **Memory** popover (**Pinned baselines**, listed
   independently of the largest-results list) offer inline **Rename** and **Unpin / Release** (plus **Release all** in
-  Memory). Pinning shares immutable page payloads copy-on-write so pinning is fast, while conservatively reserving the
-  baseline's full stored size against both the 25% baseline limit and overall result memory independently of its source
-  tab until that tab re-runs or closes.
+  Memory). Pinning shares immutable page payloads copy-on-write so pinning is fast. A baseline reserves its full size on
+  its own against both the 25% baseline limit and overall result memory until unpinned (or the backend restarts); while
+  its source result is still open, those rows are counted twice.
 - First pick: your last choice on that result in this tab (partner and direction), else the nearest earlier result in the
   tab (which **Compare with Previous Result** compares at once), else the first matching pinned baseline or other-tab
   result. Exact text keeps your last explicit choice in the tab; otherwise cross-engine pairs (SQL Server paired with

@@ -1700,10 +1700,10 @@ a limit of four comparisons and Pivot builds (`DerivedJobs`). The renderer retri
   resultId, label? }` clones a complete in-memory `rows` result (`ResultSetBuffer.CloneForBaseline` under `Pin()`) into a
   dedicated bounded `BaselineBudget` (at most 8 pinned baselines, capped at 25% of global result memory; `TOO_LARGE` when
   exceeded, `REMOTE_RESULT` on windowed BigQuery results). Cloned baselines own distinct `StoredPage` wrappers over immutable
-  page payloads (copy-on-write sharing, so managed heap growth on pin is O(pages)), while conservatively reserving the
-  baseline's full stored charge upfront against both `BaselineBudget` and the global result budget (and accounting its pages
-  in `ResultMemoryDetail` and packing totals) until the source tab re-runs or closes; this guarantees independent packing,
-  unpacking, and releasing never cause an unbudgeted overrun. Every pinned baseline is reported in
+  page payloads (copy-on-write sharing, so managed heap growth on pin is O(pages)). A baseline reserves its full stored
+  size on its own against both `BaselineBudget` and the global result budget (and accounts its pages in
+  `ResultMemoryDetail` and packing totals) until unpinned or the backend restarts; while its source result is still open,
+  those rows are counted twice, guaranteeing independent packing, unpacking, and releasing never cause an unbudgeted overrun. Every pinned baseline is reported in
   `ResultMemoryDetail.baselines` independently of `largest` and cleared automatically on backend restart.
 - **Match modes.** `match` is `{ mode: 'auto' }` (absent: auto), `{ mode: 'position' }`, `{ mode: 'rows' }` or
   `{ mode: 'columns', columns }` with 1 to 16 distinct pair indexes, each below the pair count (`limits.diff.maxKeyColumns`;

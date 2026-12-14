@@ -144,7 +144,7 @@ export type ViewKind = 'table' | 'pivot' | 'comparison'
 export type ExternalSourceRef =
   | { readonly kind: 'baseline'; readonly resultId: number }
   | { readonly kind: 'otherTab'; readonly tabId: string; readonly key: EntryKey }
-export interface SourceRef { readonly key: EntryKey; readonly set: string; readonly number: number; readonly name: string; readonly ordinal?: number; readonly external?: ExternalSourceRef }
+export interface SourceRef { readonly key: EntryKey; readonly set: string; readonly number: number; readonly name: string; readonly ordinal?: number; readonly external?: ExternalSourceRef; readonly rolledBackPreview?: boolean }
 /**
  * What a Pivot was built from, recorded when its build publishes and kept with its slot: the recipe (row columns, column
  * group, values, in the Table's columns), the Table's resolved filters the build applied (none when it read the stored
@@ -3045,6 +3045,24 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
 
   /** A save's outcome: announced, and shown in the toolbar until the next run or save, or for a few seconds. */
   /** Shows `text` in the tab's results toolbar for a few seconds and reads it out. */
+  /** Optional external baseline liveness check (registered by CompareService) so `comparing.inputsOpen` stays accurate for pinned-baseline diffs. */
+  private hasBaseline?: (resultId: number, set: string) => boolean
+  setBaselineChecker(check: (resultId: number, set: string) => boolean): void {
+    this.hasBaseline = check
+    this.updateComparing()
+  }
+  refreshComparing(): void { this.updateComparing() }
+
+  private externalRolledBack(ext: SourceRef | undefined): boolean {
+    if (!ext) return false
+    if (ext.rolledBackPreview) return true
+    if (ext.external?.kind === 'otherTab') {
+      const other = this.runs.get(ext.external.tabId)?.entries.get(ext.external.key)
+      return !!(other?.descriptor.rolledBackPreview || other?.handle.getSnapshot().rolledBackPreview)
+    }
+    return false
+  }
+
   /** Adds a result Varia made from the run's own after the run ended, named `label`, into the slot its kind takes: a pivot
    *  (results.pivot) as its source group's Pivot, directly under the Table; a diff (results.diff) as a comparison, after the
    *  groups. It is released with the run's others, and its rows are not counted among those the query read. `sources` are
@@ -3056,15 +3074,6 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    *  entry key, as the slot's next revision, and only then is the old result released (`replaceSet`). Nothing is freed
    *  early to make room, so the backend held both while the new one was built.
    *
-  /** Optional external baseline liveness check (registered by CompareService) so `comparing.inputsOpen` stays accurate for pinned-baseline diffs. */
-  private hasBaseline?: (resultId: number, set: string) => boolean
-  setBaselineChecker(check: (resultId: number, set: string) => boolean): void {
-    this.hasBaseline = check
-    this.updateComparing()
-  }
-  refreshComparing(): void { this.updateComparing() }
-
-  /**
    *  Returns its entry's key, or undefined when the run is gone, still running, lacks a source, has its most sets, is
    *  drawn bare, or the result is a pivot of anything but a group's Table of rows; the result is then released, since
    *  nothing else would close it. */
@@ -3077,7 +3086,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const hasLocal = sources.length === 0 || sources.some((source, at) => !o.externalSources?.[at] && run.setKeys.has(source))
     if (!hasLocal || sources.some((source, at) => !o.externalSources?.[at] && !run.setKeys.has(source))) return refuse()
     const localEntries = sources.map((source, at) => o.externalSources?.[at] ? undefined : run.entries.get(run.setKeys.get(source)!))
-    const rolledBack = descriptor.rolledBackPreview || localEntries.some(source => source?.descriptor.rolledBackPreview || source?.handle.getSnapshot().rolledBackPreview)
+    const rolledBack = descriptor.rolledBackPreview
+      || localEntries.some(source => source?.descriptor.rolledBackPreview || source?.handle.getSnapshot().rolledBackPreview)
+      || (o.externalSources?.some(ext => this.externalRolledBack(ext)) ?? false)
     const effectiveDescriptor: ResultDescriptor = rolledBack && !descriptor.rolledBackPreview ? { ...descriptor, rolledBackPreview: true } : descriptor
     const view: ViewKind = effectiveDescriptor.kind === 'pivot' ? 'pivot' : 'comparison'
     const firstLocal = localEntries[0]
@@ -3241,7 +3252,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (!run || !old || run.status === 'running' || run.status === 'closed' || run.setKeys.has(setKey(descriptor)) || run.slots.get(key)?.view !== 'comparison'
       || sources.length !== 2 || !hasLocal || sources.some((source, at) => !o.externalSources?.[at] && !run.setKeys.has(source))) return refuse()
     const localEntries = sources.map((source, at) => o.externalSources?.[at] ? undefined : run.entries.get(run.setKeys.get(source)!))
-    const rolledBack = descriptor.rolledBackPreview || localEntries.some(from => from?.descriptor.rolledBackPreview || from?.handle.getSnapshot().rolledBackPreview)
+    const rolledBack = descriptor.rolledBackPreview
+      || localEntries.some(from => from?.descriptor.rolledBackPreview || from?.handle.getSnapshot().rolledBackPreview)
+      || (o.externalSources?.some(ext => this.externalRolledBack(ext)) ?? false)
     const effectiveDescriptor: ResultDescriptor = rolledBack && !descriptor.rolledBackPreview ? { ...descriptor, rolledBackPreview: true } : descriptor
     const refs = sources.map((source, at): SourceRef => {
       const ext = o.externalSources?.[at]

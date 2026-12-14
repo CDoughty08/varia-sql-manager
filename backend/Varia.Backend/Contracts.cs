@@ -351,7 +351,7 @@ internal sealed record ResultsFindRowsResult(long[] Positions, int[] Marks, bool
 /// <summary>results.diff: compares two complete results (same query, cross-tab, or against a pinned baseline; Left the
 /// earlier, Right the later) and stores the unified diff as a new derived result of the owning query budget (UnifiedDiff).
 /// Owner names which of Left or Right owns the comparison (charging its query budget, never BaselineBudget); absent defaults
-/// to the non-baseline side (or Left when neither is a baseline). Context is how many unchanged rows show around each change
+/// to the non-baseline side (or Right when neither is a baseline). Context is how many unchanged rows show around each change
 /// (-1: all); Exact compares text character for character instead of by collation. Layout is "unified" (absent: two rows a
 /// change) or "entry" (one row an entry, its old values in previous-value columns; at most UnifiedDiff.MaxEntryPairs pairs).
 /// Replaces names a comparison of the same two results (either order) that this one replaces: while it is written the
