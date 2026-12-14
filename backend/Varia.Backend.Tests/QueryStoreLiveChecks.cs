@@ -150,6 +150,33 @@ internal static class QueryStoreLiveChecks
         check(foundProbe, "located usp_QsRegressProbe query_id in Query Store for pooled StdDev check: " + (probeIdRun.Error ?? probeIdRun.Scalar ?? "<null>"));
         if (foundProbe)
         {
+            // Independent single-row DMV oracle: assert a single (interval, plan) row's raw stdev_duration * 0.001 directly
+            // (no pooled formula in the oracle) alongside the multi-row pooled StdDev check.
+            var singleRowStdevRun = await Sql(
+                $"SELECT TOP (1) rs.runtime_stats_interval_id, rs.plan_id, CONVERT(float, rs.stdev_duration) * 0.001 "
+                + $"FROM sys.query_store_plan AS p JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id "
+                + $"WHERE p.query_id = {probeQueryId} AND rs.execution_type = 0 "
+                + $"AND NOT EXISTS (SELECT 1 FROM sys.query_store_runtime_stats AS rs2 WHERE rs2.plan_id = rs.plan_id "
+                + $"AND rs2.runtime_stats_interval_id = rs.runtime_stats_interval_id AND rs2.runtime_stats_id <> rs.runtime_stats_id) "
+                + $"ORDER BY rs.count_executions DESC, rs.runtime_stats_interval_id DESC;",
+                db);
+            var stdevDetail = await client.Query(new QueryStoreQueryArgs(info.Id, Guid.NewGuid().ToString(), db, "detail",
+                Window: "1h", Metric: "duration", Statistic: "stdev", QueryId: probeQueryId));
+            var hasSingleOracle = singleRowStdevRun.Error is null && singleRowStdevRun.Sets.Count > 0 && singleRowStdevRun.Sets[0].Count > 0;
+            if (hasSingleOracle)
+            {
+                var oracleIntervalId = long.Parse(singleRowStdevRun.Sets[0][0][0]!, CultureInfo.InvariantCulture);
+                var oraclePlanId = long.Parse(singleRowStdevRun.Sets[0][0][1]!, CultureInfo.InvariantCulture);
+                var oracleRawStdevMs = double.Parse(singleRowStdevRun.Sets[0][0][2]!, CultureInfo.InvariantCulture);
+                var intervalPoint = stdevDetail.Detail?.Intervals.FirstOrDefault(pt => pt.IntervalId == oracleIntervalId && pt.PlanId == oraclePlanId);
+                check(stdevDetail.Error is null && intervalPoint is not null && Math.Abs(intervalPoint.MetricValue - oracleRawStdevMs) <= 0.05,
+                    $"queryStore.query(detail, statistic=stdev) matches raw single-row sys.query_store_runtime_stats.stdev_duration directly (got={intervalPoint?.MetricValue:F4} ms, rawDmv={oracleRawStdevMs:F4} ms, err={stdevDetail.Error?.Message})");
+            }
+            else
+            {
+                check(false, "expected at least one single-execution-type (interval, plan) row in sys.query_store_runtime_stats for raw stdev_duration oracle: " + singleRowStdevRun.Error);
+            }
+
             var directStdevRun = await Sql(
                 $"SELECT CASE WHEN SUM(CONVERT(float, rs.count_executions)) > 0 "
                 + $"THEN SQRT(SUM(SQUARE(CONVERT(float, rs.stdev_duration)) * CONVERT(float, rs.count_executions)) / SUM(CONVERT(float, rs.count_executions))) * 0.001 "
@@ -161,7 +188,7 @@ internal static class QueryStoreLiveChecks
                 View: "tracked", Window: "1h", Metric: "duration", Statistic: "stdev", QueryId: probeQueryId));
             var stdevRow = stdevQuery.Rows?.FirstOrDefault();
             check(stdevQuery.Error is null && stdevRow is not null && Math.Abs(stdevRow.MetricValue - expectedStdev) <= 0.05,
-                $"queryStore.query(statistic=stdev) matches pooled StdDev from sys.query_store_runtime_stats (got={stdevRow?.MetricValue:F4} ms, expected={expectedStdev:F4} ms, err={stdevQuery.Error?.Message})");
+                $"queryStore.query(ranked, statistic=stdev) matches pooled StdDev from sys.query_store_runtime_stats (got={stdevRow?.MetricValue:F4} ms, expected={expectedStdev:F4} ms, err={stdevQuery.Error?.Message})");
         }
 
         // 5. Wait Time check with >= 2 wait categories asserting executions and avg == total / executions directly against DMVs (SQL 2017+).

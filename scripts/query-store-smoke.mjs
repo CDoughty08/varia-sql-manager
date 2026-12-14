@@ -2,13 +2,14 @@
 // Connects in workbench fake-backend mode, expands Databases -> AppData -> Query Store in Object Explorer,
 // verifies its status badge and 5 sub-items, opens the dashboard from Object Explorer, verifies toolbar/grid/plan actions,
 // confirms changing the time window sends 1 ranked + 1 detail call (no duplicate detail request), previews T-SQL in the
-// Script drawer, closes the tab, and reopens the dashboard from the Command Palette (F1).
+// Script drawer, opens Compare Plans… end-to-end and verifies both sides prepare cleanly before closing, closes the
+// dashboard tab, and reopens it from the Command Palette (F1).
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { expandExplorerPath, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { backendReady, closeDocumentButton, connectDialogWindow, documentTabs, quickInputBox, quickInputRows, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, closeDocumentButton, connectDialogWindow, documentTabs, planCanvas, quickInputBox, quickInputRows, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'query-store-profile-'))
@@ -88,7 +89,29 @@ try {
   await planActions.getByRole('button', { name: 'Script', exact: true }).click()
   await expect.poll(async () => (await calls('actions.script')).length).toBeGreaterThanOrEqual(1)
 
-  // 5. Close tab and reopen Query Store Dashboard from the Command Palette (F1).
+  // 5. Compare Plans… opens native Pixi Plan Comparison tab, prepares both sides without "Input unavailable", and closes cleanly.
+  await planActions.getByRole('button', { name: 'Compare Plans…', exact: true }).click()
+  const cmpTab = documentTabs(page).getByRole('tab', { name: 'Compare Plans · #107 vs #112', exact: true })
+  await expect(cmpTab).toBeVisible()
+  await expect(cmpTab).toHaveAttribute('aria-selected', 'true')
+  const comparison = page.getByRole('region', { name: 'Plan comparison', exact: true })
+  await expect(comparison).toBeVisible()
+  await expect(comparison.getByRole('combobox', { name: 'Left comparison input', exact: true })).toHaveValue('initial:0')
+  await expect(comparison.getByRole('combobox', { name: 'Right comparison input', exact: true })).toHaveValue('initial:1')
+  await expect(comparison).not.toContainText('Input unavailable')
+  await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
+  const leftView = comparison.getByRole('region', { name: 'Left plan view', exact: true })
+  const rightView = comparison.getByRole('region', { name: 'Right plan view', exact: true })
+  await expect(leftView).toBeVisible()
+  await expect(rightView).toBeVisible()
+  await expect(planCanvas(leftView).locator('canvas')).toHaveCount(1)
+  await expect(planCanvas(rightView).locator('canvas')).toHaveCount(1)
+  await expect(comparison.getByRole('alert')).toHaveCount(0)
+  await closeDocumentButton(page, 'Compare Plans · #107 vs #112').click()
+  await expect(cmpTab).toHaveCount(0)
+  await expect(qsTab).toHaveAttribute('aria-selected', 'true')
+
+  // 6. Close tab and reopen Query Store Dashboard from the Command Palette (F1).
   await closeDocumentButton(page, 'Query Store · AppData').click()
   await expect(qsTab).toHaveCount(0)
 

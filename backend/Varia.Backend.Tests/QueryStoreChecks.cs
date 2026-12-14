@@ -251,10 +251,15 @@ static class QueryStoreChecks
             && detailWaitSql.Contains("MAX(w.total_wait_ms) / CONVERT(float, MAX(w.wait_execs))", StringComparison.Ordinal),
             "DetailSql caps plans at TOP (101), distinct intervals at TOP (101), and aligns wait_plan/wait_int denominators over WaitWindowPredicate");
 
-        // - Regressed 60-minute interval disjoint overlap simulation across ALL 60 minutes of the hour under SQL Server's DEFAULT 30-day retention!
-        check(regressedDurationSql.Contains("rsi.start_time <= @end_utc AND rsi.end_time > @recent_start_utc", StringComparison.Ordinal)
-            && regressedDurationSql.Contains("rsi.start_time < @recent_start_utc AND rsi.end_time > @hist_start_utc AND rsi.end_time <= @recent_start_utc", StringComparison.Ordinal),
-            "RegressedSql uses strictly disjoint overlap predicates for recent vs completed baseline history");
+        // - Regressed interval disjoint overlap simulation across ALL 60 minutes (60m intervals) and ALL 1,440 minutes
+        //   (INTERVAL_LENGTH_MINUTES = 1440) under SQL Server's DEFAULT 30-day retention!
+        check(regressedDurationSql.Contains("sys.database_query_store_options", StringComparison.Ordinal)
+            && regressedDurationSql.Contains("2 * CONVERT(int, o.interval_length_minutes)", StringComparison.Ordinal)
+            && regressedDurationSql.Contains("rsi.start_time <= @end_utc AND rsi.end_time > @recent_start_utc", StringComparison.Ordinal)
+            && regressedDurationSql.Contains("rsi.start_time < @recent_start_utc AND rsi.end_time > @eff_hist_start_utc AND rsi.end_time <= @recent_start_utc", StringComparison.Ordinal)
+            && regressedWaitAvgSql.Contains("sys.database_query_store_options", StringComparison.Ordinal)
+            && regressedWaitAvgSql.Contains("rsi.start_time <= @end_utc AND rsi.end_time > @eff_hist_start_utc", StringComparison.Ordinal),
+            "RegressedSql widens baseline history via sys.database_query_store_options (2 * interval_length_minutes) and uses strictly disjoint overlap predicates");
         var anchorHour = new DateTimeOffset(2026, 12, 13, 13, 0, 0, TimeSpan.Zero);
         // Simulate a default 30-day retention store (STALE_QUERY_THRESHOLD_DAYS = 30) so 5m, 15m, 1h, 24h, and 7d all fit inside retained history.
         var intervals60m = Enumerable.Range(-30 * 24, 30 * 24 + 1)
@@ -272,7 +277,7 @@ static class QueryStoreChecks
             for (var minute = 0; minute < 60; minute++)
             {
                 var now = new DateTimeOffset(2026, 12, 13, 13, minute, 0, TimeSpan.Zero);
-                var (endUtc, recentStartUtc, histStartUtc) = QueryStoreSql.RegressedBounds(w, now);
+                var (endUtc, recentStartUtc, histStartUtc) = QueryStoreSql.RegressedBounds(w, now, intervalLengthMinutes: 60);
                 var recentIds = intervals60m.Where(i => i.Start <= endUtc && i.End > recentStartUtc).Select(i => i.Id).ToHashSet();
                 var histIds = intervals60m.Where(i => i.Start < recentStartUtc && i.End > histStartUtc && i.End <= recentStartUtc).Select(i => i.Id).ToHashSet();
                 if (recentIds.Count == 0 || histIds.Count == 0) emptyMinutes.Add($"{w}@13:{minute:D2}(r={recentIds.Count},h={histIds.Count})");
@@ -284,8 +289,36 @@ static class QueryStoreChecks
             + (emptyMinutes.Count > 0 ? " [empty: " + string.Join(", ", emptyMinutes.Take(5)) + "]" : "")
             + (overlapMinutes.Count > 0 ? " [overlap: " + string.Join(", ", overlapMinutes.Take(5)) + "]" : ""));
 
+        // Simulate INTERVAL_LENGTH_MINUTES = 1440 (daily intervals) across all 1,440 minutes of the day under 30-day retention:
+        // verifies 5m, 15m, 1h, 24h, and 7d all find non-empty, strictly disjoint completed history intervals all day.
+        var anchorDay = new DateTimeOffset(2026, 12, 13, 0, 0, 0, TimeSpan.Zero);
+        var intervals1440m = Enumerable.Range(-30, 31)
+            .Select(dayOffset => (
+                Id: dayOffset + 31,
+                Start: anchorDay.AddDays(dayOffset),
+                End: anchorDay.AddDays(dayOffset + 1)))
+            .ToArray();
+        var emptyDailyMinutes = new List<string>();
+        var overlapDailyMinutes = new List<string>();
+        foreach (var w in QueryStoreSql.RegressedWindows)
+        {
+            for (var minute = 0; minute < 1440; minute++)
+            {
+                var now = anchorDay.AddMinutes(minute);
+                var (endUtc, recentStartUtc, histStartUtc) = QueryStoreSql.RegressedBounds(w, now, intervalLengthMinutes: 1440);
+                var recentIds = intervals1440m.Where(i => i.Start <= endUtc && i.End > recentStartUtc).Select(i => i.Id).ToHashSet();
+                var histIds = intervals1440m.Where(i => i.Start < recentStartUtc && i.End > histStartUtc && i.End <= recentStartUtc).Select(i => i.Id).ToHashSet();
+                if (recentIds.Count == 0 || histIds.Count == 0) emptyDailyMinutes.Add($"{w}@{minute / 60:D2}:{minute % 60:D2}(r={recentIds.Count},h={histIds.Count})");
+                if (recentIds.Overlaps(histIds)) overlapDailyMinutes.Add($"{w}@{minute / 60:D2}:{minute % 60:D2}");
+            }
+        }
+        check(emptyDailyMinutes.Count == 0 && overlapDailyMinutes.Count == 0,
+            "Regressed 1440-minute (daily) interval overlap produces non-empty, strictly disjoint recent and history buckets for all 1,440/1,440 minutes (including 5m and 15m windows)"
+            + (emptyDailyMinutes.Count > 0 ? " [empty: " + string.Join(", ", emptyDailyMinutes.Take(5)) + "]" : "")
+            + (overlapDailyMinutes.Count > 0 ? " [overlap: " + string.Join(", ", overlapDailyMinutes.Take(5)) + "]" : ""));
+
         // Disjoint history ensures max and last regressions detect a spike in a completed recent interval (13:10Z, 1h: hist={11..12}, recent={12..13, 13..14}).
-        var (e10, r10, h10) = QueryStoreSql.RegressedBounds("1h", new DateTimeOffset(2026, 12, 13, 13, 10, 0, TimeSpan.Zero));
+        var (e10, r10, h10) = QueryStoreSql.RegressedBounds("1h", new DateTimeOffset(2026, 12, 13, 13, 10, 0, TimeSpan.Zero), intervalLengthMinutes: 60);
         var recent10 = intervals60m.Where(i => i.Start <= e10 && i.End > r10).ToList();
         var hist10 = intervals60m.Where(i => i.Start < r10 && i.End > h10 && i.End <= r10).ToList();
         check(recent10.Max(i => i.MaxMs) > hist10.Max(i => i.MaxMs)

@@ -1577,9 +1577,11 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
 
     let cmpClosed: ((id: string) => void) | undefined
     let seq = 0
+    const notices: { severity: string; message: string; key?: string }[] = []
+    const openedCustom: string[] = []
     const service = new QueryStoreService({
       documents: {
-        openCustom: kind => ({ id: `${kind}-${++seq}` }) as never,
+        openCustom: kind => { const id = `${kind}-${++seq}`; openedCustom.push(id); return { id } as never },
         activate: vi.fn(),
         close: vi.fn(),
         newQuery: vi.fn() as never,
@@ -1587,6 +1589,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
         registerProvider: p => { if (p.kind === 'planComparison') cmpClosed = p.closed; return { dispose: () => {} } }
       },
       connections: { getSnapshot: () => [] },
+      notifications: { notify: (n: { severity: string; message: string; key?: string }) => { notices.push({ severity: n.severity, message: n.message, key: n.key }); return notices.length } },
       planCacheMaxBytes: 1000,
       planCacheMaxEntryBytes: 800,
       api: {
@@ -1687,7 +1690,23 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     expect(service.retainedPlanXmlBytes).toBeLessThanOrEqual(1000)
     expect(service.cachedPlanXmlBytes).toBe(0)
     expect(service.retainedPlanXmlBytes).toBe(800)
+
+    // Opening a second comparison (800 + 800 = 1600 > 1000) is refused, notifies the user about the 64 MiB Showplan budget,
+    // does not open a second tab, and keeps retainedPlanXmlBytes <= 1000.
+    const openedBeforeSecond = openedCustom.length
+    const refusedCmpId = await service.comparePlans(docId, 1, 2)
+    expect(refusedCmpId).toBeUndefined()
+    expect(openedCustom.length).toBe(openedBeforeSecond)
+    expect(service.retainedPlanXmlBytes).toBe(800)
+    expect(notices.some(n => n.severity === 'warning' && n.key === 'queryStore.compare.budgetExceeded' && n.message.includes('64 MiB'))).toBe(true)
+
+    // Closing the first comparison tab frees its bytes so a subsequent comparison succeeds again.
     cmpClosed?.(cmpTabId!)
+    expect(service.retainedPlanXmlBytes).toBe(0)
+    const reopenedCmpId = await service.comparePlans(docId, 1, 2)
+    expect(reopenedCmpId).toBeDefined()
+    expect(service.retainedPlanXmlBytes).toBe(800)
+    cmpClosed?.(reopenedCmpId!)
     expect(service.retainedPlanXmlBytes).toBe(0)
 
     service.dispose()

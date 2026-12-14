@@ -69,11 +69,17 @@ internal static partial class QueryStoreSql
         _ => throw new RequestException("INVALID_PARAMS", "Regressed Queries supports windows up to 7d (30d baseline exceeds default 30-day Query Store retention).")
     };
 
-    /// <summary>Computes (endUtc, recentStartUtc, histStartUtc) for Regressed Queries using an overlap recent window and a longer history baseline.</summary>
-    public static (DateTimeOffset EndUtc, DateTimeOffset RecentStartUtc, DateTimeOffset HistStartUtc) RegressedBounds(string? window, DateTimeOffset nowUtc)
+    /// <summary>Computes (endUtc, recentStartUtc, histStartUtc) for Regressed Queries using an overlap recent window
+    /// and a longer history baseline, widening the baseline to at least 2 * <paramref name="intervalLengthMinutes"/>
+    /// when a store uses coarse intervals (e.g., INTERVAL_LENGTH_MINUTES = 1440).</summary>
+    public static (DateTimeOffset EndUtc, DateTimeOffset RecentStartUtc, DateTimeOffset HistStartUtc) RegressedBounds(
+        string? window, DateTimeOffset nowUtc, int? intervalLengthMinutes = null)
     {
         var recentStart = nowUtc.AddMinutes(-WindowMinutes(window));
-        var histStart = recentStart.AddMinutes(-HistoryWindowMinutes(window));
+        var historyMinutes = HistoryWindowMinutes(window);
+        if (intervalLengthMinutes is > 0 and <= 10080)
+            historyMinutes = Math.Max(historyMinutes, 2 * intervalLengthMinutes.Value);
+        var histStart = recentStart.AddMinutes(-historyMinutes);
         return (nowUtc, recentStart, histStart);
     }
 
@@ -338,11 +344,20 @@ internal static partial class QueryStoreSql
     private static string RegressedSql(MetricColumns m, string statistic)
     {
         // Strictly disjoint overlap predicates: recent = intervals overlapping [@recent_start_utc, @end_utc] (end_time > @recent_start_utc);
-        // history = completed intervals ending in (@hist_start_utc, @recent_start_utc] (end_time <= @recent_start_utc).
-        // Because HistoryWindowMinutes >= 60 for every window, disjoint history contains >= 1 completed 60-minute interval
-        // at all 60/60 minutes of every hour while keeping avg/max/last regression comparisons strictly non-overlapping.
+        // history = completed intervals ending in (@eff_hist_start_utc, @recent_start_utc] (end_time <= @recent_start_utc).
+        // Inside the same batch, @eff_hist_start_utc widens @hist_start_utc to at least 2 * interval_length_minutes from
+        // sys.database_query_store_options so even coarse stores (such as INTERVAL_LENGTH_MINUTES = 1440) always contain
+        // >= 1 completed history interval across all 1,440 minutes of the day while keeping recent and history strictly disjoint.
+        const string effHistPrologue =
+            "DECLARE @eff_hist_start_utc datetimeoffset(7) = @hist_start_utc;\n"
+            + "SELECT TOP (1) @eff_hist_start_utc = CASE "
+            + "WHEN o.interval_length_minutes IS NOT NULL AND o.interval_length_minutes > 0 AND o.interval_length_minutes <= 10080 "
+            + "AND 2 * CONVERT(int, o.interval_length_minutes) > DATEDIFF(minute, @hist_start_utc, @recent_start_utc) "
+            + "THEN DATEADD(minute, -2 * CONVERT(int, o.interval_length_minutes), @recent_start_utc) "
+            + "ELSE @hist_start_utc END "
+            + "FROM sys.database_query_store_options AS o;\n";
         const string recentWaitWhere = "rsi.start_time <= @end_utc AND rsi.end_time > @recent_start_utc";
-        const string histWaitWhere = "rsi.start_time < @recent_start_utc AND rsi.end_time > @hist_start_utc AND rsi.end_time <= @recent_start_utc";
+        const string histWaitWhere = "rsi.start_time < @recent_start_utc AND rsi.end_time > @eff_hist_start_utc AND rsi.end_time <= @recent_start_utc";
         const string recentRuntimeWhere = recentWaitWhere + " AND rs.last_execution_time >= @recent_start_utc AND rs.first_execution_time <= @end_utc";
         const string histRuntimeWhere = histWaitWhere;
 
@@ -352,7 +367,7 @@ internal static partial class QueryStoreSql
                 throw new RequestException("INVALID_PARAMS", "Wait Time supports only Total and Avg statistics.");
 
             // Single-pass hint-free UNION ALL + GROUP BY query_id across both recent and baseline history windows:
-            // scans wait_stats once and runtime_stats once over [@hist_start_utc, @end_utc], partitioning rows into
+            // scans wait_stats once and runtime_stats once over [@eff_hist_start_utc, @end_utc], partitioning rows into
             // strictly disjoint recent (end_time > @recent_start_utc) vs completed history (end_time <= @recent_start_utc)
             // buckets without ever joining separate aggregate CTEs.
             string recentValExpr, histValExpr;
@@ -369,6 +384,7 @@ internal static partial class QueryStoreSql
             }
 
             return Prologue
+                + effHistPrologue
                 + "WITH combined AS ("
                 + "SELECT p.query_id, "
                 + "CASE WHEN rsi.end_time > @recent_start_utc THEN CONVERT(float, ws.total_query_wait_time_ms) ELSE CONVERT(float, 0.0) END AS r_wait_ms, "
@@ -379,7 +395,7 @@ internal static partial class QueryStoreSql
                 + "FROM sys.query_store_plan AS p "
                 + "JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = p.plan_id "
                 + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = ws.runtime_stats_interval_id "
-                + "WHERE rsi.start_time <= @end_utc AND rsi.end_time > @hist_start_utc "
+                + "WHERE rsi.start_time <= @end_utc AND rsi.end_time > @eff_hist_start_utc "
                 + "UNION ALL "
                 + "SELECT p.query_id, "
                 + "CONVERT(float, 0.0) AS r_wait_ms, "
@@ -390,7 +406,7 @@ internal static partial class QueryStoreSql
                 + "FROM sys.query_store_plan AS p "
                 + "JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id "
                 + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = rs.runtime_stats_interval_id "
-                + "WHERE rsi.start_time <= @end_utc AND rsi.end_time > @hist_start_utc"
+                + "WHERE rsi.start_time <= @end_utc AND rsi.end_time > @eff_hist_start_utc"
                 + "), per_query AS ("
                 + "SELECT c.query_id, "
                 + "SUM(c.r_wait_ms) AS r_wait_ms, SUM(c.h_wait_ms) AS h_wait_ms, "
@@ -437,6 +453,7 @@ internal static partial class QueryStoreSql
         var histCompareVal = statistic == "total" ? "(hist.val * CONVERT(float, recent.executions))" : "hist.val";
 
         return Prologue
+            + effHistPrologue
             + "WITH recent_rs AS ("
             + "SELECT p.query_id, rs.count_executions, rs.last_execution_time, " + metricCol + rnCol
             + "FROM sys.query_store_plan AS p "

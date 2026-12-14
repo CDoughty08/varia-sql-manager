@@ -982,9 +982,18 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       return undefined
     }
 
+    const bytes = leftRes.bytes + rightRes.bytes
+    if (this.comparisonXmlBytes + bytes > this.planCacheMaxBytes) {
+      this.deps.notifications?.notify({
+        severity: 'warning',
+        key: 'queryStore.compare.budgetExceeded',
+        message: 'Opening this Plan Comparison would exceed the 64 MiB Query Store Showplan budget. Close an open Plan Comparison tab and try again.'
+      })
+      return undefined
+    }
+
     const leftInput = buildComparisonInput(doc.database, doc.serverLabel, doc.selectedQueryId, leftPlan, leftRes.xml)
     const rightInput = buildComparisonInput(doc.database, doc.serverLabel, doc.selectedQueryId, rightPlan, rightRes.xml)
-    const bytes = leftRes.bytes + rightRes.bytes
     const title = `Compare Plans · #${leftId} vs #${rightId}`
     const tab = this.deps.documents.openCustom('planComparison', title, doc.connectionId, doc.database)
     this.comparisons.set(tab.id, { documentId: tab.id, title, inputs: [leftInput, rightInput], bytes })

@@ -399,6 +399,7 @@ noted where it matters.
 | `activity.sessionPlan` | invoke; `cancelActivity` (superseded peek or closing monitor); SQL Server only | unary | live (live gates) | 20 s, budget 15 s; fetches live (`sys.dm_exec_query_statistics_xml`) or cached (`sys.dm_exec_query_plan` with `sys.dm_exec_text_query_plan` fallback) Showplan XML pinned to `(sessionId, loginTime, sqlRequestId, sqlConnectionId, startTime)`, capped at 16 MiB |
 | `activity.bufferPoolSnapshot` | invoke; `cancelActivity` (Cancel Snapshot or closing monitor); SQL Server only (refused on Azure SQL Database) | unary | live (live gates) | 20 s, budget 15 s; strictly manual one-shot `sys.dm_os_buffer_descriptors` scan with `OPTION (MAXDOP 1)` (never polled on a live timer), capped at 200 databases |
 | `activity.kill` | invoke | unary | actions (own gates) | 30 s, budget 25 s, answered with the outcomes of the sessions tried. Never re-sent |
+| `queryStore.query` | invoke; `cancelQueryStore` (`varia:query-store-cancel`); SQL Server only | unary | metadata (Query Store gates: 2 per connection, 6 in all) | 35 s, budget 30 s; database-scoped parameterized DMV reads (`overview`, `ranked`, `detail`, `planXml`) on Query Store's dedicated ` - Query Store` pool (`LOCK_TIMEOUT 1000`, `DEADLOCK_PRIORITY LOW`); capped at 200 ranked queries, 100 plans, 100 distinct intervals, 262,144-char SQL text, and 16 MiB − 64 KiB Showplan XML ([Query Store](query-store.md)) |
 | `agent.profile` | invoke | unary: one login's SQL Server Agent facts ([SQL Server Agent](sql-server-agent.md)); SQL Server only | explorer, on its own slot per connection (never behind the tree's paging) | 15 s, budget 10 s from when it has the slot (`agentLimits.profileMs`). Main checks the answer (`agentProfileResultSchema`) |
 | `language.parse` | invoke (the job step editor's Parse) | unary | metadata | 15 s; ScriptDom's parser only, no connection, nothing runs. Takes `{ text }` of at most `parseChars`; answers `{ errors: [{ line, column, number, message }], truncated }` with at most `parseErrors` errors ([SQL Server Agent](sql-server-agent.md)) |
 | `agent.errorLogs` | invoke | unary: lists SQL Server Agent (`source: 'agent'`, default, `xp_enumerrorlogs 2`) or SQL Server (`source: 'server'`, `xp_enumerrorlogs 1`) error logs for the Log File Viewer's sources ([SQL Server Agent](sql-server-agent.md)); SQL Server only (box, Express, Managed Instance) | metadata (the actions path, read-only) | 45 s, budget 40 s (the describe budget). Where the server lists none (Linux, Managed Instance) the answer is Current alone with `archives: false` |
@@ -507,6 +508,7 @@ sent right after it; one for an unseen id is a 60 s tombstone, and that request 
 | `ActionRequests` | `varia:actions-cancel` | 1–16 | 64 | 128 | `actions.describe`, `.script`, `.execute` |
 | `SsisRequests` | `varia:ssis-cancel` | 1–64 | 64 | 256 | every `ssis.*` |
 | `ActivityRequests` | `varia:activity-cancel` | 1–16 | 64 | 32 | `activity.details`, `activity.sessionPlan`, `activity.bufferPoolSnapshot` |
+| `RendererRequests('Query Store')` | `varia:query-store-cancel` | 1–16 | 128 | 32 | `queryStore.query` |
 
 **Connect cancellation.** The Connect dialog's Stop, a changed form, and a closed dialog cancel a connect or Load
 databases.
@@ -700,6 +702,20 @@ pool. Refusals: Azure SQL Database, Managed Instance and other cloud editions, b
 - Value codes: `BLOCKED`, `TIMEOUT`, `PERMISSION_DENIED`, `CONNECTION_LOST`, `DATABASE_UNAVAILABLE`, `LOGIN_FAILED`,
   `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `NOT_SUPPORTED`, `SQL_ERROR`. Envelope: `INVALID_PARAMS`, `NOT_CONNECTED`, `BUSY`,
   `CANCELLED`, `TIMEOUT`, `BACKEND_ERROR`. Nothing about a session is logged.
+
+**Query Store reads** ([docs/query-store.md](query-store.md)).
+- `queryStore.query { connectionId, requestId, database, operation: overview | ranked | detail | planXml, view?, window?,
+  metric?, statistic?, top?: 1–200, queryId?, planId?, searchText? ≤ 200 }` runs on Query Store's own dedicated
+  ` - Query Store` database-scoped pool (`READ UNCOMMITTED`, `LOCK_TIMEOUT 1000`, `DEADLOCK_PRIORITY LOW`) under Query
+  Store's concurrency gates (2 per connection, 6 in all) within a 30 s backend budget (35 s header deadline), cancellable
+  via preload `cancelQueryStore` → `varia:query-store-cancel` → `RendererRequests('Query Store')` (1–16 ids per call, 32
+  running, 128 tombstones). Requires SQL Server 2016+ / Azure SQL Database / Azure SQL Managed Instance (`waitTime` gated
+  strictly to SQL Server 2017+ / Azure SQL Database / Azure SQL Managed Instance, returning `NOT_SUPPORTED` before opening
+  a connection otherwise). Answers `{ operation, database, elapsedMs, options?, capabilities?, summary?, rows? (≤ 200),
+  truncated?, detail? (≤ 100 plans, ≤ 100 distinct intervals, ≤ 262,144-char SQL text), plan? (≤ 16,711,680 UTF-8 bytes),
+  error? }`. Value codes: `NOT_SUPPORTED`, `PERMISSION_DENIED`, `DATABASE_UNAVAILABLE`, `QUERY_STORE_OFF`, `BLOCKED`,
+  `TIMEOUT`, `NOT_FOUND`, `TOO_LARGE`, `CONNECTION_LOST`, `SQL_ERROR`. Envelope: `INVALID_PARAMS`, `NOT_CONNECTED`,
+  `UNSUPPORTED_PROVIDER`, `BUSY`, `CANCELLED`, `TIMEOUT`, `BACKEND_ERROR`.
 
 **Object action dialogs.** The dialogs below add no method: each is `actions.describe { connectionId, requestId, dialog,
 target, … }` and `actions.script` / `actions.execute { action, connectionId, requestId, target, … }`
