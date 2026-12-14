@@ -2665,6 +2665,71 @@ internal static class BigQueryFormatterChecks
                 && r4CrlfTsql.Changed && !HasBareLf(r4CrlfTsql.FormattedSql)
                 && r4CrlfTsql.FormattedSql.Contains("\r\nFROM ds.t", StringComparison.Ordinal),
                 $"PR987-R4-Nit3: Single-line range in CRLF document preserves CRLF for both BigQuery and T-SQL (bqBareLf={HasBareLf(r4CrlfBq.FormattedSql)}, tsqlBareLf={HasBareLf(r4CrlfTsql.FormattedSql)}, bq={r4CrlfBq.FormattedSql.Replace("\r\n", "\\r\\n").Replace("\n", "\\n")})");
+
+            // R4-Adv-M1 & L1: Per-statement verification fallback preserves script-level template sentinels,
+            // trailing protected-span boundary (`-- fmt: off`), and `startsAfterCode` on non-first statements
+            const string advFmtOffScript = "select a, b from t;\nselect 2;\n-- fmt: off\nselect 3;\n-- fmt: on";
+            var advFmtOffSvc = new SqlFormatService([
+                new BigQueryFormatter((stmt, idx) => idx == 0 ? Doc.Text("SELECT a FROM t;") : null)
+            ]);
+            var advFmtOffRes = advFmtOffSvc.Format(new FormatSqlArgs(
+                Sql: advFmtOffScript,
+                Dialect: Providers.BigQuery,
+                Options: JsonSerializer.SerializeToElement(new { semicolons = "finalOptional" }, WireJson),
+                Behavior: JsonSerializer.SerializeToElement(new { verifyFormattingOutput = true, insertFinalNewline = false }, WireJson)));
+
+            const string advDbtScript = "{{ config(materialized='table') }}\nselect 1;\nselect a, b from t;\nselect 2";
+            var advDbtSvc = new SqlFormatService([
+                new BigQueryFormatter((stmt, idx) => idx == 1 ? Doc.Text("SELECT a FROM t;") : null)
+            ]);
+            var advDbtRes = advDbtSvc.Format(new FormatSqlArgs(
+                Sql: advDbtScript,
+                Dialect: Providers.BigQuery,
+                Options: JsonSerializer.SerializeToElement(new { semicolons = "always" }, WireJson),
+                Behavior: JsonSerializer.SerializeToElement(new { verifyFormattingOutput = true, insertFinalNewline = false }, WireJson)));
+
+            // Low check: non-first statement beginning with `#standardSQL` under `bqHashComments: '--'` must re-mask
+            // with `startsAfterCode: true` in isolated Pass 2 so it matches Pass 1 instead of masking as `BQD` and rolling back!
+            const string advAfterCodeScript = "select a, b from t;\n#standardSQL\nselect 2;";
+            var advAfterCodeSvc = new SqlFormatService([
+                new BigQueryFormatter((stmt, idx) => idx == 0 ? Doc.Text("SELECT a FROM t;") : null)
+            ]);
+            var advAfterCodeRes = advAfterCodeSvc.Format(new FormatSqlArgs(
+                Sql: advAfterCodeScript,
+                Dialect: Providers.BigQuery,
+                Options: JsonSerializer.SerializeToElement(new { bqHashComments = "toDash" }, WireJson),
+                Behavior: JsonSerializer.SerializeToElement(new { verifyFormattingOutput = true, insertFinalNewline = false }, WireJson)));
+
+            const string advTrailingMirror = "select a,\n{% if x %}b,{% endif %}\nc from t";
+            var advMirrorVerifyOn = Fmt(advTrailingMirror, options: new { commaPos = "leading", colLayout = "alwaysBreak" });
+            var advMirrorVerifyOff = Fmt(advTrailingMirror,
+                options: new { commaPos = "leading", colLayout = "alwaysBreak" },
+                behavior: new { verifyFormattingOutput = false, insertFinalNewline = false });
+            var mirIfOn = advMirrorVerifyOn.FormattedSql.IndexOf("{% if x %}", StringComparison.Ordinal);
+            var mirEndOn = advMirrorVerifyOn.FormattedSql.IndexOf("{% endif %}", StringComparison.Ordinal);
+            var mirIfOff = advMirrorVerifyOff.FormattedSql.IndexOf("{% if x %}", StringComparison.Ordinal);
+            var mirEndOff = advMirrorVerifyOff.FormattedSql.IndexOf("{% endif %}", StringComparison.Ordinal);
+
+            check(!advFmtOffRes.Aborted && advFmtOffRes.Report.Verified && advFmtOffRes.Report.Idempotent
+                && advFmtOffRes.FormattedSql.Contains("select a, b from t;", StringComparison.Ordinal)
+                && advFmtOffRes.FormattedSql.Contains("SELECT 2;", StringComparison.Ordinal)
+                && advFmtOffRes.Report.SkippedSpans.Count(s => s.Kind == "unsupportedConstruct") == 1
+                && !advDbtRes.Aborted && advDbtRes.Report.Verified && advDbtRes.Report.Idempotent
+                && advDbtRes.FormattedSql.Contains("{{ config(materialized='table') }}\nSELECT 1;", StringComparison.Ordinal)
+                && advDbtRes.FormattedSql.Contains("select a, b from t;", StringComparison.Ordinal)
+                && advDbtRes.FormattedSql.EndsWith("SELECT 2", StringComparison.Ordinal)
+                && advDbtRes.Report.SkippedSpans.Count(s => s.Kind == "unsupportedConstruct") == 1
+                && !advAfterCodeRes.Aborted && advAfterCodeRes.Report.Verified && advAfterCodeRes.Report.Idempotent
+                && advAfterCodeRes.FormattedSql.Contains("select a, b from t;", StringComparison.Ordinal)
+                && advAfterCodeRes.FormattedSql.Contains("-- standardSQL\nSELECT 2;", StringComparison.Ordinal)
+                && advAfterCodeRes.Report.SkippedSpans.Count(s => s.Kind == "unsupportedConstruct") == 1
+                && !advMirrorVerifyOn.Aborted && advMirrorVerifyOn.Report.Verified && advMirrorVerifyOn.Report.Idempotent
+                && mirIfOn >= 0 && mirEndOn > mirIfOn
+                && advMirrorVerifyOn.FormattedSql[mirIfOn..mirEndOn].Contains("b,", StringComparison.Ordinal)
+                && !advMirrorVerifyOff.Aborted
+                && mirIfOff >= 0 && mirEndOff > mirIfOff
+                && advMirrorVerifyOff.FormattedSql[mirIfOff..mirEndOff].Contains("b,", StringComparison.Ordinal),
+                $"PR987-R4-Adv: Per-statement fallback preserves fmt:off/dbt/startsAfterCode context without false rollback and mirror trailing-comma Jinja stays inside if-block (fmtOff=\n{advFmtOffRes.FormattedSql}\n| dbt=\n{advDbtRes.FormattedSql}\n| afterCode=\n{advAfterCodeRes.FormattedSql}\n| mirror=\n{advMirrorVerifyOn.FormattedSql})");
         }
 
         await Task.CompletedTask;

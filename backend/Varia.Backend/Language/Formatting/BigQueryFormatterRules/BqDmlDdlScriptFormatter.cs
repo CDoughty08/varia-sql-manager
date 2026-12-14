@@ -83,9 +83,10 @@ internal static class BqDmlDdlScriptFormatter
             if (isTopLevel && ctx.VerifyPerStatement && stmt is not GoogleSqlUnparsedStatement)
             {
                 var stmtCp = ctx.Checkpoint();
+                var nextStartsWithProtected = BqLayoutHelpers.StartsWithProtectedSpan(ctx, nextTok);
                 var stmtDoc = ctx.TestStatementOverride?.Invoke(stmt, i)
                     ?? FormatStatement(ctx, stmt, isFinalTopLevel, nextTok);
-                if (!VerifySingleFormattedStatement(ctx, stmt, i, stmtDoc, stmtCp, isFinalTopLevel))
+                if (!VerifySingleFormattedStatement(ctx, stmt, i, stmtDoc, stmtCp, isFinalTopLevel, nextStartsWithProtected))
                 {
                     ctx.Rollback(stmtCp);
                     stmtDoc = Doc.Verbatim(stmt.ToFullText().Trim());
@@ -119,13 +120,15 @@ internal static class BqDmlDdlScriptFormatter
         int stmtIndex,
         Doc stmtDoc,
         BqFormatContext.CheckpointState stmtCp,
-        bool isFinalTopLevel)
+        bool isFinalTopLevel,
+        bool nextTokenStartsWithProtectedSpan)
     {
         var stmtPrintConfig = ctx.PrintConfig with
         {
             BaseIndent = "",
             InsertFinalNewline = false,
-            AllowEofLineComment = isFinalTopLevel ? ctx.PrintConfig.AllowEofLineComment : true
+            AllowEofLineComment = isFinalTopLevel ? ctx.PrintConfig.AllowEofLineComment : true,
+            DocumentHasTemplateSentinels = ctx.HasTemplateSentinels
         };
 
         var printed = SqlFormatCore.Print(stmtDoc, stmtPrintConfig, ctx.CancellationToken);
@@ -161,7 +164,11 @@ internal static class BqDmlDdlScriptFormatter
                     return new SecondPassOutcome(firstCheck, Aborted: false);
 
                 var reMask = hasSentinels
-                    ? SqlFormatSentinels.Mask(firstCheck, SqlFormatDialect.BigQuery, ctx.CancellationToken)
+                    ? SqlFormatSentinels.Mask(
+                        firstCheck,
+                        SqlFormatDialect.BigQuery,
+                        ctx.CancellationToken,
+                        startsAfterCode: stmtIndex > 0 || !ctx.PrintConfig.RangeStartsAtStatementBoundary)
                     : null;
                 var reInput = reMask is not null ? reMask.MaskedSql : firstCheck;
                 var rePrefix = reMask is not null ? reMask.Prefix : ctx.SentinelPrefix;
@@ -189,7 +196,7 @@ internal static class BqDmlDdlScriptFormatter
 
                 var reStmt = reScript.Statements[0];
                 var reDoc = reCtx.TestStatementOverride?.Invoke(reStmt, stmtIndex)
-                    ?? FormatStatement(reCtx, reStmt, isFinalTopLevel, nextToken: null);
+                    ?? FormatStatement(reCtx, reStmt, isFinalTopLevel, nextToken: null, nextTokenStartsWithProtectedSpan: nextTokenStartsWithProtectedSpan);
                 if (BqLayoutHelpers.HasLeadingComment(reScript.EndOfFile))
                 {
                     var eofBlank = BqLayoutHelpers.CountLeadingBlankLines(reScript.EndOfFile) >= 2 && ctx.Options.MaxBlankLines > 0;
@@ -452,7 +459,8 @@ internal static class BqDmlDdlScriptFormatter
         BqFormatContext ctx,
         GoogleSqlStatementNode stmt,
         bool isFinalTopLevel,
-        GoogleSqlToken? nextToken = null)
+        GoogleSqlToken? nextToken = null,
+        bool nextTokenStartsWithProtectedSpan = false)
     {
         ctx.Tick();
         BqFormatContext.EnsureStack();
@@ -499,7 +507,7 @@ internal static class BqDmlDdlScriptFormatter
         };
 
         var bodyLastToken = stmt.Semicolon is null ? BqLayoutHelpers.LastToken(stmt) : null;
-        var semi = EmitStatementSemicolon(ctx, stmt.Semicolon, isFinalTopLevel, bodyLastToken, nextToken);
+        var semi = EmitStatementSemicolon(ctx, stmt.Semicolon, isFinalTopLevel, bodyLastToken, nextToken, nextTokenStartsWithProtectedSpan);
         return Doc.Concat(body, semi);
     }
 
@@ -548,16 +556,18 @@ internal static class BqDmlDdlScriptFormatter
         GoogleSqlToken? sourceSemi,
         bool isFinalTopLevel,
         GoogleSqlToken? stmtLastToken = null,
-        GoogleSqlToken? nextToken = null)
+        GoogleSqlToken? nextToken = null,
+        bool nextTokenStartsWithProtectedSpan = false)
     {
         var mode = ctx.CanNormalize("semicolons") ? ctx.Options.Semicolons : "preserve";
+        var nextHasProtected = nextTokenStartsWithProtectedSpan || BqLayoutHelpers.StartsWithProtectedSpan(ctx, nextToken);
         var adjacentProtectedSpan = BqLayoutHelpers.EndsWithProtectedSpan(ctx, stmtLastToken)
-            || BqLayoutHelpers.StartsWithProtectedSpan(ctx, nextToken);
+            || nextHasProtected;
         var isTrueDocumentEnd = isFinalTopLevel
             && (!ctx.PrintConfig.IsRange || ctx.PrintConfig.RangeReachesDocumentEnd)
             && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, sourceSemi)
             && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, stmtLastToken)
-            && !BqLayoutHelpers.StartsWithProtectedSpan(ctx, nextToken);
+            && !nextHasProtected;
 
         if (mode == "always")
         {
