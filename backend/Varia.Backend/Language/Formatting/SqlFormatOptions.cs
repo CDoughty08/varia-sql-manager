@@ -748,7 +748,7 @@ internal static class SqlFormatOptionsParser
             // Structural Normalize / Rewrite rules that require the AST layout pass (skipped by Layout-OFF in-place mode)
             if (classes.Normalize)
             {
-                AddLayout("colAliasAs", options.ColAliasAs != "preserve");
+                AddLayout("colAliasAs", options.ColAliasAs != "preserve" && !(options.Dialect == SqlFormatDialect.Tsql && options.ColAliasStyle == "equalsLeft"));
                 AddLayout("tableAliasAs", options.TableAliasAs != "preserve");
                 AddLayout("joinInner", options.JoinInner != "preserve");
                 AddLayout("joinOuter", options.JoinOuter != "preserve");

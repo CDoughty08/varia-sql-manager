@@ -1946,6 +1946,7 @@ internal static class BqDmlDdlScriptFormatter
     private static Doc FormatTableAlias(BqFormatContext ctx, GoogleSqlAliasClause alias)
     {
         var mode = ctx.CanNormalize("tableAliasAs") ? ctx.Options.TableAliasAs : "preserve";
+        if (ctx.IsSentinelToken(alias.Alias)) mode = "preserve";
         var aliasDoc = BqLayoutHelpers.EmitToken(ctx, alias.Alias, BqTokenRules.FormatIdentifierToken(ctx, alias.Alias, allowIdentCase: false));
 
         if (mode == "always")
@@ -1954,7 +1955,7 @@ internal static class BqDmlDdlScriptFormatter
                 return Doc.Concat(Doc.Text(" "), BqLayoutHelpers.EmitToken(ctx, alias.AsKeyword, BqTokenRules.FormatKeyword(ctx, alias.AsKeyword)), Doc.Text(" "), aliasDoc);
             var insAs = BqTokenRules.FormatInsertedKeyword(ctx, "AS");
             ctx.RecordEdit("normalize", "tableAliasAs", null, insAs);
-            return Doc.Concat(Doc.Text($" {insAs} "), aliasDoc);
+            return Doc.Concat(Doc.Text(" "), Doc.Text(insAs), Doc.Text(" "), aliasDoc);
         }
         if (mode == "omit")
         {

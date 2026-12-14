@@ -1815,6 +1815,16 @@ internal static class SqlFormatCoreChecks
             && !defaultBqRes.Report.InactiveRules.Any(r => r.Reason == "requiresDialectAst")
             && defaultBqRes.FormattedSql.Contains('\n'),
             $"PR987 R3-SF4: Default SqlFormatService() resolves AST formatters for BOTH sqlserver and bigquery (tsql={defaultTsqlRes.AbortReason ?? "ok"}, bq={defaultBqRes.AbortReason ?? "ok"})");
+
+        // Stack Adv L1: Layout-OFF + T-SQL colAliasStyle='equalsLeft' + colAliasAs='always' never duplicates colAliasAs in inactiveRules
+        var l1NoDup = defaultAstService.Format(new FormatSqlArgs(
+            "SELECT a AS b FROM dbo.t;",
+            Dialect: Providers.SqlServer,
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { colAliasStyle = "equalsLeft", colAliasAs = "always" }, WireJson)));
+        var colAliasAsEntries = l1NoDup.Report.InactiveRules.Count(r => r.Rule == "colAliasAs");
+        check(!l1NoDup.Aborted && colAliasAsEntries == 1,
+            $"Stack-Adv-L1: colAliasAs appears once (not duplicated) in report.inactiveRules under Layout-OFF + equalsLeft (count={colAliasAsEntries})");
     }
 
     private sealed class SecondPassParseErrorFormatter(SqlFormatDialect dialect) : ISqlDialectFormatter

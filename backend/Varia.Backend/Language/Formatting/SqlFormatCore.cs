@@ -246,8 +246,7 @@ internal sealed record DocPrintConfig(
     bool RangeReachesDocumentEnd = true,
     bool RangeEndsAtClauseOrStatementBoundary = true,
     int MaxOutputCharacters = 0,
-    bool DocumentHasTemplateSentinels = false,
-    string TrailingSliceHorizontalWhitespace = "");
+    bool DocumentHasTemplateSentinels = false);
 
 internal sealed record DocPrintResult(
     string Text,
@@ -382,7 +381,7 @@ internal static class SqlFormatCore
                     break;
 
                 case TextDoc text:
-                    if (pendingSuffixes.Count > 0)
+                    if (HasPendingLineComment(pendingSuffixes))
                     {
                         if (string.IsNullOrWhiteSpace(text.Value))
                         {
@@ -415,8 +414,12 @@ internal static class SqlFormatCore
                         FlushSuffixes(sb, pendingSuffixes, cmd.Indent, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
                         EmitNewLine(sb, cmd.Indent, config, baseVisualWidth, trimLine: !lastWasVerbatim, ref currentCol, ref atLineStart);
                         lastWasVerbatim = false;
+                        var trimmedAfterComment = text.Value.TrimStart(' ', '\t');
+                        if (trimmedAfterComment.Length > 0)
+                            EmitText(sb, trimmedAfterComment, cmd.Indent, config, ref currentCol, ref atLineStart);
+                        break;
                     }
-                    else if (pendingBlock is not null && !string.IsNullOrWhiteSpace(text.Value))
+                    if (pendingBlock is not null && !string.IsNullOrWhiteSpace(text.Value))
                     {
                         CommitPendingBlockAsBlock();
                     }
@@ -427,7 +430,7 @@ internal static class SqlFormatCore
                 case TrailingBlockCommentDoc blk:
                 {
                     CommitPendingBlockAsBlock();
-                    if (pendingSuffixes.Count > 0)
+                    if (HasPendingLineComment(pendingSuffixes))
                     {
                         if (!atLineStart && !lastWasVerbatim)
                             TrimCurrentLineTrailingSpaces(sb, true);
@@ -460,7 +463,7 @@ internal static class SqlFormatCore
 
                 case VerbatimDoc verbatim:
                     CommitPendingBlockAsBlock();
-                    if (pendingSuffixes.Count > 0)
+                    if (HasPendingLineComment(pendingSuffixes))
                     {
                         if (!atLineStart && !lastWasVerbatim)
                             TrimCurrentLineTrailingSpaces(sb, true);
@@ -486,7 +489,7 @@ internal static class SqlFormatCore
                         EmitNewLine(sb, cmd.Indent, config, baseVisualWidth, trimLine: !lastWasVerbatim, ref currentCol, ref atLineStart);
                         lastWasVerbatim = false;
                     }
-                    else if (!line.Soft && pendingSuffixes.Count == 0)
+                    else if (!line.Soft && !HasPendingLineComment(pendingSuffixes))
                     {
                         sb.Append(' ');
                         currentCol++;
@@ -556,7 +559,7 @@ internal static class SqlFormatCore
 
                 case RiverBlockDoc river:
                     CommitPendingBlockAsBlock();
-                    if (pendingSuffixes.Count > 0)
+                    if (HasPendingLineComment(pendingSuffixes))
                     {
                         if (!atLineStart && !lastWasVerbatim)
                             TrimCurrentLineTrailingSpaces(sb, true);
@@ -569,7 +572,7 @@ internal static class SqlFormatCore
 
                 case AlignTableDoc table:
                     CommitPendingBlockAsBlock();
-                    if (pendingSuffixes.Count > 0)
+                    if (HasPendingLineComment(pendingSuffixes))
                     {
                         if (!atLineStart && !lastWasVerbatim)
                             TrimCurrentLineTrailingSpaces(sb, true);
@@ -588,12 +591,6 @@ internal static class SqlFormatCore
 
         if (!lastWasVerbatim)
             TrimCurrentLineTrailingSpaces(sb, config.TrimTrailingWhitespace);
-
-        if (config.TrailingSliceHorizontalWhitespace.Length > 0
-            && (sb.Length == 0 || sb[^1] is not ('\n' or '\r' or ' ' or '\t')))
-        {
-            sb.Append(config.TrailingSliceHorizontalWhitespace);
-        }
 
         if (config.MaxOutputCharacters > 0 && sb.Length > config.MaxOutputCharacters)
             throw new SqlFormatOutputLimitException(config.MaxOutputCharacters);
@@ -1020,7 +1017,7 @@ internal static class SqlFormatCore
         var probe = new Stack<ProbeFrame>();
         probe.Push(new ProbeFrame(first.Mode, first.Doc));
         var outerIdx = outerStack.Count - 1;
-        var sawLineSuffix = false;
+        var sawLineCommentSuffix = false;
 
         while (remaining >= 0)
         {
@@ -1045,7 +1042,7 @@ internal static class SqlFormatCore
                 case BlankLineMarkerDoc:
                     break;
                 case TextDoc text:
-                    if (sawLineSuffix)
+                    if (sawLineCommentSuffix)
                     {
                         if (string.IsNullOrWhiteSpace(text.Value)) break;
                         if (text.Value is "," or ";")
@@ -1058,7 +1055,7 @@ internal static class SqlFormatCore
                             remaining -= 1;
                             return remaining >= 0;
                         }
-                        // Print will flush the pending LineSuffix and break before this text, ending the current line.
+                        // Print will flush the pending line-comment LineSuffix and break before this text, ending the current line.
                         return remaining >= 0;
                     }
                     if (text.IsLineComment || text.Value.Contains('\n')) return false;
@@ -1066,7 +1063,7 @@ internal static class SqlFormatCore
                     break;
                 case TrailingBlockCommentDoc blk:
                 {
-                    if (sawLineSuffix) return remaining >= 0;
+                    if (sawLineCommentSuffix) return remaining >= 0;
                     var convertsToLine = blk.CanConvertToLine && TrailingBlockConvertsToLineInFits(probe, outerStack, outerIdx, config);
                     remaining -= convertsToLine
                         ? blk.Gap + VisualWidthOf(blk.LineText, config.TabWidth)
@@ -1074,25 +1071,26 @@ internal static class SqlFormatCore
                     break;
                 }
                 case VerbatimDoc verbatim:
-                    if (sawLineSuffix) return remaining >= 0;
+                    if (sawLineCommentSuffix) return remaining >= 0;
                     if (verbatim.Value.Contains('\n')) return false;
                     remaining -= VisualWidthOf(verbatim.Value, config.TabWidth);
                     break;
                 case LineDoc line:
                     if (line.Hard || frame.Mode == Mode.Break) return true;
-                    if (!line.Soft && !sawLineSuffix) remaining -= 1;
+                    if (!line.Soft && !sawLineCommentSuffix) remaining -= 1;
                     break;
                 case BlankLinesDoc:
                 case RiverBlockDoc:
                 case AlignTableDoc:
                     return true;
                 case LineSuffixDoc suffix:
-                    if (sawLineSuffix) return remaining >= 0;
+                    if (sawLineCommentSuffix) return remaining >= 0;
                     // Outer trailing comments measure their width on the same line rather than blindly forcing a break;
                     // inner line comments inside the group are already rejected by `group.Content.HasForcedBreak`.
                     if (suffix.Value.Contains('\n')) return false;
                     remaining -= suffix.MinGap + VisualWidthOf(suffix.Value, config.TabWidth);
-                    sawLineSuffix = true;
+                    if (suffix.IsLineComment || EndsWithLineComment(suffix.Value))
+                        sawLineCommentSuffix = true;
                     break;
                 case ConcatDoc concat:
                     if (frame.Index < concat.Parts.Count)
@@ -1317,6 +1315,16 @@ internal static class SqlFormatCore
         indent.WritePrefix(sb, config);
         currentCol = baseVisualWidth + indent.VisualWidth(config);
         atLineStart = true;
+    }
+
+    private static bool HasPendingLineComment(List<LineSuffixDoc> suffixes)
+    {
+        for (var i = 0; i < suffixes.Count; i++)
+        {
+            var s = suffixes[i];
+            if (s.IsLineComment || EndsWithLineComment(s.Value)) return true;
+        }
+        return false;
     }
 
     private static void FlushSuffixes(

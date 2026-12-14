@@ -1242,21 +1242,34 @@ internal sealed class TsqlExpressionPrinter
         if (breakPolicy == "preserve")
         {
             var parts = new List<Doc>();
+            TsqlCommentInfo? pendingPrevTrail = null;
             for (var i = 0; i < items.Count; i++)
             {
                 var formatted = FormatBoolean(items[i].Expr, scope, allowMultiline: true, forceLeadingBool: forceLeadingBool);
                 if (i == 0)
                 {
                     parts.Add(formatted);
-                    if (ctx.Stream.TryTakeTrailingLineComment(items[i].Expr.LastTokenIndex, root.LastTokenIndex) is { } firstTrail)
-                        parts.Add(Doc.LineSuffix(firstTrail.FormattedText, ctx.Options.TrailCommentGap, firstTrail.IsLineComment));
+                    if (items.Count > 1 && ctx.Stream.TryTakeTrailingLineComment(items[i].Expr.LastTokenIndex, items[1].Expr.FirstTokenIndex) is { } firstTrail)
+                    {
+                        if (boolPos == "after")
+                            pendingPrevTrail = firstTrail;
+                        else
+                            parts.Add(Doc.LineSuffix(firstTrail.FormattedText, ctx.Options.TrailCommentGap, firstTrail.IsLineComment));
+                    }
                     continue;
                 }
                 var gapStart = items[i - 1].Expr.LastTokenIndex + 1;
                 var gapEnd = items[i].Expr.FirstTokenIndex;
-                var betweenComments = ctx.Stream.TakeLeadingComments(gapStart, gapEnd);
                 var opKw = FindChainOpKw(items[i - 1].Expr.LastTokenIndex, items[i].Expr.FirstTokenIndex, items[i].Op!);
-                var broke = betweenComments.Count > 0 || ctx.Stream.HasNewlineBetween(items[i - 1].Expr.LastTokenIndex, items[i].Expr.FirstTokenIndex);
+                TsqlCommentInfo? opTrail = null;
+                if (boolPos == "after")
+                {
+                    var opIdx = ctx.Stream.FindWordTokenIndex(opKw, gapStart, gapEnd - 1);
+                    if (opIdx >= 0)
+                        opTrail = ctx.Stream.TryTakeTrailingLineComment(opIdx, gapEnd);
+                }
+                var betweenComments = ctx.Stream.TakeLeadingComments(gapStart, gapEnd);
+                var broke = pendingPrevTrail is not null || opTrail is not null || betweenComments.Count > 0 || ctx.Stream.HasNewlineBetween(items[i - 1].Expr.LastTokenIndex, items[i].Expr.FirstTokenIndex);
                 if (!broke)
                 {
                     parts.Add(Doc.Text($" {opKw} "));
@@ -1265,6 +1278,13 @@ internal sealed class TsqlExpressionPrinter
                 else if (boolPos == "after")
                 {
                     parts.Add(Doc.Text($" {opKw}"));
+                    if (pendingPrevTrail is not null)
+                    {
+                        parts.Add(Doc.LineSuffix(pendingPrevTrail.FormattedText, ctx.Options.TrailCommentGap, pendingPrevTrail.IsLineComment));
+                        pendingPrevTrail = null;
+                    }
+                    if (opTrail is not null)
+                        parts.Add(Doc.LineSuffix(opTrail.FormattedText, ctx.Options.TrailCommentGap, opTrail.IsLineComment));
                     foreach (var c in betweenComments)
                     {
                         parts.Add(Doc.HardLine);
@@ -1285,7 +1305,12 @@ internal sealed class TsqlExpressionPrinter
                     parts.Add(formatted);
                 }
                 if (i + 1 < items.Count && ctx.Stream.TryTakeTrailingLineComment(items[i].Expr.LastTokenIndex, items[i + 1].Expr.FirstTokenIndex) is { } trail)
-                    parts.Add(Doc.LineSuffix(trail.FormattedText, ctx.Options.TrailCommentGap, trail.IsLineComment));
+                {
+                    if (boolPos == "after")
+                        pendingPrevTrail = trail;
+                    else
+                        parts.Add(Doc.LineSuffix(trail.FormattedText, ctx.Options.TrailCommentGap, trail.IsLineComment));
+                }
             }
             return Doc.Concat(parts);
         }
@@ -1303,6 +1328,7 @@ internal sealed class TsqlExpressionPrinter
 
         var lineDoc = forceBreak ? Doc.HardLine : Doc.Line;
         var chainParts = new List<Doc>();
+        TsqlCommentInfo? pendingChainTrail = null;
         for (var i = 0; i < items.Count; i++)
         {
             var exprDoc = FormatBoolean(items[i].Expr, scope, allowMultiline: true, forceLeadingBool: forceLeadingBool);
@@ -1310,14 +1336,35 @@ internal sealed class TsqlExpressionPrinter
             {
                 chainParts.Add(exprDoc);
                 if (items.Count > 1 && ctx.Stream.TryTakeTrailingLineComment(items[0].Expr.LastTokenIndex, items[1].Expr.FirstTokenIndex) is { } firstTrail)
-                    chainParts.Add(Doc.LineSuffix(firstTrail.FormattedText, ctx.Options.TrailCommentGap, firstTrail.IsLineComment));
+                {
+                    if (boolPos == "after")
+                        pendingChainTrail = firstTrail;
+                    else
+                        chainParts.Add(Doc.LineSuffix(firstTrail.FormattedText, ctx.Options.TrailCommentGap, firstTrail.IsLineComment));
+                }
                 continue;
             }
-            var betweenComments = ctx.Stream.TakeLeadingComments(items[i - 1].Expr.LastTokenIndex + 1, items[i].Expr.FirstTokenIndex);
+            var gapStart = items[i - 1].Expr.LastTokenIndex + 1;
+            var gapEnd = items[i].Expr.FirstTokenIndex;
             var opKw = FindChainOpKw(items[i - 1].Expr.LastTokenIndex, items[i].Expr.FirstTokenIndex, items[i].Op!);
+            TsqlCommentInfo? opTrail = null;
+            if (boolPos == "after")
+            {
+                var opIdx = ctx.Stream.FindWordTokenIndex(opKw, gapStart, gapEnd - 1);
+                if (opIdx >= 0)
+                    opTrail = ctx.Stream.TryTakeTrailingLineComment(opIdx, gapEnd);
+            }
+            var betweenComments = ctx.Stream.TakeLeadingComments(gapStart, gapEnd);
             if (boolPos == "after")
             {
                 chainParts.Add(Doc.Text($" {opKw}"));
+                if (pendingChainTrail is not null)
+                {
+                    chainParts.Add(Doc.LineSuffix(pendingChainTrail.FormattedText, ctx.Options.TrailCommentGap, pendingChainTrail.IsLineComment));
+                    pendingChainTrail = null;
+                }
+                if (opTrail is not null)
+                    chainParts.Add(Doc.LineSuffix(opTrail.FormattedText, ctx.Options.TrailCommentGap, opTrail.IsLineComment));
                 foreach (var c in betweenComments)
                 {
                     chainParts.Add(Doc.HardLine);
@@ -1338,7 +1385,12 @@ internal sealed class TsqlExpressionPrinter
                 chainParts.Add(exprDoc);
             }
             if (i + 1 < items.Count && ctx.Stream.TryTakeTrailingLineComment(items[i].Expr.LastTokenIndex, items[i + 1].Expr.FirstTokenIndex) is { } trail)
-                chainParts.Add(Doc.LineSuffix(trail.FormattedText, ctx.Options.TrailCommentGap, trail.IsLineComment));
+            {
+                if (boolPos == "after")
+                    pendingChainTrail = trail;
+                else
+                    chainParts.Add(Doc.LineSuffix(trail.FormattedText, ctx.Options.TrailCommentGap, trail.IsLineComment));
+            }
         }
 
         var combined = Doc.Concat(chainParts);

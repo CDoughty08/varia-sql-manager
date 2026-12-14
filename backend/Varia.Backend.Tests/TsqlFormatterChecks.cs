@@ -3234,6 +3234,40 @@ internal static class TsqlFormatterChecks
             }
         }
         check(checkedRuns == corpus.Length * optionSets.Length, $"Adversarial corpus verified {checkedRuns} format runs with zero silent aborts");
+
+        // ── Stack Adv H1: Mid-line T-SQL range formatting preserves trailing space/tab without poisoning PrintInline / FormatList ──
+        foreach (var verifyOn in new[] { true, false })
+        {
+            var behEl = JsonSerializer.SerializeToElement(new { verifyFormattingOutput = verifyOn, insertFinalNewline = false }, WireJson);
+            var alignAsEl = JsonSerializer.SerializeToElement(new { alignAs = true }, WireJson);
+            var h1Top = service.Format(new FormatSqlArgs("select top (10) a from t; select 2;", Dialect: Providers.SqlServer, Range: new FormatSqlRange(1, 1, 1, 27), Behavior: behEl));
+            var h1Ins = service.Format(new FormatSqlArgs("insert into t (a, b) values (1, 2); select 2;", Dialect: Providers.SqlServer, Range: new FormatSqlRange(1, 1, 1, 37), Behavior: behEl));
+            var h1AlignSpace = service.Format(new FormatSqlArgs("select a as x, bb as y from t; select 2;", Dialect: Providers.SqlServer, Range: new FormatSqlRange(1, 1, 1, 32), Options: alignAsEl, Behavior: behEl));
+            var h1AlignTab = service.Format(new FormatSqlArgs("select a as x, bb as y from t;\tselect 2;", Dialect: Providers.SqlServer, Range: new FormatSqlRange(1, 1, 1, 32), Options: alignAsEl, Behavior: behEl));
+            var h1Decl = service.Format(new FormatSqlArgs("declare @x int = 1; select 2;", Dialect: Providers.SqlServer, Range: new FormatSqlRange(1, 1, 1, 21), Behavior: behEl));
+            check(!h1Top.Aborted && h1Top.Report.Verified == verifyOn && h1Top.FormattedSql.EndsWith("; select 2;", StringComparison.Ordinal) && !h1Top.FormattedSql.Contains("(10 )", StringComparison.Ordinal)
+                && !h1Ins.Aborted && h1Ins.Report.Verified == verifyOn && h1Ins.FormattedSql.EndsWith("; select 2;", StringComparison.Ordinal) && !h1Ins.FormattedSql.Contains("a ,", StringComparison.Ordinal)
+                && !h1AlignSpace.Aborted && h1AlignSpace.Report.Verified == verifyOn && h1AlignSpace.FormattedSql.EndsWith("; select 2;", StringComparison.Ordinal)
+                && !h1AlignTab.Aborted && h1AlignTab.Report.Verified == verifyOn && h1AlignTab.FormattedSql.EndsWith(";\tselect 2;", StringComparison.Ordinal)
+                && !h1Decl.Aborted && h1Decl.Report.Verified == verifyOn && h1Decl.FormattedSql.EndsWith("; select 2;", StringComparison.Ordinal),
+                $"Stack-Adv-H1 (verify={verifyOn}): T-SQL mid-line range preserves trailing space/tab cleanly (top={h1Top.AbortReason ?? h1Top.FormattedSql} | ins={h1Ins.AbortReason ?? h1Ins.FormattedSql} | alignSp={h1AlignSpace.AbortReason ?? h1AlignSpace.FormattedSql} | alignTab={h1AlignTab.AbortReason ?? h1AlignTab.FormattedSql} | decl={h1Decl.AbortReason ?? h1Decl.FormattedSql})");
+        }
+
+        // ── Stack Adv H2: Block-comment LineSuffix does not force a break or drop spaces; boolPos='after' keeps AND before trailing line comment ──
+        var h2CaseBlk = Fmt(service, "SELECT CASE WHEN x = 1 /* note */\n THEN 2 END;");
+        check(!h2CaseBlk.Aborted && h2CaseBlk.Report.Verified && h2CaseBlk.Report.Idempotent
+            && h2CaseBlk.FormattedSql.Contains("WHEN x = 1", StringComparison.Ordinal)
+            && h2CaseBlk.FormattedSql.Contains("THEN 2", StringComparison.Ordinal)
+            && h2CaseBlk.FormattedSql.Contains("/* note */", StringComparison.Ordinal)
+            && !h2CaseBlk.FormattedSql.Contains("1THEN", StringComparison.Ordinal),
+            $"Stack-Adv-H2a: T-SQL CASE with trailing block comment formats verified & idempotent: {h2CaseBlk.AbortReason ?? h2CaseBlk.FormattedSql}");
+
+        var h2BoolAfter = Fmt(service, "SELECT a FROM t WHERE a = 1 -- about a\n AND b = 2;", options: new { boolPos = "after" });
+        var h2Lines = h2BoolAfter.FormattedSql.Split('\n');
+        check(!h2BoolAfter.Aborted && h2BoolAfter.Report.Verified && h2BoolAfter.Report.Idempotent
+            && h2Lines.Any(l => l.Contains("a = 1 AND  -- about a", StringComparison.Ordinal))
+            && !h2Lines.Any(l => l.Trim() == "AND"),
+            $"Stack-Adv-H2b: T-SQL boolPos='after' keeps AND on predicate line before trailing line comment: {h2BoolAfter.AbortReason ?? h2BoolAfter.FormattedSql}");
     }
 
     /// <summary>

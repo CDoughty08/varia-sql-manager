@@ -531,8 +531,7 @@ internal sealed class SqlFormatService
                 RangeReachesDocumentEnd: reachesDocumentEnd,
                 RangeEndsAtClauseOrStatementBoundary: endsAtClauseOrStatementBoundary,
                 MaxOutputCharacters: MaxOutputCharacters,
-                DocumentHasTemplateSentinels: boundary.DocumentHasTemplateSentinels,
-                TrailingSliceHorizontalWhitespace: trailingSliceHorizontalWs);
+                DocumentHasTemplateSentinels: boundary.DocumentHasTemplateSentinels);
 
             HashSet<string>? sqlCmdIncludeSentinels = null;
             if (astFormatter is TsqlFormatter && mask.Entries.Count > 0)
@@ -710,6 +709,13 @@ internal sealed class SqlFormatService
                 else if (trailingNl.Length > 0 && !formattedMasked.EndsWith('\n') && !formattedMasked.EndsWith('\r'))
                 {
                     formattedMasked += trailingNl;
+                }
+                if (astFormatter is TsqlFormatter or BigQueryFormatter
+                    && isRange && classes.Layout && trailingSliceLineBreaks == 0 && !allowTrimEndOfSlice
+                    && trailingSliceHorizontalWs.Length > 0
+                    && (formattedMasked.Length == 0 || formattedMasked[^1] is not ('\n' or '\r' or ' ' or '\t')))
+                {
+                    formattedMasked += trailingSliceHorizontalWs;
                 }
                 declaredEdits.AddRange(astResult.DeclaredEdits);
             }

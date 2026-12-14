@@ -2425,6 +2425,7 @@ internal static class BigQueryFormatterChecks
                 "from t |> aggregate count(*) as n group by b",
                 "select a from t qualify row_number() over (partition by b order by c desc) = 1",
                 "update t set b = a + 1 where id = 2",
+                "update t u set x = 1 where y = 2",
                 "create table ds.t (a int64, b string)",
                 "select distinct as struct a, b from t",
                 "with c as (select a as x, b as y from t where a = 1 and b = 2) select x from c",
@@ -2470,6 +2471,28 @@ internal static class BigQueryFormatterChecks
             }
             check(fuzzFailures.Count == 0 && fuzzRuns > 1000,
                 $"PR987-R3-SF1b: Comment-insertion fuzz sweep ({fuzzRuns} runs across every token gap × block/line × all 6 built-in profiles) has ZERO aborts (failures={fuzzFailures.Count}: {string.Join(" | ", fuzzFailures)})");
+
+            // Stack Adv H2: UPDATE implicit table alias separated by line comment under bigquery-standard (`tableAliasAs='always'`)
+            var h2BqUpd = Fmt("UPDATE t -- c\n u SET x = 1 WHERE y = 2", options: bqStdProfileOpts);
+            check(!h2BqUpd.Aborted && h2BqUpd.Report.Verified && h2BqUpd.Report.Idempotent
+                && h2BqUpd.FormattedSql.Contains("UPDATE t  -- c\nAS u", StringComparison.Ordinal),
+                $"Stack-Adv-H2: BigQuery UPDATE t -- c\\n u inserts AS cleanly and stays idempotent (abort={h2BqUpd.AbortReason}, got:\n{h2BqUpd.FormattedSql})");
+
+            // Stack Adv M1: DML target table template sentinels must never receive `AS` under `tableAliasAs='always'`
+            var m1Del = Fmt("DELETE FROM t {{ extra_filter() }}", options: bqStdProfileOpts);
+            var m1Upd = Fmt("UPDATE t {{ macro() }} SET a = 1 WHERE b = 2", options: bqStdProfileOpts);
+            check(!m1Del.Aborted && m1Del.Report.Verified && m1Del.Report.Idempotent
+                && !m1Del.FormattedSql.Contains("AS {{", StringComparison.Ordinal)
+                && !m1Upd.Aborted && m1Upd.Report.Verified && m1Upd.Report.Idempotent
+                && !m1Upd.FormattedSql.Contains("AS {{", StringComparison.Ordinal),
+                $"Stack-Adv-M1: DML template sentinels never receive AS under tableAliasAs='always' (del={m1Del.FormattedSql} | upd={m1Upd.FormattedSql})");
+
+            // Stack Adv M2: `SELECT 1;\n{{ post_hook() }}` under `semicolons='finalOptional'` preserves `;` before `_JE_` sentinel
+            var m2PostHook = Fmt("SELECT 1;\n{{ post_hook() }}", options: bqStdProfileOpts);
+            check(!m2PostHook.Aborted && m2PostHook.Report.Verified && m2PostHook.Report.Idempotent
+                && m2PostHook.FormattedSql.Contains("SELECT 1;", StringComparison.Ordinal)
+                && m2PostHook.FormattedSql.Contains("{{ post_hook() }}", StringComparison.Ordinal),
+                $"Stack-Adv-M2: semicolons='finalOptional' preserves `;` before trailing `{{ post_hook() }}` sentinel (abort={m2PostHook.AbortReason}, got:\n{m2PostHook.FormattedSql})");
         }
 
         await Task.CompletedTask;

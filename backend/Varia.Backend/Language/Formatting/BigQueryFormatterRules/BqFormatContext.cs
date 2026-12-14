@@ -177,6 +177,7 @@ internal sealed class BqFormatContext
             || text.Contains("_OFF_", StringComparison.Ordinal)
             || text.Contains("_JB_", StringComparison.Ordinal)
             || text.Contains("_JC_", StringComparison.Ordinal)
+            || text.Contains("_JE_", StringComparison.Ordinal)
             || text.Contains("_DFB_", StringComparison.Ordinal));
 
     private static bool IsTemplateSentinelText(string text, string sentinelPrefix) =>
