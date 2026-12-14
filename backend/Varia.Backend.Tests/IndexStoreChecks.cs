@@ -52,6 +52,13 @@ internal static class IndexStoreChecks
         await Clear(check);
         await Drops(check);
         foreach (var order in Enum.GetValues<CarriedOrder>()) await CarriedMarks(check, order);
+        foreach (var basis in Enum.GetValues<PassBasis>())
+        {
+            await UnsavedPass(check, basis, secondFirst: false);
+            await UnsavedPass(check, basis, secondFirst: true);
+        }
+        await TrimCarriedHints(check, clearAgain: false);
+        await TrimCarriedHints(check, clearAgain: true);
         await LoadedAnnounce(check);
         await StuckClose(check);
         await MarkFailures(check);
@@ -966,55 +973,32 @@ internal static class IndexStoreChecks
         bq.Connection.Dispose();
     }
 
-    private enum CarriedOrder { AfterHint, BeforeHint, CurrentThenOlder, OlderThenCurrent }
-
-    /// <summary>A dataset read again after its DDL mark is the current copy: a file damaged mid-session keeps the slot's mark, and
-    /// the announce saves the copy into the new file (its number counts as 0 there, but it began after the mark), while a read
-    /// begun before the mark is still not saved.</summary>
-    private static async Task CarriedMarks(Action<bool, string> check, CarriedOrder order)
+    private static async Task<ApplySaveOutcome> Announce(IndexStore store, IndexStoreScope scope, DatabaseIndex read)
     {
-        using var folder = new Folder();
-        using var store = await Open(folder);
-        var scope = IndexStoreScope.BigQuery("bigquery:user:carried-damage@example.com")!;
-        var world = Connected(store, scope);
-        var entries = IndexFileChecks.DatasetEntries();
-        DatabaseIndex Dataset(long? listing = null)
-        {
-            var seen = listing ?? store.StaleSeq;
-            var read = IndexFileChecks.Dataset(world, entries);
-            return new DatabaseIndex("proj", read.Table, read.Bytes, read.Modules, read.Cut) { Dataset = "ds", Facts = read.Facts, StaleSeen = seen };
-        }
-        var beforeMark = Dataset();
-        store.Save(scope, IndexUnitKind.Dataset, Dataset());
+        var outcome = new TaskCompletionSource<ApplySaveOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Save(scope, IndexUnitKind.Dataset, read, announced: true, outcome: outcome);
         await store.Idle();
-        store.MarkStale(scope, "proj", "ds");
-        await store.Idle();
-        var firstPass = Dataset();
-        store.Save(scope, IndexUnitKind.Dataset, firstPass);
-        await store.Idle();
-        var current = Dataset(firstPass.StaleSeen);
-        current.BuiltOn = firstPass.VersionCell;
-        store.Save(scope, IndexUnitKind.Dataset, current);
-        await store.Idle();
-        var mark = folder.Scalar("SELECT MAX(last_mark) FROM units");
-        check(store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is not null && mark > 0 && current.StaleSeen > mark, "a dataset read after its mark is saved over the mark's hint row");
-        var saved = store.Counts.Saved;
+        return await outcome.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    // The open's sweep precedes every carried hint. Holding it lets both announcements reach the queue
+    // before the writer takes either one. Without a callback, wait for the hints to commit instead.
+    private static async Task ReplaceDamaged(IndexStore store, Action? duringSweep = null)
+    {
         var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        store.Opened = () => opened.TrySetResult();
-        // The open's sweep runs before the queued mark. Hold it to force an outdated announcement
-        // to reach the queue while the mark is pending, then exercise the opposite order as well.
         var sweeping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim(false);
-        if (order != CarriedOrder.AfterHint) store.Sweeping = () => { sweeping.TrySetResult(); release.Wait(); };
+        store.Opened = () => opened.TrySetResult();
+        if (duringSweep is not null) store.Sweeping = () => { sweeping.TrySetResult(); release.Wait(); };
         try
         {
             await Corrupt(store.Db.Db!);
             await opened.Task.WaitAsync(TimeSpan.FromSeconds(20));
-            if (order == CarriedOrder.AfterHint) await store.Idle();
-            else await sweeping.Task.WaitAsync(TimeSpan.FromSeconds(20));
-            if (order == CarriedOrder.CurrentThenOlder) store.Save(scope, IndexUnitKind.Dataset, current, announced: true);
-            store.Save(scope, IndexUnitKind.Dataset, firstPass, announced: true);
-            if (order == CarriedOrder.OlderThenCurrent) store.Save(scope, IndexUnitKind.Dataset, current, announced: true);
+            if (duringSweep is not null)
+            {
+                await sweeping.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                duringSweep();
+            }
         }
         finally
         {
@@ -1023,38 +1007,231 @@ internal static class IndexStoreChecks
             store.Opened = null;
         }
         await store.Idle();
-        if (order is CarriedOrder.AfterHint or CarriedOrder.BeforeHint)
+    }
+
+    private enum CarriedOrder { AfterHint, BeforeHint, CurrentThenOlder, OlderThenCurrent, DroppedDetails, SourceDrop, PendingDrop, DropAtReopen, StaleKey, MarkAtCommit, DropAtCommit }
+
+    private static async Task CarriedMarks(Action<bool, string> check, CarriedOrder order)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var scope = IndexStoreScope.BigQuery("bigquery:user:carried-damage@example.com")!;
+        var world = Connected(store, scope);
+        var entries = IndexFileChecks.DatasetEntries();
+        DatabaseIndex Read() => Dataset(store, world, entries, "proj", "ds");
+        var beforeMark = Read();
+        store.Save(scope, IndexUnitKind.Dataset, Read());
+        await store.Idle();
+        store.MarkStale(scope, "proj", "ds");
+        await store.Idle();
+        var firstPass = Read();
+        store.Save(scope, IndexUnitKind.Dataset, firstPass);
+        await store.Idle();
+        var current = Read();
+        current.StaleSeen = firstPass.StaleSeen;
+        current.BuiltOn = firstPass.VersionCell;
+        var dropped = order == CarriedOrder.DroppedDetails ? store.StaleSeq : 0;
+        if (dropped > 0) store.SetCopyDroppedAt(current, dropped);
+        store.Save(scope, IndexUnitKind.Dataset, current);
+        await store.Idle();
+        var mark = folder.Scalar("SELECT MAX(last_mark) FROM units");
+        check(firstPass.Version >= 0 && current.Version > firstPass.Version && mark > 0 && current.StaleSeen > mark
+            && store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is not null,
+            "both passes of the listing begun after the mark were saved over its hint");
+        var saved = store.Counts.Saved;
+        Task<ApplySaveOutcome>? older = null, latest = null;
+        if (order is CarriedOrder.BeforeHint or CarriedOrder.CurrentThenOlder or CarriedOrder.OlderThenCurrent)
+        {
+            await ReplaceDamaged(store, () =>
+            {
+                if (order == CarriedOrder.CurrentThenOlder) latest = Announce(store, scope, current);
+                older = Announce(store, scope, firstPass);
+                if (order == CarriedOrder.OlderThenCurrent) latest = Announce(store, scope, current);
+            });
+        }
+        else if (order is CarriedOrder.PendingDrop or CarriedOrder.DropAtReopen)
+        {
+            // The new file can open before Remove runs and changes the slot's version.
+            using var held = new Held(store);
+            store.Save(scope, IndexUnitKind.Dataset, Dataset(store, world, entries, "proj", "busy"));
+            held.WaitEntered();
+            if (order == CarriedOrder.PendingDrop)
+            {
+                store.Drop(scope, IndexUnitKind.Dataset, "proj", "ds");
+                await store.ClearAsync();
+                held.Release();
+                await store.Idle();
+            }
+            else
+            {
+                // A pending deletion forces a whole-store mark. It visits no rows in the new file.
+                store.Drop(scope, IndexUnitKind.Dataset, "proj", "unrelated");
+                store.Replacing = () =>
+                {
+                    store.Drop(scope, IndexUnitKind.Dataset, "proj", "ds");
+                    held.Release();
+                };
+                await ReplaceDamaged(store);
+                store.Replacing = null;
+            }
+        }
+        else await ReplaceDamaged(store);
+
+        if (order is CarriedOrder.MarkAtCommit or CarriedOrder.DropAtCommit)
+        {
+            var drop = order == CarriedOrder.DropAtCommit;
+            store.Committing = _ =>
+            {
+                if (drop) store.Drop(scope, IndexUnitKind.Dataset, "proj", "ds");
+                else store.MarkStale(scope, "proj", "ds");
+            };
+            var result = await Announce(store, scope, current);
+            store.Committing = null;
+            check(result == (drop ? ApplySaveOutcome.VersionMoved : ApplySaveOutcome.Marked)
+                && store.Counts.Saved == saved && folder.Units == 0 && folder.Blocks == 0
+                && (drop ? folder.Hints == 0 : folder.Hints == 1 && folder.Scalar("SELECT MAX(last_mark) FROM units") > current.StaleSeen),
+                $"a source change after encoding prevents a carried hint from being filled ({order}, outcome {result})");
+            world.Connection.Dispose();
+            return;
+        }
+
+        if (order is CarriedOrder.SourceDrop or CarriedOrder.PendingDrop or CarriedOrder.DropAtReopen or CarriedOrder.StaleKey)
+        {
+            if (order == CarriedOrder.SourceDrop)
+            {
+                store.Drop(scope, IndexUnitKind.Dataset, "proj", "ds");
+                await store.Idle();
+            }
+            else if (order == CarriedOrder.StaleKey) store.SetCopyKeyGen(current, -1);
+            check(!store.MarkedSince(scope, current) && await Announce(store, scope, current) == ApplySaveOutcome.VersionMoved
+                && store.Counts.Saved == saved && folder.Hints == (order == CarriedOrder.SourceDrop ? 0 : 1)
+                && store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is null,
+                $"the writer refuses an otherwise current copy after {order}");
+            world.Connection.Dispose();
+            return;
+        }
+
+        older ??= Announce(store, scope, firstPass);
+        var expected = order == CarriedOrder.CurrentThenOlder ? ApplySaveOutcome.Skipped : ApplySaveOutcome.VersionMoved;
+        check(await older == expected, $"the older saved version of the same listing cannot displace the held copy ({order})");
+        if (latest is null)
         {
             check(store.Db.Db is { Number: 1 } && folder.Hints == 1 && folder.Scalar("SELECT MAX(last_mark) FROM units") == mark
                 && store.Counts.Saved == saved && firstPass.Version < current.Version,
                 "an older version with the same listing cannot displace or fill the carried hint");
-            store.Save(scope, IndexUnitKind.Dataset, beforeMark, announced: true);
-            await store.Idle();
-            check(folder.Hints == 1 && store.Counts.Saved == saved && store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is null,
+            check(await Announce(store, scope, beforeMark) == ApplySaveOutcome.Marked && folder.Hints == 1 && store.Counts.Saved == saved,
                 "a pre-mark announcement cannot fill the carried hint");
-            store.Save(scope, IndexUnitKind.Dataset, current, announced: true);
-            await store.Idle();
+            if (dropped > 0) check(dropped > current.StaleSeen && folder.Scalar("SELECT MAX(dropped_at) FROM units") == dropped,
+                "the carried hint retains the dropped-details number after the listing");
+            latest = Announce(store, scope, current);
         }
-        check(store.Counts.Saved == saved + 1 && folder.Databases.SequenceEqual(["index-1.db"]) && store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is { } found && found.Header.ReadAt == current.ReadAt
-            && folder.Scalar("SELECT MAX(last_mark) FROM units") == mark,
-            $"a dataset read after its mark is announced into the file that replaces a damaged one, keeping the mark's number ({order})");
+        check(await latest == ApplySaveOutcome.Committed && store.Counts.Saved == saved + 1 && folder.Databases.SequenceEqual(["index-1.db"])
+            && store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is { } found && found.Header.ReadAt == current.ReadAt
+            && folder.Scalar("SELECT MAX(last_mark) FROM units") == mark && folder.Scalar("SELECT MAX(dropped_at) FROM units") == dropped,
+            $"the current dataset fills its carried hint with its mark and dropped-details number intact ({order})");
         store.Save(scope, IndexUnitKind.Dataset, beforeMark);
         await store.Idle();
         check(store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is { } still && still.Header.ReadAt == current.ReadAt && store.Counts.Saved == saved + 1,
             "and a read begun before the mark is still not saved into the new file");
-        var newer = Dataset();
+        var newer = Read();
         store.Save(scope, IndexUnitKind.Dataset, newer);
         await store.Idle();
-        store.Save(scope, IndexUnitKind.Dataset, current, announced: true);
-        await store.Idle();
-        check(store.Counts.Saved == saved + 2 && folder.Scalar("SELECT MAX(listing_seq) FROM units") == newer.StaleSeen,
+        check(await Announce(store, scope, current) == ApplySaveOutcome.Skipped && store.Counts.Saved == saved + 2
+            && folder.Scalar("SELECT MAX(listing_seq) FROM units") == newer.StaleSeen,
             "a late announcement cannot replace the new file's newer listing");
         store.MarkStale(scope, "proj", "ds");
         await store.Idle();
-        store.Save(scope, IndexUnitKind.Dataset, newer, announced: true);
-        await store.Idle();
-        check(store.Counts.Saved == saved + 2 && folder.Hints == 1 && folder.Scalar("SELECT MAX(last_mark) FROM units") > newer.StaleSeen,
+        check(await Announce(store, scope, newer) == ApplySaveOutcome.Marked && store.Counts.Saved == saved + 2
+            && folder.Hints == 1 && folder.Scalar("SELECT MAX(last_mark) FROM units") > newer.StaleSeen,
             "a new DDL mark rejects the previously current copy");
+        world.Connection.Dispose();
+    }
+
+    private enum PassBasis { First, OtherConnection, Outdated, CarriedMark }
+
+    private static async Task UnsavedPass(Action<bool, string> check, PassBasis basis, bool secondFirst)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var scope = IndexStoreScope.BigQuery("bigquery:user:unsaved-pass@example.com")!;
+        var world = Connected(store, scope);
+        var entries = IndexFileChecks.DatasetEntries();
+        DatabaseIndex Read() => Dataset(store, world, entries, "proj", "ds");
+        if (basis == PassBasis.CarriedMark)
+        {
+            store.MarkStale(scope, "proj", "ds");
+            await store.Idle();
+        }
+        var first = Read();
+        store.Save(scope, IndexUnitKind.Dataset, first);
+        await store.Idle();
+        var second = Read();
+        second.StaleSeen = first.StaleSeen;
+        // Each connection has its own version cell, even for the same saved pass.
+        second.BuiltOn = basis == PassBasis.OtherConnection ? new SavedVersion { Value = first.Version } : first.VersionCell;
+        var saved = first;
+        if (basis == PassBasis.Outdated)
+        {
+            saved = Read();
+            saved.StaleSeen = first.StaleSeen;
+            saved.BuiltOn = first.VersionCell;
+            store.Save(scope, IndexUnitKind.Dataset, saved);
+            await store.Idle();
+            check(saved.Version > first.Version, "another save advanced the version without changing the listing");
+        }
+        var version = saved.Version;
+        Task<ApplySaveOutcome>? savedPass = null, unsavedPass = null;
+        await ReplaceDamaged(store, () =>
+        {
+            if (secondFirst) unsavedPass = Announce(store, scope, second);
+            savedPass = Announce(store, scope, saved);
+            if (!secondFirst) unsavedPass = Announce(store, scope, second);
+        });
+        var secondWins = basis is PassBasis.First or PassBasis.OtherConnection;
+        var winner = secondWins ? second : saved;
+        var expectedLoss = secondFirst == secondWins ? ApplySaveOutcome.Skipped : ApplySaveOutcome.VersionMoved;
+        check(await (secondWins ? unsavedPass! : savedPass!) == ApplySaveOutcome.Committed
+            && await (secondWins ? savedPass! : unsavedPass!) == expectedLoss
+            && version >= 0 && winner.Version > version && (secondWins ? saved.Version == version : second.Version == -1)
+            && store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is { } found && found.Header.ReadAt == winner.ReadAt,
+            $"an unsaved second pass wins only on the current unmarked version ({basis}, second pass queued first = {secondFirst})");
+        world.Connection.Dispose();
+    }
+
+    private static async Task TrimCarriedHints(Action<bool, string> check, bool clearAgain)
+    {
+        using var folder = new Folder();
+        using var store = await Open(folder);
+        var scope = IndexStoreScope.BigQuery("bigquery:user:carried-trim@example.com")!;
+        var world = Connected(store, scope);
+        var entries = IndexFileChecks.DatasetEntries();
+        string[] names = ["one", "two", "three"];
+        foreach (var name in names) store.MarkStale(scope, "proj", name);
+        await store.Idle();
+        var copies = names.Select(name => Dataset(store, world, entries, "proj", name)).ToArray();
+        foreach (var copy in copies) store.Save(scope, IndexUnitKind.Dataset, copy);
+        await store.Idle();
+        check(folder.Units == copies.Length, "all marked datasets are saved before file damage");
+        store.MaxSlots = 1;
+        await ReplaceDamaged(store);
+        check(folder.Hints == copies.Length, "all carried hints were written under a one-slot limit");
+        if (clearAgain)
+        {
+            await store.ClearAsync();
+            await store.Idle();
+            check(folder.Hints == copies.Length, "the second file keeps every dataset's mark even after its slot is released");
+        }
+        else
+        {
+            foreach (var copy in copies)
+                check(await Announce(store, scope, copy) == ApplySaveOutcome.Committed
+                    && store.Find(scope, IndexUnitKind.Dataset, "proj", copy.Dataset) is not null,
+                    $"a trim between the hint and the announcement preserves {copy.Dataset}");
+        }
+        store.Save(scope, IndexUnitKind.Dataset, Dataset(store, world, entries, "proj", "extra"));
+        await store.Idle();
+        check(folder.Units == (clearAgain ? 1 : copies.Length + 1) && store.SlotCount <= store.MaxSlots,
+            clearAgain ? "a new epoch releases unfilled hints whose predecessor was only a mark" : "slots for filled hints can be trimmed again");
         world.Connection.Dispose();
     }
 
