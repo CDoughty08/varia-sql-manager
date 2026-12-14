@@ -415,7 +415,7 @@ describe('query documents', () => {
     expect(api.closeQuerySession).toHaveBeenLastCalledWith(tab.id, { transaction: 'rollback', abortOnRefusedCommit: false })
     api.closeQuerySession.mockResolvedValueOnce({ ok: false, error: 'A job is still running.', code: 'JOB_RUNNING' })
     await expect(documents.endSession(tab.id, 'commit')).rejects.toThrow('A job is still running.')
-    expect(message).toHaveBeenCalledExactlyOnceWith(tab.id, 'A job is still running.', 'error')
+    expect(message).toHaveBeenCalledExactlyOnceWith(tab.id, 'A job is still running.', 'error', undefined)
     // Main's commit deadline won: the COMMIT may still run, so its outcome is unknown.
     api.closeQuerySession.mockResolvedValueOnce({ ok: false, error: 'The request timed out.', code: 'TIMEOUT' })
     await expect(documents.endSession(tab.id, 'commit')).rejects.toThrow(bigQueryCommitTimeout)
@@ -443,7 +443,7 @@ describe('query documents', () => {
     model(tab.id).edit('SELECT 2')
     pending.resolve({ ok: true, value: { closed: true, note: { code: 'commitNotApplied', message: 'No transaction is active.' } } })
     await expect(closing).rejects.toThrow('query changed while closing')
-    expect(note).toHaveBeenCalledExactlyOnceWith(tab.id, { code: 'commitNotApplied', message: 'No transaction is active.' })
+    expect(note).toHaveBeenCalledExactlyOnceWith(tab.id, { code: 'commitNotApplied', message: 'No transaction is active.' }, undefined)
   })
   it('executes any nonempty selection with its source line and otherwise uses the whole model', () => {
     const { documents } = documentFixture()

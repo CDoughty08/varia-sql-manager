@@ -40,6 +40,41 @@ function fixture({ connected = true, settings = defaultSettings }: { connected?:
 const settle = () => new Promise(resolve => { setTimeout(resolve, 0) })
 
 describe('Execute after Connect on a restored BigQuery tab', () => {
+  it('requests one attach by project and tab while restore and a retry stay passive', async () => {
+    const f = fixture()
+    const starts: { tabId: string; passive?: boolean }[] = []
+    f.events.subscribe(event => { if (event.type === 'query.started') starts.push(event) })
+    f.queryApi.attach.mockResolvedValueOnce({ ok: false, error: 'Retry later', code: 'QUOTA' })
+    f.queries.restoreJobs(f.tab.id, [job('same')], 'jobHistory')
+    const other = f.documents.create('other.sql', 'SELECT 2', 'sales', f.connection.id)
+    f.queries.restoreJobs(other.id, [job('same', { project: 'other-project' })])
+    expect(f.queries.tabHoldingJob('same', 'example-project')).toMatchObject({ tabId: f.tab.id, queryId: expect.any(String) })
+    expect(f.queries.tabHoldingJob('same', 'other-project')).toMatchObject({ tabId: other.id, queryId: expect.any(String) })
+    expect(f.queries.tabHoldingJob('same', 'third-project')).toBeUndefined()
+    await settle()
+    expect(f.queries.tabHoldingJob('same', 'example-project')).toMatchObject({ tabId: f.tab.id, queryId: expect.any(String) })
+    Object.assign(f.connection, { generation: 2 })
+    f.queries.reattach()
+    await settle()
+    expect(starts.map(e => [e.tabId, !!e.passive])).toEqual([[f.tab.id, false], [other.id, true], [f.tab.id, true]])
+  })
+  it('treats a detached restore as a reference even while the backend is holding its queue', async () => {
+    const f = fixture(), pending = deferred<ApiResult<QueryResult>>()
+    f.queryApi.attach.mockReturnValueOnce(pending.promise)
+    f.queries.restoreJobs(f.tab.id, [job('detached', { detached: true })])
+    expect(f.queries.tabHoldingJob('detached', 'example-project')).toEqual({ tabId: f.tab.id })
+    pending.resolve({ ok: true, value: output({ status: 'detached' }) })
+    await settle()
+    expect(f.queries.tabHoldingJob('detached', 'example-project')).toEqual({ tabId: f.tab.id })
+  })
+  it('matches the project reported by a normal query while its job is running', async () => {
+    const f = fixture()
+    const run = f.queries.execute(f.tab.id)
+    f.job({ jobId: 'same', project: 'billing-project', state: 'running' })
+    expect(f.queries.tabHoldingJob('same', 'example-project')).toBeUndefined()
+    expect(f.queries.tabHoldingJob('same', 'billing-project')).toMatchObject({ tabId: f.tab.id, queryId: expect.any(String) })
+    await run
+  })
   it('only attaches while the tab holds a job that has not re-attached, so that job is not replaced by a new run', async () => {
     const f = fixture({ connected: false })
     f.queries.restoreJobs(f.tab.id, [job('job_1')])
@@ -124,7 +159,7 @@ describe('BigQuery job references', () => {
     pending.resolve({ ok: false, error: 'The SQL backend stopped.', code: 'BACKEND_LOST' })
     await run
     expect(f.queries.getSnapshot()[f.tab.id].jobs).toEqual([job('job_1', { transaction: 'open', createdAt: 5000 })])
-    expect(f.results.addMessage).toHaveBeenCalledWith(f.tab.id, jobStillRunning(['job_1']), 'info')
+    expect(f.results.addMessage).toHaveBeenCalledWith(f.tab.id, jobStillRunning(['job_1']), 'info', false)
     await expect(f.queries.holdsJob(f.tab.id)).resolves.toBe(true)
   })
   it("drops a finished run's jobs once its summary reached the tab", async () => {
@@ -170,11 +205,12 @@ describe('a run that failed while its job ran', () => {
     pending.resolve({ ok: true, value: output({ status: 'failed', error: { code: 'QUOTA', message: 'Rate limited.', batchNumber: 1, iteration: 1 } }) })
     await run; await settle()
     expect(f.queries.getSnapshot()[f.tab.id].jobs?.map(item => item.jobId)).toEqual(['job_1'])
+    expect(f.queries.tabHoldingJob('job_1', 'example-project')).toMatchObject({ tabId: f.tab.id, queryId: expect.any(String) })
     // Held in this backend's session: holdsJob asks the backend.
     f.queryApi.querySessionState.mockResolvedValueOnce({ ok: true, value: { transactionCount: 0, checked: false, job: 'running' } })
     await expect(f.queries.holdsJob(f.tab.id)).resolves.toBe(true)
-    expect(f.results.addMessage).toHaveBeenCalledWith(f.tab.id, jobHeldAfterFailure(['job_1']), 'info')
-    expect(f.results.addMessage).not.toHaveBeenCalledWith(f.tab.id, jobStillRunning(['job_1']), 'info')
+    expect(f.results.addMessage).toHaveBeenCalledWith(f.tab.id, jobHeldAfterFailure(['job_1']), 'info', false)
+    expect(f.results.addMessage).not.toHaveBeenCalledWith(f.tab.id, jobStillRunning(['job_1']), 'info', false)
     // This backend's session follows it already: no re-attach.
     expect(f.queryApi.attach).not.toHaveBeenCalled()
     await f.queries.execute(f.tab.id); await settle()
@@ -297,7 +333,7 @@ describe('re-attaching restored tabs', () => {
   it('says a restored running job carries on while the tab is not connected, then re-attaches once it is, once per connection', async () => {
     const f = fixture({ connected: false })
     f.queries.restoreJobs(f.tab.id, [job('job_1')])
-    expect(f.results.addMessage).toHaveBeenCalledWith(f.tab.id, restoredJobRunning(['job_1']), 'info')
+    expect(f.results.addMessage).toHaveBeenCalledWith(f.tab.id, restoredJobRunning(['job_1']), 'info', false)
     expect(f.queryApi.attach).not.toHaveBeenCalled()
     f.queryApi.attach.mockResolvedValueOnce({ ok: false, error: 'Not connected.', code: 'NOT_CONNECTED' })
     f.connect()
@@ -321,7 +357,7 @@ describe('re-attaching restored tabs', () => {
     f.queryApi.attach.mockResolvedValueOnce({ ok: false, error: 'BigQuery no longer has the results of job job_1.', code: 'REMOTE_EXPIRED' })
     f.queries.restoreJobs(f.tab.id, [job('job_1', { state: 'done', adopt: false })])
     await settle()
-    expect(f.results.addMessage).toHaveBeenCalledWith(f.tab.id, attachExpiredRerun, 'info')
+    expect(f.results.addMessage).toHaveBeenCalledWith(f.tab.id, attachExpiredRerun, 'info', false)
     // An empty tab (Job History could not read the job's SQL) is not told to run what it does not hold.
     const empty = f.documents.create('empty.sql', '', '', f.connection.id)
     f.results.addMessage.mockClear()
@@ -329,14 +365,14 @@ describe('re-attaching restored tabs', () => {
     f.queries.restoreJobs(empty.id, [job('job_2', { state: 'done', adopt: false })])
     await settle()
     expect(f.queryApi.attach).toHaveBeenCalledTimes(2)
-    expect(f.results.addMessage).not.toHaveBeenCalledWith(empty.id, attachExpiredRerun, 'info')
+    expect(f.results.addMessage).not.toHaveBeenCalledWith(empty.id, attachExpiredRerun, 'info', false)
     // A restored tab's re-attach (it adopts the session) may hold more than the job's SQL: it is not told Execute re-runs it.
     f.results.addMessage.mockClear()
     f.queryApi.attach.mockResolvedValueOnce({ ok: false, error: 'Gone.', code: 'REMOTE_EXPIRED' })
     f.queries.restoreJobs(f.tab.id, [job('job_3', { state: 'done' })])
     await settle()
     expect(f.queryApi.attach).toHaveBeenCalledTimes(3)
-    expect(f.results.addMessage).not.toHaveBeenCalledWith(f.tab.id, attachExpiredRerun, 'info')
+    expect(f.results.addMessage).not.toHaveBeenCalledWith(f.tab.id, attachExpiredRerun, 'info', false)
   })
   it("drops a job another principal ran, and Stop on a re-attach cancels it like a query's", async () => {
     const f = fixture(), pending = deferred<ApiResult<QueryResult>>()
@@ -723,7 +759,7 @@ describe('the prompt beside a cost gate and held jobs', () => {
     const f = fixture({ connected: false })
     f.documents.update(f.tab.id, { attachWanted: true })
     f.queries.restoreJobs(f.tab.id, [job('job_1')])
-    expect(f.results.addMessage).toHaveBeenCalledWith(f.tab.id, restoredJobRunning(['job_1']), 'info')
+    expect(f.results.addMessage).toHaveBeenCalledWith(f.tab.id, restoredJobRunning(['job_1']), 'info', false)
     expect(restoredJobRunning(['job_1'])).not.toContain('Reconnect')
   })
   it("keeps the new-session notice for a later run: a re-attach adopts the job's session", async () => {
@@ -820,7 +856,7 @@ describe('the prompt beside a cost gate and held jobs', () => {
     pending.resolve({ ok: true, value: output({ status: 'failed', error: { code: 'CONNECTION_LOST', message: 'Network lost.', batchNumber: 1, iteration: 1 } }) })
     await run; await settle(); await settle()
     expect(f.queries.getSnapshot()[f.tab.id].jobs?.map(item => item.jobId)).toEqual(['job_1'])
-    expect(f.results.addMessage).toHaveBeenCalledWith(f.tab.id, jobStillRunning(['job_1']), 'info')
+    expect(f.results.addMessage).toHaveBeenCalledWith(f.tab.id, jobStillRunning(['job_1']), 'info', false)
     expect(f.queryApi.attach).toHaveBeenCalled()
     await expect(f.queries.holdsJob(f.tab.id)).resolves.toBe(true)
     // The next run on that connection waited for it: its summary settles the job.
@@ -1003,11 +1039,11 @@ describe('jobs without a tab', () => {
     expect(notifyJobs).not.toHaveBeenCalled()
     const update = (patch: object) => (f.queries as unknown as { update: (id: string, patch: object) => void }).update(f.tab.id, patch)
     expect(f.queries.tabHoldingJob('job_1', 'example-project')).toBeUndefined()
-    update({ summary: { job: { jobId: 'job_1', project: 'example-project' } } })
-    expect(f.queries.tabHoldingJob('job_1', 'example-project')).toBe(f.tab.id)
+    update({ summary: { job: { jobId: 'job_1', project: 'example-project' } }, provenance: { queryId: 'q-0' } })
+    expect(f.queries.tabHoldingJob('job_1', 'example-project')).toEqual({ tabId: f.tab.id, queryId: 'q-0' })
     expect(f.queries.tabHoldingJob('job_1', 'other-project')).toBeUndefined()
-    update({ summary: undefined, running: { queryId: 'q-1', connectionId: 'bq-a', startedAt: 0, jobId: 'job_2' } })
-    expect(f.queries.tabHoldingJob('job_2', 'example-project')).toBe(f.tab.id)
+    update({ summary: undefined, running: { queryId: 'q-1', connectionId: 'bq-a', startedAt: 0, jobId: 'job_2', jobProject: 'example-project' } })
+    expect(f.queries.tabHoldingJob('job_2', 'example-project')).toEqual({ tabId: f.tab.id, queryId: 'q-1' })
   })
 })
 

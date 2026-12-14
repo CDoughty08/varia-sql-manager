@@ -18,8 +18,8 @@ export class QueryPlansService extends SnapshotStore<Readonly<Record<string, Que
   private readonly retained = new Set<string>()
   private disposed = false
   private readonly stops: (() => void)[]
-  constructor(private live: Pick<LiveService, 'open'>, private documents: Pick<DocumentService, 'get' | 'getSnapshot' | 'subscribe'>,
-    private queries: Pick<QueryService, 'getSnapshot' | 'subscribe'>, private panes: Pick<PaneService, 'livePlanVisible' | 'subscribeLiveVisibility' | 'location' | 'planOnScreen'>,
+  constructor(private live: Pick<LiveService, 'open'>, private documents: Pick<DocumentService, 'get' | 'subscribe'>,
+    private queries: Pick<QueryService, 'getSnapshot' | 'subscribe'>, private panes: Pick<PaneService, 'livePlanVisible' | 'subscribeLiveVisibility' | 'planPopout' | 'planOnScreen'>,
     private results: Pick<ResultsService, 'getSnapshot' | 'subscribe'>) {
     super({})
     this.stops = [queries.subscribe(() => this.sync()), documents.subscribe(() => this.sync()), results.subscribe(() => this.sync())]
@@ -82,8 +82,8 @@ export class QueryPlansService extends SnapshotStore<Readonly<Record<string, Que
       if (this.disposed || this.getSnapshot()[tab] !== pending) continue
       const handle = this.live.open({ source: 'query.plan', connectionId, args: { queryId }, probes: [{ probe: 'query.plan.operators', intervalMs: 1000 }] }, {
         key: 'query-plan:' + tab,
-        visible: () => this.documents.getSnapshot().activeId === tab && this.panes.livePlanVisible(tab, queryId),
-        popout: () => this.panes.location('plan') === 'window',
+        visible: () => this.panes.livePlanVisible(tab, queryId),
+        popout: () => this.panes.planPopout(tab),
         closed: () => !this.documents.get(tab),
         connectionId: () => this.documents.get(tab)?.connectionId,
         subscribe: listener => { const a = this.documents.subscribe(listener), b = this.panes.subscribeLiveVisibility(listener); return () => { a(); b() } }

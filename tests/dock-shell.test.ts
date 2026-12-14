@@ -136,6 +136,18 @@ describe('DockShell shared outer dock', () => {
     expect(second.handleRef.current?.location('editor')).toBe('grid')
   })
 
+  it('uncovers the outer editor when a sibling was maximized before reveal', async () => {
+    const { handleRef } = mountSsisDockShell()
+    await flushMicrotasks()
+    const dock = handleRef.current!, api = dock.getApi()!
+    act(() => { api.getPanel('solutionExplorer')!.group.api.maximize() })
+    expect(api.hasMaximizedGroup()).toBe(true)
+    act(() => { dock.reveal('editor') })
+    expect(api.hasMaximizedGroup()).toBe(false)
+    expect(api.activePanel?.id).toBe('editor')
+    expect(api.getPanel('editor')!.group.api.isVisible).toBe(true)
+  })
+
   it('reveals, tabs, closes, and resets SSIS outer panes while tracking ssisPanes visibility', async () => {
     const { f, host, handleRef } = mountSsisDockShell()
     await flushMicrotasks()

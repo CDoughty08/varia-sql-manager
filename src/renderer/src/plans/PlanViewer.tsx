@@ -839,7 +839,9 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       </StateChipPopover>}
       <span className="plan-tools-fact">{content.statements.length} statements · {allNodes.size} operators</span>
     </div>
-    {content.notices.map((notice, index) => <div className="plan-notice" role="status" key={index}>{notice}</div>)}
+    {content.notices.length > 0 && <div className="plan-notices">
+      {content.notices.map((notice, index) => <div className="plan-notice" role="status" key={index}>{notice}</div>)}
+    </div>}
     <div className="plan-body">
       <aside className="plan-outline" aria-label="Plan outline" hidden={!outline} style={{ flexBasis: outlineWidth }}>
         <input ref={filterInput} type="search" aria-label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={event => { setQuery(event.target.value); outlineScrollApi.current?.syncScroll(0) }} />

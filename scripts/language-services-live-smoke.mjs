@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, editorGroupForDocument, editorGroups, editorText, editorTextbox, movePane, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, submitConnect, suggestionOption, toolbarButton } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, editorGroupForDocument, editorGroups, editorSurface, editorText, editorTextbox, focusQueryWindow, movePane, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, submitConnect, suggestionOption, toolbarButton } from './fixtures/ui.mjs'
 import { checkResultsPopout } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp } from 'node:fs/promises'
 import { appendFileSync, readFileSync } from 'node:fs'
@@ -96,8 +96,14 @@ async function connect(database) {
   return { connectionId: await queryServer(page).inputValue(), tab: await activeDocumentName(page) }
 }
 async function suggest(target, scope, { prefix, suffix, label }) {
-  await target.bringToFront()
-  await editorTextbox(scope).focus()
+  if (target === page) {
+    await target.bringToFront()
+    await editorTextbox(scope).focus()
+  } else {
+    await focusQueryWindow(application, target)
+    await editorSurface(scope).click()
+  }
+  await expect(editorTextbox(scope)).toBeFocused()
   await target.keyboard.press(`${mod}+A`)
   await target.keyboard.insertText(prefix + suffix)
   await caret(target, prefix.length)
@@ -208,15 +214,16 @@ try {
   await editorTextbox(firstGroup).focus()
   await page.keyboard.press(`${mod}+A`)
   await page.keyboard.insertText("PRINT N'Language context'; SELECT 1 AS Value;")
-  await checkResultsPopout(application, page, failures, async () => {
+  await checkResultsPopout(application, page, failures, async target => {
     await suggest(page, secondGroup, msdb)
     await context(page, second.connectionId, 'msdb')
     await hover(page, secondGroup, 'SELECT j.job'.length, 'job_id', 'uniqueidentifier')
-    await suggest(page, firstGroup, master)
-    await context(page, first.connectionId, 'master')
-    await hover(page, firstGroup, 'SELECT v.num'.length, 'number', 'int')
+    const moved = editorGroupForDocument(target, first.tab)
+    await suggest(target, moved, master)
+    await context(target, first.connectionId, 'master')
+    await hover(target, moved, 'SELECT v.num'.length, 'number', 'int')
   })
-  console.log('Live database completion and hover survived focusing Results and docking it back.')
+  console.log('Live database completion and hover survived focusing Results in a query popout and docking it back.')
   expect(failures).toEqual([])
   await close()
   if (!process.exitCode) console.log('Live SQL language UI check passed.')

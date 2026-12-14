@@ -34,7 +34,10 @@ export function compare(floors, results) {
 const labels = { target: 'meets target', floor: 'above floor', below: '**below floor**', report: 'reported', missing: 'not measured' }
 
 export function markdown(rows, results) {
-  const machines = results.map(result => `${result.harness}: ${result.platform} ${result.arch}, ${result.cpus} × ${result.cpu}, Node ${result.node}${result.view ? `, ${result.view.width} × ${result.view.height} window` : ''}${result.harness === 'node' ? '' : result.live ? ', live SQL' : ', no live SQL'}`)
+  const machines = results.map(result => {
+    const stress = result.harness === 'grid' && typeof result.stress === 'boolean' ? (result.stress ? ', stress (--stress)' : ', standard') : ''
+    return `${result.harness}: ${result.platform} ${result.arch}, ${result.cpus} × ${result.cpu}, Node ${result.node}${result.view ? `, ${result.view.width} × ${result.view.height} window` : ''}${result.harness === 'node' ? '' : result.live ? ', live SQL' : ', no live SQL'}${stress}`
+  })
   return [
     '### Benchmarks',
     '',

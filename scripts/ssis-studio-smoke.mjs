@@ -11,6 +11,7 @@ import {
   clickToolbarAction,
   dialogClosed,
   dialogWindow,
+  dockPopoutBack,
   dockQueryPopoutBack,
   documentTab,
   editorSurface,
@@ -20,6 +21,8 @@ import {
   menubar,
   menuItemNames,
   openMenus,
+  popoutTab,
+  popoutTabs,
   ssisDocumentTab,
   ssisDocumentTabs,
   ssisEditorGroups,
@@ -540,6 +543,19 @@ try {
   const fixture = await scaffoldMultiProjectSolution(workspaceDir)
   const secondaryFixture = await scaffoldSecondarySolution(join(workspaceDir, 'secondary'))
   let dtsxBeforeBuild = await readFile(fixture.dtsxPath, 'utf8')
+  // SSIS still supports ordinary panel groups in a single auxiliary window. Load one through its own layout manager.
+  const auxiliaryLayout = {
+    grid: { width: 1200, height: 800, orientation: 'HORIZONTAL', root: { type: 'branch', size: 800, data: [
+      { type: 'leaf', size: 280, data: { id: '2', views: ['solutionExplorer'], activeView: 'solutionExplorer' } },
+      { type: 'leaf', size: 920, data: { id: '1', views: ['editor'], activeView: 'editor' } }
+    ] } },
+    panels: { editor: { id: 'editor' }, solutionExplorer: { id: 'solutionExplorer' } },
+    activeGroup: '1',
+    windows: [{ id: crypto.randomUUID(), panes: ['variables', 'search'], active: 'variables', bounds: { x: 60, y: 60, width: 720, height: 520 } }]
+  }
+  await writeFile(join(profile, 'ssis-layouts.json'), JSON.stringify({
+    version: 1, current: null, saved: [{ id: crypto.randomUUID(), name: 'Tools window', layout: auxiliaryLayout }]
+  }))
 
   application = await electron.launch(launchOptions)
   page = await application.firstWindow()
@@ -1195,7 +1211,9 @@ try {
   await page.keyboard.press('ControlOrMeta+Shift+f')
   const searchDock = page.getByRole('region', { name: 'SSIS Solution Search' })
   await expect(searchDock).toBeVisible()
-  await searchDock.getByLabel('Search SSIS solution', { exact: true }).fill('staging.Sales')
+  const solutionSearch = searchDock.getByLabel('Search SSIS solution', { exact: true })
+  await expect(solutionSearch).toBeFocused()
+  await solutionSearch.fill('staging.Sales')
   await searchDock.getByRole('button', { name: 'Search', exact: true }).click()
   const searchResults = searchDock.getByRole('region', { name: 'Search results' })
   await expect(searchResults).toContainText('Prepare Staging', { timeout: 15_000 })
@@ -1258,7 +1276,32 @@ try {
     await searchMenu.getByRole('menuitem', { name: 'Close', exact: true }).click()
     await expect(ssisPane(page, 'search')).toBeHidden()
   }
-  console.log('SSIS Studio smoke [9b/12]: Outer DockShell panes, SSIS PaneMenuButton, Window menu & Reset Default Layout verified.')
+  const nativeLayout = id => application.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id)
+  await nativeLayout('layout.load')
+  const layouts = page.getByRole('dialog', { name: 'SSIS Studio layouts', exact: true })
+  await layouts.getByLabel('Saved layouts', { exact: true }).selectOption({ label: 'Tools window' })
+  const [tools] = await Promise.all([application.waitForEvent('window', { timeout: 30000 }),
+    layouts.getByRole('button', { name: 'Load layout', exact: true }).click()])
+  tools.on('pageerror', error => failures.push(error.message))
+  await expect(layouts.getByRole('status')).toContainText('Layout loaded.')
+  await layouts.getByRole('button', { name: 'Done', exact: true }).click()
+  await expect(popoutTabs(tools).getByRole('tab')).toHaveCount(2)
+  await expect(popoutTab(tools, 'variables')).toHaveAttribute('aria-selected', 'true')
+  await expect(ssisPane(tools, 'variables')).toBeVisible()
+  await popoutTab(tools, 'search').click()
+  await expect(popoutTab(tools, 'search')).toHaveAttribute('aria-selected', 'true')
+  await expect(ssisPane(tools, 'search')).toBeVisible()
+  await expect(ssisPane(tools, 'variables')).toBeHidden()
+  expect(await tools.evaluate(() => typeof window.varia)).toBe('undefined')
+  await dockPopoutBack(tools)
+  await page.bringToFront()
+  await expect(ssisPaneTab(page, 'variables')).toBeVisible()
+  await expect(ssisPaneTab(page, 'search')).toBeVisible()
+  await nativeLayout('layout.reset')
+  await expect(ssisPane(page, 'solutionExplorer')).toBeVisible()
+  await expect(ssisPane(page, 'editor')).toBeVisible()
+  await expect(ssisPane(page, 'search')).toBeHidden()
+  console.log('SSIS Studio smoke [9b/12]: pane menus, Window menu, tabbed auxiliary window and layout reset verified.')
 
   // 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network).
   await overviewTab.click()

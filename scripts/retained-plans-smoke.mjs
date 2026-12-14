@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkLargeComparison } from './fixtures/plan-comparison.mjs'
-import { activeDocumentName, backendReady, clickQueryPlanOption, closeDocumentButton, closePaneButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, documentTabFullyShown, documentTabs, gridCell, localGrid, movePane, openMenus, pane, planCanvas, planViewer, queryBarButton, quickInputActive, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, clickQueryPlanOption, closeDocumentButton, closePaneButton, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabFullyShown, documentTabs, gridCell, localGrid, openMenus, outputPane, pane, planCanvas, planViewer, queryBarButton, quickInputActive, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 let application, page, queryName
@@ -46,7 +46,9 @@ async function checkOpeners() {
   await menu('window.togglePanelTabs')
   await query()
   await palette('show execution plan', 'View: Show Execution Plan')
-  const [child] = await Promise.all([application.waitForEvent('window'), movePane(page, 'plan', 'window')])
+  await documentTab(page, queryName).click({ button: 'right' })
+  const [child] = await Promise.all([application.waitForEvent('window'),
+    openMenus(page).getByRole('menuitem', { name: 'Move into New Window', exact: true }).click()])
   child.on('pageerror', error => errors.push(error.message))
   const opener = child.getByRole('button', { name: /^Plan history \(/ })
   await expect(opener).toBeVisible()
@@ -56,8 +58,10 @@ async function checkOpeners() {
   await expectHistorySelected()
   await expect(snapshots()).toBeFocused()
   await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
+  await expect(documentTab(child, queryName)).toBeVisible()
+  await expect(documentTab(page, queryName)).toHaveCount(0)
+  await dockQueryPopoutBack(child)
   await expect(documentTab(page, queryName)).toBeVisible()
-  await dockPopoutBack(child)
 }
 async function checkEditorPopout() {
   await documentTab(page, 'Actual Plan.sqlplan').click({ button: 'right' })
@@ -191,11 +195,11 @@ try {
       await dialog.getByLabel('Password', { exact: true }).fill('unused')
       await submitConnect(connectWin, dialog)
     }
-    await enlargeOutput(page)
     await clickQueryPlanOption(page, 'Include Actual Plan')
     await queryBarButton(page, 'Include Client Statistics').click()
     const originalSql = live ? 'SELECT TOP (1) name AS retained_original FROM sys.objects;\nGO 2' : 'ACTUAL_PLAN_FIXTURE'
     await execute(originalSql)
+    await enlargeOutput(page)
     queryName = await activeDocumentName(page)
     if (!live) await checkOpeners()
     await showHistory()
@@ -258,7 +262,7 @@ try {
       await query()
       await text("SELECT TOP (1) name AS before_cancel FROM sys.objects;\nGO\nWAITFOR DELAY '00:00:30';")
       await page.keyboard.press('F5')
-      await expect(page.getByRole('gridcell').first()).toBeVisible()
+      await expect(outputPane(page).getByRole('gridcell').first()).toBeVisible()
       await queryBarButton(page, 'Cancel').click()
       await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled({ timeout: 30_000 })
       await showHistory(); await snapshots().selectOption({ index: 0 })

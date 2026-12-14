@@ -103,6 +103,13 @@ export async function gettingStartedSmoke(page, menu, application) {
     await documentTab(page, 'Getting Started').click()
     await expect(results.getByRole('button', { name: 'All guides', exact: true })).toBeFocused()
     await expect(results.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Know the limits', exact: true })).toHaveAttribute('aria-current', 'location')
+    await results.getByRole('button', { name: /Keep each query with its output/ }).click()
+    const output = helpPage(page, 'Keep each query with its output')
+    await expect(output.getByText('F6', { exact: true })).toBeVisible()
+    await output.getByRole('navigation', { name: 'Sections', exact: true })
+      .getByRole('button', { name: 'Arrange editors and resize output', exact: true }).click()
+    await expect(output).toContainText('Toggle Output Position')
+    await expect(documentTab(page, 'Getting Started')).toHaveCount(1)
   } finally {
     await page.evaluate(async file => {
       const current = await window.varia.shortcuts.get()

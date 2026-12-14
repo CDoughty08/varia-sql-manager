@@ -19,7 +19,7 @@ function focusLastToast(): void {
 }
 
 /** Announce each save outcome once, in the originating Results view if visible, otherwise in a toast. */
-export function notificationsContribution({ commands, notifications, events, documents, panes, results }: Pick<Workbench, 'commands' | 'notifications' | 'events' | 'documents' | 'panes' | 'results'>): Disposable {
+export function notificationsContribution({ commands, notifications, events, documents, output, results }: Pick<Workbench, 'commands' | 'notifications' | 'events' | 'documents' | 'output' | 'results'>): Disposable {
   const registrations = [
     commands.register('notifications.focus', {
       run: () => {
@@ -38,14 +38,14 @@ export function notificationsContribution({ commands, notifications, events, doc
     if (event.type === 'documents.closed') notifications.dropActions(savedKey(event.tabId))
     if (event.type !== 'results.saved') return
     const current = !!documents.get(event.tabId) && results.hasSaveSource(event)
-    if (current && documents.getSnapshot().activeId === event.tabId && panes.onScreen('results')) {
+    if (current && output.onScreen(event.tabId, 'results')) {
       results.notify(event.tabId, event.text)
       return
     }
     notifications.notify({
       severity: 'info', message: event.text, key: savedKey(event.tabId),
       actions: current && !event.cancelled ? [{ label: 'Show results', run: () => {
-        void commands.execute('window.results', { savedResult: event, state: { activeWorkspace: 'sql' } }, 'toolbar')
+        void commands.execute('window.results', { tabId: event.tabId, savedResult: event, state: { activeWorkspace: 'sql' } }, 'toolbar')
       } }] : []
     })
   })

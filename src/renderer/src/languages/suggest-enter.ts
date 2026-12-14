@@ -20,6 +20,7 @@
 // then; while Monaco waits for a list's next answer it keeps the last decision.
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { Disposable } from '../core/types'
+import { windows } from '../core/windows'
 import type { OpenBlocks } from '../../../shared/completion/model'
 import { monacoKeyCodes, type BridgeMonaco } from '../editor/keybinding-bridge'
 
@@ -31,7 +32,7 @@ export const suggestEnterNewLineWhen = `${suggestKeepsWordContextKey} && suggest
 
 /** The editor parts the Enter rule uses, so tests can pass a fake. Query editors are standalone ones, which add context keys. */
 export type SuggestEnterEditor = Pick<Monaco.editor.ICodeEditor, 'getModel' | 'getOption' | 'getPosition' | 'hasTextFocus' | 'trigger'>
-  & Partial<Pick<Monaco.editor.ICodeEditor, 'getContribution' | 'onDidChangeModelContent'> & Pick<Monaco.editor.IStandaloneCodeEditor, 'createContextKey'>>
+  & Partial<Pick<Monaco.editor.ICodeEditor, 'getContribution' | 'onDidChangeModelContent' | 'getContainerDomNode'> & Pick<Monaco.editor.IStandaloneCodeEditor, 'createContextKey'>>
 export interface SuggestEnterMonaco {
   readonly editor: BridgeMonaco['editor'] & { getEditors(): readonly SuggestEnterEditor[] }
 }
@@ -56,9 +57,9 @@ interface SuggestControllerParts { readonly widget?: { readonly value?: Partial<
  * with no list open would (Monaco's `type` applies its Enter indentation rules).
  */
 export function registerSuggestEnter(monaco: SuggestEnterMonaco): Disposable {
-  // Monaco dispatches the rule only from an editor's own text, so the editor with text focus is the one Enter was pressed in.
+  // This direct editor lookup must use the same input window as Monaco’s own command dispatch.
   const command = monaco.editor.registerCommand(suggestEnterNewLineCommand, () => {
-    const editor = monaco.editor.getEditors().find(editor => editor.hasTextFocus())
+    const editor = windows.editorsForInput(monaco.editor.getEditors()).find(editor => editor.hasTextFocus())
     if (!editor) return
     editor.trigger('keyboard', 'hideSuggestWidget', undefined)
     editor.trigger('keyboard', 'type', { text: '\n' })

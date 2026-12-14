@@ -1,0 +1,103 @@
+// @vitest-environment happy-dom
+import { Window as HappyWindow } from 'happy-dom'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, expect, it, vi } from 'vitest'
+import { NotificationService } from '../src/renderer/src/core/notifications'
+import { WindowRegistry } from '../src/renderer/src/core/windows'
+import Toasts, { focusToastOwner, toastDocument, watchToastWindow } from '../src/renderer/src/kit/Toasts'
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const children: Window[] = []
+function popout() {
+  const view = new HappyWindow() as unknown as Window
+  children.push(view)
+  view.document.body.innerHTML = '<div class="popout-root"><div class="popout-window"><button class="popout-dock"></button></div></div>'
+  return view
+}
+afterEach(() => {
+  for (const child of children.splice(0)) child.close()
+  document.body.replaceChildren()
+  vi.restoreAllMocks()
+})
+
+it('moves toasts between visible workbench windows without needing another focus event, then detaches all listeners', () => {
+  const registry = new WindowRegistry(undefined)
+  const active = popout(), dialog = popout()
+  dialog.document.body.innerHTML = '<div class="dialog-window-root"></div>'
+  const editor = registry.add(active, { popoutKind: 'editor' })
+  registry.add(dialog)
+  vi.spyOn(registry, 'activeDocument').mockReturnValue(active.document)
+  const visibility = (view: Window, value: DocumentVisibilityState) => {
+    Object.defineProperty(view.document, 'visibilityState', { configurable: true, value })
+    view.document.dispatchEvent(new Event('visibilitychange'))
+  }
+  let mainHidden = false, changeMain = () => {}
+  const page = { hidden: () => mainHidden, subscribe: (fn: () => void) => { changeMain = fn; return () => { changeMain = () => {} } } }
+  const target = () => toastDocument(registry, document, page)
+  const sync = vi.fn(target)
+  const dispose = watchToastWindow(registry, page, sync)
+  expect(target()).toBe(active.document)
+  visibility(active, 'hidden')
+  expect(sync.mock.lastCall).toBeDefined()
+  expect(sync.mock.results.at(-1)?.value).toBe(document)
+  mainHidden = true
+  changeMain()
+  expect(sync.mock.results.at(-1)?.value).toBe(document)
+  const ssis = popout()
+  const fallback = registry.add(ssis, { workspace: 'ssis', popoutKind: 'editor' })
+  expect(sync.mock.results.at(-1)?.value).toBe(ssis.document)
+  visibility(ssis, 'hidden')
+  expect(sync.mock.results.at(-1)?.value).toBe(document)
+  visibility(ssis, 'visible')
+  expect(sync.mock.results.at(-1)?.value).toBe(ssis.document)
+  fallback.dispose()
+  expect(sync.mock.results.at(-1)?.value).toBe(document)
+  sync.mockClear()
+  visibility(ssis, 'hidden')
+  expect(sync).not.toHaveBeenCalled()
+  visibility(active, 'visible')
+  expect(sync.mock.results.at(-1)?.value).toBe(active.document)
+  dispose()
+  sync.mockClear()
+  changeMain()
+  visibility(active, 'hidden')
+  editor.dispose()
+  expect(sync).not.toHaveBeenCalled()
+})
+
+it.each(['main', 'SSIS popout'])('dismissal in %s with no prior focus never raises the minimized SQL popout', host => {
+  const sql = popout()
+  const editor = { getContainerDomNode: () => sql.document.body, focus: vi.fn() }
+  const owner = host === 'main' ? document : popout().document
+  const local = owner.createElement('button')
+  local.setAttribute('data-pane-focus', 'selected')
+  owner.body.append(local)
+  const holder = owner.createElement('div')
+  owner.body.append(holder)
+  const root = createRoot(holder)
+  const notifications = new NotificationService()
+  notifications.notify({ severity: 'error', message: 'Save failed.' })
+  try {
+    act(() => root.render(createElement(Toasts, {
+      notifications, snapshot: notifications.getSnapshot(), focusFallback: () => focusToastOwner(owner, editor)
+    })))
+    const button = holder.querySelector<HTMLButtonElement>('.toast-close')!
+    act(() => { button.focus(); button.click() })
+    expect(notifications.getSnapshot().visible).toHaveLength(0)
+    expect(editor.focus).not.toHaveBeenCalled()
+    expect(owner.activeElement).toBe(local)
+  } finally { act(() => root.unmount()); notifications.dispose() }
+})
+
+it('returns to the local SQL editor only while its workspace is visible', () => {
+  const node = document.createElement('div')
+  document.body.append(node)
+  const editor = { getContainerDomNode: () => node, focus: vi.fn() }
+  node.setAttribute('inert', '')
+  focusToastOwner(document, editor)
+  expect(editor.focus).not.toHaveBeenCalled()
+  node.removeAttribute('inert')
+  focusToastOwner(document, editor)
+  expect(editor.focus).toHaveBeenCalledOnce()
+})

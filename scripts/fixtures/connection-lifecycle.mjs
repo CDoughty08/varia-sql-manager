@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { expandExplorerPath, explorerRow, explorerTree } from './explorer-tree.mjs'
 import {
-  activeDocumentName, backendReady, clickToClose, connectDialogWindow, dialogClosed, documentTab, documentTabs, editorTextbox, explorerLabel, outputStatus,
+  activeDocument, activeDocumentName, documentTabId, outputPane, outputView, backendReady, clickToClose, connectDialogWindow, dialogClosed, documentTab, documentTabs, editorTextbox, explorerLabel, outputStatus,
   queryServer, queryStatus, resultGrid, selectOpenDocument, submitConnect, toolbarButton
 } from './ui.mjs'
 import { parseCalls } from './call-log.mjs'
@@ -130,10 +130,11 @@ export async function connectionLifecycle() {
     await connect()
     await expect(roots()).toHaveCount(1)
     const first = await activeDocumentName(page)
+    const firstOutput = outputPane(page, { documentId: await documentTabId(activeDocument(page)) })
     await type('SELECT 1 AS lifecycle_first;')
     await page.getByRole('button', { name: /^Execute(?:\s|$)/ }).click()
-    await expect(outputStatus(page)).toContainText('Completed')
-    await expect(resultGrid(page)).toContainText('lifecycle-main')
+    await expect(outputStatus(firstOutput)).toContainText('Completed')
+    await expect(resultGrid(firstOutput)).toContainText('lifecycle-main')
     await toolbarButton(page, 'New query').click()
     const second = await activeDocumentName(page)
     await type('SELECT 2 AS lifecycle_second;')
@@ -212,7 +213,8 @@ export async function connectionLifecycle() {
     await expect(await explorerRow(page, 'Lifecycle production')).toHaveAccessibleName(/Disconnected/)
     await expect(await explorerRow(page, 'Lifecycle production')).not.toHaveAttribute('aria-expanded', 'true')
     await expect(queryServer(page).locator('option:checked')).toContainText('Disconnected')
-    await expect(resultGrid(page)).toContainText('lifecycle-main')
+    await expect(resultGrid(firstOutput)).toContainText('lifecycle-main')
+    await expect(outputView(firstOutput, /^Results/)).toHaveAttribute('aria-selected', 'true')
     await expect(queryStatus(page)).toContainText('Disconnected')
     await page.screenshot({ path: resolve('artifacts', 'connections-retained-results.png') })
     const beforeReconnect = (await calls()).length
@@ -223,17 +225,17 @@ export async function connectionLifecycle() {
     const reconnected = (await calls()).slice(beforeReconnect)
     expect(reconnected.filter(call => call.method === 'connections.connect')).toHaveLength(1)
     expect(reconnected.filter(call => call.method === 'query.execute')).toHaveLength(0)
-    await expect(resultGrid(page)).toContainText('lifecycle-main')
+    await expect(resultGrid(firstOutput)).toContainText('lifecycle-main')
     await serverAction('Lifecycle production', 'Disconnect and Remove from Explorer')
     await disconnectDialog().getByRole('button', { name: 'Disconnect and Keep Tabs', exact: true }).click()
     await expect(roots()).toHaveCount(2)
     await expect(queryServer(page).locator('option:checked')).toContainText('Lifecycle production')
     await expect(queryServer(page).locator('option:checked')).toContainText('Disconnected')
-    await expect(resultGrid(page)).toContainText('lifecycle-main')
+    await expect(resultGrid(firstOutput)).toContainText('lifecycle-main')
     await connect()
     await expect(roots()).toHaveCount(3)
     await expect(queryServer(page).locator('option:checked')).not.toContainText('Disconnected')
-    await expect(resultGrid(page)).toContainText('lifecycle-main')
+    await expect(resultGrid(firstOutput)).toContainText('lifecycle-main')
     await answers(['discard', 'discard'])
     await serverAction('Lifecycle production', /^Disconnect(?:…)?$/)
     await disconnectDialog().getByRole('button', { name: 'Disconnect and Close Query Tabs', exact: true }).click()

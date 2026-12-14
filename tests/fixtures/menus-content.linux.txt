@@ -162,11 +162,12 @@ Window
   Query &Editor  ++++
   Res&ults  ++++
   &Messages  ++++
-  E&xecution Plan  ++++
+  E&xecution Plan  ----
   Plan Histor&y  ++++
-  S&how Results Pane  Ctrl+R [x]  ++++
+  S&how Results Pane  Ctrl+R [ ]  ++++
+  Toggle Output Position  ++++
   Panel &Tabs [ ]  ++++
-  &Client Statistics  ++++
+  &Client Statistics  ----
   Results as Ta&bs [x]  ++++
   &Go to Result…  Ctrl+Shift+O  ----
   ---

@@ -214,9 +214,9 @@ export default function MessagesView(props: MessagesProps) {
   return <MessageLog key={hasMultiSummary(props.tab) ? 'multi' : 'single'} {...props} />
 }
 
-interface MessagesProps { id?: string; tabId: string; tab: TabResults; firstError?: boolean; visible?: boolean }
+interface MessagesProps { name?: string; id?: string; tabId: string; tab: TabResults; firstError?: boolean; visible?: boolean }
 
-function MessageLog({ id, tabId, tab, firstError, visible = true }: MessagesProps) {
+function MessageLog({ id, tabId, tab, name, firstError, visible = true }: MessagesProps) {
   const workbench = useWorkbench()
   const { commands, documents, queries, gestures } = workbench
   const hasMonaco = typeof workbench.monaco?.editor?.create === 'function'
@@ -1039,7 +1039,7 @@ function MessageLog({ id, tabId, tab, firstError, visible = true }: MessagesProp
   </> : null
 
   const log = hasMonaco
-    ? <div ref={logElementRef} id={id} className="messages messages-monaco" role="log" aria-label="Messages" tabIndex={-1}
+    ? <div ref={logElementRef} id={id} className="messages messages-monaco" role="log" aria-label={name ? 'Messages — ' + name : 'Messages'} tabIndex={-1}
         data-output-view="messages" data-tab-id={tabId} data-pane-focus="messages" data-has-jobs={hasJobs || undefined}
         onFocus={event => { if (event.target === event.currentTarget) editorRef.current?.instance.focus() }}>
         <div key={hostVersion} ref={editorHostRef} className="messages-editor-host" data-messages-editor="" />
@@ -1084,7 +1084,7 @@ function MessageLog({ id, tabId, tab, firstError, visible = true }: MessagesProp
             onScroll={event => { view.dockTop = event.currentTarget.scrollTop }}>{jobCards}</div>}
         </div>}
       </div>
-    : <div ref={logElementRef} id={id} className="messages" role="log" aria-label="Messages" tabIndex={0} data-output-view="messages" data-tab-id={tabId} data-pane-focus="messages"
+    : <div ref={logElementRef} id={id} className="messages" role="log" aria-label={name ? 'Messages — ' + name : 'Messages'} tabIndex={0} data-output-view="messages" data-tab-id={tabId} data-pane-focus="messages"
         onScroll={event => { const element = event.currentTarget; atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 4 }}>
         {filtered.map(({ entry, originalIndex }) => <Message key={originalIndex} entry={entry} index={originalIndex} tabId={tabId} queryId={tab.queryId}
           targetLabel={showTargetLabels && entry.targetKey ? targetLabels.get(entry.targetKey) ?? entry.targetKey : undefined}

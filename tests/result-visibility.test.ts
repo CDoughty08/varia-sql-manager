@@ -155,8 +155,8 @@ describe('ResultVisibilityService', () => {
     h.track(5, element)
     await settle()
     expect(h.sent()).toEqual([[5]])
-    // The Messages tab is selected in the Results group: dockview hides the Results panel with visibility: hidden at once,
-    // which no ResizeObserver reports; PaneService publishes.
+    // Explorer covers the editor in the same dock group. PaneService reports the layout change.
+    // Dockview applies visibility: hidden immediately, which no ResizeObserver reports.
     element.visible = false
     h.layout()
     await settle()
@@ -164,8 +164,8 @@ describe('ResultVisibilityService', () => {
     h.drawFrame()
     await settle()
     expect(h.sent()).toHaveLength(2)
-    // Results again: PaneService publishes while the panel is still hidden, and dockview clears visibility: hidden in its
-    // next frame; the check after that frame sees it.
+    // When the editor returns, PaneService publishes while the panel is still hidden.
+    // Dockview restores visibility on its next frame. The check after that frame sees it.
     h.layout()
     await settle()
     expect(h.sent()).toHaveLength(2)

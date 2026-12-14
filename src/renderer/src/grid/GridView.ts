@@ -2393,7 +2393,9 @@ export class GridView {
     const tileError = this.data.error, expired = tileError !== undefined && this.data.expired ? true : undefined
     if (tileError !== this.status.tileError || expired !== this.status.expired) this.setStatus({ ...this.status, tileError, expired })
     const visibleColumns = Math.max(0, headerRange.lastColumn - headerRange.firstColumn + 1)
-    if (this.pools(bodyRows + 1 + 2 * overscan.rows, Math.max(1, visibleColumns))) columnsMoved = true
+    // A transiently oversized viewport during a window move cannot show more rows than exist.
+    const slots = Math.min(drawnRows, bodyRows + 1 + 2 * overscan.rows)
+    if (this.pools(slots, Math.max(1, visibleColumns))) columnsMoved = true
     if (this.syncPinnedPools(nextPinnedCount)) columnsMoved = true
     this.paint(range, headerRange, drawnRows, drawnColumns, rebased, columnsMoved, scrollMoved)
     if (this.rotated) this.paintBands(headerRange, Math.max(0, Math.min(height - g.headerHeight, drawnRows * g.rowHeight - virtualTop)))

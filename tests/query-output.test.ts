@@ -1,0 +1,144 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { workbenchFixture } from './fixtures/workbench'
+import { outputBounds, outputGeometry } from '../src/renderer/src/results/QuerySplit'
+
+const cleanups: (() => void)[] = []
+afterEach(() => { while (cleanups.length) cleanups.pop()!() })
+
+function fixture() {
+  const f = workbenchFixture()
+  cleanups.push(f.dispose)
+  const a = f.documents.create('same.sql', 'SELECT 1', 'master').id
+  const b = f.documents.create('same.sql', 'SELECT 2', 'master').id
+  f.editorGroups.update({ activeGroup: 'right', groups: [
+    { id: 'left', active: a, documents: [a] }, { id: 'right', active: b, documents: [b] }
+  ] })
+  return { ...f, a, b }
+}
+
+describe('query output', () => {
+  it('keeps automatic reveals, hidden changes and notes local, even when a different document is active', () => {
+    const { documents, results, output, events, a, b } = fixture()
+    expect(output.get(a).shown).toBe(false)
+    results.begin(a, 'one')
+    events.emit({ type: 'query.started', tabId: a, queryId: 'one' })
+    expect(output.get(a)).toMatchObject({ view: 'messages', shown: true, unread: true })
+    expect(output.get(b).shown).toBe(false)
+    expect(documents.active?.id).toBe(b)
+    cleanups.push(output.mount(a, document))
+    expect(output.get(a).unread).toBe(false)
+    output.hide(a)
+    results.addMessage(a, 'same')
+    expect(output.get(a)).toMatchObject({ unread: true, shown: false, error: false })
+    output.show(a)
+    output.hide(a)
+    results.setStrip(a, true)
+    expect(output.get(a).unread).toBe(false)
+    results.addMessage(a, 'same')
+    expect(output.get(a).unread).toBe(true)
+    results.addMessage(a, 'refused', 'error', true)
+    expect(output.get(a)).toMatchObject({ unread: false, shown: true, error: true, view: 'messages' })
+    expect(documents.active?.id).toBe(b)
+    output.hide(a)
+    events.emit({ type: 'query.finished', tabId: a, queryId: 'obsolete' })
+    expect(output.get(a).shown).toBe(false)
+    events.emit({ type: 'query.finished', tabId: a, queryId: 'one' })
+    expect(output.get(a).shown).toBe(true)
+    expect(documents.active?.id).toBe(b)
+  })
+
+  it('does not reveal at either end of a restored job and forgets that intent on the next run', () => {
+    const { results, output, events, a } = fixture()
+    results.begin(a, 'restored')
+    events.emit({ type: 'query.started', tabId: a, queryId: 'restored', passive: true })
+    events.emit({ type: 'query.finished', tabId: a, queryId: 'restored' })
+    expect(output.get(a)).toMatchObject({ shown: false, unread: true })
+    results.begin(a, 'ordinary')
+    events.emit({ type: 'query.started', tabId: a, queryId: 'ordinary' })
+    expect(output.get(a).shown).toBe(true)
+    output.hide(a)
+    events.emit({ type: 'query.finished', tabId: a, queryId: 'restored' })
+    expect(output.get(a).shown).toBe(false)
+  })
+
+  it('does not resurrect the statistics choice after reset or offer the first pending record', () => {
+    const { queries: { statistics }, results, output, a } = fixture()
+    results.addMessage(a, 'note')
+    statistics.begin(a, 'first', 'c', 'master', false)
+    expect(output.get(a).available).toEqual(['messages'])
+    statistics.finish(a, 'first')
+    expect(output.get(a).available).toEqual(['messages', 'statistics'])
+    output.show(a, 'statistics')
+    expect(output.get(a).view).toBe('statistics')
+    statistics.reset(a)
+    expect(output.get(a).view).toBe('messages')
+    statistics.begin(a, 'second', 'c', 'master', false)
+    statistics.finish(a, 'second')
+    expect(output.get(a).view).toBe('messages')
+    expect(results.getSnapshot()[a].manualView).toBe(false)
+  })
+
+  it('rejects stale unmounts and restores visibility without taking activation', () => {
+    const { output, results, workspace, a, b } = fixture()
+    results.addMessage(a, 'note')
+    output.show(a)
+    const stale = output.mount(a, document), current = output.mount(a, document)
+    stale()
+    expect(output.onScreen(a, 'messages')).toBe(true)
+    workspace.switchTo('ssis')
+    expect(output.onScreen(a)).toBe(false)
+    results.addMessage(a, 'hidden')
+    expect(output.get(a).unread).toBe(true)
+    workspace.switchTo('sql')
+    expect(output.get(a).unread).toBe(false)
+    expect(output.onScreen(b)).toBe(false)
+    current()
+    expect(output.onScreen(a)).toBe(false)
+  })
+
+  it('keeps the other 63 query outputs idle when just one group gets a stream of notes', () => {
+    const { results, output, documents, editorGroups, a, b } = fixture()
+    const ids = [a, b, ...Array.from({ length: 62 }, (_, i) => documents.create('q' + i + '.sql', 'SELECT 1', 'master').id)]
+    editorGroups.update({ activeGroup: 'g0', groups: ids.map((id, i) => ({ id: 'g' + i, active: id, documents: [id] })) })
+    for (const id of ids) results.addMessage(id, 'ready')
+    const idle = ids.slice(1).map(id => output.get(id))
+    const find = vi.spyOn(editorGroups, 'groupOf')
+    for (let i = 0; i < 200; ++i) results.addMessage(a, 'another')
+    expect(ids.slice(1).map(id => output.get(id)).every((value, i) => value === idle[i])).toBe(true)
+    expect(new Set(find.mock.calls.map(([id]) => id))).toEqual(new Set([a]))
+    find.mockRestore()
+  })
+
+  it('checks a navigation guard again after activation and ignores absent targets', () => {
+    const { output, documents, a, b } = fixture()
+    expect(output.reveal('closed')).toBe(false)
+    expect(documents.active?.id).toBe(b)
+    expect(output.reveal(a, 'results', () => documents.active?.id === b)).toBe(false)
+    expect(output.get(a).shown).toBe(false)
+  })
+
+  it('waits for popout styles and a measurable split before selecting an axis', () => {
+    const split = document.createElement('div'), sash = document.createElement('div')
+    split.append(sash, document.createElement('div'))
+    document.body.append(split)
+    cleanups.push(() => split.remove())
+    split.style.cssText = 'display: block; flex-direction: row'
+    Object.defineProperty(split, 'clientWidth', { value: 800 })
+    expect(outputGeometry(sash)).toBeUndefined()
+    split.style.display = 'flex'
+    expect(outputGeometry(sash)?.axis).toBe('right')
+    split.style.flexDirection = 'column'
+    expect(outputGeometry(sash)).toBeUndefined()
+    Object.defineProperty(split, 'clientHeight', { value: 500 })
+    expect(outputGeometry(sash)?.axis).toBe('below')
+  })
+
+  it('reserves toolbar space before the editor yields and clamps both right columns', () => {
+    expect(outputBounds(800, false, 30)).toEqual({ min: 100, max: 680 })
+    expect(outputBounds(200, false, 60)).toEqual({ min: 80, max: 80 })
+    expect(outputBounds(140, false, 60)).toEqual({ min: 60, max: 60 })
+    expect(outputBounds(480, true, 28)).toEqual({ min: 240, max: 240 })
+    expect(outputBounds(1024, true, 28)).toEqual({ min: 240, max: 784 })
+  })
+})

@@ -1,6 +1,6 @@
 import type { NetworkConfigureParams, ProxySignInState } from './network'
 import type { MainDiagnosticsSnapshot } from './diagnostics'
-import type { LayoutLoad, LayoutState, WorkspaceLayout } from './layouts'
+import type { LayoutAcknowledgement, LayoutLoad, LayoutState, WorkspaceLayout } from './layouts'
 import type { SsisLayoutLoad, SsisLayoutState, SsisWorkspaceLayout } from './ssis-studio/layouts'
 import type { InspectorVitalsLoad, InspectorVitalsPrefs } from './inspector-vitals'
 import type { ExplorerPinsLoad, ExplorerPinsState } from './explorer/pins'
@@ -1840,8 +1840,8 @@ export interface VariaApi {
   /** How many times this page has called `writeClipboardText`: a copy still formatting stops once another text was written. */
   clipboardWrites(): number
   /** Brings one of the page's popout windows (by the `varia-popout-<uuid>` or `varia-editor-<uuid>` name it opened it with) to the top, restored, without
-   *  activating it, so keyboard focus stays in the main window. */
-  raisePopout(name: string): Promise<ApiResult<void>>
+   *  activating it by default. Explicit output reveals may activate an editor window. */
+  raisePopout(name: string, options?: { readonly activateEditor: true }): Promise<ApiResult<void>>
   /** Programmatically closes one of the page's popout windows (panel or query editor), bypassing `holdClose` during close prompts. */
   closePopout?(name: string): Promise<ApiResult<void>>
   /** Toggles OS maximize/restore for a maximizable dialog window (`varia-dialog-<kind>-<uuid>`); returns the new maximized state. */
@@ -1869,6 +1869,7 @@ export interface VariaApi {
   closeWindowCancelled(): void
   loadLayouts(): Promise<ApiResult<LayoutLoad>>
   saveLayouts(state: LayoutState): Promise<ApiResult<void>>
+  acknowledgeLayoutUpgrade(acknowledgement: LayoutAcknowledgement): Promise<ApiResult<void>>
   loadSsisLayouts(): Promise<ApiResult<SsisLayoutLoad>>
   saveSsisLayouts(state: SsisLayoutState): Promise<ApiResult<void>>
   loadInspectorVitals(): Promise<ApiResult<InspectorVitalsLoad>>

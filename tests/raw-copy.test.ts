@@ -111,7 +111,7 @@ describe('raw copy and Copy Special commands', () => {
   it('routes single-cell Copy as raw, Copy with Headers as flattened, and Copy Special formats through the backend', async () => {
     const made = workbenchFixture()
     cleanups.push(() => made.dispose())
-    const { commands, api, results, resultSelection, settings, documents, connections, queries, panes } = made
+    const { commands, api, results, resultSelection, settings, documents, connections, queries } = made
     connections.add(connectionInfo('server-a'), connectionOptions)
     const tab = documents.create('SQLQuery1.sql', 'SELECT 1', 'master', 'server-a')
     api.execute.mockResolvedValueOnce({
@@ -140,7 +140,6 @@ describe('raw copy and Copy Special commands', () => {
       }
     })
     await queries.execute()
-    panes.set({ ...panes.getSnapshot(), results: true })
     const doc = fakeDocument()
     const gridEl = new FakeElement(doc, 'div').dom
     const entry = results.getSnapshot()[tab.id]!.sets[0].key
