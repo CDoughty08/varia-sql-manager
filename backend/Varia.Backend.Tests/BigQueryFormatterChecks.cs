@@ -2493,6 +2493,178 @@ internal static class BigQueryFormatterChecks
                 && m2PostHook.FormattedSql.Contains("SELECT 1;", StringComparison.Ordinal)
                 && m2PostHook.FormattedSql.Contains("{{ post_hook() }}", StringComparison.Ordinal),
                 $"Stack-Adv-M2: semicolons='finalOptional' preserves `;` before trailing `{{ post_hook() }}` sentinel (abort={m2PostHook.AbortReason}, got:\n{m2PostHook.FormattedSql})");
+
+            // ── Round 4 Review Regressions (SF1, SF3, Nit 2, Nit 3) ──
+
+            // R4-SF1: Jinja leading-comma loops, dbt for-loop, inline `{% if %}` items, and `AND`/`OR` around `{% if %}`
+            // across varia-calm, bigquery-standard, strict-sql-server, and river — with verification ON and OFF!
+            const string r4JinjaForLoop = "select a\n{% for c in cols %}\n, {{ c }}\n{% endfor %}\nfrom t";
+            const string r4DbtForLoop = "select\n  id\n  {%- for c in cols %}\n  , sum({{ c }}) as {{ c }}_total\n  {%- endfor %}\nfrom t";
+            const string r4InlineIfComma = "select a, b\n{% if x %}, c{% endif %}\nfrom t";
+            const string r4OrAndIf = "select a from t\nwhere a = 1 or b = 2\n{% if x %}\nand c = 3\n{% endif %}";
+            const string r4AndAfterIf = "select a from t\nwhere a = 1\n{% if x %}\nand b = 2\n{% endif %}";
+
+            var r4Profiles = new (string Name, object? Options)[]
+            {
+                ("varia-calm", null),
+                ("bigquery-standard", bqStdProfileOpts),
+                ("strict-sql-server", new { tableAliasAs = "always", joinOuter = "explicit", colLayout = "alwaysBreak", commaPos = "trailing" }),
+                ("river", riverProfileOpts),
+                ("bool-after", new { boolPos = "after", andBreakPolicy = "alwaysBreak" })
+            };
+
+            var r4Sf1Failures = new List<string>();
+            foreach (var (profName, profOpts) in r4Profiles)
+            {
+                foreach (var verifyOn in new[] { true, false })
+                {
+                    var beh = new { verifyFormattingOutput = verifyOn, insertFinalNewline = false };
+
+                    // 1. Jinja for-loop leading comma: comma MUST stay AFTER `{% for c in cols %}` and BEFORE `{{ c }}`!
+                    var rFor = Fmt(r4JinjaForLoop, options: profOpts, behavior: beh);
+                    var iFor = rFor.FormattedSql.IndexOf("{% for c in cols %}", StringComparison.Ordinal);
+                    var iComma1 = rFor.FormattedSql.IndexOf(',', Math.Max(0, iFor));
+                    var iVar = rFor.FormattedSql.IndexOf("{{ c }}", StringComparison.Ordinal);
+                    var iEndFor = rFor.FormattedSql.IndexOf("{% endfor %}", StringComparison.Ordinal);
+                    var commaBeforeFor = iFor > 0 && rFor.FormattedSql[..iFor].Contains(',');
+                    if (rFor.Aborted || (verifyOn && (!rFor.Report.Verified || !rFor.Report.Idempotent))
+                        || commaBeforeFor || iFor < 0 || iComma1 <= iFor || iVar <= iComma1 || iEndFor <= iVar)
+                    {
+                        r4Sf1Failures.Add($"forLoop[{profName}/v={verifyOn}]: abort={rFor.AbortReason} out={rFor.FormattedSql.Replace("\n", "\\n")}");
+                    }
+
+                    // 2. dbt for-loop leading comma with alias: comma MUST stay inside `{%- for %}` before `SUM({{ c }})`!
+                    var rDbt = Fmt(r4DbtForLoop, options: profOpts, behavior: beh);
+                    var iDbtFor = rDbt.FormattedSql.IndexOf("{%- for c in cols %}", StringComparison.Ordinal);
+                    var iDbtComma = rDbt.FormattedSql.IndexOf(',', Math.Max(0, iDbtFor));
+                    var iDbtSum = rDbt.FormattedSql.IndexOf("SUM({{ c }})", StringComparison.Ordinal);
+                    var iDbtEnd = rDbt.FormattedSql.IndexOf("{%- endfor %}", StringComparison.Ordinal);
+                    var dbtCommaBeforeFor = iDbtFor > 0 && rDbt.FormattedSql[..iDbtFor].Contains(',');
+                    if (rDbt.Aborted || (verifyOn && (!rDbt.Report.Verified || !rDbt.Report.Idempotent))
+                        || dbtCommaBeforeFor || iDbtFor < 0 || iDbtComma <= iDbtFor || iDbtSum <= iDbtComma || iDbtEnd <= iDbtSum)
+                    {
+                        r4Sf1Failures.Add($"dbtForLoop[{profName}/v={verifyOn}]: abort={rDbt.AbortReason} out={rDbt.FormattedSql.Replace("\n", "\\n")}");
+                    }
+
+                    // 3. Inline `{% if x %}, c{% endif %}`: comma MUST stay AFTER `{% if x %}` and BEFORE `c` and `{% endif %}`!
+                    var rIf = Fmt(r4InlineIfComma, options: profOpts, behavior: beh);
+                    var iIf = rIf.FormattedSql.IndexOf("{% if x %}", StringComparison.Ordinal);
+                    var iIfComma = rIf.FormattedSql.IndexOf(',', Math.Max(0, iIf));
+                    var iIfC = rIf.FormattedSql.IndexOf('c', Math.Max(0, iIfComma));
+                    var iEndIf = rIf.FormattedSql.IndexOf("{% endif %}", StringComparison.Ordinal);
+                    if (rIf.Aborted || (verifyOn && (!rIf.Report.Verified || !rIf.Report.Idempotent))
+                        || iIf < 0 || iIfComma <= iIf || iIfC <= iIfComma || iEndIf <= iIfC)
+                    {
+                        r4Sf1Failures.Add($"inlineIfComma[{profName}/v={verifyOn}]: abort={rIf.AbortReason} out={rIf.FormattedSql.Replace("\n", "\\n")}");
+                    }
+
+                    // 4. `where a = 1 or b = 2\n{% if x %}\nand c = 3\n{% endif %}`: AND MUST stay AFTER `{% if x %}` and BEFORE `c = 3` and `{% endif %}`!
+                    var rOrAnd = Fmt(r4OrAndIf, options: profOpts, behavior: beh);
+                    var iIf2 = rOrAnd.FormattedSql.IndexOf("{% if x %}", StringComparison.Ordinal);
+                    var iAnd = rOrAnd.FormattedSql.IndexOf("AND c = 3", StringComparison.Ordinal);
+                    var iEndIf2 = rOrAnd.FormattedSql.IndexOf("{% endif %}", StringComparison.Ordinal);
+                    if (rOrAnd.Aborted || (verifyOn && (!rOrAnd.Report.Verified || !rOrAnd.Report.Idempotent))
+                        || iIf2 < 0 || iAnd <= iIf2 || iEndIf2 <= iAnd)
+                    {
+                        r4Sf1Failures.Add($"orAndIf[{profName}/v={verifyOn}]: abort={rOrAnd.AbortReason} out={rOrAnd.FormattedSql.Replace("\n", "\\n")}");
+                    }
+
+                    // 5. Homogeneous AND chain with `{% if x %}\nand b = 2\n{% endif %}` (including `boolPos: "after"`): AND MUST stay AFTER `{% if x %}`!
+                    var rAndAfter = Fmt(r4AndAfterIf, options: profOpts, behavior: beh);
+                    var iIf3 = rAndAfter.FormattedSql.IndexOf("{% if x %}", StringComparison.Ordinal);
+                    var iAnd3 = rAndAfter.FormattedSql.IndexOf("AND", Math.Max(0, iIf3), StringComparison.Ordinal);
+                    var iEndIf3 = rAndAfter.FormattedSql.IndexOf("{% endif %}", StringComparison.Ordinal);
+                    if (rAndAfter.Aborted || (verifyOn && (!rAndAfter.Report.Verified || !rAndAfter.Report.Idempotent))
+                        || iIf3 < 0 || iAnd3 <= iIf3 || iEndIf3 <= iAnd3)
+                    {
+                        r4Sf1Failures.Add($"andAfterIf[{profName}/v={verifyOn}]: abort={rAndAfter.AbortReason} out={rAndAfter.FormattedSql.Replace("\n", "\\n")}");
+                    }
+                }
+            }
+            check(r4Sf1Failures.Count == 0,
+                $"PR987-R4-SF1: Jinja leading-comma loops, dbt loop, inline if-comma, and OR/AND if-block preserve sentinel/comma/AND order with verify ON & OFF across all profiles (failures={r4Sf1Failures.Count}: {string.Join(" | ", r4Sf1Failures.Take(4))})");
+
+            // R4-SF3: Per-statement verification fallback for BigQuery (multi-statement script where 1 of 4 statements fails
+            // verification — tested for BOTH token mismatch AND 2nd-pass idempotence failure — leaves sibling 3 statements formatted!)
+            const string r4MultiStmt = "select 1;\nselect x from y where z = 1;\nselect a, b from t;\nselect 2;";
+            var r4TokenMismatchSvc = new SqlFormatService([
+                new BigQueryFormatter((stmt, idx) => idx == 2 ? Doc.Text("SELECT a FROM t;") : null)
+            ]);
+            var r4TokenFallback = r4TokenMismatchSvc.Format(new FormatSqlArgs(
+                Sql: r4MultiStmt,
+                Dialect: Providers.BigQuery,
+                Behavior: JsonSerializer.SerializeToElement(new { verifyFormattingOutput = true, insertFinalNewline = false }, WireJson)));
+            var toggleFlip = 0;
+            var r4IdempMismatchSvc = new SqlFormatService([
+                new BigQueryFormatter((stmt, idx) =>
+                {
+                    if (idx != 2) return null;
+                    return (Interlocked.Increment(ref toggleFlip) & 1) == 1
+                        ? Doc.Text("SELECT a, b FROM t;")
+                        : Doc.Text("SELECT\n    a,\n    b\nFROM t;");
+                })
+            ]);
+            var r4IdempFallback = r4IdempMismatchSvc.Format(new FormatSqlArgs(
+                Sql: r4MultiStmt,
+                Dialect: Providers.BigQuery,
+                Behavior: JsonSerializer.SerializeToElement(new { verifyFormattingOutput = true, insertFinalNewline = false }, WireJson)));
+            check(!r4TokenFallback.Aborted && r4TokenFallback.Report.Verified && r4TokenFallback.Report.Idempotent
+                && r4TokenFallback.Report.SkippedSpans.Count == 1
+                && r4TokenFallback.FormattedSql.Contains("SELECT 1;", StringComparison.Ordinal)
+                && r4TokenFallback.FormattedSql.Contains("SELECT\n    x\nFROM y\nWHERE z = 1;", StringComparison.Ordinal)
+                && r4TokenFallback.FormattedSql.Contains("select a, b from t;", StringComparison.Ordinal)
+                && r4TokenFallback.FormattedSql.Contains("SELECT 2;", StringComparison.Ordinal)
+                && !r4IdempFallback.Aborted && r4IdempFallback.Report.Verified && r4IdempFallback.Report.Idempotent
+                && r4IdempFallback.Report.SkippedSpans.Count == 1
+                && r4IdempFallback.FormattedSql.Contains("SELECT 1;", StringComparison.Ordinal)
+                && r4IdempFallback.FormattedSql.Contains("SELECT\n    x\nFROM y\nWHERE z = 1;", StringComparison.Ordinal)
+                && r4IdempFallback.FormattedSql.Contains("select a, b from t;", StringComparison.Ordinal)
+                && r4IdempFallback.FormattedSql.Contains("SELECT 2;", StringComparison.Ordinal),
+                $"PR987-R4-SF3: BigQuery per-statement verification fallback recovers multi-statement scripts on token mismatch and 2nd-pass idempotence failure (tokAbort={r4TokenFallback.AbortReason}, idempAbort={r4IdempFallback.AbortReason}, tokOut=\n{r4TokenFallback.FormattedSql}\n| idempOut=\n{r4IdempFallback.FormattedSql})");
+
+            // R4-Nit2: Inline Jinja comment `{# note #}` followed by code verifies cleanly under varia-calm, bigquery-standard, and casingOnly
+            const string r4InlineJinjaComment = "select a {# note #} from t";
+            var r4JcCalm = Fmt(r4InlineJinjaComment);
+            var r4JcStd = Fmt(r4InlineJinjaComment, options: bqStdProfileOpts);
+            var r4JcCase = Fmt(r4InlineJinjaComment, enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false });
+            check(!r4JcCalm.Aborted && r4JcCalm.Report.Verified && r4JcCalm.Report.Idempotent
+                && r4JcCalm.FormattedSql.Contains("{# note #}", StringComparison.Ordinal)
+                && r4JcCalm.FormattedSql.Contains("FROM t", StringComparison.Ordinal)
+                && !r4JcStd.Aborted && r4JcStd.Report.Verified && r4JcStd.Report.Idempotent
+                && r4JcStd.FormattedSql.Contains("{# note #}", StringComparison.Ordinal)
+                && r4JcStd.FormattedSql.Contains("FROM t", StringComparison.Ordinal)
+                && !r4JcCase.Aborted && r4JcCase.Report.Verified && r4JcCase.Report.Idempotent
+                && r4JcCase.FormattedSql == "SELECT a {# note #} FROM t",
+                $"PR987-R4-Nit2: Inline `{{# note #}}` before code verifies cleanly under varia-calm, bigquery-standard, and casingOnly (calm={r4JcCalm.AbortReason}|{r4JcCalm.FormattedSql}, std={r4JcStd.AbortReason}|{r4JcStd.FormattedSql}, case={r4JcCase.AbortReason}|{r4JcCase.FormattedSql})");
+
+            // R4-Nit3: Single-line range with no internal line break in a CRLF document emits CRLF (not LF) for both BigQuery and T-SQL
+            const string r4CrlfDoc = "select 1;\r\nselect a, b from ds.t where x = 1;\r\nselect 2;\r\n";
+            var r4CrlfBq = Fmt(
+                r4CrlfDoc,
+                options: new { colLayout = "alwaysBreak", shortStatementInline = "never" },
+                behavior: new { lineEndings = "preserve", verifyFormattingOutput = true, insertFinalNewline = false },
+                range: new FormatSqlRange(2, 1, 2, 35));
+            var r4CrlfTsql = new SqlFormatService().Format(new FormatSqlArgs(
+                Sql: r4CrlfDoc,
+                Dialect: Providers.SqlServer,
+                Range: new FormatSqlRange(2, 1, 2, 35),
+                Options: JsonSerializer.SerializeToElement(new { colLayout = "alwaysBreak", shortStatementInline = "never" }, WireJson),
+                Behavior: JsonSerializer.SerializeToElement(new { lineEndings = "preserve", verifyFormattingOutput = true, insertFinalNewline = false }, WireJson)));
+            static bool HasBareLf(string s)
+            {
+                for (var k = 0; k < s.Length; k++)
+                {
+                    if (s[k] == '\n' && (k == 0 || s[k - 1] != '\r')) return true;
+                }
+                return false;
+            }
+            check(!r4CrlfBq.Aborted && r4CrlfBq.Report.Verified && r4CrlfBq.Report.Idempotent
+                && r4CrlfBq.Changed && !HasBareLf(r4CrlfBq.FormattedSql)
+                && r4CrlfBq.FormattedSql.Contains("\r\nFROM ds.t\r\nWHERE x = 1;", StringComparison.Ordinal)
+                && !r4CrlfTsql.Aborted && r4CrlfTsql.Report.Verified && r4CrlfTsql.Report.Idempotent
+                && r4CrlfTsql.Changed && !HasBareLf(r4CrlfTsql.FormattedSql)
+                && r4CrlfTsql.FormattedSql.Contains("\r\nFROM ds.t", StringComparison.Ordinal),
+                $"PR987-R4-Nit3: Single-line range in CRLF document preserves CRLF for both BigQuery and T-SQL (bqBareLf={HasBareLf(r4CrlfBq.FormattedSql)}, tsqlBareLf={HasBareLf(r4CrlfTsql.FormattedSql)}, bq={r4CrlfBq.FormattedSql.Replace("\r\n", "\\r\\n").Replace("\n", "\\n")})");
         }
 
         await Task.CompletedTask;

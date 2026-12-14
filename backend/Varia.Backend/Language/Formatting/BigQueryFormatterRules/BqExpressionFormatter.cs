@@ -452,14 +452,33 @@ internal static class BqExpressionFormatter
                         var op = cur.Operators[0];
                         if (op.Kind == GoogleSqlTokenKind.Word)
                         {
-                            if ((op.IsKeyword("AND") || op.IsKeyword("OR"))
-                                && BqLayoutHelpers.HasTrailingCommentFollowedByNewline(prevLast))
+                            if (op.IsKeyword("AND") || op.IsKeyword("OR"))
                             {
-                                parts.Add(Doc.Indent(Doc.Concat(
-                                    Doc.HardLine,
-                                    BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)),
-                                    Doc.Text(" "),
-                                    rightDoc)));
+                                var breakBeforeOp = BqLayoutHelpers.HasTrailingCommentFollowedByNewline(prevLast)
+                                    || (BqLayoutHelpers.HasLeadingComment(op) && prevLast is not null && BqLayoutHelpers.HasNewlineBetween(prevLast, op));
+                                var breakAfterOp = BqLayoutHelpers.HasTrailingCommentFollowedByNewline(op)
+                                    || (rightFirst is not null && BqLayoutHelpers.HasLeadingComment(rightFirst) && BqLayoutHelpers.HasNewlineBetween(op, rightFirst));
+                                if (breakBeforeOp)
+                                {
+                                    parts.Add(Doc.Indent(Doc.Concat(
+                                        Doc.HardLine,
+                                        BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)),
+                                        breakAfterOp ? Doc.HardLine : Doc.Text(" "),
+                                        rightDoc)));
+                                }
+                                else if (breakAfterOp)
+                                {
+                                    parts.Add(Doc.Text(" "));
+                                    parts.Add(BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)));
+                                    parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, rightDoc)));
+                                }
+                                else
+                                {
+                                    parts.Add(Doc.Text(" "));
+                                    parts.Add(BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)));
+                                    parts.Add(Doc.Text(" "));
+                                    parts.Add(rightDoc);
+                                }
                             }
                             else
                             {
@@ -1673,9 +1692,13 @@ internal static class BqExpressionFormatter
                 continue;
             }
 
-            var useAfter = boolPos == "after"
-                || (boolPos == "preserve" && s.LeadingOp is not null && segments[i - 1].LastToken is { } pl
-                    && !BqLayoutHelpers.HasNewlineBetween(pl, s.LeadingOp));
+            var hasSentinelInGap = s.LeadingOp is not null
+                && BqLayoutHelpers.HasTemplateBlockSentinelInGap(ctx, segments[i - 1].LastToken, s.LeadingOp, s.FirstToken);
+            var useAfter = hasSentinelInGap
+                ? (segments[i - 1].LastToken is { } prevTok && !BqLayoutHelpers.HasNewlineBetween(prevTok, s.LeadingOp!))
+                : boolPos == "after"
+                    || (boolPos == "preserve" && s.LeadingOp is not null && segments[i - 1].LastToken is { } pl
+                        && !BqLayoutHelpers.HasNewlineBetween(pl, s.LeadingOp));
 
             if (useAfter)
             {
@@ -1707,12 +1730,17 @@ internal static class BqExpressionFormatter
             alignedDoc = Doc.Empty;
             return false;
         }
-        // L3: Under `boolPos == "preserve"`, bail if any operator was trailing on the previous line
-        if (boolPos == "preserve")
+        // L3: Under `boolPos == "preserve"` or when a template/block sentinel sits in a gap, bail cleanly
+        for (var i = 1; i < segments.Count; i++)
         {
-            for (var i = 1; i < segments.Count; i++)
+            if (segments[i].LeadingOp is { } op)
             {
-                if (segments[i].LeadingOp is { } op && segments[i - 1].LastToken is { } pl && !BqLayoutHelpers.HasNewlineBetween(pl, op))
+                if (BqLayoutHelpers.HasTemplateBlockSentinelInGap(ctx, segments[i - 1].LastToken, op, segments[i].FirstToken))
+                {
+                    alignedDoc = Doc.Empty;
+                    return false;
+                }
+                if (boolPos == "preserve" && segments[i - 1].LastToken is { } pl && !BqLayoutHelpers.HasNewlineBetween(pl, op))
                 {
                     alignedDoc = Doc.Empty;
                     return false;

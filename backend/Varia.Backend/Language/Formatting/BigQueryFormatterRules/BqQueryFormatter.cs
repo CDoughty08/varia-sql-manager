@@ -1191,6 +1191,11 @@ internal static class BqQueryFormatter
     {
         result = Doc.Empty;
         if (commaPos == "preserve") return false;
+        for (var i = 0; i < items.Count - 1; i++)
+        {
+            if (BqLayoutHelpers.HasTemplateBlockSentinelInGap(ctx, items[i].LastToken, items[i].TrailingComma, items[i + 1].FirstToken))
+                return false;
+        }
         var hasAnyAlias = items.Any(it => it.AliasDoc is not null);
         if (!hasAnyAlias) return false;
         // H7: Bail cleanly if any AS keyword carries comments so no comment is ever dropped
@@ -1295,6 +1300,11 @@ internal static class BqQueryFormatter
     {
         result = Doc.Empty;
         if (commaPos == "preserve") return false;
+        for (var i = 0; i < items.Count - 1; i++)
+        {
+            if (BqLayoutHelpers.HasTemplateBlockSentinelInGap(ctx, items[i].LastToken, items[i].TrailingComma, items[i + 1].FirstToken))
+                return false;
+        }
         // C1: Under `commentStyle: 'block'`, line comments convert to inline `/* ... */` (not trailing line comments) — bail cleanly so no comment is ever dropped!
         if (ctx.CanNormalize("commentStyle") && ctx.Options.CommentStyle == "block") return false;
 

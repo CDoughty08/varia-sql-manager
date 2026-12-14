@@ -4,9 +4,9 @@ import { record, type Metric } from './harness'
 
 // BigQuery / GoogleSQL formatter (SqlFormatService + BigQueryFormatter + SqlFormatVerifier) driven through
 // Varia.Backend.Tests (--bigquery-format-bench) near the 1,000,000-character input cap with full output
-// verification and 2nd-pass idempotence checking: guards dense normalize verification throughput and
-// O(n) allocation under 100-deep nested function calls.
-it('measures BigQuery formatter dense normalize edits and 100-deep nesting near the 1M character cap', () => {
+// verification and 2nd-pass idempotence checking: guards dense normalize verification throughput, the
+// byte-identical 2nd-pass fast path, and O(n) allocation under repeated 120-deep nested function statements.
+it('measures BigQuery formatter dense normalize, already-formatted fast path, and repeated 120-deep statements', () => {
   const output = execFileSync(
     'dotnet',
     ['run', '--project', 'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj', '--configuration', 'Release', '--', '--bigquery-format-bench'],
@@ -26,6 +26,7 @@ it('measures BigQuery formatter dense normalize edits and 100-deep nesting near 
   }
   record(
     { id: 'node.bqFormat.denseNormalize1MMs', ...read('node.bqFormat.denseNormalize1MMs') },
+    { id: 'node.bqFormat.alreadyFormatted1MMs', ...read('node.bqFormat.alreadyFormatted1MMs') },
     { id: 'node.bqFormat.deepNesting1MMs', ...read('node.bqFormat.deepNesting1MMs') },
     { id: 'node.bqFormat.deepNesting1MAllocatedMb', ...read('node.bqFormat.deepNesting1MAllocatedMb') }
   )

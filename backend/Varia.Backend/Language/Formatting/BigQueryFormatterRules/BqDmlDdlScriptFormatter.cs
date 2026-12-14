@@ -56,7 +56,8 @@ internal static class BqDmlDdlScriptFormatter
             }
 
             // Consecutive single-line SET statements aligned with `alignEquals`
-            if (ctx.Options.AlignEquals && statements[i] is GoogleSqlSetStatement
+            if (!(ctx.VerifyPerStatement && isTopLevel)
+                && ctx.Options.AlignEquals && statements[i] is GoogleSqlSetStatement
                 && TryFormatAlignedSetRun(ctx, statements, i, isTopLevel, nextTokenAfterSequence, out var alignedSetDoc, out var consumedSets))
             {
                 parts.Add(alignedSetDoc);
@@ -65,7 +66,8 @@ internal static class BqDmlDdlScriptFormatter
             }
 
             // Consecutive single-line DECLARE ... DEFAULT statements aligned with `alignEquals`
-            if (ctx.Options.AlignEquals && statements[i] is GoogleSqlDeclareStatement { DefaultKeyword: not null }
+            if (!(ctx.VerifyPerStatement && isTopLevel)
+                && ctx.Options.AlignEquals && statements[i] is GoogleSqlDeclareStatement { DefaultKeyword: not null }
                 && TryFormatAlignedDeclareRun(ctx, statements, i, isTopLevel, nextTokenAfterSequence, out var alignedDeclDoc, out var consumedDecls))
             {
                 parts.Add(alignedDeclDoc);
@@ -76,7 +78,32 @@ internal static class BqDmlDdlScriptFormatter
             var isLastInSequence = i == statements.Count - 1;
             var isFinalTopLevel = isTopLevel && isLastInSequence;
             var nextTok = isLastInSequence ? nextTokenAfterSequence : BqLayoutHelpers.FirstToken(statements[i + 1]);
-            parts.Add(FormatStatement(ctx, statements[i], isFinalTopLevel, nextTok));
+            var stmt = statements[i];
+
+            if (isTopLevel && ctx.VerifyPerStatement && stmt is not GoogleSqlUnparsedStatement)
+            {
+                var stmtCp = ctx.Checkpoint();
+                var stmtDoc = ctx.TestStatementOverride?.Invoke(stmt, i)
+                    ?? FormatStatement(ctx, stmt, isFinalTopLevel, nextTok);
+                if (!VerifySingleFormattedStatement(ctx, stmt, i, stmtDoc, stmtCp, isFinalTopLevel))
+                {
+                    ctx.Rollback(stmtCp);
+                    stmtDoc = Doc.Verbatim(stmt.ToFullText().Trim());
+                    ctx.SkippedSpans.Add(new FormatSqlSkippedSpan(
+                        "unsupportedConstruct",
+                        stmt.Span.StartLine,
+                        stmt.Span.EndLine,
+                        "Statement fell back to token-preserving formatting after verification mismatch."));
+                }
+                parts.Add(stmtDoc);
+            }
+            else
+            {
+                var stmtDoc = isTopLevel && ctx.TestStatementOverride is not null
+                    ? (ctx.TestStatementOverride(stmt, i) ?? FormatStatement(ctx, stmt, isFinalTopLevel, nextTok))
+                    : FormatStatement(ctx, stmt, isFinalTopLevel, nextTok);
+                parts.Add(stmtDoc);
+            }
             i++;
         }
 
@@ -85,6 +112,104 @@ internal static class BqDmlDdlScriptFormatter
 
     private static bool IsSimpleDeclareOrSet(GoogleSqlStatementNode stmt) =>
         stmt is GoogleSqlDeclareStatement or GoogleSqlSetStatement;
+
+    private static bool VerifySingleFormattedStatement(
+        BqFormatContext ctx,
+        GoogleSqlStatementNode stmt,
+        int stmtIndex,
+        Doc stmtDoc,
+        BqFormatContext.CheckpointState stmtCp,
+        bool isFinalTopLevel)
+    {
+        var stmtPrintConfig = ctx.PrintConfig with
+        {
+            BaseIndent = "",
+            InsertFinalNewline = false,
+            AllowEofLineComment = isFinalTopLevel ? ctx.PrintConfig.AllowEofLineComment : true
+        };
+
+        var printed = SqlFormatCore.Print(stmtDoc, stmtPrintConfig, ctx.CancellationToken);
+        var stmtEdits = new List<DeclaredTokenEdit>(
+            (ctx.DeclaredEdits.Count - stmtCp.DeclaredEditsCount) + (printed.CommentEdits?.Count ?? 0));
+        for (var k = stmtCp.DeclaredEditsCount; k < ctx.DeclaredEdits.Count; k++)
+            stmtEdits.Add(ctx.DeclaredEdits[k]);
+        if (printed.CommentEdits is { Count: > 0 })
+        {
+            foreach (var (rule, before, after) in printed.CommentEdits)
+                stmtEdits.Add(new DeclaredTokenEdit("normalize", rule, before, after));
+        }
+
+        var origMasked = stmt.ToFullText().Trim();
+        var fmtMasked = printed.Text;
+        var hasSentinels = ctx.SentinelMask is { Entries.Count: > 0 };
+        var origCheck = hasSentinels
+            ? SqlFormatSentinels.Restore(origMasked, ctx.SentinelMask!).RestoredSql
+            : origMasked;
+        var fmtCheck = hasSentinels
+            ? SqlFormatSentinels.Restore(fmtMasked, ctx.SentinelMask!).RestoredSql
+            : fmtMasked;
+
+        var res = SqlFormatVerifier.Verify(
+            origCheck,
+            fmtCheck,
+            SqlFormatDialect.BigQuery,
+            ctx.Classes,
+            declaredEdits: stmtEdits.Count > 0 ? stmtEdits : null,
+            formatAgain: firstCheck =>
+            {
+                if (string.Equals(origCheck, firstCheck, StringComparison.Ordinal) && ctx.TestStatementOverride is null)
+                    return new SecondPassOutcome(firstCheck, Aborted: false);
+
+                var reMask = hasSentinels
+                    ? SqlFormatSentinels.Mask(firstCheck, SqlFormatDialect.BigQuery, ctx.CancellationToken)
+                    : null;
+                var reInput = reMask is not null ? reMask.MaskedSql : firstCheck;
+                var rePrefix = reMask is not null ? reMask.Prefix : ctx.SentinelPrefix;
+
+                var reScript = GoogleSqlParser.Parse(
+                    reInput,
+                    new GoogleSqlParserOptions(MaxInputLength: Math.Max(GoogleSqlParser.DefaultMaxInputLength, reInput.Length)));
+                if (reScript.HasErrors || reScript.HasUnparsedStatements || reScript.Statements.Count != 1)
+                    return new SecondPassOutcome(firstCheck, Aborted: true);
+
+                var reCtx = new BqFormatContext(
+                    reScript,
+                    rePrefix,
+                    ctx.Options,
+                    ctx.Classes,
+                    ctx.Behavior,
+                    ctx.DisabledRules,
+                    stmtPrintConfig,
+                    ctx.CancellationToken,
+                    ctx.Metadata,
+                    reMask,
+                    verifyPerStatement: false,
+                    testStatementOverride: ctx.TestStatementOverride);
+                reCtx.CopyDeclarationsFrom(ctx);
+
+                var reStmt = reScript.Statements[0];
+                var reDoc = reCtx.TestStatementOverride?.Invoke(reStmt, stmtIndex)
+                    ?? FormatStatement(reCtx, reStmt, isFinalTopLevel, nextToken: null);
+                if (BqLayoutHelpers.HasLeadingComment(reScript.EndOfFile))
+                {
+                    var eofBlank = BqLayoutHelpers.CountLeadingBlankLines(reScript.EndOfFile) >= 2 && ctx.Options.MaxBlankLines > 0;
+                    reDoc = Doc.Concat(
+                        reDoc,
+                        eofBlank ? Doc.BlankLines(1) : Doc.HardLine,
+                        BigQueryFormatter.EmitEofComments(reCtx, reScript.EndOfFile));
+                }
+
+                var rePrinted = SqlFormatCore.Print(reDoc, stmtPrintConfig, ctx.CancellationToken);
+                var reOut = reMask is { Entries.Count: > 0 }
+                    ? SqlFormatSentinels.Restore(rePrinted.Text, reMask).RestoredSql
+                    : rePrinted.Text;
+                return new SecondPassOutcome(reOut, Aborted: false);
+            },
+            cancellationToken: ctx.CancellationToken,
+            verifySentinelProtectedSpans: hasSentinels);
+
+        return res.Verified;
+    }
 
     private static bool TryFormatAlignedSetRun(
         BqFormatContext ctx,
@@ -747,6 +872,15 @@ internal static class BqDmlDdlScriptFormatter
     {
         result = Doc.Empty;
         if (commaPos == "preserve") return false;
+        for (var i = 0; i < built.Count - 1; i++)
+        {
+            if (BqLayoutHelpers.HasTemplateBlockSentinelInGap(
+                ctx,
+                BqLayoutHelpers.LastToken(built[i].Item.Value),
+                built[i].Item.TrailingComma,
+                BqLayoutHelpers.FirstToken(built[i + 1].Item.Target)))
+                return false;
+        }
         var cp = ctx.Checkpoint();
         var pendingBlockEdits = new List<(string Rule, string Before, string After)>();
         var rows = new List<AlignRow>(built.Count);
@@ -1224,6 +1358,15 @@ internal static class BqDmlDdlScriptFormatter
     {
         result = Doc.Empty;
         if (commaPos == "preserve") return false;
+        for (var i = 0; i < built.Count - 1; i++)
+        {
+            if (BqLayoutHelpers.HasTemplateBlockSentinelInGap(
+                ctx,
+                BqLayoutHelpers.LastToken(built[i].Element),
+                built[i].TrailingComma,
+                BqLayoutHelpers.FirstToken(built[i + 1].Element)))
+                return false;
+        }
         // H5: Honor `ddlConstraintLayout == "newLine"` whenever any column has a broken constraint
         if (built.Any(b => b.HasNewLineConstraint)) return false;
         var hasTypedCol = built.Count(b => b.TypedColName is not null && b.TypedRightDoc is not null) >= 2;
@@ -1503,6 +1646,16 @@ internal static class BqDmlDdlScriptFormatter
         out Doc result)
     {
         result = Doc.Empty;
+        if (commaPos == "preserve") return false;
+        for (var i = 0; i < built.Count - 1; i++)
+        {
+            if (BqLayoutHelpers.HasTemplateBlockSentinelInGap(
+                ctx,
+                BqLayoutHelpers.LastToken(built[i].Item.Value),
+                built[i].Item.TrailingComma,
+                built[i + 1].Item.Name))
+                return false;
+        }
         var cp = ctx.Checkpoint();
         var pendingBlockEdits = new List<(string Rule, string Before, string After)>();
         var rows = new List<AlignRow>(built.Count);

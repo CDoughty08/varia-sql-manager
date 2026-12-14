@@ -98,6 +98,20 @@ internal static class SqlFormatLexer
                 continue;
             }
 
+            // 2b. Jinja template comments (`{# ... #}`): lex as a single block comment BEFORE the
+            // BigQuery `#` line-comment rule so inline `{# note #} from t` never swallows trailing SQL.
+            if (ch == '{' && i + 1 < sql.Length && sql[i + 1] == '#')
+            {
+                var closeIdx = sql.IndexOf("#}", i + 2, StringComparison.Ordinal);
+                if (closeIdx >= 0)
+                {
+                    var end = closeIdx + 2;
+                    while (i < end) Advance(sql, ref i, ref line, ref col);
+                    tokens.Add(new SqlFormatToken(SqlTokenKind.BlockComment, sql[start..i], start, i - start, startLine, startCol));
+                    continue;
+                }
+            }
+
             // 3. Line comments (`--` both dialects; `#` BigQuery only)
             if ((ch == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
                 || (dialect == SqlFormatDialect.BigQuery && ch == '#'))

@@ -11,8 +11,8 @@ namespace Varia.Backend.Tests;
 /// <see cref="Argument"/>): drives <see cref="SqlFormatService.Format"/> with full output verification
 /// and 2nd-pass idempotence checking near the 1,000,000-character cap on:
 /// <list type="bullet">
-///   <item>Dense normalize edits (~120,000 <c>!=</c> → <c>&lt;&gt;</c>) plus an inserted trailing <c>;</c></item>
-///   <item>100-deep nested function calls wrapping ~921K characters of arguments (guarding O(n) allocation vs O(n·depth))</item>
+///   <item>Dense normalize edits (~120,000 <c>!=</c> → <c>&lt;&gt;</c>) plus an inserted trailing <c>;</c> and its already-formatted 2nd-pass fast path</item>
+///   <item>Repeated 120-deep nested function call statements (~600K chars, keeping output under the 1M cap; guards O(n) allocation vs O(n·depth))</item>
 /// </list>
 /// Prints one JSON line per metric; measures only.
 /// </summary>
@@ -60,16 +60,25 @@ internal static class BigQueryFormatBench
                 insertFinalNewline = false
             }, WireJson));
 
-        // 2. 100-deep nested function calls wrapping a ~921K-char binary expression (~965K formatted chars, stays within DefaultMaxNestingDepth=128 & 1M script cap)
-        const int nestDepth = 100;
-        const int innerTerms = 230_000; // " + 1" x 230,000 = 920,000 chars inside 100 nested COALESCE(...) calls
-        var nestSb = new StringBuilder(1_000_000);
-        nestSb.Append("SELECT ");
-        for (var d = 0; d < nestDepth; d++) nestSb.Append("COALESCE(");
-        nestSb.Append('a');
-        for (var i = 0; i < innerTerms; i++) nestSb.Append(" + 1");
-        for (var d = 0; d < nestDepth; d++) nestSb.Append(", 0)");
-        nestSb.Append(" FROM t;");
+        // 2. Repeated 120-deep nested function-call statements (~600K chars input, formatted output well under 1M cap;
+        // stays within DefaultMaxNestingDepth=128 and exposes O(n·depth) ~3.9 GB allocation regressions vs ~1.2 GB O(n)).
+        const int nestDepth = 120;
+        const int targetNestChars = 600_000;
+        var oneStmtSb = new StringBuilder(700);
+        oneStmtSb.Append("select ");
+        for (var d = 0; d < nestDepth; d++)
+        {
+            oneStmtSb.Append('f');
+            oneStmtSb.Append(d);
+            oneStmtSb.Append('(');
+        }
+        oneStmtSb.Append('a');
+        oneStmtSb.Append(')', nestDepth);
+        oneStmtSb.Append(" from t;\n");
+        var oneStmt = oneStmtSb.ToString();
+        var nestStmtCount = Math.Max(1, targetNestChars / oneStmt.Length);
+        var nestSb = new StringBuilder(nestStmtCount * oneStmt.Length + 16);
+        for (var s = 0; s < nestStmtCount; s++) nestSb.Append(oneStmt);
         var nestSql = nestSb.ToString();
         var nestArgs = new FormatSqlArgs(
             Sql: nestSql,
@@ -145,11 +154,14 @@ internal static class BigQueryFormatBench
 
         var mid = runs / 2;
         var denseDetail = string.Create(CultureInfo.InvariantCulture,
-            $"{denseSql.Length:N0} chars, {densePairs:N0} != → <> + 1 inserted ';', verified+idempotent, median of {runs}: {denseTimes[mid]:F1} ms ({denseAllocsMb[mid]:F1} MB alloc); already-formatted re-run: {alreadyTimes[mid]:F1} ms");
+            $"{denseSql.Length:N0} chars, {densePairs:N0} != → <> + 1 inserted ';', verified+idempotent, median of {runs}: {denseTimes[mid]:F1} ms ({denseAllocsMb[mid]:F1} MB alloc)");
+        var alreadyDetail = string.Create(CultureInfo.InvariantCulture,
+            $"{warmDense.FormattedSql.Length:N0} chars already-formatted dense output (byte-identical 2nd-pass fast path), verified+idempotent, median of {runs}: {alreadyTimes[mid]:F1} ms");
         var nestDetail = string.Create(CultureInfo.InvariantCulture,
-            $"{nestSql.Length:N0} chars, {nestDepth}-deep nested COALESCE calls ({innerTerms:N0} inner terms), verified+idempotent, median of {runs}: {nestTimes[mid]:F1} ms, {nestAllocsMb[mid]:F1} MB allocated");
+            $"{nestSql.Length:N0} chars ({nestStmtCount:N0} × {nestDepth}-deep nested function statements, {warmNest.FormattedSql.Length:N0} formatted chars), verified+idempotent, median of {runs}: {nestTimes[mid]:F1} ms, {nestAllocsMb[mid]:F1} MB allocated");
 
         Print("node.bqFormat.denseNormalize1MMs", denseTimes[mid], "ms", denseDetail);
+        Print("node.bqFormat.alreadyFormatted1MMs", alreadyTimes[mid], "ms", alreadyDetail);
         Print("node.bqFormat.deepNesting1MMs", nestTimes[mid], "ms", nestDetail);
         Print("node.bqFormat.deepNesting1MAllocatedMb", nestAllocsMb[mid], "MB", nestDetail);
     }

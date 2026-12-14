@@ -182,6 +182,7 @@ internal sealed class SqlFormatService
         var allowTrimEndOfSlice = !isRange || sliceEndsWithLineBreak || suffix.Length == 0 || suffix[0] is '\r' or '\n';
         var preserveLeadingSliceNewlines = isRange && prefix.Length > 0 && !prefix.EndsWith('\n');
         var preserveTrailingSliceNewlines = isRange && suffix.Length > 0 && suffix[0] is not ('\r' or '\n');
+        var documentLineEnding = ResolveLineEnding(args.Sql, behavior.LineEndings);
 
         // Sub-statement T-SQL range selections (e.g. a single column or predicate inside a SELECT) must
         // never be formatted as standalone scripts (which would mis-parse bare identifiers as `EXEC` and
@@ -213,6 +214,7 @@ internal sealed class SqlFormatService
             preserveLeadingSliceNewlines,
             preserveTrailingSliceNewlines,
             rangeSlice.Boundary,
+            documentLineEnding,
             args.EditorIndentSize,
             args.EditorInsertSpaces,
             args.EditorRulerColumn,
@@ -276,6 +278,7 @@ internal sealed class SqlFormatService
                             preserveLeadingSliceNewlines: false,
                             preserveTrailingSliceNewlines: false,
                             RangeBoundaryContext.FullDocument,
+                            documentLineEnding,
                             args.EditorIndentSize,
                             args.EditorInsertSpaces,
                             args.EditorRulerColumn,
@@ -301,6 +304,7 @@ internal sealed class SqlFormatService
                         preserveLeadingSliceNewlines,
                         preserveTrailingSliceNewlines,
                         rangeSlice.Boundary,
+                        documentLineEnding,
                         args.EditorIndentSize,
                         args.EditorInsertSpaces,
                         args.EditorRulerColumn,
@@ -319,10 +323,10 @@ internal sealed class SqlFormatService
         {
             verification = VerifyRun(run, candidateFull, usePerStatementVerify: false);
 
-            // Per-statement fallback recovery: if whole-document verification caught a token mismatch inside one
-            // T-SQL statement, re-run with per-statement verification so only the offending statement falls back
-            // to token-preserving formatting instead of aborting the whole script!
-            if (!verification.Verified && classes.Layout && effectiveAstFormatter is TsqlFormatter)
+            // Per-statement fallback recovery: if whole-document verification caught a token mismatch or idempotence
+            // failure inside one statement, re-run with per-statement verification so only the offending statement
+            // falls back to token-preserving formatting instead of aborting the whole script!
+            if (!verification.Verified && classes.Layout && effectiveAstFormatter is TsqlFormatter or BigQueryFormatter)
             {
                 var recoveredRun = RunSinglePass(
                     targetSlice,
@@ -339,6 +343,7 @@ internal sealed class SqlFormatService
                     preserveLeadingSliceNewlines,
                     preserveTrailingSliceNewlines,
                     rangeSlice.Boundary,
+                    documentLineEnding,
                     args.EditorIndentSize,
                     args.EditorInsertSpaces,
                     args.EditorRulerColumn,
@@ -457,6 +462,7 @@ internal sealed class SqlFormatService
         bool preserveLeadingSliceNewlines,
         bool preserveTrailingSliceNewlines,
         RangeBoundaryContext boundary,
+        string documentLineEnding,
         int? editorIndentSize,
         bool? editorInsertSpaces,
         int? editorRulerColumn,
@@ -495,7 +501,7 @@ internal sealed class SqlFormatService
             "crlf" => "\r\n",
             _ => (string?)null
         };
-        var defaultLineEnding = forcedLineEnding ?? ResolveLineEnding(slice, behavior.LineEndings);
+        var defaultLineEnding = forcedLineEnding ?? documentLineEnding;
 
         if (astFormatter is not null && (classes.Layout || astFormatter.SupportsLayoutOff))
         {
@@ -553,8 +559,9 @@ internal sealed class SqlFormatService
             DialectFormatOutput astResult;
             try
             {
-                astResult = astFormatter is TsqlFormatter tsqlFmt
-                    ? tsqlFmt.Format(
+                astResult = astFormatter switch
+                {
+                    TsqlFormatter tsqlFmt => tsqlFmt.Format(
                         mask.MaskedSql,
                         mask.Prefix,
                         options,
@@ -568,8 +575,8 @@ internal sealed class SqlFormatService
                         sqlCmdIncludeSentinels,
                         suppressFinalSemi,
                         initialCatalogInvalidatedByUse,
-                        verifyPerStatement)
-                    : astFormatter.Format(
+                        verifyPerStatement),
+                    BigQueryFormatter bqFmt => bqFmt.Format(
                         mask.MaskedSql,
                         mask.Prefix,
                         options,
@@ -578,7 +585,20 @@ internal sealed class SqlFormatService
                         effectiveDisabledRules,
                         printConfig,
                         cancellationToken,
-                        catalog);
+                        catalog,
+                        mask,
+                        verifyPerStatement),
+                    _ => astFormatter.Format(
+                        mask.MaskedSql,
+                        mask.Prefix,
+                        options,
+                        classes,
+                        behavior,
+                        effectiveDisabledRules,
+                        printConfig,
+                        cancellationToken,
+                        catalog)
+                };
             }
             catch (SqlFormatOutputLimitException ex)
             {

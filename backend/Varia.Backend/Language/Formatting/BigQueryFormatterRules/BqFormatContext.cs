@@ -54,6 +54,9 @@ internal sealed class BqFormatContext
     public string SentinelPrefix { get; }
     public CancellationToken CancellationToken { get; }
     public SqlFormatCatalogMetadata? Metadata { get; }
+    public bool VerifyPerStatement { get; }
+    public SentinelMaskResult? SentinelMask { get; }
+    public Func<GoogleSqlStatementNode, int, Doc?>? TestStatementOverride { get; }
     public bool HasMetadata => Metadata is not null;
     public string PrevailingKeywordCase { get; }
 
@@ -96,7 +99,10 @@ internal sealed class BqFormatContext
         IReadOnlySet<string> disabledRules,
         DocPrintConfig printConfig,
         CancellationToken cancellationToken,
-        SqlFormatCatalogMetadata? metadata = null)
+        SqlFormatCatalogMetadata? metadata = null,
+        SentinelMaskResult? sentinelMask = null,
+        bool verifyPerStatement = false,
+        Func<GoogleSqlStatementNode, int, Doc?>? testStatementOverride = null)
     {
         Options = options;
         Classes = classes;
@@ -106,6 +112,9 @@ internal sealed class BqFormatContext
         SentinelPrefix = sentinelPrefix;
         CancellationToken = cancellationToken;
         Metadata = metadata;
+        SentinelMask = sentinelMask;
+        VerifyPerStatement = verifyPerStatement;
+        TestStatementOverride = testStatementOverride;
         PrevailingKeywordCase = AnalyzeTokensAndPrevailingCase(
             script,
             sentinelPrefix,
@@ -116,6 +125,14 @@ internal sealed class BqFormatContext
         HasTemplateSentinels = hasTemplates || printConfig.DocumentHasTemplateSentinels;
         LastCodeTokenStart = lastCodeStart;
         CollectDeclaredVariablesAndTempFunctions(script, cancellationToken);
+    }
+
+    public void CopyDeclarationsFrom(BqFormatContext source)
+    {
+        foreach (var kv in source.DeclaredVariables)
+            DeclaredVariables.TryAdd(kv.Key, kv.Value);
+        foreach (var fn in source.DeclaredTempFunctions)
+            DeclaredTempFunctions.Add(fn);
     }
 
     public ScopedNameSet? PushRangeVariables(ScopedNameSet? next)
@@ -169,6 +186,16 @@ internal sealed class BqFormatContext
 
     /// <summary>True when <paramref name="text"/> is a <c>-- fmt: skip</c>, <c>-- fmt: off</c>, or template block (<c>{% %}</c>, <c>{# #}</c>, Dataform block) sentinel.</summary>
     public bool IsProtectedSpanSentinel(string text) => IsProtectedSpanSentinelText(text, SentinelPrefix);
+
+    /// <summary>True when <paramref name="text"/> is a block-comment template/directive sentinel (<c>_JB_</c>, <c>_JC_</c>, <c>_DFB_</c>, <c>_OFF_</c>, <c>_SKIP_</c>) that commas and boolean operators must never cross.</summary>
+    public bool IsTemplateBlockSentinel(string text) =>
+        !string.IsNullOrEmpty(SentinelPrefix)
+        && text.Contains(SentinelPrefix, StringComparison.Ordinal)
+        && (text.Contains("_JB_", StringComparison.Ordinal)
+            || text.Contains("_JC_", StringComparison.Ordinal)
+            || text.Contains("_DFB_", StringComparison.Ordinal)
+            || text.Contains("_OFF_", StringComparison.Ordinal)
+            || text.Contains("_SKIP_", StringComparison.Ordinal));
 
     private static bool IsProtectedSpanSentinelText(string text, string sentinelPrefix) =>
         !string.IsNullOrEmpty(sentinelPrefix)

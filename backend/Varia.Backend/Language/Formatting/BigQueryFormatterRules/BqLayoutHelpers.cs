@@ -181,6 +181,31 @@ internal static class BqLayoutHelpers
         return ctx.IsProtectedSpanSentinel(tok.Text);
     }
 
+    /// <summary>True when any comment trivia entry in <paramref name="trivia"/> is a template/block sentinel (<c>JB</c>/<c>JC</c>/<c>DFB</c>/<c>OFF</c>/<c>SKIP</c>).</summary>
+    public static bool HasTemplateBlockSentinel(BqFormatContext ctx, IReadOnlyList<GoogleSqlTrivia> trivia)
+    {
+        for (var i = 0; i < trivia.Count; i++)
+        {
+            if (IsCommentTrivia(trivia[i]) && ctx.IsTemplateBlockSentinel(trivia[i].Text))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// True when any template/block sentinel (<c>JB</c>/<c>JC</c>/<c>DFB</c>/<c>OFF</c>/<c>SKIP</c>) appears
+    /// in the gap between <paramref name="prevLast"/>, an optional separator token (comma or <c>AND</c>/<c>OR</c>),
+    /// and <paramref name="nextFirst"/>.
+    /// </summary>
+    public static bool HasTemplateBlockSentinelInGap(
+        BqFormatContext ctx,
+        GoogleSqlToken? prevLast,
+        GoogleSqlToken? sepToken,
+        GoogleSqlToken? nextFirst) =>
+        (prevLast is not null && HasTemplateBlockSentinel(ctx, prevLast.TrailingTrivia))
+        || (sepToken is not null && (HasTemplateBlockSentinel(ctx, sepToken.LeadingTrivia) || HasTemplateBlockSentinel(ctx, sepToken.TrailingTrivia)))
+        || (nextFirst is not null && HasTemplateBlockSentinel(ctx, nextFirst.LeadingTrivia));
+
     /// <summary>True when any token inside <paramref name="node"/> carries a line comment or multi-line block comment.</summary>
     public static bool ContainsCommentWithNewline(GoogleSqlNode node)
     {
@@ -1068,13 +1093,17 @@ internal static class BqLayoutHelpers
 
         var commaPos = ctx.ResolveCommaPos(commaContext);
         var anyForcedBreak = false;
+        var anyTemplateGap = false;
         for (var i = 0; i < items.Count; i++)
         {
+            if (i < items.Count - 1 && HasTemplateBlockSentinelInGap(ctx, items[i].LastToken, items[i].SourceComma, items[i + 1].FirstToken))
+                anyTemplateGap = true;
+            if (anyForcedBreak) continue;
             var isLastOpen = isOpenEnded && i == items.Count - 1;
             var itemForced = isLastOpen ? HasInternalForcedBreak(items[i].Content, ctx) : items[i].Content.HasForcedBreak;
-            if (itemForced) { anyForcedBreak = true; break; }
-            if (preserveBlankLines && i > 0 && items[i].HasLeadingBlankLine) { anyForcedBreak = true; break; }
-            if (items[i].SourceComma is { } sc && HasAnyComment(sc)) { anyForcedBreak = true; break; }
+            if (itemForced) { anyForcedBreak = true; continue; }
+            if (preserveBlankLines && i > 0 && items[i].HasLeadingBlankLine) { anyForcedBreak = true; continue; }
+            if (items[i].SourceComma is { } sc && HasAnyComment(sc)) { anyForcedBreak = true; continue; }
         }
 
         // Check source first-break for `respectFirstBreak` (including newlines on the intervening comma!)
@@ -1097,7 +1126,7 @@ internal static class BqLayoutHelpers
             return BuildPreserveList(ctx, items, commaPos, allowAddTrailingComma, preserveBlankLines, isSingleItemMultiLine);
         }
 
-        if (layoutMode == "fill" && !anyForcedBreak && commaPos != "leading")
+        if (layoutMode == "fill" && !anyForcedBreak && !anyTemplateGap && commaPos != "leading")
         {
             return BuildFillList(ctx, items, isOpenEnded);
         }
@@ -1298,7 +1327,7 @@ internal static class BqLayoutHelpers
                     || HasNewlineBetweenWithSeparator(prev.LastToken, prev.SourceComma, item.FirstToken);
                 if (prevBroke)
                 {
-                    var useLeading = ResolveEffectiveCommaPosForPair(commaPos, prev.LastToken, prev.SourceComma);
+                    var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, prev.LastToken, prev.SourceComma, item.FirstToken);
                     if (preserveBlankLines && item.HasLeadingBlankLine && ctx.Options.MaxBlankLines > 0)
                         parts.Add(Doc.BlankLines(1));
                     else
@@ -1317,7 +1346,7 @@ internal static class BqLayoutHelpers
             {
                 if (breakAfter)
                 {
-                    var useLeading = ResolveEffectiveCommaPosForPair(commaPos, item.LastToken, item.SourceComma);
+                    var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, item.LastToken, item.SourceComma, items[i + 1].FirstToken);
                     if (!useLeading)
                     {
                         EmitTrailingCommaWithComments(ctx, item.SourceComma, parts);
@@ -1355,7 +1384,7 @@ internal static class BqLayoutHelpers
             if (i > 0)
             {
                 var prev = items[i - 1];
-                var useLeading = ResolveEffectiveCommaPosForPair(commaPos, prev.LastToken, prev.SourceComma);
+                var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, prev.LastToken, prev.SourceComma, item.FirstToken);
                 if (preserveBlankLines && item.HasLeadingBlankLine && ctx.Options.MaxBlankLines > 0)
                     parts.Add(Doc.BlankLines(1));
                 else
@@ -1371,7 +1400,7 @@ internal static class BqLayoutHelpers
 
             if (!isLast)
             {
-                var useLeading = ResolveEffectiveCommaPosForPair(commaPos, item.LastToken, item.SourceComma);
+                var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, item.LastToken, item.SourceComma, items[i + 1].FirstToken);
                 if (!useLeading)
                 {
                     EmitTrailingCommaWithComments(ctx, item.SourceComma, parts);
@@ -1400,7 +1429,7 @@ internal static class BqLayoutHelpers
             return;
         }
         var lead = EmitLeadingComments(ctx, commaTok);
-        if (lead is not EmptyDoc && lead.HasForcedBreak && !HasTrailingComment(commaTok))
+        if (lead is not EmptyDoc && lead.HasForcedBreak && !HasTrailingComment(commaTok) && !HasTemplateBlockSentinel(ctx, commaTok.LeadingTrivia))
         {
             parts.Add(Doc.Text(","));
             parts.Add(Doc.HardLine);
@@ -1440,8 +1469,17 @@ internal static class BqLayoutHelpers
         return doc;
     }
 
-    private static bool ResolveEffectiveCommaPosForPair(string commaPos, GoogleSqlToken? itemLast, GoogleSqlToken? sourceComma)
+    private static bool ResolveEffectiveCommaPosForPair(
+        BqFormatContext ctx,
+        string commaPos,
+        GoogleSqlToken? itemLast,
+        GoogleSqlToken? sourceComma,
+        GoogleSqlToken? nextFirst)
     {
+        // Never move a comma across a JB/JC/DFB/OFF/SKIP template/directive sentinel in its leading trivia
+        // or in the item gap; keep the comma on its source side so loops/conditionals stay syntactically valid.
+        if (HasTemplateBlockSentinelInGap(ctx, itemLast, sourceComma, nextFirst))
+            return itemLast is not null && sourceComma is not null && HasNewlineBetween(itemLast, sourceComma);
         if (commaPos == "leading") return true;
         if (commaPos == "trailing") return false;
         // preserve: check if source had newline before the comma

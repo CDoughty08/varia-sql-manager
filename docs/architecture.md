@@ -247,7 +247,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed
   language operations cross IPC. SQL Server completion, hover, diagnostics, and cache refresh (`TsqlLanguageService`) run
   100% in-process using `ScriptDom` (`TSql180Parser` on three lazy 32 MB reserved-stack parse worker threads—foreground for
-  completion, hover, and Go To Definition, background for diagnostics, and a dedicated format worker for `language.formatSql`—with bounded-syntax guards) and Search Objects' `IndexLookup`, across SQL Login, Windows, Microsoft Entra ID, and
+  completion, hover, and Go To Definition, background for diagnostics, and a dedicated format worker for T-SQL `language.formatSql`
+  via `TsqlFormatter`—with bounded-syntax guards) and Search Objects' `IndexLookup`, while BigQuery `language.formatSql`
+  (`BigQueryFormatter` over `GoogleSqlParser`) formats inline on the `lookup` lane with an execution-stack guard, across SQL Login, Windows, Microsoft Entra ID, and
   disconnected tabs, with zero external language-server child processes. Stale responses are discarded, management
   actions pause language requests and mark Search Objects stale, and analysis never executes the buffer.
   - Diagnostics carry their model version and a dedicated marker owner; edits, context changes and backend loss clear

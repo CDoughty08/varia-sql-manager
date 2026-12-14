@@ -18,6 +18,17 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         "commentWrapAtWidth"
     };
 
+    private readonly Func<GoogleSqlStatementNode, int, Doc?>? _testStatementOverride;
+
+    public BigQueryFormatter()
+    {
+    }
+
+    internal BigQueryFormatter(Func<GoogleSqlStatementNode, int, Doc?>? testStatementOverride)
+    {
+        _testStatementOverride = testStatementOverride;
+    }
+
     public SqlFormatDialect Dialect => SqlFormatDialect.BigQuery;
 
     public bool SupportsLayoutOff => true;
@@ -33,7 +44,32 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         IReadOnlySet<string> disabledRules,
         DocPrintConfig printConfig,
         CancellationToken cancellationToken,
-        SqlFormatCatalogMetadata? metadata = null)
+        SqlFormatCatalogMetadata? metadata = null) =>
+        Format(
+            maskedSql,
+            sentinelPrefix,
+            options,
+            enabledClasses,
+            behavior,
+            disabledRules,
+            printConfig,
+            cancellationToken,
+            metadata,
+            sentinelMask: null,
+            verifyPerStatement: false);
+
+    internal DialectFormatOutput Format(
+        string maskedSql,
+        string sentinelPrefix,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses enabledClasses,
+        FormatBehaviorOptions behavior,
+        IReadOnlySet<string> disabledRules,
+        DocPrintConfig printConfig,
+        CancellationToken cancellationToken,
+        SqlFormatCatalogMetadata? metadata,
+        SentinelMaskResult? sentinelMask,
+        bool verifyPerStatement)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -65,7 +101,10 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             disabledRules,
             printConfig,
             cancellationToken,
-            metadata);
+            metadata,
+            sentinelMask,
+            verifyPerStatement,
+            _testStatementOverride);
 
         // Layout-OFF mode: AST-accurate in-place Casing / Normalize / Rewrite preserving EVERY whitespace & newline verbatim!
         if (!enabledClasses.Layout)
@@ -154,7 +193,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         }
     }
 
-    private static Doc EmitEofComments(BqFormatContext ctx, GoogleSqlToken eof)
+    internal static Doc EmitEofComments(BqFormatContext ctx, GoogleSqlToken eof)
     {
         var parts = new List<Doc>();
         var pendingNewlines = 0;
