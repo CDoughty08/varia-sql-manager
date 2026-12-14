@@ -1235,14 +1235,16 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   /** The selected execution once its cells are read, with the connection to read it on; an operation of another type says why
    *  in the document's notice instead. */
   async selectedExecution(id: string): Promise<{ readonly connectionId: string; readonly executionId: number; readonly folder?: string; readonly project?: string; readonly package?: string } | undefined> {
-    const grid = this.grids.get(id), read = grid?.read
+    const grid = this.grids.get(id)
     const before = this.get(id), place = this.place(id)
     if (!before?.connectionId || !before.selected || place?.kind !== 'list' || !this.live(id)) return
     const generation = this.generations.get(id)
-    await grid?.reading
+    // The duration changes every tick. Wait for the newest cells, then compare the operation, not the table revision.
+    let reading
+    do { reading = grid?.reading; await reading } while (grid?.reading !== reading && this.get(id)?.selected?.id === before.selected.id)
     const state = this.get(id), selected = state?.selected
     if (!selected || selected.pending || !state.connectionId || !this.live(id)
-      || this.grids.get(id) !== grid || grid?.read !== read || this.place(id)?.key !== place.key
+      || this.grids.get(id) !== grid || this.place(id)?.key !== place.key
       || selected.id !== before.selected.id || this.options.documents.getSnapshot().activeId !== id
       || (!before.selected.pending && !sameOperation(selected, before.selected))
       || this.generations.get(id) !== generation || state.connectionId !== before.connectionId) return
@@ -1255,12 +1257,13 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const place = this.place(id)
     if (!place || this.get(id)?.confirm) return
     if (place.kind === 'list') {
-      const entry = this.grids.get(id), read = entry?.read
-      const selected = this.get(id)?.selected, generation = this.generations.get(id)
-      if (!entry || !selected) return
-      await entry.reading
+      const entry = this.grids.get(id), before = this.get(id)
+      const selected = before?.selected, generation = this.generations.get(id)
+      if (!entry || !selected || !before?.connectionId) return
+      let reading
+      do { reading = entry.reading; await reading } while (entry.reading !== reading && this.get(id)?.selected?.id === selected.id)
       const current = this.get(id)?.selected
-      if (this.grids.get(id) !== entry || read !== entry.read || this.place(id)?.key !== place.key
+      if (this.grids.get(id) !== entry || this.get(id)?.connectionId !== before.connectionId || this.place(id)?.key !== place.key
         || this.generations.get(id) !== generation || !this.live(id) || current?.id !== selected.id
         || (!selected.pending && !sameOperation(current, selected))) {
         this.stopSkipped(id, selected.id)

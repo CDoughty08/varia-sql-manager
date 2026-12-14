@@ -47,11 +47,12 @@ package activity. These checks never resubmit. If you accept the risk of a dupli
 discards the submitted settings and opens a fresh review. Closing and reopening a package in the same window retains
 the warning. After restarting Varia, check Operations before retrying. If the original command has finished and
 **Check execution** confirms that the same catalog record remains Created with no start or end time, the form
-becomes editable again. A late confirmation after **Prepare another execution…** reports the original execution
-without replacing the new form.
+becomes editable again. If the check shows that the execution ended **Failed**, choose **View run** to inspect
+any work it did. **Edit values** returns to the settings in the open form without running the package.
+A late confirmation after **Prepare another execution…** reports the original execution without replacing the new form.
 
 - On SQL Server on-premises (`box`), SSISDB requires Windows authentication for `create_execution` / `start_execution` (error
-27123). Varia reports `WINDOWS_AUTH_REQUIRED` before connecting for SQL logins.
+  27123). Varia reports `WINDOWS_AUTH_REQUIRED` before connecting for SQL logins.
 
 ## Catalog Properties
 
