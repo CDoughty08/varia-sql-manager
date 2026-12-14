@@ -5,6 +5,7 @@ import { groupHistoryEntries, type QueryHistoryDialect, type QueryHistoryEntry, 
 import { typeScale } from '../../../shared/theme/metrics'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { observeResize, windowOf } from '../core/windows'
+import { ownDiffEditor } from '../diff/own-diff-editor'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
@@ -134,10 +135,6 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
     const container = hostRef.current
     if (!container || !canUseMonacoDiff) return
     const opts = editorOptions.getSnapshot()
-    const origModel = monaco.editor.createModel(initialRef.current.original, initialRef.current.language)
-    const modModel = monaco.editor.createModel(initialRef.current.modified, initialRef.current.language)
-    origModelRef.current = origModel
-    modModelRef.current = modModel
     const diff = monaco.editor.createDiffEditor(container, {
       readOnly: true,
       renderSideBySide: sideBySide,
@@ -150,7 +147,13 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
       fontSize: opts.fontSize ?? typeScale.md.size,
       ariaLabel: 'Diff between history entry and active query tab'
     })
-    diff.setModel({ original: origModel, modified: modModel })
+    const models = ownDiffEditor(
+      diff,
+      () => monaco.editor.createModel(initialRef.current.original, initialRef.current.language),
+      () => monaco.editor.createModel(initialRef.current.modified, initialRef.current.language)
+    )
+    origModelRef.current = models.original
+    modModelRef.current = models.modified
     diffRef.current = diff
     const unsubOptions = editorOptions.subscribe(() => {
       const next = editorOptions.getSnapshot()
@@ -163,10 +166,7 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
       if (raf !== null && typeof view.cancelAnimationFrame === 'function') view.cancelAnimationFrame(raf)
       resize.dispose()
       unsubOptions()
-      diff.setModel(null)
-      diff.dispose()
-      origModel.dispose()
-      modModel.dispose()
+      models.dispose()
       diffRef.current = null
       origModelRef.current = null
       modModelRef.current = null

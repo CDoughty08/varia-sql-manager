@@ -400,6 +400,46 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(1))
   })
 
+  it('cancels a history comparison before releasing its SQL text models', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const { api } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    fixture.api.push(readyBackend())
+    fixture.connections.add(connectionInfo('conn-1'), connectionOptions)
+    const activeTab = fixture.documents.create('Working.sql', 'SELECT 0;', 'master', 'conn-1')
+    fixture.documents.activate(activeTab.id)
+    await api.record({ sqlText: 'SELECT 42;', dialect: 'sqlserver', server: 'localhost', status: 'succeeded', durationMs: 5 })
+
+    const releases: string[] = []
+    const view = { dispose: () => { releases.push('view') } }
+    const setModel = vi.fn((value: unknown) => { if (value === null) releases.push('detach') })
+    const editor = {
+      createDiffEditor: () => ({
+        createViewModel: () => view,
+        setModel,
+        updateOptions: vi.fn(),
+        dispose: () => { releases.push('editor') }
+      }),
+      createModel: (text: string) => ({
+        getValue: () => text,
+        setValue: (next: string) => { text = next },
+        isDisposed: () => false,
+        dispose: () => { releases.push(text) }
+      })
+    }
+    Object.assign(fixture, { monaco: { editor } })
+    const { container } = await mountPanel(fixture)
+    const toggle = () => [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Diff with Active Tab'))!
+    await vi.waitFor(() => expect(toggle().disabled).toBe(false))
+    await act(async () => { toggle().click() })
+    expect(setModel.mock.calls[0]?.[0]).toBe(view)
+    expect(releases).toEqual([])
+    await act(async () => { toggle().click() })
+    expect(releases).toEqual(['detach', 'editor', 'view', 'SELECT 42;', 'SELECT 0;'])
+  })
+
   it('supports Pause/Resume Recording, Pin, Delete, Clear History, Open in New Tab, Insert at Caret, Copy SQL, and Diff', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)

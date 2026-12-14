@@ -242,6 +242,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 ## Query editor and language services
 
+- Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are cancelled before their text models are released.
 - **Language features** belong to each Monaco model, never the globally active editor. The engine-neutral broker routes
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed
   language operations cross IPC. SQL Server completion, hover, diagnostics, and cache refresh (`TsqlLanguageService`) run

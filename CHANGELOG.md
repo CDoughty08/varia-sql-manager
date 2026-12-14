@@ -75,6 +75,7 @@
 - **Execution plans.** Opening several graphs at once shares the work across two layout workers. Hiding a graph stops its pending layout and leaves other graphs running. When large plans fill the shared memory budget, choose **Load plan** or **Load comparison** to switch graphs without running the query again.
 - **Pivot refresh.** Switching queries or minimizing the Results window pauses automatic Pivot rebuilds. When you return, the Pivot uses the latest filters. Builds you start yourself keep running.
 - **Lower memory use.** Large query results can fit more rows in the same memory limit, including results with precise floating-point values. Keeping a small selection in an unsorted result uses less memory. The grid also releases excess cached pages after overlapping reads finish or are cancelled.
+- **BigQuery search recovery.** When Varia replaces a damaged search index, it can save a dataset again after a schema change even if some details were evicted from memory.
 - **Smaller search index allocations.** Building editor lookups and saving small indexes use less temporary memory. Large dictionaries release their storage when the last indexed texts are removed.
 
 #### Workbench
