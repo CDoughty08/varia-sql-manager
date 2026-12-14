@@ -444,15 +444,10 @@ describe('SqlQuickFixService live Release backend integration (T-SQL & BigQuery)
     const connected = await sharedBackend().send('connections.connect', validateRequest('connections.connect', connectOpts), deadlineFor('connections.connect', connectOpts)).done as { id: string }
     try {
       const indexReq = { connectionId: connected.id, definitions: false, requestId: randomUUID() }
-      await sharedBackend().send('explorer.index', validateRequest('explorer.index', indexReq), deadlineFor('explorer.index', indexReq)).done
-      const deadline = Date.now() + 20_000
-      while (Date.now() < deadline) {
-        const status = await sharedBackend().send('explorer.indexStatus', validateRequest('explorer.indexStatus', { connectionId: connected.id }), deadlineFor('explorer.indexStatus', { connectionId: connected.id })).done as { state: string }
-        if (status.state === 'ready') break
-        await new Promise(r => setTimeout(r, 150))
-      }
+      const indexed = await sharedBackend().send('explorer.index', validateRequest('explorer.index', indexReq), deadlineFor('explorer.index', indexReq)).done as { status: { state: string } }
+      expect(indexed.status.state).toBe('ready')
       const res = await callBackend('language.formatSql', {
-        sql: 'SELECT   name  FROM   sys.tables   t',
+        sql: 'SELECT   name  FROM   dbo.spt_fallback_db   t',
         dialect: 'sqlserver',
         connectionId: connected.id,
         database: 'master',
@@ -472,7 +467,7 @@ describe('SqlQuickFixService live Release backend integration (T-SQL & BigQuery)
       expect(res.ok).toBe(true)
       if (res.ok) {
         expect(res.value.aborted).toBe(false)
-        expect(res.value.formattedSql).toBe('SELECT   t.name  FROM   sys.tables   t')
+        expect(res.value.formattedSql).toBe('SELECT   t.name  FROM   dbo.spt_fallback_db   t')
       }
     } finally {
       await sharedBackend().send('connections.disconnect', validateRequest('connections.disconnect', { connectionId: connected.id }), deadlineFor('connections.disconnect', { connectionId: connected.id })).done.catch(() => {})

@@ -45,7 +45,7 @@ describe('menu resolution', () => {
     expect(marked(submenu('edit.bookmarks'))).toEqual(['&Toggle Bookmark', '-', '&Previous Bookmark', '&Next Bookmark', '-', '&Clear Bookmarks', '-', 'P&revious Bookmark In Document', 'Ne&xt Bookmark In Document'])
     // Varia's bridge chords are labelled like Monaco's.
     expect(submenu('edit.bookmarks')[0]).toMatchObject({ icon: 'bookmark', keybinding: { text: 'Ctrl+K Ctrl+K' } })
-    expect(marked(submenu('edit.intellisense'))).toEqual(['&Insert Snippet…', '&Surround With…', '-', '&Refresh Local Cache', '-', '&Next SQL Issue', '&Previous SQL Issue'])
+    expect(marked(submenu('edit.intellisense'))).toEqual(['&Insert Snippet…', '&Surround With…', '&Quick Fix…', '-', '&Refresh Local Cache', '-', '&Next SQL Issue', '&Previous SQL Issue'])
     expect(edit.find(item => item.key === 'edit.paste')).toMatchObject({ icon: 'clippy', keybinding: { text: 'Ctrl+V' }, enabled: true })
     const [undo] = edit
     expect(undo).toEqual({ kind: 'command', key: 'edit.undo', id: 'edit.undo', title: 'Undo', mnemonic: 0, icon: 'discard', keybinding: { parts: ['Ctrl+Z'], text: 'Ctrl+Z', aria: 'Control+Z' }, enabled: true })

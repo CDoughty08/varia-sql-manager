@@ -891,9 +891,9 @@ platforms or, in a context menu, to targets that match its condition; an item th
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
-| `0_quickfix` | **Q**uick Fix… | `edit.quickFix` | Always |
 | `1_snippets` | **I**nsert Snippet… | `edit.insertSnippet` | Always |
 | `1_snippets` | **S**urround With… | `edit.surroundWith` | Always |
+| `1_snippets` | **Q**uick Fix… | `edit.quickFix` | Always |
 | `2_cache` | **R**efresh Local Cache | `edit.refreshIntelliSense` | Always |
 | `3_issues` | **N**ext SQL Issue | `edit.nextSqlIssue` | Always |
 | `3_issues` | **P**revious SQL Issue | `edit.previousSqlIssue` | Always |
@@ -1026,9 +1026,9 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
-| `0_quickfix` | **Q**uick Fix… | `edit.quickFix` | Always |
 | `0_snippets` | **I**nsert Snippet… | `edit.insertSnippet` | Always |
 | `0_snippets` | **S**urround With… | `edit.surroundWith` | Always |
+| `0_snippets` | **Q**uick Fix… | `edit.quickFix` | Always |
 | `1_connection` | C**o**nnection › | Submenu: Query › Connection | Always |
 | `2_definition` | **G**o To Definition | `edit.goToDefinition` | Always |
 | `2_definition` | Pee**k** Definition | `edit.peekDefinition` | Always |

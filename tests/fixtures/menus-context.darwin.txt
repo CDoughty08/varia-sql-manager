@@ -2,6 +2,7 @@
 editor.context, for the query editor
   &Insert Snippet…  ⌘K ⌘X  +++-
   &Surround With…  ⌘K ⌘S  +++-
+  &Quick Fix…  ⌘.  +++-
   ---
   C&onnection >
     &Connect…  ++++
