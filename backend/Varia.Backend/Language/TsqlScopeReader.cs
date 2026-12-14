@@ -146,6 +146,7 @@ internal static class TsqlScopeReader
 
     private static readonly Lazy<ParseWorker> ForegroundParseWorker = new(() => new ParseWorker("Varia.ScriptDomParser.Foreground"), LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly Lazy<ParseWorker> BackgroundParseWorker = new(() => new ParseWorker("Varia.ScriptDomParser.Background"), LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<ParseWorker> FormatParseWorker = new(() => new ParseWorker("Varia.ScriptDomParser.Format"), LazyThreadSafetyMode.ExecutionAndPublication);
 
     private sealed class ParseWorker
     {
@@ -205,6 +206,12 @@ internal static class TsqlScopeReader
 
     internal static Task<T> RunOnBackgroundParseThreadAsync<T>(Func<T> action, CancellationToken cancellationToken) =>
         BackgroundParseWorker.Value.InvokeAsync(action, cancellationToken);
+
+    internal static T RunOnFormatThread<T>(Func<T> action, CancellationToken cancellationToken) =>
+        FormatParseWorker.Value.Invoke(action, cancellationToken);
+
+    internal static Task<T> RunOnFormatThreadAsync<T>(Func<T> action, CancellationToken cancellationToken) =>
+        FormatParseWorker.Value.InvokeAsync(action, cancellationToken);
 
     private static readonly HashSet<TSqlTokenType> StatementStarters =
     [

@@ -1,0 +1,1632 @@
+using System.Text;
+using Varia.Backend.BigQuery;
+
+namespace Varia.Backend.Language.Formatting.BigQueryFormatterRules;
+
+/// <summary>
+/// Shared Doc-IR layout, trivia/comment preservation, 6-way/fill list formatting,
+/// comma placement, and flat-measurement helpers for <see cref="BigQueryFormatter"/>.
+/// </summary>
+internal static class BqLayoutHelpers
+{
+    public static bool IsCommentTrivia(GoogleSqlTrivia t) =>
+        t.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment or GoogleSqlTriviaKind.BlockComment;
+
+    public static bool HasNewline(IReadOnlyList<GoogleSqlTrivia> trivia)
+    {
+        for (var i = 0; i < trivia.Count; i++)
+            if (trivia[i].Kind == GoogleSqlTriviaKind.NewLine) return true;
+        return false;
+    }
+
+    public static bool HasSpace(IReadOnlyList<GoogleSqlTrivia> trivia)
+    {
+        for (var i = 0; i < trivia.Count; i++)
+            if (trivia[i].Kind == GoogleSqlTriviaKind.Whitespace && trivia[i].Text.Length > 0) return true;
+        return false;
+    }
+
+    public static int CountLeadingBlankLines(GoogleSqlToken tok)
+    {
+        var newlines = 0;
+        for (var i = 0; i < tok.LeadingTrivia.Count; i++)
+        {
+            var t = tok.LeadingTrivia[i];
+            if (t.Kind == GoogleSqlTriviaKind.NewLine) newlines++;
+            else if (IsCommentTrivia(t)) break;
+        }
+        return newlines;
+    }
+
+    public static bool HasLeadingBlankLineBeforeToken(GoogleSqlToken tok)
+    {
+        var newlines = 0;
+        for (var i = 0; i < tok.LeadingTrivia.Count; i++)
+        {
+            var t = tok.LeadingTrivia[i];
+            if (t.Kind == GoogleSqlTriviaKind.NewLine) newlines++;
+            else if (IsCommentTrivia(t)) newlines = 0;
+        }
+        return newlines >= 1;
+    }
+
+    /// <summary>Checks whether source had at least one blank line between <paramref name="prevLast"/> and <paramref name="nextFirst"/>.</summary>
+    public static bool HasBlankLineBetween(GoogleSqlToken prevLast, GoogleSqlToken nextFirst)
+    {
+        var nl = 0;
+        for (var i = 0; i < prevLast.TrailingTrivia.Count; i++)
+            if (prevLast.TrailingTrivia[i].Kind == GoogleSqlTriviaKind.NewLine) nl++;
+        for (var i = 0; i < nextFirst.LeadingTrivia.Count; i++)
+        {
+            var t = nextFirst.LeadingTrivia[i];
+            if (t.Kind == GoogleSqlTriviaKind.NewLine) nl++;
+            else if (IsCommentTrivia(t)) return nl >= 2;
+        }
+        return nl >= 2;
+    }
+
+    /// <summary>Checks whether source had at least one blank line between <paramref name="prevLast"/> and <paramref name="nextFirst"/>, optionally across an intervening separator token (e.g. a comma).</summary>
+    public static bool HasBlankLineBetweenWithSeparator(GoogleSqlToken? prevLast, GoogleSqlToken? sepToken, GoogleSqlToken? nextFirst)
+    {
+        var nl = 0;
+        if (prevLast is not null)
+        {
+            for (var i = 0; i < prevLast.TrailingTrivia.Count; i++)
+                if (prevLast.TrailingTrivia[i].Kind == GoogleSqlTriviaKind.NewLine) nl++;
+        }
+        if (sepToken is not null && !ReferenceEquals(sepToken, prevLast) && !ReferenceEquals(sepToken, nextFirst))
+        {
+            for (var i = 0; i < sepToken.LeadingTrivia.Count; i++)
+            {
+                var t = sepToken.LeadingTrivia[i];
+                if (t.Kind == GoogleSqlTriviaKind.NewLine) nl++;
+                else if (IsCommentTrivia(t)) return nl >= 2;
+            }
+            for (var i = 0; i < sepToken.TrailingTrivia.Count; i++)
+            {
+                // M2: Keep counting newlines after trailing comments on the comma (`a, -- note\n\n    b`)!
+                if (sepToken.TrailingTrivia[i].Kind == GoogleSqlTriviaKind.NewLine) nl++;
+            }
+        }
+        if (nextFirst is not null)
+        {
+            for (var i = 0; i < nextFirst.LeadingTrivia.Count; i++)
+            {
+                var t = nextFirst.LeadingTrivia[i];
+                if (t.Kind == GoogleSqlTriviaKind.NewLine) nl++;
+                else if (IsCommentTrivia(t)) return nl >= 2;
+            }
+        }
+        return nl >= 2;
+    }
+
+    /// <summary>Checks whether source had any line break between <paramref name="prevLast"/> and <paramref name="nextFirst"/>.</summary>
+    public static bool HasNewlineBetween(GoogleSqlToken prevLast, GoogleSqlToken nextFirst) =>
+        HasNewline(prevLast.TrailingTrivia) || HasNewline(nextFirst.LeadingTrivia);
+
+    /// <summary>Checks whether source had any line break between <paramref name="prevLast"/> and <paramref name="nextFirst"/>, including trivia on an intervening separator token (comma, AND, OR, etc.).</summary>
+    public static bool HasNewlineBetweenWithSeparator(GoogleSqlToken? prevLast, GoogleSqlToken? sepToken, GoogleSqlToken? nextFirst) =>
+        (prevLast is not null && HasNewline(prevLast.TrailingTrivia))
+        || (sepToken is not null && (HasNewline(sepToken.LeadingTrivia) || HasNewline(sepToken.TrailingTrivia)))
+        || (nextFirst is not null && HasNewline(nextFirst.LeadingTrivia));
+
+    /// <summary>Returns true when a single-item container had an explicit source line break after its opening token under <c>preserve</c>/<c>respectFirstBreak</c>.</summary>
+    public static bool IsSingleItemContainerBroken(GoogleSqlToken? openContainerToken, GoogleSqlToken? firstItemToken, string layoutMode) =>
+        openContainerToken is not null
+        && firstItemToken is not null
+        && layoutMode is "preserve" or "respectFirstBreak"
+        && HasNewlineBetween(openContainerToken, firstItemToken);
+
+    /// <summary>Checks whether source had horizontal whitespace immediately before <paramref name="tok"/> (between prev and tok).</summary>
+    public static bool HasHorizontalSpaceBetween(GoogleSqlToken prev, GoogleSqlToken next) =>
+        HasSpace(prev.TrailingTrivia) || HasSpace(next.LeadingTrivia) || HasNewlineBetween(prev, next);
+
+    public static GoogleSqlToken? FirstToken(GoogleSqlNode node)
+    {
+        foreach (var tok in node.DescendantTokens())
+            if (tok.Kind != GoogleSqlTokenKind.EndOfFile) return tok;
+        return null;
+    }
+
+    public static GoogleSqlToken? LastToken(GoogleSqlNode node)
+    {
+        // Walk right-to-left iteratively so deep left-leaning spines find their rightmost token in O(right-edge depth)!
+        var stack = new Stack<object>();
+        var buf = new List<object>(8);
+        stack.Push(node);
+        while (stack.Count > 0)
+        {
+            var cur = stack.Pop();
+            if (cur is GoogleSqlToken tok)
+            {
+                if (tok.Kind != GoogleSqlTokenKind.EndOfFile)
+                    return tok;
+                continue;
+            }
+            if (cur is GoogleSqlNode n)
+            {
+                buf.Clear();
+                n.CollectChildren(buf);
+                for (var i = 0; i < buf.Count; i++)
+                    stack.Push(buf[i]);
+            }
+        }
+        return null;
+    }
+
+    /// <summary>True when <paramref name="tok"/> is a <c>-- fmt: skip</c>/<c>-- fmt: off</c> sentinel, carries one in its trailing trivia, or is immediately followed by one on the next token.</summary>
+    public static bool EndsWithProtectedSpan(BqFormatContext ctx, GoogleSqlToken? tok)
+    {
+        if (tok is null) return false;
+        if (ctx.IsSentinelToken(tok)) return true;
+        if (ctx.IsImmediatelyFollowedByProtectedSpan(tok)) return true;
+        if (ctx.IsProtectedSpanSentinel(tok.Text)) return true;
+        for (var i = 0; i < tok.TrailingTrivia.Count; i++)
+        {
+            if (ctx.IsProtectedSpanSentinel(tok.TrailingTrivia[i].Text))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>True when <paramref name="tok"/> carries a <c>-- fmt: skip</c>/<c>-- fmt: off</c> sentinel in its leading trivia or is one itself.</summary>
+    public static bool StartsWithProtectedSpan(BqFormatContext ctx, GoogleSqlToken? tok)
+    {
+        if (tok is null) return false;
+        for (var i = 0; i < tok.LeadingTrivia.Count; i++)
+        {
+            if (ctx.IsProtectedSpanSentinel(tok.LeadingTrivia[i].Text))
+                return true;
+        }
+        return ctx.IsProtectedSpanSentinel(tok.Text);
+    }
+
+    /// <summary>True when any comment trivia entry in <paramref name="trivia"/> is a template/block sentinel (<c>JB</c>/<c>JC</c>/<c>DFB</c>/<c>OFF</c>/<c>SKIP</c>).</summary>
+    public static bool HasTemplateBlockSentinel(BqFormatContext ctx, IReadOnlyList<GoogleSqlTrivia> trivia)
+    {
+        for (var i = 0; i < trivia.Count; i++)
+        {
+            if (IsCommentTrivia(trivia[i]) && ctx.IsTemplateBlockSentinel(trivia[i].Text))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// True when any template/block sentinel (<c>JB</c>/<c>JC</c>/<c>DFB</c>/<c>OFF</c>/<c>SKIP</c>) appears
+    /// in the gap between <paramref name="prevLast"/>, an optional separator token (comma or <c>AND</c>/<c>OR</c>),
+    /// and <paramref name="nextFirst"/>.
+    /// </summary>
+    public static bool HasTemplateBlockSentinelInGap(
+        BqFormatContext ctx,
+        GoogleSqlToken? prevLast,
+        GoogleSqlToken? sepToken,
+        GoogleSqlToken? nextFirst) =>
+        (prevLast is not null && HasTemplateBlockSentinel(ctx, prevLast.TrailingTrivia))
+        || (sepToken is not null && (HasTemplateBlockSentinel(ctx, sepToken.LeadingTrivia) || HasTemplateBlockSentinel(ctx, sepToken.TrailingTrivia)))
+        || (nextFirst is not null && HasTemplateBlockSentinel(ctx, nextFirst.LeadingTrivia));
+
+    /// <summary>True when any token inside <paramref name="node"/> carries a line comment or multi-line block comment.</summary>
+    public static bool ContainsCommentWithNewline(GoogleSqlNode node)
+    {
+        foreach (var tok in node.DescendantTokens())
+        {
+            foreach (var t in tok.LeadingTrivia)
+                if (t.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment
+                    || (t.Kind == GoogleSqlTriviaKind.BlockComment && t.Text.AsSpan().IndexOfAny('\r', '\n') >= 0))
+                    return true;
+            foreach (var t in tok.TrailingTrivia)
+                if (t.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment
+                    || (t.Kind == GoogleSqlTriviaKind.BlockComment && t.Text.AsSpan().IndexOfAny('\r', '\n') >= 0))
+                    return true;
+        }
+        return false;
+    }
+
+    public static bool HasAnyComment(GoogleSqlToken tok)
+    {
+        foreach (var t in tok.LeadingTrivia) if (IsCommentTrivia(t)) return true;
+        foreach (var t in tok.TrailingTrivia) if (IsCommentTrivia(t)) return true;
+        return false;
+    }
+
+    public static bool HasLeadingComment(GoogleSqlToken tok)
+    {
+        foreach (var t in tok.LeadingTrivia) if (IsCommentTrivia(t)) return true;
+        return false;
+    }
+
+    public static bool HasTrailingComment(GoogleSqlToken tok)
+    {
+        foreach (var t in tok.TrailingTrivia) if (IsCommentTrivia(t)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Emits all leading comments attached to <paramref name="tok"/>.
+    /// Line comments and standalone block comments emit followed by <see cref="Doc.HardLine"/>;
+    /// inline single-line block comments on the same line emit with a trailing space.
+    /// </summary>
+    public static Doc EmitLeadingComments(BqFormatContext ctx, GoogleSqlToken tok, bool allowLeadingBlankLine = false)
+    {
+        if (!HasLeadingComment(tok)) return Doc.Empty;
+
+        var parts = new List<Doc>();
+        var pendingNewlines = 0;
+        var emittedAny = false;
+
+        for (var i = 0; i < tok.LeadingTrivia.Count; i++)
+        {
+            var tr = tok.LeadingTrivia[i];
+            if (tr.Kind == GoogleSqlTriviaKind.NewLine)
+            {
+                pendingNewlines++;
+                continue;
+            }
+            if (!IsCommentTrivia(tr)) continue;
+
+            if (emittedAny && parts.Count > 0)
+            {
+                if (pendingNewlines >= 2 && ctx.Options.MaxBlankLines > 0)
+                {
+                    var blanks = Doc.BlankLines(Math.Min(pendingNewlines - 1, ctx.Options.MaxBlankLines));
+                    if (parts[^1] is LineDoc or TextDoc { Value: " " })
+                        parts[^1] = blanks;
+                    else
+                        parts.Add(blanks);
+                }
+                else if (pendingNewlines >= 1 && parts[^1] is TextDoc { Value: " " })
+                {
+                    parts[^1] = Doc.HardLine;
+                }
+            }
+
+            var hasNewlineAfter = HasNewlineBeforeNextNonWs(tok.LeadingTrivia, i + 1);
+            var isLine = tr.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment;
+            var isSentinel = ctx.IsSentinelText(tr.Text);
+            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: hasNewlineAfter);
+            var nowLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
+
+            if (isSentinel)
+            {
+                parts.Add(Doc.Verbatim(formatted));
+                parts.Add(hasNewlineAfter || isLine ? Doc.HardLine : Doc.Text(" "));
+            }
+            else if (nowLine || hasNewlineAfter || formatted.Contains('\n'))
+            {
+                parts.Add(formatted.Contains('\n') ? Doc.Verbatim(formatted) : Doc.Text(formatted, isLineComment: nowLine));
+                parts.Add(Doc.HardLine);
+            }
+            else
+            {
+                // Inline /* ... */ comment on same line before token
+                parts.Add(Doc.Text(formatted));
+                parts.Add(Doc.Text(" "));
+            }
+
+            pendingNewlines = 0;
+            emittedAny = true;
+        }
+
+        // If the last emitted comment already added HardLine and there were extra blank lines after it before tok:
+        if (emittedAny && pendingNewlines >= 2 && ctx.Options.MaxBlankLines > 0 && parts.Count > 0 && parts[^1] is LineDoc { Hard: true })
+        {
+            parts[^1] = Doc.BlankLines(Math.Min(pendingNewlines - 1, ctx.Options.MaxBlankLines));
+        }
+
+        return Doc.Concat(parts);
+    }
+
+    /// <summary>
+    /// L2: Splits leading comments emitted by <see cref="EmitLeadingComments"/> at the last forced break so
+    /// standalone comments above a statement are hoisted before <see cref="Doc.AlignTable"/> while any same-line
+    /// inline block comment (`-- header\n/* note */ SET a = 1;`) remains inside row 0's left-hand side!
+    /// </summary>
+    public static (Doc Hoisted, Doc InlinePrefix) SplitLeadingCommentsAtLastBreak(Doc leadComments)
+    {
+        if (leadComments is EmptyDoc) return (Doc.Empty, Doc.Empty);
+        if (!leadComments.HasForcedBreak) return (Doc.Empty, leadComments);
+        if (leadComments is ConcatDoc c)
+        {
+            var lastBreakIdx = -1;
+            for (var i = c.Parts.Count - 1; i >= 0; i--)
+            {
+                if (c.Parts[i].HasForcedBreak)
+                {
+                    lastBreakIdx = i;
+                    break;
+                }
+            }
+            if (lastBreakIdx >= 0 && lastBreakIdx < c.Parts.Count - 1)
+            {
+                return (
+                    Doc.Concat(c.Parts.Take(lastBreakIdx + 1).ToList()),
+                    Doc.Concat(c.Parts.Skip(lastBreakIdx + 1).ToList()));
+            }
+        }
+        return (leadComments, Doc.Empty);
+    }
+
+    private static bool HasNewlineBeforeNextNonWs(IReadOnlyList<GoogleSqlTrivia> trivia, int startIndex)
+    {
+        for (var i = startIndex; i < trivia.Count; i++)
+        {
+            if (trivia[i].Kind == GoogleSqlTriviaKind.NewLine) return true;
+            if (IsCommentTrivia(trivia[i])) return false;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Emits all trailing comments attached to <paramref name="tok"/>.
+    /// Trailing line comments (`--` / `#`) emit via <see cref="Doc.LineSuffix"/> so semicolons/commas
+    /// placed after the token never get swallowed into the comment.
+    /// </summary>
+    public static Doc EmitTrailingComments(BqFormatContext ctx, GoogleSqlToken tok)
+    {
+        if (!HasTrailingComment(tok)) return Doc.Empty;
+
+        var parts = new List<Doc>();
+        var sawNewline = false;
+        for (var i = 0; i < tok.TrailingTrivia.Count; i++)
+        {
+            var tr = tok.TrailingTrivia[i];
+            if (tr.Kind == GoogleSqlTriviaKind.NewLine) { sawNewline = true; continue; }
+            if (!IsCommentTrivia(tr)) continue;
+
+            var isSentinel = ctx.IsSentinelText(tr.Text);
+            var isLine = tr.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment;
+            var hasMoreComments = HasCommentAfter(tok.TrailingTrivia, i + 1);
+
+            // C4: For single-line convertible block comments under `commentStyle: 'line'`, defer block-vs-line conversion
+            // to SqlFormatCore.Print (TrailingBlockCommentDoc) so conversion depends on the ACTUAL output newline,
+            // guaranteeing 2nd-pass idempotence on every construct!
+            if (!isSentinel && !hasMoreComments && !sawNewline
+                && BqTokenRules.TryPlanConvertibleBlockComment(ctx, tr, out var normBlk, out var lineForm))
+            {
+                parts.Add(new TrailingBlockCommentDoc(tr.Text, normBlk, lineForm, ctx.Options.TrailCommentGap));
+                continue;
+            }
+
+            var followedByNewline = HasNewlineBeforeNextNonWs(tok.TrailingTrivia, i + 1);
+            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: !hasMoreComments && !sawNewline && followedByNewline);
+            var nowLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
+
+            if (isSentinel)
+            {
+                if (isLine)
+                    parts.Add(Doc.LineSuffix(formatted, ctx.Options.TrailCommentGap, isLineComment: true));
+                else
+                    parts.Add(Doc.Concat(Doc.Text(" "), Doc.Verbatim(formatted)));
+            }
+            else if (nowLine)
+            {
+                parts.Add(Doc.LineSuffix(formatted, ctx.Options.TrailCommentGap, isLineComment: true));
+            }
+            else
+            {
+                // Inline block comment `/* ... */`
+                // R7-H1: Emit single-line trailing block comments via TrailingBlockCommentDoc(CanConvertToLine: false)
+                // so open-ended fill lists and inline width checks recognize them identically across `;` migration!
+                if (formatted.Contains('\n'))
+                {
+                    parts.Add(Doc.Text(" "));
+                    parts.Add(Doc.Verbatim(formatted));
+                }
+                else
+                {
+                    parts.Add(new TrailingBlockCommentDoc(formatted, formatted, formatted, Gap: 1, CanConvertToLine: false));
+                }
+            }
+        }
+        return Doc.Concat(parts);
+    }
+
+    public static bool HasCommentAfter(IReadOnlyList<GoogleSqlTrivia> trivia, int startIndex)
+    {
+        for (var i = startIndex; i < trivia.Count; i++)
+            if (IsCommentTrivia(trivia[i])) return true;
+        return false;
+    }
+
+    /// <summary>Emits a token with its leading and trailing comments preserved verbatim.</summary>
+    public static Doc EmitToken(BqFormatContext ctx, GoogleSqlToken tok, string formattedText, bool isVerbatim = false)
+    {
+        var lead = EmitLeadingComments(ctx, tok);
+        var core = isVerbatim || formattedText.Contains('\n')
+            ? Doc.Verbatim(formattedText)
+            : Doc.Text(formattedText);
+        var trail = EmitTrailingComments(ctx, tok);
+        return Doc.Concat(lead, core, trail);
+    }
+
+    /// <summary>Emits comments attached to an omitted token (e.g. removed AS / INNER / OUTER / ASC / semicolon) so no comment is ever dropped.</summary>
+    public static Doc EmitOmittedTokenComments(BqFormatContext ctx, GoogleSqlToken? omitted)
+    {
+        if (omitted is null) return Doc.Empty;
+        var lead = EmitLeadingComments(ctx, omitted);
+        var trail = EmitTrailingComments(ctx, omitted);
+        return Doc.Concat(lead, trail);
+    }
+
+    public static bool HasStandaloneLeadingComment(GoogleSqlToken? tok)
+    {
+        if (tok is null) return false;
+        for (var i = 0; i < tok.LeadingTrivia.Count; i++)
+        {
+            var tr = tok.LeadingTrivia[i];
+            if (!IsCommentTrivia(tr)) continue;
+            if (tr.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment
+                || tr.Text.Contains('\n')
+                || HasNewlineBeforeNextNonWs(tok.LeadingTrivia, i + 1))
+                return true;
+        }
+        return false;
+    }
+
+    public static bool HasTrailingCommentFollowedByNewline(GoogleSqlToken? tok)
+    {
+        if (tok is null) return false;
+        for (var i = 0; i < tok.TrailingTrivia.Count; i++)
+        {
+            var tr = tok.TrailingTrivia[i];
+            if (!IsCommentTrivia(tr)) continue;
+            if (tr.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment
+                || tr.Text.Contains('\n')
+                || HasNewlineBeforeNextNonWs(tok.TrailingTrivia, i + 1))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Emits a BigQuery table/routine <see cref="GoogleSqlNameNode"/>, preserving any interior comments
+    /// between segments or dots (H7) while applying <c>bqBackticks</c> when no interior comments exist.
+    /// </summary>
+    public static Doc EmitTableNameNode(
+        BqFormatContext ctx,
+        GoogleSqlNameNode name,
+        bool isCteReference,
+        bool isCorrelatedRangeVarPath = false)
+    {
+        var allToks = new List<GoogleSqlToken>(8);
+        foreach (var t in name.DescendantTokens())
+            allToks.Add(t);
+        if (allToks.Count == 0) return Doc.Empty;
+
+        var hasInteriorComment = false;
+        for (var i = 0; i < allToks.Count; i++)
+        {
+            if (i > 0 && HasLeadingComment(allToks[i])) { hasInteriorComment = true; break; }
+            if (i < allToks.Count - 1 && HasTrailingComment(allToks[i])) { hasInteriorComment = true; break; }
+        }
+
+        if (!hasInteriorComment)
+        {
+            var text = BqTokenRules.FormatTableName(ctx, name, isCteReference, isCorrelatedRangeVarPath);
+            return Doc.Concat(
+                EmitLeadingComments(ctx, allToks[0]),
+                Doc.Text(text),
+                EmitTrailingComments(ctx, allToks[^1]));
+        }
+
+        // Interior comments present (`FROM proj /* c */ .ds.tbl`): emit token-by-token preserving every comment!
+        var parts = new List<Doc>(allToks.Count * 2);
+        for (var i = 0; i < allToks.Count; i++)
+        {
+            var t = allToks[i];
+            if (i > 0 && (HasLeadingComment(t) || HasTrailingComment(allToks[i - 1])))
+                parts.Add(Doc.Text(" "));
+            parts.Add(EmitToken(ctx, t, t.Text));
+        }
+        return Doc.Concat(parts);
+    }
+
+    /// <summary>Formats spacing between a comma and the following inline item per <c>commaSpacing</c>.</summary>
+    public static string InlineCommaSuffix(BqFormatContext ctx, GoogleSqlToken? commaTok, GoogleSqlToken? nextTok) =>
+        ctx.Options.CommaSpacing switch
+        {
+            "none" => ",",
+            "preserve" when commaTok is not null && nextTok is not null =>
+                HasHorizontalSpaceBetween(commaTok, nextTok) ? ", " : ",",
+            _ => ", "
+        };
+
+    /// <summary>
+    /// H6: Emits an inline comma preserving any leading comments BEFORE the comma and trailing comments AFTER the comma
+    /// (flushing trailing line comments with a HardLine so following items are never swallowed into the comment).
+    /// </summary>
+    public static Doc EmitInlineComma(BqFormatContext ctx, GoogleSqlToken? commaTok, GoogleSqlToken? nextTok)
+    {
+        if (commaTok is null || !HasAnyComment(commaTok))
+            return Doc.Text(InlineCommaSuffix(ctx, commaTok, nextTok));
+
+        var lead = EmitLeadingComments(ctx, commaTok);
+        var trail = EmitTrailingComments(ctx, commaTok);
+        var hasLineSuffix = ContainsLineSuffix(trail);
+        if (hasLineSuffix)
+            return Doc.Concat(lead, Doc.Text(","), trail, Doc.HardLine);
+
+        var trailingSpace = ctx.Options.CommaSpacing switch
+        {
+            "none" => "",
+            "preserve" when nextTok is not null => HasHorizontalSpaceBetween(commaTok, nextTok) ? " " : "",
+            _ => " "
+        };
+        return Doc.Concat(lead, Doc.Text(","), trail, trailingSpace.Length > 0 ? Doc.Text(trailingSpace) : Doc.Empty);
+    }
+
+    private static bool ContainsLineSuffix(Doc doc)
+    {
+        if (doc is LineSuffixDoc) return true;
+        if (doc is ConcatDoc c)
+        {
+            for (var i = 0; i < c.Parts.Count; i++)
+                if (ContainsLineSuffix(c.Parts[i])) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// H4: Extracts an optional single trailing line comment (or convertible block comment under <c>commentStyle: 'line'</c>)
+    /// attached to <paramref name="commaTok"/> under <c>commaPos == 'trailing'</c> for alignment tables.
+    /// Returns <see langword="false"/> if the comma has leading comments, multiple comments, non-convertible block comments,
+    /// or if <c>commentStyle == 'block'</c> would turn a line comment into a block comment.
+    /// </summary>
+    public static bool TryExtractAlignableCommaTrailingComment(
+        BqFormatContext ctx,
+        GoogleSqlToken? commaTok,
+        out string? trailingComment,
+        bool allowConvertEndBlock = true)
+    {
+        trailingComment = null;
+        if (commaTok is null || !HasAnyComment(commaTok)) return true;
+        if (HasLeadingComment(commaTok)) return false;
+
+        GoogleSqlTrivia? single = null;
+        for (var i = 0; i < commaTok.TrailingTrivia.Count; i++)
+        {
+            var tr = commaTok.TrailingTrivia[i];
+            if (!IsCommentTrivia(tr)) continue;
+            if (single is not null) return false;
+            single = tr;
+        }
+        if (single is null) return true;
+
+        var trivia = single;
+        if (trivia.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment)
+        {
+            if (ctx.CanNormalize("commentStyle") && ctx.Options.CommentStyle == "block")
+                return false;
+            var formatted = BqTokenRules.FormatComment(ctx, trivia, canConvertToLineComment: true);
+            if (!(formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#')))
+                return false;
+            trailingComment = formatted;
+            return true;
+        }
+
+        if (trivia.Kind == GoogleSqlTriviaKind.BlockComment
+            && allowConvertEndBlock
+            && BqTokenRules.TryPlanConvertibleBlockComment(ctx, trivia, out _, out _))
+        {
+            trailingComment = BqTokenRules.FormatComment(ctx, trivia, canConvertToLineComment: true);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Formats a leading comma prefix at the start of a broken line per <c>commaSpacing</c>.</summary>
+    public static string LeadingCommaPrefix(BqFormatContext ctx) =>
+        ctx.Options.CommaSpacing == "none" ? "," : ", ";
+
+    /// <summary>
+    /// M3: Emits a leading comma at the start of a broken line, preserving any leading/trailing comments on
+    /// <paramref name="prevComma"/> with clean single-space separation (never <c>,  /* note */b</c>).
+    /// </summary>
+    public static Doc EmitLeadingComma(BqFormatContext ctx, GoogleSqlToken? prevComma)
+    {
+        if (prevComma is null || !HasAnyComment(prevComma))
+            return Doc.Text(LeadingCommaPrefix(ctx));
+
+        var parts = new List<Doc>(5);
+        if (HasLeadingComment(prevComma))
+            parts.Add(EmitLeadingComments(ctx, prevComma));
+
+        if (!HasTrailingComment(prevComma))
+        {
+            parts.Add(Doc.Text(LeadingCommaPrefix(ctx)));
+            return Doc.Concat(parts);
+        }
+
+        parts.Add(Doc.Text(","));
+        var trail = EmitTrailingComments(ctx, prevComma);
+        parts.Add(trail);
+        if (trail.HasForcedBreak || HasTrailingCommentFollowedByNewline(prevComma))
+            parts.Add(Doc.HardLine);
+        else if (ctx.Options.CommaSpacing != "none")
+            parts.Add(Doc.Text(" "));
+        return Doc.Concat(parts);
+    }
+
+    /// <summary>Space between keyword and '(' per <c>kwBeforeParenSpace</c>.</summary>
+    public static string KwParenSpace(BqFormatContext ctx, GoogleSqlToken kwTok, GoogleSqlToken openParen) =>
+        ctx.Options.KwBeforeParenSpace switch
+        {
+            "compact" => "",
+            "preserve" => HasHorizontalSpaceBetween(kwTok, openParen) ? " " : "",
+            _ => " "
+        };
+
+    /// <summary>Space between function/cast name and '(' per <c>fnParenSpace</c>.</summary>
+    public static string FnParenSpace(BqFormatContext ctx, GoogleSqlToken nameLastTok, GoogleSqlToken openParen) =>
+        ctx.Options.FnParenSpace switch
+        {
+            "before" => " ",
+            "preserve" => HasHorizontalSpaceBetween(nameLastTok, openParen) ? " " : "",
+            _ => ""
+        };
+
+    /// <summary>Space inside grouping parentheses per <c>parenSpace</c>.</summary>
+    public static (string OpenPad, string ClosePad) GroupingParenPadding(
+        BqFormatContext ctx,
+        GoogleSqlToken openParen,
+        GoogleSqlToken? firstInner,
+        GoogleSqlToken? lastInner,
+        GoogleSqlToken closeParen) =>
+        ctx.Options.ParenSpace switch
+        {
+            "inside" => (" ", " "),
+            "preserve" => (
+                firstInner is not null && HasHorizontalSpaceBetween(openParen, firstInner) ? " " : "",
+                lastInner is not null && HasHorizontalSpaceBetween(lastInner, closeParen) ? " " : ""
+            ),
+            _ => ("", "")
+        };
+
+    /// <summary>
+    /// C1 / SF6: Returns <see langword="true"/> if <paramref name="doc"/> contains any forced break OTHER than
+    /// a single <see cref="LineSuffixDoc"/> that <see cref="SqlFormatCore.Print"/> will defer to the end of the line
+    /// without inserting an internal line break.
+    /// Runs in strict O(N) time with zero stack copying and ticks cancellation via <paramref name="ctx"/>.
+    /// </summary>
+    public static bool HasInternalForcedBreak(Doc doc, BqFormatContext? ctx = null)
+    {
+        if (!doc.HasForcedBreak) return false;
+        var sawTrailingSuffix = false;
+        var stack = new List<Doc>(16) { doc };
+        while (stack.Count > 0)
+        {
+            ctx?.Tick();
+            var lastIdx = stack.Count - 1;
+            var cur = stack[lastIdx];
+            stack.RemoveAt(lastIdx);
+            switch (cur)
+            {
+                case EmptyDoc:
+                    break;
+                case TrailingBlockCommentDoc:
+                    if (sawTrailingSuffix) return true;
+                    break;
+                case TextDoc t:
+                    if (t.IsLineComment || t.Value.Contains('\n')) return true;
+                    if (sawTrailingSuffix && !string.IsNullOrWhiteSpace(t.Value) && t.Value is not ("," or ";"))
+                        return true;
+                    break;
+                case VerbatimDoc v:
+                    if (v.Value.Contains('\n')) return true;
+                    if (sawTrailingSuffix)
+                        return true;
+                    break;
+                case LineDoc l:
+                    if (l.Hard) return true;
+                    if (sawTrailingSuffix && !l.Soft) return true;
+                    break;
+                case LineSuffixDoc suf:
+                    if (sawTrailingSuffix || suf.Value.Contains('\n'))
+                        return true;
+                    sawTrailingSuffix = true;
+                    break;
+                case ConcatDoc c:
+                    for (var i = c.Parts.Count - 1; i >= 0; i--)
+                        stack.Add(c.Parts[i]);
+                    break;
+                case FillDoc f:
+                    for (var i = f.Parts.Count - 1; i >= 0; i--)
+                        stack.Add(f.Parts[i]);
+                    break;
+                case IndentDoc ind:
+                    stack.Add(ind.Content);
+                    break;
+                case AlignDoc al:
+                    stack.Add(al.Content);
+                    break;
+                case GroupDoc grp:
+                    if (grp.ForceBreak) return true;
+                    stack.Add(grp.Content);
+                    break;
+                default:
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Pure flat-line renderer over an already-built <see cref="Doc"/> (zero AST re-walk, zero duplicate edits).
+    /// Returns <see langword="false"/> if the doc contains any forced break, line comment, or multi-line verbatim text.
+    /// Runs in strict O(N) time and ticks cancellation via <paramref name="ctx"/>.
+    /// </summary>
+    public static bool TryRenderDocFlat(
+        Doc doc,
+        out string flatText,
+        List<(string Rule, string Before, string After)>? pendingBlockEdits = null,
+        bool allowFill = true,
+        BqFormatContext? ctx = null,
+        int maxLength = int.MaxValue)
+    {
+        if (doc.HasForcedBreak)
+        {
+            flatText = "";
+            return false;
+        }
+        if (ctx is not null && ctx.PrintConfig.MaxOutputCharacters > 0 && ctx.PrintConfig.MaxOutputCharacters < maxLength)
+            maxLength = ctx.PrintConfig.MaxOutputCharacters;
+        var sb = new StringBuilder(64);
+        var stack = new List<Doc>(16) { doc };
+        while (stack.Count > 0)
+        {
+            ctx?.Tick();
+            var lastIdx = stack.Count - 1;
+            var cur = stack[lastIdx];
+            stack.RemoveAt(lastIdx);
+            switch (cur)
+            {
+                case EmptyDoc:
+                    break;
+                case TextDoc t:
+                    if (t.IsLineComment || t.Value.Contains('\n')) { flatText = ""; return false; }
+                    sb.Append(t.Value);
+                    if (sb.Length > maxLength) { flatText = ""; return false; }
+                    break;
+                case TrailingBlockCommentDoc blk:
+                    if (sb.Length > 0) sb.Append(' ');
+                    sb.Append(blk.BlockText);
+                    if (sb.Length > maxLength) { flatText = ""; return false; }
+                    if (!string.Equals(blk.OriginalText, blk.BlockText, StringComparison.Ordinal))
+                        pendingBlockEdits?.Add(("normCommentSpace", blk.OriginalText, blk.BlockText));
+                    break;
+                case VerbatimDoc v:
+                    if (v.Value.Contains('\n')) { flatText = ""; return false; }
+                    sb.Append(v.Value);
+                    if (sb.Length > maxLength) { flatText = ""; return false; }
+                    break;
+                case LineDoc l:
+                    if (l.Hard) { flatText = ""; return false; }
+                    if (!l.Soft)
+                    {
+                        sb.Append(' ');
+                        if (sb.Length > maxLength) { flatText = ""; return false; }
+                    }
+                    break;
+                case ConcatDoc c:
+                    for (var i = c.Parts.Count - 1; i >= 0; i--)
+                        stack.Add(c.Parts[i]);
+                    break;
+                case FillDoc f when allowFill:
+                    for (var i = f.Parts.Count - 1; i >= 0; i--)
+                        stack.Add(f.Parts[i]);
+                    break;
+                case IndentDoc ind:
+                    stack.Add(ind.Content);
+                    break;
+                case AlignDoc al:
+                    stack.Add(al.Content);
+                    break;
+                case GroupDoc grp:
+                    if (grp.ForceBreak) { flatText = ""; return false; }
+                    stack.Add(grp.Content);
+                    break;
+                default:
+                    flatText = "";
+                    return false;
+            }
+        }
+        flatText = sb.ToString();
+        return true;
+    }
+
+    /// <summary>
+    /// Extracts an optional single trailing <see cref="LineSuffixDoc"/> (or end-of-row <see cref="TrailingBlockCommentDoc"/>
+    /// when <paramref name="allowConvertEndBlock"/> is <see langword="true"/>) from a doc if the rest renders flat,
+    /// enabling alignment tables and inline-width checks to preserve trailing comments cleanly.
+    /// Runs in strict O(N) time with zero stack copying and ticks cancellation via <paramref name="ctx"/>.
+    /// </summary>
+    public static bool TryRenderDocFlatWithSuffix(
+        Doc doc,
+        out string flatText,
+        out string? trailingComment,
+        out int trailingGap,
+        List<(string Rule, string Before, string After)>? pendingBlockEdits = null,
+        bool allowConvertEndBlock = true,
+        bool allowFill = true,
+        bool excludeEndBlockComment = false,
+        BqFormatContext? ctx = null,
+        int maxLength = int.MaxValue)
+    {
+        trailingComment = null;
+        trailingGap = 2;
+        if (ctx is not null && ctx.PrintConfig.MaxOutputCharacters > 0 && ctx.PrintConfig.MaxOutputCharacters < maxLength)
+            maxLength = ctx.PrintConfig.MaxOutputCharacters;
+        var sb = new StringBuilder(64);
+        var stack = new List<Doc>(16) { doc };
+        List<TrailingBlockCommentDoc>? pendingBlocks = null;
+        StringBuilder? pendingWs = null;
+
+        bool FlushPendingBlocksToSb()
+        {
+            if (pendingBlocks is not null && pendingBlocks.Count > 0)
+            {
+                for (var p = 0; p < pendingBlocks.Count; p++)
+                {
+                    var b = pendingBlocks[p];
+                    if (sb.Length > 0) sb.Append(' ');
+                    sb.Append(b.BlockText);
+                    if (sb.Length > maxLength) return false;
+                    if (!string.Equals(b.OriginalText, b.BlockText, StringComparison.Ordinal))
+                        pendingBlockEdits?.Add(("normCommentSpace", b.OriginalText, b.BlockText));
+                }
+                pendingBlocks.Clear();
+            }
+            if (pendingWs is { Length: > 0 })
+            {
+                sb.Append(pendingWs);
+                pendingWs.Clear();
+                if (sb.Length > maxLength) return false;
+            }
+            return true;
+        }
+
+        while (stack.Count > 0)
+        {
+            ctx?.Tick();
+            var lastIdx = stack.Count - 1;
+            var cur = stack[lastIdx];
+            stack.RemoveAt(lastIdx);
+            switch (cur)
+            {
+                case EmptyDoc:
+                    break;
+                case TextDoc t:
+                    if (t.IsLineComment || t.Value.Contains('\n')) { flatText = ""; return false; }
+                    if (trailingComment is not null)
+                    {
+                        if (string.IsNullOrWhiteSpace(t.Value)) break;
+                        if (t.Value is "," or ";")
+                        {
+                            sb.Append(t.Value);
+                            if (sb.Length > maxLength) { flatText = ""; return false; }
+                            break;
+                        }
+                        flatText = "";
+                        return false;
+                    }
+                    if (!string.IsNullOrWhiteSpace(t.Value))
+                    {
+                        if (!FlushPendingBlocksToSb()) { flatText = ""; return false; }
+                    }
+                    else if (pendingBlocks is { Count: > 0 })
+                    {
+                        // H1: Buffer whitespace following pending block comments separately so flushing
+                        // emits `a /* c */ + 1` (never `a  /* c */+ 1`) and discarding end blocks drops trailing spaces.
+                        pendingWs ??= new StringBuilder(4);
+                        pendingWs.Append(t.Value);
+                        break;
+                    }
+                    sb.Append(t.Value);
+                    if (sb.Length > maxLength) { flatText = ""; return false; }
+                    break;
+                case TrailingBlockCommentDoc blk:
+                    if (trailingComment is not null) { flatText = ""; return false; }
+                    if (pendingWs is { Length: > 0 }) pendingWs.Clear();
+                    pendingBlocks ??= new List<TrailingBlockCommentDoc>(2);
+                    pendingBlocks.Add(blk);
+                    break;
+                case VerbatimDoc v:
+                    if (v.Value.Contains('\n')) { flatText = ""; return false; }
+                    if (trailingComment is not null) { flatText = ""; return false; }
+                    if (!FlushPendingBlocksToSb()) { flatText = ""; return false; }
+                    sb.Append(v.Value);
+                    if (sb.Length > maxLength) { flatText = ""; return false; }
+                    break;
+                case LineDoc l:
+                    if (l.Hard) { flatText = ""; return false; }
+                    if (!l.Soft)
+                    {
+                        if (trailingComment is not null) { flatText = ""; return false; }
+                        if (!FlushPendingBlocksToSb()) { flatText = ""; return false; }
+                        sb.Append(' ');
+                        if (sb.Length > maxLength) { flatText = ""; return false; }
+                    }
+                    break;
+                case LineSuffixDoc suf:
+                    if (trailingComment is not null || suf.Value.Contains('\n'))
+                    {
+                        flatText = "";
+                        return false;
+                    }
+                    if (pendingBlocks is { Count: > 0 })
+                    {
+                        if (excludeEndBlockComment)
+                        {
+                            for (var p = 0; p < pendingBlocks.Count; p++)
+                            {
+                                var b = pendingBlocks[p];
+                                if (!string.Equals(b.OriginalText, b.BlockText, StringComparison.Ordinal))
+                                    pendingBlockEdits?.Add(("normCommentSpace", b.OriginalText, b.BlockText));
+                            }
+                            pendingBlocks.Clear();
+                            pendingWs?.Clear();
+                        }
+                        else
+                        {
+                            pendingWs?.Clear();
+                            if (!FlushPendingBlocksToSb()) { flatText = ""; return false; }
+                        }
+                    }
+                    trailingComment = suf.Value;
+                    trailingGap = suf.MinGap;
+                    break;
+                case ConcatDoc c:
+                    for (var i = c.Parts.Count - 1; i >= 0; i--)
+                        stack.Add(c.Parts[i]);
+                    break;
+                case FillDoc f when allowFill:
+                    for (var i = f.Parts.Count - 1; i >= 0; i--)
+                        stack.Add(f.Parts[i]);
+                    break;
+                case IndentDoc ind:
+                    stack.Add(ind.Content);
+                    break;
+                case AlignDoc al:
+                    stack.Add(al.Content);
+                    break;
+                case GroupDoc grp:
+                    if (grp.ForceBreak) { flatText = ""; return false; }
+                    stack.Add(grp.Content);
+                    break;
+                default:
+                    flatText = "";
+                    return false;
+            }
+        }
+
+        // Resolve any block comments that sit strictly at the end of the doc (nothing followed them).
+        if (pendingBlocks is { Count: > 0 })
+        {
+            if (excludeEndBlockComment)
+            {
+                for (var p = 0; p < pendingBlocks.Count - 1; p++)
+                {
+                    var b = pendingBlocks[p];
+                    if (!string.Equals(b.OriginalText, b.BlockText, StringComparison.Ordinal))
+                        pendingBlockEdits?.Add(("normCommentSpace", b.OriginalText, b.BlockText));
+                }
+                var lastBlk = pendingBlocks[^1];
+                if (lastBlk.CanConvertToLine && allowConvertEndBlock && trailingComment is null)
+                {
+                    trailingComment = lastBlk.LineText;
+                    trailingGap = lastBlk.Gap;
+                    pendingBlockEdits?.Add(("commentStyle", lastBlk.OriginalText, lastBlk.LineText));
+                }
+                else
+                {
+                    if (trailingComment is null)
+                    {
+                        trailingComment = lastBlk.BlockText;
+                        trailingGap = 1;
+                    }
+                    if (!string.Equals(lastBlk.OriginalText, lastBlk.BlockText, StringComparison.Ordinal))
+                        pendingBlockEdits?.Add(("normCommentSpace", lastBlk.OriginalText, lastBlk.BlockText));
+                }
+            }
+            else
+            {
+                for (var p = 0; p < pendingBlocks.Count - 1; p++)
+                {
+                    var b = pendingBlocks[p];
+                    if (sb.Length > 0) sb.Append(' ');
+                    sb.Append(b.BlockText);
+                    if (!string.Equals(b.OriginalText, b.BlockText, StringComparison.Ordinal))
+                        pendingBlockEdits?.Add(("normCommentSpace", b.OriginalText, b.BlockText));
+                }
+                var lastBlk = pendingBlocks[^1];
+                if (lastBlk.CanConvertToLine && allowConvertEndBlock && trailingComment is null)
+                {
+                    trailingComment = lastBlk.LineText;
+                    trailingGap = lastBlk.Gap;
+                    pendingBlockEdits?.Add(("commentStyle", lastBlk.OriginalText, lastBlk.LineText));
+                }
+                else
+                {
+                    if (sb.Length > 0) sb.Append(' ');
+                    sb.Append(lastBlk.BlockText);
+                    if (!string.Equals(lastBlk.OriginalText, lastBlk.BlockText, StringComparison.Ordinal))
+                        pendingBlockEdits?.Add(("normCommentSpace", lastBlk.OriginalText, lastBlk.BlockText));
+                }
+                if (sb.Length > maxLength) { flatText = ""; return false; }
+            }
+        }
+
+        flatText = sb.ToString();
+        return true;
+    }
+
+    /// <summary>Item descriptor for the unified 6-way / fill comma-separated list formatter.</summary>
+    public sealed record ListItemSpec(
+        Doc Content,
+        GoogleSqlToken? FirstToken,
+        GoogleSqlToken? LastToken,
+        GoogleSqlToken? SourceComma,
+        bool HasLeadingBlankLine = false);
+
+    /// <summary>
+    /// Formats a comma-separated list using the canonical 6-way layout enum
+    /// (<c>preserve | inline | inlineIfFits | breakOverN | respectFirstBreak | alwaysBreak</c>)
+    /// plus width-driven <c>fill</c>, honoring <c>commaPos</c> per context, <c>commaSpacing</c>,
+    /// inline safety invariants, and BigQuery trailing-comma preservation/normalization.
+    /// </summary>
+    public static Doc FormatDelimitedList(
+        BqFormatContext ctx,
+        IReadOnlyList<ListItemSpec> items,
+        string layoutMode,
+        int breakOverN,
+        string commaContext,
+        GoogleSqlToken? openContainerToken = null,
+        bool allowAddTrailingComma = false,
+        bool preserveBlankLines = false,
+        int estimatedPrefixWidth = 0,
+        bool isSingleItemMultiLine = false,
+        bool isOpenEnded = false)
+    {
+        if (items.Count == 0) return Doc.Empty;
+
+        var commaPos = ctx.ResolveCommaPos(commaContext);
+        var anyForcedBreak = false;
+        var anyTemplateGap = false;
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (i < items.Count - 1 && HasTemplateBlockSentinelInGap(ctx, items[i].LastToken, items[i].SourceComma, items[i + 1].FirstToken))
+                anyTemplateGap = true;
+            if (anyForcedBreak) continue;
+            var isLastOpen = isOpenEnded && i == items.Count - 1;
+            var itemForced = isLastOpen ? HasInternalForcedBreak(items[i].Content, ctx) : items[i].Content.HasForcedBreak;
+            if (itemForced) { anyForcedBreak = true; continue; }
+            if (preserveBlankLines && i > 0 && items[i].HasLeadingBlankLine) { anyForcedBreak = true; continue; }
+            if (items[i].SourceComma is { } sc && HasAnyComment(sc)) { anyForcedBreak = true; continue; }
+        }
+
+        // Check source first-break for `respectFirstBreak` (including newlines on the intervening comma!)
+        var sourceFirstBroken = false;
+        if (openContainerToken is not null && items[0].FirstToken is { } firstItemTok)
+            sourceFirstBroken = HasNewlineBetween(openContainerToken, firstItemTok);
+        if (!sourceFirstBroken && items.Count > 1)
+            sourceFirstBroken = HasNewlineBetweenWithSeparator(items[0].LastToken, items[0].SourceComma, items[1].FirstToken);
+
+        // Determine effective mode:
+        // - preserve: keep source line breaks between items
+        // - inline: single line unless forced break (comment / multi-line item)
+        // - inlineIfFits: single line if fits MaxLineWidth, else break all
+        // - breakOverN: break all if items.Count > breakOverN, else inlineIfFits
+        // - respectFirstBreak: break all if sourceFirstBroken, else inlineIfFits
+        // - alwaysBreak: break all
+        // - fill: greedy width-driven packing via Doc.Fill
+        if (layoutMode == "preserve")
+        {
+            return BuildPreserveList(ctx, items, commaPos, allowAddTrailingComma, preserveBlankLines, isSingleItemMultiLine);
+        }
+
+        if (layoutMode == "fill" && !anyForcedBreak && !anyTemplateGap && commaPos != "leading")
+        {
+            return BuildFillList(ctx, items, isOpenEnded);
+        }
+
+        var forceBreak = anyForcedBreak || layoutMode switch
+        {
+            "alwaysBreak" => true,
+            "breakOverN" => items.Count > breakOverN,
+            "respectFirstBreak" => sourceFirstBroken,
+            "inline" => false,
+            _ => false // inlineIfFits / fill fallback
+        };
+
+        // Measure whether an inlineIfFits list fits on one line (needed to know whether multi-line trailing comma applies)
+        if (!forceBreak && layoutMode is "inlineIfFits" or "breakOverN" or "respectFirstBreak" or "fill")
+        {
+            var maxW = ctx.EffectiveMaxLineWidth;
+            if (maxW > 0)
+            {
+                var flatLen = estimatedPrefixWidth;
+                var canFlat = true;
+                for (var i = 0; i < items.Count; i++)
+                {
+                    if (isOpenEnded && i == items.Count - 1)
+                    {
+                        if (!TryRenderDocFlatWithSuffix(items[i].Content, out var flatLast, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: maxW - flatLen))
+                        {
+                            canFlat = false;
+                            break;
+                        }
+                        // H1: Exclude trailing line/block-comment width from inline-break threshold so Pass 1 (before `;`)
+                        // and Pass 2 (after `;` migration) compute identical widths!
+                        flatLen += flatLast.Length;
+                    }
+                    else
+                    {
+                        if (!TryRenderDocFlat(items[i].Content, out var flat, ctx: ctx, maxLength: maxW - flatLen))
+                        {
+                            canFlat = false;
+                            break;
+                        }
+                        flatLen += flat.Length;
+                    }
+                    if (i < items.Count - 1) flatLen += ctx.Options.CommaSpacing == "none" ? 1 : 2;
+                    if (flatLen > maxW) { canFlat = false; break; }
+                }
+                if (!canFlat) forceBreak = true;
+            }
+        }
+
+        if (forceBreak)
+        {
+            return BuildMultiLineList(ctx, items, commaPos, allowAddTrailingComma, preserveBlankLines, isSingleItemMultiLine);
+        }
+
+        // Single-line (inline or fitting inlineIfFits)
+        var inlineParts = new List<Doc>(items.Count * 3);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            inlineParts.Add(item.Content);
+            if (i < items.Count - 1)
+            {
+                inlineParts.Add(EmitInlineComma(ctx, item.SourceComma, items[i + 1].FirstToken));
+            }
+            else
+            {
+                var safeAllowAdd = allowAddTrailingComma && !EndsWithProtectedSpan(ctx, item.LastToken) && !ctx.IsAtUnclosedRangeEnd(item.LastToken);
+                inlineParts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: items.Count == 1 && isSingleItemMultiLine, commaPos, safeAllowAdd));
+            }
+        }
+        return Doc.Concat(inlineParts);
+    }
+
+    internal static (Doc Core, Doc TrailingComment) SplitTrailingCommentDoc(Doc doc)
+    {
+        switch (doc)
+        {
+            case LineSuffixDoc:
+            case TrailingBlockCommentDoc:
+                return (Doc.Empty, doc);
+            case ConcatDoc c when c.Parts.Count > 0:
+            {
+                var lastNonEmpty = -1;
+                for (var i = c.Parts.Count - 1; i >= 0; i--)
+                {
+                    if (c.Parts[i] is not EmptyDoc) { lastNonEmpty = i; break; }
+                }
+                if (lastNonEmpty < 0) return (doc, Doc.Empty);
+                var (subCore, subTrail) = SplitTrailingCommentDoc(c.Parts[lastNonEmpty]);
+                if (subTrail is EmptyDoc) return (doc, Doc.Empty);
+                var rebuilt = new List<Doc>(c.Parts.Count);
+                for (var i = 0; i < c.Parts.Count; i++)
+                {
+                    if (i == lastNonEmpty)
+                    {
+                        if (subCore is not EmptyDoc) rebuilt.Add(subCore);
+                    }
+                    else
+                    {
+                        rebuilt.Add(c.Parts[i]);
+                    }
+                }
+                return (rebuilt.Count == 0 ? Doc.Empty : Doc.Concat(rebuilt), subTrail);
+            }
+            case IndentDoc ind:
+            {
+                var (subCore, subTrail) = SplitTrailingCommentDoc(ind.Content);
+                return subTrail is EmptyDoc ? (doc, Doc.Empty) : (subCore is EmptyDoc ? Doc.Empty : new IndentDoc(subCore, ind.Steps, ind.IsContinuation), subTrail);
+            }
+            case AlignDoc al:
+            {
+                var (subCore, subTrail) = SplitTrailingCommentDoc(al.Content);
+                return subTrail is EmptyDoc ? (doc, Doc.Empty) : (subCore is EmptyDoc ? Doc.Empty : new AlignDoc(al.Spaces, subCore), subTrail);
+            }
+            case GroupDoc grp:
+            {
+                var (subCore, subTrail) = SplitTrailingCommentDoc(grp.Content);
+                return subTrail is EmptyDoc ? (doc, Doc.Empty) : (subCore is EmptyDoc ? Doc.Empty : new GroupDoc(subCore, grp.ForceBreak), subTrail);
+            }
+            default:
+                return (doc, Doc.Empty);
+        }
+    }
+
+    private static Doc BuildFillList(BqFormatContext ctx, IReadOnlyList<ListItemSpec> items, bool isOpenEnded)
+    {
+        var fillParts = new List<Doc>(items.Count * 2);
+        var commaSpace = ctx.Options.CommaSpacing == "none" ? "" : " ";
+        Doc hoistedTrail = Doc.Empty;
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (i < items.Count - 1)
+            {
+                fillParts.Add(Doc.Concat(item.Content, Doc.Text(",")));
+                fillParts.Add(commaSpace.Length == 0 ? Doc.SoftLine : Doc.Line);
+            }
+            else
+            {
+                // R7-H1: For open-ended fill lists (e.g. multi-row INSERT VALUES), hoist ALL trailing LineSuffixDoc /
+                // TrailingBlockCommentDoc nodes outside Doc.Fill(...) so Pass 1 and Pass 2 pack identically across `;` migration!
+                var lastContent = item.Content;
+                if (isOpenEnded)
+                {
+                    var hoistedParts = new List<Doc>();
+                    while (true)
+                    {
+                        var (nextCore, nextTrail) = SplitTrailingCommentDoc(lastContent);
+                        if (nextTrail is EmptyDoc) break;
+                        lastContent = nextCore;
+                        hoistedParts.Add(nextTrail);
+                    }
+                    if (hoistedParts.Count > 0)
+                    {
+                        hoistedParts.Reverse();
+                        hoistedTrail = Doc.Concat(hoistedParts);
+                    }
+                }
+                var trailing = EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: false, "trailing", allowAdd: false);
+                fillParts.Add(Doc.Concat(lastContent, trailing));
+            }
+        }
+        var fillDoc = Doc.Fill(fillParts);
+        return hoistedTrail is not EmptyDoc ? Doc.Concat(fillDoc, hoistedTrail) : fillDoc;
+    }
+
+    private static Doc BuildPreserveList(
+        BqFormatContext ctx,
+        IReadOnlyList<ListItemSpec> items,
+        string commaPos,
+        bool allowAddTrailingComma,
+        bool preserveBlankLines,
+        bool isSingleItemMultiLine)
+    {
+        var isMultiLine = items.Count == 1 && isSingleItemMultiLine;
+        for (var i = 0; i < items.Count - 1; i++)
+        {
+            if (HasNewlineBetweenWithSeparator(items[i].LastToken, items[i].SourceComma, items[i + 1].FirstToken))
+            {
+                isMultiLine = true;
+                break;
+            }
+        }
+
+        var parts = new List<Doc>(items.Count * 4);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            var isLast = i == items.Count - 1;
+            var breakAfter = !isLast && (item.Content.HasForcedBreak
+                || HasNewlineBetweenWithSeparator(item.LastToken, item.SourceComma, items[i + 1].FirstToken));
+
+            if (i > 0)
+            {
+                var prev = items[i - 1];
+                var prevBroke = prev.Content.HasForcedBreak
+                    || HasNewlineBetweenWithSeparator(prev.LastToken, prev.SourceComma, item.FirstToken);
+                if (prevBroke)
+                {
+                    var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, prev.LastToken, prev.SourceComma, item.FirstToken);
+                    if (preserveBlankLines && item.HasLeadingBlankLine && ctx.Options.MaxBlankLines > 0)
+                        parts.Add(Doc.BlankLines(1));
+                    else
+                        parts.Add(Doc.HardLine);
+
+                    if (useLeading)
+                    {
+                        parts.Add(EmitLeadingComma(ctx, prev.SourceComma));
+                    }
+                }
+            }
+
+            parts.Add(item.Content);
+
+            if (!isLast)
+            {
+                if (breakAfter)
+                {
+                    var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, item.LastToken, item.SourceComma, items[i + 1].FirstToken);
+                    if (!useLeading)
+                    {
+                        EmitTrailingCommaWithComments(ctx, item.SourceComma, parts);
+                    }
+                }
+                else
+                {
+                    parts.Add(EmitInlineComma(ctx, item.SourceComma, items[i + 1].FirstToken));
+                }
+            }
+            else
+            {
+                var safeAllowAdd = allowAddTrailingComma && !EndsWithProtectedSpan(ctx, item.LastToken) && !ctx.IsAtUnclosedRangeEnd(item.LastToken);
+                parts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine, commaPos, safeAllowAdd));
+            }
+        }
+        return Doc.Concat(parts);
+    }
+
+    private static Doc BuildMultiLineList(
+        BqFormatContext ctx,
+        IReadOnlyList<ListItemSpec> items,
+        string commaPos,
+        bool allowAddTrailingComma,
+        bool preserveBlankLines,
+        bool isSingleItemMultiLine)
+    {
+        var finalIsMultiLine = items.Count > 1 || isSingleItemMultiLine;
+        var parts = new List<Doc>(items.Count * 4);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            var isLast = i == items.Count - 1;
+
+            if (i > 0)
+            {
+                var prev = items[i - 1];
+                var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, prev.LastToken, prev.SourceComma, item.FirstToken);
+                if (preserveBlankLines && item.HasLeadingBlankLine && ctx.Options.MaxBlankLines > 0)
+                    parts.Add(Doc.BlankLines(1));
+                else
+                    parts.Add(Doc.HardLine);
+
+                if (useLeading)
+                {
+                    parts.Add(EmitLeadingComma(ctx, prev.SourceComma));
+                }
+            }
+
+            parts.Add(item.Content);
+
+            if (!isLast)
+            {
+                var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, item.LastToken, item.SourceComma, items[i + 1].FirstToken);
+                if (!useLeading)
+                {
+                    EmitTrailingCommaWithComments(ctx, item.SourceComma, parts);
+                }
+            }
+            else
+            {
+                var safeAllowAdd = allowAddTrailingComma && !EndsWithProtectedSpan(ctx, item.LastToken) && !ctx.IsAtUnclosedRangeEnd(item.LastToken);
+                parts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: finalIsMultiLine, commaPos, safeAllowAdd));
+            }
+        }
+        return Doc.Concat(parts);
+    }
+
+    /// <summary>
+    /// Emits a trailing comma with its leading and trailing comments cleanly.
+    /// When a leading-comma source had standalone comments right before <c>,</c> (e.g. <c>a -- one\n -- two\n, b</c>)
+    /// and no trailing comment on the comma itself, emits <c>,</c> then <c>HardLine</c> then those comments (trimming
+    /// the duplicate final <c>HardLine</c>) so <c>-- one</c> flushes after <c>,</c> and <c>-- two</c> lands on its own line.
+    /// </summary>
+    public static void EmitTrailingCommaWithComments(BqFormatContext ctx, GoogleSqlToken? commaTok, List<Doc> parts)
+    {
+        if (commaTok is null)
+        {
+            parts.Add(Doc.Text(","));
+            return;
+        }
+        var lead = EmitLeadingComments(ctx, commaTok);
+        if (lead is not EmptyDoc && lead.HasForcedBreak && !HasTrailingComment(commaTok) && !HasTemplateBlockSentinel(ctx, commaTok.LeadingTrivia))
+        {
+            parts.Add(Doc.Text(","));
+            parts.Add(Doc.HardLine);
+            parts.Add(TrimTrailingHardLine(lead));
+            return;
+        }
+        if (lead is not EmptyDoc) parts.Add(lead);
+        parts.Add(Doc.Text(","));
+        var trail = EmitTrailingComments(ctx, commaTok);
+        if (trail is not EmptyDoc) parts.Add(trail);
+    }
+
+    private static Doc TrimTrailingHardLine(Doc doc)
+    {
+        if (doc is LineDoc { Hard: true }) return Doc.Empty;
+        if (doc is BlankLinesDoc bl)
+            return bl.Count <= 1 ? Doc.Empty : Doc.BlankLines(bl.Count - 1);
+        if (doc is ConcatDoc c && c.Parts.Count > 0)
+        {
+            var lastIdx = c.Parts.Count - 1;
+            while (lastIdx >= 0 && c.Parts[lastIdx] is EmptyDoc) lastIdx--;
+            if (lastIdx >= 0 && c.Parts[lastIdx] is LineDoc { Hard: true })
+            {
+                if (lastIdx == 0) return Doc.Empty;
+                var trimmed = new List<Doc>(lastIdx);
+                for (var i = 0; i < lastIdx; i++) trimmed.Add(c.Parts[i]);
+                return Doc.Concat(trimmed);
+            }
+            if (lastIdx >= 0 && c.Parts[lastIdx] is BlankLinesDoc lastBl)
+            {
+                var trimmed = new List<Doc>(lastIdx + 1);
+                for (var i = 0; i < lastIdx; i++) trimmed.Add(c.Parts[i]);
+                if (lastBl.Count > 1) trimmed.Add(Doc.BlankLines(lastBl.Count - 1));
+                return trimmed.Count == 0 ? Doc.Empty : Doc.Concat(trimmed);
+            }
+        }
+        return doc;
+    }
+
+    private static bool ResolveEffectiveCommaPosForPair(
+        BqFormatContext ctx,
+        string commaPos,
+        GoogleSqlToken? itemLast,
+        GoogleSqlToken? sourceComma,
+        GoogleSqlToken? nextFirst)
+    {
+        // Never move a comma across a JB/JC/DFB/OFF/SKIP template/directive sentinel in its leading trivia
+        // or in the item gap; keep the comma on its source side so loops/conditionals stay syntactically valid.
+        if (HasTemplateBlockSentinelInGap(ctx, itemLast, sourceComma, nextFirst))
+            return itemLast is not null && sourceComma is not null && HasNewlineBetween(itemLast, sourceComma);
+        if (commaPos == "leading") return true;
+        if (commaPos == "trailing") return false;
+        // preserve: check if source had newline before the comma
+        if (itemLast is not null && sourceComma is not null)
+            return HasNewlineBetween(itemLast, sourceComma);
+        return false;
+    }
+
+    /// <summary>
+    /// Handles BigQuery trailing comma on the final item of a list:
+    /// - Layout-only runs (<c>Classes.Normalize == false</c>) NEVER drop an existing trailing comma!
+    /// - <c>add</c> applies ONLY on multi-line SELECT lists when not using leading commas.
+    /// - <c>remove</c> drops an existing trailing comma and records the declared Normalize edit.
+    /// </summary>
+    public static Doc EmitFinalTrailingComma(
+        BqFormatContext ctx,
+        GoogleSqlToken? sourceTrailingComma,
+        bool isMultiLine,
+        string effectiveCommaPos,
+        bool allowAdd)
+    {
+        var hasExisting = sourceTrailingComma is not null;
+
+        if (!ctx.CanNormalize("bqTrailingComma") || ctx.Options.BqTrailingComma == "preserve")
+        {
+            if (!hasExisting) return Doc.Empty;
+            return Doc.Concat(
+                EmitLeadingComments(ctx, sourceTrailingComma!),
+                Doc.Text(","),
+                EmitTrailingComments(ctx, sourceTrailingComma!));
+        }
+
+        if (ctx.Options.BqTrailingComma == "remove")
+        {
+            if (!hasExisting) return Doc.Empty;
+            // C1: Never drop an interior comma sitting before a protected span (`-- fmt: skip` / `{% if %}`) or an unclosed range end!
+            if (EndsWithProtectedSpan(ctx, sourceTrailingComma) || ctx.IsAtUnclosedRangeEnd(sourceTrailingComma))
+            {
+                return Doc.Concat(
+                    EmitLeadingComments(ctx, sourceTrailingComma!),
+                    Doc.Text(","),
+                    EmitTrailingComments(ctx, sourceTrailingComma!));
+            }
+            ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
+            return EmitOmittedTokenComments(ctx, sourceTrailingComma);
+        }
+
+        // bqTrailingComma == "add"
+        if (effectiveCommaPos == "leading")
+        {
+            // Defined behavior alongside leading commas: never append a dangling trailing comma on a leading-comma list;
+            // preserve any existing trailing comma if present.
+            if (allowAdd && isMultiLine)
+            {
+                ctx.RecordConflict("bqTrailingComma", "bqTrailingComma: 'add' is skipped when leading commas are active.");
+            }
+            if (!hasExisting) return Doc.Empty;
+            return Doc.Concat(
+                EmitLeadingComments(ctx, sourceTrailingComma!),
+                Doc.Text(","),
+                EmitTrailingComments(ctx, sourceTrailingComma!));
+        }
+
+        if (allowAdd && isMultiLine)
+        {
+            if (hasExisting)
+            {
+                return Doc.Concat(
+                    EmitLeadingComments(ctx, sourceTrailingComma!),
+                    Doc.Text(","),
+                    EmitTrailingComments(ctx, sourceTrailingComma!));
+            }
+            ctx.RecordEdit("normalize", "bqTrailingComma", null, ",");
+            return Doc.Text(",");
+        }
+
+        // Single-line list or non-SELECT list: keep existing trailing comma verbatim (never drop under `add`)
+        if (hasExisting)
+        {
+            return Doc.Concat(
+                EmitLeadingComments(ctx, sourceTrailingComma!),
+                Doc.Text(","),
+                EmitTrailingComments(ctx, sourceTrailingComma!));
+        }
+        return Doc.Empty;
+    }
+
+    /// <summary>
+    /// Post-processes a sequence of single-line items with trailing comments to align trailing comments
+    /// when <c>alignTrailComments</c> is enabled, honoring <c>maxAlignmentPadding</c>, <c>alignOutlierPolicy</c>,
+    /// and <c>trailCommentGap</c>.
+    /// </summary>
+    public static Doc AlignTrailingCommentsOnLines(
+        BqFormatContext ctx,
+        IReadOnlyList<(string Code, string? Comment, bool IsBlankBefore)> lines)
+    {
+        if (!ctx.Options.AlignTrailComments || lines.Count <= 1)
+        {
+            var plain = new List<Doc>(lines.Count * 3);
+            for (var i = 0; i < lines.Count; i++)
+            {
+                if (i > 0) plain.Add(lines[i].IsBlankBefore && ctx.Options.MaxBlankLines > 0 ? Doc.BlankLines(1) : Doc.HardLine);
+                plain.Add(Doc.Text(lines[i].Code));
+                if (!string.IsNullOrEmpty(lines[i].Comment))
+                    plain.Add(Doc.LineSuffix(lines[i].Comment!, ctx.Options.TrailCommentGap, isLineComment: true));
+            }
+            return Doc.Concat(plain);
+        }
+
+        // Partition into contiguous groups of lines with trailing comments (blank lines and uncommented lines break groups).
+        var result = new List<Doc>(lines.Count * 3);
+        var iIdx = 0;
+        while (iIdx < lines.Count)
+        {
+            if (string.IsNullOrEmpty(lines[iIdx].Comment))
+            {
+                if (iIdx > 0) result.Add(lines[iIdx].IsBlankBefore && ctx.Options.MaxBlankLines > 0 ? Doc.BlankLines(1) : Doc.HardLine);
+                result.Add(Doc.Text(lines[iIdx].Code));
+                iIdx++;
+                continue;
+            }
+
+            var groupStart = iIdx;
+            var rows = new List<AlignDataRow>();
+            while (iIdx < lines.Count && !string.IsNullOrEmpty(lines[iIdx].Comment) && (iIdx == groupStart || !lines[iIdx].IsBlankBefore))
+            {
+                rows.Add(new AlignDataRow(lines[iIdx].Code, "", ""));
+                iIdx++;
+            }
+
+            var (aligned, targetCol) = SqlFormatCore.ComputeAlignmentPlan(
+                rows,
+                ctx.Options.MaxAlignmentPadding,
+                ctx.Options.AlignOutlierPolicy,
+                ctx.PrintConfig.TabWidth);
+
+            for (var k = 0; k < rows.Count; k++)
+            {
+                var lineIdx = groupStart + k;
+                if (lineIdx > 0) result.Add(lines[lineIdx].IsBlankBefore && ctx.Options.MaxBlankLines > 0 ? Doc.BlankLines(1) : Doc.HardLine);
+                var code = lines[lineIdx].Code;
+                var extraPad = aligned[k] ? Math.Max(0, targetCol - SqlFormatCore.VisualWidthOf(code, ctx.PrintConfig.TabWidth)) : 0;
+                result.Add(Doc.Text(code));
+                result.Add(Doc.LineSuffix(lines[lineIdx].Comment!, ctx.Options.TrailCommentGap + extraPad, isLineComment: true));
+            }
+        }
+
+        return Doc.Concat(result);
+    }
+}

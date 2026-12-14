@@ -82,10 +82,10 @@ export const guideCatalog = {
   },
   'sql-server-agent': {
     title: 'Schedule work with SQL Server Agent', summary: 'Watch jobs run, read their history, and create or change jobs, schedules and alerts.',
-    keywords: ['Agent', 'job', 'jobs', 'schedule', 'step', 'history', 'Job Activity Monitor', 'Fleet', 'suspend', 'restore', 'maintenance', 'snapshot', 'alert', 'operator', 'proxy', 'credential', 'error log', 'SQL Server Logs', 'Management', 'msdb', 'overview', 'health check', 'category'],
+    keywords: ['Agent', 'job', 'jobs', 'schedule', 'step', 'history', 'analytics', 'median', 'p90', 'compare', 'diff', 'promote', 'copy', 'Job Activity Monitor', 'Fleet', 'suspend', 'restore', 'maintenance', 'snapshot', 'alert', 'operator', 'proxy', 'credential', 'error log', 'SQL Server Logs', 'Management', 'msdb', 'overview', 'health check', 'category'],
     sections: [{ id: 'find', title: 'Find SQL Server Agent' }, { id: 'watch', title: 'Watch jobs and read history' }, { id: 'jobs', title: 'Create and change jobs' }, { id: 'objects', title: 'Alerts, operators and proxies' }, { id: 'trouble', title: 'If Agent is unavailable' }],
     related: ['connect', 'run-query'],
-    commands: [{ id: 'agent.jobActivity', context: 'workbench' }, { id: 'agent.fleetJobActivity', context: 'workbench' }, { id: 'agent.suspendJobs', context: 'workbench' }, { id: 'agent.viewHistory', context: 'workbench' }, { id: 'server.viewErrorLog', context: 'workbench' }, { id: 'server.recycleErrorLog', context: 'workbench' }, { id: 'agent.newJob', context: 'workbench' }, { id: 'agentJob.save', context: 'workbench' }, { id: 'agent.createJobLike', context: 'workbench' }, { id: 'agent.changeJobCategory', context: 'workbench' }, { id: 'agent.schedules', context: 'workbench' }, { id: 'agent.newAlert', context: 'workbench' }, { id: 'agent.newOperator', context: 'workbench' }, { id: 'agent.newProxy', context: 'workbench' }, { id: 'explorer.startAgent', context: 'workbench' }, { id: 'agent.overview', context: 'workbench' }],
+    commands: [{ id: 'agent.jobActivity', context: 'workbench' }, { id: 'agent.fleetJobActivity', context: 'workbench' }, { id: 'agent.suspendJobs', context: 'workbench' }, { id: 'agent.viewHistory', context: 'workbench' }, { id: 'server.viewErrorLog', context: 'workbench' }, { id: 'server.recycleErrorLog', context: 'workbench' }, { id: 'agent.newJob', context: 'workbench' }, { id: 'agentJob.save', context: 'workbench' }, { id: 'agent.createJobLike', context: 'workbench' }, { id: 'agent.compareJob', context: 'workbench' }, { id: 'agent.copyJobToServer', context: 'workbench' }, { id: 'agent.changeJobCategory', context: 'workbench' }, { id: 'agent.schedules', context: 'workbench' }, { id: 'agent.newAlert', context: 'workbench' }, { id: 'agent.newOperator', context: 'workbench' }, { id: 'agent.newProxy', context: 'workbench' }, { id: 'explorer.startAgent', context: 'workbench' }, { id: 'agent.overview', context: 'workbench' }],
     settings: [], gestures: [],
     sourceAreas: ['src/shared/agent/', 'src/shared/actions/agent-job.ts', 'src/renderer/src/agent/', 'src/renderer/src/contributions/agent.ts', 'src/shared/explorer/catalog.ts', 'backend/Varia.Backend/Agent/', 'docs/sql-server-agent.md']
   },
@@ -200,7 +200,8 @@ export const guideCatalog = {
       { id: 'ssis.newEnvironment', context: 'workbench' },
       { id: 'ssis.cloneEnvironment', context: 'workbench' },
       { id: 'ssis.editParameterBinding', context: 'workbench' },
-      { id: 'ssis.executePackage', context: 'workbench' }
+      { id: 'ssis.executePackage', context: 'workbench' },
+      { id: 'ssis.compareExecutions', context: 'workbench' }
     ],
     settings: ['ssisStudio.enabled'],
     gestures: ['ssisLibrary.insertCopy'],
@@ -217,7 +218,9 @@ export const guideCatalog = {
       'src/renderer/src/ssis/SsisEnvironmentEditor.tsx',
       'src/renderer/src/ssis/SsisExecutePackage.tsx',
       'src/renderer/src/ssis/SsisExecutePackageService.ts',
+      'src/renderer/src/ssis/SsisExecutionCompare.tsx',
       'src/renderer/src/ssis/SsisPropertiesService.ts',
+      'src/shared/ssis/execution-compare.ts',
       'src/shared/ssis/presets.ts',
       'src/main/ssis-presets-store.ts',
       'src/renderer/src/help/SsisGuideVisuals.tsx',

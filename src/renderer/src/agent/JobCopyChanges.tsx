@@ -3,19 +3,21 @@
 // key fields (with Edit command and Set it now on Steps), and each source schedule's Share, Copy or Leave out; then what else is copied
 // and what is not. Compare with source is drawn by CopyCompare. JobDocumentService keeps every state; this only draws it.
 import { useEffect } from 'react'
-import { agentJobText, type AgentJobDocumentModel, type AgentJobDraft, type AgentJobProblem } from '../../../shared/actions/agent-job.ts'
+import { agentJobText, uncategorizedCategory, type AgentJobDocumentModel, type AgentJobDraft, type AgentJobProblem } from '../../../shared/actions/agent-job.ts'
 import { jobScheduleText } from '../../../shared/actions/agent-schedule.ts'
-import { agentLimits } from '../../../shared/agent/catalog.ts'
+import { agentLimits, subsystems } from '../../../shared/agent/catalog.ts'
 import {
   alsoCopiedText, canShareSchedule, changedPackages, copiedScheduleKey, copyScheduleChoice, createFromLimits, createFromText, stepKeyChanged, stepKeyFields, type CopyScheduleChoice, type StepKeyField
 } from '../../../shared/agent/create-from.ts'
 import { createSeveralText } from '../../../shared/agent/create-several.ts'
+import { agentPlatformShortLabels, suggestedPromoteJobName, type PromotePreflightFinding } from '../../../shared/agent/job-promote.ts'
 import { scheduleWhen } from '../../../shared/agent/schedule.ts'
 import { parseSsisCommand, ssisPackagePath } from '../../../shared/agent/ssis-step.ts'
 import { stepTypeShort, type AgentStepDraft } from '../../../shared/agent/steps.ts'
 import Icon from '../Icon'
 import PropertyField, { fieldAria } from '../kit/PropertyField'
 import Segmented from '../kit/Segmented'
+import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 
@@ -33,6 +35,191 @@ interface Props {
 const fieldId = (documentId: string, key: string) => `agent-job-${documentId}-copy-${key}`
 const keyLabels: { readonly [F in StepKeyField]: string } = { database: 'Database', command: 'Command', package: 'Package', environment: 'Environment' }
 const firstLine = (text: string) => { const line = text.split(/\r?\n/, 1)[0] ?? ''; return line.length > 90 || text.includes('\n') ? `${line.slice(0, 90)} …` : line }
+
+const canonicalSub = (stored: string) => subsystems.find(entry => entry.id.toLowerCase() === stored.toLowerCase())?.id ?? stored
+
+/** Destination Preflight panel for cross-server Copy Job to Server (QOL-20): validates platform subsystems, DBs, proxies, operators, categories, SSISDB packages, and name collisions. */
+function PromotePreflightPanel({ state, model, draft, editable, service, goTo }: Props) {
+  const promote = state.promote
+  const report = service.promotePreflight(state.id)
+  if (!promote || !report) return null
+
+  const renderActions = (finding: PromotePreflightFinding) => {
+    if (!editable) return null
+    if (finding.category === 'name') {
+      const next = suggestedPromoteJobName(draft.name, model.jobs ?? [])
+      return <>
+        <button type="button" onClick={() => service.renamePromoteCollision(state.id)}>Rename to &ldquo;{next}&rdquo;</button>
+        {!model.job && draft.name.trim() && (
+          <button type="button" disabled={!service.live(state.id)} onClick={() => service.switchPromoteToUpdate(state.id)}>Update existing &ldquo;{draft.name.trim()}&rdquo;</button>
+        )}
+      </>
+    }
+    if (finding.category === 'subsystem' && finding.stepKey) {
+      const stepKey = finding.stepKey
+      return <>
+        <button type="button" onClick={() => goTo('steps', stepKey)}>Edit step</button>
+        <button type="button" className="link-button" onClick={() => service.deleteStepOf(state.id, stepKey)}>Remove step</button>
+      </>
+    }
+    if (finding.category === 'database' && finding.stepKey && model.databases?.length) {
+      const stepKey = finding.stepKey
+      return <select
+        className="property-input agent-preflight-select"
+        aria-label={`Remap database for step ${finding.stepNumber ?? ''}`}
+        defaultValue=""
+        onChange={event => { if (event.target.value) service.updateStep(state.id, stepKey, { databaseName: event.target.value }) }}
+      >
+        <option value="">Map to destination database…</option>
+        {model.databases.map(db => <option key={db} value={db}>{db}</option>)}
+      </select>
+    }
+    if (finding.category === 'proxy' && finding.stepKey) {
+      const stepKey = finding.stepKey
+      if (finding.id.startsWith('proxy:changed:')) {
+        return <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Edit step</button>
+      }
+      const step = draft.steps.steps.find(item => item.key === stepKey)
+      const stepSub = step ? canonicalSub(step.subsystem) : ''
+      const eligibleProxies = (model.proxies ?? []).filter(proxy =>
+        proxy.enabled && proxy.subsystems.some(sub => canonicalSub(sub) === stepSub)
+      )
+      return <>
+        {eligibleProxies.length > 0 && <select
+          className="property-input agent-preflight-select"
+          aria-label={`Map proxy for step ${finding.stepNumber ?? ''}`}
+          defaultValue=""
+          onChange={event => { const id = Number(event.target.value); if (id > 0) service.updateStep(state.id, stepKey, { proxyId: id }) }}
+        >
+          <option value="">Map to destination proxy…</option>
+          {eligibleProxies.map(proxy => <option key={proxy.id} value={proxy.id}>{proxy.name}</option>)}
+        </select>}
+        <button type="button" onClick={() => service.acceptPromoteServiceAccount(state.id, stepKey)}>Use Agent Service Account</button>
+      </>
+    }
+    if (finding.category === 'operator' && finding.notifyKind && finding.notifyKind !== 'eventLog') {
+      const kind = finding.notifyKind
+      const levelKey = `${kind}Level` as const
+      const opKey = `${kind}Operator` as const
+      const operators = model.operators ?? []
+      return <>
+        {operators.length > 0 && <select
+          className="property-input agent-preflight-select"
+          aria-label={`Map ${kind} operator`}
+          defaultValue=""
+          onChange={event => { if (event.target.value) service.updateDraft(state.id, { [opKey]: event.target.value } as Partial<AgentJobDraft>) }}
+        >
+          <option value="">Map to destination operator…</option>
+          {operators.map(op => <option key={op.name} value={op.name}>{op.name}</option>)}
+        </select>}
+        <button type="button" onClick={() => service.updateDraft(state.id, { [levelKey]: 0, [opKey]: '' } as Partial<AgentJobDraft>)}>Set to Never</button>
+      </>
+    }
+    if (finding.category === 'platform' && finding.notifyKind) {
+      const kind = finding.notifyKind
+      if (kind === 'eventLog') {
+        return <button type="button" onClick={() => service.updateDraft(state.id, { eventLogLevel: 0 })}>Set to Never</button>
+      }
+      return <button type="button" onClick={() => service.updateDraft(state.id, { [`${kind}Level`]: 0, [`${kind}Operator`]: '' } as Partial<AgentJobDraft>)}>Set to Never</button>
+    }
+    if (finding.id.startsWith('proxy:unsupported:') && finding.stepKey) {
+      const stepKey = finding.stepKey
+      return <button type="button" onClick={() => service.acceptPromoteServiceAccount(state.id, stepKey)}>Use Agent Service Account</button>
+    }
+    if (finding.category === 'steps' && finding.id.startsWith('step:kept:unreachable:') && finding.stepKey) {
+      const stepKey = finding.stepKey
+      return <button type="button" onClick={() => goTo('steps', stepKey)}>Edit step</button>
+    }
+    if (finding.category === 'steps' && finding.removedStepId !== undefined) {
+      const destStepId = finding.removedStepId
+      if (finding.id.startsWith('step:removed:confirmed:')) {
+        return <button type="button" className="link-button" disabled={!service.canAddStep(state.id)} onClick={() => service.keepPromoteDestinationStep(state.id, destStepId)}>Keep destination step</button>
+      }
+      return <>
+        <button type="button" onClick={() => service.confirmPromoteRemovedStep(state.id, destStepId)}>Confirm removal</button>
+        <button type="button" className="link-button" disabled={!service.canAddStep(state.id)} onClick={() => service.keepPromoteDestinationStep(state.id, destStepId)}>Keep destination step</button>
+      </>
+    }
+    if (finding.category === 'category') {
+      const choices = model.categories.length ? model.categories : [uncategorizedCategory]
+      return <>
+        <select
+          className="property-input agent-preflight-select"
+          aria-label="Map job category"
+          defaultValue=""
+          onChange={event => { if (event.target.value) service.updateDraft(state.id, { category: event.target.value }) }}
+        >
+          <option value="">Map to destination category…</option>
+          {choices.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+        </select>
+        {draft.category !== uncategorizedCategory && (
+          <button type="button" onClick={() => service.updateDraft(state.id, { category: uncategorizedCategory })}>Use {uncategorizedCategory}</button>
+        )}
+      </>
+    }
+    if (finding.category === 'ssis' && finding.stepKey) {
+      const stepKey = finding.stepKey
+      if (finding.id.startsWith('ssis:checking:')) return null
+      if (finding.id.startsWith('ssis:missing:')) {
+        return <>
+          <button type="button" onClick={() => void service.recheckPromoteSsis(state.id)}>Re-check package</button>
+          <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Change package</button>
+        </>
+      }
+      if (finding.id.startsWith('ssis:envref:')) {
+        return <>
+          <button type="button" onClick={() => service.confirmPromoteSsisEnv(state.id, stepKey)}>Confirm destination environment</button>
+          <button type="button" onClick={() => service.clearPromoteSsisEnv(state.id, stepKey)}>Clear environment</button>
+          <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Edit step</button>
+        </>
+      }
+      return <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Edit step</button>
+    }
+    if (finding.category === 'schedule') {
+      return <button type="button" className="link-button" onClick={() => goTo('schedules')}>Edit schedules</button>
+    }
+    return null
+  }
+
+  return <section className="agent-copy-group agent-preflight" aria-label="Destination preflight checks" data-ready={report.ready ? '' : undefined}>
+    <div className="agent-preflight-head">
+      <div className="agent-preflight-title">
+        <h3>Destination Preflight</h3>
+        <span className="field-note">
+          {promote.sourceServer} ({agentPlatformShortLabels[promote.sourcePlatform]}) → {state.server} ({agentPlatformShortLabels[report.destinationPlatform]})
+        </span>
+      </div>
+      <div className="agent-preflight-pills">
+        {report.blockingCount > 0 && <StatusPill size="small" tone="critical" label={`${report.blockingCount} blocking`} />}
+        {report.warningCount > 0 && <StatusPill size="small" tone="warning" label={`${report.warningCount} ${report.warningCount === 1 ? 'warning' : 'warnings'}`} />}
+        {report.blockingCount === 0 && report.warningCount === 0 && <StatusPill size="small" tone="success" label="All checks passed" />}
+      </div>
+    </div>
+    {report.findings.length === 0 ? (
+      <p className="agent-preflight-ok"><Icon name="pass" />All destination compatibility, database, proxy, operator, category, and package checks passed. Ready to {promote.mode === 'update' ? 'Save' : 'Create'} or Script.</p>
+    ) : (
+      <ul className="agent-preflight-list" aria-label="Preflight findings">
+        {report.findings.map(finding => {
+          const actions = renderActions(finding)
+          return <li key={finding.id} className="agent-preflight-item" data-severity={finding.severity}>
+            <div className="agent-preflight-item-head">
+              <Icon name={finding.severity === 'error' ? 'error' : finding.severity === 'warning' ? 'warning' : 'info'} />
+              <strong>{finding.title}</strong>
+              <StatusPill
+                size="small"
+                tone={finding.severity === 'error' ? 'critical' : finding.severity === 'warning' ? 'warning' : 'info'}
+                label={finding.severity === 'error' ? 'Blocking' : finding.severity === 'warning' ? 'Warning' : 'Info'}
+              />
+            </div>
+            <p className="agent-preflight-msg">{finding.message}</p>
+            <p className="field-note agent-preflight-remediation">{finding.remediation}</p>
+            {actions && <div className="agent-preflight-actions">{actions}</div>}
+          </li>
+        })}
+      </ul>
+    )}
+  </section>
+}
 
 function ReplaceAcross({ state, service, editable }: Pick<Props, 'state' | 'service' | 'editable'>) {
   const replace = state.replace ?? { find: '', with: '', matchCase: false }
@@ -72,12 +259,21 @@ function ReplaceAcross({ state, service, editable }: Pick<Props, 'state' | 'serv
 
 function JobFields({ state, model, draft, editable, problems, service }: Props) {
   const source = state.source!.base
+  const isUpdate = state.promote?.mode === 'update'
   const ids = { name: fieldId(state.id, 'name'), owner: fieldId(state.id, 'owner'), enabled: fieldId(state.id, 'enabled') }
   const nameError = problems.find(problem => problem.field === 'name' && problem.severity === 'error')?.message
-  const name = { description: 'The new job\'s name, unique on this server.', ...nameError ? { error: nameError } : {} }
+  const name = { description: isUpdate ? 'The job\'s name on this server.' : 'The new job\'s name, unique on this server.', ...nameError ? { error: nameError } : {} }
   const ownerChanged = draft.owner !== source.owner
-  const owner = { description: 'The login the new job belongs to.', note: model.sysadmin ? createFromText.ownerSource(source.owner) : `${createFromText.ownerSource(source.owner)} ${createFromText.ownerYou}` }
-  const enabled = { description: 'Whether the new job runs on its schedules once it is created.', note: createFromText.enableHint }
+  const owner = {
+    description: isUpdate ? 'The login the job belongs to on this server.' : 'The login the new job belongs to.',
+    note: isUpdate
+      ? (model.sysadmin ? `Keeps the destination job's current owner by default. ${createFromText.ownerSource(source.owner)}` : 'Keeps the destination job\'s current owner. Only sysadmin can change a job\'s owner.')
+      : (model.sysadmin ? createFromText.ownerSource(source.owner) : `${createFromText.ownerSource(source.owner)} ${createFromText.ownerYou}`)
+  }
+  const enabled = {
+    description: isUpdate ? 'Whether the job runs on its schedules after saving.' : 'Whether the new job runs on its schedules once it is created.',
+    note: isUpdate ? 'Keeps the destination job\'s current enabled state by default.' : createFromText.enableHint
+  }
   return <div role="group" className="agent-copy-group" aria-label="Job">
     <h3>Job</h3>
     <div className="properties-fields">
@@ -89,7 +285,7 @@ function JobFields({ state, model, draft, editable, problems, service }: Props) 
         <span className="agent-copy-inline">
           <input id={ids.owner} className="property-input" type="text" list={`${ids.owner}-logins`} maxLength={agentLimits.nameChars} spellCheck={false} value={draft.owner} disabled={!editable || !model.sysadmin}
             {...fieldAria(ids.owner, { ...owner, changed: ownerChanged })} onChange={event => service.updateDraft(state.id, { owner: event.target.value })} />
-          {model.sysadmin && ownerChanged && <button type="button" disabled={!editable} onClick={() => service.keepSourceOwner(state.id)}>Keep {source.owner}</button>}
+          {model.sysadmin && ownerChanged && <button type="button" disabled={!editable} onClick={() => service.keepSourceOwner(state.id)}>{isUpdate ? `Use ${source.owner}` : `Keep ${source.owner}`}</button>}
         </span>
         {model.owners && <datalist id={`${ids.owner}-logins`}>{model.owners.map(login => <option key={login} value={login} />)}</datalist>}
       </PropertyField>
@@ -144,18 +340,30 @@ function StepKeys({ state, model, editable, service, goTo, step, at }: Props & {
 
 function Schedules({ state, draft, editable, service, goTo }: Props) {
   const records = state.source!.model.schedules ?? []
+  const crossServer = !!state.promote
+  if (state.promote?.mode === 'update') {
+    return <div role="group" className="agent-copy-group" aria-label={createFromText.schedulesGroup}>
+      <h3>{createFromText.schedulesTitle}</h3>
+      <p className="field-note">
+        Existing schedules on {state.server} are kept while updating this job.{' '}
+        <button type="button" className="link-button" onClick={() => goTo('schedules')}>Edit schedules</button>
+      </p>
+    </div>
+  }
   if (!records.length) return <div role="group" className="agent-copy-group" aria-label={createFromText.schedulesGroup}><h3>{createFromText.schedulesTitle}</h3><p className="field-note">{createFromText.schedulesNone}</p></div>
   return <div role="group" className="agent-copy-group" aria-label={createFromText.schedulesGroup}>
     <h3>{createFromText.schedulesTitle}</h3>
     <div className="properties-fields">
       {records.map(record => {
-        const id = fieldId(state.id, `schedule-${record.id}`), choice = copyScheduleChoice(draft.schedules, record)
+        const id = fieldId(state.id, `schedule-${record.id}`), choice = copyScheduleChoice(draft.schedules, record, { crossServer })
         const copied = draft.schedules.find(entry => entry.key === copiedScheduleKey(record.id))
-        const shareable = canShareSchedule(record)
-        const segments = [{ value: 'share', label: createFromText.share }, { value: 'copy', label: createFromText.copy }, { value: 'leave', label: createFromText.leave }]
-        return <PropertyField key={record.id} id={id} label={record.name} labelFor={false} changed={choice !== 'share'} description={createFromText.scheduleHint} {...!shareable ? { note: createFromText.shareUnguarded } : {}}>
+        const shareable = !crossServer && canShareSchedule(record)
+        const segments = crossServer
+          ? [{ value: 'copy', label: createFromText.copy }, { value: 'leave', label: createFromText.leave }]
+          : [{ value: 'share', label: createFromText.share }, { value: 'copy', label: createFromText.copy }, { value: 'leave', label: createFromText.leave }]
+        return <PropertyField key={record.id} id={id} label={record.name} labelFor={false} changed={crossServer ? choice !== 'copy' : choice !== 'share'} description={crossServer ? 'Creates a new schedule on the destination server or leaves it out.' : createFromText.scheduleHint} {...!crossServer && !shareable ? { note: createFromText.shareUnguarded } : {}}>
           <span className="agent-copy-inline">
-            <Segmented id={id} labelledBy={`${id}-label`} segments={segments} value={choice} disabled={!editable} changed={choice !== 'share'}
+            <Segmented id={id} labelledBy={`${id}-label`} segments={segments} value={choice} disabled={!editable} changed={crossServer ? choice !== 'copy' : choice !== 'share'}
               onChange={next => { if (next !== 'share' || shareable) service.setCopySchedule(state.id, record.id, next as CopyScheduleChoice) }} />
             <span className="field-note">{choice === 'copy' && copied ? `${copied.fields.name} · ${scheduleWhen(copied.fields)}` : scheduleWhen(record)}</span>
             {choice === 'copy' && copied && <button type="button" className="link-button" onClick={() => { service.selectSchedule(state.id, copied.key); goTo('schedules') }}>{createFromText.editSchedule}</button>}
@@ -163,12 +371,12 @@ function Schedules({ state, draft, editable, service, goTo }: Props) {
         </PropertyField>
       })}
     </div>
-    <p className="field-note">{createFromText.scheduleHint}</p>
-    {records.some(record => !canShareSchedule(record)) && <p className="field-note">{jobScheduleText.unread}</p>}
+    <p className="field-note">{crossServer ? 'Schedules from the source server are copied as new schedules on the destination server.' : createFromText.scheduleHint}</p>
+    {!crossServer && records.some(record => !canShareSchedule(record)) && <p className="field-note">{jobScheduleText.unread}</p>}
   </div>
 }
 
-/** Changes from source. */
+/** Changes from source (and Destination Preflight when copying a job to another server). */
 export default function JobCopyChanges(props: Props) {
   const { state, draft, service } = props
   const source = state.source!
@@ -182,16 +390,18 @@ export default function JobCopyChanges(props: Props) {
     }
   }, [packagesKey, service, state.id])
   const alerts = (source.model.alerts ?? []).map(alert => alert.name)
+  const isUpdate = state.promote?.mode === 'update'
   return <div className="agent-copy" data-agent-job-copy>
+    {state.promote && <PromotePreflightPanel {...props} />}
     <ReplaceAcross {...props} />
     <JobFields {...props} />
     {draft.steps.steps.length === 0 ? <p className="field-note">{createFromText.noSteps}</p> : draft.steps.steps.map((step, at) => <StepKeys key={step.key} {...props} step={step} at={at} />)}
     <Schedules {...props} />
-    <details className="agent-copy-more"><summary>{createFromText.alsoCopied}</summary><p>{alsoCopiedText(source) || createFromText.none}</p></details>
-    <details className="agent-copy-more"><summary>{createFromText.notCopied}</summary><p>{createFromText.notCopiedText(alerts)}</p></details>
+    <details className="agent-copy-more"><summary>{createFromText.alsoCopied}</summary><p>{alsoCopiedText(source, { update: isUpdate }) || createFromText.none}</p></details>
+    <details className="agent-copy-more"><summary>{isUpdate ? 'Kept on destination' : createFromText.notCopied}</summary><p>{isUpdate ? `owner, enabled state, schedules, notifications · ${createFromText.notCopiedText(alerts)}` : createFromText.notCopiedText(alerts)}</p></details>
     {source.model.stepsTruncated && <p className="property-field-error" role="alert"><Icon name="error" />{createFromText.stepsTruncated}</p>}
-    <p className="field-note">{agentJobText.newHint}</p>
-    {!state.row && <p className="agent-copy-inline agent-copy-several">
+    <p className="field-note">{isUpdate ? 'Nothing changes on the destination server until you save.' : agentJobText.newHint}</p>
+    {!state.row && !state.promote && <p className="agent-copy-inline agent-copy-several">
       <button type="button" disabled={!props.editable || !!source.model.stepsTruncated} onClick={() => service.createSeveral(state.id)}><Icon name="copy" />{createSeveralText.start}</button>
       <span className="field-note">{createSeveralText.startHint}</span>
     </p>}

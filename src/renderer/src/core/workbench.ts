@@ -71,6 +71,7 @@ import { WorkspaceService, withSqlWorkspace } from '../services/workspace'
 import { workspaceContribution } from '../contributions/workspace'
 import { SsisStudioService } from '../ssis-studio/SsisStudioService'
 import { SsisDocumentService } from '../ssis-studio/SsisDocumentService'
+import { SsisDbStudioBridge } from '../ssis-studio/services/ssisdb-bridge'
 import { ssisStudioContribution } from '../contributions/ssis-studio'
 import { EditorGroupService } from '../services/editor-groups'
 import { ExplorerService } from '../explorer/ExplorerService'
@@ -85,6 +86,7 @@ import { PeekService } from '../explorer/PeekService'
 import { PeekTabService } from '../explorer/PeekTabService'
 import { BigQueryPropertiesService } from '../explorer/BigQueryPropertiesService'
 import { ObjectDiffService } from '../diff/ObjectDiffService'
+import { JobDiffService } from '../agent/JobDiffService'
 import { InspectorService } from '../services/inspector'
 import { inspectorContribution } from '../contributions/inspector'
 import type { ThemeService } from '../services/theme'
@@ -309,6 +311,8 @@ export interface Workbench extends Disposable {
   readonly ssisStudio: SsisStudioService
   /** Durable SSIS Studio document tab list and per-surface session stores (survives React unmount). */
   readonly ssisDocuments: SsisDocumentService
+  /** Deep link & Heat Map telemetry bridge between SSISDB runs/comparisons and SSIS Studio. */
+  readonly ssisDbBridge: SsisDbStudioBridge
   /** Object Explorer's tree: its nodes, loads, selection, and context keys. */
   readonly explorer: ExplorerService
   /** Object Explorer's live status chips: one background live view per connected server while the pane shows. */
@@ -395,6 +399,8 @@ export interface Workbench extends Disposable {
   readonly agentJobs: AgentJobStatusService
   readonly starts: AgentJobStarts
   readonly jobDocuments: JobDocumentService
+  /** Cross-server SQL Server Agent Job Compare (QOL-20). */
+  readonly jobDiff: JobDiffService
   /** The alert and operator documents and the Operators and notifications grid (AG-7). */
   readonly alertDocuments: AlertDocumentService
   readonly operatorDocuments: OperatorDocumentService
@@ -839,6 +845,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     }
   })
   const ssisPlaces = new SsisPlacesService({ api })
+  const ssisDbBridge = new SsisDbStudioBridge({ ssisStudio, workspace, api })
   const operations = new SsisOperationsService({
     api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
     focus: id => focusLater(() => findInWindows(`[data-ssis-operations="${CSS.escape(id)}"] [role="grid"]`)?.focus())
@@ -968,6 +975,20 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       root?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
     }),
     focusQueryEditor: () => focusLater(() => documents.focusActive())
+  })
+  const jobDiff = new JobDiffService({
+    api, documents, connections, quickInput, notifications,
+    onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => {
+      if (updateDestJobName) {
+        jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel)
+      } else {
+        jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel)
+      }
+    },
+    focus: id => focusLater(() => {
+      const root = findInWindows(`[data-agent-job-diff="${CSS.escape(id)}"]`)
+      root?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
+    })
   })
   const peekTabs = new PeekTabService({
     peek, documents, connections, targetIdOf, tableProperties, bigQueryProperties,
@@ -1252,6 +1273,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     workspace,
     ssisStudio,
     ssisDocuments,
+    ssisDbBridge,
     explorer,
     explorerStatus,
     ssisTree,
@@ -1297,6 +1319,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     agentJobs,
     starts,
     jobDocuments,
+    jobDiff,
     alertDocuments,
     operatorDocuments,
     operatorsDocuments,
@@ -1380,6 +1403,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       objectSearch.dispose()
       operations.dispose()
       ssisPlaces.dispose()
+      ssisDbBridge.dispose()
       ssisWatched.dispose()
       jobHistory.dispose()
       jobActivity.dispose()
@@ -1391,6 +1415,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       starts.dispose()
       agentJobs.dispose()
       jobDocuments.dispose()
+      jobDiff.dispose()
       alertDocuments.dispose()
       operatorDocuments.dispose()
       operatorsDocuments.dispose()

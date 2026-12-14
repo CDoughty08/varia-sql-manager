@@ -29,6 +29,7 @@ import {
   solutionForPackage,
   solutionForProject
 } from '../services/workspace-collection'
+import { collectPerfFallbackCandidates, findControlFlowExecutableMatchByCandidates } from '../services/ssisdb-bridge'
 import {
   CONTAINER_HEADER_HEIGHT,
   ControlFlowHistory,
@@ -123,8 +124,48 @@ export interface SsisPackageNavigationRequest {
   readonly seq: number
   readonly subTab: PackageSubTab
   readonly dataFlowTaskId?: string
+  readonly dataFlowTaskCandidates?: readonly string[]
   readonly nodeId?: string
+  readonly nodeCandidates?: readonly string[]
   readonly openEditor?: boolean
+  readonly openTimeline?: boolean
+}
+
+/** Floating, dismissible SSISDB telemetry overlay chip rendered over Control Flow and Data Flow canvases (zero layout shift). */
+export function SsisDbOverlayChip({
+  executionId,
+  statusLabel,
+  onOpenTimeline,
+  onDismiss
+}: {
+  readonly executionId: number
+  readonly statusLabel: string
+  readonly onOpenTimeline: () => void
+  readonly onDismiss: () => void
+}) {
+  return <div className="ssis-ssisdb-overlay-chip" role="region" aria-label={`SSISDB execution ${executionId} telemetry overlay`}>
+    <Icon name="graph-line" />
+    <span className="ssis-ssisdb-overlay-label">
+      SSISDB #{executionId} · {statusLabel}
+    </span>
+    <button
+      type="button"
+      className="ssis-ssisdb-overlay-action"
+      title="Show Execution Gantt Timeline"
+      onClick={onOpenTimeline}
+    >
+      Timeline
+    </button>
+    <button
+      type="button"
+      className="ssis-ssisdb-overlay-dismiss"
+      aria-label={`Dismiss SSISDB execution ${executionId} overlay`}
+      title="Dismiss SSISDB telemetry overlay"
+      onClick={onDismiss}
+    >
+      <Icon name="close" />
+    </button>
+  </div>
 }
 
 export interface PackageDesignerTabProps {
@@ -432,8 +473,13 @@ export default function PackageDesignerTab({
     setSubTab(navigationRequest.subTab)
     if (navigationRequest.subTab === 'dataFlow') {
       const dfTasks = collectDataFlowTasks(model.executables, model.eventHandlers)
-      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
-      const resolvedDfId = navigationRequest.dataFlowTaskId
+      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').replace(/^\\+|\\+$/g, '').toLowerCase()
+      const dfCandidates = navigationRequest.dataFlowTaskCandidates?.length
+        ? navigationRequest.dataFlowTaskCandidates
+        : (navigationRequest.dataFlowTaskId ? [navigationRequest.dataFlowTaskId] : [])
+      const resolvedDfId = (dfCandidates.length > 0
+        ? findControlFlowExecutableMatchByCandidates(dfTasks, dfCandidates)?.id
+        : undefined)
         ?? (navigationRequest.nodeId
           ? dfTasks.find(t => {
               const ref = norm(t.refId || '')
@@ -444,38 +490,38 @@ export default function PackageDesignerTab({
         ?? dfTasks[0]?.id
       if (resolvedDfId) setActiveDataFlowId(resolvedDfId)
       if (navigationRequest.nodeId) {
+        const componentId = navigationRequest.nodeId.includes('::')
+          ? navigationRequest.nodeId.slice(navigationRequest.nodeId.lastIndexOf('::') + 2)
+          : navigationRequest.nodeId
         setDfFocusTarget(prev => ({
-          componentId: navigationRequest.nodeId!,
+          componentId,
           seq: (prev?.seq ?? 0) + 1,
           ...(navigationRequest.openEditor ? { openEditor: true } : {})
         }))
       }
-    } else if (navigationRequest.subTab === 'controlFlow' && navigationRequest.nodeId) {
-      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
-      const wanted = norm(navigationRequest.nodeId)
-      const findExec = (list: readonly SsisExecutableDto[]): SsisExecutableDto | undefined => {
-        for (const e of list) {
-          if (norm(e.id) === wanted || norm(e.dtsId) === wanted || norm(e.refId) === wanted || norm(e.objectName) === wanted) {
-            return e
-          }
-          const nested = findExec(e.executables)
-          if (nested) return nested
+    } else if (navigationRequest.subTab === 'controlFlow' && (navigationRequest.nodeCandidates?.length || navigationRequest.nodeId)) {
+      const cfCandidates = navigationRequest.nodeCandidates?.length
+        ? navigationRequest.nodeCandidates
+        : [navigationRequest.nodeId]
+      const matched = findControlFlowExecutableMatchByCandidates(model.executables, cfCandidates)
+      if (matched) {
+        const targetNodeId = matched.id
+        setSelectedNodes(new Set([targetNodeId]))
+        setSelectedConstraints(new Set())
+        if (navigationRequest.openEditor) {
+          pendingOpenEditorNodeRef.current = targetNodeId
         }
-        return undefined
+        requestAnimationFrame(() => {
+          cfCanvasHandleRef.current?.panToNode(targetNodeId)
+        })
       }
-      const matched = findExec(model.executables)
-      const targetNodeId = matched?.id ?? navigationRequest.nodeId
-      setSelectedNodes(new Set([targetNodeId]))
-      setSelectedConstraints(new Set())
-      if (navigationRequest.openEditor) {
-        pendingOpenEditorNodeRef.current = targetNodeId
-      }
-      requestAnimationFrame(() => {
-        cfCanvasHandleRef.current?.panToNode(targetNodeId)
-      })
     } else if (navigationRequest.subTab === 'eventHandlers') {
       if (navigationRequest.nodeId) setEhTargetId(navigationRequest.nodeId)
       setEhEventName('OnError')
+    }
+    if (navigationRequest.openTimeline) {
+      setActiveDockTab('timeline')
+      setOutputOpen(true)
     }
   }, [model, navigationRequest])
 
@@ -2163,34 +2209,38 @@ export default function PackageDesignerTab({
     ssisStudio.setHeatMapEnabled(packageId, !heatMapEnabled)
   }, [ssisStudio, packageId, heatMapEnabled])
 
-  const handleSelectPerfNode = useCallback((nodeId: string, surface: 'controlFlow' | 'dataFlow', dataFlowTaskId?: string) => {
+  const handleSelectPerfNode = useCallback((
+    nodeId: string,
+    surface: 'controlFlow' | 'dataFlow',
+    dataFlowTaskId?: string,
+    fallbackCandidates?: readonly string[]
+  ) => {
     if (!model) return
-    const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
-    const target = norm(nodeId)
-    if (!target) return
-
-    const findMatchingExec = (list: readonly SsisExecutableDto[], key: string): SsisExecutableDto | undefined => {
-      for (const exec of list) {
-        if (norm(exec.id) === key || norm(exec.dtsId) === key || norm(exec.refId) === key || norm(exec.objectName) === key) {
-          return exec
-        }
-        const nested = findMatchingExec(exec.executables, key)
-        if (nested) return nested
-      }
-      return undefined
-    }
+    if (!nodeId.trim() && !(fallbackCandidates && fallbackCandidates.length > 0)) return
 
     if (surface === 'dataFlow') {
-      if (dataFlowTaskId) {
-        const matchedTask = findMatchingExec(model.executables, norm(dataFlowTaskId))
-        if (matchedTask) setActiveDataFlowId(matchedTask.id)
-      }
+      const dfTasks = collectDataFlowTasks(model.executables, model.eventHandlers)
+      const scopedTaskPrefix = nodeId.includes('::') ? nodeId.slice(0, nodeId.lastIndexOf('::')) : undefined
+      const parentKey = dataFlowTaskId ?? scopedTaskPrefix
+      const parentCandidates = [
+        dataFlowTaskId,
+        scopedTaskPrefix,
+        ...(fallbackCandidates ?? []),
+        ...collectPerfFallbackCandidates(perfSnapshot, parentKey)
+      ]
+      const matchedTask = findControlFlowExecutableMatchByCandidates(dfTasks, parentCandidates)
+      if (matchedTask) setActiveDataFlowId(matchedTask.id)
+      const componentId = nodeId.includes('::') ? nodeId.slice(nodeId.lastIndexOf('::') + 2) : nodeId
       setSubTab('dataFlow')
-      setDfFocusTarget(prev => ({ componentId: nodeId, seq: (prev?.seq ?? 0) + 1 }))
+      setDfFocusTarget(prev => ({ componentId, seq: (prev?.seq ?? 0) + 1 }))
       return
     }
 
-    const matched = findMatchingExec(model.executables, target)
+    const matched = findControlFlowExecutableMatchByCandidates(model.executables, [
+      nodeId,
+      ...(fallbackCandidates ?? []),
+      ...collectPerfFallbackCandidates(perfSnapshot, nodeId)
+    ])
     if (matched) {
       setSubTab('controlFlow')
       setSelectedNodes(new Set([matched.id]))
@@ -2199,7 +2249,7 @@ export default function PackageDesignerTab({
         cfCanvasHandleRef.current?.panToNode(matched.id)
       })
     }
-  }, [model])
+  }, [model, perfSnapshot])
 
   const currentProjectName = ownerProject?.name ?? ''
 
@@ -3483,6 +3533,14 @@ export default function PackageDesignerTab({
       </>}
 
       <div className="ssis-designer-stage">
+        {subTab === 'controlFlow' && perfSnapshot?.source === 'ssisdb' && perfSnapshot.executionId !== undefined && heatMapEnabled && (
+          <SsisDbOverlayChip
+            executionId={perfSnapshot.executionId}
+            statusLabel={perfSnapshot.statusLabel}
+            onOpenTimeline={() => { setActiveDockTab('timeline'); setOutputOpen(true) }}
+            onDismiss={() => ssisStudio.setPerfSnapshot(packageId, null)}
+          />
+        )}
         {/* M-02: Keep ControlFlowCanvasView mounted across sub-tab switches so WebGL is never torn down & recreated */}
         <div
           className="ssis-cf-slot-host"
@@ -3607,7 +3665,15 @@ export default function PackageDesignerTab({
             externalReloadSeq: winFormsReloadSeq,
             onRunPackage: () => { void handleStartExecution('package') },
             onStopExecution: () => { void handleStopExecution() },
-            ...(durableStore ? { sessionStore: durableStore } : {})
+            ...(durableStore ? { sessionStore: durableStore } : {}),
+            overlayChip: subTab === 'dataFlow' && perfSnapshot?.source === 'ssisdb' && perfSnapshot.executionId !== undefined && heatMapEnabled
+              ? <SsisDbOverlayChip
+                  executionId={perfSnapshot.executionId}
+                  statusLabel={perfSnapshot.statusLabel}
+                  onOpenTimeline={() => { setActiveDockTab('timeline'); setOutputOpen(true) }}
+                  onDismiss={() => ssisStudio.setPerfSnapshot(packageId, null)}
+                />
+              : null
           }) : <div className="ssis-eh-empty">
             <div className="ssis-eh-empty-card">
               <div className="ssis-eh-empty-icon" aria-hidden="true">

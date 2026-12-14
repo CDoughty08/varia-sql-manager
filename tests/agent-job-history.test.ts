@@ -4,7 +4,7 @@ import { uncategorizedCategory } from '../src/shared/actions/agent-job'
 import { agentLimits } from '../src/shared/agent/catalog'
 import { agentHistoryArgsSchema } from '../src/shared/agent/history'
 import {
-  durationSeconds, durationText, durationWords, elapsedSeconds, failedStep, invokedBy, jobHistoryArgs, lastStepOf, runningSteps, runProgress, runSummary, sparkSamples, sparkStepMs, ssisExecutionId,
+  computeJobHistoryAnalytics, durationSeconds, durationText, durationWords, elapsedSeconds, failedStep, invokedBy, jobHistoryArgs, lastStepOf, runningSteps, runProgress, runSummary, ssisExecutionId,
   type JobHistoryRun, type JobHistoryStep
 } from '../src/shared/agent/job-history'
 import { liveProbes } from '../src/shared/live/catalog'
@@ -56,15 +56,19 @@ describe("the job document's History rules", () => {
     expect(ssisExecutionId('Execution ID: 0')).toBeUndefined()
     expect(ssisExecutionId('The step succeeded.')).toBeUndefined()
   })
-  it('samples the newest finished runs oldest first for ChartView, evenly spaced, with the usual time as a second series (AG-10)', () => {
-    const runs = [run(5, { tone: 'running', outcome: 'In progress', seconds: undefined, duration: '' }), run(4, { seconds: 120, tone: 'error' }), run(3, { seconds: 60 }), run(2, { seconds: undefined })]
-    const { samples, top, label } = sparkSamples(runs, 90)
-    expect(samples).toEqual([{ time: 0, values: [60, 90] }, { time: sparkStepMs, values: [120, 90] }])
-    expect(top).toBe(120)
-    expect(label).toBe(`Durations of the last 2 runs, 1 failed; usual ${durationWords(90)}`)
-    expect(sparkSamples(runs).samples.map(sample => sample.values)).toEqual([[60, null], [120, null]])
-    expect(sparkSamples(Array.from({ length: 30 }, (_, at) => run(at + 1))).samples).toHaveLength(14)
-    expect(sparkSamples([])).toEqual({ samples: [], top: 1, label: '' })
+  it('computes oldest-first duration bars and outcome counts for ChartView (AG-10 & QOL-20)', () => {
+    const runs = [run(5, { tone: 'running', outcome: 'In progress', seconds: undefined, duration: '' }), run(4, { seconds: 120, outcome: 'Failed', tone: 'error' }), run(3, { seconds: 60 }), run(2, { seconds: undefined })]
+    const analytics = computeJobHistoryAnalytics(runs, 50)
+    expect(analytics.bars.map(bar => [bar.key.instance, bar.seconds, bar.outcome])).toEqual([
+      [2, undefined, 'succeeded'],
+      [3, 60, 'succeeded'],
+      [4, 120, 'failed'],
+      [5, undefined, 'running']
+    ])
+    expect(analytics.top).toBe(120)
+    expect(analytics.failed).toBe(1)
+    expect(analytics.running).toBe(1)
+    expect(computeJobHistoryAnalytics([], 50).bars).toEqual([])
   })
   it("opens a run's detail on its last failed step", () => {
     expect(failedStep([step(1, 0, { tone: 'error' }), step(2, 1, { tone: 'error' }), step(3, 2, { tone: 'error' }), step(4, 3)])?.instance).toBe(3)
@@ -297,6 +301,22 @@ describe("the History section's service on its own", () => {
     }
     return { history, live, api, connect, deliver, listeners }
   }
+  it('requires a new sample after expanding a cached history window', async () => {
+    const completed = vi.fn()
+    const { history, connect, live, deliver } = service(completed)
+    connect('c1')
+    history.attach('d1', job)
+    const rows = Array.from({ length: 80 }, (_, index) => runRow(80 - index, { runDate: '2026-11-21 02:30:00' }))
+    await deliver({ 0: table(0, rows) }, true)
+    expect(history.get('d1')?.runs).toHaveLength(50)
+    live.handles[0].applyArgs('agent.history.list')
+    history.setWindow('d1', 100)
+    await settled()
+    expect(history.get('d1')?.runs).toHaveLength(80)
+    expect(completed).not.toHaveBeenCalled()
+    await deliver({ 0: table(0, rows) })
+    expect(completed).toHaveBeenCalledExactlyOnceWith(job, '2026-11-21 02:30:00', false)
+  })
   it('never confirms a start from filtered, transitioning, partial or retained history', async () => {
     const completed = vi.fn()
     const { history, connect, live, deliver } = service(completed)

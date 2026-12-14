@@ -652,6 +652,20 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           onClick={() => { if (singleSelected) handleActivate(singleSelected) }}>
           <Icon name="go-to-file" />Open Job
         </button>
+        <button type="button" className="activity-tool" disabled={state.selectedRows.length !== 1 && state.selectedRows.length !== 2}
+          title={state.selectedRows.length === 2
+            ? `Compare ${state.selectedRows[0]!.name} (${state.selectedRows[0]!.serverLabel}) with ${state.selectedRows[1]!.name} (${state.selectedRows[1]!.serverLabel})`
+            : singleSelected
+              ? `Compare ${singleSelected.name} across connected Agent servers`
+              : 'Select one job to pick a comparison target, or two jobs to compare directly'}
+          onClick={() => void workbench.commands.execute('agent.compareJob', { tabId: documentId }, 'toolbar')}>
+          <Icon name="git-compare" />Compare…
+        </button>
+        <button type="button" className="activity-tool" disabled={!singleSelected}
+          title={singleSelected ? `Copy ${singleSelected.name} to another Agent server with destination preflight` : 'Select one job to copy to another server'}
+          onClick={() => void workbench.commands.execute('agent.copyJobToServer', { tabId: documentId }, 'toolbar')}>
+          <Icon name="export" />Copy to Server…
+        </button>
         <button type="button" className="activity-tool" disabled={!singleServerGroup}
           title={singleServerGroup ? `Open Log File Viewer on ${singleServerGroup.serverLabel}` : 'Select jobs from one server to view history'}
           onClick={openSelectedHistory}>

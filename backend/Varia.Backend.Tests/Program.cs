@@ -20,6 +20,12 @@ if (args is [SearchBench.Argument])
     SearchBench.Run();
     return;
 }
+// tests/bench/format-sql.bench.ts: measures only, no checks.
+if (args is [TsqlFormatBench.Argument])
+{
+    TsqlFormatBench.Run();
+    return;
+}
 // The saved index's page size (docs/search-index.md, Storage: one SQLite database), run by hand: measures only, no checks.
 if (args is [IndexPageSizeBench.Argument, ..])
 {
@@ -87,6 +93,11 @@ if (args is [RoomPoolBench.Argument])
 if (args is [XlsxExportBench.Argument, ..])
 {
     await XlsxExportBench.RunAsync(args);
+    return;
+}
+if (args is [BigQueryFormatBench.Argument, ..])
+{
+    BigQueryFormatBench.Run(args);
     return;
 }
 // The pivot benchmark, run by hand (docs/pivot-performance-findings.md): measures only, no checks.
@@ -226,6 +237,18 @@ if (args is [SqlFormatCoreChecks.Argument])
     Console.WriteLine("Passed " + passed + " SQL format core checks.");
     return;
 }
+if (args is [TsqlFormatterChecks.Argument])
+{
+    await TsqlFormatterChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " T-SQL formatter checks.");
+    return;
+}
+if (args is [BigQueryFormatterChecks.Argument])
+{
+    await BigQueryFormatterChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " BigQuery formatter checks.");
+    return;
+}
 if (args is ["--bigquery-checks"])
 {
     var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -240,6 +263,7 @@ if (args is ["--bigquery-checks"])
     await MultiQueryBigQueryChecks.RunAsync(Collect);
     await BigQueryResultNameChecks.RunAsync(Collect);
     GoogleSqlParserChecks.Run(Collect);
+    await BigQueryFormatterChecks.RunAsync(Collect);
     foreach (var name in failed) Console.Error.WriteLine("FAIL: " + name);
     Console.WriteLine("Passed " + passed + " BigQuery checks, failed " + failed.Count + ".");
     Environment.ExitCode = failed.IsEmpty ? 0 : 1;
@@ -1105,7 +1129,9 @@ if (liveGroup is null)
         ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check)),
         ("StatementScope", () => StatementScopeChecks.RunAsync(Check)),
         ("XlsxWriter", () => XlsxWriterChecks.RunAsync(Check)),
-        ("SqlFormatCore", () => SqlFormatCoreChecks.RunAsync(Check))
+        ("SqlFormatCore", () => SqlFormatCoreChecks.RunAsync(Check)),
+        ("TsqlFormatter", () => TsqlFormatterChecks.RunAsync(Check)),
+        ("BigQueryFormatter", () => BigQueryFormatterChecks.RunAsync(Check))
     ];
     if (args is ["--suite", var onlySuites])
     {
