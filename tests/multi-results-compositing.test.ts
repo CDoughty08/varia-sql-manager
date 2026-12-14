@@ -533,7 +533,12 @@ describe('CompareService & ComparePopover for multi-server & cross-engine runs',
     }))
     expect(document.querySelector('.compare-cross-collation')?.textContent).toContain('Cross-engine comparison defaults to Exact text')
 
-    // >8 candidates renders quick search input and filters candidates cleanly.
+    // >8 candidates renders quick search input and filters candidates cleanly (in its own workbench state so `cx` is not also offered as an other-tab target).
+    act(() => { compare.close('cx') })
+    const { results: manyResults } = serviceFixture()
+    const manyCompare = new CompareService(manyResults)
+    cleanups.add(() => manyCompare.dispose())
+    const manyWorkbench = { results: manyResults, compare: manyCompare } as unknown as Workbench
     const manyTargets: MultiTargetIdentity[] = Array.from({ length: 10 }, (_, index) => ({
       targetKey: `srv-${index + 1}`,
       connectionId: `c-${index + 1}`,
@@ -541,16 +546,16 @@ describe('CompareService & ComparePopover for multi-server & cross-engine runs',
       label: index === 7 ? 'west-canary-08' : `east-node-${index + 1}`
     }))
     act(() => {
-      results.begin('many', 'q-many', undefined, { multi: { mode: 'fireAndForget', targets: manyTargets } })
+      manyResults.begin('many', 'q-many', undefined, { multi: { mode: 'fireAndForget', targets: manyTargets } })
       const manySets = manyTargets.map((target, index) => descriptor(index + 1, { index, targetKey: target.targetKey, statementSlot: 0, columns: cols }))
-      void results.finish('many', 'q-many', {
+      void manyResults.finish('many', 'q-many', {
         multiSummary: multiSummaryOf(manyTargets.map((target, index) => multiOutcome(target, { resultSetIds: [index + 1] })), manySets)
       })
-      compare.open('many', summaryEntryKey, 'toolbar')
+      manyCompare.open('many', summaryEntryKey, 'toolbar')
     })
     mount(createElement(WorkbenchProvider, {
-      workbench: cxWorkbench,
-      children: createElement('div', { 'data-output-owner': 'many' }, createElement(ComparePopover, { tabId: 'many', tab: results.getSnapshot().many }))
+      workbench: manyWorkbench,
+      children: createElement('div', { 'data-output-owner': 'many' }, createElement(ComparePopover, { tabId: 'many', tab: manyResults.getSnapshot().many }))
     }))
     const search = document.querySelector<HTMLInputElement>('input.compare-search')!
     expect(search).not.toBeNull()

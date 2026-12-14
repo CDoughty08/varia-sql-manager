@@ -15,7 +15,7 @@ export type IdentityRequest =
   | { readonly method: 'rowIds'; readonly firstRow: number; readonly count: number }
   | { readonly method: 'findRows'; readonly ids: readonly number[] }
   /** results.diff: this result (the earlier) against `right` (the later), of the same generation. */
-  | { readonly method: 'diff'; readonly right: number; readonly exact: boolean; readonly context: number; readonly match?: DiffMatch; readonly layout?: DiffLayout; readonly replaces?: number }
+  | { readonly method: 'diff'; readonly right: number; readonly exact: boolean; readonly context: number; readonly match?: DiffMatch; readonly layout?: DiffLayout; readonly replaces?: number; readonly owner?: number }
   /** results.diffSeek: this comparison's next or previous change unit from a position (its view's, when the key names one),
    *  or a look-alike row's partner. */
   | { readonly method: 'diffSeek'; readonly from: number; readonly direction: 'next' | 'previous' }
