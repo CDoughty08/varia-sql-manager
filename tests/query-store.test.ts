@@ -111,6 +111,14 @@ describe('Query Store schemas & ActionService routing', () => {
     }).success).toBe(false)
 
     expect(queryStoreQueryRequestSchema.safeParse({
+      connectionId: connId, requestId: reqId, database: 'SalesDb', operation: 'ranked', view: 'overview', window: '30d'
+    }).success).toBe(false)
+
+    expect(queryStoreQueryRequestSchema.safeParse({
+      connectionId: connId, requestId: reqId, database: 'SalesDb', operation: 'ranked', window: '30d'
+    }).success).toBe(false)
+
+    expect(queryStoreQueryRequestSchema.safeParse({
       connectionId: connId, requestId: reqId, database: 'SalesDb', operation: 'ranked', view: 'topResource', metric: 'waitTime', statistic: 'max'
     }).success).toBe(false)
 

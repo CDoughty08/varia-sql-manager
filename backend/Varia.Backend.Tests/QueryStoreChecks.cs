@@ -242,10 +242,14 @@ static class QueryStoreChecks
         var pooledExample = Math.Sqrt((1.0 * 1.0 * 1000 + 100.0 * 100.0 * 1) / 1001.0);
         check(pooledExample is > 3.30 and < 3.33, "pooled stdev for (1000@1ms, 1@100ms) is ~3.315 ms (not unweighted 50.5 ms)");
 
-        // - Detail caps plans at TOP (101) and DISTINCT intervals via top_intervals CTE TOP (101) (Item #8).
+        // - Detail caps plans at TOP (101) and DISTINCT intervals via top_intervals CTE TOP (101) (Item #8),
+        //   and aligns wait_plan/wait_int execution denominators over the same interval-overlap window via UNION ALL.
         check(detailDurationSql.Contains("SELECT TOP (101) p.plan_id,", StringComparison.Ordinal)
-            && detailDurationSql.Contains("WITH top_intervals AS (SELECT TOP (101) rsi.runtime_stats_interval_id, rsi.start_time, rsi.end_time", StringComparison.Ordinal),
-            "DetailSql caps plans at TOP (101) and distinct intervals via top_intervals TOP (101)");
+            && detailDurationSql.Contains("WITH top_intervals AS (SELECT TOP (101) rsi.runtime_stats_interval_id, rsi.start_time, rsi.end_time", StringComparison.Ordinal)
+            && detailWaitSql.Contains("wait_plan AS (SELECT u.plan_id, MAX(u.has_wait) AS has_wait, SUM(u.wait_ms) AS total_wait_ms, SUM(u.executions) AS wait_execs", StringComparison.Ordinal)
+            && detailWaitSql.Contains("wait_int AS (SELECT u.runtime_stats_interval_id, u.plan_id, MAX(u.has_wait) AS has_wait, SUM(u.wait_ms) AS total_wait_ms, SUM(u.executions) AS wait_execs", StringComparison.Ordinal)
+            && detailWaitSql.Contains("MAX(w.total_wait_ms) / CONVERT(float, MAX(w.wait_execs))", StringComparison.Ordinal),
+            "DetailSql caps plans at TOP (101), distinct intervals at TOP (101), and aligns wait_plan/wait_int denominators over WaitWindowPredicate");
 
         // - Regressed 60-minute interval disjoint overlap simulation across ALL 60 minutes of the hour under SQL Server's DEFAULT 30-day retention!
         check(regressedDurationSql.Contains("rsi.start_time <= @end_utc AND rsi.end_time > @recent_start_utc", StringComparison.Ordinal)

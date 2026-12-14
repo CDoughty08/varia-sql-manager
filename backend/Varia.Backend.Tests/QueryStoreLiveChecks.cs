@@ -145,7 +145,10 @@ internal static class QueryStoreLiveChecks
         var probeIdRun = await Sql(
             "SELECT TOP (1) q.query_id FROM sys.query_store_query AS q JOIN sys.objects AS o ON o.object_id = q.object_id WHERE o.name = N'usp_QsRegressProbe';",
             db);
-        if (probeIdRun.Error is null && long.TryParse(probeIdRun.Scalar, NumberStyles.Integer, CultureInfo.InvariantCulture, out var probeQueryId))
+        long probeQueryId = 0;
+        var foundProbe = probeIdRun.Error is null && long.TryParse(probeIdRun.Scalar, NumberStyles.Integer, CultureInfo.InvariantCulture, out probeQueryId);
+        check(foundProbe, "located usp_QsRegressProbe query_id in Query Store for pooled StdDev check: " + (probeIdRun.Error ?? probeIdRun.Scalar ?? "<null>"));
+        if (foundProbe)
         {
             var directStdevRun = await Sql(
                 $"SELECT CASE WHEN SUM(CONVERT(float, rs.count_executions)) > 0 "
@@ -266,8 +269,8 @@ internal static class QueryStoreLiveChecks
         {
             for (var i = 1; i <= 200; i++)
             {
-                seedSql.Append("EXEC(N'SELECT /* QsWaitSeed_").Append(i)
-                    .Append(" */ COUNT_BIG(*) FROM dbo.QsItems AS a JOIN dbo.QsItems AS b ON a.Category = b.Category WHERE a.Id <= 160 AND b.Id <= 160 AND a.Id <> ")
+                seedSql.Append("EXEC(N'DECLARE @w bigint; SELECT /* QsWaitSeed_").Append(i)
+                    .Append(" */ @w = SUM(CONVERT(bigint, DATALENGTH(HASHBYTES(''SHA2_256'', CONCAT(a.Payload, N'':'', b.Payload))))) FROM dbo.QsItems AS a CROSS JOIN dbo.QsItems AS b WHERE a.Id <= 55 AND b.Id <= 55 AND a.Id <> ")
                     .Append(i).Append(" OPTION (MAXDOP 2, USE HINT(''ENABLE_PARALLEL_PLAN_PREFERENCE''));');\n");
             }
         }
@@ -295,8 +298,8 @@ internal static class QueryStoreLiveChecks
         {
             for (var i = 1; i <= 200; i++)
             {
-                interval2Sql.Append("EXEC(N'SELECT /* QsWaitSeed_").Append(i)
-                    .Append(" */ COUNT_BIG(*) FROM dbo.QsItems AS a JOIN dbo.QsItems AS b ON a.Category = b.Category WHERE a.Id <= 160 AND b.Id <= 160 AND a.Id <> ")
+                interval2Sql.Append("EXEC(N'DECLARE @w bigint; SELECT /* QsWaitSeed_").Append(i)
+                    .Append(" */ @w = SUM(CONVERT(bigint, DATALENGTH(HASHBYTES(''SHA2_256'', CONCAT(a.Payload, N'':'', b.Payload))))) FROM dbo.QsItems AS a CROSS JOIN dbo.QsItems AS b WHERE a.Id <= 55 AND b.Id <= 55 AND a.Id <> ")
                     .Append(i).Append(" OPTION (MAXDOP 2, USE HINT(''ENABLE_PARALLEL_PLAN_PREFERENCE''));');\n");
             }
         }

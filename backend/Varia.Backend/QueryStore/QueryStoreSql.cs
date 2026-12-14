@@ -501,26 +501,35 @@ internal static partial class QueryStoreSql
             ? ", ROW_NUMBER() OVER (PARTITION BY ti.runtime_stats_interval_id, p.plan_id ORDER BY rs.last_execution_time DESC, rs.runtime_stats_id DESC) AS rn "
             : " ";
 
-        // Wait stats per plan: sum total_query_wait_time_ms across all wait categories and execution types,
-        // then divide by total executions for exact execution-weighted avg_wait_ms (matching runtime_stats).
+        // Wait stats per plan: aggregate waits and executions over the identical interval-overlap predicate (WaitWindowPredicate)
+        // in one single-pass UNION ALL so short windows (5m/15m) match RankedWaitStatsSql without runtime-predicate mismatch.
         string planWaitCte, planWaitJoin, planWaitCol, planMetric;
         if (supportsWaitStats)
         {
             planWaitCte = ", wait_plan AS ("
-                + "SELECT wp.plan_id, SUM(CONVERT(float, ws.total_query_wait_time_ms)) AS total_wait_ms "
+                + "SELECT u.plan_id, MAX(u.has_wait) AS has_wait, SUM(u.wait_ms) AS total_wait_ms, SUM(u.executions) AS wait_execs "
+                + "FROM ("
+                + "SELECT wp.plan_id, CONVERT(tinyint, 1) AS has_wait, CONVERT(float, ws.total_query_wait_time_ms) AS wait_ms, CONVERT(bigint, 0) AS executions "
                 + "FROM sys.query_store_plan AS wp "
                 + "JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = wp.plan_id "
                 + "JOIN sys.query_store_runtime_stats_interval AS wrsi ON wrsi.runtime_stats_interval_id = ws.runtime_stats_interval_id "
                 + "WHERE wp.query_id = @query_id AND wrsi.start_time <= @end_utc AND wrsi.end_time > @start_utc "
-                + "GROUP BY wp.plan_id)";
+                + "UNION ALL "
+                + "SELECT wp.plan_id, CONVERT(tinyint, 0) AS has_wait, CONVERT(float, 0.0) AS wait_ms, wrs.count_executions AS executions "
+                + "FROM sys.query_store_plan AS wp "
+                + "JOIN sys.query_store_runtime_stats AS wrs ON wrs.plan_id = wp.plan_id "
+                + "JOIN sys.query_store_runtime_stats_interval AS wrsi ON wrsi.runtime_stats_interval_id = wrs.runtime_stats_interval_id "
+                + "WHERE wp.query_id = @query_id AND wrsi.start_time <= @end_utc AND wrsi.end_time > @start_utc"
+                + ") AS u "
+                + "GROUP BY u.plan_id)";
             planWaitJoin = "LEFT JOIN wait_plan AS w ON w.plan_id = p.plan_id ";
-            planWaitCol = "CASE WHEN MAX(w.total_wait_ms) IS NULL THEN CONVERT(float, NULL) "
-                + "WHEN SUM(CONVERT(float, rs.count_executions)) > 0 THEN MAX(w.total_wait_ms) / SUM(CONVERT(float, rs.count_executions)) "
+            planWaitCol = "CASE WHEN ISNULL(MAX(w.has_wait), 0) = 0 THEN CONVERT(float, NULL) "
+                + "WHEN MAX(w.wait_execs) > 0 THEN MAX(w.total_wait_ms) / CONVERT(float, MAX(w.wait_execs)) "
                 + "ELSE 0.0 END";
             planMetric = m.IsWaitStats
                 ? (statistic == "avg"
                     ? "ISNULL(" + planWaitCol + ", 0.0)"
-                    : "ISNULL(MAX(w.total_wait_ms), 0.0)")
+                    : "ISNULL(CASE WHEN MAX(w.has_wait) = 1 THEN MAX(w.total_wait_ms) ELSE 0.0 END, 0.0)")
                 : "ISNULL(" + RuntimeStatExpr(m, statistic, "rs") + ", 0.0)";
         }
         else
@@ -531,26 +540,35 @@ internal static partial class QueryStoreSql
             planMetric = "ISNULL(" + RuntimeStatExpr(m, statistic, "rs") + ", 0.0)";
         }
 
-        // Wait stats per (interval, plan): sum total_query_wait_time_ms across all wait categories and execution types.
+        // Wait stats per (interval, plan): aggregate waits and interval executions together over top_intervals
+        // so avg_wait_ms uses the exact full-interval execution denominator matching sys.query_store_wait_stats.
         string intervalWaitCte, intervalWaitJoin, intervalWaitCol, intervalMetric;
         if (supportsWaitStats)
         {
             intervalWaitCte = ", wait_int AS ("
-                + "SELECT ws.runtime_stats_interval_id, ws.plan_id, "
-                + "SUM(CONVERT(float, ws.total_query_wait_time_ms)) AS total_wait_ms "
+                + "SELECT u.runtime_stats_interval_id, u.plan_id, MAX(u.has_wait) AS has_wait, SUM(u.wait_ms) AS total_wait_ms, SUM(u.executions) AS wait_execs "
+                + "FROM ("
+                + "SELECT ws.runtime_stats_interval_id, ws.plan_id, CONVERT(tinyint, 1) AS has_wait, CONVERT(float, ws.total_query_wait_time_ms) AS wait_ms, CONVERT(bigint, 0) AS executions "
                 + "FROM sys.query_store_plan AS wp "
                 + "JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = wp.plan_id "
                 + "JOIN top_intervals AS ti ON ti.runtime_stats_interval_id = ws.runtime_stats_interval_id "
                 + "WHERE wp.query_id = @query_id "
-                + "GROUP BY ws.runtime_stats_interval_id, ws.plan_id)";
+                + "UNION ALL "
+                + "SELECT wrs.runtime_stats_interval_id, wrs.plan_id, CONVERT(tinyint, 0) AS has_wait, CONVERT(float, 0.0) AS wait_ms, wrs.count_executions AS executions "
+                + "FROM sys.query_store_plan AS wp "
+                + "JOIN sys.query_store_runtime_stats AS wrs ON wrs.plan_id = wp.plan_id "
+                + "JOIN top_intervals AS ti ON ti.runtime_stats_interval_id = wrs.runtime_stats_interval_id "
+                + "WHERE wp.query_id = @query_id"
+                + ") AS u "
+                + "GROUP BY u.runtime_stats_interval_id, u.plan_id)";
             intervalWaitJoin = "LEFT JOIN wait_int AS wi ON wi.runtime_stats_interval_id = rs.runtime_stats_interval_id AND wi.plan_id = rs.plan_id ";
-            intervalWaitCol = "CASE WHEN MAX(wi.total_wait_ms) IS NULL THEN CONVERT(float, NULL) "
-                + "WHEN SUM(CONVERT(float, rs.count_executions)) > 0 THEN MAX(wi.total_wait_ms) / SUM(CONVERT(float, rs.count_executions)) "
+            intervalWaitCol = "CASE WHEN ISNULL(MAX(wi.has_wait), 0) = 0 THEN CONVERT(float, NULL) "
+                + "WHEN MAX(wi.wait_execs) > 0 THEN MAX(wi.total_wait_ms) / CONVERT(float, MAX(wi.wait_execs)) "
                 + "ELSE 0.0 END";
             intervalMetric = m.IsWaitStats
                 ? (statistic == "avg"
                     ? "ISNULL(" + intervalWaitCol + ", 0.0)"
-                    : "ISNULL(MAX(wi.total_wait_ms), 0.0)")
+                    : "ISNULL(CASE WHEN MAX(wi.has_wait) = 1 THEN MAX(wi.total_wait_ms) ELSE 0.0 END, 0.0)")
                 : "ISNULL(" + RuntimeStatExpr(m, statistic, "rs") + ", 0.0)";
         }
         else
