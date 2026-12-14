@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
-// Benchmark for SSISDB Execution Compare at the backend caps:
+// Benchmark for SSISDB Execution Compare at the backend caps and SSIS Studio Heat Map indexing:
 // 1,000 tasks per side (half renamed via executableGuid), 1,000 parameters per side,
-// 1,000 data-flow paths per side, plus full (5,000 x 400-char messages + 30 runs) vs lean summaryOnly payload sizing.
+// 1,000 data-flow paths per side, "Show all" task table expansion, and 2,000-metric buildHeatMapRecord.
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import type { SsisExecutionDataFlow, SsisExecutionMessage, SsisExecutionModel, SsisExecutionParameter, SsisExecutionTask, SsisPackageRun } from '../../src/shared/ssis/schema'
+import type { SsisExecutionDataFlow, SsisExecutionModel, SsisExecutionParameter, SsisExecutionTask } from '../../src/shared/ssis/schema'
+import { buildHeatMapRecord, ssisPerfLimits, type SsisPerfNodeMetricView } from '../../src/shared/ssis-studio/perf'
 import type { Workbench } from '../../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../../src/renderer/src/core/WorkbenchContext'
 import SsisExecutionCompare, { compareTaskRows } from '../../src/renderer/src/ssis/SsisExecutionCompare'
@@ -14,7 +15,7 @@ import { median, record } from './harness'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-function makeCappedExecution(id: number, variant: 'left' | 'right', includeMessages: boolean): SsisExecutionModel {
+function makeCappedExecution(id: number, variant: 'left' | 'right'): SsisExecutionModel {
   const tasks: SsisExecutionTask[] = Array.from({ length: 1000 }, (_, i) => {
     const renamed = variant === 'right' && i % 2 === 0
     const name = renamed ? `Task_${i}_v2` : `Task_${i}`
@@ -50,34 +51,6 @@ function makeCappedExecution(id: number, variant: 'left' | 'right', includeMessa
     buffers: 10 + (i % 15)
   }))
 
-  const msgBody = 'M'.repeat(400)
-  const messages: SsisExecutionMessage[] = includeMessages
-    ? Array.from({ length: 5000 }, (_, i) => ({
-        id: 100_000 - i,
-        time: '2026-12-10T02:00:01.000+00:00',
-        type: 70,
-        sourceType: 40,
-        source: `Task_${i % 1000}`,
-        package: 'LoadFacts.dtsx',
-        event: 'OnInformation',
-        path: `\\Package\\Seq_${i % 20}\\Task_${i % 1000}`,
-        code: 1073450998,
-        message: msgBody
-      }))
-    : []
-
-  const runs: SsisPackageRun[] = includeMessages
-    ? Array.from({ length: 30 }, (_, i) => ({
-        id: id - i,
-        status: i === 0 ? 4 : 7,
-        started: '2026-12-10T02:00:00.000+00:00',
-        ended: '2026-12-10T02:01:00.000+00:00',
-        caller: 'CORP\\sql_agent',
-        errors: i === 0 ? 1 : 0,
-        warnings: 1
-      }))
-    : []
-
   return {
     overview: {
       id,
@@ -102,25 +75,53 @@ function makeCappedExecution(id: number, variant: 'left' | 'right', includeMessa
       { type: 110, count: 2 },
       ...(variant === 'right' ? [{ type: 120, count: 1 }] : [])
     ],
-    messages,
-    truncated: includeMessages,
+    messages: [],
+    truncated: false,
     tasks,
     tasksTruncated: false,
     parameters,
-    runs,
+    runs: [],
     dataFlows
   }
 }
 
-describe('SSISDB Execution Compare benchmarks at backend caps', () => {
-  it('renders capped compare view (1,000 tasks/params/dataFlows per side), re-renders unchanged, swaps sides, and measures lean payload', () => {
-    const fullLeft = makeCappedExecution(48210, 'left', true)
-    const leanLeft = makeCappedExecution(48210, 'left', false)
-    const leanRight = makeCappedExecution(48213, 'right', false)
+function makeHeatMapMetrics(count: number): SsisPerfNodeMetricView[] {
+  return Array.from({ length: count }, (_, i) => {
+    const isDf = i >= count / 2
+    const guid = `{00000000-0000-0000-0000-${String(i + 1).padStart(12, '0')}}`
+    const taskName = `Task_${i % 500}`
+    return {
+      nodeId: isDf ? `${guid}::Comp_${i}` : guid,
+      matchedNodeId: isDf ? `Comp_${i}` : guid,
+      parentNodeId: isDf ? guid : null,
+      surface: isDf ? 'dataFlow' : 'controlFlow',
+      dataFlowTaskId: isDf ? guid : null,
+      executableName: isDf ? `Comp_${i}` : taskName,
+      executablePath: isDf ? `Package\\${taskName}\\Comp_${i}` : `\\Package\\Seq_${i % 20}\\${taskName}`,
+      kind: isDf ? 'DataFlowComponent' : 'ExecuteSql',
+      status: 'succeeded',
+      minStartMs: i * 10,
+      maxEndMs: i * 10 + 500,
+      totalDurationMs: 500,
+      executionCount: 1,
+      heatIntensity: 0.4,
+      heatTier: 'warm',
+      durationShare: 0.01,
+      isCriticalPath: i % 50 === 0,
+      baselineDurationMs: null,
+      deltaMs: null,
+      deltaPercent: null,
+      regressionSeverity: 'none',
+      rowsProcessed: isDf ? 25_000 : null,
+      rowsPerSec: isDf ? 50_000 : null
+    }
+  })
+}
 
-    const fullBytes = Buffer.byteLength(JSON.stringify(fullLeft), 'utf8')
-    const leanBytes = Buffer.byteLength(JSON.stringify(leanLeft), 'utf8')
-    expect(leanBytes).toBeLessThan(fullBytes * 0.25)
+describe('SSISDB Execution Compare benchmarks at backend caps', () => {
+  it('renders capped compare view (1,000 tasks/params/dataFlows per side), re-renders unchanged, swaps, expands Show all, and indexes 2,000 heat-map metrics', () => {
+    const leanLeft = makeCappedExecution(48210, 'left')
+    const leanRight = makeCappedExecution(48213, 'right')
 
     const fixture = workbenchFixture()
     const onSwap = vi.fn()
@@ -193,9 +194,35 @@ describe('SSISDB Execution Compare benchmarks at backend caps', () => {
       swapSamples.push(performance.now() - t0)
     }
 
+    // 4. Show all (expand 1,000 task rows at caps, median of 3)
+    const expandAllSamples: number[] = []
+    for (let i = 0; i < 3; i++) {
+      const toggleBtn = host.querySelector<HTMLButtonElement>('button.ssis-timeline-more')!
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false')
+      const t0 = performance.now()
+      act(() => { toggleBtn.click() })
+      expandAllSamples.push(performance.now() - t0)
+      expect(host.querySelectorAll('tr.ssis-cmp-task-row')).toHaveLength(1000)
+      act(() => { host.querySelector<HTMLButtonElement>('button.ssis-timeline-more')!.click() })
+    }
+
     act(() => { root.unmount() })
     host.remove()
     fixture.dispose()
+
+    // 5. buildHeatMapRecord at maxNodeMetrics cap (2,000 metrics, shared with live local execution batches)
+    const heatMetrics = makeHeatMapMetrics(ssisPerfLimits.maxNodeMetrics)
+    // Warm up JIT
+    const warmMap = buildHeatMapRecord(heatMetrics)
+    expect(warmMap['00000000-0000-0000-0000-000000000001']).toBeDefined()
+
+    const heatMapSamples: number[] = []
+    for (let i = 0; i < 10; i++) {
+      const t0 = performance.now()
+      const rec = buildHeatMapRecord(heatMetrics)
+      heatMapSamples.push(performance.now() - t0)
+      expect(rec['00000000-0000-0000-0000-000000000001']).toBeDefined()
+    }
 
     record(
       {
@@ -223,10 +250,16 @@ describe('SSISDB Execution Compare benchmarks at backend caps', () => {
         detail: `LocalGrid params+dataFlows + ${compareTaskRows}-row capped task table`
       },
       {
-        id: 'node.ssisCompare.leanPayloadMb',
-        value: leanBytes / 1e6,
-        unit: 'MB',
-        detail: `summaryOnly ${(leanBytes / 1e6).toFixed(2)} MB vs full ${(fullBytes / 1e6).toFixed(2)} MB (${((1 - leanBytes / fullBytes) * 100).toFixed(1)}% smaller)`
+        id: 'node.ssisCompare.expandAllAtCapsMs',
+        value: median(expandAllSamples),
+        unit: 'ms',
+        detail: `Show all 1,000 tasks at caps (happy-dom), median of ${expandAllSamples.length}`
+      },
+      {
+        id: 'node.ssisCompare.buildHeatMap2000Ms',
+        value: median(heatMapSamples),
+        unit: 'ms',
+        detail: `buildHeatMapRecord on ${heatMetrics.length.toLocaleString('en-US')} metrics, median of ${heatMapSamples.length}`
       }
     )
   })

@@ -1,8 +1,12 @@
 import { useEffect, useRef, type KeyboardEvent } from 'react'
+import { pagePath, settingDef } from '../../../shared/settings/catalog'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
+
+const ssisStudioSetting = settingDef('ssisStudio.enabled')
+const ssisStudioSettingPath = ['Tools', 'Options', ...pagePath(ssisStudioSetting.page).map(page => page.title)].join(' › ')
 
 /**
  * Calm Pro dialog shown when "Open in SSIS Studio" cannot find the target SSISDB package
@@ -11,7 +15,7 @@ import { trapFocus } from '../trap-focus'
  * and Heat Map telemetry overlay once the package opens.
  */
 export default function SsisStudioLinkDialog() {
-  const { ssisDbBridge } = useWorkbench()
+  const { ssisDbBridge, commands } = useWorkbench()
   const { prompt, busy } = useServiceSnapshot(ssisDbBridge)
   const dialogRef = useRef<HTMLDivElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
@@ -80,9 +84,26 @@ export default function SsisStudioLinkDialog() {
         </button>
       </div>
       <div className="connection-scroll ssis-modal-body">
-        {reason === 'studio-disabled' ? <p id="ssis-studio-link-desc" className="field-note">
-          SSIS Studio is currently disabled in settings. Enable <strong>Tools › Options › SSIS Studio</strong> to open <code>{target.package}</code> and overlay Execution #{target.executionId} telemetry on the Control Flow and Data Flow canvases.
-        </p> : <>
+        {reason === 'studio-disabled' ? <>
+          <p id="ssis-studio-link-desc" className="field-note">
+            SSIS Studio is currently disabled in settings. Enable <strong>{ssisStudioSettingPath} ({ssisStudioSetting.label})</strong> to open <code>{target.package}</code> and overlay Execution #{target.executionId} telemetry on the Control Flow and Data Flow canvases.
+          </p>
+          <div className="ssis-studio-link-actions">
+            <button
+              type="button"
+              className="ui-button primary"
+              disabled={busy}
+              onClick={() => {
+                returnFocusRef.current = null
+                close()
+                void commands.execute('preferences.options', { setting: 'ssisStudio.enabled' }, 'api')
+              }}
+            >
+              <Icon name="settings-gear" />
+              <span>Open Options…</span>
+            </button>
+          </div>
+        </> : <>
           <p id="ssis-studio-link-desc" className="field-note">
             <strong>{target.package}</strong> (<code>{target.folder}\{target.project}</code>) is not currently open in SSIS Studio.
             Locate its local project or import its <code>.ispac</code> from SSISDB — Varia will automatically navigate to{' '}

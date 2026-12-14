@@ -215,19 +215,22 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
   - **Data Flow Row-Count Deltas:** Compares `catalog.execution_data_statistics` per Data Flow path (`source → destination`)
     in a filterable, copyable `LocalGrid` showing baseline rows, target rows, signed delta, percentage change, and buffer
     counts, with double-click / Enter or toolbar deep-link into SSIS Studio.
-  - **Lean reads & reuse:** Comparison reads use `ssis.execution` with `summaryOnly: true` (skipping `event_messages`,
-    30-run history, and usual-duration medians) and reuse any finished execution already loaded in the document (so
-    **Compare with Previous Succeeded** issues only one lean read).
+  - **Lean reads & reuse:** Comparison reads use `ssis.execution` with `summaryOnly: true` (cutting transfer size by
+    omitting `event_messages`, 30-run history, and usual-duration medians) and reuse any finished execution already
+    loaded in the document (so **Compare with Previous Succeeded** issues only one lean read).
 - **Open in SSIS Studio (`SsisDbStudioBridge`):** Click **Open in SSIS Studio** from any Run Page header, Failure Callout,
   Task Timeline row, or Execution Comparison row. When the matching project and package are open in SSIS Studio, Varia
   switches to SSIS Studio, activates the matching Control Flow or Data Flow tab, selects and centers the target
   executable/task by `executable_guid` / `DTSID` (falling back to normalized path/name), and loads that execution's task
   durations, outcomes, and Data Flow row counts directly into SSIS Studio's **Performance Heat Map & Parallel Container
-  Gantt Timeline** with a calm floating, dismissible `SSISDB #<execution_id>` indicator chip (zero layout shift). When
-  the package's project is not open in SSIS Studio (even if another project has a package with the same name), a
-  non-blocking dialog offers **Open Solution or Project…**, **Open Standalone `.dtsx`…**, **Import from SSISDB or
-  `.ispac`…**, or an explicit confirmation to use a same-name open package from another project, automatically applying
-  the navigation and Heat Map telemetry overlay once opened.
+  Gantt Timeline** with a calm floating, dismissible `SSISDB #<execution_id>` indicator chip over the Control Flow and
+  Data Flow canvases (zero layout shift). Opening Studio from an Execution Comparison (or via the bridge fallback when no
+  full Run Page model is loaded) uses a `summaryOnly` model, so the Heat Map displays task durations, outcomes, and Data
+  Flow row counts without historical `usualMs` ("vs avg") deltas; opening the same execution from its Run Page includes
+  `usualMs` deltas. When the package's project is not open in SSIS Studio (even if another project has a package with the
+  same name), a non-blocking dialog offers **Open Solution or Project…**, **Open Standalone `.dtsx`…**, **Import from
+  SSISDB or `.ispac`…**, or an explicit confirmation to use a same-name open package from another project, automatically
+  applying the navigation and Heat Map telemetry overlay once opened.
 
 ## What the SSIS work builds on
 

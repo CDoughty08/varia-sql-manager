@@ -13,6 +13,7 @@ import { initialSsisStudioSnapshot, type SsisStudioSnapshot } from '../src/rende
 import {
   buildPerfSnapshotFromSsisExecution,
   findControlFlowExecutableMatch,
+  findControlFlowExecutableMatchByCandidates,
   findMatchingStudioPackage,
   findNameOnlyStudioCandidate,
   resolveStudioJumpTarget,
@@ -22,6 +23,8 @@ import {
 } from '../src/renderer/src/ssis-studio/services/ssisdb-bridge'
 import { ssisContribution } from '../src/renderer/src/contributions/ssis'
 import { CommandService } from '../src/renderer/src/core/commands'
+import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
+import { SsisPlacesService } from '../src/renderer/src/ssis/SsisPlacesService'
 import { workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -653,6 +656,38 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
     expect(findControlFlowExecutableMatch(tree, 'Log Step')).toBeUndefined()
     // Missing node returns undefined so callers never select a phantom node ID.
     expect(findControlFlowExecutableMatch(tree, '\\Package\\DoesNotExist')).toBeUndefined()
+
+    // Mismatched DTSID (`{BBBB...}`) falls back through ordered candidates to normalized path and unambiguous name.
+    const localTree: readonly SsisExecutableMatchNode[] = [
+      { id: 'n1', dtsId: '{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}', refId: 'Package\\Load facts', objectName: 'Load facts', executables: [] }
+    ]
+    const jump = resolveStudioJumpTarget(
+      { solutionId: 'sol-1', projectId: 'proj-1', packageId: 'pkg-1', packageName: 'LoadFacts.dtsx', score: 100 },
+      {
+        executionId: 48213,
+        folder: 'Finance',
+        project: 'DailyETL',
+        package: 'LoadFacts.dtsx',
+        taskDtsId: '{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}',
+        taskPath: '\\Package\\Load facts',
+        taskName: 'Load facts',
+        surface: 'controlFlow'
+      }
+    )
+    expect(jump.nodeId).toBe('{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}')
+    expect(jump.nodeCandidates).toEqual([
+      '{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}',
+      '\\Package\\Load facts',
+      'Load facts'
+    ])
+    expect(findControlFlowExecutableMatch(localTree, jump.nodeId!)).toBeUndefined()
+    expect(findControlFlowExecutableMatchByCandidates(localTree, jump.nodeCandidates!)?.id).toBe('n1')
+    // Also falls back to unambiguous name when both DTSID and path differ.
+    expect(findControlFlowExecutableMatchByCandidates(localTree, [
+      '{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}',
+      '\\OtherRoot\\MovedContainer\\Load facts',
+      'Load facts'
+    ])?.id).toBe('n1')
   })
 
   it('M6: ssis.compareExecutions disables on non-execution context menu rows and bails out cleanly without opening QuickPick', async () => {
@@ -732,50 +767,160 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
     expect(perf.warnings.some(w => w.includes('truncated node metrics'))).toBe(true)
   })
 
-  it('populates QuickPick candidates from the selected row package runs when Compare With... runs from the Operations list', async () => {
-    const commands = new CommandService()
-    const quickShow = vi.fn()
+  it('opens QuickPick immediately with busy feedback for Operations list Compare With..., loads runs, surfaces errors, and cancels on close', async () => {
     const docId = 'ops-doc-list'
     const connId = '11111111-1111-1111-1111-111111111111'
-    const fetchPackageRuns = vi.fn(async () => [
-      { id: 48213, status: 4, started: '2026-12-11T02:00:00Z', ended: '2026-12-11T02:00:45Z' },
-      { id: 48210, status: 7, started: '2026-12-10T02:00:00Z', ended: '2026-12-10T02:00:30Z' },
-      { id: 48209, status: 7, started: '2026-12-09T02:00:00Z', ended: '2026-12-09T02:00:28Z' }
-    ])
 
-    const disposable = ssisContribution({
-      commands,
-      explorer: { menuNode: () => undefined, getSnapshot: () => ({ selected: undefined }) } as never,
-      ssisProperties: { get: () => undefined, canRefresh: () => false, canEditReferences: () => false, canRemoveReference: () => false } as never,
-      ssisCatalogProperties: {} as never,
-      ssisExecute: { canExecute: () => false, canStop: () => false, canRefresh: () => false } as never,
-      ssisExplorer: { runningExecutionId: () => undefined } as never,
-      ssisPlaces: { run: () => undefined, package: () => undefined, fetchPackageRuns } as never,
-      operations: {
-        get: (id?: string) => (id === docId ? { id: docId, connectionId: connId } : undefined),
-        place: () => ({ kind: 'list', key: 'list-1' }),
-        executionSelected: () => true,
-        selectedExecution: vi.fn(async () => ({ connectionId: connId, executionId: 48213, folder: 'Finance', project: 'DailyETL', package: 'LoadFacts.dtsx' })),
-        openCompare: vi.fn(),
-        stoppable: () => false,
-        placeRefreshable: () => false,
-        pausable: () => false,
-        canGoBack: () => false,
-        canGoForward: () => false
-      } as never,
-      documents: { getSnapshot: () => ({ activeId: docId }), active: { connectionId: connId }, get: () => undefined, focusActive: vi.fn() } as never,
-      connections: { isLiveSqlServer: () => true, liveSqlServer: () => [{ id: connId }] } as never,
-      settings: { getSnapshot: () => ({ values: { 'queryResults.grid.copyColumnHeaders': true } }) } as never,
-      quickInput: { show: quickShow, setAnswer: vi.fn() } as never
+    const setup = (
+      packageRunsSsis: ReturnType<typeof vi.fn>,
+      cancelSsis = vi.fn(async () => ({ ok: true as const, value: { cancelled: 1 } }))
+    ) => {
+      const commands = new CommandService()
+      const quickInput = new QuickInputService({ capture: () => undefined, restore: () => {} })
+      const ssisPlaces = new SsisPlacesService({
+        api: {
+          executionSsis: vi.fn() as never,
+          packageRunsSsis: packageRunsSsis as never,
+          cancelSsis: cancelSsis as never
+        },
+        newId: () => 'req-compare-runs-1'
+      })
+      const openCompare = vi.fn()
+      const disposable = ssisContribution({
+        commands,
+        explorer: { menuNode: () => undefined, getSnapshot: () => ({ selected: undefined }) } as never,
+        ssisProperties: { get: () => undefined, canRefresh: () => false, canEditReferences: () => false, canRemoveReference: () => false } as never,
+        ssisCatalogProperties: {} as never,
+        ssisExecute: { canExecute: () => false, canStop: () => false, canRefresh: () => false } as never,
+        ssisExplorer: { runningExecutionId: () => undefined } as never,
+        ssisPlaces: ssisPlaces as never,
+        operations: {
+          get: (id?: string) => (id === docId ? { id: docId, connectionId: connId } : undefined),
+          place: () => ({ kind: 'list', key: 'list-1' }),
+          executionSelected: () => true,
+          selectedExecution: vi.fn(async () => ({ connectionId: connId, executionId: 48213, folder: 'Finance', project: 'DailyETL', package: 'LoadFacts.dtsx' })),
+          openCompare,
+          stoppable: () => false,
+          placeRefreshable: () => false,
+          pausable: () => false,
+          canGoBack: () => false,
+          canGoForward: () => false
+        } as never,
+        documents: { getSnapshot: () => ({ activeId: docId }), active: { connectionId: connId }, get: () => undefined, focusActive: vi.fn() } as never,
+        connections: { isLiveSqlServer: () => true, liveSqlServer: () => [{ id: connId }] } as never,
+        settings: { getSnapshot: () => ({ values: { 'queryResults.grid.copyColumnHeaders': true } }) } as never,
+        quickInput: quickInput as never
+      })
+      return {
+        commands,
+        quickInput,
+        openCompare,
+        cancelSsis,
+        cleanup: () => { disposable.dispose(); quickInput.dispose(); ssisPlaces.dispose() }
+      }
+    }
+
+    // 1. Opens immediately in busy/loading state, then populates runs once packageRunsSsis resolves.
+    let resolveRuns!: (value: unknown) => void
+    const pendingRuns = new Promise(resolve => { resolveRuns = resolve })
+    const apiOk = vi.fn(() => pendingRuns)
+    const s1 = setup(apiOk)
+    await s1.commands.run('ssis.compareExecutions', { tabId: docId, target: { kind: 'output' } } as never)
+    expect(s1.quickInput.getSnapshot().visible).toBe(true)
+    expect(s1.quickInput.getSnapshot().loading).toBe(true)
+    expect(s1.quickInput.getSnapshot().busy).toBe(true)
+    expect(apiOk).toHaveBeenCalledWith(expect.objectContaining({ connectionId: connId, folder: 'Finance', project: 'DailyETL', package: 'LoadFacts.dtsx' }))
+
+    resolveRuns({
+      ok: true,
+      value: {
+        elapsedMs: 12,
+        model: {
+          folder: 'Finance',
+          project: 'DailyETL',
+          package: 'LoadFacts.dtsx',
+          truncated: false,
+          now: '2026-12-11T03:00:00Z',
+          runs: [
+            { id: 48213, status: 4, started: '2026-12-11T02:00:00Z', ended: '2026-12-11T02:00:45Z' },
+            { id: 48210, status: 7, started: '2026-12-10T02:00:00Z', ended: '2026-12-10T02:00:30Z' },
+            { id: 48209, status: 7, started: '2026-12-09T02:00:00Z', ended: '2026-12-09T02:00:28Z' }
+          ]
+        }
+      }
+    })
+    await vi.waitFor(() => {
+      expect(s1.quickInput.getSnapshot().loading).toBe(false)
+    })
+    expect(s1.quickInput.getSnapshot().busy).toBe(false)
+    // Excludes the selected target #48213 and offers the remaining candidate runs #48210 and #48209.
+    expect(s1.quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['48210', '48209'])
+    s1.cleanup()
+
+    // 2. Surfaces catalog/IPC errors cleanly instead of silently showing an empty list.
+    const apiErr = vi.fn(async () => ({ ok: false as const, error: 'Catalog offline' }))
+    const s2 = setup(apiErr)
+    await s2.commands.run('ssis.compareExecutions', { tabId: docId, target: { kind: 'output' } } as never)
+    await vi.waitFor(() => {
+      expect(s2.quickInput.getSnapshot().loading).toBe(false)
+    })
+    expect(s2.quickInput.getSnapshot().busy).toBe(false)
+    expect(s2.quickInput.getSnapshot().message?.severity).toBe('error')
+    expect(s2.quickInput.getSnapshot().message?.text).toContain('Catalog offline')
+    s2.cleanup()
+
+    // 3. Closing the picker before the read returns cancels the in-flight SSIS request and ignores the late response.
+    let resolveLate!: (value: unknown) => void
+    const apiSlow = vi.fn(() => new Promise(resolve => { resolveLate = resolve }))
+    const s3 = setup(apiSlow)
+    await s3.commands.run('ssis.compareExecutions', { tabId: docId, target: { kind: 'output' } } as never)
+    expect(s3.quickInput.getSnapshot().visible).toBe(true)
+    s3.quickInput.hide('cancel')
+    expect(s3.cancelSsis).toHaveBeenCalledWith(['req-compare-runs-1'])
+    resolveLate({ ok: true, value: { elapsedMs: 100, model: { runs: [{ id: 48210, status: 7 }] } } })
+    await Promise.resolve()
+    expect(s3.quickInput.getSnapshot().visible).toBe(false)
+    s3.cleanup()
+  })
+
+  it('SsisStudioLinkDialog studio-disabled prompt shows the exact settings catalogue path and opens Options at ssisStudio.enabled', () => {
+    const fixture = workbenchFixture()
+    const execSpy = vi.spyOn(fixture.commands, 'execute').mockResolvedValue(true)
+    ;(fixture.ssisDbBridge as unknown as { publish: (s: unknown) => void }).publish({
+      prompt: {
+        reason: 'studio-disabled',
+        target: {
+          executionId: 48213,
+          folder: 'Finance',
+          project: 'DailyETL',
+          package: 'LoadFacts.dtsx'
+        }
+      },
+      deferredTarget: null,
+      busy: false
     })
 
-    await commands.run('ssis.compareExecutions', { tabId: docId, target: { kind: 'output' } } as never)
-    expect(fetchPackageRuns).toHaveBeenCalledWith(connId, 'Finance', 'DailyETL', 'LoadFacts.dtsx')
-    expect(quickShow).toHaveBeenCalledTimes(1)
-    const shownItems = quickShow.mock.calls[0]?.[0]?.items as readonly { readonly id: string }[]
-    // Excludes the selected target #48213 and offers the remaining candidate runs #48210 and #48209.
-    expect(shownItems.map(item => item.id)).toEqual(['48210', '48209'])
-    disposable.dispose()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(SsisStudioLinkDialog)
+      }))
+    })
+
+    expect(container.textContent).toContain('Tools › Options › SQL Server Integration Services › General (Enable SSIS Studio workspace)')
+    expect(container.textContent).not.toContain('Tools › Options › SSIS Studio')
+    const openOptionsBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Open Options'))!
+    expect(openOptionsBtn).toBeTruthy()
+    act(() => { openOptionsBtn.click() })
+    expect(execSpy).toHaveBeenCalledWith('preferences.options', { setting: 'ssisStudio.enabled' }, 'api')
+    expect(fixture.ssisDbBridge.getSnapshot().prompt).toBeNull()
+
+    act(() => root.unmount())
+    container.remove()
+    fixture.dispose()
   })
 
   it('wires openTimeline navigation, SSISDB overlay chip + dismiss, and Heat Map snapshot state on SsisStudioService', () => {

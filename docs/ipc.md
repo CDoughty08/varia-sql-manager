@@ -621,8 +621,10 @@ the SSIS read pool (program name + " - Integration Services", Initial Catalog th
   parameter values it used (≤ 1,000, never a sensitive value), the package's runs up to this one (≤ 30) and its next run,
   earliest error, and Data Flow row counts (`catalog.execution_data_statistics`, ≤ 1,000). When `summaryOnly: true` (used
   by Execution Compare and SSIS Studio deep links), `types` and `source` are forbidden (rejected by Zod and C# validation)
-  and the batch omits `event_messages`, the 30-run history, `newer`, and usual-duration medians (returning empty `messages`
-  and `runs` with `truncated: false`). A missing (purged) execution is `NOT_FOUND`; the other codes are describe's.
+  and the lean read cuts wire transfer size by omitting the ≤ 5,000 `event_messages` rows, the 30-run history, `newer`,
+  and usual-duration medians (returning empty `messages` and `runs` with `truncated: false`, while still aggregating
+  message counts, earliest error, and live PreExecute/PostExecute status). A missing (purged) execution is `NOT_FOUND`;
+  the other codes are describe's.
 - `ssis.packageRuns { connectionId, requestId, folder, project ≤ 128, package ≤ 260 }` answers `{ model?, elapsedMs, error? }`:
   one package's runs, newest first (≤ 1,000, then `truncated`), each with its error and warning counts; the codes are describe's.
 - **SSIS cancellation** is `varia:ssis-cancel`: an attention, answered `CANCELLED`.

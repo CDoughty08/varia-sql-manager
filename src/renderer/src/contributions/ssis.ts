@@ -321,6 +321,7 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
 
         // Gather known runs and optional pre-selected target execution ID from context.
         let knownRuns: readonly SsisPackageRun[] = []
+        let loadRuns: ((signal: AbortSignal) => Promise<readonly SsisPackageRun[]>) | undefined
         let fixedRightId: number | undefined
         if (args?.ssisExecutionId !== undefined && isExecutionId(args.ssisExecutionId)) {
           fixedRightId = args.ssisExecutionId
@@ -351,7 +352,8 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
               if (maybe && maybe.executionId === fixedRightId) selected = maybe
             }
             if (selected?.folder && selected.project && selected.package && typeof ssisPlaces.fetchPackageRuns === 'function') {
-              knownRuns = await ssisPlaces.fetchPackageRuns(connectionId, selected.folder, selected.project, selected.package)
+              const { folder, project, package: pkg } = selected
+              loadRuns = signal => ssisPlaces.fetchPackageRuns(connectionId, folder, project, pkg, { signal, throwOnError: true })
             }
           }
         }
@@ -377,7 +379,41 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
           excludeId: number | undefined,
           onPicked: (pickedId: number, secondId?: number) => void
         ) => {
-          const baseItems = knownRuns.filter(r => r.id !== excludeId).map(runItem)
+          let loadedItems: readonly QuickPickItem[] = loadRuns ? [] : knownRuns.filter(r => r.id !== excludeId).map(runItem)
+          let loading = Boolean(loadRuns)
+          let latestQuery = ''
+          let pickerOpen = true
+
+          const manualItemsFor = (raw: string): readonly QuickPickItem[] => {
+            const trimmed = raw.trim()
+            const pair = excludeId === undefined ? parsePair(trimmed) : undefined
+            if (pair) {
+              return [{ id: `pair:${pair[0]}:${pair[1]}`, label: `Compare Execution #${pair[0]} vs #${pair[1]}`, description: 'Baseline vs Target', icon: 'git-compare' }]
+            }
+            const parsed = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : NaN
+            if (isExecutionId(parsed) && parsed !== excludeId && !loadedItems.some(item => item.id === String(parsed))) {
+              return [{ id: String(parsed), label: `Execution #${parsed}`, description: 'Enter execution ID directly', icon: 'git-compare' }]
+            }
+            return []
+          }
+
+          const items: readonly QuickPickItem[] | ((signal: AbortSignal) => Promise<readonly QuickPickItem[]>) = loadRuns
+            ? async (signal: AbortSignal) => {
+                try {
+                  const runs = await loadRuns!(signal)
+                  if (signal.aborted || !pickerOpen) return []
+                  knownRuns = runs
+                  loadedItems = runs.filter(r => r.id !== excludeId).map(runItem)
+                  return loadedItems
+                } finally {
+                  loading = false
+                  if (!signal.aborted && pickerOpen && typeof quickInput.setAnswer === 'function') {
+                    quickInput.setAnswer({ items: manualItemsFor(latestQuery), busy: false })
+                  }
+                }
+              }
+            : loadedItems
+
           quickInput.show<QuickPickItem>({
             ariaLabel: title,
             title,
@@ -385,24 +421,13 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
             noun: 'executions',
             sort: 'none',
             matchOnDescription: true,
-            items: baseItems,
+            items,
             onDidChangeValue: raw => {
-              const trimmed = raw.trim()
-              const pair = excludeId === undefined ? parsePair(trimmed) : undefined
-              if (pair) {
-                quickInput.setAnswer({
-                  items: [{ id: `pair:${pair[0]}:${pair[1]}`, label: `Compare Execution #${pair[0]} vs #${pair[1]}`, description: 'Baseline vs Target', icon: 'git-compare' }]
-                })
-                return
-              }
-              const parsed = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : NaN
-              if (isExecutionId(parsed) && parsed !== excludeId && !baseItems.some(item => item.id === String(parsed))) {
-                quickInput.setAnswer({
-                  items: [{ id: String(parsed), label: `Execution #${parsed}`, description: 'Enter execution ID directly', icon: 'git-compare' }]
-                })
-              } else {
-                quickInput.setAnswer({ items: [] })
-              }
+              latestQuery = raw
+              quickInput.setAnswer({ items: manualItemsFor(raw), ...(loading ? { busy: true } : {}) })
+            },
+            onDidHide: () => {
+              pickerOpen = false
             },
             onDidAccept: item => {
               if (item.id.startsWith('pair:')) {
@@ -416,6 +441,10 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
               if (isExecutionId(pickedId)) onPicked(pickedId)
             }
           })
+          // Show busy immediately while package runs are fetched so menu clicks give instant feedback.
+          if (loading && pickerOpen && typeof quickInput.setAnswer === 'function') {
+            quickInput.setAnswer({ items: [], busy: true })
+          }
         }
 
         if (fixedRightId !== undefined) {

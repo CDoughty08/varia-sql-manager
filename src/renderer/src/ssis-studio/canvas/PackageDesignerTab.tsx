@@ -29,7 +29,7 @@ import {
   solutionForPackage,
   solutionForProject
 } from '../services/workspace-collection'
-import { findControlFlowExecutableMatch } from '../services/ssisdb-bridge'
+import { findControlFlowExecutableMatchByCandidates } from '../services/ssisdb-bridge'
 import {
   CONTAINER_HEADER_HEIGHT,
   ControlFlowHistory,
@@ -124,12 +124,14 @@ export interface SsisPackageNavigationRequest {
   readonly seq: number
   readonly subTab: PackageSubTab
   readonly dataFlowTaskId?: string
+  readonly dataFlowTaskCandidates?: readonly string[]
   readonly nodeId?: string
+  readonly nodeCandidates?: readonly string[]
   readonly openEditor?: boolean
   readonly openTimeline?: boolean
 }
 
-/** Floating, dismissible SSISDB telemetry overlay chip rendered over the Control Flow stage (zero layout shift). */
+/** Floating, dismissible SSISDB telemetry overlay chip rendered over Control Flow and Data Flow canvases (zero layout shift). */
 export function SsisDbOverlayChip({
   executionId,
   statusLabel,
@@ -472,8 +474,11 @@ export default function PackageDesignerTab({
     if (navigationRequest.subTab === 'dataFlow') {
       const dfTasks = collectDataFlowTasks(model.executables, model.eventHandlers)
       const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').replace(/^\\+|\\+$/g, '').toLowerCase()
-      const resolvedDfId = (navigationRequest.dataFlowTaskId
-        ? findControlFlowExecutableMatch(dfTasks, navigationRequest.dataFlowTaskId)?.id
+      const dfCandidates = navigationRequest.dataFlowTaskCandidates?.length
+        ? navigationRequest.dataFlowTaskCandidates
+        : (navigationRequest.dataFlowTaskId ? [navigationRequest.dataFlowTaskId] : [])
+      const resolvedDfId = (dfCandidates.length > 0
+        ? findControlFlowExecutableMatchByCandidates(dfTasks, dfCandidates)?.id
         : undefined)
         ?? (navigationRequest.nodeId
           ? dfTasks.find(t => {
@@ -494,8 +499,11 @@ export default function PackageDesignerTab({
           ...(navigationRequest.openEditor ? { openEditor: true } : {})
         }))
       }
-    } else if (navigationRequest.subTab === 'controlFlow' && navigationRequest.nodeId) {
-      const matched = findControlFlowExecutableMatch(model.executables, navigationRequest.nodeId)
+    } else if (navigationRequest.subTab === 'controlFlow' && (navigationRequest.nodeCandidates?.length || navigationRequest.nodeId)) {
+      const cfCandidates = navigationRequest.nodeCandidates?.length
+        ? navigationRequest.nodeCandidates
+        : [navigationRequest.nodeId]
+      const matched = findControlFlowExecutableMatchByCandidates(model.executables, cfCandidates)
       if (matched) {
         const targetNodeId = matched.id
         setSelectedNodes(new Set([targetNodeId]))
@@ -2201,13 +2209,18 @@ export default function PackageDesignerTab({
     ssisStudio.setHeatMapEnabled(packageId, !heatMapEnabled)
   }, [ssisStudio, packageId, heatMapEnabled])
 
-  const handleSelectPerfNode = useCallback((nodeId: string, surface: 'controlFlow' | 'dataFlow', dataFlowTaskId?: string) => {
+  const handleSelectPerfNode = useCallback((
+    nodeId: string,
+    surface: 'controlFlow' | 'dataFlow',
+    dataFlowTaskId?: string,
+    fallbackCandidates?: readonly string[]
+  ) => {
     if (!model) return
-    if (!nodeId.trim()) return
+    if (!nodeId.trim() && !(fallbackCandidates && fallbackCandidates.length > 0)) return
 
     if (surface === 'dataFlow') {
       if (dataFlowTaskId) {
-        const matchedTask = findControlFlowExecutableMatch(model.executables, dataFlowTaskId)
+        const matchedTask = findControlFlowExecutableMatchByCandidates(model.executables, [dataFlowTaskId])
         if (matchedTask) setActiveDataFlowId(matchedTask.id)
       }
       const componentId = nodeId.includes('::') ? nodeId.slice(nodeId.lastIndexOf('::') + 2) : nodeId
@@ -2216,7 +2229,25 @@ export default function PackageDesignerTab({
       return
     }
 
-    const matched = findControlFlowExecutableMatch(model.executables, nodeId)
+    const lowered = nodeId.trim().toLowerCase()
+    const metricFallback = perfSnapshot?.nodeMetrics.find(m =>
+      m.nodeId.toLowerCase() === lowered || m.matchedNodeId?.toLowerCase() === lowered
+    )
+    const spanFallback = perfSnapshot?.spans.find(s =>
+      s.nodeId.toLowerCase() === lowered || s.matchedNodeId?.toLowerCase() === lowered
+    )
+    const matched = findControlFlowExecutableMatchByCandidates(model.executables, [
+      nodeId,
+      ...(fallbackCandidates ?? []),
+      metricFallback?.matchedNodeId,
+      metricFallback?.nodeId,
+      metricFallback?.executablePath,
+      metricFallback?.executableName,
+      spanFallback?.matchedNodeId,
+      spanFallback?.nodeId,
+      spanFallback?.executablePath,
+      spanFallback?.executableName
+    ])
     if (matched) {
       setSubTab('controlFlow')
       setSelectedNodes(new Set([matched.id]))
@@ -2225,7 +2256,7 @@ export default function PackageDesignerTab({
         cfCanvasHandleRef.current?.panToNode(matched.id)
       })
     }
-  }, [model])
+  }, [model, perfSnapshot])
 
   const currentProjectName = ownerProject?.name ?? ''
 
@@ -3509,7 +3540,7 @@ export default function PackageDesignerTab({
       </>}
 
       <div className="ssis-designer-stage">
-        {subTab === 'controlFlow' && perfSnapshot?.source === 'ssisdb' && perfSnapshot.executionId !== undefined && heatMapEnabled && (
+        {(subTab === 'controlFlow' || subTab === 'dataFlow') && perfSnapshot?.source === 'ssisdb' && perfSnapshot.executionId !== undefined && heatMapEnabled && (
           <SsisDbOverlayChip
             executionId={perfSnapshot.executionId}
             statusLabel={perfSnapshot.statusLabel}

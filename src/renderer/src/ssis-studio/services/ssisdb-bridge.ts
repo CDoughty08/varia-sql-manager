@@ -317,6 +317,42 @@ export function findControlFlowExecutableMatch<T extends SsisExecutableMatchNode
   return undefined
 }
 
+/**
+ * Tries ordered executable match candidates (`[dtsId, path, name]`) in priority order, returning the first
+ * Control Flow match. Ensures deep links and timeline clicks fall back cleanly to normalized path/name when a
+ * local `.dtsx` has a different DTSID than SSISDB.
+ */
+export function findControlFlowExecutableMatchByCandidates<T extends SsisExecutableMatchNode>(
+  executables: readonly T[],
+  candidates: readonly (string | undefined | null)[]
+): T | undefined {
+  const seen = new Set<string>()
+  for (const raw of candidates) {
+    const trimmed = raw?.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    const matched = findControlFlowExecutableMatch(executables, trimmed)
+    if (matched) return matched
+  }
+  return undefined
+}
+
+function dedupeCandidates(values: readonly (string | undefined | null)[]): readonly string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of values) {
+    const trimmed = raw?.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(trimmed)
+  }
+  return out
+}
+
 /** Resolves the canvas jump target for a deep link (prioritizing explicit DTSID -> path -> name -> first failed task). */
 export function resolveStudioJumpTarget(
   match: MatchedStudioPackage,
@@ -325,24 +361,27 @@ export function resolveStudioJumpTarget(
   const surface: 'controlFlow' | 'dataFlow' = target.surface
     ?? (target.dataFlowComponent ? 'dataFlow' : 'controlFlow')
 
-  let nodeId: string | undefined
-  let parentTaskId: string | undefined
+  let nodeCandidates: readonly string[] = []
+  let parentTaskCandidates: readonly string[] = []
 
   if (surface === 'dataFlow') {
-    nodeId = target.dataFlowComponent ?? target.taskDtsId ?? target.taskPath ?? target.taskName
-    parentTaskId = target.dataFlowTaskName ?? target.taskPath ?? target.taskName
+    nodeCandidates = dedupeCandidates([target.dataFlowComponent, target.taskDtsId, target.taskPath, target.taskName])
+    parentTaskCandidates = dedupeCandidates([target.dataFlowTaskName, target.taskDtsId, target.taskPath, target.taskName])
   } else {
-    nodeId = target.taskDtsId ?? target.taskPath ?? target.taskName
-    if (!nodeId && target.execution) {
+    nodeCandidates = dedupeCandidates([target.taskDtsId, target.taskPath, target.taskName])
+    if (nodeCandidates.length === 0 && target.execution) {
       const firstFailedTask = target.execution.tasks.find(task => task.failed && task.path.split('\\').filter(Boolean).length > 1)
         ?? target.execution.tasks.find(task => task.failed)
       if (firstFailedTask) {
-        nodeId = firstFailedTask.executableGuid ?? firstFailedTask.path ?? firstFailedTask.name
+        nodeCandidates = dedupeCandidates([firstFailedTask.executableGuid, firstFailedTask.path, firstFailedTask.name])
       } else if (target.execution.firstError?.source) {
-        nodeId = target.execution.firstError.source
+        nodeCandidates = dedupeCandidates([target.execution.firstError.source])
       }
     }
   }
+
+  const nodeId = nodeCandidates[0]
+  const parentTaskId = parentTaskCandidates[0]
 
   return {
     ...(match.solutionId ? { solutionId: match.solutionId } : {}),
@@ -350,7 +389,9 @@ export function resolveStudioJumpTarget(
     packageId: match.packageId,
     surface,
     ...(nodeId ? { nodeId } : {}),
-    ...(parentTaskId ? { parentTaskId } : {})
+    ...(nodeCandidates.length > 0 ? { nodeCandidates } : {}),
+    ...(parentTaskId ? { parentTaskId } : {}),
+    ...(parentTaskCandidates.length > 0 ? { parentTaskCandidates } : {})
   }
 }
 

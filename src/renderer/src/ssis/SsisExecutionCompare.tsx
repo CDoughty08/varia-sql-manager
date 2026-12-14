@@ -536,7 +536,9 @@ function SsisExecutionCompareInner({
         <div className="ssis-cmp-section-title-group">
           <h3 className="ssis-cmp-section-title">Task Duration Deltas</h3>
           <span className="ssis-cmp-section-count">
-            {comparison.tasks.length} tasks · {comparison.regressionTaskCount} slower · {comparison.improvementTaskCount} faster
+            {comparison.tasks.length} tasks
+            {comparison.failedTaskCount > 0 && ` · ${comparison.failedTaskCount} failed`}
+            {` · ${comparison.slowerTaskCount} slower · ${comparison.fasterTaskCount} faster`}
           </span>
         </div>
         <div className="ssis-cmp-section-controls">

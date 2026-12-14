@@ -302,7 +302,9 @@ export function useSsisDocumentSync({
         seq: nav.seq,
         subTab: desiredSubTab,
         ...(target.parentTaskId ? { dataFlowTaskId: target.parentTaskId } : {}),
+        ...(target.parentTaskCandidates?.length ? { dataFlowTaskCandidates: target.parentTaskCandidates } : {}),
         ...(target.nodeId ? { nodeId: target.nodeId } : {}),
+        ...(target.nodeCandidates?.length ? { nodeCandidates: target.nodeCandidates } : {}),
         ...(nav.openEditor ? { openEditor: true } : {}),
         ...(nav.openTimeline ? { openTimeline: true } : {})
       }

@@ -295,51 +295,67 @@ export function PackageRunHistory({ runs, now, packageName, selected, onOpen, on
 
   if (history.bars.length === 0) return null
   const activeCompareMode = canCompare && compareMode
+  const compareReady = compareSelection.length === 2
+  const hasCompareSelection = compareSelection.length > 0
+  const orderedPair = compareReady
+    ? (compareSelection[0]! < compareSelection[1]!
+      ? [compareSelection[0]!, compareSelection[1]!] as const
+      : [compareSelection[1]!, compareSelection[0]!] as const)
+    : undefined
+  const compareHint = compareReady
+    ? ''
+    : compareSelection.length === 1
+      ? `Selected #${compareSelection[0]} · pick 1 more`
+      : compareMode
+        ? 'Pick baseline & target bars'
+        : ''
   return <section className="ssis-history" aria-label="Run history">
     <div className="ssis-history-head">
       <h3 className="ssis-history-title">Run history</h3>
       <span className="ssis-history-sub">The last {count.toLocaleString('en-US')} runs of {packageName}</span>
       <Legend history={history} />
-      {canCompare && <span className="ssis-history-compare-controls">
+      {countControl}
+      {canCompare && <div className="ssis-history-compare-controls" role="toolbar" aria-label="Compare runs">
         <button
           type="button"
-          className={`ssis-tool${compareMode ? ' is-pressed' : ''}`}
+          className={`ssis-tool ssis-history-compare-pick${compareMode ? ' is-pressed' : ''}`}
           aria-pressed={compareMode}
           title="Pick two runs in the chart to compare side-by-side (or Shift+Click any two bars)"
           onClick={() => { setCompareMode(v => !v); if (compareMode) setCompareSelection([]) }}
         >
           <Icon name="git-compare" />{compareMode ? 'Cancel Pick' : 'Select 2 Runs'}
         </button>
-        {compareSelection.length === 2 && (
-          <button
-            type="button"
-            className="ssis-tool ssis-cmp-studio-primary"
-            onClick={() => {
-              const [a, b] = compareSelection
-              const ordered = a < b ? [a, b] : [b, a]
-              onCompare!(ordered[0]!, ordered[1]!)
-            }}
-          >
-            <Icon name="git-compare" />Compare Executions (#{Math.min(compareSelection[0]!, compareSelection[1]!)} vs #{Math.max(compareSelection[0]!, compareSelection[1]!)})
-          </button>
-        )}
-        {(compareMode || compareSelection.length > 0) && compareSelection.length < 2 && (
-          <span className="ssis-history-compare-hint">
-            {compareSelection.length === 0 ? 'Pick baseline & target bars' : `Selected #${compareSelection[0]} · pick 1 more`}
-          </span>
-        )}
-        {compareSelection.length > 0 && (
-          <button
-            type="button"
-            className="ssis-tool"
-            title="Clear comparison selection"
-            onClick={() => { setCompareSelection([]); setCompareMode(false) }}
-          >
-            Clear
-          </button>
-        )}
-      </span>}
-      {countControl}
+        <button
+          type="button"
+          className={`ssis-tool${compareReady ? ' ssis-cmp-studio-primary' : ''}`}
+          disabled={!compareReady}
+          title={orderedPair ? `Compare Execution #${orderedPair[0]} vs #${orderedPair[1]}` : 'Select two runs in the chart (or Shift+Click any two bars) to compare'}
+          onClick={() => {
+            if (!orderedPair) return
+            onCompare!(orderedPair[0], orderedPair[1])
+          }}
+        >
+          <Icon name="git-compare" />
+          {orderedPair ? `Compare Executions (#${orderedPair[0]} vs #${orderedPair[1]})` : 'Compare Executions'}
+        </button>
+        <button
+          type="button"
+          className={`ssis-tool ssis-history-compare-clear${hasCompareSelection ? '' : ' is-hidden'}`}
+          disabled={!hasCompareSelection}
+          tabIndex={hasCompareSelection ? 0 : -1}
+          aria-hidden={!hasCompareSelection}
+          title="Clear comparison selection"
+          onClick={() => { setCompareSelection([]); setCompareMode(false) }}
+        >
+          Clear
+        </button>
+        <span
+          className={`ssis-history-compare-hint${compareHint ? '' : ' is-hidden'}`}
+          aria-hidden={!compareHint}
+        >
+          {compareHint || '\u00A0'}
+        </span>
+      </div>}
     </div>
     <RunHistoryTiles history={history} />
     <RunHistoryChart

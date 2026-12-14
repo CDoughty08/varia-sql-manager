@@ -142,7 +142,10 @@ export interface SsisExecutionComparison {
   readonly tasksTruncated: boolean
   readonly maxTaskDurationMs: number
   readonly regressionTaskCount: number
+  readonly failedTaskCount: number
+  readonly slowerTaskCount: number
   readonly improvementTaskCount: number
+  readonly fasterTaskCount: number
   readonly dataFlows: readonly DataFlowCompareRow[]
   readonly changedDataFlowCount: number
 }
@@ -425,7 +428,10 @@ export function compareExecutionTasks(
   readonly tasksTruncated: boolean
   readonly maxDurationMs: number
   readonly regressionCount: number
+  readonly failedCount: number
+  readonly slowerCount: number
   readonly improvementCount: number
+  readonly fasterCount: number
 } {
   const leftTasks = leftModel.tasks
   const rightTasks = rightModel.tasks
@@ -515,7 +521,10 @@ export function compareExecutionTasks(
 
   let maxDurationMs = 0
   let regressionCount = 0
+  let failedCount = 0
+  let slowerCount = 0
   let improvementCount = 0
+  let fasterCount = 0
 
   const rows: TaskCompareRow[] = pairs.map((pair, idx) => {
     const sample = pair.right ?? pair.left!
@@ -534,18 +543,24 @@ export function compareExecutionTasks(
       ? Math.round((deltaMs / leftMs) * 1000) / 10
       : undefined
 
+    const statusFailed = Boolean(pair.left && pair.right && rightStatus === 'failed' && leftStatus !== 'failed')
+    const statusRecovered = Boolean(pair.left && pair.right && leftStatus === 'failed' && rightStatus === 'succeeded')
+    const durationDir = pair.left && pair.right ? classifyDurationDelta(deltaMs, deltaPercent) : 'unknown'
+
     let classification: TaskDeltaClassification
     if (!pair.left) classification = leftTruncated ? 'unchanged' : 'added'
     else if (!pair.right) classification = rightTruncated ? 'unchanged' : 'removed'
-    else if (rightStatus === 'failed' && leftStatus !== 'failed') classification = 'regression'
-    else if (leftStatus === 'failed' && rightStatus === 'succeeded') classification = 'improvement'
+    else if (statusFailed) classification = 'regression'
+    else if (statusRecovered) classification = 'improvement'
     else {
-      const dir = classifyDurationDelta(deltaMs, deltaPercent)
-      classification = dir === 'regression' ? 'regression' : dir === 'improvement' ? 'improvement' : 'unchanged'
+      classification = durationDir === 'regression' ? 'regression' : durationDir === 'improvement' ? 'improvement' : 'unchanged'
     }
 
     if (classification === 'regression') regressionCount++
     else if (classification === 'improvement') improvementCount++
+    if (statusFailed) failedCount++
+    else if (classification === 'regression') slowerCount++
+    if (!statusFailed && durationDir === 'improvement') fasterCount++
 
     const depth = Math.max(0, sample.path.split('\\').filter(Boolean).length - 1)
     const executableId = pair.right?.executableGuid ?? pair.left?.executableGuid
@@ -583,8 +598,20 @@ export function compareExecutionTasks(
     tasksTruncated: leftTruncated || rightTruncated,
     maxDurationMs,
     regressionCount,
-    improvementCount
+    failedCount,
+    slowerCount,
+    improvementCount,
+    fasterCount
   }
+}
+
+function regressionPriority(row: TaskCompareRow): number {
+  if (row.classification === 'regression' && row.rightStatus === 'failed' && row.leftStatus !== 'failed') return 0
+  if (row.classification === 'regression') return 1
+  if (row.statusChanged) return 2
+  if (row.classification === 'added' || row.classification === 'removed') return 3
+  if (row.classification === 'unchanged') return 4
+  return 5
 }
 
 /** Sorts task delta rows according to the chosen mode without mutating the input array. */
@@ -598,9 +625,13 @@ export function sortTaskCompareRows(rows: readonly TaskCompareRow[], mode: TaskC
       )
     case 'regressionFirst':
       return copy.sort((a, b) => {
-        const aVal = a.deltaMs ?? (a.classification === 'added' ? 1 : -1)
-        const bVal = b.deltaMs ?? (b.classification === 'added' ? 1 : -1)
-        return bVal - aVal || a.name.localeCompare(b.name)
+        const rankDiff = regressionPriority(a) - regressionPriority(b)
+        if (rankDiff !== 0) return rankDiff
+        const aHas = a.deltaMs !== undefined
+        const bHas = b.deltaMs !== undefined
+        if (aHas !== bHas) return aHas ? -1 : 1
+        if (aHas && bHas && b.deltaMs! !== a.deltaMs!) return b.deltaMs! - a.deltaMs!
+        return a.name.localeCompare(b.name) || a.path.localeCompare(b.path)
       })
     case 'name':
       return copy.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path))
@@ -746,7 +777,10 @@ export function compareSsisExecutions(leftModel: SsisExecutionModel, rightModel:
     tasksTruncated,
     maxDurationMs: maxTaskDurationMs,
     regressionCount: regressionTaskCount,
-    improvementCount: improvementTaskCount
+    failedCount: failedTaskCount,
+    slowerCount: slowerTaskCount,
+    improvementCount: improvementTaskCount,
+    fasterCount: fasterTaskCount
   } = compareExecutionTasks(leftModel, rightModel)
   const dataFlows = compareExecutionDataFlows(leftModel.dataFlows, rightModel.dataFlows)
 
@@ -761,7 +795,10 @@ export function compareSsisExecutions(leftModel: SsisExecutionModel, rightModel:
     tasksTruncated,
     maxTaskDurationMs,
     regressionTaskCount,
+    failedTaskCount,
+    slowerTaskCount,
     improvementTaskCount,
+    fasterTaskCount,
     dataFlows,
     changedDataFlowCount: dataFlows.filter(f => f.status !== 'unchanged').length
   }
@@ -844,7 +881,9 @@ export function formatComparisonSummaryMarkdown(comparison: SsisExecutionCompari
     lines.push('')
   }
 
-  const topTasks = sortTaskCompareRows(tasks, 'absDelta').slice(0, 15)
+  const statusChangedTasks = sortTaskCompareRows(tasks.filter(t => t.statusChanged), 'regressionFirst')
+  const remainingTasks = sortTaskCompareRows(tasks.filter(t => !t.statusChanged), 'absDelta')
+  const topTasks = [...statusChangedTasks, ...remainingTasks.slice(0, Math.max(0, 15 - statusChangedTasks.length))]
   if (topTasks.length > 0) {
     lines.push(`## Top Task Duration Deltas (${tasks.length} total)`)
     lines.push('| Task | Baseline | Target | Delta | Status |')

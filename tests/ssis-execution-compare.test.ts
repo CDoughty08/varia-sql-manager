@@ -360,6 +360,96 @@ describe('SSISDB execution compare engine', () => {
     expect(result.improvementTaskCount).toBe(1)
   })
 
+  it('ranks failed-but-faster regressions first, counts failures separately from slower tasks, and keeps status changes in Markdown top list', () => {
+    // Repro: Extract failed early (60s -> 2s, -58s); Stage (+90ms) and Notify (+60ms) stayed within jitter.
+    const left = makeExecution({
+      id: 601,
+      status: 7,
+      tasks: [
+        { path: '\\Package\\Extract', name: 'Extract', durationMs: 60_000, runs: 1, failed: false },
+        { path: '\\Package\\Stage', name: 'Stage', durationMs: 1_000, runs: 1, failed: false },
+        { path: '\\Package\\Notify', name: 'Notify', durationMs: 200, runs: 1, failed: false }
+      ]
+    })
+    const right = makeExecution({
+      id: 602,
+      status: 4,
+      tasks: [
+        { path: '\\Package\\Extract', name: 'Extract', durationMs: 2_000, runs: 1, failed: true },
+        { path: '\\Package\\Stage', name: 'Stage', durationMs: 1_090, runs: 1, failed: false },
+        { path: '\\Package\\Notify', name: 'Notify', durationMs: 260, runs: 1, failed: false }
+      ]
+    })
+
+    const comparison = compareSsisExecutions(left, right)
+    expect(comparison.regressionTaskCount).toBe(1)
+    expect(comparison.failedTaskCount).toBe(1)
+    expect(comparison.slowerTaskCount).toBe(0)
+    expect(comparison.fasterTaskCount).toBe(0)
+
+    const sorted = sortTaskCompareRows(comparison.tasks, 'regressionFirst')
+    expect(sorted.map(row => row.name)).toEqual(['Extract', 'Stage', 'Notify'])
+
+    // Rendered header counts the failure separately and never labels a 58 s faster failed task as "1 slower".
+    const fixture = workbenchFixture()
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(SsisExecutionCompare, { leftModel: left, rightModel: right })
+      }))
+    })
+    const taskCountText = host.querySelector('section[aria-label="Task duration deltas"] .ssis-cmp-section-count')?.textContent ?? ''
+    expect(taskCountText).toContain('1 failed')
+    expect(taskCountText).toContain('0 slower')
+    expect(taskCountText).toContain('0 faster')
+    expect(taskCountText).not.toContain('1 slower')
+    act(() => { root.unmount() })
+    host.remove()
+    fixture.dispose()
+
+    // With 30 slower tasks (+5 s each) and 1 failed-but-faster task (-200 ms), Extract MUST sort #1 in regressionFirst
+    // and MUST remain in the Markdown summary top list instead of being dropped past slot 15.
+    const manyLeft = makeExecution({
+      id: 603,
+      status: 7,
+      tasks: [
+        { path: '\\Package\\Extract', name: 'Extract', durationMs: 1_000, runs: 1, failed: false },
+        ...Array.from({ length: 30 }, (_, i) => ({
+          path: `\\Package\\Slow_${i}`,
+          name: `Slow_${i}`,
+          durationMs: 10_000,
+          runs: 1,
+          failed: false
+        }))
+      ]
+    })
+    const manyRight = makeExecution({
+      id: 604,
+      status: 4,
+      tasks: [
+        { path: '\\Package\\Extract', name: 'Extract', durationMs: 800, runs: 1, failed: true },
+        ...Array.from({ length: 30 }, (_, i) => ({
+          path: `\\Package\\Slow_${i}`,
+          name: `Slow_${i}`,
+          durationMs: 15_000 + i * 100,
+          runs: 1,
+          failed: false
+        }))
+      ]
+    })
+    const manyComparison = compareSsisExecutions(manyLeft, manyRight)
+    expect(manyComparison.failedTaskCount).toBe(1)
+    expect(manyComparison.slowerTaskCount).toBe(30)
+    expect(sortTaskCompareRows(manyComparison.tasks, 'regressionFirst')[0]?.name).toBe('Extract')
+
+    const md = formatComparisonSummaryMarkdown(manyComparison)
+    expect(md).toContain('| Extract |')
+    expect(md).toContain('succeeded -> failed')
+  })
+
   it('propagates tasksTruncated and avoids phantom added/removed classifications when capped 1,000-task lists are offset', () => {
     const makeTask = (i: number): SsisExecutionTask => ({
       path: `\\Package\\Task_${i}`,
@@ -1050,7 +1140,7 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     expect(tooltip?.textContent).toContain('Click or press Enter to open this run.')
     expect(tooltip?.textContent).not.toContain('Shift+Click')
 
-    // 2. PackageRunHistory mode: Shift+Click selects a bar with aria-pressed + slot label, shows hint + Clear, and prunes if run disappears.
+    // 2. PackageRunHistory mode: controls stay mounted with stable DOM structure across 0 / 1 / 2 picks (zero layout shift).
     const c2 = document.createElement('div')
     document.body.appendChild(c2)
     const r2 = createRoot(c2)
@@ -1065,12 +1155,29 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
         countControl: null
       }))
     })
+    const controlsBar = c2.querySelector<HTMLElement>('.ssis-history-compare-controls')!
+    expect(controlsBar).toBeTruthy()
+    const [pickBtn0, compareBtn0, clearBtn0] = [...controlsBar.querySelectorAll<HTMLButtonElement>('button')]
+    const hintEl0 = controlsBar.querySelector<HTMLElement>('.ssis-history-compare-hint')!
+    expect(pickBtn0?.textContent).toContain('Select 2 Runs')
+    expect(compareBtn0?.textContent).toContain('Compare Executions')
+    expect(compareBtn0?.disabled).toBe(true)
+    expect(clearBtn0?.disabled).toBe(true)
+    expect(clearBtn0?.classList.contains('is-hidden')).toBe(true)
+    expect(hintEl0.classList.contains('is-hidden')).toBe(true)
+
     const bar901 = c2.querySelector<HTMLButtonElement>('.ssis-history-bar[data-run="901"]')!
     act(() => { bar901.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })) })
     expect(bar901.getAttribute('aria-pressed')).toBe('true')
     expect(bar901.getAttribute('aria-label')).toContain('selected as baseline for comparison')
-    expect(c2.textContent).toContain('Selected #901')
-    expect([...c2.querySelectorAll('button')].some(b => b.textContent === 'Clear')).toBe(true)
+    // Same DOM nodes remain mounted at 1 pick (no conditional mount/unmount shifting the chart).
+    expect([...controlsBar.querySelectorAll('button')]).toEqual([pickBtn0, compareBtn0, clearBtn0])
+    expect(controlsBar.querySelector('.ssis-history-compare-hint')).toBe(hintEl0)
+    expect(compareBtn0!.disabled).toBe(true)
+    expect(clearBtn0!.disabled).toBe(false)
+    expect(clearBtn0!.classList.contains('is-hidden')).toBe(false)
+    expect(hintEl0.classList.contains('is-hidden')).toBe(false)
+    expect(hintEl0.textContent).toContain('Selected #901')
 
     // Rerender with run 901 removed -> selection is pruned cleanly.
     act(() => {
@@ -1083,6 +1190,7 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
       }))
     })
     expect(c2.textContent).not.toContain('Selected #901')
+    expect(clearBtn0!.disabled).toBe(true)
 
     // L1: Selecting newest-first (#903 then #902) still labels #902 as baseline (left) and #903 as target (right).
     const bar903 = c2.querySelector<HTMLButtonElement>('.ssis-history-bar[data-run="903"]')!
@@ -1093,6 +1201,12 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     expect(bar902.getAttribute('aria-label')).toContain('selected as baseline for comparison')
     expect(bar903.getAttribute('data-compare-selected')).toBe('right')
     expect(bar903.getAttribute('aria-label')).toContain('selected as target for comparison')
+    // Same DOM nodes remain mounted at 2 picks and Compare Executions becomes enabled.
+    expect([...controlsBar.querySelectorAll('button')]).toEqual([pickBtn0, compareBtn0, clearBtn0])
+    expect(compareBtn0!.disabled).toBe(false)
+    expect(compareBtn0!.textContent).toContain('Compare Executions (#902 vs #903)')
+    expect(clearBtn0!.disabled).toBe(false)
+    expect(hintEl0.classList.contains('is-hidden')).toBe(true)
 
     // M5 / L1: When connection drops (onCompare becomes undefined), compareMode & selection reset cleanly.
     act(() => {

@@ -122,14 +122,39 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
     return undefined
   }
 
-  /** Fetches a package's recent runs for one-shot candidate pickers (e.g. Operations list "Compare With…"). Never throws. */
-  async fetchPackageRuns(connectionId: string, folder: string, project: string, pkg: string): Promise<readonly SsisPackageRun[]> {
-    if (this.disposed) return []
+  /**
+   * Fetches a package's recent runs for one-shot candidate pickers (e.g. Operations list "Compare With…").
+   * Cancels the backend read if `signal` aborts; surfaces errors when `throwOnError` is true.
+   */
+  async fetchPackageRuns(
+    connectionId: string,
+    folder: string,
+    project: string,
+    pkg: string,
+    options?: { readonly signal?: AbortSignal; readonly throwOnError?: boolean }
+  ): Promise<readonly SsisPackageRun[]> {
+    if (this.disposed || options?.signal?.aborted) return []
+    const requestId = this.newId()
+    const onAbort = () => { this.cancel([requestId]) }
+    options?.signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      const res = await this.options.api.packageRunsSsis({ connectionId, requestId: this.newId(), folder, project, package: pkg })
-      return res.ok && res.value.model ? res.value.model.runs : []
-    } catch {
+      const res = await this.options.api.packageRunsSsis({ connectionId, requestId, folder, project, package: pkg })
+      if (this.disposed || options?.signal?.aborted) return []
+      if (!res.ok) {
+        if (options?.throwOnError) throw new Error(res.error || 'Could not read package runs.')
+        return []
+      }
+      if (res.value.error) {
+        if (options?.throwOnError) throw new Error(res.value.error.message || 'Could not read package runs.')
+        return []
+      }
+      return res.value.model ? res.value.model.runs : []
+    } catch (failure) {
+      if (options?.signal?.aborted) return []
+      if (options?.throwOnError) throw failure instanceof Error ? failure : new Error('Could not read package runs.')
       return []
+    } finally {
+      options?.signal?.removeEventListener('abort', onAbort)
     }
   }
 
