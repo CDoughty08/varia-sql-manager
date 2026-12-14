@@ -970,6 +970,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     indexState: objectSearch,
     notify: toast => { notifications.notify(toast) },
     refreshIntelliSense: documentId => commands.execute('edit.refreshIntelliSense', { tabId: documentId }, 'api'),
+    refreshShortcut: () => keybindings.lookup('edit.refreshIntelliSense')?.text,
     rulerColumn: () => editorOptions.getSnapshot().rulerColumn
   })
   // explorer.index.changed: evictions un-record hydrate targets; attaches clear lookup caches & re-run cold SQL diagnostics; invalidations clear and rebuild.

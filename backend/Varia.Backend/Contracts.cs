@@ -23,7 +23,8 @@ internal sealed record AdvancedConnectionOptions(
 /// nonsecret authenticated-account evidence (SQL/Windows SID or Entra tenant/object GUIDs), at most 256 characters.
 /// ProviderId is the connection's engine (Providers).</summary>
 internal sealed record ConnectionInfo(string Id, string Server, string Database, string ServerVersion, string? DisplayName = null, string? Color = null, int CommandTimeout = 0,
-    string? ProductVersion = null, string? Login = null, int? EngineEdition = null, bool? Linux = null, string? PrincipalId = null, long BindingRevision = 0, string ProviderId = Providers.SqlServer);
+    string? ProductVersion = null, string? Login = null, int? EngineEdition = null, bool? Linux = null, string? PrincipalId = null, long BindingRevision = 0, string ProviderId = Providers.SqlServer,
+    string? DefaultSchema = null);
 /// <summary>connections.identity: the Kerberos principal integrated authentication would use off Windows, when the default
 /// credential cache holds a ticket (at most 256 characters). Windows, and Linux or macOS without a ticket, answer none.</summary>
 internal sealed record IntegratedIdentity(string? Principal);
@@ -905,7 +906,7 @@ internal sealed record LanguageLookupItem(string Name, string Kind, string? Subt
     bool? Recent = null, bool? Indexing = null, string? Project = null, string? Dataset = null);
 /// <summary>An object's facts: Detailed is false until the index has read its details (columns, size, layout).</summary>
 internal sealed record LanguageLookupObject(string Name, string Kind, string? Subtype, bool Detailed, long? Rows = null, long? Bytes = null, string? Partitioning = null,
-    string? Clustering = null, string? Signature = null, BigQueryShardsDto? Shards = null, bool? ColumnsCut = null, DateTime? Modified = null, string? Description = null);
+    string? Clustering = null, string? Signature = null, BigQueryShardsDto? Shards = null, bool? ColumnsCut = null, DateTime? Modified = null, string? Description = null, bool? Ambiguous = null);
 /// <summary>language.hydrate: free on-demand REST tables.get / routines.get hydration of referenced BigQuery objects into the in-memory index under the shared memory budget.</summary>
 internal sealed record LanguageHydrateTarget(string Project, string Dataset, string Name, string? Kind = null, bool? AllowExternal = null);
 internal sealed record LanguageHydrateArgs(string ConnectionId, List<LanguageHydrateTarget> Targets);
@@ -951,7 +952,8 @@ internal sealed record ResolveStatementArgs(
     string? Dialect = null,
     string? ConnectionId = null,
     bool IncludeBatchSetPreamble = true,
-    string? RequestId = null);
+    string? RequestId = null,
+    string? Mode = null);
 internal sealed record ResolveStatementResult(
     string Dialect,
     bool Found,

@@ -24,6 +24,7 @@ static class StatementScopeChecks
         await AdversarialRegressionChecksAsync(check);
         await StatefulPrimaryStatementChecksAsync(check);
         await ScalingAndCancellationChecksAsync(check);
+        await FormatModeChecksAsync(check);
         await RpcDispatchAndValidationAsync(check);
     }
 
@@ -932,6 +933,69 @@ static class StatementScopeChecks
         try { await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs("SELECT 1;", Line: 1, Column: 1, Dialect: Providers.BigQuery), cancelledCts.Token); }
         catch (OperationCanceledException) { bqCancelled = true; }
         check(bqCancelled, "perf cancel: BigQuery ResolveAsync honors CancellationToken");
+    }
+
+    private static async Task FormatModeChecksAsync(Action<bool, string> check)
+    {
+        // PR #1001 Must Fix #5: mode="format" resolves PrimaryRange despite execution-purity hazards (impure DECLARE,
+        // table-variable DML, @@ROWCOUNT) and returns Found=false (never FallbackToBatch) on syntax errors.
+        var impureDeclareSql = string.Join("\n",
+        [
+            "DECLARE @x INT = (SELECT COUNT(*) FROM dbo.Orders);",
+            "SELECT @x, a FROM dbo.Orders o;",
+            "SELECT 2;"
+        ]);
+        var execImpure = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(impureDeclareSql, Line: 2, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        var fmtImpure = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(impureDeclareSql, Line: 2, Column: 8, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(!execImpure.Found && fmtImpure.Found && fmtImpure.PrimaryRange is { StartLine: 2, EndLine: 2 } && fmtImpure.PreambleRanges.Count == 0,
+            $"PR1001 MF5 tsql format mode: impure DECLARE resolves line 2 cleanly (execFound={execImpure.Found}, fmtFound={fmtImpure.Found}, range={fmtImpure.PrimaryRange})");
+
+        var tableVarDmlSql = string.Join("\n",
+        [
+            "DECLARE @t TABLE (Id INT);",
+            "INSERT INTO @t VALUES (1);",
+            "SELECT * FROM @t;",
+            "SELECT 99;"
+        ]);
+        var fmtTableVar = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(tableVarDmlSql, Line: 3, Column: 5, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(fmtTableVar.Found && fmtTableVar.PrimaryRange is { StartLine: 3, EndLine: 3 } && !fmtTableVar.FallbackToBatch,
+            $"PR1001 MF5 tsql format mode: table-variable DML resolves line 3 cleanly (range={fmtTableVar.PrimaryRange})");
+
+        var rowcountSql = "UPDATE dbo.T SET x = 1;\nSELECT @@ROWCOUNT;\nSELECT 2;";
+        var fmtRowcount = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(rowcountSql, Line: 2, Column: 5, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(fmtRowcount.Found && fmtRowcount.PrimaryRange is { StartLine: 2, EndLine: 2 },
+            $"PR1001 MF5 tsql format mode: @@ROWCOUNT resolves line 2 cleanly (range={fmtRowcount.PrimaryRange})");
+
+        var tsqlSyntaxErr = "SELECT FROM WHERE;\nSELECT 2;";
+        var fmtTsqlErr = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(tsqlSyntaxErr, Line: 1, Column: 5, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(!fmtTsqlErr.Found && !fmtTsqlErr.FallbackToBatch,
+            "PR1001 MF5 tsql format mode: syntax error returns Found=false and never FallbackToBatch");
+
+        // BigQuery format mode: impure DECLARE / SET resolves target statement cleanly, and syntax error returns Found=false
+        var bqImpureSql = string.Join("\n",
+        [
+            "DECLARE keep DATE DEFAULT DATE '9999-12-31';",
+            "SET keep = (SELECT MIN(d) FROM ds.archive);",
+            "SELECT id FROM ds.orders o WHERE d < keep;",
+            "SELECT 2;"
+        ]);
+        var execBqImpure = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(bqImpureSql, Line: 3, Column: 8, Dialect: Providers.BigQuery), CancellationToken.None);
+        var fmtBqImpure = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(bqImpureSql, Line: 3, Column: 8, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+        check(!execBqImpure.Found && fmtBqImpure.Found && fmtBqImpure.PrimaryRange is { StartLine: 3, EndLine: 3 } && fmtBqImpure.PreambleRanges.Count == 0,
+            $"PR1001 MF5 bq format mode: impure SET resolves line 3 cleanly (execFound={execBqImpure.Found}, fmtFound={fmtBqImpure.Found}, range={fmtBqImpure.PrimaryRange})");
+
+        var bqUnclosed = "SELECT 'unterminated";
+        var fmtBqErr = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(bqUnclosed, Line: 1, Column: 5, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+        check(!fmtBqErr.Found && !fmtBqErr.FallbackToBatch,
+            "PR1001 MF5 bq format mode: lexical/syntax error returns Found=false and never FallbackToBatch");
     }
 
     private static async Task RpcDispatchAndValidationAsync(Action<bool, string> check)

@@ -254,10 +254,10 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         var qualifyPrefixes = new Dictionary<int, string>();
         var aliasAsInsertBefore = new Dictionary<int, (string Rule, string AsText)>();
         var aliasAsOmitTokens = new Dictionary<int, string>();
-        var needsAstInPlaceEdits =
-            (ctx.CanRewrite("qualifyColumns") && ctx.Options.QualifyColumns == "qualify")
-            || (ctx.CanNormalize("colAliasAs") && ctx.Options.ColAliasAs != "preserve")
-            || (ctx.CanNormalize("tableAliasAs") && ctx.Options.TableAliasAs != "preserve");
+        var needsAstInPlaceEdits = ctx.PrintConfig.IsCompleteStatementRange
+            && ((ctx.CanRewrite("qualifyColumns") && ctx.Options.QualifyColumns == "qualify")
+                || (ctx.CanNormalize("colAliasAs") && ctx.Options.ColAliasAs != "preserve")
+                || (ctx.CanNormalize("tableAliasAs") && ctx.Options.TableAliasAs != "preserve"));
         if (needsAstInPlaceEdits)
         {
             CollectLayoutOffAstEdits(ctx, script, qualifyPrefixes, aliasAsInsertBefore, aliasAsOmitTokens);
@@ -333,8 +333,9 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             {
                 ctx.RecordEdit("normalize", omitRule, tok.Text, null);
                 // H1/H2: When horizontal whitespace precedes `AS`, drop the entire immediately-following horizontal
-                // whitespace run (so `a   AS   x` -> `a   x` cleanly); otherwise drop 1 space. Pass the full remaining
-                // trivia list to EmitTriviaLayoutOff so block-comment-before-newline conversion stays idempotent.
+                // whitespace run (so `a   AS   x` -> `a   x` cleanly); otherwise drop 1 space. If the next remaining
+                // trivia is a NewLine (e.g. `FROM ds.orders AS\n o`), also trim the preceding horizontal spaces from
+                // `sb` so omitting `AS` never leaves trailing whitespace before a line break.
                 var hasPrecedingSpace = sb.Length > 0 && sb[^1] is ' ' or '\t';
                 var remainingTrivia = new List<GoogleSqlTrivia>(tok.TrailingTrivia.Count);
                 var trimmingLeadingWs = true;
@@ -351,6 +352,22 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     }
                     trimmingLeadingWs = false;
                     remainingTrivia.Add(tr);
+                }
+                var followedByNewLine = remainingTrivia.Count > 0 && remainingTrivia[0].Kind == GoogleSqlTriviaKind.NewLine;
+                if (!followedByNewLine && remainingTrivia.Count == 0 && idx + 1 < allTokens.Count)
+                {
+                    var nextLead = allTokens[idx + 1].LeadingTrivia;
+                    for (var l = 0; l < nextLead.Count; l++)
+                    {
+                        if (nextLead[l].Kind == GoogleSqlTriviaKind.Whitespace) continue;
+                        followedByNewLine = nextLead[l].Kind == GoogleSqlTriviaKind.NewLine;
+                        break;
+                    }
+                }
+                if (hasPrecedingSpace && followedByNewLine)
+                {
+                    while (sb.Length > 0 && sb[^1] is ' ' or '\t')
+                        sb.Length--;
                 }
                 EmitTriviaLayoutOff(ctx, remainingTrivia, sb, isTrailing: true, isLastBeforeEof: isLastBeforeEof, isEofLeading: false);
                 continue;
@@ -609,6 +626,9 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         case GoogleSqlDeleteStatement deleteStmt:
                             RecordAliasEdit(deleteStmt.Alias, tblAsMode, "tableAliasAs");
                             break;
+                        case GoogleSqlWithOffsetClause withOffset:
+                            RecordAliasEdit(withOffset.Alias, tblAsMode, "tableAliasAs");
+                            break;
                     }
                 }
 
@@ -637,6 +657,23 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     {
                         // Matches BqExpressionFormatter: table qualifier or struct root on LHS of `a.b` is never bare-qualified.
                         stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, mem.Target, activeScope, AllowQualify: false));
+                        continue;
+                    }
+                    else if (node is GoogleSqlFunctionCallExpression fnCall)
+                    {
+                        if (fnCall.OverClause is not null)
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, fnCall.OverClause, activeScope, item.AllowQualify));
+                        if (fnCall.InCallLimit is not null)
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, fnCall.InCallLimit, activeScope, item.AllowQualify));
+                        if (fnCall.InCallOrderBy is not null)
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, fnCall.InCallOrderBy, activeScope, item.AllowQualify));
+                        if (fnCall.HavingExtreme is not null)
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, fnCall.HavingExtreme, activeScope, item.AllowQualify));
+                        for (var a = fnCall.Arguments.Count - 1; a >= 0; a--)
+                        {
+                            var argAllow = item.AllowQualify && !BqRewriteRules.IsNonColumnFunctionArgument(fnCall, a);
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, fnCall.Arguments[a], activeScope, argAllow));
+                        }
                         continue;
                     }
                     else if (node is GoogleSqlTypeNode or GoogleSqlAliasClause or GoogleSqlTableReference)
@@ -1145,5 +1182,81 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             }
         }
         return qualifiers;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <c>[startOffset, endOffset)</c> in <paramref name="fullSql"/>
+    /// aligns cleanly with one or more complete GoogleSQL statements (ignoring surrounding whitespace/comments
+    /// and optional trailing semicolons). Sub-statement ranges (e.g. ending before a table alias or WHERE clause)
+    /// return <see langword="false"/> so Layout-OFF AST in-place rewrites never see a truncated FROM clause.
+    /// </summary>
+    internal static bool IsCompleteStatementRange(
+        string fullSql,
+        int startOffset,
+        int endOffset,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var fullTokens = SqlFormatLexer.Tokenize(fullSql, SqlFormatDialect.BigQuery, cancellationToken);
+        var codeStart = -1;
+        var codeEnd = -1;
+        for (var i = 0; i < fullTokens.Count; i++)
+        {
+            var t = fullTokens[i];
+            if (t.Start + t.Length <= startOffset) continue;
+            if (t.Start >= endOffset) break;
+            if (t.IsTrivia || t.IsComment) continue;
+            if (codeStart < 0) codeStart = t.Start;
+            codeEnd = t.Start + t.Length;
+        }
+        if (codeStart < 0 || codeEnd <= codeStart)
+            return true;
+
+        var script = GoogleSqlParser.Parse(
+            fullSql,
+            new GoogleSqlParserOptions(MaxInputLength: Math.Max(GoogleSqlParser.DefaultMaxInputLength, fullSql.Length)));
+
+        // Collect all statement code boundaries (top-level and nested inside scripting blocks like BEGIN...END / IF / WHILE).
+        var validStarts = new HashSet<int>();
+        var validEnds = new HashSet<int>();
+        var buf = new List<object>(16);
+        var stack = new Stack<GoogleSqlNode>();
+        for (var i = script.Statements.Count - 1; i >= 0; i--)
+            stack.Push(script.Statements[i]);
+
+        while (stack.Count > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var node = stack.Pop();
+            if (node is GoogleSqlStatementNode stmt and not GoogleSqlUnparsedStatement)
+            {
+                GoogleSqlToken? firstTok = null;
+                GoogleSqlToken? lastTok = null;
+                GoogleSqlToken? prevBeforeSemi = null;
+                foreach (var tok in stmt.DescendantTokens())
+                {
+                    if (tok.Kind == GoogleSqlTokenKind.EndOfFile) continue;
+                    firstTok ??= tok;
+                    if (lastTok is not null) prevBeforeSemi = lastTok;
+                    lastTok = tok;
+                }
+                if (firstTok is not null && lastTok is not null)
+                {
+                    validStarts.Add(firstTok.Start);
+                    validEnds.Add(lastTok.End);
+                    if (lastTok.Kind == GoogleSqlTokenKind.Semicolon && prevBeforeSemi is not null)
+                        validEnds.Add(prevBeforeSemi.End);
+                }
+            }
+            buf.Clear();
+            node.CollectChildren(buf);
+            for (var i = buf.Count - 1; i >= 0; i--)
+            {
+                if (buf[i] is GoogleSqlNode child)
+                    stack.Push(child);
+            }
+        }
+
+        return validStarts.Contains(codeStart) && validEnds.Contains(codeEnd);
     }
 }

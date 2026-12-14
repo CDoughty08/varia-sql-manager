@@ -280,7 +280,7 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...graphic(['resultsGrid.truncationForeground', 'resultsGrid.splitterBackground'], panel),
   ...graphic(['statusBar.onlineIndicator', 'statusBar.idleIndicator'], statusBar, ...statusBarStates),
   // A bookmark is the only sign of itself in the indicator margin, and overview ruler marks show matching selections.
-  ...graphic(['editorBookmark.foreground', 'editorOverviewRuler.selectionHighlightForeground'], editor),
+  ...graphic(['editorBookmark.foreground', 'editorLightBulb.foreground', 'editorOverviewRuler.selectionHighlightForeground'], editor),
   ...graphic(['button.background'], widget),
   // Resting control outlines (Approach B: calm ≥ 1.5:1 at rest; focusBorder and hover borders carry ≥ 3:1) on every surface
   // the controls sit on: fields and dialogs; the toolbar's server and database lists; Cancel on the Output toolbar; Object

@@ -20,14 +20,99 @@ internal sealed partial class SqlService
     // Keyed weakly by immutable ObjectTable snapshot so evicted/reloaded indexes remain immediately GC-eligible.
     private readonly ConditionalWeakTable<ObjectTable, CachedFormatCatalog> formatCatalogCache = new();
 
-    private sealed record CachedBqDatasetTables(
+    internal sealed record CachedBqDatasetTables(
         bool HasChildren,
         IReadOnlyList<SqlFormatCatalogTable> QualifiedTables,
         IReadOnlyList<SqlFormatCatalogTable> BillingTables,
         int TotalColumns,
         bool AnyPartial);
 
-    private readonly ConditionalWeakTable<ObjectTable, CachedBqDatasetTables> bqDatasetFormatCatalogCache = new();
+    internal sealed class BqFormatCatalogCache
+    {
+        private readonly object gate = new();
+        internal ConditionalWeakTable<ObjectTable, CachedBqDatasetTables> DatasetTables { get; } = new();
+        private readonly Dictionary<string, CachedAssembledBqCatalog> assembled = new(StringComparer.Ordinal);
+        private const int MaxAssembledEntries = 32;
+
+        internal sealed record SnapshotEntry(WeakReference<ObjectTable>? TableRef, bool NamesHot, bool HasChildren, bool IsBilling);
+
+        internal sealed record CachedAssembledBqCatalog(
+            string BillingProject,
+            string DefaultDataset,
+            SnapshotEntry[] Snapshots,
+            SqlFormatCatalogMetadata? Catalog);
+
+        internal bool TryGetAssembled(
+            string key,
+            string billingProject,
+            string defaultDataset,
+            List<(string Project, string Dataset, ObjectTable Table, BigQueryFacts? Facts, bool NamesHot, bool HasChildren, bool IsBilling)> current,
+            out SqlFormatCatalogMetadata? catalog)
+        {
+            lock (gate)
+            {
+                if (assembled.TryGetValue(key, out var entry)
+                    && string.Equals(entry.BillingProject, billingProject, StringComparison.Ordinal)
+                    && string.Equals(entry.DefaultDataset, defaultDataset, StringComparison.Ordinal)
+                    && entry.Snapshots.Length == current.Count)
+                {
+                    var match = true;
+                    for (var i = 0; i < current.Count; i++)
+                    {
+                        var snap = entry.Snapshots[i];
+                        var cur = current[i];
+                        if (snap.NamesHot != cur.NamesHot || snap.HasChildren != cur.HasChildren || snap.IsBilling != cur.IsBilling)
+                        {
+                            match = false;
+                            break;
+                        }
+                        if (cur.NamesHot)
+                        {
+                            if (snap.TableRef is null || !snap.TableRef.TryGetTarget(out var cachedTable) || !ReferenceEquals(cachedTable, cur.Table))
+                            {
+                                match = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (match)
+                    {
+                        catalog = entry.Catalog;
+                        return true;
+                    }
+                }
+            }
+            catalog = null;
+            return false;
+        }
+
+        internal void SetAssembled(
+            string key,
+            string billingProject,
+            string defaultDataset,
+            List<(string Project, string Dataset, ObjectTable Table, BigQueryFacts? Facts, bool NamesHot, bool HasChildren, bool IsBilling)> current,
+            SqlFormatCatalogMetadata? catalog)
+        {
+            var snaps = new SnapshotEntry[current.Count];
+            for (var i = 0; i < current.Count; i++)
+            {
+                var cur = current[i];
+                snaps[i] = new SnapshotEntry(
+                    cur.NamesHot ? new WeakReference<ObjectTable>(cur.Table) : null,
+                    cur.NamesHot,
+                    cur.HasChildren,
+                    cur.IsBilling);
+            }
+            lock (gate)
+            {
+                if (assembled.Count >= MaxAssembledEntries && !assembled.ContainsKey(key))
+                    assembled.Clear();
+                assembled[key] = new CachedAssembledBqCatalog(billingProject, defaultDataset, snaps, catalog);
+            }
+        }
+    }
+
+    private readonly BqFormatCatalogCache bqFormatCatalogCache = new();
 
     internal FormatSqlResult FormatSql(FormatSqlArgs args, CancellationToken token) =>
         FormatSqlAsync(args, token).GetAwaiter().GetResult();
@@ -231,68 +316,82 @@ internal sealed partial class SqlService
             ? overrideDataset
             : bigQuery.DefaultDataset(connectionId) ?? string.Empty;
         var lookup = search.LookupBigQuery(connectionId, billing);
-        return BuildBigQueryFormatCatalog(lookup, billing, defaultDataset, token, bqDatasetFormatCatalogCache);
+        return BuildBigQueryFormatCatalog(lookup, billing, defaultDataset, token, bqFormatCatalogCache, cacheKey: connectionId);
     }
 
     internal static SqlFormatCatalogMetadata? BuildBigQueryFormatCatalog(
         BigQueryLookup lookup,
         string billingProject,
         string defaultDataset,
-        CancellationToken token) =>
-        BuildBigQueryFormatCatalog(lookup, billingProject, defaultDataset, token, cache: null);
-
-    private static SqlFormatCatalogMetadata? BuildBigQueryFormatCatalog(
-        BigQueryLookup lookup,
-        string billingProject,
-        string defaultDataset,
         CancellationToken token,
-        ConditionalWeakTable<ObjectTable, CachedBqDatasetTables>? cache)
+        BqFormatCatalogCache? cache = null,
+        string? cacheKey = null,
+        int maxTables = MaxFormatCatalogTables,
+        int maxColumns = MaxFormatCatalogColumns)
     {
         token.ThrowIfCancellationRequested();
         if (string.Equals(lookup.Index, "none", StringComparison.Ordinal)) return null;
 
         using var leaseScope = lookup.LeaseScope();
+        var datasets = new List<(string Project, string Dataset, ObjectTable Table, BigQueryFacts? Facts, bool NamesHot, bool HasChildren, bool IsBilling)>();
+        foreach (var (project, datasetName, read) in lookup.EnumerateFormatCatalogDatasets(billingProject, defaultDataset))
+        {
+            token.ThrowIfCancellationRequested();
+            var (table, facts, namesHot, childrenHot) = lookup.LeaseDatasetForFormatCatalog(read);
+            var hasChildren = namesHot && childrenHot && !lookup.NamesOnly(project);
+            var isBilling = string.Equals(project, billingProject, StringComparison.Ordinal);
+            datasets.Add((project, datasetName, table, facts, namesHot, hasChildren, isBilling));
+        }
+
+        var effectiveKey = cacheKey ?? string.Concat(billingProject, "\0", defaultDataset);
+        if (cache is not null && cache.TryGetAssembled(effectiveKey, billingProject, defaultDataset, datasets, out var cachedAssembled))
+            return cachedAssembled;
+
         var catalogTables = new List<SqlFormatCatalogTable>();
         var tableCount = 0;
         var totalCols = 0;
         var anyPartial = false;
 
-        foreach (var (project, datasetName, read) in lookup.EnumerateFormatCatalogDatasets(billingProject, defaultDataset))
+        foreach (var (project, datasetName, table, facts, namesHot, hasChildren, isBilling) in datasets)
         {
             token.ThrowIfCancellationRequested();
-            if (tableCount >= MaxFormatCatalogTables)
+            if (tableCount >= maxTables)
             {
                 anyPartial = true;
                 break;
             }
-
-            var (table, facts, namesHot, childrenHot) = lookup.LeaseDatasetForFormatCatalog(read);
             if (!namesHot)
             {
                 anyPartial = true;
                 continue;
             }
 
-            var hasChildren = childrenHot && !lookup.NamesOnly(project);
-            var isBilling = string.Equals(project, billingProject, StringComparison.Ordinal);
-
+            var perTableMultiplier = isBilling ? 2 : 1;
             if (cache is not null
-                && cache.TryGetValue(table, out var cached)
-                && cached.HasChildren == hasChildren
-                && tableCount + cached.QualifiedTables.Count <= MaxFormatCatalogTables
-                && totalCols + cached.TotalColumns <= MaxFormatCatalogColumns)
+                && cache.DatasetTables.TryGetValue(table, out var cached)
+                && cached.HasChildren == hasChildren)
             {
-                catalogTables.AddRange(cached.QualifiedTables);
-                if (isBilling && cached.BillingTables.Count > 0)
-                    catalogTables.AddRange(cached.BillingTables);
-                tableCount += cached.QualifiedTables.Count;
-                totalCols += cached.TotalColumns;
-                anyPartial |= cached.AnyPartial;
-                continue;
+                var cachedEntries = cached.QualifiedTables.Count + (isBilling ? cached.BillingTables.Count : 0);
+                if (tableCount + cachedEntries <= maxTables && totalCols + cached.TotalColumns <= maxColumns)
+                {
+                    catalogTables.AddRange(cached.QualifiedTables);
+                    if (isBilling && cached.BillingTables.Count > 0)
+                        catalogTables.AddRange(cached.BillingTables);
+                    tableCount += cachedEntries;
+                    totalCols += cached.TotalColumns;
+                    anyPartial |= cached.AnyPartial;
+                    continue;
+                }
             }
 
-            var remainingTables = MaxFormatCatalogTables - tableCount;
-            var remainingCols = MaxFormatCatalogColumns - totalCols;
+            var remainingEntries = maxTables - tableCount;
+            var remainingUniqueTables = remainingEntries / perTableMultiplier;
+            if (remainingUniqueTables <= 0)
+            {
+                // If only 1 slot remains for a billing dataset, emit at most 1 qualified entry without exceeding maxTables.
+                remainingUniqueTables = remainingEntries;
+            }
+            var remainingCols = maxColumns - totalCols;
             var datasetBuilt = BuildBigQueryDatasetTables(
                 table,
                 facts,
@@ -300,30 +399,34 @@ internal sealed partial class SqlService
                 datasetName,
                 isBilling,
                 hasChildren,
-                remainingTables,
-                remainingCols,
+                maxTables: remainingUniqueTables,
+                maxEntries: remainingEntries,
+                maxColumns: remainingCols,
                 token,
-                out var clippedByExternalBudget);
+                out var clipped);
 
-            if (cache is not null && !clippedByExternalBudget)
-                cache.AddOrUpdate(table, datasetBuilt);
+            if (cache is not null && !clipped)
+                cache.DatasetTables.AddOrUpdate(table, datasetBuilt);
 
             catalogTables.AddRange(datasetBuilt.QualifiedTables);
             if (isBilling && datasetBuilt.BillingTables.Count > 0)
                 catalogTables.AddRange(datasetBuilt.BillingTables);
-            tableCount += datasetBuilt.QualifiedTables.Count;
+            tableCount += datasetBuilt.QualifiedTables.Count + (isBilling ? datasetBuilt.BillingTables.Count : 0);
             totalCols += datasetBuilt.TotalColumns;
             anyPartial |= datasetBuilt.AnyPartial;
         }
 
-        if (catalogTables.Count == 0) return null;
+        SqlFormatCatalogMetadata? result = catalogTables.Count == 0
+            ? null
+            : new SqlFormatCatalogMetadata(
+                DefaultSchema: defaultDataset,
+                IsCaseSensitiveOrBinary: false,
+                Tables: catalogTables,
+                DatabaseName: billingProject,
+                IsPartialColumns: anyPartial);
 
-        return new SqlFormatCatalogMetadata(
-            DefaultSchema: defaultDataset,
-            IsCaseSensitiveOrBinary: false,
-            Tables: catalogTables,
-            DatabaseName: billingProject,
-            IsPartialColumns: anyPartial);
+        cache?.SetAssembled(effectiveKey, billingProject, defaultDataset, datasets, result);
+        return result;
     }
 
     private static CachedBqDatasetTables BuildBigQueryDatasetTables(
@@ -334,11 +437,12 @@ internal sealed partial class SqlService
         bool isBilling,
         bool hasChildren,
         int maxTables,
+        int maxEntries,
         int maxColumns,
         CancellationToken token,
-        out bool clippedByExternalBudget)
+        out bool clipped)
     {
-        clippedByExternalBudget = false;
+        clipped = false;
         var indexToTable = new Dictionary<int, (string Name, bool Detailed, List<string> Columns)>();
         var anyPartial = !hasChildren;
 
@@ -353,7 +457,7 @@ internal sealed partial class SqlService
             if (indexToTable.Count >= maxTables)
             {
                 anyPartial = true;
-                clippedByExternalBudget = maxTables < MaxFormatCatalogTables;
+                clipped = true;
                 break;
             }
             var objFacts = facts?.Of(at);
@@ -384,7 +488,7 @@ internal sealed partial class SqlService
                     truncatedParents ??= [];
                     truncatedParents.Add(parent);
                     anyPartial = true;
-                    if (maxColumns < MaxFormatCatalogColumns) clippedByExternalBudget = true;
+                    clipped = true;
                 }
             }
         }
@@ -392,13 +496,31 @@ internal sealed partial class SqlService
         var qualifiedSchema = string.Concat(project, ".", datasetName);
         var qualifiedTables = new List<SqlFormatCatalogTable>(indexToTable.Count);
         var billingTables = isBilling ? new List<SqlFormatCatalogTable>(indexToTable.Count) : [];
+        var emittedEntries = 0;
         foreach (var (parentIdx, (name, objDetailed, cols)) in indexToTable)
         {
             var isTruncated = truncatedParents is not null && truncatedParents.Contains(parentIdx);
             var columnsComplete = objDetailed && !isTruncated && cols.Count > 0;
-            qualifiedTables.Add(new SqlFormatCatalogTable(qualifiedSchema, name, cols, columnsComplete));
-            if (isBilling)
+            if (emittedEntries < maxEntries)
+            {
+                qualifiedTables.Add(new SqlFormatCatalogTable(qualifiedSchema, name, cols, columnsComplete));
+                emittedEntries++;
+            }
+            else
+            {
+                anyPartial = true;
+                clipped = true;
+            }
+            if (isBilling && emittedEntries < maxEntries)
+            {
                 billingTables.Add(new SqlFormatCatalogTable(datasetName, name, cols, columnsComplete));
+                emittedEntries++;
+            }
+            else if (isBilling)
+            {
+                anyPartial = true;
+                clipped = true;
+            }
         }
 
         return new CachedBqDatasetTables(hasChildren, qualifiedTables, billingTables, dsCols, anyPartial);

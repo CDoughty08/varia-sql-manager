@@ -191,7 +191,7 @@ internal static class ObjectSearchSql
         + "SELECT g.name, g.modify_date" + (definitions ? ", " + Length("g.query_text") + ", g.query_text" : "") + PlanGuidesFrom + " ORDER BY g.plan_guide_id;\n"
         + (children
             ? Types(userDefined: true)
-                + "SELECT c.object_id, c.name, " + TypedColumns(r.VectorDimensions) + (definitions ? ", " + Length("cc.definition") + ", cc.definition" : "") + ColumnsFrom(r, definitions, only)
+                + "SELECT c.object_id, c.name, " + TypedColumns(r) + (definitions ? ", " + Length("cc.definition") + ", cc.definition" : "") + ColumnsFrom(r, definitions, only)
                 + " ORDER BY c.object_id, c.column_id;\n"
                 + "SELECT i.object_id, i.name, i.type, i.index_id" + IndexesFrom(only) + " ORDER BY i.object_id, i.index_id;\n"
                 + "SELECT st.object_id, st.name FROM sys.stats AS st WHERE st.auto_created = 0" + (only ? " AND st.object_id IN " + Only : "") + " ORDER BY st.object_id, st.stats_id;\n"
@@ -421,10 +421,13 @@ internal static class ObjectSearchSql
         + (userDefined ? "" : " WHERE t.is_user_defined = 0") + " ORDER BY t.user_type_id;\n";
 
     /// <summary>A column's type and flags after its object id and name: column_id, user_type_id, max_length, precision, scale,
-    /// nullable, identity, computed, whether it has a default, and a vector's dimensions (where <paramref name="vector"/> says the
-    /// server has the column; null otherwise).</summary>
-    internal static string TypedColumns(bool vector) => "c.column_id, c.user_type_id, c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity, c.is_computed,"
-        + " CONVERT(bit, CASE WHEN c.default_object_id <> 0 THEN 1 ELSE 0 END), " + (vector ? "c.vector_dimensions" : "CONVERT(int, NULL)");
+    /// nullable, identity, computed, whether it has a default, a vector's dimensions (where <paramref name="vector"/> says the
+    /// server has the column; null otherwise), is_hidden (band 13+; 0 otherwise), and is_column_set.</summary>
+    internal static string TypedColumns(SqlRender r) => TypedColumns(r.VectorDimensions, r.Band);
+
+    internal static string TypedColumns(bool vector, int band = 0) => "c.column_id, c.user_type_id, c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity, c.is_computed,"
+        + " CONVERT(bit, CASE WHEN c.default_object_id <> 0 THEN 1 ELSE 0 END), " + (vector ? "c.vector_dimensions" : "CONVERT(int, NULL)")
+        + ", " + (band >= 13 ? "c.is_hidden" : "CONVERT(bit, 0)") + ", c.is_column_set";
 
     /// <summary>A parameter's direction, ordinal, type, READONLY and a vector's dimensions (where <paramref name="vector"/> says the
     /// server has the column; null otherwise) after its object id and name.</summary>

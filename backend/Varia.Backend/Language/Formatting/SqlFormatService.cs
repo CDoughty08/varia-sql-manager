@@ -185,11 +185,11 @@ internal sealed class SqlFormatService
         var preserveLeadingSliceNewlines = isRange && prefix.Length > 0 && !prefix.EndsWith('\n');
         var preserveTrailingSliceNewlines = isRange && suffix.Length > 0 && suffix[0] is not ('\r' or '\n');
 
-        // Sub-statement T-SQL range selections (e.g. a single column or predicate inside a SELECT) must
-        // never be formatted as standalone scripts (which would mis-parse bare identifiers as `EXEC` and
-        // insert mid-statement `;`). Route them through the in-place protected-token pass instead.
+        // Sub-statement T-SQL range selections (e.g. a single column, predicate, or range ending before a table alias)
+        // must never be parsed as standalone scripts by either Layout-ON or Layout-OFF AST passes.
         var effectiveAstFormatter = astFormatter;
-        if (isRange && classes.Layout && astFormatter is TsqlFormatter
+        var isCompleteStatementRange = true;
+        if (isRange && astFormatter is TsqlFormatter
             && !TsqlFormatter.IsCompleteStatementRange(
                 rangeSlice.FullMaskedSql ?? args.Sql,
                 rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedStartOffset : rangeSlice.StartOffset,
@@ -198,6 +198,16 @@ internal sealed class SqlFormatService
                 cancellationToken))
         {
             effectiveAstFormatter = null;
+            isCompleteStatementRange = false;
+        }
+        else if (isRange && astFormatter is BigQueryFormatter
+            && !BigQueryFormatter.IsCompleteStatementRange(
+                rangeSlice.FullMaskedSql ?? args.Sql,
+                rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedStartOffset : rangeSlice.StartOffset,
+                rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedEndOffset : rangeSlice.EndOffset,
+                cancellationToken))
+        {
+            isCompleteStatementRange = false;
         }
 
         var documentDefaultLineEnding = ResolveLineEnding(args.Sql, behavior.LineEndings);
@@ -222,7 +232,8 @@ internal sealed class SqlFormatService
             args.EditorRulerColumn,
             catalog,
             cancellationToken,
-            documentLineEnding: documentDefaultLineEnding);
+            documentLineEnding: documentDefaultLineEnding,
+            isCompleteStatementRange: isCompleteStatementRange);
 
         var mergedInactiveRules = MergeInactiveRules(inactiveRules, run.ExtraInactiveRules);
 
@@ -314,7 +325,8 @@ internal sealed class SqlFormatService
                         catalog,
                         cancellationToken,
                         verifyPerStatement: usePerStatementVerify,
-                        documentLineEnding: documentDefaultLineEnding);
+                        documentLineEnding: documentDefaultLineEnding,
+                        isCompleteStatementRange: isCompleteStatementRange);
                     var secondFull = string.Concat(prefix, secondRange.FormattedSlice, suffix);
                     var introducedRangeParseErrors = !candidateRun.HadParseErrors && secondRange.HadParseErrors;
                     return new SecondPassOutcome(secondFull, secondRange.Aborted || introducedRangeParseErrors, introducedRangeParseErrors);
@@ -354,7 +366,8 @@ internal sealed class SqlFormatService
                     catalog,
                     cancellationToken,
                     verifyPerStatement: true,
-                    documentLineEnding: documentDefaultLineEnding);
+                    documentLineEnding: documentDefaultLineEnding,
+                    isCompleteStatementRange: isCompleteStatementRange);
 
                 if (!recoveredRun.Aborted)
                 {
@@ -473,7 +486,8 @@ internal sealed class SqlFormatService
         SqlFormatCatalogMetadata? catalog,
         CancellationToken cancellationToken,
         bool verifyPerStatement = false,
-        string? documentLineEnding = null)
+        string? documentLineEnding = null,
+        bool isCompleteStatementRange = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var mask = SqlFormatSentinels.Mask(slice, dialect, cancellationToken, boundary.StartsAfterCode, boundary.SliceStartsAtLineStart);
@@ -542,7 +556,8 @@ internal sealed class SqlFormatService
                 RangeReachesDocumentEnd: reachesDocumentEnd,
                 RangeEndsAtClauseOrStatementBoundary: endsAtClauseOrStatementBoundary,
                 MaxOutputCharacters: MaxOutputCharacters,
-                DocumentHasTemplateSentinels: boundary.DocumentHasTemplateSentinels);
+                DocumentHasTemplateSentinels: boundary.DocumentHasTemplateSentinels,
+                IsCompleteStatementRange: isCompleteStatementRange);
 
             HashSet<string>? sqlCmdIncludeSentinels = null;
             if (astFormatter is TsqlFormatter && mask.Entries.Count > 0)

@@ -14,8 +14,10 @@ import {
 import { LookupCache, type LookupAskOptions } from '../../../shared/completion/lookup-cache'
 import type { IndexLookup } from '../../../shared/completion/model'
 import type { FormatSqlRange, SqlFormatStyleOverrides } from '../../../shared/formatting'
+import { commandDescriptor } from '../../../shared/commands/catalog'
 import { languageLimits } from '../../../shared/language-service'
 import type { LanguageLookupPath } from '../../../shared/language-lookup'
+import { maxScriptCharacters } from '../../../shared/files/session'
 import type { ToastInput } from '../core/notifications'
 import type { Disposable } from '../core/types'
 import { documentProvider, isQueryDocument } from '../documents'
@@ -55,6 +57,7 @@ export interface SqlQuickFixDeps {
   readonly indexState?: IndexStateStore
   readonly notify?: (toast: ToastInput) => void
   readonly refreshIntelliSense?: (documentId: string) => Promise<unknown>
+  readonly refreshShortcut?: () => string | undefined
   readonly confirmOverCap?: (info: { readonly label: string; readonly columnCount: number; readonly maxColumns: number }) => Promise<boolean>
   readonly rulerColumn?: () => number
   readonly maxExpandColumns?: number
@@ -243,6 +246,24 @@ export function computeMinimalTextEdit(
     origEnd--
     nextEnd--
   }
+  // Never split a UTF-16 surrogate pair or CRLF sequence at edit boundaries.
+  if (prefix > 0) {
+    const prev = originalText.charCodeAt(prefix - 1)
+    if ((prev >= 0xd800 && prev <= 0xdbff)
+      || (prev === 13 && (originalText.charCodeAt(prefix) === 10 || nextText.charCodeAt(prefix) === 10))) {
+      prefix--
+    }
+  }
+  while (origEnd < originalText.length && nextEnd < nextText.length) {
+    const origAt = originalText.charCodeAt(origEnd)
+    const nextAt = nextText.charCodeAt(nextEnd)
+    const splitsLowSurrogate = (origAt >= 0xdc00 && origAt <= 0xdfff) || (nextAt >= 0xdc00 && nextAt <= 0xdfff)
+    const splitsCrlf = (origAt === 10 && origEnd > 0 && originalText.charCodeAt(origEnd - 1) === 13)
+      || (nextAt === 10 && nextEnd > 0 && nextText.charCodeAt(nextEnd - 1) === 13)
+    if (!splitsLowSurrogate && !splitsCrlf) break
+    origEnd++
+    nextEnd++
+  }
   const start = model.getPositionAt(prefix)
   const end = model.getPositionAt(origEnd)
   return {
@@ -254,6 +275,49 @@ export function computeMinimalTextEdit(
     },
     text: nextText.slice(prefix, nextEnd)
   }
+}
+
+const STAR_SCAN_LINE_WINDOW = 200
+const CLAUSE_BEFORE_SELECT_RE = /^\s*(?:FROM|WHERE|GROUP|HAVING|QUALIFY|WINDOW|ORDER|LIMIT|OFFSET|FETCH|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|OUTER|ON|USING|SET|VALUES|INTO|UPDATE|DELETE|INSERT|MERGE|CREATE|ALTER|DROP|DECLARE|EXEC|EXECUTE|BEGIN|END|GO)\b/i
+const SELECT_CLAUSE_END_LINE_RE = /^\s*(?:FROM|WHERE|GROUP|HAVING|QUALIFY|WINDOW|ORDER|LIMIT|OFFSET|FETCH|INTO|UNION|INTERSECT|EXCEPT|GO)\b/i
+const SELECT_START_RE = /\bSELECT\b/i
+
+/**
+ * Fast local pre-check for `Auto` lightbulb polling: inspects only the caret's line(s) and immediate
+ * enclosing `SELECT` list window via `model.getLineContent`, avoiding whole-document `getValue()` and
+ * lexing when the caret is not near a `*` (e.g. `SELECT 1` in a 250K-char script).
+ */
+function caretRegionMayHaveStar(model: Monaco.editor.ITextModel, range: Monaco.IRange): boolean {
+  if (typeof model.getLineContent !== 'function' || typeof model.getLineCount !== 'function') return true
+  const lineCount = model.getLineCount()
+  if (lineCount <= 0) return false
+  const startLine = Math.max(1, Math.min(range.startLineNumber, lineCount))
+  const endLine = Math.max(startLine, Math.min(range.endLineNumber, lineCount))
+
+  for (let line = startLine; line <= endLine; line++) {
+    if (model.getLineContent(line).includes('*')) return true
+  }
+
+  // If the caret is inside a multi-line SELECT list (between SELECT above and FROM below), check those lines too.
+  let foundSelectAbove = SELECT_START_RE.test(model.getLineContent(startLine))
+  if (!foundSelectAbove) {
+    const minLine = Math.max(1, startLine - STAR_SCAN_LINE_WINDOW)
+    for (let line = startLine - 1; line >= minLine; line--) {
+      const content = model.getLineContent(line)
+      if (content.includes('*')) return true
+      if (SELECT_START_RE.test(content)) { foundSelectAbove = true; break }
+      if (content.includes(';') || CLAUSE_BEFORE_SELECT_RE.test(content)) break
+    }
+  }
+  if (!foundSelectAbove) return false
+
+  const maxLine = Math.min(lineCount, endLine + STAR_SCAN_LINE_WINDOW)
+  for (let line = endLine + 1; line <= maxLine; line++) {
+    const content = model.getLineContent(line)
+    if (content.includes('*')) return true
+    if (content.includes(';') || SELECT_CLAUSE_END_LINE_RE.test(content)) break
+  }
+  return false
 }
 
 export type ApplyEditOutcome = 'applied' | 'stale' | 'readonly' | 'disposed'
@@ -333,7 +397,7 @@ export class SqlQuickFixService implements Disposable {
       provideCodeActions: (model, range, context, token) => this.provideCodeActions(model, range, context, token)
     }
     const metadata: Monaco.languages.CodeActionProviderMetadata = {
-      providedCodeActionKinds: ['quickfix']
+      providedCodeActionKinds: ['quickfix', 'refactor.rewrite']
     }
     if (deps.monaco.languages?.registerCodeActionProvider) {
       this.disposables.push(
@@ -381,144 +445,173 @@ export class SqlQuickFixService implements Disposable {
   async provideCodeActions(
     model: Monaco.editor.ITextModel,
     range: Monaco.IRange,
-    _context: Monaco.languages.CodeActionContext,
+    context: Monaco.languages.CodeActionContext,
     token: Monaco.CancellationToken
   ): Promise<Monaco.languages.CodeActionList> {
     const empty: Monaco.languages.CodeActionList = { actions: [], dispose: () => {} }
     if (this.disposed || token.isCancellationRequested || model.isDisposed()) return empty
     if (isModelReadOnly(this.deps.monaco, model)) return empty
-    if (model.getValueLength() > languageLimits.documentCharacters) return empty
+    const valueLength = model.getValueLength()
+    if (valueLength === 0 || valueLength > maxScriptCharacters) return empty
 
     const targetCtx = this.resolveModelContext(model)
     if (!targetCtx) return empty
 
-    const version = model.getVersionId()
-    const text = model.getValue()
-    if (!text.trim()) return empty
+    // Monaco CodeActionTriggerType: Invoke = 1, Auto = 2.
+    // On Auto polling (background caret move), NEVER return Qualify/Normalize/FormatStatement and skip whole-document
+    // lexing entirely unless the caret's immediate region contains a `*`.
+    const isAutoTrigger = context?.trigger === 2
+    const canScanStars = valueLength <= languageLimits.documentCharacters
+    if (isAutoTrigger) {
+      if (!canScanStars || !caretRegionMayHaveStar(model, range)) return empty
+    }
 
-    this.trackModel(model)
+    const version = model.getVersionId()
     const actions: Monaco.languages.CodeAction[] = []
 
-    // 1. Expand SELECT * / Expand t.*
-    const startOffset = model.getOffsetAt({ lineNumber: range.startLineNumber, column: range.startColumn })
-    const endOffset = model.getOffsetAt({ lineNumber: range.endLineNumber, column: range.endColumn })
-    const stars = this.starsForModel(model, text, version, targetCtx.dialect)
-    const starTarget = matchStarAtRange(text, stars, startOffset, endOffset)
-    if (starTarget) {
-      const lookup = targetCtx.connectionId && targetCtx.connectionKey && this.deps.api.languageLookup
-        ? this.lookupFor(targetCtx.connectionId, targetCtx.connectionKey, token)
-        : undefined
-      const expanded = await expandStarTarget(starTarget, {
-        dialect: targetCtx.dialect,
-        defaults: targetCtx.defaults,
-        lookup,
-        indexState: targetCtx.indexState,
-        maxColumns: this.deps.maxExpandColumns ?? DEFAULT_EXPAND_STAR_CAP
-      })
-      if (this.disposed || token.isCancellationRequested || model.isDisposed() || model.getVersionId() !== version) {
-        return empty
-      }
-      if (isModelReadOnly(this.deps.monaco, model)) return empty
-      const nextCtx = this.resolveModelContext(model)
-      if (!nextCtx || !sameTargetContext(targetCtx, nextCtx)) return empty
+    // 1. Expand SELECT * / Expand t.* (only within languageLimits.documentCharacters)
+    let checkedEmptyText = false
+    if (canScanStars && (!isAutoTrigger || caretRegionMayHaveStar(model, range))) {
+      const text = model.getValue()
+      checkedEmptyText = true
+      if (!text.trim()) return empty
+      this.trackModel(model)
 
-      const startPos = model.getPositionAt(starTarget.span.start)
-      const endPos = model.getPositionAt(starTarget.span.end)
-      const starRange: PlainRange = {
-        startLineNumber: startPos.lineNumber,
-        startColumn: startPos.column,
-        endLineNumber: endPos.lineNumber,
-        endColumn: endPos.column
-      }
+      const startOffset = model.getOffsetAt({ lineNumber: range.startLineNumber, column: range.startColumn })
+      const endOffset = model.getOffsetAt({ lineNumber: range.endLineNumber, column: range.endColumn })
+      const stars = this.starsForModel(model, text, version, targetCtx.dialect)
+      const starTarget = matchStarAtRange(text, stars, startOffset, endOffset)
+      if (starTarget) {
+        const lookup = targetCtx.connectionId && targetCtx.connectionKey && this.deps.api.languageLookup
+          ? this.lookupFor(targetCtx.connectionId, targetCtx.connectionKey, token)
+          : undefined
+        const expanded = await expandStarTarget(starTarget, {
+          dialect: targetCtx.dialect,
+          defaults: targetCtx.defaults,
+          lookup,
+          indexState: targetCtx.indexState,
+          maxColumns: this.deps.maxExpandColumns ?? DEFAULT_EXPAND_STAR_CAP
+        })
+        if (this.disposed || token.isCancellationRequested || model.isDisposed() || model.getVersionId() !== version) {
+          return empty
+        }
+        if (isModelReadOnly(this.deps.monaco, model)) return empty
+        const nextCtx = this.resolveModelContext(model)
+        if (!nextCtx || !sameTargetContext(targetCtx, nextCtx)) return empty
 
-      if (expanded.status === 'ok' && expanded.replacement) {
-        const title = starTarget.qualifier ? `Expand ${starTarget.label}` : 'Expand SELECT *'
-        actions.push({
-          title,
-          kind: 'quickfix',
-          isPreferred: true,
-          edit: {
-            edits: [{
-              resource: model.uri,
-              textEdit: { range: starRange, text: expanded.replacement },
-              versionId: version
-            }]
+        const startPos = model.getPositionAt(starTarget.span.start)
+        const endPos = model.getPositionAt(starTarget.span.end)
+        const starRange: PlainRange = {
+          startLineNumber: startPos.lineNumber,
+          startColumn: startPos.column,
+          endLineNumber: endPos.lineNumber,
+          endColumn: endPos.column
+        }
+
+        if (expanded.status === 'ok' && expanded.replacement) {
+          const title = starTarget.qualifier ? `Expand ${starTarget.label}` : 'Expand SELECT *'
+          actions.push({
+            title,
+            kind: 'quickfix',
+            isPreferred: true,
+            edit: {
+              edits: [{
+                resource: model.uri,
+                textEdit: { range: starRange, text: expanded.replacement },
+                versionId: version
+              }]
+            }
+          })
+        } else if (expanded.status === 'capExceeded' && expanded.replacement) {
+          const label = starTarget.qualifier ? starTarget.label : 'SELECT *'
+          const title = `Expand ${label} (${expanded.columnCount} columns — confirm)`
+          const args: ExpandStarConfirmArgs = {
+            uri: model.uri.toString(),
+            version,
+            range: starRange,
+            replacement: expanded.replacement,
+            label,
+            columnCount: expanded.columnCount,
+            maxColumns: expanded.maxColumns
           }
-        })
-      } else if (expanded.status === 'capExceeded' && expanded.replacement) {
-        const label = starTarget.qualifier ? starTarget.label : 'SELECT *'
-        const title = `Expand ${label} (${expanded.columnCount} columns — confirm)`
-        const args: ExpandStarConfirmArgs = {
-          uri: model.uri.toString(),
-          version,
-          range: starRange,
-          replacement: expanded.replacement,
-          label,
-          columnCount: expanded.columnCount,
-          maxColumns: expanded.maxColumns
+          actions.push({
+            title,
+            kind: 'quickfix',
+            command: { id: quickFixExpandStarConfirmCommand, title, arguments: [args] }
+          })
+        } else if (
+          expanded.status === 'disconnected'
+          || expanded.status === 'indexStale'
+          || expanded.status === 'indexUnavailable'
+          || expanded.status === 'truncated'
+          || expanded.status === 'unresolvedSource'
+        ) {
+          const canRefresh = !!targetCtx.connectionId
+            && expanded.canRefresh !== false
+            && expanded.status !== 'disconnected'
+            && expanded.status !== 'truncated'
+          const advisoryStatus: ExpandStarStatus = expanded.status === 'unresolvedSource' && canRefresh && targetCtx.hasStaleUnits
+            ? 'indexStale'
+            : expanded.status
+          const title = advisoryTitle(starTarget, advisoryStatus)
+          const baseMessage = expanded.message ?? 'Cannot expand SELECT * right now.'
+          const message = advisoryStatus === 'indexStale' && expanded.status !== 'indexStale'
+            ? `${baseMessage} Some index units on this connection are stale.`
+            : baseMessage
+          const args: ExpandStarAdvisoryArgs = {
+            message,
+            documentId: targetCtx.documentId,
+            canRefresh
+          }
+          actions.push({
+            title,
+            kind: 'quickfix',
+            command: { id: quickFixExpandStarAdvisoryCommand, title, arguments: [args] }
+          })
         }
-        actions.push({
-          title,
-          kind: 'quickfix',
-          command: { id: quickFixExpandStarConfirmCommand, title, arguments: [args] }
-        })
-      } else if (
-        expanded.status === 'disconnected'
-        || expanded.status === 'indexStale'
-        || expanded.status === 'indexUnavailable'
-        || expanded.status === 'truncated'
-        || expanded.status === 'unresolvedSource'
-      ) {
-        const advisoryStatus: ExpandStarStatus = expanded.status === 'unresolvedSource' && targetCtx.hasStaleUnits
-          ? 'indexStale'
-          : expanded.status
-        const title = advisoryTitle(starTarget, advisoryStatus)
-        const baseMessage = expanded.message ?? 'Cannot expand SELECT * right now.'
-        const message = advisoryStatus === 'indexStale' && expanded.status !== 'indexStale'
-          ? `${baseMessage} Some index units on this connection are stale.`
-          : baseMessage
-        const args: ExpandStarAdvisoryArgs = {
-          message,
-          documentId: targetCtx.documentId,
-          canRefresh: !!targetCtx.connectionId && expanded.status !== 'disconnected' && expanded.status !== 'truncated'
-        }
-        actions.push({
-          title,
-          kind: 'quickfix',
-          command: { id: quickFixExpandStarAdvisoryCommand, title, arguments: [args] }
-        })
       }
+    }
+
+    if (isAutoTrigger) return { actions, dispose: () => {} }
+
+    if (!checkedEmptyText) {
+      if (!model.getValue().trim()) return empty
+      this.trackModel(model)
     }
 
     const plainRange = toPlainRange(range)
     const uri = model.uri.toString()
+    const hasIndexedConnection = !!targetCtx.connectionId && targetCtx.indexState !== 'none' && targetCtx.indexState !== 'disconnected'
 
-    // 2. Qualify Unqualified Columns
-    if (this.deps.api.formatSql) {
+    // 2. Qualify Unqualified Columns (only when connected with an indexed catalog, Invoke only)
+    if (this.deps.api.formatSql && hasIndexedConnection) {
       const title = 'Qualify Unqualified Columns'
       const args: FormatFixArgs = { uri, version, range: plainRange }
       actions.push({
         title,
-        kind: 'quickfix',
+        kind: 'refactor.rewrite',
         command: { id: quickFixQualifyColumnsCommand, title, arguments: [args] }
       })
+    }
 
-      // 3. Normalize AS Aliases
+    // 3. Normalize AS Aliases (Invoke only)
+    if (this.deps.api.formatSql) {
       const normalizeTitle = 'Normalize AS Aliases'
+      const args: FormatFixArgs = { uri, version, range: plainRange }
       actions.push({
         title: normalizeTitle,
-        kind: 'quickfix',
+        kind: 'refactor.rewrite',
         command: { id: quickFixNormalizeAsCommand, title: normalizeTitle, arguments: [args] }
       })
     }
 
-    // 4. Format Statement at Caret
+    // 4. Format Statement at Caret (Invoke only; works up to maxScriptCharacters = 1,000,000)
     if (this.deps.api.resolveStatement && this.deps.api.formatSql) {
       const title = 'Format Statement at Caret'
       const args: FormatStatementArgs = { uri, version, line: range.startLineNumber, column: range.startColumn }
       actions.push({
         title,
-        kind: 'quickfix',
+        kind: 'refactor.rewrite',
         command: { id: quickFixFormatStatementCommand, title, arguments: [args] }
       })
     }
@@ -573,9 +666,12 @@ export class SqlQuickFixService implements Disposable {
   /** Surfaces an advisory notification for disconnected / stale / unindexed `Expand SELECT *`. */
   runExpandStarAdvisory(args: ExpandStarAdvisoryArgs): void {
     if (this.disposed) return
+    const refreshTitle = commandDescriptor('edit.refreshIntelliSense').title
+    const shortcut = this.deps.refreshShortcut?.()
+    const buttonLabel = shortcut ? `${refreshTitle} (${shortcut})` : refreshTitle
     const actions = args.canRefresh && args.documentId && this.deps.refreshIntelliSense
       ? [{
-        label: 'Refresh IntelliSense',
+        label: buttonLabel,
         run: () => { void this.deps.refreshIntelliSense?.(args.documentId!).catch(() => {}) }
       }]
       : undefined
@@ -599,11 +695,15 @@ export class SqlQuickFixService implements Disposable {
     if (!targetCtx) return 'error'
 
     const sql = model.getValue()
-    const formatRange = await this.resolveTargetFormatRange(sql, targetCtx, args.range)
+    const targetRange = await this.resolveTargetFormatRange(sql, targetCtx, args.range)
     if (this.disposed || model.isDisposed()) return 'disposed'
     if (model.getVersionId() !== args.version) {
       this.notifyInfo('Skipped Qualify Unqualified Columns because the query changed.')
       return 'stale'
+    }
+    if (targetRange.kind === 'noStatement') {
+      this.notifyInfo(targetRange.message)
+      return 'unchanged'
     }
 
     const editorOpts = this.editorIndentOptions(model)
@@ -613,7 +713,7 @@ export class SqlQuickFixService implements Disposable {
       dialect: targetCtx.dialect,
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
       ...activeDatabase ? { database: activeDatabase } : {},
-      ...formatRange ? { range: formatRange } : {},
+      range: targetRange.range,
       enabledClasses: { layout: false, casing: false, normalize: false, rewrite: true },
       options: qualifyColumnsOverrides,
       behavior: { insertFinalNewline: false, trimTrailingWhitespace: false },
@@ -661,21 +761,23 @@ export class SqlQuickFixService implements Disposable {
     if (!targetCtx) return 'error'
 
     const sql = model.getValue()
-    const formatRange = await this.resolveTargetFormatRange(sql, targetCtx, args.range)
+    const targetRange = await this.resolveTargetFormatRange(sql, targetCtx, args.range)
     if (this.disposed || model.isDisposed()) return 'disposed'
     if (model.getVersionId() !== args.version) {
       this.notifyInfo('Skipped Normalize AS Aliases because the query changed.')
       return 'stale'
     }
+    if (targetRange.kind === 'noStatement') {
+      this.notifyInfo(targetRange.message)
+      return 'unchanged'
+    }
 
     const editorOpts = this.editorIndentOptions(model)
-    const activeDatabase = targetCtx.defaults.database ?? targetCtx.defaults.dataset
     const response = await this.deps.api.formatSql({
       sql,
       dialect: targetCtx.dialect,
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
-      ...activeDatabase ? { database: activeDatabase } : {},
-      ...formatRange ? { range: formatRange } : {},
+      range: targetRange.range,
       enabledClasses: { layout: false, casing: false, normalize: true, rewrite: false },
       options: normalizeAsOverrides,
       behavior: { insertFinalNewline: false, trimTrailingWhitespace: false },
@@ -723,7 +825,8 @@ export class SqlQuickFixService implements Disposable {
       column: args.column,
       dialect: targetCtx.dialect,
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
-      includeBatchSetPreamble: false
+      includeBatchSetPreamble: false,
+      mode: 'format'
     }).catch(() => undefined)
 
     if (this.disposed || model.isDisposed()) return 'disposed'
@@ -736,7 +839,7 @@ export class SqlQuickFixService implements Disposable {
       return 'error'
     }
     if (!resolved.value.found || !resolved.value.primaryRange) {
-      this.notifyInfo(resolved.value.notes.join(' ') || 'No SQL statement found at caret to format.')
+      this.notifyInfo(resolved.value.notes.join(' ') || 'No statement at the caret.')
       return 'unchanged'
     }
 
@@ -747,12 +850,10 @@ export class SqlQuickFixService implements Disposable {
       endColumn: resolved.value.primaryRange.endColumn
     }
     const editorOpts = this.editorIndentOptions(model)
-    const activeDatabase = targetCtx.defaults.database ?? targetCtx.defaults.dataset
     const formatted = await this.deps.api.formatSql({
       sql,
       dialect: targetCtx.dialect,
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
-      ...activeDatabase ? { database: activeDatabase } : {},
       range,
       ...editorOpts
     }).catch(() => undefined)
@@ -784,9 +885,13 @@ export class SqlQuickFixService implements Disposable {
     sql: string,
     targetCtx: ModelTargetContext,
     selection: PlainRange
-  ): Promise<FormatSqlRange | undefined> {
+  ): Promise<{ readonly kind: 'range'; readonly range: FormatSqlRange } | { readonly kind: 'noStatement'; readonly message: string }> {
     const nonEmpty = isRangeNonEmpty(selection)
-    if (!this.deps.api.resolveStatement) return nonEmpty ? toFormatRange(selection) : undefined
+    if (!this.deps.api.resolveStatement) {
+      return nonEmpty
+        ? { kind: 'range', range: toFormatRange(selection) }
+        : { kind: 'noStatement', message: 'No statement at the caret.' }
+    }
     const trimmed = nonEmpty ? trimSelectionWhitespace(sql, selection) : selection
     const resolved = await this.deps.api.resolveStatement({
       sql,
@@ -794,19 +899,22 @@ export class SqlQuickFixService implements Disposable {
       column: trimmed.startColumn,
       dialect: targetCtx.dialect,
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
-      includeBatchSetPreamble: false
+      includeBatchSetPreamble: false,
+      mode: 'format'
     }).catch(() => undefined)
     if (!resolved?.ok || !resolved.value.found || !resolved.value.primaryRange) {
-      return nonEmpty ? toFormatRange(selection) : undefined
+      if (nonEmpty) return { kind: 'range', range: toFormatRange(selection) }
+      const note = resolved?.ok ? resolved.value.notes.join(' ') : ''
+      return { kind: 'noStatement', message: note || 'No statement at the caret.' }
     }
     const r = resolved.value.primaryRange
     const primary: FormatSqlRange = { startLine: r.startLine, startColumn: r.startColumn, endLine: r.endLine, endColumn: r.endColumn }
-    if (!nonEmpty) return primary
+    if (!nonEmpty) return { kind: 'range', range: primary }
     // Expand sub-statement selections (even with leading/trailing whitespace) to the enclosing statement.
     const startsInside = compareLineCol(primary.startLine, primary.startColumn, trimmed.startLineNumber, trimmed.startColumn) <= 0
     const endsInside = compareLineCol(trimmed.endLineNumber, trimmed.endColumn, primary.endLine, primary.endColumn) <= 0
-    if (startsInside && endsInside) return primary
-    return toFormatRange(selection)
+    if (startsInside && endsInside) return { kind: 'range', range: primary }
+    return { kind: 'range', range: toFormatRange(selection) }
   }
 
   private starsForModel(
@@ -817,7 +925,12 @@ export class SqlQuickFixService implements Disposable {
   ): readonly StarTarget[] {
     const cached = this.starCache.get(model)
     if (cached && cached.version === version && cached.dialect === dialect) return cached.stars
-    const stars = findStarsInQuery(text, dialect)
+    let stars: readonly StarTarget[]
+    try {
+      stars = findStarsInQuery(text, dialect)
+    } catch {
+      stars = []
+    }
     this.starCache.set(model, { version, dialect, stars })
     return stars
   }
@@ -867,13 +980,19 @@ export class SqlQuickFixService implements Disposable {
       ? 'bigquery'
       : 'sqlserver'
 
+    const trustedDefaultSchema = dialect === 'sqlserver'
+      && live?.defaultSchema
+      && (!rawDatabase || !live.database || rawDatabase.toLowerCase() === live.database.toLowerCase())
+      ? live.defaultSchema
+      : undefined
     const defaults: ExpandStarDefaults = dialect === 'bigquery'
       ? {
         ...live?.server ? { project: live.server } : {},
         ...rawDatabase && /^\w{1,1024}$/.test(rawDatabase) ? { dataset: rawDatabase } : {}
       }
       : {
-        ...rawDatabase ? { database: rawDatabase } : {}
+        ...rawDatabase ? { database: rawDatabase } : {},
+        ...trustedDefaultSchema ? { defaultSchema: trustedDefaultSchema } : {}
       }
 
     const { indexState, hasStaleUnits } = this.indexStateFor(live?.id)

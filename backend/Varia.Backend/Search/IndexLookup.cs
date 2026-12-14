@@ -74,7 +74,7 @@ internal sealed record LookupAnswer<T>(LookupDatabase Database, T Value);
 
 /// <summary>A SQL Server object's in-memory summary for the editor's lazy details drawer: columns, parameters, keys, indexes, and foreign keys.</summary>
 internal sealed record LookupObjectSummary(LookupDatabase Database, LookupObject Object, IReadOnlyList<LookupColumn> Columns, IReadOnlyList<LookupColumn> Parameters,
-    IReadOnlyList<LookupIndex> Indexes, IReadOnlyList<LookupForeignKey> ForeignKeys, IReadOnlyList<LookupForeignKey> ReferencedBy);
+    IReadOnlyList<LookupIndex> Indexes, IReadOnlyList<LookupForeignKey> ForeignKeys, IReadOnlyList<LookupForeignKey> ReferencedBy, bool Ambiguous = false);
 
 /// <summary>
 /// One table's lookup arrays, 4 bytes per entry and per foreign key: its entries without a parent sorted by name (case ignored),
@@ -614,7 +614,13 @@ internal sealed class IndexLookup
         var answer = Objects(database, schema, name, kinds);
         if (answer.Value.Count == 0) return null;
         var chosen = PickSummaryObject(answer.Value, schema);
-        return new(answer.Database, chosen, Columns(chosen), Parameters(chosen), Indexes(chosen), ForeignKeys(chosen), ReferencedBy(chosen));
+        var ambiguous = schema is null && answer.Value
+            .Where(item => item.Kind is "table" or "view" or "synonym")
+            .Select(item => item.Schema ?? "")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Skip(1)
+            .Any();
+        return new(answer.Database, chosen, Columns(chosen), Parameters(chosen), Indexes(chosen), ForeignKeys(chosen), ReferencedBy(chosen), ambiguous);
     }
 
     private static LookupObject PickSummaryObject(IReadOnlyList<LookupObject> matches, string? requestedSchema)

@@ -246,7 +246,8 @@ internal sealed record DocPrintConfig(
     bool RangeReachesDocumentEnd = true,
     bool RangeEndsAtClauseOrStatementBoundary = true,
     int MaxOutputCharacters = 0,
-    bool DocumentHasTemplateSentinels = false);
+    bool DocumentHasTemplateSentinels = false,
+    bool IsCompleteStatementRange = true);
 
 internal sealed record DocPrintResult(
     string Text,
