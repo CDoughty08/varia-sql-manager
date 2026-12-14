@@ -382,19 +382,40 @@ internal static class SsisActionChecks
             && JsonSerializer.Serialize(started, Json).Contains("\"startDisposition\":\"started\"", StringComparison.Ordinal),
             "zero overrides need only Create and a confirmed Start");
         using var stop = new CancellationTokenSource();
-        var during = await Launch(() => { stop.Cancel(); throw new OperationCanceledException(stop.Token); }, stop.Token);
+        var during = await Launch(() => { stop.Cancel(); throw ConnectionFailureChecks.SqlMany([(0, 11), (0, 11)]); }, stop.Token);
+        check(during is { StartDisposition: SsisStartDisposition.Unknown, StartSettled: true, Error.Code: "CANCELLED",
+                Steps: [{ Status: "done" }, { Status: "cancelled" }] },
+            "SqlClient's cancellation on the open start connection allows a committed Created check without assuming refusal");
+        using var mixedStop = new CancellationTokenSource();
+        var mixed = await Launch(() => { mixedStop.Cancel(); throw ConnectionFailureChecks.SqlMany([(0, 11), (0, 10)]); }, mixedStop.Token);
+        using var brokenStop = new CancellationTokenSource();
+        var dropped = await Launch(() => { brokenStop.Cancel(); throw ConnectionFailureChecks.SqlMany([(0, 11)]); }, brokenStop.Token,
+            state: System.Data.ConnectionState.Broken);
+        var unsolicited = await Launch(() => throw ConnectionFailureChecks.SqlMany([(0, 11), (0, 11)]), CancellationToken.None);
+        var unfinished = new SsisActionService.JobProgress();
+        unfinished.Created(77);
+        using var disposed = new CancellationTokenSource();
+        try
+        {
+            await unfinished.StartAsync(() => { disposed.Cancel(); throw new OperationCanceledException(disposed.Token); },
+                disposed.Token, () => System.Data.ConnectionState.Open);
+        }
+        catch (OperationCanceledException) when (disposed.IsCancellationRequested) { }
+        check(unfinished.Settled && service.FinalizeExecutePackageResult(new([], 0), unfinished) is
+            { StartDisposition: SsisStartDisposition.Unknown, StartSettled: null },
+            "a cancelled Start without the job's steps (for example when disposal fails) cannot release Created");
         var failed = await Launch(() => throw new InvalidOperationException("secret"), CancellationToken.None, overrides: true);
         var rejected = await Launch(() => Task.FromResult<int?>(1), CancellationToken.None);
         var noReturn = await Launch(() => Task.FromResult<int?>(null), CancellationToken.None);
         SqlException Refused(int number = 229, byte level = 14) =>
             ConnectionFailureChecks.Sql(number, 1, level, "server", "denied for secret-value", "catalog.start_execution");
-        var denied = await Launch(() => throw ConnectionFailureChecks.SqlMany([(5701, 10), (229, 14)]), CancellationToken.None);
+        var denied = await Launch(() => throw ConnectionFailureChecks.SqlMany([(229, 14), (5701, 0)]), CancellationToken.None);
         check(denied is { ExecutionId: 77, StartDisposition: SsisStartDisposition.NotStarted, Error.Code: "PERMISSION_DENIED",
                 Steps: [{ Status: "done" }, { Status: "failed" }] }
             && denied.Error.Message.Contains("Msg 229", StringComparison.Ordinal)
             && denied.Steps[^1].Message?.Contains("permission", StringComparison.Ordinal) == true
             && !JsonSerializer.Serialize(denied, Json).Contains("secret-value", StringComparison.Ordinal),
-            "a nonfatal refusal after an informational message keeps the failed step and the substantive SQL number and code");
+            "a nonfatal refusal with an informational message keeps the failed step and the substantive SQL number and code");
         var sensitive = await Launch(() => throw Refused(), CancellationToken.None);
         check(sensitive.Error?.Code == "PERMISSION_DENIED" && !JsonSerializer.Serialize(sensitive, Json).Contains("secret-value", StringComparison.Ordinal),
             "a Start refusal never includes the server's submitted parameter value");
@@ -402,9 +423,9 @@ internal static class SsisActionChecks
         var timeout = await Launch(() => throw Refused(-2), CancellationToken.None);
         var transport = await Launch(() => throw Refused(10054), CancellationToken.None);
         var fatal = await Launch(() => throw Refused(50000, 20), CancellationToken.None);
-        check(new[] { broken, timeout, transport, fatal }.All(item => item is
+        check(new[] { broken, timeout, transport, fatal, mixed, dropped, unsolicited }.All(item => item is
                 { StartDisposition: SsisStartDisposition.Unknown, StartSettled: null, Steps: [_, { Message: null }] })
-            && during.StartSettled == true && rejected.StartSettled == true && failed.StartSettled is null,
+            && rejected.StartSettled == true && failed.StartSettled is null,
             "a completed command can be checked against Created, but transport loss and timeouts never prove settlement");
         using var cancelAtServer = new CancellationTokenSource();
         var raced = await Launch(() => { cancelAtServer.Cancel(); throw Refused(); }, cancelAtServer.Token);

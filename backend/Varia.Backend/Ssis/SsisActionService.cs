@@ -467,12 +467,13 @@ internal sealed class SsisActionService : IDisposable
             }
             catch (SqlException error)
             {
-                // Inspect the command's own connection before disposal. A provider timeout or a transport
-                // error can be nonfatal. A whole error collection must describe a server response.
+                // SqlClient can acknowledge an attention with only number 0, class 11 errors. This settles
+                // the call, never the start outcome. Don't mix client errors with a server refusal.
                 var errors = error.Errors.Cast<SqlError>().ToArray();
+                var cancelled = token.IsCancellationRequested && errors.All(item => item.Number == 0 && item.Class == 11);
                 Settled = state?.Invoke() == ConnectionState.Open && error.InnerException is null && errors.Length > 0
-                    && errors.All(item => item.Number > 0 && item.Class < 20
-                        && SsisErrors.CodeOf(item.Number, item.Class, false) is not ("CONNECTION_LOST" or "TIMEOUT"));
+                    && (cancelled || errors.All(item => item.Number > 0 && item.Class < 20
+                        && SsisErrors.CodeOf(item.Number, item.Class, false) is not ("CONNECTION_LOST" or "TIMEOUT")));
                 if (Settled && !token.IsCancellationRequested && errors.FirstOrDefault(item => item.Class > 10) is { } refused)
                     Refusal = (refused.Number, SsisErrors.CodeOf(refused.Number, refused.Class, false));
                 throw;
@@ -530,6 +531,8 @@ internal sealed class SsisActionService : IDisposable
                 try
                 {
                     var name = Options.CatalogDatabase;
+                    // A cancelled start can leave prepare's transaction open. Dispose this unpooled connection
+                    // before returning the steps so rollback precedes any StartSettled reply and Created check.
                     // Create Catalog runs in master, where SSMS runs it: its catalog does not exist yet.
                     await using var connection = host.SsisActionConnection(args.ConnectionId, spec.Server ? "master" : name);
                     try { await host.OpenAsync(connection, token); }
@@ -830,7 +833,7 @@ internal sealed class SsisActionService : IDisposable
             return result with { ExecutionId = id, StartDisposition = SsisStartDisposition.Started };
         var refused = progress.Refusal.HasValue && result.Steps.LastOrDefault()?.Status == "failed";
         if (result.Error is null || (progress.Dispatched && !refused))
-            return UnconfirmedStart(result, id) with { StartSettled = progress.Settled && !progress.Acknowledged && id.HasValue ? true : null };
+            return UnconfirmedStart(result, id) with { StartSettled = progress.Settled && !progress.Acknowledged && id.HasValue && result.Steps.Count > 0 ? true : null };
 
         var error = result.Error;
         if (id is long created)

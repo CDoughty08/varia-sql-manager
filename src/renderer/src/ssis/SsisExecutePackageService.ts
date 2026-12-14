@@ -5,7 +5,7 @@
 import type { FileService } from '../services/files'
 import type { TargetService } from '../services/targets'
 import type { WorkspaceService } from '../services/workspace'
-import { launchOutcome, samePackage, verifiedStart } from './launch-outcome'
+import { launchOutcome, samePackage, verifiedLaunch } from './launch-outcome'
 import type { ErrorDetails, VariaApi } from '../../../shared/contracts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
@@ -96,7 +96,7 @@ export interface SsisExecutePackageState {
   readonly executing: boolean
   readonly edited?: boolean
   readonly cancelRequested?: boolean
-  readonly unconfirmed?: { readonly requestId: string; readonly executionId?: number; readonly checking?: boolean; readonly checked?: boolean }
+  readonly unconfirmed?: { readonly requestId: string; readonly executionId?: number; readonly checking?: boolean; readonly checked?: boolean; readonly failed?: true }
   readonly executeError?: SsisExecuteError
   readonly lastExecutionId?: number
   readonly scriptOpen: boolean
@@ -223,6 +223,7 @@ interface Launch extends ExecutePackageTarget {
   targetId?: string
   executionId?: number
   settled?: true
+  failed?: true
   cancelRequested?: true
 }
 
@@ -332,7 +333,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       gone: false,
       disconnected: false,
       draft: defaultExecuteDraft(pending ? undefined : prefill),
-      unconfirmed: pending && { requestId: pending.requestId, executionId: pending.executionId },
+      unconfirmed: pending && { requestId: pending.requestId, executionId: pending.executionId, failed: pending.failed },
       activeTab: 'parameters',
       executing: false,
       scriptOpen: false,
@@ -851,7 +852,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     else this.options.notify?.({ key, severity: 'info', message: error?.message ?? `Execution #${launch.executionId} was created but did not start. You can edit the values and try again.` })
   }
 
-  /** Only a deliberate acknowledgment releases an ambiguous write. Never replay any submitted values. */
+  /** Keep submitted values only for a verified terminal failure. Neither path submits another request. */
   prepareAnother(id: string, requestId: string): void {
     const state = this.get(id)
     if (!state || state.unconfirmed?.requestId !== requestId || state.unconfirmed.checking || this.blocked()
@@ -859,6 +860,11 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     this.launches.delete(requestId)
     this.options.dismissNotice?.(`ssis.start.${requestId}`)
     for (const form of this.receipts(requestId)) {
+      if (form.unconfirmed?.failed) {
+        this.patch(form.id, { unconfirmed: undefined, executeError: undefined })
+        if (!form.model || form.stale) this.refresh(form.id)
+        continue
+      }
       this.prefilledLogging.delete(form.id)
       this.pendingEnvironments.delete(form.id)
       this.patch(form.id, {
@@ -874,7 +880,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const current = this.get(id)
     const pending = current?.unconfirmed
     const launch = pending && this.launches.get(pending.requestId)
-    if (!current || !pending?.executionId || pending.checking || !launch || !this.bound(current) || !this.matches(launch, current)) return
+    if (!current || !pending?.executionId || pending.checking || !launch || launch.failed || !this.bound(current) || !this.matches(launch, current)) return
     const { connectionId } = current
     const generation = this.live(connectionId)!.generation
     const requestId = this.newId()
@@ -887,18 +893,24 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     if (this.disposed || this.readRequests.get(id) !== requestId) return
     this.readRequests.delete(id)
     const form = this.get(id)
-    if (form?.unconfirmed?.requestId !== pending.requestId || this.launches.get(pending.requestId) !== launch) return
+    if (form?.unconfirmed?.requestId !== pending.requestId || this.launches.get(pending.requestId) !== launch || launch.failed) return
     if (form.connectionId === connectionId && this.bound(form) && generation === this.live(connectionId)?.generation && this.matches(launch, form)
       && reply?.ok === true && reply.value && reply.value.error === undefined && !reply.value.model) {
-      const record = reply.value.verification
-      if (verifiedStart(form, executionId, record)) {
+      const evidence = verifiedLaunch(form, executionId, reply.value.verification)
+      if (evidence === 'started') {
         await this.confirm(launch, executionId, id)
         return
       }
+      if (evidence === 'failed') {
+        launch.failed = true
+        this.options.dismissNotice?.(`ssis.start.${launch.requestId}`)
+        for (const receipt of this.receipts(launch.requestId)) {
+          this.patch(receipt.id, { unconfirmed: { requestId: launch.requestId, executionId, failed: true }, executeError: undefined })
+        }
+        return
+      }
       // Created alone is insufficient. The sidecar must also have observed the start statement settle.
-      if (launch.settled && launch.executionId === executionId && ![...this.execRequests.values()].includes(launch.requestId)
-        && record?.id === executionId && samePackage(form, record) && record.status === 1
-        && record.started === undefined && record.ended === undefined) {
+      if (evidence === 'created' && launch.settled && launch.executionId === executionId && ![...this.execRequests.values()].includes(launch.requestId)) {
         this.finishRefusal(launch)
         return
       }
@@ -1139,7 +1151,8 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
   private put(state: SsisExecutePackageState, userEdit = false): void {
     const old = this.get(state.id)
     if (userEdit || old?.executing !== state.executing || old.unconfirmed?.requestId !== state.unconfirmed?.requestId
-      || old.unconfirmed?.executionId !== state.unconfirmed?.executionId || old.lastExecutionId !== state.lastExecutionId) {
+      || old.unconfirmed?.executionId !== state.unconfirmed?.executionId || old.unconfirmed?.failed !== state.unconfirmed?.failed
+      || old.lastExecutionId !== state.lastExecutionId) {
       this.revisions.set(state.id, this.revision(state.id) + 1)
     }
     this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } })

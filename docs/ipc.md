@@ -628,7 +628,8 @@ the SSIS read pool (program name + " - Integration Services", Initial Catalog th
   With `verifyStart: true`, omit both message filters and leave `summaryOnly` off. The response is `{ verification?: SsisExecutionOverview, elapsedMs, error? }`.
   This reads only the requested execution at READ COMMITTED even without RCSI, with a 5-second lock timeout and
   the existing read budget. Confirmation requires the original connection, execution ID and full package path, a start
-  time and a status consistent with Start. A matching Created row without start or end times can release the form
+  time and a status consistent with Start. A Failed row with both times retains the receipt for review since
+  the catalog sets the start time before launching the package. A matching Created row without start or end times can release the form
   only after the original reply explicitly confirms `startSettled`. Failed reads and monitoring updates cannot release it.
 - `ssis.packageRuns { connectionId, requestId, folder, project ≤ 128, package ≤ 260 }` answers `{ model?, elapsedMs, error? }`:
   one package's runs, newest first (≤ 1,000, then `truncated`), each with its error and warning counts; the codes are describe's.
@@ -647,7 +648,8 @@ executionId?, startDisposition?, startSettled?, error? }`. Sensitive (request wi
   still have returned an ID. After dispatch, cancellation or an error can leave the outcome `unknown`. Preserve any
   known ID, check it with `verifyStart` and never retry automatically. A missing or inconsistent reply also leaves
   the outcome unknown. An unknown reply can carry `startSettled: true` when the command completed on an intact
-  connection. A transport failure, timeout or expired cancellation grace period supplies no such proof.
+  connection, including a SqlClient cancellation acknowledged on that connection. The action connection is disposed
+  before the reply. A transport failure, timeout or expired cancellation grace period supplies no such proof.
 
 - **Execute Package presets (main-only Electron IPC, no backend RPC):** `varia:ssis-presets-list`, `varia:ssis-presets-save`,
   and `varia:ssis-presets-delete` persist saved Execute Package presets atomically in `<userData>/ssis-execute-presets.json`
