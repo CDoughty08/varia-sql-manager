@@ -29,6 +29,8 @@ export interface CommandContext {
   readonly releaseVersion?: string
   /** The tab a tab-strip button acts on. */
   readonly tabId?: string
+  /** Target SQL Server connection id when invoked from a connection-scoped view (e.g. Activity Monitor). */
+  readonly connectionId?: string
   /** The originating results of a save notification's Show results action. */
   readonly savedResult?: SavedResultSource
   /** The execution and focused grid when the Results toolbar or its More menu was opened. A null entry captures Summary. */

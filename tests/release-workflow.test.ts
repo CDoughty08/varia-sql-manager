@@ -488,9 +488,9 @@ describe('Release builds', () => {
     } finally { rmSync(stage, { recursive: true, force: true }) }
   })
 
-  it('registers .sql and .sqlplan file associations in electron-builder.yml', () => {
+  it('registers .sql, .sqlplan and .xdl file associations in electron-builder.yml', () => {
     const builder = readFileSync('electron-builder.yml', 'utf8')
-    expect(builder).toMatch(/^fileAssociations:\n {2}- ext: sql\n {4}name: SQL Query\n {4}mimeType: application\/sql\n {4}role: Editor\n {2}- ext: sqlplan\n {4}name: SQL Server Execution Plan\n {4}mimeType: application\/xml\n {4}role: Viewer$/m)
+    expect(builder).toMatch(/^fileAssociations:\n {2}- ext: sql\n {4}name: SQL Query\n {4}mimeType: application\/sql\n {4}role: Editor\n {2}- ext: sqlplan\n {4}name: SQL Server Execution Plan\n {4}mimeType: application\/xml\n {4}role: Viewer\n {2}- ext: xdl\n {4}name: SQL Server Deadlock Graph\n {4}mimeType: application\/xml\n {4}role: Viewer$/m)
   })
 
   it('packages and verifies the Linux .deb target alongside AppImage with a non-setuid AppArmor userns profile', () => {

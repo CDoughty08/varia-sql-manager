@@ -94,10 +94,10 @@ internal static class ExplorerChecks
     private static void Catalog(Action<bool, string> check)
     {
         var catalog = ExplorerCatalog.Current;
-        check(catalog.FolderIds.Count == 91 && catalog.Kinds.Count() == 74 && catalog.Kinds.Count(kind => kind.BigQuery) == 9 && catalog.CloudEditions.SetEquals([5, 6, 9, 11, 12]), "the embedded Object Explorer catalogue loads");
+        check(catalog.FolderIds.Count == 92 && catalog.Kinds.Count() == 75 && catalog.Kinds.Count(kind => kind.BigQuery) == 9 && catalog.CloudEditions.SetEquals([5, 6, 9, 11, 12]), "the embedded Object Explorer catalogue loads");
         var lists = SqlListings(catalog).Select(listing => listing.Query).ToHashSet();
-        var queries = ExplorerQueries.All.Keys.Append("historyTable").Concat(AgentListings.ReaderLists).Concat(Varia.Backend.BigQuery.BigQueryService.Lists).ToHashSet();
-        check(queries.SetEquals(catalog.Queries) && lists.All(list => ExplorerQueries.All.ContainsKey(list) || AgentListings.ReaderLists.Contains(list) || Varia.Backend.BigQuery.BigQueryService.Lists.Contains(list))
+        var queries = ExplorerQueries.All.Keys.Append("historyTable").Concat(AgentListings.ReaderLists).Concat(QueryStoreListings.Lists).Concat(Varia.Backend.BigQuery.BigQueryService.Lists).ToHashSet();
+        check(queries.SetEquals(catalog.Queries) && lists.All(list => ExplorerQueries.All.ContainsKey(list) || AgentListings.ReaderLists.Contains(list) || QueryStoreListings.Lists.Contains(list) || Varia.Backend.BigQuery.BigQueryService.Lists.Contains(list))
             && ExplorerQueries.All.Keys.Concat(Varia.Backend.BigQuery.BigQueryService.Lists).All(lists.Contains),
             "every catalogue query is implemented and every implemented query is listed by a folder or a kind");
         check(catalog.Kinds.Any(kind => kind.HistoryLookup.Count > 0), "the history row's query is referenced through historyLookup");
@@ -130,7 +130,7 @@ internal static class ExplorerChecks
         check(catalog.FolderOwnerKinds("columns").SequenceEqual(["table", "view", "function", "tableType"]) && catalog.FolderOwnerKinds("logins").SequenceEqual(["server"]),
             "folder owners come from the kinds' folder sets");
         var box16 = new ExplorerProfile(16, false);
-        check(Names(catalog.GroupedDatabaseFolders(box16)) == "externalResources,programmability,storage,databaseSecurity" && Names(catalog.SchemaGroupFolders(box16)) == "tables,views,synonyms,programmability"
+        check(Names(catalog.GroupedDatabaseFolders(box16)) == "externalResources,programmability,queryStore,storage,databaseSecurity" && Names(catalog.SchemaGroupFolders(box16)) == "tables,views,synonyms,programmability"
             && Names(catalog.Subfolders("programmability", "schema", false, box16)) == "storedProcedures,functions,types,rules,defaults,sequences"
             && Names(catalog.Subfolders("programmability", "database", true, box16)) == "databaseTriggers,assemblies,planGuides"
             && Names(catalog.Subfolders("programmability", "database", false, box16)) == Names(catalog.Subfolders("programmability", box16))
@@ -211,8 +211,8 @@ internal static class ExplorerChecks
         var problems = new List<string>();
         foreach (var listing in Listings(catalog))
         {
-            // The Agent error logs list through AgentReader, whose statements AgentChecks lints.
-            if (AgentListings.ReaderLists.Contains(listing.Query)) continue;
+            // The Agent error logs list through AgentReader (AgentChecks lints them); Query Store views are static in QueryStoreListings.
+            if (AgentListings.ReaderLists.Contains(listing.Query) || QueryStoreListings.Lists.Contains(listing.Query)) continue;
             var query = queries[listing.Query];
             string?[] parents = query.ChildFolder ? [.. listing.Owners] : [null];
             var shapes = new List<FilterShape> { default };
@@ -248,7 +248,8 @@ internal static class ExplorerChecks
             problems.AddRange(CatalogSql.Lint(ExplorerQueries.HistoryTable(new SqlRender(band)), new SqlRender(band), list: false, mayCheckAccess: false).Select(problem => "historyTable " + band + ": " + problem));
             renders++;
         }
-        problems.AddRange(CatalogSql.Lint(ExplorerQueries.DatabaseState, new SqlRender(17), list: false, mayCheckAccess: true));
+        foreach (var band in new[] { 12, 13, 14, 15, 16, 17 })
+            problems.AddRange(CatalogSql.Lint(ExplorerQueries.DatabaseState(new SqlRender(band)), new SqlRender(band), list: false, mayCheckAccess: true));
         problems.AddRange(CatalogSql.Lint(AgentListings.Access, new SqlRender(17), list: false, mayCheckAccess: false, AgentListings.AccessLiterals).Select(problem => "agent access: " + problem));
         check(CatalogSql.Text("owner", "notContains", "@fowner") == "owner IS NULL OR owner NOT LIKE N'%' + @fowner + N'%' ESCAPE N'\\'"
             && ExplorerQueries.All["tables"].Render(new SqlRender(16, Filter: new(Owner: "notContains"))).Contains("IS NULL OR ", StringComparison.Ordinal),

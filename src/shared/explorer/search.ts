@@ -114,8 +114,8 @@ export function providerSearchKinds(provider: ProviderId, kinds?: readonly Searc
 export const agentSearchKinds = ['agentJob', 'agentJobStep', 'agentSchedule', 'agentAlert', 'agentOperator', 'agentProxy', 'agentCategory'] as const satisfies readonly SearchKind[]
 /** SSIS Catalog (SSISDB)'s indexed kinds (SQL Server only). */
 export const ssisSearchKinds = ['ssisFolder', 'ssisProject', 'ssisPackage', 'ssisEnvironment', 'ssisParameter', 'ssisEnvironmentVariable'] as const satisfies readonly SearchKind[]
-/** Kinds Object Explorer lists that the index does not hold (ObjectSearchService.Unindexed): Agent's proxy subsystems and error logs, and SQL Server error logs. */
-export const unindexedKinds = ['agentProxySubsystem', 'agentErrorLog', 'serverErrorLog'] as const satisfies readonly NodeKind[]
+/** Kinds Object Explorer lists that the index does not hold (ObjectSearchService.Unindexed): Agent's proxy subsystems and error logs, SQL Server error logs, and Query Store dashboard views. */
+export const unindexedKinds = ['agentProxySubsystem', 'agentErrorLog', 'serverErrorLog', 'queryStoreView'] as const satisfies readonly NodeKind[]
 export const searchScopes = ['all', 'names', 'definitions'] as const
 export type SearchScope = typeof searchScopes[number]
 /** exact: the text as typed (with Match Case, Whole Word, wildcards or Regex); fuzzy: names also match approximately, word by

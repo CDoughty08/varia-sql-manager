@@ -10,7 +10,7 @@ import { enlargeOutput, pinStackedResults } from './fixtures/results-pane.mjs'
 import { within } from './fixtures/smoke.mjs'
 import { backendReady, cellPreview, connectDialogWindow, documentTabs, gridCell, gridCellSelector, gridPart, jobNotice, matching, outputPane, outputStatus, part, resultGrid, resultGridSelector, statusBar, submitConnect, toolbarButton, transposedCell, transposedGridSelector, transposedName, editorTextbox } from './fixtures/ui.mjs'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
-import { revealOutput, measureOutputs } from './fixtures/output-bench.mjs'
+import { revealOutput, measureOutputs, measureFoldedOutput } from './fixtures/output-bench.mjs'
 
 // End-to-end results grid benchmarks (npm run bench:grid): the built app in test mode at 1600 × 1000 (or the screen, if
 // smaller), its grids fed by the fake backend's synthetic sets (tests/fixtures/backend.mjs, `-- varia-fake:` scripts).
@@ -638,6 +638,9 @@ try {
   record('grid.output.uiWindows', group.cache.uiWindows, 'windows', 'one remaining grid after the split editors close')
   record('grid.output.workerMiB', group.cache.workerBytes / 1048576, 'MiB', `${group.cache.workerPages} worker pages with one remaining grid`)
   console.log(`Integrated output scenarios took ${(group.duration / 1000).toFixed(1)} s.`)
+  await segment('folded result panels')
+  const folded = await measureFoldedOutput(page)
+  record('grid.output.foldedJumpP95Ms', percentile(folded.jumps, 95), 'ms', `${folded.width.toFixed(1)} px output, Column Profile and Pivot folded, ${folded.jumps.length} jumps over 100,000 rows: ${round(folded.jumps)}`)
   await close()
 
   if (live) {

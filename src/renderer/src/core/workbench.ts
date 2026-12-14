@@ -63,6 +63,10 @@ import { RetainedPlansService } from '../plans/RetainedPlansService'
 import { PlanPreparationCache } from '../plans/preparation'
 import { ActivityMonitorService } from '../activity/ActivityMonitorService'
 import { activityContribution } from '../contributions/activity'
+import { QueryStoreService } from '../query-store/QueryStoreService'
+import { queryStoreContribution } from '../contributions/query-store'
+import { DeadlockService } from '../deadlocks/DeadlockService'
+import { deadlocksContribution } from '../contributions/deadlocks'
 import { searchContribution } from '../contributions/search'
 import ResultsWorker from '../results/results.worker.ts?worker'
 import { GridStats } from '../grid/stats'
@@ -373,6 +377,10 @@ export interface Workbench extends Disposable {
   readonly restore: RestoreService
   /** The Activity Monitors: one per connection, each a live view of its server. */
   readonly activity: ActivityMonitorService
+  /** Query Store Dashboard and 1-click native Pixi Plan Comparison (QOL-18). */
+  readonly queryStore: QueryStoreService
+  /** Deadlock Graph Viewer tabs (QOL-17): live system_health recent deadlocks per connection. */
+  readonly deadlocks: DeadlockService
   /** Integration Services Operations (Active Operations, All Executions…): each connection's document, filters and Stop Operation. */
   readonly operations: SsisOperationsService
   /** The Integration Services document's package and run pages' reads, kept per history step. */
@@ -905,6 +913,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const suspendSnapshots = new SuspendSnapshotService(api, {
     onWarning: message => notifications.notify({ severity: 'warning', key: 'agent.suspendSnapshots.warning', message })
   })
+  const deadlocks = new DeadlockService(documents, connections, api, notifications)
   const jobActivity = new JobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
     started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
@@ -985,6 +994,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     }),
     focusQueryEditor: () => focusLater(() => documents.focusActive())
   })
+  const queryStore = new QueryStoreService({ documents, connections, notifications, files })
   const jobDiff = new JobDiffService({
     api, documents, connections, quickInput, notifications,
     onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => {
@@ -1296,6 +1306,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     peekTabs,
     bigQueryProperties,
     objectDiff,
+    queryStore,
     inspector,
     profilePeek,
     editorPeek,
@@ -1314,6 +1325,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     newDatabase,
     restore,
     activity,
+    deadlocks,
     operations,
     ssisPlaces,
     ssisExecute,
@@ -1399,6 +1411,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       tableProperties.dispose()
       bigQueryProperties.dispose()
       objectDiff.dispose()
+      queryStore.dispose()
       inspector.dispose()
       results.dispose()
       resultMemory.dispose()
@@ -1430,6 +1443,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       credentialDocuments.dispose()
       // Before the live views: each monitor disposes its own; then the client, while the port is still there.
       activity.dispose()
+      deadlocks.dispose()
       // Before the client: its views cancel their subscriptions while the port is still there.
       ssisTree.dispose()
       ssisExplorer.dispose()
@@ -1544,6 +1558,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     designerContribution(workbench),
     ssisContribution(workbench),
     activityContribution(workbench),
+    queryStoreContribution(workbench),
+    deadlocksContribution(workbench),
     agentContribution(workbench),
     jobCategoryContribution({ commands, explorer, jobActivity, quickInput, categories: jobCategories }),
     followCategories,

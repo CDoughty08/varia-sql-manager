@@ -77,7 +77,7 @@ internal static class ActivityActionChecks
             "Kill's outcomes, the budgets inside main's 15 s and 30 s deadlines, and the text sizes come from the catalogue");
         var names = Catalog.PoolProgramNames("Varia SQL Manager");
         var long128 = Catalog.PoolProgramNames(new string('a', 120));
-        check(names.Count == 7 && names.Contains("Varia SQL Manager - Object Explorer") && names.Contains("Varia SQL Manager - Object Search") && names.Contains("Varia SQL Manager - Activity Monitor")
+        check(names.Count == 8 && names.Contains("Varia SQL Manager - Object Explorer") && names.Contains("Varia SQL Manager - Object Search") && names.Contains("Varia SQL Manager - Query Store") && names.Contains("Varia SQL Manager - Activity Monitor")
             && names.Contains("Varia SQL Manager - Object Actions") && !names.Contains("Varia SQL Manager") && long128.All(name => name.Length == 128),
             "Kill refuses this backend's pool sessions by their program names (cut to 128 characters as SqlService names its pools), never its query tabs");
         using (var sql = new SqlService())
