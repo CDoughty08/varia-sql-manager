@@ -278,6 +278,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.history = new JobHistoryService({
       api: options.api, ...options.live ? { live: options.live } : {}, ...options.openSsisExecution ? { openSsisExecution: options.openSsisExecution } : {}, newId: this.newId, connectionOf: id => this.live(id) ? this.connectionOf(id) : undefined,
       visible: id => this.historyShows(id),
+      completions: connectionId => options.starts.completions(connectionId),
       subscribe: listener => { const a = options.connections.subscribe(listener), b = options.documents.subscribe(listener), c = this.subscribe(listener); return () => { a(); b(); c() } }
     })
   }
@@ -342,9 +343,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   /** Navigate from a launch or monitor by identity, even if the active grid is filtered to another job. */
   viewJob(connectionId: string, job: { readonly id: string; readonly name: string }, history = true): string {
     const key = job.id.toLowerCase()
-    const existing = Object.values(this.getSnapshot().documents).find(state => state.target.kind === 'agentJob'
-      && this.connectionOf(state.id) === connectionId && this.targetBindings.matchesConnection(state.id, connectionId)
-      && (state.model?.job?.jobId.toLowerCase() ?? this.expectedJobs.get(state.id)) === key)
+    const candidates = Object.values(this.getSnapshot().documents).filter(state => state.target.kind === 'agentJob'
+      && this.connectionOf(state.id) === connectionId && this.targetBindings.matchesConnection(state.id, connectionId))
+    const existing = candidates.find(state => (state.model?.job?.jobId.toLowerCase() ?? this.expectedJobs.get(state.id)) === key)
+      ?? candidates.find(state => !state.model && !this.expectedJobs.has(state.id) && state.target.name === job.name)
     const id = existing?.id ?? this.create(this.connection(connectionId), { kind: 'agentJob', name: job.name }, undefined, key)
     if (existing) {
       // A reload already in flight may return a different job under this name after activation.
@@ -768,6 +770,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state || !connectionId) return
     const requestId = this.begin(id, 'describe')
+    const completed = this.options.starts.completions(connectionId)
     const result = await this.call(() => this.options.api.describeObject({ connectionId, requestId, dialog: 'agentJob', target: state.target }))
     if (!this.end(id, requestId)) return
     const model = result.ok ? result.value.agentJobDocument : undefined
@@ -783,6 +786,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', ...current.like ? { like: undefined, copying: undefined } : {}, error: notice ? { ...shown, message: `${jobDocumentText.savedUnread} ${shown.message}` } : shown })
       return
     }
+    if (model.job?.lastRun) completed?.(model.job.jobId, model.job.lastRun, current.live?.running)
     if (kept) { this.pendingSteps.delete(id); this.restoreOn(id, kept, model); return }
     const create = !model.job
     const like = create ? current.like : undefined
@@ -959,7 +963,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     await this.verb(id, 'starting', connectionId => {
       const job = this.get(id)!.model!.job!
       const request = { action: 'startJob', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.jobId }, ...stepName ? { stepName } : {} } as const
-      return this.options.starts.start(request)
+      return this.options.starts.start(request, job.lastRun)
     }, jobDocumentText.started)
   }
   async stop(id: string): Promise<void> {
@@ -1010,7 +1014,14 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const ticks = handle.onTick(({ tick }) => {
       const watched = tick.samples.find(sample => sample.probe === agentWatchedProbe && sample.metrics)
       if (!watched) return
-      const next = jobLive(watchedSlot(watched.metrics!, 0), watchedServerNow(watched.metrics!))
+      const slot = watchedSlot(watched.metrics!, 0), now = watchedServerNow(watched.metrics!)
+      const current = owner.connectionId()
+      if (current && !ended) {
+        // Establish a running job's baseline before the clock can qualify an earlier list or history read.
+        if (slot?.lastRun || slot?.started) this.options.starts.completions(current)?.(jobId, slot.lastRun ?? 0, slot.status !== 4, slot.started)
+        if (now !== undefined) this.options.starts.serverClock(current, now)
+      }
+      const next = jobLive(slot, now)
       const state = this.get(id)
       if (!state || JSON.stringify(next) === JSON.stringify(state.live)) return
       // The server clock alone moves every sample: it redraws the document only while History shows its elapsed time.

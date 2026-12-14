@@ -2,16 +2,25 @@
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { ActionExecuteResult, StartJobRequest } from '../../../shared/actions/schema'
 import { fleetLimits } from '../../../shared/agent/fleet'
+import { stampMinus } from '../../../shared/agent/jobs'
+import type { LiveTick } from '../../../shared/live/schema'
+import { SnapshotStore } from '../core/store'
 import type { NotificationService } from '../core/notifications'
 import type { ExternalStore } from '../core/types'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import type { DocumentService } from '../services/documents'
 import type { WorkspaceService } from '../services/workspace'
-import type { AgentJobStatusService } from './AgentJobStatusService'
+import { stampOf, type AgentJobStatusService } from './AgentJobStatusService'
 import type { JobActivityService } from './JobActivityService'
 
 type Connections = ExternalStore<readonly LiveConnection[]>
+/** A metrics-only tick, a resort or a table error can leave the previous job list or history readable. */
+export function freshStartEvidence(tick: LiveTick, sample: LiveTick['samples'][number]): boolean {
+  return !sample.resorted && sample.tables?.some(table => table.table === 0) === true
+    && !tick.errors?.some(error => error.probe === sample.probe && (!error.tables || error.tables.includes(0)))
+}
+
 type Result = ApiResult<ActionExecuteResult>
 interface Job {
   readonly connectionId: string
@@ -27,6 +36,7 @@ export function agentBinding(connections: Connections, connectionId: string) {
   const { generation, targetId } = connection
   return {
     connectionId, generation, target: targetId ?? `legacy:${generation}:${connectionId}`,
+    server: connection.displayName || connection.server,
     current: () => connections.getSnapshot().some(item => item.id === connectionId && item.generation === generation
       && item.targetId === targetId && isLiveConnection(item))
   }
@@ -37,10 +47,20 @@ interface Receipt {
   target: string
   readonly binding: Binding
   readonly job: Job
-  state: 'reserved' | 'sent' | 'watching' | 'review'
+  state: 'reserved' | 'sent' | 'watching' | 'accepted' | 'review'
+  readonly epoch: number
+  sentAt?: number
+  requested?: number
+  before: number
+  observedStart?: number
+  activeBaseline?: boolean
+  latest?: number
   watch?: string
   requestId?: string
 }
+const reviewable = (receipt: Receipt) => receipt.state === 'accepted' || receipt.state === 'review'
+const jobKey = (target: string, id: string) => `${target}:${id.toLowerCase()}`
+export type CompletedJob = (id: string, lastRun: string | number, active?: boolean, started?: number) => void
 export interface StartResult {
   readonly state: 'done' | 'failed' | 'alreadyRunning' | 'unconfirmed' | 'skipped'
   readonly message: string
@@ -80,8 +100,8 @@ export function startResult(result?: Result): StartResult {
 interface Options {
   readonly connections: Connections
   readonly api: Pick<VariaApi, 'executeObjectAction'>
-  readonly status: Pick<AgentJobStatusService, 'watch' | 'subscribe' | 'getSnapshot'>
-  readonly notifications: Pick<NotificationService, 'notify'>
+  readonly status: Pick<AgentJobStatusService, 'watch' | 'subscribe' | 'getSnapshot'> & Partial<Pick<AgentJobStatusService, 'onClock'>>
+  readonly notifications: Pick<NotificationService, 'notify'> & Partial<Pick<NotificationService, 'dismissByKey'>>
   readonly workspace: Pick<WorkspaceService, 'active' | 'switchTo'>
   readonly view: (connectionId: string, job: { readonly id: string; readonly name: string }) => boolean
   readonly capacity?: number
@@ -97,37 +117,168 @@ export function createAgentJobStarts(options: Omit<Options, 'view'>, documents: 
 }
 
 /** One instance per workbench. No parameters, credentials, draft steps or action replies are retained here. */
-export class AgentJobStarts {
+export class AgentJobStarts extends SnapshotStore<number> {
+  private readonly unresolved = new Set<Receipt>()
+  private readonly followed = new Set<Receipt>()
+  // A quick restart may see the previous completion again before any activity for the new request.
+  private readonly lastCompleted = new Map<string, number>()
+  private epoch = 0
+  private readonly stopClock?: () => void
   private readonly receipts = new Set<Receipt>()
   private readonly stopStatus: () => void
   private readonly stopConnections: () => void
 
   constructor(private readonly options: Options) {
+    super(0)
+    this.stopClock = options.status.onClock?.((connectionId, stamp) => this.serverClock(connectionId, stamp))
     this.stopStatus = options.status.subscribe(() => this.observe())
     this.stopConnections = options.connections.subscribe(() => {
       for (const receipt of this.receipts) {
-        if (receipt.state === 'review' || receipt.binding.current()) continue
+        if (reviewable(receipt) || receipt.binding.current()) continue
         if (receipt.state === 'reserved') this.receipts.delete(receipt)
-        else receipt.state = 'review'
+        else this.requireCheck(receipt, receipt.state === 'watching')
       }
     })
   }
 
   /** Invoked only after main authenticates equivalence. Both sides may already own unresolved requests. */
   coalesceTarget(from: string, to: string): void {
-    for (const receipt of this.receipts) if (receipt.target === from) receipt.target = to
+    this.epoch++
+    if (from !== to) for (const [key, stamp] of this.lastCompleted) {
+      if (!key.startsWith(from + ':')) continue
+      const next = to + key.slice(from.length)
+      this.lastCompleted.delete(key)
+      this.lastCompleted.set(next, Math.max(stamp, this.lastCompleted.get(next) ?? 0))
+    }
+    for (const receipt of this.receipts) {
+      if (receipt.target === from) receipt.target = to
+      if (receipt.target === to) receipt.before = Math.max(receipt.before, this.lastCompleted.get(jobKey(to, receipt.job.id)) ?? 0)
+    }
+    if (this.unresolved.size) this.changed()
+  }
+
+  private changed(): void { this.publish(this.getSnapshot() + 1) }
+
+  private release(receipt: Receipt, completed?: number): void {
+    if (completed !== undefined) {
+      const key = jobKey(receipt.target, receipt.job.id)
+      const stamp = Math.max(completed, this.lastCompleted.get(key) ?? 0)
+      this.lastCompleted.delete(key)
+      this.lastCompleted.set(key, stamp)
+      if (this.lastCompleted.size > fleetLimits.maxGridRows) this.lastCompleted.delete(this.lastCompleted.keys().next().value!)
+    }
+    this.receipts.delete(receipt)
+    this.followed.delete(receipt)
+    if (this.unresolved.delete(receipt)) this.changed()
+    if (receipt.requestId) {
+      this.options.notifications.dismissByKey?.(`agent-start-review:${receipt.requestId}`)
+      this.options.notifications.dismissByKey?.(`agent-start:${receipt.requestId}`)
+    }
+    this.options.notifications.dismissByKey?.(`agent-start-blocked:${jobKey(receipt.binding.target, receipt.job.id)}`)
+  }
+
+  private requireCheck(receipt: Receipt, accepted: boolean): void {
+    receipt.state = accepted ? 'accepted' : 'review'
+    this.followed.delete(receipt)
+    this.unresolved.add(receipt)
+    this.changed()
+  }
+
+  get unresolvedCount(): number { return this.unresolved.size }
+
+  /** Acknowledgments apply only to the exact set displayed. Replacements and in-flight requests stay protected. */
+  reviewGroups() {
+    const groups = new Map<string, Receipt[]>()
+    for (const receipt of this.unresolved) {
+      const list = groups.get(receipt.target) ?? []
+      list.push(receipt)
+      groups.set(receipt.target, list)
+    }
+    return [...groups].map(([target, receipts]) => {
+      const acknowledge = (receipt: Receipt) => {
+        if (this.unresolved.has(receipt) && receipt.target === target) this.release(receipt)
+      }
+      const login = this.connectionOf(receipts[0])?.login
+      return {
+        target, server: [receipts[0].binding.server, login, target.slice(-8)].filter(Boolean).join(' · '),
+        items: receipts.map(receipt => ({
+          id: receipt.requestId!, name: receipt.job.name, jobId: receipt.job.id,
+          status: receipt.state !== 'accepted' ? 'Start unconfirmed' : receipt.requested === undefined
+            ? 'Start accepted. Choose View activity, then Open Job to read the server time.' : 'Start accepted, outcome unknown',
+          view: () => this.view(receipt), acknowledge: () => acknowledge(receipt)
+        })),
+        acknowledge: () => receipts.forEach(acknowledge)
+      }
+    })
+  }
+
+  /** Date every accepted request on this target, including jobs displaced before the first watch sample. */
+  serverClock(connectionId: string, stamp: number): void {
+    const current = agentBinding(this.options.connections, connectionId)
+    if (!current || !Number.isSafeInteger(stamp) || stamp <= 0) return
+    const now = performance.now()
+    let updated = false
+    for (const receipt of this.receipts) {
+      if (receipt.target !== current.target || receipt.sentAt === undefined || receipt.requested !== undefined
+        || (receipt.state !== 'watching' && receipt.state !== 'accepted')) continue
+      receipt.requested = stampMinus(stamp, Math.ceil((now - receipt.sentAt) / 1000) + 1)
+      if (receipt.latest) this.completed(receipt, receipt.latest)
+      if (this.unresolved.has(receipt)) updated = true
+    }
+    if (updated) this.changed()
+  }
+
+  /** Capture identities before reading a live table. A late page cannot release a newer request for the same job. */
+  completions(connectionId: string): CompletedJob | undefined {
+    if (!this.receipts.size) return
+    const binding = agentBinding(this.options.connections, connectionId)
+    if (!binding) return
+    const jobs = new Map<string, Receipt>()
+    for (const receipt of this.receipts) if (receipt.target === binding.target && (receipt.state === 'watching' || receipt.state === 'accepted'))
+      jobs.set(receipt.job.id.toLowerCase(), receipt)
+    if (!jobs.size) return
+    return (id, lastRun, active, started) => {
+      const receipt = jobs.get(id.toLowerCase())
+      if (!receipt || receipt.target !== binding.target || !this.receipts.has(receipt) || !binding.current()) return
+      const stamp = typeof lastRun === 'number' ? lastRun : stampOf(lastRun)
+      // Last Run while active can still be the previous run, even within the request's clock rounding interval.
+      if (active) {
+        // A later active sample can be Completing, with this run's own timestamp in Last Run.
+        // Take the first baseline, even if it is zero for a job that has never run.
+        if (!receipt.activeBaseline && Number.isSafeInteger(stamp)) {
+          if (stamp > receipt.before && stamp !== receipt.observedStart) receipt.before = stamp
+          receipt.activeBaseline = true
+        }
+        if (started) receipt.observedStart ??= started
+      } else this.completed(receipt, stamp)
+    }
+  }
+
+  private completed(receipt: Receipt, stamp: number): void {
+    if (!Number.isSafeInteger(stamp) || stamp <= receipt.before || (receipt.observedStart !== undefined && stamp < receipt.observedStart)) return
+    if (receipt.requested === undefined) receipt.latest = Math.max(receipt.latest ?? 0, stamp)
+    else if (stamp >= receipt.requested) this.release(receipt, stamp)
   }
 
   private observe(): void {
+    if (!this.followed.size) return
     const { jobs } = this.options.status.getSnapshot()
-    for (const receipt of this.receipts) {
-      if (receipt.state !== 'watching') continue
-      const entry = jobs.find(item => item.key === receipt.watch)
-      if (!entry || entry.phase.phase === 'unknown' || !receipt.binding.current()) receipt.state = 'review'
+    const byKey = new Map(jobs.map(entry => [entry.key, entry]))
+    for (const receipt of this.followed) {
+      const entry = byKey.get(receipt.watch!)
+      if (entry) {
+        if (entry.job.before !== receipt.observedStart) receipt.before = Math.max(receipt.before, entry.job.before)
+        receipt.observedStart ??= entry.job.observedStart
+      }
+      if (!entry || entry.phase.phase === 'unknown' || !receipt.binding.current()) this.requireCheck(receipt, true)
       else if (entry.phase.phase === 'ended') {
-        // A timestamp near Start alone is ambiguous (rounded seconds, delayed history, scheduled runs).
-        if (entry.job.seenRunning && entry.job.observedStart === entry.phase.lastRun) this.receipts.delete(receipt)
-        else receipt.state = 'review'
+        if (entry.job.seenRunning && entry.job.observedStart === entry.phase.lastRun && entry.phase.lastRun > receipt.before)
+          this.release(receipt, entry.phase.lastRun)
+        else {
+          receipt.requested ??= entry.job.requested
+          this.completed(receipt, entry.phase.lastRun)
+          if (this.receipts.has(receipt)) this.requireCheck(receipt, true)
+        }
       }
     }
   }
@@ -154,19 +305,19 @@ export class AgentJobStarts {
       notifications.notify({ severity: 'warning', message: 'Could not show job activity in the SQL workspace. Check the connection and try again.' })
       return
     }
-    if (!this.receipts.has(receipt) || receipt.state !== 'review') return
+    if (!this.receipts.has(receipt) || !reviewable(receipt)) return
     notifications.notify({
       severity: 'warning', priority: 'high', key: `agent-start-review:${receipt.requestId}`,
       message: `Check activity for ${receipt.job.name} on ${current.displayName || current.server}. The earlier request may have run. Acknowledging allows another start, without sending one.`,
       actions: [{ label: 'I checked activity', run: () => {
-        if (receipt.state === 'review' && workspace.active === 'sql' && binding.current() && receipt.target === binding.target) this.receipts.delete(receipt)
+        if (reviewable(receipt) && workspace.active === 'sql' && binding.current() && receipt.target === binding.target) this.release(receipt)
       } }]
     })
   }
 
   private result(receipt: Receipt, outcome: StartResult): StartResult {
     if (outcome.state === 'failed') return outcome
-    const label = outcome.state === 'alreadyRunning' ? 'View current run' : receipt.state === 'review' ? 'Check activity' : 'View activity'
+    const label = outcome.state === 'alreadyRunning' ? 'View current run' : reviewable(receipt) ? 'Check activity' : 'View activity'
     return { ...outcome, activity: { label, run: () => this.view(receipt) } }
   }
 
@@ -175,17 +326,18 @@ export class AgentJobStarts {
     const reservations: (Receipt | StartResult)[] = []
     const fresh: Receipt[] = []
     const byJob = new Map<string, Receipt>()
-    for (const item of this.receipts) byJob.set(`${item.target}:${item.job.id.toLowerCase()}`, item)
+    for (const item of this.receipts) byJob.set(jobKey(item.target, item.job.id), item)
     for (const job of jobs) {
       const binding = agentBinding(this.options.connections, job.connectionId)
       if (!binding) { reservations.push({ state: 'skipped', message: unavailable }); continue }
-      const key = `${binding.target}:${job.id.toLowerCase()}`
+      const key = jobKey(binding.target, job.id)
       const prior = byJob.get(key)
       if (prior) {
-        reservations.push(this.result(prior, { state: 'skipped', message: prior.state === 'review' ? reviewRequired : blocked }))
+        reservations.push(this.result(prior, { state: 'skipped', message: reviewable(prior) ? reviewRequired : blocked }))
         continue
       }
-      const receipt: Receipt = { binding, job, target: binding.target, state: 'reserved' }
+      const before = Math.max(stampOf(job.lastRun ?? ''), this.lastCompleted.get(key) ?? 0)
+      const receipt: Receipt = { binding, job, target: binding.target, state: 'reserved', epoch: this.epoch, before }
       byJob.set(key, receipt)
       reservations.push(receipt)
       fresh.push(receipt)
@@ -194,7 +346,7 @@ export class AgentJobStarts {
       for (const item of fresh) this.receipts.add(item)
       return reservations
     }
-    const review = [...this.receipts].find(item => item.state === 'review' && this.connectionOf(item))
+    const review = [...this.unresolved].find(item => this.connectionOf(item))
     const connection = review && this.connectionOf(review)
     const target = review && connection ? `${review.job.name} on ${connection.displayName || connection.server}` : undefined
     return jobs.map(() => ({ state: 'skipped', message: target ? `${full} Check ${target}.` : full,
@@ -202,18 +354,20 @@ export class AgentJobStarts {
   }
 
   /** A single request uses the exact step and job ID the caller reviewed. Acknowledgment never replays it. */
-  async start(request: StartJobRequest): Promise<Result> {
+  async start(request: StartJobRequest, lastRun?: string): Promise<Result> {
     const id = request.agentIdentity?.jobId, name = request.target.name
     if (!id || !name) return { ok: false, error: 'Refresh the job before starting it.' }
     const connection = this.options.connections.getSnapshot().find(item => item.id === request.connectionId)
     const server = connection?.displayName || connection?.server
-    const [reservation] = this.reserve([{ connectionId: request.connectionId, id, name }])
+    const [reservation] = this.reserve([{ connectionId: request.connectionId, id, name, lastRun }])
+    const target = agentBinding(this.options.connections, request.connectionId)?.target
     const { result, outcome } = await this.dispatch(reservation, request.requestId, request)
     const message = outcome.state === 'skipped' ? `Start not sent. ${outcome.message}` : outcome.message
     const stale = 'binding' in reservation && outcome.state === 'unconfirmed' && !this.receipts.has(reservation)
     if (outcome.activity && !stale) this.options.notifications.notify({
-      severity: outcome.state === 'done' ? 'info' : 'warning',
-      message: `${name}${server ? ` on ${server}` : ''} — ${message}`, actions: [outcome.activity], key: `agent-start:${request.requestId}`
+      severity: outcome.state === 'done' ? 'info' : 'warning', autoHide: outcome.state === 'done',
+      message: `${name}${server ? ` on ${server}` : ''} — ${message}`, actions: [outcome.activity],
+      key: outcome.state === 'skipped' && target ? `agent-start-blocked:${jobKey(target, id)}` : `agent-start:${request.requestId}`
     })
     return outcome.state === 'skipped' ? { ok: false, error: message } : result
   }
@@ -233,13 +387,13 @@ export class AgentJobStarts {
     if (!this.receipts.has(item) || item.state !== 'reserved' || !item.binding.current())
       return { result: { ok: false, error: unavailable }, outcome: { state: 'skipped', message: unavailable } }
     // Authenticated coalescing while an earlier job was in flight can introduce a new conflict.
-    for (const other of this.receipts) {
+    if (item.epoch !== this.epoch) for (const other of this.receipts) {
       if (other === item || other.target !== item.target || other.job.id.toLowerCase() !== item.job.id.toLowerCase()) continue
       this.receipts.delete(item)
-      const message = other.state === 'review' ? reviewRequired : blocked
+      const message = reviewable(other) ? reviewRequired : blocked
       return { result: { ok: false, error: message }, outcome: this.result(other, { state: 'skipped', message }) }
     }
-    const { connectionId, id, name, lastRun } = item.job
+    const { connectionId, id, name } = item.job
     item.state = 'sent'
     item.requestId = requestId
     const sentAt = performance.now()
@@ -252,12 +406,15 @@ export class AgentJobStarts {
     // Lost binding, acknowledgment or a replacement Start must never let a late answer watch a different request.
     const outcome = this.receipts.has(item) && item.binding.current() && item.state === 'sent' ? startResult(result) : startResult()
     if (outcome.state === 'done') {
-      try { item.watch = this.options.status.watch(connectionId, { id, name, lastRun: lastRun ?? '' }, sentAt) }
+      try { item.watch = this.options.status.watch(connectionId, { id, name, lastRun: item.before ? String(item.before) : '' }, sentAt) }
       catch { item.watch = undefined }
-      item.state = item.watch ? 'watching' : 'review'
-      this.observe()
+      if (item.state === 'sent' && item.binding.current()) {
+        item.sentAt = sentAt
+        if (item.watch) { item.state = 'watching'; this.followed.add(item); this.observe() }
+        else this.requireCheck(item, true)
+      }
     } else if (outcome.state === 'unconfirmed') {
-      item.state = 'review'
+      if (this.receipts.has(item)) this.requireCheck(item, false)
       result = { ok: false, error: unconfirmed }
     } else this.receipts.delete(item)
     return { result, outcome: this.result(item, outcome) }
@@ -266,6 +423,11 @@ export class AgentJobStarts {
   dispose(): void {
     this.stopConnections()
     this.stopStatus()
+    this.stopClock?.()
     this.receipts.clear()
+    this.lastCompleted.clear()
+    this.followed.clear()
+    this.unresolved.clear()
+    this.clearListeners()
   }
 }

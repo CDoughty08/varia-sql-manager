@@ -253,6 +253,34 @@ describe('Fleet KPIs, filtering and per-server bulk grouping', () => {
 })
 
 describe('FleetJobActivityService live subscriptions and per-server bulk execution', () => {
+  it.each(['enable', 'startJob'] as const)('keeps healthy replies and queued %s jobs when another server drops', async verb => {
+    const { documents } = documentFixture()
+    const servers = ['A', 'B'].map(id => makeLiveConnection({ id, targetId: id, server: id }))
+    const connections = new MutableConnectionsStore(servers)
+    let reply!: () => void
+    const success = { ok: true as const, value: { steps: [], messages: [], elapsedMs: 1 } }
+    const executeObjectAction = vi.fn(async () => success)
+    executeObjectAction.mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve(success) }))
+    const api = { executeObjectAction }
+    const status = new AgentJobStatusService({ connections, api, live: fakeLive() })
+    const starts = new AgentJobStarts({ connections, api, status, workspace: { active: 'sql', switchTo: () => true }, notifications: { notify: vi.fn() }, view: vi.fn() })
+    const service = new FleetJobActivityService({ api, documents, panes: new PaneService(), live: fakeLive(), connections, starts })
+    service.open()
+    const rows = ['A1', 'A2', 'B1'].map(name => makeFleetRow({ name, connectionId: name[0], serverLabel: name[0], jobId: crypto.randomUUID() }))
+    const run = service.runBulk(verb, rows)
+    expect(executeObjectAction).toHaveBeenCalledTimes(1)
+    connections.set([servers[0]])
+    reply()
+    await run
+    const lines = service.getSnapshot().bulk!.lines
+    expect(lines.map(line => [line.name, line.state])).toEqual([['A1', 'done'], ['A2', 'done'], ['B1', 'skipped']])
+    expect(executeObjectAction).toHaveBeenCalledTimes(2)
+    if (verb === 'startJob') expect(lines[0].activity?.label).toBe('View activity')
+    service.dispose()
+    starts.dispose()
+    status.dispose()
+  })
+
   it.each(['cancel', 'close', 'replace', 'confirm'] as const)('never lets an old Fleet batch send or publish across %s', async mode => {
     const { documents } = documentFixture()
     const connection = makeLiveConnection({ id: 'conn-1', targetId: 'target', server: 'SQL01', environment: 'Production' })

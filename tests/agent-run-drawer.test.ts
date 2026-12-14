@@ -6,6 +6,7 @@ import { agentLimits } from '../src/shared/agent/catalog'
 import { agentHistoryProbe } from '../src/shared/agent/history'
 import { agentJobsProbe } from '../src/shared/agent/jobs'
 import { liveProbes } from '../src/shared/live/catalog'
+import AgentStartReviews from '../src/renderer/src/agent/AgentStartReviews'
 import JobActivityMonitor from '../src/renderer/src/agent/JobActivityMonitor'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -80,6 +81,54 @@ async function mount(current = false) {
 }
 
 describe('Job Activity Monitor run drawer', () => {
+  it('routes a dismissed watch through View activity and Open Job to obtain the server time', async () => {
+    const { fixture, service, id, button } = await mount()
+    const { api, documents, starts, agentJobs, live } = fixture
+    api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    await act(async () => {
+      service.toggleExpanded(id, undefined)
+      documents.newQuery()
+      await starts.start({
+        action: 'startJob', connectionId: 'c1', requestId: crypto.randomUUID(),
+        target: { kind: 'agentJob', name }, agentIdentity: { jobId: job }
+      })
+      agentJobs.dismiss(agentJobs.getSnapshot().jobs[0].key)
+    })
+    const bar = document.createElement('div')
+    document.body.append(bar)
+    const root = createRoot(bar)
+    cleanups.unshift(() => { act(() => root.unmount()); bar.remove() })
+    await act(async () => root.render(createElement(WorkbenchProvider, {
+      workbench: fixture as unknown as Workbench, children: createElement(AgentStartReviews)
+    })))
+    await act(async () => bar.querySelector('button')!.click())
+    const review = document.querySelector('[aria-label="Review Agent starts"]')!
+    expect(review.textContent).toContain('Choose View activity, then Open Job to read the server time.')
+    await act(async () => Array.from(review.querySelectorAll('button')).find(item => item.textContent === 'View activity')!.click())
+    expect(documents.active?.id).toBe(id)
+    expect(service.get(id)?.expanded).toMatchObject({ id: job, name, current: true })
+    expect(starts.reviewGroups()[0].items[0].status).toContain('server time')
+
+    api.describeObject.mockResolvedValueOnce({ ok: true, value: { elapsedMs: 1, agentJobDocument: {
+      login: 'sa', sysadmin: true, platform: 'windows', categories: [], steps: [], alertsEditable: false,
+      mail: { checked: false, sysadmin: true }, job: {
+        jobId: job, name, enabled: true, owner: 'sa', description: '', category: 'ETL', startStepId: 1,
+        emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '', netSendLevel: 0, netSendOperator: '',
+        eventLogLevel: 0, deleteLevel: 0, created: '2026-01-01T00:00:00', modified: '2026-01-01T00:00:00', version: 1
+      }
+    } } })
+    await act(async () => button('Open Job').click())
+    expect(documents.active).toMatchObject({ kind: 'agentJob', connectionId: 'c1' })
+    const header = live.handles.find(handle => handle.owner.key === 'agent-job:' + documents.active!.id)!
+    expect(header.spec.args).toEqual({ watch: [job] })
+    await act(async () => header.deliver({
+      type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 2000,
+        metrics: [4, null, 1, null, null, null, ...Array(12).fill(null), 20261115140000] }]
+    }))
+    expect(starts.reviewGroups()[0].items[0].status).toBe('Start accepted, outcome unknown')
+    expect(api.executeObjectAction).toHaveBeenCalledOnce()
+  })
+
   it('holds the inspected occurrence and its full message until View latest, even at the same timestamp', async () => {
     const { fixture, host, list, history, button } = await mount()
     const clipped = 'x'.repeat(agentLimits.gridMessageChars - 1) + '…'
