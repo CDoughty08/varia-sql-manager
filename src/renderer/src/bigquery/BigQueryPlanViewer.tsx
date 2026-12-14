@@ -354,6 +354,25 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   selectedRef.current = selectedStageId
 
   const showCanvas = !loading && !error && !webglFailed && stages.length > 0
+  const childJobs = parentScriptPlan?.childJobs ?? activePlan?.childJobs ?? []
+
+  // Hand focus from the focusable viewer container to the interactive canvas / script chooser / fallback card
+  // once the initial fetch settles (or falls back to the non-WebGL listbox) so keyboard navigation works immediately.
+  // Declared BEFORE the canvas-creation effect so a synchronous WebGL failed() callback sees the focused canvas host
+  // and preserves focusTargetOnReadyRef for the fallback render.
+  useEffect(() => {
+    if (loading || error) return
+    const root = viewerRootRef.current
+    if (!root) return
+    const active = root.ownerDocument.activeElement
+    if (active !== root && !focusTargetOnReadyRef.current) return
+    const target = canvasHostRef.current
+      ?? root.querySelector<HTMLElement>('.bq-plan-script-chooser button, .bq-plan-fallback-card')
+    if (target) {
+      focusTargetOnReadyRef.current = false
+      target.focus()
+    }
+  }, [loading, error, activeJob.jobId, webglFailed, stages.length, childJobs.length])
 
   useEffect(() => {
     const root = canvasHostRef.current
@@ -397,24 +416,6 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
     setSelectedStageId(id)
     canvasRef.current?.select(id, true)
   }, [])
-
-  const childJobs = parentScriptPlan?.childJobs ?? activePlan?.childJobs ?? []
-
-  // Hand focus from the focusable viewer container to the interactive canvas / script chooser / fallback card
-  // once the initial fetch settles (or falls back to the non-WebGL listbox) so keyboard navigation works immediately.
-  useEffect(() => {
-    if (loading || error) return
-    const root = viewerRootRef.current
-    if (!root) return
-    const active = root.ownerDocument.activeElement
-    if (active !== root && !focusTargetOnReadyRef.current) return
-    const target = canvasHostRef.current
-      ?? root.querySelector<HTMLElement>('.bq-plan-script-chooser button, .bq-plan-fallback-card')
-    if (target) {
-      focusTargetOnReadyRef.current = false
-      target.focus()
-    }
-  }, [loading, error, activeJob.jobId, webglFailed, stages.length, childJobs.length])
 
   return <div ref={viewerRootRef} className="bq-plan-viewer" data-testid="bq-plan-viewer" tabIndex={-1}>
     <div className="bq-plan-toolbar" role="toolbar" aria-label="BigQuery query plan toolbar">

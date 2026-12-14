@@ -19,8 +19,8 @@ import { formatCount, plural } from '../results/status'
 import type { SpendJobInput } from './BigQuerySpendService'
 import {
   clearInFlightWindowedProfile, clearWindowedProfileCache, getInFlightWindowedProfile, hasInFlightWindowedProfile,
-  mountedWindowedProfileCount, readWindowedProfileCache, releaseWindowedProfiles, setInFlightWindowedProfile,
-  subscribeWindowedProfileInFlight, windowedProfileCacheKey, writeWindowedProfileCache,
+  markInFlightWindowedProfileStopping, mountedWindowedProfileCount, readWindowedProfileCache, releaseWindowedProfiles,
+  setInFlightWindowedProfile, subscribeWindowedProfileInFlight, windowedProfileCacheKey, writeWindowedProfileCache,
   type InFlightWindowedProfile, type WindowedProfileCacheEntry
 } from './WindowedProfileCache'
 
@@ -94,13 +94,15 @@ export default function WindowedProfileView({
   const [estimating, setEstimating] = useState(!initialEstimate && !initialResult && !initialCachedResult && !initialCachedEstimate && Boolean(connectionId && cappedColumns.length > 0))
   const [result, setResult] = useState<BigQueryWindowedProfileResult | undefined>(initialResult ?? initialCachedResult)
   const [billedRunning, setBilledRunning] = useState(() => hasInFlightWindowedProfile(cacheKey))
-  const [stopping, setStopping] = useState(false)
+  const [stopping, setStopping] = useState(() => Boolean(getInFlightWindowedProfile(cacheKey)?.stopping))
   const [error, setError] = useState<string | undefined>(() => initialCachedResult ? undefined : cached?.error)
   const [reestimateTick, setReestimateTick] = useState(0)
 
   const mountedRef = useRef(true)
   const cappedColumnsRef = useRef(cappedColumns)
   cappedColumnsRef.current = cappedColumns
+  const hasInitialFixtureRef = useRef(Boolean(initialEstimate || initialResult))
+  hasInitialFixtureRef.current = Boolean(initialEstimate || initialResult)
   const lastHandledTickRef = useRef(0)
   const dryRunSeqRef = useRef(0)
   const dryRunTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -112,10 +114,11 @@ export default function WindowedProfileView({
     mountedRef.current = true
     const syncInFlight = () => {
       if (!mountedRef.current) return
-      const active = hasInFlightWindowedProfile(cacheKey)
+      const entry = getInFlightWindowedProfile(cacheKey)
+      const active = entry !== undefined
       setBilledRunning(active)
-      if (!active) {
-        setStopping(false)
+      setStopping(Boolean(entry?.stopping))
+      if (!active && !hasInitialFixtureRef.current) {
         const latest = readWindowedProfileCache(cacheKey)
         if (latest?.result && coversColumns(latest.result.columns, cappedColumnsRef.current)) {
           setResult(latest.result.value)
@@ -126,6 +129,8 @@ export default function WindowedProfileView({
       }
     }
     const unsubscribe = subscribeWindowedProfileInFlight(cacheKey, syncInFlight)
+    // Re-read immediately after subscribing to close any render-to-effect tear or cacheKey transition.
+    syncInFlight()
     return () => {
       mountedRef.current = false
       unsubscribe()
@@ -322,8 +327,9 @@ export default function WindowedProfileView({
   }, [api, billedRunning, cacheKey, cappedColumns, connectionId, estimate, generation, onBilledJob, resolvedProject, resultId, timeoutSeconds, workbench?.bigQuerySpend, workbench?.notifications])
 
   const stopProfile = useCallback(() => {
-    const requestId = getInFlightWindowedProfile(cacheKey)?.requestId
-    if (!requestId || !api?.cancelBigQueryWindowedProfile) return
+    if (!api?.cancelBigQueryWindowedProfile) return
+    const requestId = markInFlightWindowedProfileStopping(cacheKey)
+    if (!requestId) return
     setStopping(true)
     void api.cancelBigQueryWindowedProfile([requestId]).catch(() => {})
   }, [api, cacheKey])

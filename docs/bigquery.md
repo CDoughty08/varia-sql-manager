@@ -1054,7 +1054,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 
 ## Time Travel Helper (`FOR SYSTEM_TIME AS OF`)
 
-- Right-click any BigQuery table in Object Explorer for **Query at Point in Time…** (`15 min ago`, `1 hr ago`, `24 hr ago`, or a custom UTC timestamp validated against BigQuery's time-travel window up to 7 days / dataset `max_time_travel_hours`, refreshing the current clock dynamically) or **Restore / Clone at Time…** (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). All identifiers are individually backtick-quoted via `quoteBigQuery`, generated `SELECT * ... LIMIT 1000` queries include a comment noting that `LIMIT` does not reduce bytes billed in BigQuery, and the SQL opens in a new BigQuery query tab connected to that project and dataset.
+- Right-click any BigQuery table in Object Explorer for **Query at Point in Time…** (`15 min ago`, `1 hr ago`, `24 hr ago`, or a custom UTC timestamp validated against BigQuery's time-travel window up to 7 days / dataset `max_time_travel_hours`, freezing each clicked preset timestamp to match the SQL preview verbatim while re-validating against the live clock on Open) or **Restore / Clone at Time…** (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). All identifiers are individually backtick-quoted via `quoteBigQuery`, generated `SELECT * ... LIMIT 1000` queries include a comment noting that `LIMIT` does not reduce bytes billed in BigQuery, and the SQL opens in a new BigQuery query tab connected to that project and dataset.
 
 ## Windowed Push-Down Quick Profiling
 

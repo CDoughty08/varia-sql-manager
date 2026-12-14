@@ -13,6 +13,7 @@ export interface InFlightWindowedProfile {
   readonly requestId: string
   readonly cancel?: (requestIds: readonly string[]) => Promise<unknown>
   released?: boolean
+  stopping?: boolean
 }
 
 const MAX_CACHE_ENTRIES = 32
@@ -55,6 +56,14 @@ export function hasInFlightWindowedProfile(key: string): boolean {
 export function setInFlightWindowedProfile(key: string, entry: InFlightWindowedProfile): void {
   inFlightBilled.set(key, entry)
   notifyWindowedProfileListeners()
+}
+
+export function markInFlightWindowedProfileStopping(key: string): string | undefined {
+  const active = inFlightBilled.get(key)
+  if (!active) return undefined
+  active.stopping = true
+  notifyWindowedProfileListeners()
+  return active.requestId
 }
 
 export function clearInFlightWindowedProfile(key: string, requestId: string): void {

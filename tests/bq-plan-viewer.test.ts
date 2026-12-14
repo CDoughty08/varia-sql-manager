@@ -1629,6 +1629,61 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       expect(cancelSpy).toHaveBeenCalledTimes(0)
       releaseWindowedProfiles([{ generation: 1, resultId: 10 }])
       expect(cancelSpy).toHaveBeenCalledTimes(1)
+
+      // Part 5: Stopping state survives pane unmount/remount, and immediate syncInFlight closes cacheKey-change / render-to-effect tears
+      await act(async () => { clearWindowedProfileCache() })
+      cancelSpy.mockClear()
+      const view5 = await mount(createElement(WindowedProfileView, {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        resultId: 11, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+        api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
+      }))
+      await flush()
+      await act(async () => { ([...view5.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      const stop5 = [...view5.host.querySelectorAll('button')].find(b => b.textContent === 'Stop') as HTMLButtonElement
+      await act(async () => { stop5.click() })
+      expect(stop5.textContent).toBe('Stopping…')
+      expect(stop5.disabled).toBe(true)
+
+      // Unmount (pane hide) and remount while cancel is still settling -> Stopping… stays disabled
+      cleanups.pop()!()
+      const view5Remounted = await mount(createElement(WindowedProfileView, {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        resultId: 11, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+        api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
+      }))
+      await flush()
+      const stoppingAfterRemount = [...view5Remounted.host.querySelectorAll('button')].find(b => b.textContent === 'Stopping…') as HTMLButtonElement
+      expect(stoppingAfterRemount).toBeTruthy()
+      expect(stoppingAfterRemount.disabled).toBe(true)
+
+      // Re-rendering the same mounted instance onto another resultId syncs immediately via syncInFlight()
+      await act(async () => {
+        view5Remounted.root.render(createElement(WorkbenchProvider, {
+          workbench: view5Remounted.wb,
+          children: createElement(WindowedProfileView, {
+            connectionId: '00000000-0000-4000-8000-000000000001',
+            resultId: 12, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+            api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
+          })
+        }))
+      })
+      await flush()
+      expect([...view5Remounted.host.querySelectorAll('button')].find(b => b.textContent === 'Stopping…')).toBeUndefined()
+      await act(async () => {
+        view5Remounted.root.render(createElement(WorkbenchProvider, {
+          workbench: view5Remounted.wb,
+          children: createElement(WindowedProfileView, {
+            connectionId: '00000000-0000-4000-8000-000000000001',
+            resultId: 11, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+            api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
+          })
+        }))
+      })
+      await flush()
+      const resyncedStopping = [...view5Remounted.host.querySelectorAll('button')].find(b => b.textContent === 'Stopping…') as HTMLButtonElement
+      expect(resyncedStopping).toBeTruthy()
+      expect(resyncedStopping.disabled).toBe(true)
     } finally {
       ;(window as unknown as { varia?: unknown }).varia = prevVaria
     }
