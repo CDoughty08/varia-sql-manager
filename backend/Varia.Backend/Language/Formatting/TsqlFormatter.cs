@@ -16,6 +16,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
     public const int MaxParseBlockDepth = 128;
     public const int MaxParseElseIfChainDepth = 1_000;
     public const int MaxParseOperatorChainLength = 50_000;
+    public const int MaxParseStatementOperators = 120_000;
     public const int MaxParseUnaryPrefixDepth = 512;
     public const int MaxParseMethodChainLength = 256;
     public const int MaxParsePendingJoinDepth = 128;
@@ -116,6 +117,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var qualifyDefaultSchemaUnresolved = false;
         var qualifyColumnsPartialMetadata = false;
         var externalCatalogReferenceSeen = false;
+        var nonDefaultModuleCatalogUnresolved = false;
         var catalogInvalidatedByUse = initialCatalogInvalidatedByUse;
 
         if (metadata is { IsCaseSensitiveOrBinary: true }
@@ -188,6 +190,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 ref qualifyDefaultSchemaUnresolved,
                 ref qualifyColumnsPartialMetadata,
                 ref externalCatalogReferenceSeen,
+                ref nonDefaultModuleCatalogUnresolved,
                 ref catalogInvalidatedByUse,
                 suppressFinalSemicolon: suppressFinalSemicolon && segIdx == lastNonEmptyBatchIdx,
                 verifyPerStatement,
@@ -258,7 +261,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 AddExtraInactive("identCase", "requiresMetadata");
         }
 
-        if (externalCatalogReferenceSeen && enabledClasses.Rewrite)
+        if ((externalCatalogReferenceSeen || nonDefaultModuleCatalogUnresolved) && enabledClasses.Rewrite)
         {
             if (options.QualifyColumns == "qualify" && !disabledRules.Contains("qualifyColumns"))
                 AddExtraInactive("qualifyColumns", "requiresMetadata");
@@ -314,6 +317,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         ref bool qualifyDefaultSchemaUnresolved,
         ref bool qualifyColumnsPartialMetadata,
         ref bool externalCatalogReferenceSeen,
+        ref bool nonDefaultModuleCatalogUnresolved,
         ref bool catalogInvalidatedByUse,
         bool suppressFinalSemicolon,
         bool verifyPerStatement,
@@ -324,7 +328,11 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         {
             var nextQiFromTokens = ScanQuotedIdentifierStateFromText(batchText, initialQiState, sqlCmdIncludeSentinels, cancellationToken);
             if (behavior.ParseFailurePolicy is "abort" or "casingOnly")
+            {
+                var abortEndLine = batchStartLine + CountNewlines(batchText);
+                skippedSpans.Add(new FormatSqlSkippedSpan("parseError", batchStartLine, abortEndLine, depthError));
                 return new BatchFormatOutcome(Doc.Empty, depthError, nextQiFromTokens);
+            }
 
             var recoveredDeep = TryRecoverStatementsBySemicolon(
                 batchText,
@@ -347,6 +355,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 ref qualifyDefaultSchemaUnresolved,
                 ref qualifyColumnsPartialMetadata,
                 ref externalCatalogReferenceSeen,
+                ref nonDefaultModuleCatalogUnresolved,
                 ref catalogInvalidatedByUse,
                 verifyPerStatement,
                 out var recoveredQi,
@@ -377,11 +386,13 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         {
             var err = errors[0];
             var absLine = batchStartLine + Math.Max(0, err.Line - 1);
-            var errMsg = $"Line {absLine}, column {err.Column}: {err.Message}";
+            var errMsg = FormatParseErrorMessage(absLine, err.Column, err.Message);
             var fallbackNextQi = ScanQuotedIdentifierStateFromText(batchText, initialQiState, sqlCmdIncludeSentinels, cancellationToken);
 
             if (behavior.ParseFailurePolicy is "abort" or "casingOnly")
             {
+                var abortEndLine = batchStartLine + CountNewlines(batchText);
+                skippedSpans.Add(new FormatSqlSkippedSpan("parseError", batchStartLine, abortEndLine, errMsg));
                 return new BatchFormatOutcome(Doc.Empty, errMsg, fallbackNextQi);
             }
 
@@ -408,6 +419,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 ref qualifyDefaultSchemaUnresolved,
                 ref qualifyColumnsPartialMetadata,
                 ref externalCatalogReferenceSeen,
+                ref nonDefaultModuleCatalogUnresolved,
                 ref catalogInvalidatedByUse,
                 verifyPerStatement,
                 out var recoveredQi,
@@ -484,6 +496,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             qualifyColumnsPartialMetadata = true;
         if (scopeRules.ExternalCatalogReferenceSeen)
             externalCatalogReferenceSeen = true;
+        if (scopeRules.NonDefaultModuleCatalogUnresolved)
+            nonDefaultModuleCatalogUnresolved = true;
         if (ctx.CatalogInvalidatedByUse)
             catalogInvalidatedByUse = true;
 
@@ -516,6 +530,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         ref bool qualifyDefaultSchemaUnresolved,
         ref bool qualifyColumnsPartialMetadata,
         ref bool externalCatalogReferenceSeen,
+        ref bool nonDefaultModuleCatalogUnresolved,
         ref bool catalogInvalidatedByUse,
         bool verifyPerStatement,
         out QuotedIdentifierState finalQiState,
@@ -533,7 +548,42 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             {
                 if (t.Text == "(") parenDepth++;
                 else if (t.Text == ")" && parenDepth > 0) parenDepth--;
-                else if (t.Text == ";" && parenDepth == 0 && blockDepth == 0) splitPoints.Add(t.Start + t.Length);
+                else if (t.Text == ";" && parenDepth == 0 && blockDepth == 0)
+                {
+                    // Extend split point past same-line horizontal whitespace and same-line trailing comments
+                    // through the newline so trailing comments stay attached to the statement they annotate.
+                    var splitPos = t.Start + t.Length;
+                    var scan = idx + 1;
+                    var sameLineEnd = splitPos;
+                    var consumeIdx = idx;
+                    var hasCodeAfterOnSameLine = false;
+                    while (scan < tokens.Count)
+                    {
+                        var next = tokens[scan];
+                        if (next.Kind == SqlTokenKind.Newline)
+                        {
+                            sameLineEnd = next.Start + next.Length;
+                            consumeIdx = scan;
+                            break;
+                        }
+                        if (next.Kind is SqlTokenKind.Whitespace or SqlTokenKind.LineComment
+                            || (next.Kind == SqlTokenKind.BlockComment && next.Text.IndexOf('\n') < 0))
+                        {
+                            sameLineEnd = next.Start + next.Length;
+                            consumeIdx = scan;
+                            scan++;
+                            continue;
+                        }
+                        hasCodeAfterOnSameLine = true;
+                        break;
+                    }
+                    if (!hasCodeAfterOnSameLine)
+                    {
+                        splitPos = sameLineEnd;
+                        idx = consumeIdx;
+                    }
+                    splitPoints.Add(splitPos);
+                }
             }
             else if (t.Kind == SqlTokenKind.Word)
             {
@@ -655,6 +705,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     qualifyColumnsPartialMetadata = true;
                 if (scopeRules.ExternalCatalogReferenceSeen)
                     externalCatalogReferenceSeen = true;
+                if (scopeRules.NonDefaultModuleCatalogUnresolved)
+                    nonDefaultModuleCatalogUnresolved = true;
                 if (ctx.CatalogInvalidatedByUse)
                     catalogInvalidatedByUse = true;
                 foreach (var col in scopeRules.AmbiguousColumns)
@@ -667,7 +719,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             {
                 var endLine = startLine + CountNewlines(sliceText);
                 var msg = errs.Count > 0
-                    ? $"Line {startLine + Math.Max(0, errs[0].Line - 1)}, column {errs[0].Column}: {errs[0].Message}"
+                    ? FormatParseErrorMessage(startLine + Math.Max(0, errs[0].Line - 1), errs[0].Column, errs[0].Message)
                     : "SQL statement could not be parsed.";
                 skippedSpans.Add(new FormatSqlSkippedSpan("parseError", startLine, endLine, msg));
                 parts.Add(Doc.Verbatim(TrimOuterBlankLines(sliceText)));
@@ -724,11 +776,28 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var blockKindStack = new List<DepthBlockKind>(16);
         var elseIfChainByBlock = new int[MaxParseBlockDepth + 2];
         var opChainByParen = new int[MaxParseParenDepth + 2];
+        var maxOpChainByParen = new int[MaxParseParenDepth + 2];
         var methodChainByParen = new int[MaxParseParenDepth + 2];
         var pendingJoinByParen = new int[MaxParseParenDepth + 2];
         var isParenJoinAtDepth = new bool[MaxParseParenDepth + 2];
         var nestedParenJoinDepth = 0;
+        var stmtOpCount = 0;
         SqlFormatToken? prevSig = null;
+
+        string? RecordOperator(SqlFormatToken tok, string kindDesc)
+        {
+            if (++stmtOpCount > MaxParseStatementOperators)
+            {
+                var line = baseLine + Math.Max(0, tok.Line - 1);
+                return $"Line {line}, column {tok.Column}: SQL statement exceeds {MaxParseStatementOperators:N0} operators.";
+            }
+            if (++opChainByParen[parenDepth] > MaxParseOperatorChainLength)
+            {
+                var line = baseLine + Math.Max(0, tok.Line - 1);
+                return $"Line {line}, column {tok.Column}: SQL chains {kindDesc} deeper than {MaxParseOperatorChainLength}.";
+            }
+            return null;
+        }
 
         void CascadePopCompleted(int curBlockDepth, int curParenDepth, bool stopAtIfThenDone)
         {
@@ -800,6 +869,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         return $"Line {line}, column {t.Column}: SQL nests parentheses deeper than {MaxParseParenDepth}.";
                     }
                     opChainByParen[parenDepth] = 0;
+                    maxOpChainByParen[parenDepth] = 0;
                     methodChainByParen[parenDepth] = 0;
                     pendingJoinByParen[parenDepth] = 0;
                     isParenJoinAtDepth[parenDepth] = isRightNestedParenJoin;
@@ -818,7 +888,18 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                             isParenJoinAtDepth[parenDepth] = false;
                             if (nestedParenJoinDepth > 0) nestedParenJoinDepth--;
                         }
+                        var closedOps = Math.Max(maxOpChainByParen[parenDepth], opChainByParen[parenDepth]);
+                        maxOpChainByParen[parenDepth] = 0;
+                        opChainByParen[parenDepth] = 0;
                         parenDepth--;
+                        // Fold the closed parenthesis level's operator depth into its parent because ScriptDom's
+                        // BinaryExpression spine depth is cumulative across nested parentheses and function calls.
+                        opChainByParen[parenDepth] += closedOps + 1;
+                        if (opChainByParen[parenDepth] > MaxParseOperatorChainLength)
+                        {
+                            var line = baseLine + Math.Max(0, t.Line - 1);
+                            return $"Line {line}, column {t.Column}: SQL chains operators deeper than {MaxParseOperatorChainLength}.";
+                        }
                     }
                 }
                 else if (t.Text == ".")
@@ -848,11 +929,15 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         }
                     }
                     opChainByParen[parenDepth] = 0;
+                    maxOpChainByParen[parenDepth] = 0;
                     methodChainByParen[parenDepth] = 0;
                     pendingJoinByParen[parenDepth] = 0;
+                    if (parenDepth == 0) stmtOpCount = 0;
                 }
                 else if (t.Text == ",")
                 {
+                    if (opChainByParen[parenDepth] > maxOpChainByParen[parenDepth])
+                        maxOpChainByParen[parenDepth] = opChainByParen[parenDepth];
                     opChainByParen[parenDepth] = 0;
                     methodChainByParen[parenDepth] = 0;
                 }
@@ -883,11 +968,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         var line = baseLine + Math.Max(0, t.Line - 1);
                         return $"Line {line}, column {t.Column}: SQL nests unary prefix operators deeper than {MaxParseUnaryPrefixDepth}.";
                     }
-                    if (++opChainByParen[parenDepth] > MaxParseOperatorChainLength)
-                    {
-                        var line = baseLine + Math.Max(0, t.Line - 1);
-                        return $"Line {line}, column {t.Column}: SQL chains operators deeper than {MaxParseOperatorChainLength}.";
-                    }
+                    if (RecordOperator(t, "operators") is { } opErr)
+                        return opErr;
                 }
                 else if (t.Text is "+" or "-" or "*" or "/" or "%" or "&" or "|" or "^" or "||")
                 {
@@ -903,11 +985,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     {
                         consecutiveUnary = 0;
                     }
-                    if (++opChainByParen[parenDepth] > MaxParseOperatorChainLength)
-                    {
-                        var line = baseLine + Math.Max(0, t.Line - 1);
-                        return $"Line {line}, column {t.Column}: SQL chains binary operators deeper than {MaxParseOperatorChainLength}.";
-                    }
+                    if (RecordOperator(t, "binary operators") is { } binErr)
+                        return binErr;
                 }
                 else
                 {
@@ -949,11 +1028,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         var line = baseLine + Math.Max(0, t.Line - 1);
                         return $"Line {line}, column {t.Column}: SQL nests unary prefix NOT deeper than {MaxParseUnaryPrefixDepth}.";
                     }
-                    if (++opChainByParen[parenDepth] > MaxParseOperatorChainLength)
-                    {
-                        var line = baseLine + Math.Max(0, t.Line - 1);
-                        return $"Line {line}, column {t.Column}: SQL chains boolean operators deeper than {MaxParseOperatorChainLength}.";
-                    }
+                    if (RecordOperator(t, "boolean operators") is { } notErr)
+                        return notErr;
                 }
                 else
                 {
@@ -970,11 +1046,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 || t.Text.Equals("OR", StringComparison.OrdinalIgnoreCase))
             {
                 methodChainByParen[parenDepth] = 0;
-                if (++opChainByParen[parenDepth] > MaxParseOperatorChainLength)
-                {
-                    var line = baseLine + Math.Max(0, t.Line - 1);
-                    return $"Line {line}, column {t.Column}: SQL chains boolean operators deeper than {MaxParseOperatorChainLength}.";
-                }
+                if (RecordOperator(t, "boolean operators") is { } boolErr)
+                    return boolErr;
                 prevSig = t;
                 continue;
             }
@@ -1287,13 +1360,17 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 if (IsReservedStatementStarterKeyword(t.Text))
                 {
                     opChainByParen[parenDepth] = 0;
+                    maxOpChainByParen[parenDepth] = 0;
                     methodChainByParen[parenDepth] = 0;
                     pendingJoinByParen[parenDepth] = 0;
+                    if (parenDepth == 0)
+                        stmtOpCount = 0;
                 }
             }
             else if (boundaryAllowed && IsClauseBoundaryKeyword(t.Text))
             {
                 opChainByParen[parenDepth] = 0;
+                maxOpChainByParen[parenDepth] = 0;
                 methodChainByParen[parenDepth] = 0;
                 if (t.Text.Equals("WHERE", StringComparison.OrdinalIgnoreCase)
                     || t.Text.Equals("GROUP", StringComparison.OrdinalIgnoreCase)
@@ -1312,6 +1389,12 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         }
 
         return null;
+    }
+
+    private static string FormatParseErrorMessage(int line, int column, string? rawMessage)
+    {
+        var sanitized = SqlFormatService.SanitizeScriptDomErrorMessage(rawMessage);
+        return SqlFormatService.TruncateSurrogateSafe($"Line {line}, column {column}: {sanitized}", SqlFormatService.MaxReasonChars);
     }
 
     private static bool IsExpressionBoundaryAllowed(SqlFormatToken? prevSig)

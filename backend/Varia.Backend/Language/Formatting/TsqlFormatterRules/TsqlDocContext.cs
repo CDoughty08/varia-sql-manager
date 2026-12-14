@@ -275,12 +275,31 @@ internal sealed class TsqlDocContext
         return rawOp;
     }
 
+    private static readonly Doc SpacedPlusDoc = Doc.Text(" + ");
+    private static readonly Doc SpacedMinusDoc = Doc.Text(" - ");
+    private static readonly Doc SpacedMulDoc = Doc.Text(" * ");
+    private static readonly Doc SpacedDivDoc = Doc.Text(" / ");
+    private static readonly Doc SpacedEqDoc = Doc.Text(" = ");
+    private static readonly Doc SpacedNeqDoc = Doc.Text(" <> ");
+
     /// <summary>
     /// Formats a binary operator with split category spacing and a strict unary-minus guard so
     /// <c>a - -1</c> under <c>compact</c> NEVER becomes <c>a--1</c> (which lexes as a line comment!).
     /// </summary>
-    public Doc FormatBinaryOp(string opText, string category, bool rightStartsWithUnaryMinus, int opTokIdx = -1) =>
-        Doc.Text(FormatBinaryOpText(opText, category, rightStartsWithUnaryMinus, opTokIdx));
+    public Doc FormatBinaryOp(string opText, string category, bool rightStartsWithUnaryMinus, int opTokIdx = -1)
+    {
+        var formatted = FormatBinaryOpText(opText, category, rightStartsWithUnaryMinus, opTokIdx);
+        return formatted switch
+        {
+            " + " => SpacedPlusDoc,
+            " - " => SpacedMinusDoc,
+            " * " => SpacedMulDoc,
+            " / " => SpacedDivDoc,
+            " = " => SpacedEqDoc,
+            " <> " => SpacedNeqDoc,
+            _ => Doc.Text(formatted)
+        };
+    }
 
     public string FormatBinaryOpText(string opText, string category, bool rightStartsWithUnaryMinus, int opTokIdx = -1)
     {
@@ -303,6 +322,47 @@ internal sealed class TsqlDocContext
         }
 
         return " " + opText + " ";
+    }
+
+    public static bool StartsWithUnbracketedGo(Doc doc)
+    {
+        var cur = doc;
+        while (true)
+        {
+            switch (cur)
+            {
+                case TextDoc td when td.Value.Length > 0:
+                    return StartsWithUnbracketedGoText(td.Value);
+                case VerbatimDoc vd when vd.Value.Length > 0:
+                    return StartsWithUnbracketedGoText(vd.Value);
+                case ConcatDoc cd when cd.Parts.Count > 0:
+                    cur = cd.Parts[0];
+                    continue;
+                case GroupDoc gd:
+                    cur = gd.Content;
+                    continue;
+                case IndentDoc id:
+                    cur = id.Content;
+                    continue;
+                case AlignDoc ad:
+                    cur = ad.Content;
+                    continue;
+                default:
+                    return false;
+            }
+        }
+    }
+
+    private static bool StartsWithUnbracketedGoText(string text)
+    {
+        var i = 0;
+        while (i < text.Length && (text[i] == ' ' || text[i] == '\t')) i++;
+        if (i + 2 > text.Length) return false;
+        if ((text[i] != 'g' && text[i] != 'G') || (text[i + 1] != 'o' && text[i + 1] != 'O'))
+            return false;
+        if (i + 2 == text.Length) return true;
+        var next = text[i + 2];
+        return !(char.IsLetterOrDigit(next) || next is '_' or '$' or '#');
     }
 
     /// <summary>
@@ -364,7 +424,10 @@ internal sealed class TsqlDocContext
                 fillParts.Add(piece);
                 if (!isLast)
                 {
-                    fillParts.Add(Options.CommaSpacing == "none" ? Doc.SoftLine : Doc.Line);
+                    var nextIsBareGo = StartsWithUnbracketedGo(items[i + 1].Content);
+                    fillParts.Add(nextIsBareGo
+                        ? Doc.Text(Options.CommaSpacing == "none" ? "" : " ")
+                        : (Options.CommaSpacing == "none" ? Doc.SoftLine : Doc.Line));
                 }
             }
             return Doc.Fill(fillParts);
@@ -412,7 +475,13 @@ internal sealed class TsqlDocContext
 
             if (i > 0)
             {
-                if (item.HasBlankLineBefore && Options.MaxBlankLines > 0)
+                var keepBareGoInline = !leadingComma
+                    && StartsWithUnbracketedGo(item.Content)
+                    && (item.LeadingComments is null || item.LeadingComments.Count == 0)
+                    && items[i - 1].TrailingComment is not { IsLineComment: true };
+                if (keepBareGoInline)
+                    brokenOrGroupParts.Add(Doc.Text(Options.CommaSpacing == "none" ? "" : " "));
+                else if (item.HasBlankLineBefore && Options.MaxBlankLines > 0)
                     brokenOrGroupParts.Add(Doc.BlankLines(1));
                 else if (forceBreak)
                     brokenOrGroupParts.Add(Doc.HardLine);
@@ -499,6 +568,14 @@ internal sealed class TsqlDocContext
                 || Stream.HasNewlineBetween(items[i - 1].LastTokenIndex, item.FirstTokenIndex)
                 || items[i - 1].TrailingComment is { IsLineComment: true }
                 || item.LeadingComments is { Count: > 0 });
+            if (brokeBefore
+                && commaPos != "leading"
+                && StartsWithUnbracketedGo(item.Content)
+                && (item.LeadingComments is null || item.LeadingComments.Count == 0)
+                && items[i - 1].TrailingComment is not { IsLineComment: true })
+            {
+                brokeBefore = false;
+            }
 
             var useLeadingHere = false;
             if (brokeBefore)
@@ -931,7 +1008,7 @@ internal sealed class TsqlDocContext
         "IGNORE_DUP_KEY", "RESUMABLE", "MAX_DURATION", "OPTIMIZE_FOR_SEQUENTIAL_KEY",
         "DELAYED_DURABILITY", "PARTITIONS", "SYSTEM_VERSIONING", "HISTORY_TABLE", "DATA_CONSISTENCY_CHECK",
         "MEMORY_OPTIMIZED", "DURABILITY", "SCHEMA_AND_DATA", "SCHEMA_ONLY", "LANGUAGE", "ISOLATION",
-        "LEVEL", "SNAPSHOT"
+        "LEVEL", "SNAPSHOT", "COLUMN_ENCRYPTION_KEY", "ENCRYPTION_TYPE", "ALGORITHM", "DETERMINISTIC", "RANDOMIZED"
     };
 
     internal static bool IsOptionHintKeyword(string word) => OptionHintKeywords.Contains(word);
@@ -1061,14 +1138,25 @@ internal sealed class TsqlDocContext
                 || (prevText is not null && SetSessionOptionKeywords.Contains(prevText))))
             return true;
 
-        // `FOR XML PATH` / `FOR JSON AUTO` / `FOR SYSTEM_TIME`
+        // `ENCRYPTED WITH (...)` / `MASKED WITH (...)` column clauses and `OPENJSON ... WITH (... AS JSON)`
+        if ((text.Equals("ENCRYPTED", StringComparison.OrdinalIgnoreCase)
+                || text.Equals("MASKED", StringComparison.OrdinalIgnoreCase))
+            && nextType == TSqlTokenType.With)
+            return true;
+        if (text.Equals("JSON", StringComparison.OrdinalIgnoreCase)
+            && prevType == TSqlTokenType.As
+            && IsInsideWithOptionClause(idx))
+            return true;
+
+        // `FOR XML PATH` / `FOR JSON AUTO` / `FOR SYSTEM_TIME` / graph `FOR PATH`
         if (ForXmlJsonKeywords.Contains(text))
         {
             if (prevType == TSqlTokenType.For)
             {
                 return text.Equals("XML", StringComparison.OrdinalIgnoreCase)
                     || text.Equals("JSON", StringComparison.OrdinalIgnoreCase)
-                    || text.Equals("SYSTEM_TIME", StringComparison.OrdinalIgnoreCase);
+                    || text.Equals("SYSTEM_TIME", StringComparison.OrdinalIgnoreCase)
+                    || text.Equals("PATH", StringComparison.OrdinalIgnoreCase);
             }
             if (IsInsideForXmlJsonClause(idx))
                 return true;
@@ -1161,17 +1249,29 @@ internal sealed class TsqlDocContext
             {
                 if (depth > 0) { depth--; continue; }
                 var beforeOpen = Stream.FindPrevCodeToken(k - 1);
-                return beforeOpen >= 0 && Stream[beforeOpen].TokenType == TSqlTokenType.With;
+                if (beforeOpen >= 0 && Stream[beforeOpen].TokenType == TSqlTokenType.With)
+                    return true;
+                // Keep scanning across one enclosing parenthesized sub-option like
+                // `WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.T_History))`.
+                continue;
             }
             if (depth > 0) continue;
 
             if (tok.TokenType == TSqlTokenType.With)
                 return true;
 
+            if (tok.TokenType == TSqlTokenType.On)
+            {
+                var beforeOn = Stream.FindPrevCodeToken(k - 1);
+                if (beforeOn >= 0 && Stream[beforeOn].TokenType == TSqlTokenType.EqualsSign)
+                    continue;
+                return false;
+            }
+
             if (tok.TokenType is TSqlTokenType.Semicolon or TSqlTokenType.Select or TSqlTokenType.From
                 or TSqlTokenType.Where or TSqlTokenType.Group or TSqlTokenType.Order or TSqlTokenType.Having
                 or TSqlTokenType.Join or TSqlTokenType.Create or TSqlTokenType.Alter or TSqlTokenType.Index
-                or TSqlTokenType.On or TSqlTokenType.Declare or TSqlTokenType.Set or TSqlTokenType.Update
+                or TSqlTokenType.Declare or TSqlTokenType.Set or TSqlTokenType.Update
                 or TSqlTokenType.Insert or TSqlTokenType.Delete or TSqlTokenType.Union or TSqlTokenType.For)
             {
                 return false;
@@ -1317,5 +1417,5 @@ internal sealed class TsqlDocContext
         or TSqlTokenType.Tilde or TSqlTokenType.AddEquals or TSqlTokenType.SubtractEquals
         or TSqlTokenType.MultiplyEquals or TSqlTokenType.DivideEquals or TSqlTokenType.ModEquals
         or TSqlTokenType.BitwiseAndEquals or TSqlTokenType.BitwiseOrEquals or TSqlTokenType.BitwiseXorEquals
-        or TSqlTokenType.Concat);
+        or TSqlTokenType.Concat or TSqlTokenType.ConcatEquals);
 }

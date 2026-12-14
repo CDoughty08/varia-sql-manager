@@ -69,6 +69,7 @@ internal sealed class TsqlDmlAndDdlPrinter
             }
             var trailingInCols = closeColParenIdx >= 0 ? ctx.Stream.TakeLeadingComments(colCursor, closeColParenIdx) : [];
             var colList = ctx.FormatCanonicalList(colItems, ctx.Options.InsertColLayout, ctx.Options.ColBreakOverN, "select", openColParenIdx >= 0 ? openColParenIdx : spec.Columns[0].FirstTokenIndex - 1);
+            var firstColIsBareGo = colItems.Count > 0 && TsqlDocContext.StartsWithUnbracketedGo(colItems[0].Content);
             if (trailingInCols.Count > 0)
             {
                 var tParts = new List<Doc> { colList };
@@ -79,7 +80,13 @@ internal sealed class TsqlDmlAndDdlPrinter
                 }
                 colList = Doc.Concat(tParts);
             }
-            if (colList.HasForcedBreak || ctx.Options.InsertColLayout == "alwaysBreak")
+            if (firstColIsBareGo)
+            {
+                headerParts.Add(Doc.Text(" ("));
+                headerParts.Add(colList);
+                headerParts.Add(Doc.Text(")"));
+            }
+            else if (colList.HasForcedBreak || ctx.Options.InsertColLayout == "alwaysBreak")
             {
                 headerParts.Add(Doc.Text(" ("));
                 headerParts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, colList)));
@@ -332,12 +339,13 @@ internal sealed class TsqlDmlAndDdlPrinter
                 alignRows.Add(new AlignBreakRow(IsBlankLine: false, CommentText: lc.FormattedText));
 
             Doc itemDoc;
-            if (sc is AssignmentSetClause asc && !(asc.Variable is not null && asc.Column is not null))
+            if (sc is AssignmentSetClause asc
+                && !(asc.Variable is not null && asc.Column is not null)
+                && TsqlStatementPrinter.TryFormatAssignmentKind(asc.AssignmentKind, out var op))
             {
                 var lhs = asc.Column is not null
                     ? expr.FormatColumnRef(asc.Column, scope)
                     : Doc.Text(ctx.Casing.Variable(asc.Variable!.Name));
-                var op = TsqlStatementPrinter.FormatAssignmentKind(asc.AssignmentKind);
                 var rhs = expr.FormatScalar(asc.NewValue, scope);
                 itemDoc = Doc.Concat(lhs, ctx.FormatBinaryOp(op, "assignment", rightStartsWithUnaryMinus: false), rhs);
 
@@ -354,15 +362,17 @@ internal sealed class TsqlDmlAndDdlPrinter
                     alignRows.Add(new AlignDataRow(leftCell, op, rightCell, trail?.FormattedText, ctx.Options.TrailCommentGap));
                 }
             }
-            else if (sc is AssignmentSetClause compoundAsc && compoundAsc.Variable is not null && compoundAsc.Column is not null)
+            else if (sc is AssignmentSetClause compoundAsc
+                && compoundAsc.Variable is not null
+                && compoundAsc.Column is not null
+                && TsqlStatementPrinter.TryFormatAssignmentKind(compoundAsc.AssignmentKind, out var compoundOp))
             {
                 // T-SQL compound assignment `SET @x = Col = expr`
                 var varName = ctx.Casing.Variable(compoundAsc.Variable.Name);
                 var colDoc = expr.FormatColumnRef(compoundAsc.Column, scope);
-                var op = TsqlStatementPrinter.FormatAssignmentKind(compoundAsc.AssignmentKind);
                 var rhs = expr.FormatScalar(compoundAsc.NewValue, scope);
                 var eqOp = ctx.FormatBinaryOp("=", "assignment", rightStartsWithUnaryMinus: false);
-                var secondOp = ctx.FormatBinaryOp(op, "assignment", rightStartsWithUnaryMinus: false);
+                var secondOp = ctx.FormatBinaryOp(compoundOp, "assignment", rightStartsWithUnaryMinus: false);
                 itemDoc = Doc.Concat(Doc.Text(varName), eqOp, colDoc, secondOp, rhs);
                 canAlign = false;
             }
@@ -770,14 +780,14 @@ internal sealed class TsqlDmlAndDdlPrinter
         if (setVar.CursorDefinition is not null
             || setVar.FunctionCallExists
             || setVar.Identifier is not null
-            || setVar.Expression is null)
+            || setVar.Expression is null
+            || !TsqlStatementPrinter.TryFormatAssignmentKind(setVar.AssignmentKind, out var op))
         {
             return ctx.EmitTokenRangePreserving(setVar.FirstTokenIndex, endNoSemi, preserveOriginalLineBreaks: false);
         }
 
         var kw = ctx.KwAt(setVar.FirstTokenIndex, "SET");
         var varName = ctx.Casing.Variable(setVar.Variable.Name);
-        var op = TsqlStatementPrinter.FormatAssignmentKind(setVar.AssignmentKind);
         return Doc.Concat(
             Doc.Text($"{kw} {varName}"),
             ctx.FormatBinaryOp(op, "assignment", rightStartsWithUnaryMinus: false),
@@ -1009,8 +1019,9 @@ internal sealed class TsqlDmlAndDdlPrinter
                 && TsqlStatementPrinter.EndsWithUnmatchedIf(single, ctx, unwrapRedundantBlocks: true);
             var hasBlockComments = ctx.Stream.HasCommentsInRange(block.FirstTokenIndex, single.FirstTokenIndex - 1)
                 || (endKeywordIdx > single.LastTokenIndex && ctx.Stream.HasCommentsInRange(single.LastTokenIndex + 1, endKeywordIdx));
+            var hasLeadingSemiBeforeBody = ctx.Stream.FindTokenIndex(TSqlTokenType.Semicolon, block.FirstTokenIndex + 1, single.FirstTokenIndex - 1) >= 0;
 
-            if (!hasDanglingElseRisk && !hasBlockComments)
+            if (!hasDanglingElseRisk && !hasBlockComments && !hasLeadingSemiBeforeBody)
             {
                 var rawBegin = ctx.Stream[block.FirstTokenIndex].Text ?? "BEGIN";
                 var rawEnd = endKeywordIdx >= 0 ? (ctx.Stream[endKeywordIdx].Text ?? "END") : "END";
@@ -1024,7 +1035,8 @@ internal sealed class TsqlDmlAndDdlPrinter
                     innerEndBound,
                     isBatchLevel: false,
                     requireFinalSemicolon: requireTrailingSemicolon,
-                    transferredFinalSemicolon: transferredOuterSemicolon);
+                    transferredFinalSemicolon: transferredOuterSemicolon,
+                    disallowLeadingSemicolonWith: true);
                 var bodyWithComments = leadingDoc is EmptyDoc ? innerDoc : Doc.Concat(leadingDoc, innerDoc);
                 return ctx.Options.IndentBlocks
                     ? Doc.Indent(Doc.Concat(Doc.HardLine, bodyWithComments))
@@ -1047,7 +1059,8 @@ internal sealed class TsqlDmlAndDdlPrinter
             bodyEndExclusive,
             isBatchLevel: false,
             requireFinalSemicolon: requireTrailingSemicolon,
-            transferredFinalSemicolon: transferredOuterSemicolon);
+            transferredFinalSemicolon: transferredOuterSemicolon,
+            disallowLeadingSemicolonWith: true);
         var wrappedSingle = leadingDoc is EmptyDoc ? singleDoc : Doc.Concat(leadingDoc, singleDoc);
         return ctx.Options.IndentBlocks
             ? Doc.Indent(Doc.Concat(Doc.HardLine, wrappedSingle))
@@ -1802,10 +1815,18 @@ internal sealed class TsqlDmlAndDdlPrinter
 
         if (proc.StatementList is { Statements.Count: > 0 })
         {
-            var bodyEnd = proc.StatementList.Statements[^1].LastTokenIndex == proc.LastTokenIndex ? proc.LastTokenIndex + 1 : endNoSemi + 1;
-            var body = stmt.FormatStatementList(proc.StatementList.Statements, asIdx >= 0 ? asIdx + 1 : proc.StatementList.FirstTokenIndex, bodyEnd, isBatchLevel: false);
-            parts.Add(Doc.HardLine);
-            parts.Add(body);
+            var prevModuleSchema = ctx.Scope.PushEnclosingModuleSchema(proc.ProcedureReference?.Name?.SchemaIdentifier?.Value);
+            try
+            {
+                var bodyEnd = proc.StatementList.Statements[^1].LastTokenIndex == proc.LastTokenIndex ? proc.LastTokenIndex + 1 : endNoSemi + 1;
+                var body = stmt.FormatStatementList(proc.StatementList.Statements, asIdx >= 0 ? asIdx + 1 : proc.StatementList.FirstTokenIndex, bodyEnd, isBatchLevel: false);
+                parts.Add(Doc.HardLine);
+                parts.Add(body);
+            }
+            finally
+            {
+                ctx.Scope.PopEnclosingModuleSchema(prevModuleSchema);
+            }
         }
         else if (asIdx >= 0 && asIdx + 1 <= endNoSemi && ctx.Stream.FindNextCodeToken(asIdx + 1, endNoSemi + 1) >= 0)
         {
@@ -1879,7 +1900,15 @@ internal sealed class TsqlDmlAndDdlPrinter
         {
             parts.Add(ctx.RenderLeadingComments(preSelectComments));
         }
-        parts.Add(stmt.FormatSelectStatement(view.SelectStatement, leadingSemicolonWith: false));
+        var prevViewModuleSchema = ctx.Scope.PushEnclosingModuleSchema(view.SchemaObjectName?.SchemaIdentifier?.Value);
+        try
+        {
+            parts.Add(stmt.FormatSelectStatement(view.SelectStatement, leadingSemicolonWith: false));
+        }
+        finally
+        {
+            ctx.Scope.PopEnclosingModuleSchema(prevViewModuleSchema);
+        }
 
         if (view.WithCheckOption && view.SelectStatement.LastTokenIndex + 1 <= endNoSemi)
         {
@@ -1966,17 +1995,25 @@ internal sealed class TsqlDmlAndDdlPrinter
             var retKw = retIdx >= 0 ? ctx.KwAt(retIdx, "RETURN") : ctx.Casing.Keyword("RETURN");
             var hasReturnParens = retIdx >= 0 && ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, retIdx + 1, inlineTvf.SelectStatement.FirstTokenIndex - 1) >= 0;
             parts.Add(Doc.HardLine);
-            if (hasReturnParens)
+            var prevInlineFnSchema = ctx.Scope.PushEnclosingModuleSchema(fn.Name?.SchemaIdentifier?.Value);
+            try
             {
-                parts.Add(Doc.Text(retKw + " ("));
-                parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, stmt.FormatSelectStatement(inlineTvf.SelectStatement, leadingSemicolonWith: false))));
-                parts.Add(Doc.HardLine);
-                parts.Add(Doc.Text(")"));
+                if (hasReturnParens)
+                {
+                    parts.Add(Doc.Text(retKw + " ("));
+                    parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, stmt.FormatSelectStatement(inlineTvf.SelectStatement, leadingSemicolonWith: false))));
+                    parts.Add(Doc.HardLine);
+                    parts.Add(Doc.Text(")"));
+                }
+                else
+                {
+                    parts.Add(Doc.Text(retKw));
+                    parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, stmt.FormatSelectStatement(inlineTvf.SelectStatement, leadingSemicolonWith: false))));
+                }
             }
-            else
+            finally
             {
-                parts.Add(Doc.Text(retKw));
-                parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, stmt.FormatSelectStatement(inlineTvf.SelectStatement, leadingSemicolonWith: false))));
+                ctx.Scope.PopEnclosingModuleSchema(prevInlineFnSchema);
             }
             return Doc.Concat(parts);
         }
@@ -2022,10 +2059,18 @@ internal sealed class TsqlDmlAndDdlPrinter
 
         if (fn.StatementList is { Statements.Count: > 0 })
         {
-            var bodyEnd = fn.StatementList.Statements[^1].LastTokenIndex == fn.LastTokenIndex ? fn.LastTokenIndex + 1 : endNoSemi + 1;
-            var body = stmt.FormatStatementList(fn.StatementList.Statements, fnAsIdx >= 0 ? fnAsIdx + 1 : fn.StatementList.FirstTokenIndex, bodyEnd, isBatchLevel: false);
-            parts.Add(Doc.HardLine);
-            parts.Add(body);
+            var prevFnSchema = ctx.Scope.PushEnclosingModuleSchema(fn.Name?.SchemaIdentifier?.Value);
+            try
+            {
+                var bodyEnd = fn.StatementList.Statements[^1].LastTokenIndex == fn.LastTokenIndex ? fn.LastTokenIndex + 1 : endNoSemi + 1;
+                var body = stmt.FormatStatementList(fn.StatementList.Statements, fnAsIdx >= 0 ? fnAsIdx + 1 : fn.StatementList.FirstTokenIndex, bodyEnd, isBatchLevel: false);
+                parts.Add(Doc.HardLine);
+                parts.Add(body);
+            }
+            finally
+            {
+                ctx.Scope.PopEnclosingModuleSchema(prevFnSchema);
+            }
         }
         else if (fnAsIdx >= 0 && fnAsIdx + 1 <= endNoSemi && ctx.Stream.FindNextCodeToken(fnAsIdx + 1, endNoSemi + 1) >= 0)
         {
@@ -2122,10 +2167,19 @@ internal sealed class TsqlDmlAndDdlPrinter
 
         if (trg.StatementList is { Statements.Count: > 0 })
         {
-            var bodyEnd = trg.StatementList.Statements[^1].LastTokenIndex == trg.LastTokenIndex ? trg.LastTokenIndex + 1 : endNoSemi + 1;
-            var body = stmt.FormatStatementList(trg.StatementList.Statements, asIdx >= 0 ? asIdx + 1 : trg.StatementList.FirstTokenIndex, bodyEnd, isBatchLevel: false);
-            parts.Add(Doc.HardLine);
-            parts.Add(body);
+            var trgModuleSchema = trg.Name?.SchemaIdentifier?.Value ?? trg.TriggerObject?.Name?.SchemaIdentifier?.Value;
+            var prevTrgSchema = ctx.Scope.PushEnclosingModuleSchema(trgModuleSchema);
+            try
+            {
+                var bodyEnd = trg.StatementList.Statements[^1].LastTokenIndex == trg.LastTokenIndex ? trg.LastTokenIndex + 1 : endNoSemi + 1;
+                var body = stmt.FormatStatementList(trg.StatementList.Statements, asIdx >= 0 ? asIdx + 1 : trg.StatementList.FirstTokenIndex, bodyEnd, isBatchLevel: false);
+                parts.Add(Doc.HardLine);
+                parts.Add(body);
+            }
+            finally
+            {
+                ctx.Scope.PopEnclosingModuleSchema(prevTrgSchema);
+            }
         }
         else if (asIdx >= 0 && asIdx + 1 <= endNoSemi && ctx.Stream.FindNextCodeToken(asIdx + 1, endNoSemi + 1) >= 0)
         {

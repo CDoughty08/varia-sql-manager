@@ -101,9 +101,33 @@ internal sealed class TsqlScopeAndRewriteRules
 
     public bool ExternalCatalogReferenceSeen { get; private set; }
 
+    public bool NonDefaultModuleCatalogUnresolved { get; private set; }
+
     private bool metadataSuppressed;
+    private string? activeModuleSchema;
 
     public void SuppressMetadata() => metadataSuppressed = true;
+
+    public string? PushEnclosingModuleSchema(string? moduleSchema)
+    {
+        var previous = activeModuleSchema;
+        if (!string.IsNullOrEmpty(moduleSchema))
+            activeModuleSchema = moduleSchema;
+        return previous;
+    }
+
+    public void PopEnclosingModuleSchema(string? previous) => activeModuleSchema = previous;
+
+    private bool IsInNonDefaultModuleSchema =>
+        !string.IsNullOrEmpty(activeModuleSchema)
+        && (metadata is null
+            || string.IsNullOrEmpty(metadata.DefaultSchema)
+            || !string.Equals(activeModuleSchema, metadata.DefaultSchema, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsUnqualifiedTableRef(SchemaObjectName schemaObject) =>
+        schemaObject.SchemaIdentifier is null
+        && schemaObject.DatabaseIdentifier is null
+        && schemaObject.ServerIdentifier is null;
 
     internal readonly record struct StatementAliasState(
         HashSet<string>? ExplicitAliases,
@@ -650,6 +674,7 @@ internal sealed class TsqlScopeAndRewriteRules
         string? catalogName = null;
         string? resolvedSchema = schemaName;
 
+        var isUnqualifiedInNonDefaultModule = !isCte && !isTemp && IsInNonDefaultModuleSchema && IsUnqualifiedTableRef(schemaObject);
         if (isCte)
         {
             if (cteColumns is not null && cteColumns.TryGetValue(bareName, out var cteInfo))
@@ -672,6 +697,12 @@ internal sealed class TsqlScopeAndRewriteRules
             {
                 ExternalCatalogReferenceSeen = true;
             }
+            else if (isUnqualifiedInNonDefaultModule)
+            {
+                // Inside a module whose schema differs from DefaultSchema (e.g. `sales.p` when DefaultSchema is `dbo`),
+                // SQL Server resolves unqualified names against the module's schema first; never bind them against DefaultSchema.
+                NonDefaultModuleCatalogUnresolved = true;
+            }
             else
             {
                 var cat = metadata.FindTable(schemaName, bareName);
@@ -687,7 +718,7 @@ internal sealed class TsqlScopeAndRewriteRules
 
         string? generatedAlias = null;
         var hasDatabaseOrServer = schemaObject.DatabaseIdentifier is not null || schemaObject.ServerIdentifier is not null;
-        if (CanAutoGenAliases && string.IsNullOrEmpty(explicitAlias) && !string.IsNullOrEmpty(bareName) && !skipAutoAlias && !hasDatabaseOrServer)
+        if (CanAutoGenAliases && string.IsNullOrEmpty(explicitAlias) && !string.IsNullOrEmpty(bareName) && !skipAutoAlias && !hasDatabaseOrServer && !isUnqualifiedInNonDefaultModule)
         {
             generatedAlias = GenerateAlias(bareName, options.AutoGenAliases, usedAliases);
             usedAliases.Add(generatedAlias);
@@ -733,6 +764,11 @@ internal sealed class TsqlScopeAndRewriteRules
         if (string.IsNullOrEmpty(bare)) return false;
         if (TsqlIdentifierRules.IsTempName(bare) || bare[0] == '@') return false;
         if (scope is not null && scope.ActiveCtes.Contains(bare)) return false;
+        if (IsInNonDefaultModuleSchema)
+        {
+            QualifyDefaultSchemaUnresolved = true;
+            return false;
+        }
         if (metadata!.FindUniqueTableInDefaultSchema(bare) is null)
         {
             QualifyDefaultSchemaUnresolved = true;
@@ -749,6 +785,11 @@ internal sealed class TsqlScopeAndRewriteRules
         if (IsExternalCatalogReference(schemaObject))
         {
             ExternalCatalogReferenceSeen = true;
+            return null;
+        }
+        if (IsInNonDefaultModuleSchema && IsUnqualifiedTableRef(schemaObject))
+        {
+            NonDefaultModuleCatalogUnresolved = true;
             return null;
         }
         var bare = schemaObject.BaseIdentifier?.Value;

@@ -49,6 +49,7 @@ internal static class TsqlFormatterChecks
         Pr986ReviewRegressionChecks(service, check);
         PostReviewAdversarialRegressionChecks(service, check);
         await Round2ReviewRegressionChecksAsync(service, check);
+        Round4ReviewRegressionChecks(service, check);
         AdversarialCorpusPropertyChecks(service, check);
         await RpcAndParseFailureChecksAsync(check);
     }
@@ -3171,6 +3172,294 @@ internal static class TsqlFormatterChecks
                 && r.FormattedSql.Contains("WITH (PARTITIONS(1, 3 TO 5))", StringComparison.Ordinal),
                 $"R3-Adv10 ({label}): Formats directly without fallback and preserves closing )): {r.AbortReason ?? r.FormattedSql}");
         }
+    }
+
+    private sealed class UnparseablePass1StubFormatter : ISqlDialectFormatter
+    {
+        public SqlFormatDialect Dialect => SqlFormatDialect.Tsql;
+
+        public DialectFormatOutput Format(
+            string maskedSql,
+            string sentinelPrefix,
+            SqlFormatResolvedOptions options,
+            FormatEnabledClasses enabledClasses,
+            FormatBehaviorOptions behavior,
+            IReadOnlySet<string> disabledRules,
+            DocPrintConfig printConfig,
+            CancellationToken cancellationToken,
+            SqlFormatCatalogMetadata? metadata = null)
+        {
+            if (maskedSql.Contains("BROKEN_SQL", StringComparison.Ordinal))
+            {
+                return new DialectFormatOutput(
+                    maskedSql,
+                    [],
+                    [],
+                    [new FormatSqlSkippedSpan("parseError", 1, 1, "Simulated pass-2 parse error.")],
+                    [],
+                    HadParseErrors: true,
+                    ParseErrorMessage: "Simulated pass-2 parse error.");
+            }
+            return new DialectFormatOutput(
+                "SELECT 1; -- BROKEN_SQL",
+                [new DeclaredTokenEdit("normalize", "semicolons", null, ";"), new DeclaredTokenEdit("normalize", "comment", null, "-- BROKEN_SQL")],
+                [],
+                [],
+                [],
+                HadParseErrors: false);
+        }
+    }
+
+    private static void Round4ReviewRegressionChecks(SqlFormatService service, Action<bool, string> check)
+    {
+        // ── R4-MF1: Parse-error & abort reasons are sanitized and capped surrogate-safely <= 480 chars ──
+        var longLiteral1 = "select 'x" + new string('a', 3_000);
+        var longLiteral2 = "select * from t where '" + new string('a', 3_000) + "'";
+        foreach (var (label, sql) in new[] { ("unterminated 3k literal", longLiteral1), ("bad predicate 3k literal", longLiteral2) })
+        {
+            var skipRes = Fmt(service, sql, behavior: new { insertFinalNewline = false, verifyFormattingOutput = true, parseFailurePolicy = "skipStatement" });
+            check(!skipRes.Aborted
+                && skipRes.Report.SkippedSpans.Count > 0
+                && skipRes.Report.SkippedSpans.All(s => s.Reason.Length is >= 1 and <= SqlFormatService.MaxReasonChars)
+                && !skipRes.Report.SkippedSpans[0].Reason.Contains("aaaaaaaaaa", StringComparison.Ordinal),
+                $"R4-MF1 ({label}, skipStatement): SkippedSpan reason is sanitized and <= 480 chars (len={skipRes.Report.SkippedSpans.FirstOrDefault()?.Reason.Length})");
+
+            var abortRes = Fmt(service, sql, behavior: new { insertFinalNewline = false, verifyFormattingOutput = true, parseFailurePolicy = "abort" });
+            check(abortRes.Aborted
+                && abortRes.AbortReason is { Length: >= 1 and <= SqlFormatService.MaxReasonChars }
+                && abortRes.Report.AbortReason is { Length: >= 1 and <= SqlFormatService.MaxReasonChars }
+                && !abortRes.AbortReason.Contains("aaaaaaaaaa", StringComparison.Ordinal)
+                && abortRes.Report.SkippedSpans.All(s => s.Reason.Length is >= 1 and <= SqlFormatService.MaxReasonChars),
+                $"R4-MF1 ({label}, abort): AbortReason & SkippedSpans sanitized and <= 480 chars (len={abortRes.AbortReason?.Length})");
+        }
+
+        // Surrogate-safe truncation check (emoji surrogate pair right on boundary 479/480)
+        var surrogateStr = new string('x', 478) + "😀" + "tail";
+        var truncated = SqlFormatService.TruncateSurrogateSafe(surrogateStr, 480);
+        check(truncated.Length <= 480 && !char.IsHighSurrogate(truncated[^2]) && !char.IsLowSurrogate(truncated[^2]),
+            $"R4-MF1 (surrogate-safe): TruncateSurrogateSafe never splits UTF-16 surrogate pairs (len={truncated.Length})");
+
+        // ── R4-MF2: Parenthesis-nested operator chains fail closed without StackOverflow ──
+        var r4Bombs = new (string Label, string Sql)[]
+        {
+            ("5x45000 paren +", "SELECT " + new string('(', 5) + "1" + string.Concat(Enumerable.Repeat(string.Concat(Enumerable.Repeat("+1", 45_000)) + ")", 5))),
+            ("5x49000 paren +", "SELECT " + new string('(', 5) + "1" + string.Concat(Enumerable.Repeat(string.Concat(Enumerable.Repeat("+1", 49_000)) + ")", 5))),
+            ("9x25000 paren +", "SELECT " + new string('(', 9) + "1" + string.Concat(Enumerable.Repeat(string.Concat(Enumerable.Repeat("+1", 25_000)) + ")", 9))),
+            ("12x20000 paren +", "SELECT " + new string('(', 12) + "1" + string.Concat(Enumerable.Repeat(string.Concat(Enumerable.Repeat("+1", 20_000)) + ")", 12))),
+            ("COALESCE 5x45000", "SELECT " + string.Concat(Enumerable.Repeat("COALESCE(", 5)) + "1" + string.Concat(Enumerable.Repeat(string.Concat(Enumerable.Repeat("+1", 45_000)) + ", 1)", 5))),
+            ("5x24000 paren AND", "SELECT 1 WHERE " + new string('(', 5) + "1=1" + string.Concat(Enumerable.Repeat(string.Concat(Enumerable.Repeat(" AND 1=1", 24_000)) + ")", 5)))
+        };
+        foreach (var (label, sql) in r4Bombs)
+        {
+            var r = Fmt(service, sql);
+            check(!r.Aborted && r.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+                $"R4-MF2 ({label}): Fails closed as parseError without overflowing stack");
+        }
+
+        // ── R4-MF3: Non-default-schema modules skip qualifyDefaultSchema & unqualified table catalog lookups ──
+        var dualSchemaCatalog = new SqlFormatCatalogMetadata(
+            DefaultSchema: "dbo",
+            IsCaseSensitiveOrBinary: false,
+            Tables:
+            [
+                new SqlFormatCatalogTable("dbo", "Orders", ["Id", "CustomerId", "DboOnly"]),
+                new SqlFormatCatalogTable("sales", "Orders", ["Id", "SalesRepId"])
+            ],
+            DatabaseName: "SalesDb");
+
+        var moduleRewriteOpts = new
+        {
+            qualifyDefaultSchema = "connectionDefault",
+            qualifyColumns = "qualify",
+            qualifySingleTableExempt = false,
+            autoGenAliases = "initials",
+            identCase = "matchCatalog"
+        };
+
+        var salesModules = new (string Label, string Sql)[]
+        {
+            ("sales PROCEDURE", "CREATE PROCEDURE sales.p AS SELECT id FROM orders;"),
+            ("ALTER sales PROCEDURE", "ALTER PROCEDURE sales.p AS SELECT id FROM orders;"),
+            ("sales VIEW", "CREATE VIEW sales.v AS SELECT id FROM orders;"),
+            ("sales inline TVF", "CREATE FUNCTION sales.f() RETURNS TABLE AS RETURN (SELECT id FROM orders);"),
+            ("sales scalar FUNCTION", "CREATE FUNCTION sales.sf() RETURNS INT AS BEGIN DECLARE @x INT; SELECT @x = id FROM orders; RETURN @x; END;"),
+            ("sales TRIGGER", "CREATE TRIGGER sales.tr ON sales.Orders AFTER INSERT AS BEGIN SELECT id FROM orders; END;")
+        };
+
+        foreach (var (label, sql) in salesModules)
+        {
+            var r = Fmt(service, sql, options: moduleRewriteOpts, catalog: dualSchemaCatalog);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent
+                && !r.FormattedSql.Contains("dbo.Orders", StringComparison.OrdinalIgnoreCase)
+                && !r.FormattedSql.Contains("orders o", StringComparison.OrdinalIgnoreCase)
+                && !r.FormattedSql.Contains("o.Id", StringComparison.OrdinalIgnoreCase)
+                && r.Report.InactiveRules.Any(ir => ir.Rule == "qualifyDefaultSchema" && ir.Reason == "requiresMetadata")
+                && r.Report.InactiveRules.Any(ir => ir.Rule == "qualifyColumns" && ir.Reason == "requiresMetadata")
+                && r.Report.InactiveRules.Any(ir => ir.Rule == "autoGenAliases" && ir.Reason == "requiresMetadata")
+                && r.Report.InactiveRules.Any(ir => ir.Rule == "identCase" && ir.Reason == "requiresMetadata"),
+                $"R4-MF3 ({label}): Skips dbo qualification/catalog binding on unqualified table and reports requiresMetadata: {r.AbortReason ?? r.FormattedSql}");
+        }
+
+        // Positive control: dbo-schema procedure STILL qualifies dbo.Orders when DefaultSchema is dbo
+        var dboProcRes = Fmt(service, "CREATE PROCEDURE dbo.p AS SELECT id FROM orders;", options: new { qualifyDefaultSchema = "connectionDefault" }, catalog: dualSchemaCatalog);
+        check(!dboProcRes.Aborted && dboProcRes.Report.Verified && dboProcRes.Report.Idempotent
+            && dboProcRes.FormattedSql.Contains("FROM dbo.orders;", StringComparison.OrdinalIgnoreCase),
+            $"R4-MF3 (dbo.p positive control): Qualifies default schema inside dbo-schema module: {dboProcRes.AbortReason ?? dboProcRes.FormattedSql}");
+
+        // Explicitly qualified sales.Orders inside sales.p STILL resolves sales.Orders cleanly
+        var explicitSalesRes = Fmt(service, "CREATE PROCEDURE sales.p AS SELECT salesrepid FROM sales.orders;", options: new { identCase = "matchCatalog" }, catalog: dualSchemaCatalog);
+        check(!explicitSalesRes.Aborted && explicitSalesRes.Report.Verified && explicitSalesRes.Report.Idempotent
+            && explicitSalesRes.FormattedSql.Contains("SalesRepId", StringComparison.Ordinal)
+            && explicitSalesRes.FormattedSql.Contains("FROM sales.Orders;", StringComparison.Ordinal),
+            $"R4-MF3 (explicit sales.Orders inside sales.p): Still resolves explicitly qualified table: {explicitSalesRes.AbortReason ?? explicitSalesRes.FormattedSql}");
+
+        // ── R4-SF1: Recovery slices keep same-line trailing comments attached ──
+        var rec1 = Fmt(service, "select * from t where;\nupdate x set a = 1; -- note");
+        check(!rec1.Aborted && rec1.Report.Verified && rec1.Report.Idempotent
+            && rec1.Report.SkippedSpans.Any(s => s.Kind == "parseError")
+            && rec1.FormattedSql.Contains("a = 1;  -- note", StringComparison.Ordinal),
+            $"R4-SF1a: Recovery slice keeps `-- note` attached to UPDATE line: {rec1.AbortReason ?? rec1.FormattedSql}");
+
+        var rec2 = Fmt(service, "select 1 from;\nselect 3 -- c");
+        check(!rec2.Aborted && rec2.Report.Verified && rec2.Report.Idempotent
+            && rec2.Report.SkippedSpans.Any(s => s.Kind == "parseError")
+            && rec2.FormattedSql.Contains("SELECT 3;  -- c", StringComparison.Ordinal),
+            $"R4-SF1b: Recovery slice keeps `-- c` on SELECT 3 line and stays idempotent: {rec2.AbortReason ?? rec2.FormattedSql}");
+
+        // ── R4-SF2: Unbracketed `go` at line start, `[window]` strip guard, `;WITH` in IF/WHILE body, and "output does not parse" ──
+        foreach (var verify in new[] { true, false })
+        {
+            var beh = new { insertFinalNewline = false, verifyFormattingOutput = verify };
+
+            var goColRes = Fmt(service, "select a, go from t", behavior: beh);
+            var goLines = goColRes.FormattedSql.Split('\n');
+            var startsWithBareGo = goLines.Any(l => l.Trim().Equals("go", StringComparison.OrdinalIgnoreCase));
+            check(!goColRes.Aborted && !startsWithBareGo && (!verify || (goColRes.Report.Verified && goColRes.Report.Idempotent)),
+                $"R4-SF2a (verify={verify}): `select a, go from t` never places unbracketed `go` alone on a line: {goColRes.AbortReason ?? goColRes.FormattedSql}");
+
+            var singleGoRes = Fmt(service, "select go from t", options: new { nlAfterSelect = true }, behavior: beh);
+            check(!singleGoRes.Aborted && !singleGoRes.FormattedSql.Split('\n').Any(l => l.Trim().Equals("go", StringComparison.OrdinalIgnoreCase))
+                && (!verify || (singleGoRes.Report.Verified && singleGoRes.Report.Idempotent)),
+                $"R4-SF2a2 (verify={verify}): `select go from t` with nlAfterSelect never places unbracketed `go` on its own line: {singleGoRes.AbortReason ?? singleGoRes.FormattedSql}");
+
+            var winStripRes = Fmt(service, "select [window], [apply], [openjson] from dbo.t", options: new { sqlBrackets = "strip" }, behavior: beh);
+            check(!winStripRes.Aborted && winStripRes.FormattedSql.Contains("[window]", StringComparison.Ordinal)
+                && winStripRes.FormattedSql.Contains("[apply]", StringComparison.Ordinal)
+                && winStripRes.FormattedSql.Contains("[openjson]", StringComparison.Ordinal)
+                && (!verify || (winStripRes.Report.Verified && winStripRes.Report.Idempotent)),
+                $"R4-SF2b (verify={verify}): sqlBrackets:strip preserves [window]/[apply]/[openjson]: {winStripRes.AbortReason ?? winStripRes.FormattedSql}");
+
+            var ifCteRes = Fmt(service, "if 1 = 1 with c as (select 1 as a) select a from c", options: new { semicolonWith = "always" }, behavior: beh);
+            check(!ifCteRes.Aborted && !ifCteRes.FormattedSql.Contains(";WITH", StringComparison.OrdinalIgnoreCase)
+                && (!verify || (ifCteRes.Report.Verified && ifCteRes.Report.Idempotent)),
+                $"R4-SF2c (verify={verify}): IF single-statement CTE never emits `;WITH`: {ifCteRes.AbortReason ?? ifCteRes.FormattedSql}");
+
+            var whileCteRes = Fmt(service, "while 1 = 1 with c as (select 1 as a) select a from c", options: new { semicolonWith = "always" }, behavior: beh);
+            check(!whileCteRes.Aborted && !whileCteRes.FormattedSql.Contains(";WITH", StringComparison.OrdinalIgnoreCase)
+                && (!verify || (whileCteRes.Report.Verified && whileCteRes.Report.Idempotent)),
+                $"R4-SF2c2 (verify={verify}): WHILE single-statement CTE never emits `;WITH`: {whileCteRes.AbortReason ?? whileCteRes.FormattedSql}");
+        }
+
+        var stubService = new SqlFormatService([new UnparseablePass1StubFormatter()]);
+        var unparseableRes = Fmt(stubService, "select 1");
+        check(unparseableRes.Aborted
+            && unparseableRes.AbortReason is not null
+            && unparseableRes.AbortReason.Contains("output does not parse", StringComparison.OrdinalIgnoreCase),
+            $"R4-SF2d: Pass-2 introduced parse error reports 'output does not parse': {unparseableRes.AbortReason}");
+
+        // ── R4-SF3: CRLF single-line range formatting emits zero bare LF ──
+        const string crlfDoc = "select a from t\r\nselect b from s where x=1\r\nselect c from u";
+        var crlfRangeRes = service.Format(new FormatSqlArgs(
+            Sql: crlfDoc,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(2, 1, 2, 26),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true, lineEndings = "preserve" }, WireJson)));
+        var hasLoneLf = false;
+        for (var idx = 0; idx < crlfRangeRes.FormattedSql.Length; idx++)
+        {
+            if (crlfRangeRes.FormattedSql[idx] == '\n' && (idx == 0 || crlfRangeRes.FormattedSql[idx - 1] != '\r'))
+            {
+                hasLoneLf = true;
+                break;
+            }
+        }
+        check(!crlfRangeRes.Aborted && crlfRangeRes.Report.Verified && crlfRangeRes.Report.Idempotent
+            && crlfRangeRes.FormattedSql.Contains("SELECT\r\n    b\r\nFROM s\r\nWHERE x = 1;", StringComparison.Ordinal)
+            && !hasLoneLf,
+            $"R4-SF3: CRLF single-line range preserves CRLF with zero lone LF: {crlfRangeRes.AbortReason ?? crlfRangeRes.FormattedSql.Replace("\r", "\\r").Replace("\n", "\\n")}");
+
+        // ── R4-SF4: `||=` (ConcatEquals) & graph `FOR PATH` with verification ON and OFF ──
+        foreach (var verify in new[] { true, false })
+        {
+            var beh = new { insertFinalNewline = false, verifyFormattingOutput = verify };
+
+            var concatEqRes = Fmt(service, "set @s ||= 'x'", behavior: beh);
+            check(!concatEqRes.Aborted && concatEqRes.FormattedSql.Contains("SET @s ||= 'x';", StringComparison.Ordinal)
+                && (!verify || (concatEqRes.Report.Verified && concatEqRes.Report.Idempotent)),
+                $"R4-SF4a (verify={verify}): `SET @s ||= 'x'` preserves ||= operator: {concatEqRes.AbortReason ?? concatEqRes.FormattedSql}");
+
+            var updConcatEqRes = Fmt(service, "update dbo.t set s ||= 'x'", behavior: beh);
+            check(!updConcatEqRes.Aborted && updConcatEqRes.FormattedSql.Contains("s ||= 'x'", StringComparison.Ordinal)
+                && (!verify || (updConcatEqRes.Report.Verified && updConcatEqRes.Report.Idempotent)),
+                $"R4-SF4b (verify={verify}): `UPDATE SET s ||= 'x'` preserves ||= operator: {updConcatEqRes.AbortReason ?? updConcatEqRes.FormattedSql}");
+
+            var forPathRes = Fmt(service, "select p1.Name from Person p1, friendOf for path f, Person for path p2 where match(shortest_path(p1(-(f)->p2)+))", behavior: beh);
+            check(!forPathRes.Aborted
+                && forPathRes.FormattedSql.Contains("friendOf FOR PATH f", StringComparison.Ordinal)
+                && forPathRes.FormattedSql.Contains("Person FOR PATH p2", StringComparison.Ordinal)
+                && (!verify || (forPathRes.Report.Verified && forPathRes.Report.Idempotent)),
+                $"R4-SF4c (verify={verify}): Graph `FOR PATH` preserved and cased cleanly: {forPathRes.AbortReason ?? forPathRes.FormattedSql}");
+        }
+
+        // ── R4-SF5: `casingOnly` preserves parseError skippedSpans & marks layout inactive ──
+        var casingOnlyRes = Fmt(
+            service,
+            "select 1\nGO\nselect * from where\nGO\nselect 2",
+            behavior: new { insertFinalNewline = false, verifyFormattingOutput = true, parseFailurePolicy = "casingOnly" });
+        check(!casingOnlyRes.Aborted && casingOnlyRes.Report.Verified && casingOnlyRes.Report.Idempotent
+            && casingOnlyRes.FormattedSql.Contains("SELECT 1", StringComparison.Ordinal)
+            && casingOnlyRes.Report.SkippedSpans.Any(s => s.Kind == "parseError")
+            && casingOnlyRes.Report.InactiveRules.Any(r => r.Reason == "requiresLayout"),
+            $"R4-SF5: casingOnly keeps parseError skippedSpans and marks layout inactive: spans={casingOnlyRes.Report.SkippedSpans.Count}, inactive={casingOnlyRes.Report.InactiveRules.Count}");
+
+        // ── R4-Nits: OVER depth 7+, `select 1 /*x*/ ; /*y*/ ; select 2`, ENCRYPTED/MASKED/HISTORY_TABLE/AS JSON, JOIN/CASE block comments ──
+        var overDepth7 = "select " + string.Concat(Enumerable.Repeat("(select sum(1) over (order by ", 7)) + "1" + string.Concat(Enumerable.Repeat("))", 7));
+        var overDepth7Res = Fmt(service, overDepth7);
+        check(!overDepth7Res.Aborted && overDepth7Res.Report.Verified && overDepth7Res.Report.Idempotent,
+            $"R4-Nit1: Nested OVER(ORDER BY (subquery)) at depth 7 is verified and idempotent: {overDepth7Res.AbortReason}");
+
+        foreach (var semiMode in new[] { "onlyWhereRequired", "always", "preserve" })
+        {
+            var cmtSemiRes = Fmt(service, "select 1 /*x*/ ; /*y*/ ; select 2", options: new { semicolons = semiMode });
+            check(!cmtSemiRes.Aborted && cmtSemiRes.Report.Verified && cmtSemiRes.Report.Idempotent
+                && HasCommentsInRelativeOrder("select 1 /*x*/ ; /*y*/ ; select 2", cmtSemiRes.FormattedSql),
+                $"R4-Nit2 (semicolons={semiMode}): `select 1 /*x*/ ; /*y*/ ; select 2` is verified and idempotent: {cmtSemiRes.AbortReason ?? cmtSemiRes.FormattedSql}");
+        }
+
+        const string contextualKwSql = """
+            create table dbo.T (
+                a int masked with (function = 'default()'),
+                b nvarchar(10) encrypted with (column_encryption_key = MyKey, encryption_type = deterministic, algorithm = 'AEAD_AES_256_CBC_HMAC_SHA_256')
+            ) with (system_versioning = on (history_table = dbo.T_History));
+            select * from openjson(@j) with (x nvarchar(max) '$.x' as json);
+            """;
+        var contextualKwRes = Fmt(service, contextualKwSql);
+        check(!contextualKwRes.Aborted && contextualKwRes.Report.Verified && contextualKwRes.Report.Idempotent
+            && contextualKwRes.FormattedSql.Contains("MASKED WITH", StringComparison.Ordinal)
+            && contextualKwRes.FormattedSql.Contains("ENCRYPTED WITH", StringComparison.Ordinal)
+            && contextualKwRes.FormattedSql.Contains("HISTORY_TABLE", StringComparison.Ordinal)
+            && contextualKwRes.FormattedSql.Contains("AS JSON", StringComparison.Ordinal),
+            $"R4-Nit4: Contextual keywords MASKED/ENCRYPTED/HISTORY_TABLE/AS JSON cased uppercase: {contextualKwRes.AbortReason ?? contextualKwRes.FormattedSql}");
+
+        var joinBlockCmtRes = Fmt(service, "select * from t join u /* x */\n on t.id = u.id");
+        check(!joinBlockCmtRes.Aborted && joinBlockCmtRes.Report.Verified && joinBlockCmtRes.Report.Idempotent
+            && joinBlockCmtRes.FormattedSql.IndexOf("/* x */", StringComparison.Ordinal) < joinBlockCmtRes.FormattedSql.IndexOf("ON t.id", StringComparison.Ordinal),
+            $"R4-BlockCmt1: `join u /* x */\\n on t.id = u.id` keeps /* x */ before ON: {joinBlockCmtRes.AbortReason ?? joinBlockCmtRes.FormattedSql}");
+
+        var caseBlockCmtRes = Fmt(service, "select case when a = 1 /* x */\n then 1 end from t");
+        check(!caseBlockCmtRes.Aborted && caseBlockCmtRes.Report.Verified && caseBlockCmtRes.Report.Idempotent
+            && caseBlockCmtRes.FormattedSql.IndexOf("/* x */", StringComparison.Ordinal) < caseBlockCmtRes.FormattedSql.IndexOf("THEN 1", StringComparison.Ordinal),
+            $"R4-BlockCmt2: `when a = 1 /* x */\\n then 1` keeps /* x */ before THEN: {caseBlockCmtRes.AbortReason ?? caseBlockCmtRes.FormattedSql}");
     }
 
     private static void AdversarialCorpusPropertyChecks(SqlFormatService service, Action<bool, string> check)

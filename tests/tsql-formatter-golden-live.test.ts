@@ -329,6 +329,12 @@ describe('T-SQL CST/Doc-IR formatter golden vectors over real backend (QOL-07b)'
     const whileIfInsertSelect20k = `while 1=1 ${'if 1=1 insert t select 1 else while 1=1 '.repeat(20_000)}print 1`
     const elseIfTryCatch17k = `if 1=1 begin try end try begin catch end catch ${'else if 1=1 begin try end try begin catch end catch '.repeat(17_000)}`
     const whileIfTryCatch15k = `while 1=1 ${'if 1=1 begin try end try begin catch end catch else while 1=1 '.repeat(15_000)}print 1`
+    const parenChain5x45k = `SELECT ${'('.repeat(5)}1${(`${'+1'.repeat(45_000)})`).repeat(5)}`
+    const parenChain5x49k = `SELECT ${'('.repeat(5)}1${(`${'+1'.repeat(49_000)})`).repeat(5)}`
+    const parenChain9x25k = `SELECT ${'('.repeat(9)}1${(`${'+1'.repeat(25_000)})`).repeat(9)}`
+    const parenChain12x20k = `SELECT ${'('.repeat(12)}1${(`${'+1'.repeat(20_000)})`).repeat(12)}`
+    const coalesceChain5x45k = `SELECT ${'COALESCE('.repeat(5)}1${(`${'+1'.repeat(45_000)}, 1)`).repeat(5)}`
+    const parenAndChain5x24k = `SELECT 1 WHERE ${'('.repeat(5)}1=1${(`${' AND 1=1'.repeat(24_000)})`).repeat(5)}`
     const longAndChain = `SELECT 1 WHERE 1 = 1${' AND 1 = 1'.repeat(20_000)};`
 
     for (const [label, sql] of [
@@ -348,12 +354,36 @@ describe('T-SQL CST/Doc-IR formatter golden vectors over real backend (QOL-07b)'
       ['30k else if insert select', elseIfInsertSelect30k],
       ['20k while if insert select', whileIfInsertSelect20k],
       ['17k else if begin try/catch', elseIfTryCatch17k],
-      ['15k while if begin try/catch', whileIfTryCatch15k]
+      ['15k while if begin try/catch', whileIfTryCatch15k],
+      ['5x45k paren + chain', parenChain5x45k],
+      ['5x49k paren + chain', parenChain5x49k],
+      ['9x25k paren + chain', parenChain9x25k],
+      ['12x20k paren + chain', parenChain12x20k],
+      ['5x45k COALESCE + chain', coalesceChain5x45k],
+      ['5x24k paren AND chain', parenAndChain5x24k]
     ] as const) {
       const res = await formatTsql({ sql })
       expect(res.aborted, label).toBe(false)
       expect(res.report.skippedSpans.length, label).toBeGreaterThan(0)
       expect(res.report.skippedSpans[0].kind, label).toBe('parseError')
+    }
+
+    // Must-Fix 1: Unterminated / huge string literals produce bounded reasons passing formatSqlResultSchema under skipStatement & abort
+    for (const [label, brokenSql] of [
+      ['unterminated 3k quote', `select 'x${'a'.repeat(3_000)}`],
+      ['invalid predicate 3k literal', `select * from t where '${'a'.repeat(3_000)}'`]
+    ] as const) {
+      const skipRes = await formatTsql({ sql: brokenSql, behavior: { parseFailurePolicy: 'skipStatement' } })
+      expect(skipRes.aborted, `${label} skipStatement`).toBe(false)
+      expect(skipRes.report.skippedSpans.length, `${label} skipStatement spans`).toBeGreaterThan(0)
+      expect(skipRes.report.skippedSpans[0].reason.length, `${label} skipStatement reason len`).toBeLessThanOrEqual(480)
+      expect(skipRes.report.skippedSpans[0].reason, `${label} skipStatement stripped literal`).not.toContain('aaaaaaaaaa')
+
+      const abortRes = await formatTsql({ sql: brokenSql, behavior: { parseFailurePolicy: 'abort' } })
+      expect(abortRes.aborted, `${label} abort`).toBe(true)
+      expect(abortRes.abortReason, `${label} abortReason`).toBeTruthy()
+      expect(abortRes.abortReason!.length, `${label} abortReason len`).toBeLessThanOrEqual(480)
+      expect(abortRes.abortReason, `${label} abortReason stripped literal`).not.toContain('aaaaaaaaaa')
     }
 
     const andRes = await formatTsql({ sql: longAndChain })

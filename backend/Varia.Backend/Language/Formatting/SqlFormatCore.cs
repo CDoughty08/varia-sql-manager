@@ -46,7 +46,7 @@ internal abstract record Doc
         foreach (var part in parts)
         {
             if (part is EmptyDoc) continue;
-            if (part is ConcatDoc nested)
+            if (part is ConcatDoc nested && nested.Parts.Count <= 4)
             {
                 flat.AddRange(nested.Parts);
                 if (nested.HasForcedBreak) hasBreak = true;
