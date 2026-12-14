@@ -12,7 +12,7 @@ namespace Varia.Backend.Results;
 /// rooms their readers gave back; a room still out then is left to its reader and dropped. The rooms ask the system's memory load once for
 /// every <see cref="ResultStore.WorkCheckBytes"/> they take together, as one reservation of that size would, so many
 /// small rooms (a diff's page caches) are refused under high load as other working memory is.</summary>
-internal sealed class PageRooms(ResultSetBuffer set, int length, int layout, Func<Exception> refusal, Func<bool>? yieldSpare = null) : IDisposable
+internal sealed class PageRooms(ResultSetBuffer set, int length, int layout, Func<Exception> refusal, Func<bool>? yieldSpare = null, QueryBudget? chargeBudget = null) : IDisposable
 {
     private readonly ConcurrentBag<PageRoom> free = [];
     private readonly List<PageRoom> made = [];
@@ -21,11 +21,17 @@ internal sealed class PageRooms(ResultSetBuffer set, int length, int layout, Fun
     private long asked;
     private bool disposed;
 
+    /// <summary>The budget charged for rooms rented here (the set's own, or an initiating query's in a cross-budget diff).</summary>
+    public QueryBudget ChargeBudget { get; } = chargeBudget ?? set.Budget;
+
+    /// <summary>Whether <see cref="ChargeBudget"/> still has spare room for read-ahead rooms.</summary>
+    public bool HasSpare => set.HasSpareFor(ChargeBudget);
+
     /// <summary>Rooms for reading <paramref name="pages"/> (of one set) fused, each the largest packed page's length, or null
     /// when none of them is packed now. The caller holds the set's pin, so no page is packed while it reads. A room refused
     /// asks <paramref name="yieldSpare"/> to give back spare memory the operation holds (a search's memo) and, when it did,
     /// asks again before it is refused.</summary>
-    public static PageRooms? Over(StoredPage[] pages, int columns, Func<Exception> refusal, Func<bool>? yieldSpare = null)
+    public static PageRooms? Over(StoredPage[] pages, int columns, Func<Exception> refusal, Func<bool>? yieldSpare = null, QueryBudget? chargeBudget = null)
     {
         ResultSetBuffer? owner = null;
         var largest = 0;
@@ -35,7 +41,7 @@ internal sealed class PageRooms(ResultSetBuffer set, int length, int layout, Fun
             owner = set;
             largest = Math.Max(largest, page.Length);
         }
-        return owner is null ? null : new PageRooms(owner, largest, PageView.ScratchLength(columns), refusal, yieldSpare);
+        return owner is null ? null : new PageRooms(owner, largest, PageView.ScratchLength(columns), refusal, yieldSpare, chargeBudget);
     }
 
     /// <summary>The set whose pages the rooms are for.</summary>
@@ -65,7 +71,7 @@ internal sealed class PageRooms(ResultSetBuffer set, int length, int layout, Fun
         }
         var total = Interlocked.Add(ref asked, length);
         var ask = total / CheckBytes != (total - length) / CheckBytes;
-        if (!set.TryReserveWork(length, ask) && !(yieldSpare?.Invoke() == true && set.TryReserveWork(length, ask)))
+        if (!set.TryReserveWork(ChargeBudget, length, ask) && !(yieldSpare?.Invoke() == true && set.TryReserveWork(ChargeBudget, length, ask)))
         {
             Interlocked.Add(ref asked, -length);
             throw refusal();
@@ -74,7 +80,7 @@ internal sealed class PageRooms(ResultSetBuffer set, int length, int layout, Fun
         {
             if (disposed)
             {
-                set.ReturnWork(length);
+                set.ReturnWork(ChargeBudget, length);
                 throw new ObjectDisposedException(nameof(PageRooms));
             }
             reserved += length;
@@ -99,7 +105,7 @@ internal sealed class PageRooms(ResultSetBuffer set, int length, int layout, Fun
             // Only rooms their readers gave back: one still out may be read yet.
             while (free.TryTake(out var room)) set.Rooms.Return(room.Bytes);
             made.Clear();
-            set.ReturnWork(reserved);
+            set.ReturnWork(ChargeBudget, reserved);
             reserved = 0;
         }
     }
@@ -213,6 +219,7 @@ internal sealed class PageAhead : IDisposable
     private readonly int[,][] layouts;
     private readonly int[,] blobStarts;
     private long reserved;
+    private readonly QueryBudget chargeBudget;
     // The use being read (-1 before the first), the first use of the batch it is in, and that batch's half.
     private int at = -1;
     private int start;
@@ -221,22 +228,24 @@ internal sealed class PageAhead : IDisposable
 
     /// <summary>Unpacks the pages <paramref name=uses/> lists ahead, its first batch before it returns; null when there are
     /// none or the budget cannot spare two batches of rooms of <paramref name=roomLength/> bytes.</summary>
-    public static PageAhead? TryStart(ResultSetBuffer set, StoredPage[] pages, int[] uses, int roomLength, int columns, CancellationToken token)
+    public static PageAhead? TryStart(ResultSetBuffer set, StoredPage[] pages, int[] uses, int roomLength, int columns, CancellationToken token, QueryBudget? chargeBudget = null)
     {
         if (uses.Length == 0) return null;
         var batch = Math.Min(Batch, uses.Length);
         // Pages that fit in one batch need no second one to unpack ahead into.
         var bytes = (uses.Length > batch ? 2L : 1L) * batch * roomLength;
-        if (!set.TryReserveSpare(bytes)) return null;
-        var reader = new PageAhead(set, pages, uses, columns, token, batch, roomLength) { reserved = bytes };
+        var budget = chargeBudget ?? set.Budget;
+        if (!set.TryReserveSpare(budget, bytes)) return null;
+        var reader = new PageAhead(set, pages, uses, columns, token, batch, roomLength, budget) { reserved = bytes };
         try { reader.Fill(0, 0); }
         catch { reader.Dispose(); throw; }
         return reader;
     }
 
-    private PageAhead(ResultSetBuffer set, StoredPage[] pages, int[] uses, int columns, CancellationToken token, int batch, int roomLength)
+    private PageAhead(ResultSetBuffer set, StoredPage[] pages, int[] uses, int columns, CancellationToken token, int batch, int roomLength, QueryBudget chargeBudget)
     {
         this.set = set;
+        this.chargeBudget = chargeBudget;
         this.pages = pages;
         this.uses = uses;
         this.columns = columns;
@@ -324,7 +333,7 @@ internal sealed class PageAhead : IDisposable
         // A batch still being unpacked finishes (or fails) before its rooms go back.
         try { ahead?.Wait(); } catch (AggregateException) { }
         ahead = null;
-        set.ReturnWork(Interlocked.Exchange(ref reserved, 0));
+        set.ReturnWork(chargeBudget, Interlocked.Exchange(ref reserved, 0));
     }
 }
 

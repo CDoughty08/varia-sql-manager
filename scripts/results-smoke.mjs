@@ -2038,7 +2038,7 @@ try {
   await page.keyboard.press('Shift+F10')
   const outputMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   await expect(outputMenu).toBeVisible()
-  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Columns', 'Save Results As…', 'Export All Results to Excel…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
+  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pin as Baseline…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Columns', 'Save Results As…', 'Export All Results to Excel…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
   await page.keyboard.press('Escape')
   await expect(outputMenu).toHaveCount(0)
   // Shift+F10 right after a click opens at the cell just clicked, though the grid paints it as active only on its next

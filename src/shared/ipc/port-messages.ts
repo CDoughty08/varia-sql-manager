@@ -89,9 +89,10 @@ export const buildPortRequestSchema = (live: { subscribe: z.ZodType<LiveSubscrib
     .refine(request => (request.by === 'column') === (request.column !== undefined), 'A column goes with by: column only.'),
   z.object({ t: z.literal('rowIds'), rid: u31, generation, resultId: u32, firstRow: count, count: z.number().int().min(1).max(limits.identity.maxRows), viewId: u32.optional() }).strict(),
   z.object({ t: z.literal('findRows'), rid: u31, generation, resultId: u32, ids: z.array(identityId).min(1).max(limits.identity.maxFind), viewId: u32.optional() }).strict(),
-  // A unified diff of two results of one query (results.diff), stored as a new result the port then owns.
-  z.object({ t: z.literal('diff'), rid: u31, generation, resultId: u32, right: u32, exact: z.boolean(), context: z.number().int().min(-1).max(limits.diff.maxContext), match: diffMatchSchema.optional(), layout: z.enum(['unified', 'entry']).optional(), replaces: u32.optional() }).strict()
-    .refine(request => request.resultId !== request.right, 'A result is not compared with itself.'),
+  // A unified diff of two results (same query, cross-tab, or against a pinned baseline; results.diff), stored as a new result the port then owns.
+  z.object({ t: z.literal('diff'), rid: u31, generation, resultId: u32, right: u32, exact: z.boolean(), context: z.number().int().min(-1).max(limits.diff.maxContext), match: diffMatchSchema.optional(), layout: z.enum(['unified', 'entry']).optional(), replaces: u32.optional(), owner: u32.optional() }).strict()
+    .refine(request => request.resultId !== request.right, 'A result is not compared with itself.')
+    .refine(request => request.owner === undefined || request.owner === request.resultId || request.owner === request.right, 'The comparison owner must be one of the compared results.'),
   // A comparison's next or previous change unit from a position, or a look-alike row's partner (results.diffSeek).
   z.object({
     t: z.literal('diffSeek'), rid: u31, generation, resultId: u32, viewId: u32.optional(), from: z.number().int().min(-1).max(Number.MAX_SAFE_INTEGER).optional(),
@@ -393,16 +394,24 @@ export const operationProgressSchema = z.object({ type: z.literal('op.progress')
 export type OperationProgressEvent = z.infer<typeof operationProgressSchema>
 /** The most results a results.memory event names (the backend's ResultStore.MaxLargest). */
 export const maxLargestResults = 8
+/** The most pinned baselines the backend keeps at once (ResultStore.MaxBaselines). */
+export const maxPinnedBaselines = 8
 const codecCounters = z.object({
   name: z.string().min(1).max(16).optional(), level: z.number().int().min(-131072).max(22).optional(), pagesPacked: count, pagesUnpacked: count, packInputBytes: count, packMicroseconds: count,
   unpackOutputBytes: count, unpackMicroseconds: count, cacheHits: count, cacheLookups: count, lastUnpackMicroseconds: count
 }).strict()
+const resultMemoryBaselineSchema = z.object({
+  resultId: u32, label: z.string().min(1).max(resultNameChars), rows: count, logicalBytes: count, storedBytes: count,
+  state: z.enum(['raw', 'partial', 'packed', 'unpacking']), createdAt: count
+}).strict()
 export const resultMemoryDetailSchema = z.object({
   logicalBytes: count, storedBytes: count, compressedBytes: count, packedLogicalBytes: count, cacheBytes: count,
   largest: z.array(z.object({
-    resultId: u32, logicalBytes: count, storedBytes: count, state: z.enum(['raw', 'partial', 'packed', 'unpacking']), progress: z.number().int().min(0).max(100).optional(), live: z.literal(true).optional()
+    resultId: u32, logicalBytes: count, storedBytes: count, state: z.enum(['raw', 'partial', 'packed', 'unpacking']), progress: z.number().int().min(0).max(100).optional(), live: z.literal(true).optional(), baseline: z.literal(true).optional()
   }).strict()).max(maxLargestResults),
-  codec: codecCounters, heap: z.object({ committedBytes: count, freeBytes: count }).strict(), windowCacheBytes: count.optional()
+  codec: codecCounters, heap: z.object({ committedBytes: count, freeBytes: count }).strict(), windowCacheBytes: count.optional(),
+  baselines: z.array(resultMemoryBaselineSchema).max(maxPinnedBaselines).optional(),
+  baselineUsedBytes: count.optional(), baselineLimitBytes: count.optional()
 }).strict() satisfies z.ZodType<ResultMemoryDetail>
 export const indexMemoryDetailSchema = z.object({
   connections: count, objects: count, texts: count, references: count, definitions: count, packedDefinitions: count, definitionTexts: count, packedTexts: count,
