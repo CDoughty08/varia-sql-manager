@@ -1767,4 +1767,172 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(afterRevert).not.toBe(proxyReport)
     expect(afterRevert.findings.some(f => f.id === 'proxy:changed:s1')).toBe(false)
   })
+
+  it('Round 3 adversarial fixes: never orphans newly added/reordered/jumped promoted steps on Keep, guards any unreachable step after Keep, bridges sequential removed gaps safely, and renders accurate update-mode JobCopyChanges text', async () => {
+    const prodTrailing = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Extract_V1;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Load', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Load_V1;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 3, name: 'Prod Notify', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.NotifyOps;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { name: 'Warehouse ETL', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+
+    // Repro A: DEV adds a new trailing step 'Refresh Cache' + PROD has trailing 'Prod Notify' -> Keep appends Prod Notify after Refresh Cache and chains Refresh Cache -> Prod Notify
+    const devAddedStep = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Extract_V2;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Load', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Load_V2;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 3, name: 'Refresh Cache', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.RefreshCache;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { name: 'Warehouse ETL', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const builtA = buildPromoteUpdateDraft(devAddedStep, prodTrailing)
+    const keptA = insertKeptDestinationStep(builtA.draft.steps, prodTrailing, 3)!
+    expect(keptA.steps.steps.map(s => [s.key, s.name, s.onSuccess])).toEqual([
+      ['s1', 'Extract', 3],
+      ['s2', 'Load', 3],
+      ['n1', 'Refresh Cache', 3],
+      ['s3', 'Prod Notify', 1]
+    ])
+    expect(stepsFlow(keptA.steps).reachable).toEqual([true, true, true, true])
+    expect(flowChecks(keptA.steps)).toEqual([])
+
+    // Repro B: DEV reorders [Load, Extract] + PROD has [Extract, Load, Prod Notify] -> Keep appends Prod Notify after Extract without orphaning Extract
+    const devReordered = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Load', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Load_V2;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Extract_V2;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { name: 'Warehouse ETL', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const builtB = buildPromoteUpdateDraft(devReordered, prodTrailing)
+    const keptB = insertKeptDestinationStep(builtB.draft.steps, prodTrailing, 3)!
+    expect(keptB.steps.steps.map(s => [s.key, s.name, s.onSuccess])).toEqual([
+      ['s2', 'Load', 3],
+      ['s1', 'Extract', 3],
+      ['s3', 'Prod Notify', 1]
+    ])
+    expect(stepsFlow(keptB.steps).reachable).toEqual([true, true, true])
+    expect(flowChecks(keptB.steps)).toEqual([])
+
+    // Repro C: PROD had Extract (onSuccess: 4 -> 3) skipping Legacy -> Prod Notify, DEV has [Extract -> next, Transform -> quit] -> Keep refuses destructive jump over Transform and appends Prod Notify after Transform
+    const prodJump = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Extract_V1;', onSuccessAction: 4, onSuccessStepId: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Legacy', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 0;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 },
+        { id: 3, name: 'Prod Notify', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.NotifyOps;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { name: 'Warehouse ETL', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const devTransform = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Extract_V2;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Transform', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Transform;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { name: 'Warehouse ETL', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const builtC = buildPromoteUpdateDraft(devTransform, prodJump)
+    const keptC = insertKeptDestinationStep(builtC.draft.steps, prodJump, 3)!
+    expect(keptC.steps.steps.map(s => [s.key, s.name, s.onSuccess])).toEqual([
+      ['s1', 'Extract', 3],
+      ['n1', 'Transform', 3],
+      ['s3', 'Prod Notify', 1]
+    ])
+    expect(stepsFlow(keptC.steps).reachable).toEqual([true, true, true])
+    expect(flowChecks(keptC.steps)).toEqual([])
+
+    // Defense-in-depth in runPromotePreflight: any non-kept promoted step left unreachable after keeping a destination step blocks Production Save
+    const orphanedPromotedSteps = {
+      ...keptA.steps,
+      steps: keptA.steps.steps.map(s => s.key === 's2' ? { ...s, onSuccess: 4 as const, onSuccessTarget: 's3' } : s)
+    }
+    const prodOrphanReport = runPromotePreflight({
+      context: {
+        mode: 'update', sourceConnectionId: 'c-dev', sourceServer: 'DEV-SQL', destinationEnvironment: 'Production',
+        sourcePlatform: 'windows', sourceJobName: 'Warehouse ETL', sourceModel: devAddedStep,
+        sourceProxyNames: {}, keptDestinationStepKeys: ['s3']
+      },
+      destination: prodTrailing,
+      draft: { ...builtA.draft, steps: orphanedPromotedSteps }
+    })
+    expect(prodOrphanReport.ready).toBe(false)
+    expect(prodOrphanReport.findings.find(f => f.id === 'step:kept:unreachable:n1')?.severity).toBe('error')
+
+    // Low 4: Sequential-only gap bridging when immediate destination predecessor was removed
+    const devSingle = makeJobModel({
+      alerts: [],
+      steps: [{ id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Extract_V2;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }]
+    }, { name: 'Warehouse ETL', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const builtGap = buildPromoteUpdateDraft(devSingle, prodTrailing)
+    const keptGap = insertKeptDestinationStep(builtGap.draft.steps, prodTrailing, 3)!
+    expect(keptGap.steps.steps.map(s => [s.key, s.name, s.onSuccess])).toEqual([
+      ['s1', 'Extract', 3],
+      ['s3', 'Prod Notify', 1]
+    ])
+    expect(stepsFlow(keptGap.steps).reachable).toEqual([true, true])
+
+    // When the removed intermediate step did NOT flow sequentially (onSuccessAction: 1), do NOT falsely bridge
+    const prodBrokenChain = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Extract_V1;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Load', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Load_V1;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 },
+        { id: 3, name: 'Prod Notify', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.NotifyOps;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { name: 'Warehouse ETL', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const builtBroken = buildPromoteUpdateDraft(devSingle, prodBrokenChain)
+    const keptBroken = insertKeptDestinationStep(builtBroken.draft.steps, prodBrokenChain, 3)!
+    expect(stepsFlow(keptBroken.steps).reachable).toEqual([true, false])
+
+    // Medium 2: Update-mode JobCopyChanges omits source notifications from "Also copied", lists preserved settings, uses "Use <owner>" for sysadmin, and shows accurate non-sysadmin owner note
+    const devWithNotify = makeJobModel({
+      alerts: [],
+      owners: ['CORP\\dev'],
+      steps: [{ id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 2;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }]
+    }, { name: 'Notify ETL', owner: 'CORP\\dev', emailLevel: 2, emailOperator: 'Dev Alerts', eventLogLevel: 0 })
+    const prodSysadmin = makeJobModel({
+      alerts: [],
+      sysadmin: true,
+      owners: ['CORP\\svc_prod', 'CORP\\dev'],
+      steps: [{ id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 1;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }]
+    }, { jobId: '99999999-9999-9999-9999-999999999999', name: 'Notify ETL', owner: 'CORP\\svc_prod', emailLevel: 0, emailOperator: '', eventLogLevel: 0, version: 2 })
+    const prodNonSysadmin = { ...prodSysadmin, sysadmin: false, login: 'CORP\\operator' }
+
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect({ ...connectionInfo('c-dev'), server: 'DEV-SQL', displayName: 'DEV-SQL', environment: 'Development', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-prod-sa'), server: 'PROD-SA', displayName: 'PROD-SA', environment: 'Production', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-prod-user'), server: 'PROD-USER', displayName: 'PROD-USER', environment: 'Production', engineEdition: 3 })
+    fixture.api.describeObject.mockImplementation(async req => ({
+      ok: true,
+      value: {
+        agentJobDocument: req.connectionId === 'c-prod-sa'
+          ? prodSysadmin
+          : req.connectionId === 'c-prod-user'
+            ? prodNonSysadmin
+            : devWithNotify,
+        elapsedMs: 1
+      }
+    }))
+
+    const saDocId = fixture.jobDocuments.promoteUpdateJob('c-dev', 'Notify ETL', 'c-prod-sa', 'Notify ETL', devWithNotify)
+    await settled()
+    const saHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: saDocId }))
+    const details = [...saHost.querySelectorAll('details.agent-copy-more')]
+    const alsoCopied = details.find(el => el.querySelector('summary')?.textContent === 'Also copied')!
+    const keptOnDest = details.find(el => el.querySelector('summary')?.textContent === 'Kept on destination')!
+    expect(alsoCopied.textContent).not.toContain('Dev Alerts')
+    expect(alsoCopied.textContent).not.toContain('e-mail')
+    expect(keptOnDest.textContent).toContain('owner, enabled state, schedules, notifications')
+    expect([...saHost.querySelectorAll<HTMLButtonElement>('button')].some(b => b.textContent === 'Use CORP\\dev')).toBe(true)
+    expect([...saHost.querySelectorAll<HTMLButtonElement>('button')].some(b => b.textContent === 'Keep CORP\\dev')).toBe(false)
+
+    const userDocId = fixture.jobDocuments.promoteUpdateJob('c-dev', 'Notify ETL', 'c-prod-user', 'Notify ETL', devWithNotify)
+    await settled()
+    const userHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: userDocId }))
+    expect(userHost.textContent).toContain("Keeps the destination job's current owner.")
+    expect(userHost.textContent).not.toContain('The copy is yours.')
+  })
 })

@@ -267,7 +267,7 @@ function JobFields({ state, model, draft, editable, problems, service }: Props) 
   const owner = {
     description: isUpdate ? 'The login the job belongs to on this server.' : 'The login the new job belongs to.',
     note: isUpdate
-      ? (model.sysadmin ? `Keeps the destination job's current owner by default. ${createFromText.ownerSource(source.owner)}` : `${createFromText.ownerSource(source.owner)} ${createFromText.ownerYou}`)
+      ? (model.sysadmin ? `Keeps the destination job's current owner by default. ${createFromText.ownerSource(source.owner)}` : 'Keeps the destination job\'s current owner. Only sysadmin can change a job\'s owner.')
       : (model.sysadmin ? createFromText.ownerSource(source.owner) : `${createFromText.ownerSource(source.owner)} ${createFromText.ownerYou}`)
   }
   const enabled = {
@@ -285,7 +285,7 @@ function JobFields({ state, model, draft, editable, problems, service }: Props) 
         <span className="agent-copy-inline">
           <input id={ids.owner} className="property-input" type="text" list={`${ids.owner}-logins`} maxLength={agentLimits.nameChars} spellCheck={false} value={draft.owner} disabled={!editable || !model.sysadmin}
             {...fieldAria(ids.owner, { ...owner, changed: ownerChanged })} onChange={event => service.updateDraft(state.id, { owner: event.target.value })} />
-          {model.sysadmin && ownerChanged && <button type="button" disabled={!editable} onClick={() => service.keepSourceOwner(state.id)}>Keep {source.owner}</button>}
+          {model.sysadmin && ownerChanged && <button type="button" disabled={!editable} onClick={() => service.keepSourceOwner(state.id)}>{isUpdate ? `Use ${source.owner}` : `Keep ${source.owner}`}</button>}
         </span>
         {model.owners && <datalist id={`${ids.owner}-logins`}>{model.owners.map(login => <option key={login} value={login} />)}</datalist>}
       </PropertyField>
@@ -390,16 +390,17 @@ export default function JobCopyChanges(props: Props) {
     }
   }, [packagesKey, service, state.id])
   const alerts = (source.model.alerts ?? []).map(alert => alert.name)
+  const isUpdate = state.promote?.mode === 'update'
   return <div className="agent-copy" data-agent-job-copy>
     {state.promote && <PromotePreflightPanel {...props} />}
     <ReplaceAcross {...props} />
     <JobFields {...props} />
     {draft.steps.steps.length === 0 ? <p className="field-note">{createFromText.noSteps}</p> : draft.steps.steps.map((step, at) => <StepKeys key={step.key} {...props} step={step} at={at} />)}
     <Schedules {...props} />
-    <details className="agent-copy-more"><summary>{createFromText.alsoCopied}</summary><p>{alsoCopiedText(source) || createFromText.none}</p></details>
-    <details className="agent-copy-more"><summary>{createFromText.notCopied}</summary><p>{createFromText.notCopiedText(alerts)}</p></details>
+    <details className="agent-copy-more"><summary>{createFromText.alsoCopied}</summary><p>{alsoCopiedText(source, { update: isUpdate }) || createFromText.none}</p></details>
+    <details className="agent-copy-more"><summary>{isUpdate ? 'Kept on destination' : createFromText.notCopied}</summary><p>{isUpdate ? `owner, enabled state, schedules, notifications · ${createFromText.notCopiedText(alerts)}` : createFromText.notCopiedText(alerts)}</p></details>
     {source.model.stepsTruncated && <p className="property-field-error" role="alert"><Icon name="error" />{createFromText.stepsTruncated}</p>}
-    <p className="field-note">{state.promote?.mode === 'update' ? 'Nothing changes on the destination server until you save.' : agentJobText.newHint}</p>
+    <p className="field-note">{isUpdate ? 'Nothing changes on the destination server until you save.' : agentJobText.newHint}</p>
     {!state.row && !state.promote && <p className="agent-copy-inline agent-copy-several">
       <button type="button" disabled={!props.editable || !!source.model.stepsTruncated} onClick={() => service.createSeveral(state.id)}><Icon name="copy" />{createSeveralText.start}</button>
       <span className="field-note">{createSeveralText.startHint}</span>

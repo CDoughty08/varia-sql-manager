@@ -265,12 +265,14 @@ export function createFromProblems(source: JobCopySource): readonly { readonly f
 
 // --- Also copied ------------------------------------------------------------------------------------------------------------
 
-/** "Also copied": what comes over unchanged, in one line. */
-export function alsoCopiedText(source: JobCopySource): string {
+/** "Also copied": what comes over unchanged, in one line. In update mode, destination notifications are preserved so source notifications are omitted. */
+export function alsoCopiedText(source: JobCopySource, options?: { readonly update?: boolean }): string {
   const base = source.base
   const parts = [base.description.trim() ? 'description' : undefined, `category ${base.category}`]
-  const notify = (['email', 'page', 'netSend'] as const).filter(field => agentJobFieldText(base, field) !== 'Never').map(field => `${agentJobFieldLabels[field].toLowerCase()} ${agentJobFieldText(base, field)}`)
-  parts.push(...notify)
+  if (!options?.update) {
+    const notify = (['email', 'page', 'netSend'] as const).filter(field => agentJobFieldText(base, field) !== 'Never').map(field => `${agentJobFieldLabels[field].toLowerCase()} ${agentJobFieldText(base, field)}`)
+    parts.push(...notify)
+  }
   if (base.steps.steps.length) parts.push('flow, retries, output and logging on every step')
   return parts.filter((part): part is string => !!part).join(' · ')
 }

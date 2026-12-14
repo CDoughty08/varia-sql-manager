@@ -609,8 +609,11 @@ export default function JobHistory({ state, model, service, onRowRender }: {
   const analyticsSource = view?.spark.length ? view.spark : (view?.runs ?? [])
   const analytics = useMemo(() => computeJobHistoryAnalytics(analyticsSource, windowValue), [analyticsSource, windowValue])
   const visibleRuns = useMemo(() => view ? sliceHistoryWindow(view.runs, windowValue) : [], [view, windowValue])
-  const railKey = `${state.id}:${windowValue}:${view?.failedOnly ? 1 : 0}`
+  const railKey = `${state.id}:${jobId ?? ''}:${windowValue}:${view?.failedOnly ? 1 : 0}`
   const [railState, setRailState] = useState<{ readonly key: string; readonly limit: number }>(() => ({ key: railKey, limit: railPageSize }))
+  useEffect(() => {
+    setRailState(prev => prev.key === railKey ? prev : { key: railKey, limit: railPageSize })
+  }, [railKey])
   const baseRailLimit = railState.key === railKey ? railState.limit : railPageSize
   const selectedIndex = view?.selected ? visibleRuns.findIndex(run => sameRun(run.key, view.selected)) : -1
   const effectiveRailLimit = selectedIndex >= baseRailLimit ? Math.ceil((selectedIndex + 1) / railPageSize) * railPageSize : baseRailLimit

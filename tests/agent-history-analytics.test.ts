@@ -550,6 +550,19 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
       await settled()
     })
     expect(host.querySelectorAll('.agent-job-history-runs > li')).toHaveLength(400)
+
+    // Switching All -> 50 -> All resets the rail limit back to 200 (never remounting 400/1,000 rows immediately)
+    const btn50 = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === '50')!
+    await act(async () => {
+      btn50.click()
+      await settled()
+    })
+    expect(host.querySelectorAll('.agent-job-history-runs > li')).toHaveLength(50)
+    await act(async () => {
+      btnAll.click()
+      await settled()
+    })
+    expect(host.querySelectorAll('.agent-job-history-runs > li')).toHaveLength(200)
   })
 
   it('Adversarial fixes H1, M1, M4, L1: setWindow re-homes orphaned selection, historical failures do not falsely flag newer failure, and chart canvas exposes SR browse-mode instructions + guards clicks/boundary keys', async () => {

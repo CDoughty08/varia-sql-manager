@@ -551,7 +551,8 @@ export function removedDestinationSteps(
 
 /**
  * Inserts a kept destination-only step into an update-mode draft at its destination position and restores the
- * destination flow (predecessor next-step / go-to edges and start step when applicable) so the kept step runs.
+ * destination flow (predecessor next-step / go-to edges and start step when applicable) without ever orphaning
+ * previously reachable steps in the draft.
  */
 export function insertKeptDestinationStep(
   draftSteps: AgentStepsDraft,
@@ -566,12 +567,96 @@ export function insertKeptDestinationStep(
   const keptBase = stepDraftOf(destStep)
   const keptKey = draftSteps.steps.some(step => step.key === keptBase.key) ? newStepKey(draftSteps.steps) : keptBase.key
 
-  let insertAt = draftSteps.steps.length
+  const flowBefore = stepsFlow(draftSteps)
+  const reachableBefore = draftSteps.steps
+    .filter((_, idx) => flowBefore.reachable[idx])
+    .map(step => step.key)
+  const keepsAllReachable = (candidate: AgentStepsDraft): boolean => {
+    const flowAfter = stepsFlow(candidate)
+    const reachableAfter = new Set(candidate.steps.filter((_, idx) => flowAfter.reachable[idx]).map(step => step.key))
+    return reachableBefore.every(key => reachableAfter.has(key))
+  }
+  const reachesKey = (candidate: AgentStepsDraft, key: string): boolean => {
+    const idx = candidate.steps.findIndex(step => step.key === key)
+    return idx >= 0 && !!stepsFlow(candidate).reachable[idx]
+  }
+
+  // Find the nearest preceding destination step present in the draft and check whether it flows sequentially
+  // through only-removed intermediate destination steps into `destStepId`.
+  const draftFromIds = new Set(draftSteps.steps.map(step => step.from).filter((id): id is number => id !== undefined))
+  let seqSuccessPredId: number | undefined
+  let seqFailPredId: number | undefined
+  let chainIntact = true
+  for (let j = destIdx - 1; j >= 0; j--) {
+    const cand = destSteps[j]!
+    if (draftFromIds.has(cand.id)) {
+      if (chainIntact && cand.onSuccessAction === 3) seqSuccessPredId = cand.id
+      if (chainIntact && cand.onFailAction === 3) seqFailPredId = cand.id
+      break
+    }
+    if (cand.onSuccessAction !== 3) chainIntact = false
+  }
+
+  const destById = new Map(destSteps.map(step => [step.id, step]))
+  const buildCandidate = (insertAt: number): AgentStepsDraft => {
+    const isLast = insertAt === draftSteps.steps.length
+    const kept: AgentStepDraft = {
+      ...keptBase,
+      key: keptKey,
+      ...(isLast && keptBase.onSuccess === 3 ? { onSuccess: 1 as const } : {}),
+      ...(isLast && keptBase.onFail === 3 ? { onFail: 2 as const } : {})
+    }
+    const combined = [...draftSteps.steps]
+    combined.splice(insertAt, 0, kept)
+    let current: AgentStepsDraft = {
+      steps: combined,
+      ...(draftSteps.startKey ?? keptKey ? { startKey: draftSteps.startKey ?? keptKey } : {})
+    }
+
+    for (let idx = 0; idx < current.steps.length; idx++) {
+      if (idx === insertAt) continue
+      const step = current.steps[idx]!
+      if (step.from === undefined) continue
+      const orig = destById.get(step.from)
+      if (!orig) continue
+
+      const tryPatch = (patch: Partial<Pick<AgentStepDraft, 'onSuccess' | 'onSuccessTarget' | 'onFail' | 'onFailTarget'>>) => {
+        const updatedSteps = current.steps.map((item, at) => {
+          if (at !== idx) return item
+          const merged = { ...item, ...patch }
+          const { onSuccessTarget, onFailTarget, ...rest } = merged
+          return {
+            ...rest,
+            ...(merged.onSuccess === 4 && onSuccessTarget ? { onSuccessTarget } : {}),
+            ...(merged.onFail === 4 && onFailTarget ? { onFailTarget } : {})
+          }
+        })
+        const trial: AgentStepsDraft = { ...current, steps: updatedSteps }
+        if (keepsAllReachable(trial)) current = trial
+      }
+
+      if (orig.onSuccessAction === 4 && orig.onSuccessStepId === destStepId) {
+        tryPatch({ onSuccess: 4, onSuccessTarget: keptKey })
+      } else if (step.from === seqSuccessPredId && idx === insertAt - 1) {
+        tryPatch({ onSuccess: 3, onSuccessTarget: undefined })
+      }
+
+      if (orig.onFailAction === 4 && orig.onFailStepId === destStepId) {
+        tryPatch({ onFail: 4, onFailTarget: keptKey })
+      } else if (step.from === seqFailPredId && idx === insertAt - 1) {
+        tryPatch({ onFail: 3, onFailTarget: undefined })
+      }
+    }
+
+    return current
+  }
+
+  let preferredInsertAt = draftSteps.steps.length
   let placed = false
   for (let j = destIdx - 1; j >= 0; j--) {
     const predIdx = draftSteps.steps.findIndex(step => step.from === destSteps[j]!.id)
     if (predIdx >= 0) {
-      insertAt = predIdx + 1
+      preferredInsertAt = predIdx + 1
       placed = true
       break
     }
@@ -580,78 +665,49 @@ export function insertKeptDestinationStep(
     for (let j = destIdx + 1; j < destSteps.length; j++) {
       const succIdx = draftSteps.steps.findIndex(step => step.from === destSteps[j]!.id)
       if (succIdx >= 0) {
-        insertAt = succIdx
+        preferredInsertAt = succIdx
         break
       }
     }
   }
 
-  const isLast = insertAt === draftSteps.steps.length
-  const kept: AgentStepDraft = {
-    ...keptBase,
-    key: keptKey,
-    ...(isLast && keptBase.onSuccess === 3 ? { onSuccess: 1 as const } : {}),
-    ...(isLast && keptBase.onFail === 3 ? { onFail: 2 as const } : {})
-  }
-
-  const combined = [...draftSteps.steps]
-  combined.splice(insertAt, 0, kept)
-
-  const destById = new Map(destSteps.map(step => [step.id, step]))
-  const immediatePredId = destIdx > 0 ? destSteps[destIdx - 1]!.id : undefined
-  const nextSteps = combined.map((step, idx) => {
-    if (idx === insertAt || step.from === undefined) return step
-    const orig = destById.get(step.from)
-    if (!orig) return step
-    let onSuccess = step.onSuccess
-    let onSuccessTarget = step.onSuccessTarget
-    let onFail = step.onFail
-    let onFailTarget = step.onFailTarget
-    let changed = false
-
-    if (orig.onSuccessAction === 4 && orig.onSuccessStepId === destStepId) {
-      onSuccess = 4
-      onSuccessTarget = keptKey
-      changed = true
-    } else if (step.from === immediatePredId && idx === insertAt - 1 && orig.onSuccessAction === 3) {
-      onSuccess = 3
-      onSuccessTarget = undefined
-      changed = true
-    }
-
-    if (orig.onFailAction === 4 && orig.onFailStepId === destStepId) {
-      onFail = 4
-      onFailTarget = keptKey
-      changed = true
-    } else if (step.from === immediatePredId && idx === insertAt - 1 && orig.onFailAction === 3) {
-      onFail = 3
-      onFailTarget = undefined
-      changed = true
-    }
-
-    if (!changed) return step
-    const { onSuccessTarget: _s, onFailTarget: _f, ...rest } = step
-    return {
-      ...rest,
-      onSuccess,
-      onFail,
-      ...(onSuccess === 4 && onSuccessTarget ? { onSuccessTarget } : {}),
-      ...(onFail === 4 && onFailTarget ? { onFailTarget } : {})
-    }
-  })
-
   const destStartId = destination.job?.startStepId ?? destSteps[0]?.id
-  let startKey = draftSteps.startKey ?? keptKey
-  if (destStepId === destStartId && startKey !== keptKey) {
-    const flowBefore = stepsFlow(draftSteps)
-    const reachableBefore = draftSteps.steps.filter((_, idx) => flowBefore.reachable[idx]).map(step => step.key)
-    const candidate: AgentStepsDraft = { steps: nextSteps, startKey: keptKey }
-    const flowWithKeptStart = stepsFlow(candidate)
-    const reachableAfter = new Set(nextSteps.filter((_, idx) => flowWithKeptStart.reachable[idx]).map(step => step.key))
-    if (reachableBefore.every(key => reachableAfter.has(key))) startKey = keptKey
+  const withStartRestored = (candidate: AgentStepsDraft): AgentStepsDraft => {
+    if (destStepId === destStartId && candidate.startKey !== keptKey) {
+      const trial: AgentStepsDraft = { ...candidate, startKey: keptKey }
+      if (keepsAllReachable(trial)) return trial
+    }
+    return candidate
   }
 
-  return { steps: { steps: nextSteps, ...(startKey ? { startKey } : {}) }, keptKey }
+  const primary = withStartRestored(buildCandidate(preferredInsertAt))
+  const primaryOk = keepsAllReachable(primary)
+  const primaryReaches = reachesKey(primary, keptKey)
+  if (primaryOk && primaryReaches) return { steps: primary, keptKey }
+
+  // Fallback: when inserting at the destination position would orphan later reachable steps (e.g. newly added or
+  // reordered promoted steps) or leave the kept step unreachable, append at the end and chain a trailing quit-success
+  // step when the kept step was reached via on-success flow on destination.
+  const appendAt = draftSteps.steps.length
+  let appended = withStartRestored(buildCandidate(appendAt))
+  const reachedOnSuccessInDest = (destIdx > 0 && destSteps[destIdx - 1]!.onSuccessAction === 3)
+    || destSteps.some(step => step.id !== destStepId && step.onSuccessAction === 4 && step.onSuccessStepId === destStepId)
+  if (reachedOnSuccessInDest && keepsAllReachable(appended) && !reachesKey(appended, keptKey) && appendAt > 0) {
+    const prevLast = appended.steps[appendAt - 1]!
+    if (prevLast.onSuccess === 1) {
+      const chained: AgentStepsDraft = {
+        ...appended,
+        steps: appended.steps.map((step, idx) => idx === appendAt - 1 ? { ...step, onSuccess: 3 as const } : step)
+      }
+      if (keepsAllReachable(chained)) appended = chained
+    }
+  }
+
+  const appendedOk = keepsAllReachable(appended)
+  const appendedReaches = reachesKey(appended, keptKey)
+  if (!primaryOk && appendedOk) return { steps: appended, keptKey }
+  if (primaryOk && !primaryReaches && appendedOk && appendedReaches) return { steps: appended, keptKey }
+  return { steps: primary, keptKey }
 }
 
 /**
@@ -1293,8 +1349,17 @@ export function runPromotePreflight(input: {
 
     if (keptDestinationStepKeys.size > 0) {
       const flow = stepsFlow(draft.steps)
+      const sourceSteps = initialAgentJobDraft(context.sourceModel).steps
+      const sourceFlow = stepsFlow(sourceSteps)
+      const sourceUnreachableNames = new Set(
+        sourceSteps.steps
+          .filter((_, idx) => flowNeverRuns(sourceFlow, idx))
+          .map(step => step.name.trim().toLowerCase())
+      )
       draft.steps.steps.forEach((step, index) => {
-        if (!keptDestinationStepKeys.has(step.key) || !flowNeverRuns(flow, index)) return
+        if (!flowNeverRuns(flow, index)) return
+        const isKept = keptDestinationStepKeys.has(step.key)
+        if (!isKept && sourceUnreachableNames.has(step.name.trim().toLowerCase())) return
         const stepNumber = index + 1
         const stepLabel = `Step ${stepNumber} '${step.name || `Step ${stepNumber}`}'`
         findings.push({
@@ -1302,8 +1367,12 @@ export function runPromotePreflight(input: {
           category: 'steps',
           severity: isProduction ? 'error' : 'warning',
           field: 'steps',
-          title: `${stepLabel}: kept destination step never runs`,
-          message: `${stepLabel} was kept from the destination job, but no reachable step flows to it, so it will be skipped on every scheduled run.`,
+          title: isKept
+            ? `${stepLabel}: kept destination step never runs`
+            : `${stepLabel}: step never runs after keeping destination step`,
+          message: isKept
+            ? `${stepLabel} was kept from the destination job, but no reachable step flows to it, so it will be skipped on every scheduled run.`
+            : `${stepLabel} is unreachable after keeping a destination step, so it will be skipped on every scheduled run.`,
           remediation: `Update a preceding step's On success or On failure action to reach ${stepLabel}, or make it the Start step.`,
           stepKey: step.key,
           stepNumber,
