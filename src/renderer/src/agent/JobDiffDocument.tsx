@@ -372,9 +372,11 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
                     : diff.stepCommandsTruncated
                       ? 'Truncated (step command was cut)'
                       : `Truncated (first ${agentLimits.stepsPerJob} steps match)`}
-                  title={diff.stepCommandsTruncated
-                    ? `One or more step commands were cut at ${agentLimits.stepCommandChars.toLocaleString('en-US')} characters; differences may exist past the cut.`
-                    : `One or both jobs exceed ${agentLimits.stepsPerJob} steps; differences may exist after step ${agentLimits.stepsPerJob}.`}
+                  title={(diff.leftStepsTruncated || diff.rightStepsTruncated) && diff.stepCommandsTruncated
+                    ? `One or both jobs exceed ${agentLimits.stepsPerJob} steps and one or more step commands were cut at ${agentLimits.stepCommandChars.toLocaleString('en-US')} characters; differences may exist past the cuts.`
+                    : diff.stepCommandsTruncated
+                      ? `One or more step commands were cut at ${agentLimits.stepCommandChars.toLocaleString('en-US')} characters; differences may exist past the cut.`
+                      : `One or both jobs exceed ${agentLimits.stepsPerJob} steps; differences may exist after step ${agentLimits.stepsPerJob}.`}
                 />
               : <StatusPill size="small" tone="warning" label={`${diff.totalDifferences} ${diff.totalDifferences === 1 ? 'difference' : 'differences'}${diff.truncated ? ' (truncated)' : ''}`} />
         )}

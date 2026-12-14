@@ -14,7 +14,7 @@ import JobDiffDocument from '../src/renderer/src/agent/JobDiffDocument'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, manualTimers, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -1432,5 +1432,157 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     })
     expect(cutDiffHost.textContent).toContain('Command was cut')
     expect(cutDiffHost.textContent).not.toContain('Command identical')
+  })
+
+  it('Round 2 adversarial polish: refreshes open Script drawer on acceptPromoteServiceAccount & confirmPromoteRemovedStep, distinguishes cleared eligible proxy text, drops colliding dangling go-to targets, and names both truncation causes in tooltip', async () => {
+    // 2. Eligible destination proxy manually cleared to proxyId = 0 must NOT falsely claim it is not granted to the subsystem
+    const srcProxied = makeJobModel({
+      alerts: [],
+      proxies: [{ id: 7, name: 'ETL_Proxy', enabled: true, subsystems: ['CmdExec'] }],
+      steps: [{ id: 1, name: 'Export', subsystem: 'CmdExec', databaseName: '', command: 'export.exe', onSuccessAction: 1, onFailAction: 2, proxyId: 7 }]
+    }, { category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const dstWithEligible = makeDestinationShell('windows', {
+      databases: ['master'],
+      categories: [uncategorizedCategory],
+      proxies: [{ id: 19, name: 'ETL_Proxy', enabled: true, subsystems: ['CmdExec'] }],
+      jobs: []
+    })
+    const builtEligible = buildPromoteDraft(srcProxied, dstWithEligible)
+    expect(builtEligible.draft.steps.steps[0]?.proxyId).toBe(19)
+    const manuallyCleared = {
+      ...builtEligible.draft,
+      steps: {
+        ...builtEligible.draft.steps,
+        steps: builtEligible.draft.steps.steps.map(step => ({ ...step, proxyId: 0 }))
+      }
+    }
+    const clearedEligibleReport = runPromotePreflight({
+      context: {
+        sourceConnectionId: 'c-src', sourceServer: 'DEV-SQL', sourcePlatform: 'windows',
+        sourceJobName: 'Nightly ETL', sourceModel: srcProxied, sourceProxyNames: builtEligible.sourceProxyNames
+      },
+      destination: dstWithEligible,
+      draft: manuallyCleared
+    })
+    const clearedFinding = clearedEligibleReport.findings.find(f => f.id === 'proxy:missing:s1')!
+    expect(clearedFinding).toBeDefined()
+    expect(clearedFinding.severity).toBe('error')
+    expect(clearedFinding.message).toContain('is available on destination for CmdExec')
+    expect(clearedFinding.message).not.toContain('not granted')
+
+    // 3. Dangling source go-to targets colliding with remapped draft keys or destination step IDs drop to quit; non-colliding dangling targets survive
+    const danglingSrc = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 1;', onSuccessAction: 4, onSuccessStepId: 2, onFailAction: 4, onFailStepId: 3, proxyId: 0 },
+        { id: 4, name: 'KeepDangling', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 2;', onSuccessAction: 4, onSuccessStepId: 49, onFailAction: 2, proxyId: 0 }
+      ]
+    })
+    const danglingDst = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Other', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 0;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 1;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 3, name: 'DestOnly', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 3;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    })
+    const danglingBuilt = buildPromoteUpdateDraft(danglingSrc, danglingDst)
+    // Extract remaps to s2; its dangling onSuccess -> s2 (collides with remapped s2) quits with success (1),
+    // and its dangling onFail -> s3 (collides with destination step id 3) quits with failure (2).
+    const extractDraft = danglingBuilt.draft.steps.steps[0]!
+    expect(extractDraft.key).toBe('s2')
+    expect(extractDraft.onSuccess).toBe(1)
+    expect(extractDraft.onSuccessTarget).toBeUndefined()
+    expect(extractDraft.onFail).toBe(2)
+    expect(extractDraft.onFailTarget).toBeUndefined()
+    // KeepDangling (n1) has onSuccess -> s49 (no collision with draft or destination) -> preserved as dangling target s49.
+    const keepDraft = danglingBuilt.draft.steps.steps[1]!
+    expect(keepDraft.key).toBe('n1')
+    expect(keepDraft.onSuccess).toBe(4)
+    expect(keepDraft.onSuccessTarget).toBe('s49')
+
+    // 1. Open Script drawer refreshes immediately after acceptPromoteServiceAccount & confirmPromoteRemovedStep
+    const clock = manualTimers()
+    const fixture = workbenchFixture({ timers: clock.timers })
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect({ ...connectionInfo('c-dev'), server: 'DEV-SQL', displayName: 'DEV-SQL', environment: 'Development', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-prod'), server: 'PROD-SQL', displayName: 'PROD-SQL', environment: 'Production', engineEdition: 3 })
+
+    const dstNoProxy = makeDestinationShell('windows', { databases: ['master'], categories: [uncategorizedCategory], proxies: [], jobs: [] })
+    const twoStepSrc = makeJobModel({
+      alerts: [],
+      steps: [{ id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 2;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }]
+    }, { name: 'Prod ETL', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const twoStepProd = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 1;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Prod Notify', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 9;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { jobId: '66666666-6666-6666-6666-666666666666', name: 'Prod ETL', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0, version: 2 })
+
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.dialog === 'agentJob' && req.target.kind === 'agent') {
+        return { ok: true, value: { agentJobDocument: dstNoProxy, elapsedMs: 1 } }
+      }
+      if (req.connectionId === 'c-prod') return { ok: true, value: { agentJobDocument: twoStepProd, elapsedMs: 1 } }
+      return { ok: true, value: { agentJobDocument: srcProxied, elapsedMs: 1 } }
+    })
+    fixture.api.scriptObjectAction.mockResolvedValue({ ok: true, value: { text: 'EXEC msdb.dbo.sp_add_job ...;', database: 'msdb', warnings: [] } })
+
+    const createId = fixture.jobDocuments.promoteJob('c-dev', 'Nightly ETL', 'c-prod')
+    await settled()
+    // Open Script drawer while proxy:missing blocks saving -> stays idle (0 scriptObjectAction calls)
+    fixture.jobDocuments.setFrame(createId, { ...fixture.jobDocuments.get(createId)!.frame, scriptOpen: true })
+    clock.advance(0)
+    await settled()
+    expect(fixture.api.scriptObjectAction).not.toHaveBeenCalled()
+    expect(fixture.jobDocuments.get(createId)?.script.state).toBe('idle')
+
+    // Accepting Agent Service Account clears the block AND refreshes the open Script drawer immediately!
+    fixture.jobDocuments.acceptPromoteServiceAccount(createId, 's1')
+    clock.advance(0)
+    await settled()
+    expect(fixture.api.scriptObjectAction).toHaveBeenCalledTimes(1)
+    expect(fixture.jobDocuments.get(createId)?.script).toMatchObject({ state: 'ready', text: 'EXEC msdb.dbo.sp_add_job ...;' })
+
+    // Same for confirmPromoteRemovedStep on Production update draft with Script drawer open
+    fixture.api.scriptObjectAction.mockClear()
+    const updId = fixture.jobDocuments.promoteUpdateJob('c-dev', 'Prod ETL', 'c-prod', 'Prod ETL', twoStepSrc)
+    await settled()
+    fixture.jobDocuments.setFrame(updId, { ...fixture.jobDocuments.get(updId)!.frame, scriptOpen: true })
+    clock.advance(0)
+    await settled()
+    expect(fixture.api.scriptObjectAction).not.toHaveBeenCalled()
+    expect(fixture.jobDocuments.get(updId)?.script.state).toBe('idle')
+
+    fixture.jobDocuments.confirmPromoteRemovedStep(updId, 2)
+    clock.advance(0)
+    await settled()
+    expect(fixture.api.scriptObjectAction).toHaveBeenCalledTimes(1)
+    expect(fixture.jobDocuments.get(updId)?.script.state).toBe('ready')
+
+    // 4. JobDiffDocument toolbar status pill tooltip mentions BOTH stepsTruncated and stepCommandsTruncated when both are set
+    const bothCutLeft = makeJobModel({
+      stepsTruncated: true,
+      steps: [{ id: 1, name: 'Huge SQL', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 1;', commandTruncated: true, onSuccessAction: 1, onFailAction: 2, proxyId: 0 }]
+    })
+    const bothCutRight = makeJobModel({
+      stepsTruncated: true,
+      steps: [{ id: 1, name: 'Huge SQL', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 1;', commandTruncated: true, onSuccessAction: 1, onFailAction: 2, proxyId: 0 }]
+    })
+    fixture.api.describeObject.mockImplementation(async req => ({
+      ok: true,
+      value: { agentJobDocument: req.connectionId === 'c-prod' ? bothCutRight : bothCutLeft, elapsedMs: 1 }
+    }))
+    const bothDiffId = fixture.jobDiff.openDiff({ connectionId: 'c-dev', jobName: 'Nightly ETL' }, { connectionId: 'c-prod', jobName: 'Nightly ETL' })
+    await settled()
+    const bothHost = await mount(fixture as unknown as Workbench, createElement(JobDiffDocument, { documentId: bothDiffId }))
+    const pill = bothHost.querySelector<HTMLElement>('.object-diff-toolbar-status [title]')!
+    expect(pill).not.toBeNull()
+    expect(pill.textContent).toContain('Truncated (steps & commands cut)')
+    expect(pill.getAttribute('title')).toContain('50 steps')
+    expect(pill.getAttribute('title')).toContain('step commands were cut')
   })
 })

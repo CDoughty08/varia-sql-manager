@@ -622,7 +622,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     }
     const rawCopySource = jobCopySource(source)
     const copySource = updateBuilt && !current.model.stepsTruncated
-      ? remapCopySourceSteps(rawCopySource, updateBuilt.stepKeyMap)
+      ? remapCopySourceSteps(rawCopySource, updateBuilt.stepKeyMap, new Set(current.model.steps.map(step => step.id)))
       : rawCopySource
     this.patch(id, {
       phase: 'ready',
@@ -731,7 +731,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state?.promote) return
     const existing = state.promote.acceptedServiceAccountKeys ?? []
     if (existing.includes(stepKey)) return
-    this.patch(id, { promote: { ...state.promote, acceptedServiceAccountKeys: [...existing, stepKey] } })
+    this.patch(id, { promote: { ...state.promote, acceptedServiceAccountKeys: [...existing, stepKey] }, scriptRevision: undefined })
+    this.schedulePreview(id, 0)
   }
 
   /** Confirms deleting a destination-only step in update mode (clears Production blocking preflight error). */
@@ -740,7 +741,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state?.promote) return
     const existing = state.promote.confirmedRemovedStepIds ?? []
     if (existing.includes(destStepId)) return
-    this.patch(id, { promote: { ...state.promote, confirmedRemovedStepIds: [...existing, destStepId] } })
+    this.patch(id, { promote: { ...state.promote, confirmedRemovedStepIds: [...existing, destStepId] }, scriptRevision: undefined })
+    this.schedulePreview(id, 0)
   }
 
   /** Keeps a destination-only step in an update-mode draft so Save does not delete it. */
@@ -2258,19 +2260,25 @@ function remapPromoteAfterRebase(
 }
 
 /** Remaps `JobCopySource.base.steps` keys to match a rekeyed update-mode draft so Compare with source and changed marks stay aligned. */
-function remapCopySourceSteps(source: JobCopySource, stepKeyMap: Readonly<Record<string, string>>): JobCopySource {
+function remapCopySourceSteps(source: JobCopySource, stepKeyMap: Readonly<Record<string, string>>, destStepIds: ReadonlySet<number>): JobCopySource {
+  const usedKeys = new Set(source.base.steps.steps.map(step => stepKeyMap[step.key] ?? step.key))
+  const destStepKeys = new Set([...destStepIds].map(id => `s${id}`))
+  const remapTarget = (code: StepAction, target: string | undefined, quit: StepAction): [StepAction, string | undefined] => {
+    if (code !== 4 || !target) return [code, undefined]
+    const mapped = stepKeyMap[target]
+    if (mapped) return [4, mapped]
+    return !usedKeys.has(target) && !destStepKeys.has(target) ? [4, target] : [quit, undefined]
+  }
   const steps = source.base.steps.steps.map(step => {
     const key = stepKeyMap[step.key] ?? step.key
-    const onSuccessTarget = step.onSuccess === 4 && step.onSuccessTarget
-      ? (stepKeyMap[step.onSuccessTarget] ?? step.onSuccessTarget)
-      : undefined
-    const onFailTarget = step.onFail === 4 && step.onFailTarget
-      ? (stepKeyMap[step.onFailTarget] ?? step.onFailTarget)
-      : undefined
+    const [onSuccess, onSuccessTarget] = remapTarget(step.onSuccess, step.onSuccessTarget, 1)
+    const [onFail, onFailTarget] = remapTarget(step.onFail, step.onFailTarget, 2)
     const { onSuccessTarget: _s, onFailTarget: _f, ...rest } = step
     return {
       ...rest,
       key,
+      onSuccess,
+      onFail,
       ...(onSuccessTarget ? { onSuccessTarget } : {}),
       ...(onFailTarget ? { onFailTarget } : {})
     }

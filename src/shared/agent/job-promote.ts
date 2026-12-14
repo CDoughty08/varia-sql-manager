@@ -732,18 +732,25 @@ export function buildPromoteUpdateDraft(
         }
       })
 
+  const usedKeys = new Set(rawSteps.map(step => step.key))
+  const destStepKeys = new Set(destination.steps.map(step => `s${step.id}`))
+  const remapTarget = (code: StepAction, target: string | undefined, quit: StepAction): [StepAction, string | undefined] => {
+    if (code !== 4 || !target) return [code, undefined]
+    const mapped = stepKeyMap[target]
+    if (mapped) return [4, mapped]
+    // Keep a genuinely dangling source target only when no remapped draft step or destination step id claims that key; otherwise quit (matching rebaseSteps).
+    return !usedKeys.has(target) && !destStepKeys.has(target) ? [4, target] : [quit, undefined]
+  }
   const steps: readonly AgentStepDraft[] = destination.stepsTruncated
     ? rawSteps
     : rawSteps.map(step => {
-        const onSuccessTarget = step.onSuccess === 4 && step.onSuccessTarget
-          ? (stepKeyMap[step.onSuccessTarget] ?? step.onSuccessTarget)
-          : undefined
-        const onFailTarget = step.onFail === 4 && step.onFailTarget
-          ? (stepKeyMap[step.onFailTarget] ?? step.onFailTarget)
-          : undefined
+        const [onSuccess, onSuccessTarget] = remapTarget(step.onSuccess, step.onSuccessTarget, 1)
+        const [onFail, onFailTarget] = remapTarget(step.onFail, step.onFailTarget, 2)
         const { onSuccessTarget: _s, onFailTarget: _f, ...rest } = step
         return {
           ...rest,
+          onSuccess,
+          onFail,
           ...(onSuccessTarget ? { onSuccessTarget } : {}),
           ...(onFailTarget ? { onFailTarget } : {})
         }
@@ -1013,17 +1020,22 @@ export function runPromotePreflight(input: {
       } else if (proxiesSupported && step.proxyId === 0 && !acceptedServiceKeys.has(step.key)) {
         if (sourceProxyName) {
           const sameName = destination.proxies?.find(item => item.name.toLowerCase() === sourceProxyName.toLowerCase())
-          const detail = sameName
-            ? !sameName.enabled
-              ? `Proxy "${sameName.name}" exists on destination but is disabled.`
-              : `Proxy "${sameName.name}" exists on destination but is not granted to the ${canonical} subsystem.`
-            : `Proxy "${sourceProxyName}" was not found on the destination server.`
+          const eligible = !!sameName && sameName.enabled && sameName.subsystems.some(sub => canonicalSubsystem(sub) === canonical)
+          const detail = eligible
+            ? `Proxy "${sameName.name}" is available on destination for ${canonical}, but this step is set to the SQL Server Agent Service Account.`
+            : sameName
+              ? !sameName.enabled
+                ? `Proxy "${sameName.name}" exists on destination but is disabled.`
+                : `Proxy "${sameName.name}" exists on destination but is not granted to the ${canonical} subsystem.`
+              : `Proxy "${sourceProxyName}" was not found on the destination server.`
           findings.push({
             id: `proxy:missing:${step.key}`,
             category: 'proxy',
             severity: 'error',
             field: 'steps',
-            title: `${stepLabel}: proxy "${sourceProxyName}" unavailable on destination`,
+            title: eligible
+              ? `${stepLabel}: proxy "${sameName.name}" cleared to Agent Service Account`
+              : `${stepLabel}: proxy "${sourceProxyName}" unavailable on destination`,
             message: `${detail} Falling back to the SQL Server Agent Service Account requires explicit confirmation to prevent unintended privilege elevation.`,
             remediation: 'Map this step to an active destination proxy, create the proxy on destination, or explicitly confirm running as the Agent Service Account.',
             stepKey: step.key,
