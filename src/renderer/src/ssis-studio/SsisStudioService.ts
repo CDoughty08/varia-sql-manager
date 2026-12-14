@@ -519,6 +519,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   pickIspacFile() { return this.searchLibCtrl.pickIspacFile() }
   importProject(input: SsisImportProjectInput) { return this.searchLibCtrl.importProject(input) }
   openSearchDock(initial?: { readonly mode?: 'search' | 'references'; readonly query?: string; readonly symbolKind?: SsisSymbolKind; readonly categories?: readonly SsisSearchCategory[]; readonly solutionId?: string | null; readonly projectId?: string | null; readonly autoRun?: boolean }) { this.searchLibCtrl.openSearchDock(initial) }
+  /** A layout can restore Search behind another tab. Only an explicit open requests activation and focus. */
+  restoreSearchDock(): void {
+    if (!this.getSnapshot().searchDockOpen) this.patch({ searchDockOpen: true, searchFocusToken: 0 })
+  }
   closeSearchDock() { this.searchLibCtrl.closeSearchDock() }
   setSearchOptions(patch: { readonly mode?: 'search' | 'references'; readonly query?: string; readonly categories?: readonly SsisSearchCategory[]; readonly solutionId?: string | null; readonly projectId?: string | null; readonly caseSensitive?: boolean; readonly wholeWord?: boolean; readonly useRegex?: boolean; readonly symbolKind?: SsisSymbolKind }) { this.searchLibCtrl.setSearchOptions(patch) }
   clearSearchResults() { this.searchLibCtrl.clearSearchResults() }

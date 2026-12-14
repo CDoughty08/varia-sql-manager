@@ -75,9 +75,9 @@ describe('catalogue providers', () => {
   })
 
   it('declares both engines on the provider-neutral commands and keeps the SQL Server ones to SQL Server', () => {
-    const both: CommandId[] = ['file.new', 'file.save', 'file.close', 'edit.undo', 'edit.find', 'edit.commentLines', 'output.copy', 'output.saveResultsAs', 'output.pivot', 'query.execute', 'query.cancel', 'layout.reset', 'workbench.showCommands', 'preferences.options', 'help.about', 'backend.restart', 'explorer.collapseAll',
+    const both: CommandId[] = ['window.plan', 'window.statistics', 'view.toggleOutputPosition', 'file.new', 'file.save', 'file.close', 'edit.undo', 'edit.find', 'edit.commentLines', 'output.copy', 'output.saveResultsAs', 'output.pivot', 'query.execute', 'query.cancel', 'layout.reset', 'workbench.showCommands', 'preferences.options', 'help.about', 'backend.restart', 'explorer.collapseAll',
       'explorer.refresh', 'explorer.scriptAs', 'explorer.scriptCreateToNewQuery', 'edit.refreshIntelliSense', 'edit.goToDefinition', 'edit.peekDefinition', 'edit.openPeekTab', 'edit.commasToFront', 'edit.commasToEnd']
-    const sqlServer: CommandId[] = ['query.newSpWho', 'query.estimatePlan', 'query.includeActualPlan', 'edit.toggleBrackets', 'edit.insertSnippet', 'window.plan', 'activity.open', 'explorer.modify', 'help.clearEntraTokenCache', 'connection.connect']
+    const sqlServer: CommandId[] = ['query.newSpWho', 'query.estimatePlan', 'query.includeActualPlan', 'edit.toggleBrackets', 'edit.insertSnippet', 'activity.open', 'explorer.modify', 'help.clearEntraTokenCache', 'connection.connect']
     // BigQuery's own Object Explorer commands.
     for (const id of ['explorer.previewRows', 'explorer.bigQueryProperties'] as const) expect(commandProviders(id), id).toEqual(['bigquery'])
     for (const id of both) expect(commandProviders(id), id).toEqual(['sqlserver', 'bigquery'])

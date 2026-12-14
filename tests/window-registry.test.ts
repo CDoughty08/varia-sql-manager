@@ -53,6 +53,42 @@ describe('WindowRegistry', () => {
     forget.dispose()
     expect([registry.active(), registry.has(popout.window)]).toEqual([main.window, false])
   })
+  it('limits Monaco dispatch to the input owner across simultaneous focus, native menus, moves and close', () => {
+    const registry = new WindowRegistry(undefined)
+    const editor = () => {
+      let focused = true
+      const input = new EventTarget()
+      const view = {
+        closed: false, document: { hasFocus: () => focused },
+        addEventListener: (type: string, listener: EventListener) => input.addEventListener(type, listener),
+        removeEventListener: (type: string, listener: EventListener) => input.removeEventListener(type, listener),
+        dispatchEvent: (event: Event) => input.dispatchEvent(event)
+      } as unknown as Window
+      const node = { ownerDocument: view.document }
+      return { view, node, focus: (value: boolean) => { focused = value }, widget: { getContainerDomNode: () => node } }
+    }
+    const sql = editor(), child = editor()
+    registry.add(sql.view, { workspace: 'sql', popoutKind: 'editor' })
+    const childRegistration = registry.add(child.view, { workspace: 'ssis', popoutKind: 'editor' })
+    const editors = [sql.widget, child.widget]
+    const picked = () => registry.editorsForInput(editors)
+    sql.view.dispatchEvent(new Event('pointerdown'))
+    expect(picked()).toEqual([sql.widget])
+    child.view.dispatchEvent(new Event('keydown'))
+    expect(picked()).toEqual([child.widget])
+    child.focus(false) // Only SQL reports focus now.
+    expect(picked()).toEqual([sql.widget])
+    sql.focus(false) // Native menu: retain the last input window.
+    expect(picked()).toEqual([child.widget])
+    sql.focus(true)
+    child.focus(true)
+    child.node.ownerDocument = sql.view.document
+    expect(picked()).toEqual([])
+    childRegistration.dispose()
+    child.view.dispatchEvent(new Event('keydown'))
+    expect(picked()).toEqual(editors)
+    expect(registry.inputRevision).toBe(2)
+  })
   it('tells observers when content moves between windows', () => {
     const registry = new WindowRegistry(undefined)
     let moves = 0

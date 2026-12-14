@@ -1,9 +1,10 @@
 import { electron, expect } from './fixtures/smoke.mjs'
+import { resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
-  backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPaneIds, pane as paneOf, paneMenuButton, paneTab,
+  backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPane, outputSash, outputViews, outputPosition, editorSurface, closeDocumentButton, helpPage, toasts, pane as paneOf, paneMenuButton, paneTab,
   part, primaryAction, expectEditorShown, editorTextbox, editorScrollableAncestors } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -12,19 +13,23 @@ const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profi
 delete env.ELECTRON_RUN_AS_NODE
 // Playwright adds --no-sandbox on Linux unless chromiumSandbox is set; only root (cloud sessions) needs it, as Chromium will not start sandboxed there.
 const launchOptions = { args: ['.'], env, chromiumSandbox: process.getuid?.() !== 0 }
-const preferencesPath = resolve(profile, 'workspace-layouts.json')
+const preferencesPath = resolve(profile, 'workspace-layouts-v4.json')
+const legacyPath = resolve(profile, 'workspace-layouts.json')
 const preferences = async () => JSON.parse(await readFile(preferencesPath, 'utf8'))
-// Preferences a version 1 Varia wrote: Object Explorer at the right, the editor over its one Query output panel, and a saved
-// layout. Version 2 reads Query output as Results, Messages and Execution plan, tabbed where it was.
+// Upgrade a version 3 layout with Explorer on the right. Retain a valid saved layout alongside a damaged body.
 const legacyPanel = (id, title, minimumWidth = 200, minimumHeight = 100) => ({ id, title, contentComponent: 'workbench', tabComponent: 'props.defaultTabComponent', renderer: 'always', minimumWidth, minimumHeight })
 const legacyLayout = {
   grid: { width: 1200, height: 700, orientation: 'HORIZONTAL', root: { type: 'branch', size: 700, data: [
-    { type: 'branch', size: 900, data: [{ type: 'leaf', size: 450, data: { id: '1', views: ['editor'], activeView: 'editor' } }, { type: 'leaf', size: 250, data: { id: '2', views: ['output'], activeView: 'output' } }] },
+    { type: 'branch', size: 900, data: [{ type: 'leaf', size: 450, data: { id: '1', views: ['editor'], activeView: 'editor' } }, { type: 'leaf', size: 250, data: { id: '2', views: ['results', 'messages', 'plan'], activeView: 'results' } }] },
     { type: 'leaf', size: 300, data: { id: '3', views: ['explorer'], activeView: 'explorer' } }
   ] } },
-  panels: { editor: legacyPanel('editor', 'Query editor', 320, 180), output: legacyPanel('output', 'Query output'), explorer: legacyPanel('explorer', 'Object Explorer') }, activeGroup: '1'
+  panels: { editor: legacyPanel('editor', 'Query editor', 320, 180), results: legacyPanel('results', 'Results'), messages: legacyPanel('messages', 'Messages'), plan: legacyPanel('plan', 'Execution plan'), explorer: legacyPanel('explorer', 'Object Explorer') }, activeGroup: '1'
 }
-await writeFile(preferencesPath, JSON.stringify({ version: 1, current: legacyLayout, saved: [{ id: randomUUID(), name: 'Legacy', layout: legacyLayout }] }))
+const legacyBytes = JSON.stringify({ version: 3, current: legacyLayout, saved: [
+  { id: randomUUID(), name: 'Legacy', layout: legacyLayout },
+  { id: randomUUID(), name: 'Unreadable layout', layout: null }
+] })
+await writeFile(legacyPath, legacyBytes)
 let application = await electron.launch(launchOptions)
 let page
 const watchdog = setTimeout(() => { console.error('Layout test exceeded its time limit.'); application.process().kill(); process.exitCode = 1 }, 360000)
@@ -39,7 +44,6 @@ async function dialogs(settings = {}) {
 async function ready(editorVisible = true) {
   page = await application.firstWindow()
   await expect(backendReady(page)).toBeVisible({ timeout: 30000 })
-  await expect(page.locator('.monaco-editor[role=code]')).toHaveCount(1, { timeout: 30000 })
   if (editorVisible) await expectEditorShown(page)
   else await expect(page.locator('.monaco-editor[role=code]')).toBeHidden()
   await expect(layoutError(page)).toHaveCount(0)
@@ -123,58 +127,76 @@ async function aimGuide(source, destination, position, scope = 'panel') {
 
 try {
   await ready()
-  // The version 1 layout came back as it was, its Query output now Results, Messages and Execution plan in one group.
   expect(await x('explorer')).toBeGreaterThan(await x('editor'))
-  await expect(pane('results')).toBeVisible()
-  const legacyOutput = await pane('results').boundingBox(), legacyEditor = await pane('editor').boundingBox()
-  expect(legacyOutput.y).toBeGreaterThan(legacyEditor.y + legacyEditor.height - 2)
-  // Messages and Execution plan have never been shown here, so Dockview has not placed them yet: panels waiting to be
-  // placed must give the dock no room to scroll, or the browser can slide the whole workbench up when it reveals the caret.
-  await expect.poll(() => editorScrollableAncestors(page)).toEqual([])
+  await expect(outputPane(page)).toHaveCount(0)
+  const report = () => toasts(page).filter({ hasText: 'workspace-layouts.json' })
+  await expect(report()).toBeVisible()
+  await expect(report().getByRole('button', { name: 'Results guide', exact: true })).toBeVisible()
+  await report().getByRole('button', { name: 'Details', exact: true }).click()
+  const details = page.getByRole('dialog', { name: 'Workspace layout upgrade', exact: true })
+  await expect(details.getByRole('listitem')).toHaveText(['Unreadable layout'])
+  await details.getByRole('button', { name: 'Results guide', exact: true }).click()
+  await expect(helpPage(page, 'Work with query results')).toBeVisible()
+  await closeDocumentButton(page, 'Getting Started').click()
+  await expectEditorShown(page)
+  await expect.poll(async () => (await preferences()).pending).toBeUndefined()
+  expect(await readFile(legacyPath, 'utf8')).toBe(legacyBytes)
+  expect((await preferences()).version).toBe(4)
+  expect((await preferences()).saved.map(layout => [layout.name, Object.keys(layout.layout.panels).sort()])).toEqual([['Legacy', ['editor', 'explorer']]])
+
+  // An explicit request reveals an empty output. The split seed excludes the query bar and sash.
   await windowPane('messages')
-  await expect(pane('messages')).toBeVisible()
-  await expect(pane('results')).toBeHidden()
-  expect(await pane('messages').boundingBox()).toEqual(legacyOutput)
-  await menu('layout.reset')
-  await expect.poll(async () => (await preferences()).version).toBe(3)
+  const output = outputPane(page), sash = outputSash(page)
+  await expect(output).toBeVisible()
+  await expect(outputViews(page)).toHaveCount(0)
+  await expect(sash).toHaveAttribute('aria-orientation', 'horizontal')
+  const fraction = async () => {
+    const height = (await output.boundingBox()).height
+    return height / (height + (await editorSurface(page).boundingBox()).height)
+  }
+  await expect.poll(fraction).toBeCloseTo(250 / 700, 2)
   await expect.poll(() => editorScrollableAncestors(page)).toEqual([])
-  expect((await preferences()).saved.map(layout => [layout.name, Object.keys(layout.layout.panels).sort()])).toEqual([['Legacy', ['editor', 'explorer', 'messages', 'plan', 'results']]])
-  console.log('Layout checks: a version 1 layout and its saved layouts read Query output as Results, Messages and Execution plan.')
+  const originalHeight = (await output.boundingBox()).height
+  await resizeOutputBy(output, 50)
+  await expect.poll(async () => (await output.boundingBox()).height).toBeGreaterThan(originalHeight + 30)
+  await sash.focus()
+  await page.keyboard.press('Enter')
+  await expect.poll(fraction).toBeCloseTo(0.34, 2)
+  await page.keyboard.press('ArrowUp')
+  await expect.poll(fraction).toBeGreaterThan(0.34)
+  const resized = await fraction()
+  await menu('layout.reset')
+  await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
+  await expect.poll(fraction).toBeCloseTo(resized, 2)
+  await expect.poll(() => editorScrollableAncestors(page)).toEqual([])
+  await outputPosition(page).click()
+  await expect(sash).toHaveAttribute('aria-orientation', 'vertical')
+  await sash.focus()
+  await page.keyboard.press('Home')
+  await expect.poll(async () => Math.min((await output.boundingBox()).width, (await editorSurface(page).boundingBox()).width)).toBeCloseTo(240, -1)
+  await page.keyboard.press('End')
+  await expect.poll(async () => Math.min((await output.boundingBox()).width, (await editorSurface(page).boundingBox()).width)).toBeCloseTo(240, -1)
+  await page.keyboard.press('Enter')
+  await expect.poll(async () => Math.abs((await output.boundingBox()).width - (await editorSurface(page).boundingBox()).width)).toBeLessThanOrEqual(2)
+  await outputPosition(page).click()
+  await expect(sash).toHaveAttribute('aria-orientation', 'horizontal')
+  await expect.poll(fraction).toBeCloseTo(resized, 2)
+  console.log('Layout upgrade preserved the split and good layouts, reported the damaged layout, and opened the Results guide.')
   await expect(page.getByRole('menuitem', { name: 'Window', exact: true })).toBeVisible()
-  // A panel alone in its dock group shows no dock tab: its own header names it and holds its ⋯ menu, which moves it. The
-  // output panels share a group whose toolbar tabs between them, so it shows none either.
-  for (const id of ['explorer', 'editor', 'results']) {
+  for (const id of ['explorer', 'editor']) {
     await expect(paneTab(page, id)).toBeHidden()
     await expect(paneMenuButton(page, id)).toBeVisible()
   }
-  for (const id of ['messages', 'plan']) { await expect(paneTab(page, id)).toBeHidden(); await expect(pane(id)).toBeHidden() }
   await movePane(page, 'explorer', 'right')
   await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
-  await expect(paneTab(page, 'explorer')).toBeHidden()
-  // Tabbed together, a group shows its tabs again; back with the other output panels, it hides them.
-  await movePane(page, 'results', 'tab:explorer')
-  await expect(paneTab(page, 'results')).toBeVisible()
+  await movePane(page, 'explorer', 'tab:editor')
+  await expect(paneTab(page, 'editor')).toBeVisible()
   await expect(paneTab(page, 'explorer')).toBeVisible()
-  await expect(pane('explorer')).toBeHidden()
-  await movePane(page, 'results', 'tab:messages')
-  await expect(paneTab(page, 'results')).toBeHidden()
-  await expect(paneTab(page, 'explorer')).toBeHidden()
-  // Each output panel docks on its own: Messages beside the editor shows with Results, and returns to their group as a tab.
-  await windowPane('messages')
-  await expect(pane('messages')).toBeVisible()
-  await movePane(page, 'messages', 'right')
-  await expect(pane('results')).toBeVisible()
-  await expect(pane('messages')).toBeVisible()
-  await expect.poll(async () => await x('messages') > await x('editor')).toBe(true)
-  expect((await pane('messages').boundingBox()).y).toBeLessThan((await pane('results').boundingBox()).y)
-  await expect(paneTab(page, 'messages')).toBeHidden()
-  await movePane(page, 'messages', 'tab:results')
-  await expect(pane('results')).toBeHidden()
-  await expect(paneTab(page, 'messages')).toBeHidden()
-  // Tab with puts an output panel back in its place among the others.
-  await expect.poll(() => page.locator('.dv-groupview').filter({ has: paneTab(page, 'results') }).locator('[data-pane-tab]').evaluateAll(tabs => tabs.map(tab => tab.dataset.paneTab))).toEqual(outputPaneIds)
+  await expect(pane('editor')).toBeHidden()
   await windowPane('results')
-  await expect(pane('results')).toBeVisible()
+  await expect(output).toBeVisible()
+  await expect(pane('explorer')).toBeHidden()
+  await windowPane('explorer')
   await movePane(page, 'explorer', 'left')
   await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
   await expect(paneTab(page, 'explorer')).toBeHidden()
@@ -187,9 +209,6 @@ try {
   await drag(vertical, 90, 0)
   await expect.poll(async () => (await pane('explorer').boundingBox()).width).toBeGreaterThan(originalWidth + 60)
   const resizedWidth = (await pane('explorer').boundingBox()).width
-  const originalHeight = (await pane('results').boundingBox()).height
-  await drag(page.locator('.dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash.dv-enabled').first(), 0, -50)
-  await expect.poll(async () => (await pane('results').boundingBox()).height).toBeGreaterThan(originalHeight + 30)
 
   await manage(); await page.getByLabel('Layout name', { exact: true }).fill('Analysis')
   const sashBox = await vertical.boundingBox()
@@ -203,8 +222,8 @@ try {
   const exported = JSON.parse(await readFile(exportedPath, 'utf8'))
   expect(exported.kind).toBe('varia-workspace-layout')
   expect(JSON.stringify(exported)).not.toContain('SELECT 42')
-  expect(exported.version).toBe(3)
-  expect(Object.keys(exported.layout.panels).sort()).toEqual(['editor', 'explorer', 'messages', 'plan', 'results'])
+  expect(exported.version).toBe(4)
+  expect(Object.keys(exported.layout.panels).sort()).toEqual(['editor', 'explorer'])
   // Which tabs hide follows Window › Panel Tabs, not the layout.
   expect(JSON.stringify(exported)).not.toContain('hideHeader')
   await done()
@@ -221,8 +240,6 @@ try {
   await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
   await expect(page.locator(part.dockingGuides)).toBeHidden()
   console.log('Layout checks: pointer docking passed.')
-  await movePane(page, 'results', 'left')
-  await expect.poll(async () => await x('results') < await x('editor')).toBe(true)
 
   await manage()
   const malformedPath = resolve('artifacts', 'invalid.varia-layout.json')
@@ -230,19 +247,19 @@ try {
   await dialogs({ openPath: malformedPath })
   await page.getByRole('button', { name: 'Import layout…', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Invalid or unsupported')
-  await expect.poll(async () => await x('results') < await x('editor')).toBe(true)
+  await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
   await dialogs({ openPath: exportedPath })
   await page.getByRole('button', { name: 'Import layout…', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('imported')
-  await expect.poll(async () => (await pane('results').boundingBox()).y > (await pane('editor').boundingBox()).y).toBe(true)
+  await expect(output).toBeVisible()
   await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
   await expect.poll(async () => (await pane('explorer').boundingBox()).width).toBeCloseTo(resizedWidth, 0)
   await done()
   console.log('Layout checks: import and invalid-file recovery passed.')
 
-  await aimGuide(paneTab(page, 'explorer'), 'results', 'center')
+  await aimGuide(paneTab(page, 'explorer'), 'editor', 'center')
   await page.mouse.up()
-  await expect.poll(() => page.locator('.dv-groupview').filter({ has: paneTab(page, 'explorer') }).locator(paneTab(page, 'results')).count()).toBe(1)
+  await expect.poll(() => page.locator('.dv-groupview').filter({ has: paneTab(page, 'explorer') }).locator(paneTab(page, 'editor')).count()).toBe(1)
   await manage()
   await page.getByLabel('Saved layouts', { exact: true }).selectOption({ label: 'Analysis' })
   await page.getByRole('button', { name: 'Load layout', exact: true }).click()
@@ -262,10 +279,14 @@ try {
     editor: getComputedStyle(document.querySelector('.monaco-editor[role=code]')).userSelect
   }), part)
   expect(selectionRules).toEqual({ tabs: 'none', heading: 'none', status: 'none', editor: 'text' })
+  // Explicit output navigation should reopen a closed editor with its query and undo history intact.
   await closePaneButton(page, 'editor').click()
   await expect(pane('editor')).toBeHidden()
-  await windowPane('editor')
+  await expect(output).toHaveCount(0)
+  await windowPane('results')
   await expect(pane('editor')).toBeVisible()
+  await expect(output).toBeVisible()
+  await editorTextbox(page).focus()
   expect(await page.evaluate(() => globalThis.layoutEditor === document.querySelector('.monaco-editor[role=code]'))).toBe(true)
   expect(await text()).toBe(typed)
   await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('edit.undo').click())
@@ -282,7 +303,6 @@ try {
   await expect.poll(() => editorScrollableAncestors(page)).toEqual([])
   console.log('Layout checks: tab grouping, named load, and Monaco undo preservation passed.')
   await movePane(page, 'explorer', 'right')
-  await movePane(page, 'results', 'left')
   await manage(); await page.getByLabel('Layout name', { exact: true }).fill('Split analysis')
   await page.getByRole('button', { name: 'Save layout', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Layout saved.')
@@ -291,7 +311,8 @@ try {
   await application.close()
   const remembered = await preferences()
   expect(remembered.current.floatingGroups).toBeUndefined()
-  expect(remembered.version).toBe(3)
+  expect(remembered.version).toBe(4)
+  expect(await readFile(legacyPath, 'utf8')).toBe(legacyBytes)
   expect(remembered.saved.map(layout => layout.name)).toEqual(['Legacy', 'Analysis', 'Split analysis'])
   expect(JSON.stringify(remembered)).not.toContain('SELECT 42')
   console.log('Layout checks: normal exit flushed current and named layouts.')
@@ -300,7 +321,8 @@ try {
   await ready()
   await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
   expect(await x('explorer')).toBeGreaterThan(await x('editor'))
-  expect(await x('results')).toBeLessThan(await x('editor'))
+  await expect(report()).toHaveCount(0)
+  await expect(outputPane(page)).toHaveCount(0)
   await manage()
   expect(await page.getByLabel('Saved layouts', { exact: true }).locator('option').allTextContents()).toEqual(['Choose a layout', 'Legacy', 'Analysis', 'Split analysis'])
   await page.getByRole('button', { name: 'Reset default layout', exact: true }).click()
@@ -308,10 +330,10 @@ try {
   await done()
   await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
   expect(await x('explorer')).toBeLessThan(await x('editor'))
-  expect((await pane('results').boundingBox()).y).toBeGreaterThan((await pane('editor').boundingBox()).y)
+  await expect(outputPane(page)).toHaveCount(0)
   await expect(layoutError(page)).toHaveCount(0)
   // Legacy floatingGroups in an imported layout fold into the docked grid with zero quarantine or alert.
-  const legacyFloatingLayout = structuredClone(exported)
+  const legacyFloatingLayout = { ...exported, version: 3, layout: structuredClone(legacyLayout) }
   const removeResultsFromOutput = node => {
     if (node.type === 'leaf' && node.data?.views?.includes('results')) {
       node.data.views = node.data.views.filter(view => view !== 'results')
@@ -328,7 +350,9 @@ try {
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('imported')
   await done()
   await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
-  await expect(pane('results')).toBeVisible()
+  await expect(pane('editor')).toBeVisible()
+  await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
+  await expect(outputPane(page)).toHaveCount(0)
   await expect(layoutError(page)).toHaveCount(0)
   await manage()
   await page.getByRole('button', { name: 'Reset default layout', exact: true }).click()
@@ -355,7 +379,7 @@ try {
   }
   console.log('Layout checks: window releases, pointer cancellation, blur, Escape, and missed releases restore editor input without a later click.')
   // Closing every panel is a valid, persisted layout; Window can recover each one.
-  for (const id of ['explorer', ...outputPaneIds, 'editor']) {
+  for (const id of ['explorer', 'editor']) {
     await closePaneButton(page, id).click()
     await expect(pane(id)).toBeHidden()
   }
@@ -375,22 +399,22 @@ try {
   await expect(closedPanels.getByRole('button', { name: 'Open Query editor', exact: true })).toBeVisible()
   await expect(primaryAction(closedPanels)).toHaveCount(0)
   await expect(closedPanels).toHaveCSS('justify-content', 'center')
-  // The saved layout loads after the window shows, and opening the file can take seconds on Windows. Main's read of it
-  // is held here across a reload: the workspace shows nothing rather than "All panels are closed", and a Window choice
-  // made meanwhile applies once the layout has loaded instead of being dropped.
-  await application.evaluate(({ ipcMain }) => {
-    const fs = process.getBuiltinModule('node:fs/promises'), { syncBuiltinESMExports } = process.getBuiltinModule('node:module'), open = fs.open
+  // The SQL layout store caches its first read. Hold its IPC reply across this reload instead of delaying disk I/O.
+  // Until the reply reaches the renderer the closed-panels state must stay hidden and Window choices must queue.
+  const layoutReply = await page.evaluate(() => window.varia.loadLayouts())
+  expect(layoutReply.ok).toBe(true)
+  await application.evaluate(({ ipcMain }, reply) => {
     let release
     const gate = new Promise(resolve => { release = resolve })
-    const state = globalThis.variaLayoutRead = { held: false, commandsReady: false, release: () => { fs.open = open; syncBuiltinESMExports(); release() } }
+    const state = globalThis.variaLayoutRead = { held: false, commandsReady: false, release }
     ipcMain.on('varia:commands-ready', (_event, value) => { state.commandsReady = value === true })
-    fs.open = async (path, ...rest) => {
-      if (String(path).endsWith('workspace-layouts.json')) { state.held = true; await gate }
-      return open(path, ...rest)
-    }
-    // The bundled main imports fs/promises by name; this points its bindings at the wrapper.
-    syncBuiltinESMExports()
-  })
+    ipcMain.removeHandler('varia:layouts-load')
+    ipcMain.handle('varia:layouts-load', async () => {
+      state.held = true
+      await gate
+      return reply
+    })
+  }, layoutReply)
   await page.reload()
   await expect.poll(() => application.evaluate(() => [globalThis.variaLayoutRead.held, globalThis.variaLayoutRead.commandsReady])).toEqual([true, true])
   await expect(page.getByText('All panels are closed.', { exact: true })).toHaveCount(0)
@@ -399,9 +423,10 @@ try {
   await application.evaluate(() => globalThis.variaLayoutRead.release())
   await expect(pane('explorer')).toBeVisible()
   await expect(layoutError(page)).toHaveCount(0)
-  for (const id of ['explorer', 'editor', ...outputPaneIds]) { await windowPane(id); await expect(pane(id)).toBeVisible() }
-  // Reopened with nowhere to return to, the output panels share one group again, in their order.
-  await expect.poll(() => page.locator('.dv-groupview').filter({ has: paneTab(page, 'results') }).locator('[data-pane-tab]').evaluateAll(tabs => tabs.map(tab => tab.dataset.paneTab))).toEqual(outputPaneIds)
+  await expect(pane('editor')).toBeHidden()
+  await windowPane('editor')
+  await expect(pane('editor')).toBeVisible()
+  await expect(outputPane(page)).toHaveCount(0)
   await expect(layoutError(page)).toHaveCount(0)
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))
   await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(1024)

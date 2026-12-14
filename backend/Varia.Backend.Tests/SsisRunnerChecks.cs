@@ -287,7 +287,8 @@ static class SsisRunnerChecks
         JsonElement? hybridLeafReq = null;
         JsonElement? hybridLeafAck = null;
         JsonElement? hybridRunReply = null;
-        while (hybridRunReply is null)
+        // Completing the leaf can release the run before its acknowledgement is sent. Wait for 911 only if requested.
+        while (hybridRunReply is null || (hybridLeafReq.HasValue && hybridLeafAck is null))
         {
             var f = reader.Read() ?? throw new InvalidOperationException("Unexpected EOF waiting for hybrid RPC run");
             if (f.Header.Kind == FrameKind.Event)
@@ -322,13 +323,16 @@ static class SsisRunnerChecks
         }
         check(hybridLeafReq.HasValue && hybridLeafReq.Value.GetProperty("executableId").GetString() == "{22222222-2222-2222-2222-222222222222}",
             "Runner --rpc hybridMode emits execution.hybridLeafRequest for targeted leaf");
-        check(hybridLeafAck.HasValue && hybridLeafAck.Value.GetProperty("result").GetProperty("completed").GetBoolean(),
+        check(hybridLeafAck.HasValue && hybridLeafAck.Value.TryGetProperty("result", out var hybridAckOut)
+            && hybridAckOut.ValueKind == JsonValueKind.Object
+            && hybridAckOut.TryGetProperty("completed", out var completed) && completed.ValueKind == JsonValueKind.True,
             "Runner --rpc ssisHost.exec.hybridLeafComplete completes pending leaf proxy");
-        var hybridRunOut = hybridRunReply.Value.GetProperty("result");
-        var hybridSpans = hybridRunOut.GetProperty("spans").EnumerateArray().ToList();
-        check(hybridRunOut.GetProperty("ok").GetBoolean()
-            && hybridSpans.Any(s => s.TryGetProperty("hostOrigin", out var ho) && ho.GetString() == "Local .NET")
-            && hybridSpans.Any(s => s.TryGetProperty("hostOrigin", out var ho) && ho.GetString() == "Remote: WIN-ETL-01"),
+        check(hybridRunReply.Value.TryGetProperty("result", out var hybridRunOut)
+            && hybridRunOut.ValueKind == JsonValueKind.Object
+            && hybridRunOut.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
+            && hybridRunOut.TryGetProperty("spans", out var hybridSpans) && hybridSpans.ValueKind == JsonValueKind.Array
+            && hybridSpans.EnumerateArray().Any(s => s.TryGetProperty("hostOrigin", out var ho) && ho.GetString() == "Local .NET")
+            && hybridSpans.EnumerateArray().Any(s => s.TryGetProperty("hostOrigin", out var ho) && ho.GetString() == "Remote: WIN-ETL-01"),
             "Runner --rpc hybrid run succeeds with both Local .NET and Remote: WIN-ETL-01 tagged spans");
 
         // 9c. C2 & M5 regression checks: @[System::MachineName] override rejected, hybridLeafComplete in SensitiveRequestMethods & strict key check!

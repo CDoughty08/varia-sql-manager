@@ -6,6 +6,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import PlanDocument from '../src/renderer/src/plans/PlanDocument'
 
+const retainedPlans = { getSnapshot: () => ({ entries: [] }), subscribe: () => () => {} }
 const captured = vi.hoisted(() => ({ viewer: vi.fn() }))
 vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: unknown) => { captured.viewer(props); return null } }))
 
@@ -19,7 +20,7 @@ it('waits for a new XML document to finish filling before mapping the caret back
   const select = vi.fn((value: { startColumn: number; endColumn: number }) => { range = value; position = { lineNumber: 1, column: value.endColumn } })
   const model = { getValue: () => text, getVersionId: () => revision, getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }), getOffsetAt: (value: typeof position) => value.column - 1,
     onDidChangeContent: (callback: () => void) => { changed = callback; return { dispose() {} } } }
-  const workbench = { documents: { getModel: () => model, isFilling: () => filling, editorOf: () => ({ setSelection: select, revealRangeInCenter() {}, focus() {}, getPosition: () => position,
+  const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => filling, editorOf: () => ({ setSelection: select, revealRangeInCenter() {}, focus() {}, getPosition: () => position,
     getSelection: () => range ? { startLineNumber: 1, startColumn: range.startColumn, isEmpty: () => false } : undefined }) },
     planPreparation: { takeXml: () => ({ statement: 0, operator: 1, nodeId: '1' }), watchDocument() {} } } as unknown as Workbench
   function Document() { const [source, setSource] = useState(false); return createElement(PlanDocument, { documentId: 'new', source, onSource: setSource }) }
@@ -64,12 +65,13 @@ it('keeps the XML caret independent of graph selection across a document tab rou
   let position = { lineNumber: 1, column: text.indexOf('<RelOp NodeId="1"') + 2 }
   const model = { getValue: () => text, getVersionId: () => 1, getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }), getOffsetAt: (value: typeof position) => value.column - 1,
     onDidChangeContent: () => ({ dispose() {} }) }
-  const workbench = { documents: { getModel: () => model, isFilling: () => false, editorOf: () => ({ setSelection() {}, revealRangeInCenter() {}, focus() {}, getPosition: () => position, getSelection: () => undefined }) },
+  const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => false, editorOf: () => ({ setSelection() {}, revealRangeInCenter() {}, focus() {}, getPosition: () => position, getSelection: () => undefined }) },
     planPreparation: { takeXml: () => undefined, watchDocument() {} } } as unknown as Workbench
   // The editor area keeps the Graph/XML mode with the document panel and unmounts the document while its tab is hidden.
   let source = false
-  const render = (shown: boolean) => act(async () => root.render(createElement(WorkbenchProvider, { workbench,
-    children: shown ? createElement(PlanDocument, { documentId: 'saved', source, onSource: value => { source = value; void render(true) } }) : null })))
+  const draw = (shown: boolean) => root.render(createElement(WorkbenchProvider, { workbench,
+    children: shown ? createElement(PlanDocument, { documentId: 'saved', source, onSource: value => { source = value; draw(true) } }) : null }))
+  const render = (shown: boolean) => act(async () => draw(shown))
   const buttons = () => host.querySelectorAll<HTMLButtonElement>('button')
   try {
     await render(true)
@@ -102,7 +104,7 @@ it('reads the XML once per revision across Go to XML and caret-to-graph navigati
   let position = { lineNumber: 1, column: 1 }
   const model = { getValue: () => { reads++; return text }, getVersionId: () => revision, getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }), getOffsetAt: (value: typeof position) => value.column - 1,
     onDidChangeContent: (callback: () => void) => { changed = callback; return { dispose() {} } } }
-  const workbench = { documents: { getModel: () => model, isFilling: () => false, editorOf: () => ({ setSelection() {}, revealRangeInCenter() {}, focus() {}, getPosition: () => position, getSelection: () => undefined }) },
+  const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => false, editorOf: () => ({ setSelection() {}, revealRangeInCenter() {}, focus() {}, getPosition: () => position, getSelection: () => undefined }) },
     planPreparation: { takeXml: () => undefined, watchDocument() {} } } as unknown as Workbench
   function Document() { const [source, setSource] = useState(false); return createElement(PlanDocument, { documentId: 'indexed', source, onSource: setSource }) }
   const buttons = () => host.querySelectorAll<HTMLButtonElement>('button')

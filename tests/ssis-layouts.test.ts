@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { LayoutStore } from '../src/main/layout-store'
-import { defaultWorkspaceLayout, layoutFile, parseLayoutFile, parseLayoutState } from '../src/shared/layouts'
+import { SqlLayoutStore, sqlLayoutName } from '../src/main/sql-layout-store'
+import { defaultSqlLayout, sqlLayoutFile, parseSqlLayoutState } from '../src/shared/sql-layouts-v4'
+import { parseSqlLayoutFile } from '../src/shared/sql-layout-upgrade'
 import {
   defaultSsisLayout,
   emptySsisLayoutState,
@@ -119,12 +121,12 @@ describe('SSIS Studio layout schema and file isolation', () => {
   })
 
   it('strictly isolates SQL and SSIS import/export layout files', () => {
-    const sqlLayout = defaultWorkspaceLayout(1280, 800)
+    const sqlLayout = defaultSqlLayout(1280, 800)
     const ssisLayout = defaultSsisLayout(1280, 800)
 
     expect(parseSsisLayoutFile(ssisLayoutFile(ssisLayout))).toEqual(ssisLayout)
-    expect(() => parseSsisLayoutFile(layoutFile(sqlLayout))).toThrow('Invalid or unsupported Varia SSIS Studio layout file.')
-    expect(() => parseLayoutFile(ssisLayoutFile(ssisLayout))).toThrow('Invalid or unsupported Varia layout file.')
+    expect(() => parseSsisLayoutFile(sqlLayoutFile(sqlLayout))).toThrow('Invalid or unsupported Varia SSIS Studio layout file.')
+    expect(() => parseSqlLayoutFile(ssisLayoutFile(ssisLayout))).toThrow('Invalid or unsupported Varia layout file.')
   })
 
   it('computes header hiding, dock reference, header stripping, and hidden popout merge cleanly', () => {
@@ -155,11 +157,12 @@ describe('SSIS Studio layout schema and file isolation', () => {
     expect(merged.windows?.[0].panes).toEqual(['variables'])
   })
 
-  it('persists ssis-layouts.json atomically, quarantines corrupt files, honors pathsRefused, and leaves workspace-layouts.json untouched', async () => {
-    const sqlPath = join(directory, 'workspace-layouts.json')
+  it('persists ssis-layouts.json atomically, quarantines corrupt files, honors pathsRefused, and leaves workspace-layouts-v4.json untouched', async () => {
+    const sqlPath = join(directory, sqlLayoutName)
     const ssisPath = join(directory, 'ssis-layouts.json')
-    const sqlStore = new LayoutStore(sqlPath)
-    const sqlState = parseLayoutState({ version: 3, current: defaultWorkspaceLayout(1440, 900), saved: [] })
+    const sqlStore = new SqlLayoutStore(directory, Promise.resolve())
+    await sqlStore.load()
+    const sqlState = parseSqlLayoutState({ version: 4, current: defaultSqlLayout(1440, 900), saved: [] })
     await sqlStore.save(sqlState)
     const sqlBytesBefore = await readFile(sqlPath, 'utf8')
 

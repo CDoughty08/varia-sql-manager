@@ -147,7 +147,7 @@ Electron Main Process
 
 ### 2.4 Dual Dockview Root, `KeybindingService`, `MenuService`, Icons, Grid-Lint & CSP Rules
 
-- **No `display: none` Collapse:** Switching workspaces keeps the inactive Dockview root mounted with `visibility: hidden; pointer-events: none` + `inert` (never `display: none`, which collapses Dockview to `0×0` and corrupts `workspace-layouts.json`). Layout flushes are suppressed while inactive, `ResultVisibilityService` is notified, docked SQL `LiveService` views throttle to `hiddenIntervalMs` (30 s), and PixiJS tickers pause.
+- **No `display: none` Collapse:** Switching workspaces keeps the inactive Dockview root mounted with `visibility: hidden; pointer-events: none` + `inert` (never `display: none`, which collapses Dockview to `0×0` and corrupts `workspace-layouts-v4.json`). Layout flushes are suppressed while inactive, `ResultVisibilityService` is notified, docked SQL `LiveService` views throttle to `hiddenIntervalMs` (30 s), and PixiJS tickers pause.
 - **Single-Source Input, Menus, Icons & Grid Safety:**
   - Keyboard shortcuts register in `src/shared/commands/catalog.ts` gated by an `activeWorkspace` (`'sql' | 'ssis'`) context key in `KeybindingService`.
   - All context menus route strictly through `MenuService` (no ad-hoc `contextmenu` listeners).

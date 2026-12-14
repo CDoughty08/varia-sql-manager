@@ -76,6 +76,16 @@ export function smokeDebuggingProfile(options: {
   if (!options.packaged || options.env[packagedSmokeVariable] !== '1') return null
   if (!commandLine.hasSwitch('remote-debugging-port') || commandLine.hasSwitch('remote-debugging-pipe') || commandLine.hasSwitch('remote-debugging-address')) return null
   const profile = commandLine.hasSwitch('user-data-dir') ? commandLine.getSwitchValue('user-data-dir') : ''
+  return isolatedProfilePath(profile, options)
+}
+
+/** Keep scratch profiles separate from the installed profile, even through links or short names. */
+export function isolatedProfilePath(profile: string, options: {
+  defaultProfile: string
+  platform: NodeJS.Platform
+  realpath?: (path: string) => string
+  isSymlink?: (path: string) => boolean | null
+}): string | null {
   if (!profile || !isAbsolute(profile) || /^[\\/]{2}/.test(profile)) return null
   const resolvedProfile = resolve(profile)
   const checkLink = options.isSymlink ?? (options.realpath ? () => false : isLink)

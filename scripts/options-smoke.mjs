@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, pane, dockPopoutBack, popoutTabs, queryServer, resultGrid,
+  activeDocument, documentTabId, dockQueryPopoutBack, gridCell, moveQueryToWindow, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
   shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, tabStudio, tabStudioGroups, tabStudioTabEnvironment, tabStudioTabIcon, tabStyleCard, tabStyleCards, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -579,7 +579,6 @@ try {
   // shortcuts file is refused without changing anything; Reset All brings Ctrl+N back.
   const newKey = mac ? '⌘N' : 'Ctrl+N'
   const shortcutsFile = () => readFile(join(profile, 'shortcuts.json'), 'utf8').then(JSON.parse, () => null)
-  const queryTabs = () => documentTabSlots(page).count()
   const fileMenuKeys = async () => {
     await menubar(page).getByRole('menuitem', { name: 'File', exact: true }).click()
     const item = page.getByRole('menu', { name: 'File', exact: true }).getByRole('menuitem', { name: 'New Query', exact: true })
@@ -591,6 +590,7 @@ try {
   const editor = () => textbox().filter({ visible: true })
   /** Presses a key after `focus` in `target`'s window, and checks how many query tabs it opened (0 or 1). */
   const opens = async (target, focus, key, count) => {
+    const queryTabs = async () => await documentTabSlots(page).count() + (target === page ? 0 : await documentTabSlots(target).count())
     const before = await queryTabs()
     await focus()
     await target.keyboard.press(key)
@@ -630,26 +630,42 @@ try {
     await expect.poll(fileMenuKeys).toBe('Shift+F9')
     await opens(page, () => editor().focus(), 'Control+n', 0)
     await opens(page, () => editor().focus(), 'Shift+F9', 1)
-    // A popout routes keys through the same rules: Shift+F9 in the Results window opens a query in the main window.
+    // Check Shift+F9 with focus in a Results grid and in Object Explorer, each in its own window.
     await toolbarButton(page, 'Connect').click()
     const { window: popoutConnectWin, dialog: popoutConnectDialog } = await connectDialogWindow(application)
     await popoutConnectDialog.getByLabel('Server Name', { exact: true }).fill('server-a')
     await popoutConnectDialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
     await submitConnect(popoutConnectWin, popoutConnectDialog)
+    await expect(queryServer(page)).not.toHaveValue('')
+    const documentId = await documentTabId(activeDocument(page))
     await editor().focus()
-    await page.keyboard.press('Control+A')
+    await page.keyboard.press('ControlOrMeta+A')
     await page.keyboard.insertText('SELECT 1')
     await page.keyboard.press('F5')
-    await expect(pane(page, 'results')).toBeVisible()
-    const popped = application.waitForEvent('window', { timeout: 30000 })
-    await movePane(page, 'results', 'window')
-    const results = await popped
-    results.setDefaultTimeout(15000)
+    const rows = target => resultGrid(outputPane(target, { panel: 'results', documentId }))
+    await expect(gridCell(rows(page), 0, 0)).toBeVisible()
+    const results = await moveQueryToWindow(application, activeDocument(page))
     results.on('pageerror', error => failures.push(error.message))
-    await expect(popoutTabs(results)).toBeVisible()
-    await opens(results, () => resultGrid(results).click(), 'Shift+F9', 1)
-    await dockPopoutBack(results)
-    await expect(pane(page, 'results')).toBeVisible()
+    await opens(results, async () => {
+      await results.bringToFront()
+      await gridCell(rows(results), 0, 0).click()
+      await expect(rows(results)).toBeFocused()
+    }, 'Shift+F9', 1)
+    await dockQueryPopoutBack(results)
+    await expect(explorerTree(page)).toBeVisible()
+    const popped = application.waitForEvent('window', { timeout: 30000 })
+    await movePane(page, 'explorer', 'window')
+    const explorer = await popped
+    explorer.setDefaultTimeout(15000)
+    explorer.on('pageerror', error => failures.push(error.message))
+    await expect(popoutTab(explorer, 'explorer')).toHaveAttribute('aria-selected', 'true')
+    await opens(explorer, async () => {
+      await explorer.bringToFront()
+      await explorerTree(explorer).focus()
+      await expect(explorerTree(explorer)).toBeFocused()
+    }, 'Shift+F9', 1)
+    await dockPopoutBack(explorer)
+    await expect(explorerTree(page)).toBeVisible()
 
     // Import refuses a file that is not a shortcuts file, and says nothing changed.
     const notShortcuts = join(control, 'not-shortcuts.json')

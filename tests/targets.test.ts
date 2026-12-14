@@ -310,7 +310,7 @@ describe('BigQuery location switch', () => {
     expect(f.queries.confirmLocationSwitch).toHaveBeenCalledExactlyOnceWith(f.tab.id, { dataset: 'sales_eu', from: 'US', to: 'EU' })
     expect(f.queries.confirmSessions).toHaveBeenCalledExactlyOnceWith('switchLocation', [f.tab.id])
     expect(f.api.closeQuerySession).toHaveBeenCalledExactlyOnceWith(f.tab.id, { transaction: 'commit' })
-    expect(f.queries.sessionNote).toHaveBeenCalledExactlyOnceWith(f.tab.id, { code: 'sessionExpired' })
+    expect(f.queries.sessionNote).toHaveBeenCalledExactlyOnceWith(f.tab.id, { code: 'sessionExpired' }, undefined, true)
   })
   it("switching to Fresh each run ends the session as answered; Don't Switch keeps it, and back to In a session asks nothing", async () => {
     const f = bigQueryFixture('US')

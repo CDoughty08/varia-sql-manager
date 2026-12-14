@@ -282,12 +282,13 @@ describe('notifications in the workbench', () => {
     const clock = manualTimers()
     const fixture = workbenchFixture({ timers: clock.timers, settings: { 'ssisStudio.enabled': true } })
     fixtures.push(fixture)
-    const { documents, results, panes, api } = fixture
-    panes.set({ explorer: true, editor: true, results: true, messages: false, plan: false, statistics: false })
+    const { documents, results, output, api } = fixture
     documents.newQuery()
     const tabId = documents.getSnapshot().activeId
+    const unmount = output.mount(tabId, new EventTarget() as Document)
     results.begin(tabId, 'q1')
     results.finish(tabId, 'q1', { summary: summaryOf([descriptor(1)]) })
+    output.show(tabId)
     const entry = results.getSnapshot()[tabId].sets[0].key
     const save = (key = entry, cancel = false) => {
       api.saveResults.mockResolvedValueOnce(cancel ? { ok: false, code: 'CANCELLED', error: 'Cancelled.' } : {
@@ -295,7 +296,7 @@ describe('notifications in the workbench', () => {
       })
       return results.saveAs(tabId, key, 'Query')
     }
-    return { ...fixture, tabId, entry, save, clock }
+    return { ...fixture, tabId, entry, save, clock, unmount }
   }
   const saved = 'Saved 5 rows to a.csv.', cancelled = 'Saving was cancelled. The file was not written.'
   it('announces a visible save in its toolbar only and clears the notice, including for a cancelled save', async () => {
@@ -310,6 +311,19 @@ describe('notifications in the workbench', () => {
       expect(results.getSnapshot()[tabId].jobNotice).toBe('')
     }
   })
+  it('keeps a save notice in an inactive query whose Results are visible in another group', async () => {
+    const { tabId, documents, editorGroups, save, output, notifications, results } = saveFixture()
+    documents.newQuery()
+    const other = documents.getSnapshot().activeId
+    editorGroups.update({ activeGroup: 'right', groups: [
+      { id: 'left', active: tabId, documents: [tabId] }, { id: 'right', active: other, documents: [other] }
+    ] })
+    await save()
+    expect(output.onScreen(tabId, 'results')).toBe(true)
+    expect(notifications.getSnapshot().visible).toEqual([])
+    expect(results.getSnapshot()[tabId].jobNotice).toBe(saved)
+    expect(documents.active?.id).toBe(other)
+  })
   it('cancels a pending save announcement when the query runs again inside the debounce', async () => {
     const { results, tabId, save, clock } = saveFixture()
     await save()
@@ -318,7 +332,7 @@ describe('notifications in the workbench', () => {
     expect(results.getSnapshot()[tabId]).toMatchObject({ jobNotice: '', announcement: '', announced: 0 })
   })
   it('reveals the originating results from a background save only on request, even from SSIS Studio', async () => {
-    const { documents, results, notifications, commands, host, workspace, tabId, save } = saveFixture()
+    const { documents, results, notifications, commands, host, workspace, output, tabId, save } = saveFixture()
     expect(commands.isEnabled('notifications.clearAll')).toBe(false)
     const writing = save()
     results.setView(tabId, 'messages')
@@ -333,22 +347,22 @@ describe('notifications in the workbench', () => {
     expect(host.reveal).not.toHaveBeenCalled()
     expect(commands.isEnabled('notifications.clearAll') && commands.isEnabled('notifications.focus')).toBe(true)
     notifications.run(toast.id, toast.actions![0])
-    expect(host.reveal).toHaveBeenCalledWith('results', { raise: true })
+    expect(output.onScreen(tabId, 'results')).toBe(true)
     expect(documents.getSnapshot().activeId).toBe(tabId)
     expect(workspace.active).toBe('sql')
     expect(results.getSnapshot()[tabId].view).toBe('results')
     expect(notifications.getSnapshot().visible).toEqual([])
   })
   it.each(['hidden', 'messages', 'minimized'])('toasts once for an active query with Results out of view (%s)', async state => {
-    const { results, notifications, panes, tabId, save, clock } = saveFixture()
-    panes.set({ explorer: true, editor: true, results: state === 'minimized', messages: state === 'messages', plan: false, statistics: false })
-    const binding = panes.bindSelector(() => {}, () => state !== 'minimized')
+    const { results, notifications, output, tabId, save, clock, unmount } = saveFixture()
+    if (state === 'minimized') unmount()
+    if (state === 'messages') output.show(tabId, 'messages')
+    if (state === 'hidden') output.hide(tabId)
     await save()
     expect(notifications.getSnapshot().visible).toMatchObject([{ message: saved, actions: [{ label: 'Show results' }] }])
     clock.advance(300)
     expect(results.getSnapshot()[tabId].jobNotice).toBe('')
     expect(results.getSnapshot()[tabId].announcement).not.toContain(saved)
-    binding.dispose()
   })
   it.each([false, true])('reports a late save once after a rerun without touching the new run (cancelled %s)', async cancel => {
     const { results, entry, tabId, notifications, save, clock } = saveFixture()

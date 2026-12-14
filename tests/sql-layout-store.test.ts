@@ -3,11 +3,11 @@ import { mkdir, mkdtemp, readdir, readFile, rm, rmdir, writeFile } from 'node:fs
 import { basename, join, resolve, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as jsonFile from '../src/main/json-file'
-import { LayoutStore } from '../src/main/layout-store'
+import { legacyLayoutStore } from './fixtures/legacy-layout-store'
 import { migrateProfile, migrationMarker, migrationSteps, profileFiles, recordEditorOutput } from '../src/main/profile-migration'
 import { SqlLayoutStore, sqlLayoutName } from '../src/main/sql-layout-store'
 import { workbenchProfile } from '../src/main/workbench-profile'
-import { defaultWorkspaceLayout, maxLayoutStateBytes } from '../src/shared/layouts'
+import { defaultWorkspaceLayout, maxLayoutStateBytes } from '../src/shared/legacy-sql-layouts'
 import { defaultSqlLayout, emptySqlLayoutState, sqlLayoutFile } from '../src/shared/sql-layouts-v4'
 
 const { copyForQuarantine, writeBytesAtomic, writeJsonAtomic } = jsonFile
@@ -81,7 +81,7 @@ describe('SQL layout recovery', () => {
     expect(await read(sqlLayoutName)).toEqual({ ...loaded.state, pending: loaded.pending })
     await sql.save(current)
     expect(await text(legacy)).toBe(original)
-    const downgrade = new LayoutStore(path(legacy))
+    const downgrade = legacyLayoutStore(path(legacy))
     await downgrade.save({ ...old, current: defaultWorkspaceLayout(900, 700), saved: [] })
     const edited = await text(legacy)
     expect(await store().load()).toMatchObject({ state: current, pending: loaded.pending })
@@ -106,7 +106,7 @@ describe('SQL layout recovery', () => {
 
     const downgraded = JSON.stringify(previous, null, 2) + '\r\n'
     await writeFile(former, downgraded)
-    await new LayoutStore(path(legacy)).save({ ...old, current: defaultWorkspaceLayout(900, 700), saved: [] })
+    await legacyLayoutStore(path(legacy)).save({ ...old, current: defaultWorkspaceLayout(900, 700), saved: [] })
     await rm(path(sqlLayoutName))
     expect(await store().load()).toEqual({ state: empty })
     expect(await read(sqlLayoutName)).toEqual(empty)

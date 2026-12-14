@@ -1,9 +1,57 @@
-import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
 import { isElement, isNode } from '../core/focus'
+import type { PageVisibility } from '../live/LiveService'
+import type { WindowRegistry } from '../core/windows'
 import type { NotificationService, NotificationSnapshot, Toast, ToastSeverity } from '../core/notifications'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
 import { copyStatus, copyText, errorDetailsText, type CopyRecord } from './format'
+
+// A minimized popout can still own input after focus passes to another application. Prefer main, then a
+// visible workbench popout. A dialog is never a host, even when it is the only focused window.
+function visiblePopout(doc: Document): boolean {
+  return !doc.defaultView?.closed && doc.visibilityState !== 'hidden' && !!doc.querySelector('.popout-root, .popout-window') && !doc.querySelector('.dialog-window-root')
+}
+
+export function toastDocument(registry: Pick<WindowRegistry, 'activeDocument' | 'all'>, main: Document, page: PageVisibility): Document {
+  const active = registry.activeDocument()
+  if (active && active !== main && visiblePopout(active)) return active
+  if (page.hidden()) {
+    for (const view of registry.all()) {
+      if (view.document !== main && visiblePopout(view.document)) return view.document
+    }
+  }
+  return main
+}
+
+export function watchToastWindow(registry: Pick<WindowRegistry, 'all' | 'main' | 'onDidChangeActive' | 'onDidChangeWindows'>, page: PageVisibility, sync: () => void) {
+  let children: Document[] = []
+  const detach = () => children.forEach(doc => doc.removeEventListener('visibilitychange', sync))
+  const bind = () => {
+    detach()
+    children = registry.all().filter(view => view !== registry.main).map(view => view.document)
+    for (const doc of children) doc.addEventListener('visibilitychange', sync)
+  }
+  bind()
+  const windows = registry.onDidChangeWindows(() => { bind(); sync() })
+  const active = registry.onDidChangeActive(sync)
+  const stopPage = page.subscribe(sync)
+  return () => { detach(); windows.dispose(); active.dispose(); stopPage() }
+}
+
+// Returning focus after a dismissal must never foreground a different SQL or SSIS window.
+export function focusToastOwner(owner: Document, editor?: { getContainerDomNode(): HTMLElement; focus(): void }): void {
+  if (owner.defaultView?.closed || owner.visibilityState === 'hidden') return
+  const visible = (node: HTMLElement) => node.ownerDocument === owner && node.isConnected && !node.closest('[inert], [hidden]') && node.checkVisibility?.({ visibilityProperty: true }) !== false
+  if (editor && visible(editor.getContainerDomNode())) { editor.focus(); return }
+  for (const selector of ['.editor-groups .dv-active-group [role="tab"][aria-selected="true"]', '[data-pane-focus]', '.popout-dock', '.workspace-layer[data-active="true"] button:not(:disabled)']) {
+    for (const target of owner.querySelectorAll<HTMLElement>(selector)) {
+      if (!visible(target)) continue
+      target.focus({ preventScroll: true })
+      if (owner.activeElement === target) return
+    }
+  }
+}
 
 type Clipboard = (text: string) => Promise<{ readonly ok: boolean }>
 type Notifications = Pick<NotificationService, 'dismiss' | 'run' | 'hold'>
@@ -20,6 +68,7 @@ const mainClipboard: Clipboard = text => typeof window !== 'undefined' && window
 function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toast; notifications: Notifications; writeClipboard: Clipboard; leave: (element: HTMLElement | null) => void }) {
   const [copied, setCopied] = useState<CopyRecord>()
   const box = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => box.current ? toast.onMount?.(box.current) : undefined, [toast.onMount])
   // Release any active hold on unmount (for instance when switching between inline main and popout portal).
   useEffect(() => () => notifications.hold(toast.id, false), [notifications, toast.id])
   // Focus Notifications lands on the toast itself: its name says the severity, and its description reads the sentence.
@@ -95,8 +144,11 @@ export default function Toasts({ snapshot, notifications, writeClipboard = mainC
     if (!element || !isNode(active) || !element.contains(active)) return
     const sibling = (element.nextElementSibling ?? element.previousElementSibling) as HTMLElement | null
     if (sibling?.classList.contains('toast')) sibling.focus()
-    else if (cameFrom.current?.isConnected) cameFrom.current.focus()
-    else focusFallback?.()
+    else {
+      const previous = cameFrom.current
+      if (previous?.isConnected && previous.ownerDocument === element.ownerDocument) previous.focus()
+      if (!previous || element.ownerDocument.activeElement !== previous) focusFallback?.()
+    }
   }
   const showStack = !snapshot.tucked && snapshot.visible.length > 0
   return <div className="toast-layer">

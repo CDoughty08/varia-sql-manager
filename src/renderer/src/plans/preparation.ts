@@ -4,12 +4,18 @@ import { maxQueryPlanDocuments, planLimits, type PlanDocument } from '../../../s
 import type { Disposable } from '../core/types'
 import type { Camera, PlanLayout } from './geometry'
 import { loadPlanSources, parseSourceXml, PlanInputBudgetError, PlanSourceParseError, type PlanSource, type SourceStatement } from './sources'
+import type { OperatorRanking } from './diagnostics'
 import type { PlanXmlTarget } from './navigation'
+import { MountedPlans } from './mounted-plans'
 import { PlanLayoutWorkers } from './layout-workers'
 
 export const preparationLimits = { entries: 64, nodes: 20_000, units: 16 * 1024 * 1024, layouts: 32, layoutNodes: 20_000, layoutUnits: 4 * 1024 * 1024 } as const
-export interface PreparedSource { document: PlanDocument; characters: number }
-export interface SavedPlanView { camera?: Camera; selected: string; statement?: Pick<SourceStatement, 'id' | 'sourceKey'>; xmlSource?: string; query: string; collapsed?: string[] }
+export interface PreparedSource { document: PlanDocument; characters: number; units?: number }
+export interface SavedPlanView {
+  camera?: Camera; selected: string; statement?: Pick<SourceStatement, 'id' | 'sourceKey'>; xmlSource?: string; query: string; collapsed?: string[]
+  capture?: Pick<SourceStatement, 'sourceKey' | 'sourceRevision' | 'sourceStatementIndex' | 'id'> & { nodeId?: string } | null
+  scroll?: number; running?: boolean; mode?: 'live' | 'actual'; warningsOnly?: boolean; ranking?: OperatorRanking; compactInspector?: boolean; showSql?: boolean; consumedXml?: PlanXmlTarget
+}
 interface Cached<T> { scope: string; value: T; nodes: number; units: number; results: string[] }
 const resultKey = (key: ResultKey) => `${key.generation}:${key.resultId}`
 const abort = () => new DOMException('Plan preparation was cancelled.', 'AbortError')
@@ -40,44 +46,15 @@ class Budget<T> {
   }
   get stats() { return { entries: this.entries.size, nodes: this.nodes, units: this.units } }
 }
-interface Reader { remaining: number; finish(value?: PreparedSource, error?: unknown): void }
-interface Pending { scope: string; results: string[]; stop: AbortController; users: Set<Reader>; parsing: boolean; evicted?: boolean }
-
-/** Rendering preparation has its own budgets and lifetime, independent of saved/retained snapshots. No XML is retained. */
-export class PlanPreparationCache implements Disposable {
-  readonly layoutWorkers = new PlanLayoutWorkers()
-  private readonly parsed = new Budget<PreparedSource>(preparationLimits)
-  private readonly layouts = new Budget<PlanLayout>({ entries: preparationLimits.layouts, nodes: preparationLimits.layoutNodes, units: preparationLimits.layoutUnits })
-  private readonly pending = new Map<string, Pending>()
-  private readonly loads = new Set<{ scope: string; results: string[]; stop: AbortController }>()
+// Limit complete model assembly independently of the underlying XML reads. Otherwise every
+// queued multi-source viewer can retain partial models while waiting for its next parse.
+class PreparationQueue {
   private active = 0
   private readonly waiting = new Set<() => void>()
-  private readonly views = new Map<string, { scope: string; view: SavedPlanView }>()
-  private readonly xmlTargets = new Map<string, PlanXmlTarget>()
-  private readonly documents = new Map<string, Disposable>()
-  private disposed = false
-  epoch = 0
-  private sourceId(scope: string, source: PlanSource): string { return JSON.stringify([scope, source.key, source.revision]) }
-  // Keep the whole load invalidatable, including gaps between sources and already resolved cache hits.
-  async load(scope: string, sources: readonly PlanSource[], parse: (xml: string) => Promise<ApiResult<PlanDocument>>, signal: AbortSignal) {
-    signal.throwIfAborted()
-    if (this.disposed) throw abort()
-    const stop = new AbortController(), cancel = () => stop.abort()
-    const results = sources.slice(0, maxQueryPlanDocuments).flatMap(source => source.result ? [resultKey(source.result)] : [])
-    const load = { scope, results, stop }
-    this.loads.add(load)
-    signal.addEventListener('abort', cancel, { once: true })
-    try {
-      const model = await loadPlanSources(sources, parse, stop.signal, (source, current, remaining) => this.prepare(scope, source, parse, current, remaining))
-      stop.signal.throwIfAborted()
-      return model
-    } finally {
-      this.loads.delete(load)
-      signal.removeEventListener('abort', cancel)
-    }
-  }
+  get pending() { return this.active + this.waiting.size }
+
   // Reserve a slot before reading XML. A cancelled IPC still occupies it until the backend responds.
-  private schedule(signal: AbortSignal, produce: () => Promise<PreparedSource>): Promise<PreparedSource> {
+  run<T>(signal: AbortSignal, produce: () => Promise<T>): Promise<T> {
     const start = () => {
       this.active++
       return produce().finally(() => {
@@ -97,6 +74,54 @@ export class PlanPreparationCache implements Disposable {
       signal.addEventListener('abort', cancel, { once: true })
     })
   }
+}
+
+interface Reader { remaining: number; finish(value?: PreparedSource, error?: unknown): void }
+interface Pending { scope: string; results: string[]; stop: AbortController; users: Set<Reader>; parsing: boolean; evicted?: boolean }
+
+/** Rendering preparation has its own budgets and lifetime, independent of saved/retained snapshots. No XML is retained. */
+export class PlanPreparationCache implements Disposable {
+  readonly mounted = new MountedPlans()
+  readonly layoutWorkers = new PlanLayoutWorkers()
+  private readonly parsed = new Budget<PreparedSource>(preparationLimits)
+  private readonly layouts = new Budget<PlanLayout>({ entries: preparationLimits.layouts, nodes: preparationLimits.layoutNodes, units: preparationLimits.layoutUnits })
+  private readonly pending = new Map<string, Pending>()
+  private readonly loads = new Set<{ scope: string; results: string[]; stop: AbortController }>()
+  private readonly assemblies = new PreparationQueue()
+  private readonly reads = new PreparationQueue()
+  private readonly views = new Map<string, { scope: string; view: SavedPlanView }>()
+  private readonly xmlTargets = new Map<string, PlanXmlTarget>()
+  private readonly documents = new Map<string, Disposable>()
+  private disposed = false
+  epoch = 0
+  private sourceId(scope: string, source: PlanSource): string { return JSON.stringify([scope, source.key, source.revision]) }
+  // Keep the whole load invalidatable, including gaps between sources and already resolved cache hits.
+  async load(scope: string, sources: readonly PlanSource[], parse: (xml: string) => Promise<ApiResult<PlanDocument>>, signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (this.disposed) throw abort()
+    if (this.assemblies.pending >= preparationLimits.entries) throw new Error('Too many open execution plans. Retry when the current plans finish.')
+    const stop = new AbortController(), cancel = () => stop.abort()
+    const results = sources.slice(0, maxQueryPlanDocuments).flatMap(source => source.result ? [resultKey(source.result)] : [])
+    const load = { scope, results, stop }
+    this.loads.add(load)
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const model = await this.assemblies.run(stop.signal, async () => {
+        let units = 0
+        const model = await loadPlanSources(sources, parse, stop.signal,
+          (source, current, remaining) => this.prepare(scope, source, parse, current, remaining),
+          accepted => { units += accepted })
+        stop.signal.throwIfAborted()
+        this.mounted.measure(model.statements, units)
+        return model
+      })
+      stop.signal.throwIfAborted()
+      return model
+    } finally {
+      this.loads.delete(load)
+      signal.removeEventListener('abort', cancel)
+    }
+  }
   async prepare(scope: string, source: PlanSource, parse: (xml: string) => Promise<ApiResult<PlanDocument>>, signal: AbortSignal, remaining = planLimits.characters * 2): Promise<PreparedSource> {
     signal.throwIfAborted()
     if (this.disposed) throw abort()
@@ -104,7 +129,7 @@ export class PlanPreparationCache implements Disposable {
     if (cached) { if (cached.characters > remaining) throw new PlanInputBudgetError(); return cached }
     let pending = this.pending.get(key)
     if (!pending) {
-      if (this.active + this.waiting.size >= preparationLimits.entries) throw new Error('Too many execution plan preparations are already in progress. Retry when the current plans finish.')
+      if (this.reads.pending >= preparationLimits.entries) throw new Error('Too many execution plan preparations are already in progress. Retry when the current plans finish.')
       const stop = new AbortController(), results = source.result ? [resultKey(source.result)] : []
       pending = { scope, results, stop, users: new Set(), parsing: false }
       const entry = pending
@@ -113,7 +138,7 @@ export class PlanPreparationCache implements Disposable {
         if (this.pending.get(key) === entry) this.pending.delete(key)
         for (const reader of entry.users) reader.finish(value, error)
       }
-      void this.schedule(stop.signal, async () => {
+      void this.reads.run(stop.signal, async () => {
         const xml = await source.read(stop.signal)
         stop.signal.throwIfAborted()
         if (![...entry.users].some(user => user.remaining >= xml.length)) {
@@ -124,9 +149,9 @@ export class PlanPreparationCache implements Disposable {
         entry.parsing = true
         const document = await parseSourceXml(xml, parse, stop.signal)
         stop.signal.throwIfAborted()
-        const value = { document, characters: xml.length }
+        const value = { document, characters: xml.length, units: JSON.stringify(document).length }
         if (!entry.evicted && this.pending.get(key) === entry) this.parsed.set(key, { scope, value, results,
-          nodes: document.statements.reduce((sum, s) => sum + s.nodes.length, 0), units: JSON.stringify(document).length + key.length })
+          nodes: document.statements.reduce((sum, s) => sum + s.nodes.length, 0), units: value.units + key.length })
         return value
       }).then(value => settle(value), error => settle(undefined, error))
     }
@@ -199,6 +224,6 @@ export class PlanPreparationCache implements Disposable {
     this.invalidate(entry => entry.results.some(key => released.has(key)))
   }
   clear(): void { this.invalidate(() => true) }
-  get stats() { return { parsed: this.parsed.stats, layouts: this.layouts.stats, pending: this.active + this.waiting.size } }
+  get stats() { return { parsed: this.parsed.stats, layouts: this.layouts.stats, pending: this.reads.pending } }
   dispose(): void { this.disposed = true; this.layoutWorkers.dispose(); this.clear(); this.views.clear(); this.xmlTargets.clear(); for (const watcher of this.documents.values()) watcher.dispose(); this.documents.clear() }
 }
