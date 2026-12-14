@@ -433,7 +433,8 @@ internal static class SqlFormatCoreChecks
 
     private static void VerifierAndServiceChecks(Action<bool, string> check)
     {
-        var service = new SqlFormatService();
+        // Core fallback token-pass service (no dialect AST formatter registered)
+        var service = new SqlFormatService([]);
 
         // 1. All 4 classes OFF -> exact byte-for-byte identity
         const string messy = "select   a,  b  from   dbo.t   where a != 1  ";
@@ -645,11 +646,11 @@ internal static class SqlFormatCoreChecks
         check(!layoutOffTriviaTamper.Verified,
             "H6: Verifier rejects Layout-OFF trivia tampering even when Normalize edits are present");
 
-        // 13. H10: Output length > 2,000,000 chars aborts cleanly
-        var explodingService = new SqlFormatService([new RogueDialectFormatter(SqlFormatDialect.Tsql, _ => new string('a', 2_000_005))]);
+        // 13. H10: Output length > 1,000,000 chars (MaxScriptCharacters) aborts cleanly so formatted output always remains re-formattable
+        var explodingService = new SqlFormatService([new RogueDialectFormatter(SqlFormatDialect.Tsql, _ => new string('a', 1_000_005))]);
         var exploded = explodingService.Format(new FormatSqlArgs("SELECT 1;", Dialect: Providers.SqlServer));
-        check(exploded.Aborted && exploded.FormattedSql == "SELECT 1;" && exploded.AbortReason!.Contains("2,000,000", StringComparison.Ordinal),
-            "H10: Output exceeding 2,000,000 characters hard-aborts and reverts to original SQL");
+        check(exploded.Aborted && exploded.FormattedSql == "SELECT 1;" && exploded.AbortReason!.Contains("1,000,000", StringComparison.Ordinal),
+            "H10: Output exceeding 1,000,000 characters hard-aborts and reverts to original SQL");
 
         // 14. H11: Fallback line hygiene preserves interior spaces inside multi-line string literal
         const string multiLineString = "select 'keep   \nspaces'   ";
@@ -1393,7 +1394,7 @@ internal static class SqlFormatCoreChecks
 
     private static void ScalingChecks(Action<bool, string> check)
     {
-        var service = new SqlFormatService();
+        var service = new SqlFormatService([]);
         // Warm up JIT once before measuring allocations/work
         _ = service.Format(new FormatSqlArgs("select a as date from $(Db).dbo.t where a != 1\n", Dialect: Providers.SqlServer));
 
@@ -1562,6 +1563,181 @@ internal static class SqlFormatCoreChecks
             overlongProfileThrew = true;
         }
         check(overlongProfileThrew, "language.formatSql RPC rejects profileName exceeding 64 characters with INVALID_PARAMS");
+
+        // C5: Per-edit token-delta verification rejects tampering even when colAliasStyle declares ("a AS b", "b = a")
+        var normClasses = new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: false);
+        var swapEdit = new DeclaredTokenEdit("normalize", "colAliasStyle", "a AS b", "b = a");
+        var validSwap = SqlFormatVerifier.Verify(
+            "SELECT a AS b FROM dbo.T;",
+            "SELECT b = a FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            normClasses,
+            declaredEdits: [swapEdit]);
+        check(validSwap.Verified, $"C5: Legitimate colAliasStyle reorder verifies cleanly: {validSwap.AbortReason}");
+
+        var tamperedKeepOrder = SqlFormatVerifier.Verify(
+            "SELECT a AS b FROM dbo.T;",
+            "SELECT a = b FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            normClasses,
+            declaredEdits: [swapEdit]);
+        check(!tamperedKeepOrder.Verified, "C5: Tampered `SELECT a AS b` -> `SELECT a = b` is REJECTED despite declared reorder edit");
+
+        var tamperedCast = SqlFormatVerifier.Verify(
+            "SELECT a AS b, CAST(x AS int) FROM dbo.T;",
+            "SELECT a AS b, CAST(x = int) FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            normClasses,
+            declaredEdits: [swapEdit]);
+        check(!tamperedCast.Verified, "C5: Unrelated tampering `CAST(x AS int)` -> `CAST(x = int)` is REJECTED despite declared reorder edit");
+
+        // Round 2 H8: Ordered contiguous hunk verification rejects token reversal (`[b, =]` vs `[=, b]`) and cross-clause smuggling
+        var tamperedReversedTokens = SqlFormatVerifier.Verify(
+            "SELECT a AS b, c FROM dbo.T;",
+            "SELECT a, c = b FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            normClasses,
+            declaredEdits: [swapEdit]);
+        check(!tamperedReversedTokens.Verified, "Round 2 H8: Tampered `SELECT a AS b, c` -> `SELECT a, c = b` is REJECTED by ordered hunk verification");
+
+        var tamperedCrossClause = SqlFormatVerifier.Verify(
+            "SELECT a AS b, c FROM dbo.T;",
+            "SELECT a, b = c FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            normClasses,
+            declaredEdits: [swapEdit]);
+        check(!tamperedCrossClause.Verified, "Round 2 H8: Cross-clause smuggling `SELECT a AS b, c` -> `SELECT a, b = c` is REJECTED by ordered hunk verification");
+
+        // Round 2 C3: Interior comments in declared span edits do not pollute code-token hunks
+        var swapWithInteriorComment = new DeclaredTokenEdit("normalize", "colAliasStyle", "a /* note */ AS b", "b = a");
+        var verifiedInteriorComment = SqlFormatVerifier.Verify(
+            "SELECT a /* note */ AS b FROM dbo.T;",
+            "SELECT b = a /* note */ FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            normClasses,
+            declaredEdits: [swapWithInteriorComment]);
+        check(verifiedInteriorComment.Verified, $"Round 2 C3: Declared span edit with interior block comment verifies cleanly: {verifiedInteriorComment.AbortReason}");
+
+        // Round 2 C4: FlushSuffixes breaks consecutive `--` line comments onto separate lines instead of fusing into one token
+        var doubleLineSuffixDoc = Doc.Concat(
+            Doc.Text("SELECT 1;"),
+            Doc.LineSuffix("-- c1", 2, isLineComment: true),
+            Doc.LineSuffix("-- c2", 2, isLineComment: true));
+        var printedDoubleSuffix = SqlFormatCore.Print(doubleLineSuffixDoc, new DocPrintConfig(InsertFinalNewline: false));
+        check(printedDoubleSuffix.Text == "SELECT 1;  -- c1\n-- c2",
+            $"Round 2 C4: Consecutive LineSuffix line comments emit on separate lines: {printedDoubleSuffix.Text}");
+
+        // Round 3 C1: Exact boundary-shift equivalence accepts greedy prefix shifts while keeping tampering rejected
+        var rewriteClasses = new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: true);
+        var shiftedAnchorIns = SqlFormatVerifier.Verify(
+            "SELECT 1 FROM dbo.T WHERE 1 = 2;",
+            "SELECT 1 FROM dbo.T WHERE 1 = 1 AND 1 = 2;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits: [new DeclaredTokenEdit("rewrite", "whereAnchor", null, "1 = 1 AND")]);
+        check(shiftedAnchorIns.Verified, $"Round 3 C1: Greedy-shifted `1 = 1 AND` before `1 = 2` verifies cleanly: {shiftedAnchorIns.AbortReason}");
+
+        var shiftedAnchorDel = SqlFormatVerifier.Verify(
+            "SELECT 1 FROM dbo.T WHERE 1 = 1 AND 1 = 2;",
+            "SELECT 1 FROM dbo.T WHERE 1 = 2;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits: [new DeclaredTokenEdit("rewrite", "whereAnchor", "1 = 1 AND", null)]);
+        check(shiftedAnchorDel.Verified, $"Round 3 C1: Greedy-shifted `1 = 1 AND` deletion before `1 = 2` verifies cleanly: {shiftedAnchorDel.AbortReason}");
+
+        var shiftedQualIns = SqlFormatVerifier.Verify(
+            "SELECT t FROM dbo.T AS t;",
+            "SELECT t.t FROM dbo.T AS t;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits: [new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t.")]);
+        check(shiftedQualIns.Verified, $"Round 3 C1: Greedy-shifted `t.` before column `t` verifies cleanly: {shiftedQualIns.AbortReason}");
+
+        var fakeShiftRejected = SqlFormatVerifier.Verify(
+            "SELECT x FROM dbo.T AS t;",
+            "SELECT x.t FROM dbo.T AS t;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits: [new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t.")]);
+        check(!fakeShiftRejected.Verified, "Round 3 C1: Unjustified rotation `t.` -> `.t` after non-matching token `x` is REJECTED");
+
+        // Round 3 C2: Pass 2 introducing parse errors when Pass 1 parsed cleanly causes hard abort
+        var pass2ErrorService = new SqlFormatService([new SecondPassParseErrorFormatter(SqlFormatDialect.Tsql)]);
+        var pass2ErrorRes = pass2ErrorService.Format(new FormatSqlArgs(
+            "SELECT 1;",
+            Dialect: Providers.SqlServer,
+            Behavior: JsonSerializer.SerializeToElement(new { parseFailurePolicy = "skipStatement", insertFinalNewline = false }, WireJson)));
+        check(pass2ErrorRes.Aborted && !pass2ErrorRes.Report.Verified && pass2ErrorRes.FormattedSql == "SELECT 1;",
+            "Round 3 C2: Format hard-aborts when Pass 2 encounters parse errors after a clean Pass 1");
+
+        // Round 4 H1: Failed speculative backtracking restores bucketHeads/shiftedHeads cleanly (never corrupting later hunks)
+        var r4H1 = SqlFormatVerifier.Verify(
+            "SELECT b, t FROM dbo.T AS t;",
+            "SELECT t..b, t.t FROM dbo.T AS t;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits:
+            [
+                new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t."),
+                new DeclaredTokenEdit("rewrite", "customDot", null, "."),
+                new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t."),
+                new DeclaredTokenEdit("rewrite", "altCombined", null, "t..")
+            ]);
+        // Also test the exact exact-count backtracking case where hunk 0 tries `[t, .]` + `[.]` vs `[t, ., .]` and hunk 1 needs shifted `[t, .]`:
+        var r4H1Exact = SqlFormatVerifier.Verify(
+            "SELECT t, b, t FROM dbo.T AS t;",
+            "SELECT t..t, t.b, t.t FROM dbo.T AS t;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits:
+            [
+                new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t."),
+                new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t."),
+                new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t.."),
+            ]);
+        check(!r4H1.Verified && r4H1Exact.Verified,
+            $"Round 4 H1: Bucket cursor save/restore across speculative backtracking verifies cleanly: {r4H1Exact.AbortReason}");
+
+        // Round 4 M1: Disallow boundary-shifted match after an unshifted edit inside the same hunk (`SELECT b = 1 = a`)
+        var r4M1 = SqlFormatVerifier.Verify(
+            "SELECT a AS b FROM dbo.T;",
+            "SELECT b = 1 = a FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits:
+            [
+                new DeclaredTokenEdit("normalize", "colAliasStyle", "a AS b", "b = a"),
+                new DeclaredTokenEdit("rewrite", "injected", null, "= 1")
+            ]);
+        check(!r4M1.Verified, "Round 4 M1: Reversed-token smuggling `= 1` -> `1 =` after unshifted `b =` in same hunk is REJECTED");
+    }
+
+    private sealed class SecondPassParseErrorFormatter(SqlFormatDialect dialect) : ISqlDialectFormatter
+    {
+        private int calls;
+        public SqlFormatDialect Dialect => dialect;
+        public DialectFormatOutput Format(
+            string maskedSql,
+            string sentinelPrefix,
+            SqlFormatResolvedOptions options,
+            FormatEnabledClasses enabledClasses,
+            FormatBehaviorOptions behavior,
+            IReadOnlySet<string> disabledRules,
+            DocPrintConfig printConfig,
+            CancellationToken cancellationToken,
+            SqlFormatCatalogMetadata? metadata = null)
+        {
+            calls++;
+            var hadErr = calls >= 2;
+            return new DialectFormatOutput(
+                maskedSql,
+                [],
+                [],
+                hadErr ? [new FormatSqlSkippedSpan("parseError", 1, 1, "Simulated Pass 2 parse error")] : [],
+                [],
+                HadParseErrors: hadErr,
+                ParseErrorMessage: hadErr ? "Simulated Pass 2 parse error" : null);
+        }
     }
 
     private sealed class RogueDialectFormatter(SqlFormatDialect dialect, Func<string, string> transform) : ISqlDialectFormatter
@@ -1575,7 +1751,8 @@ internal static class SqlFormatCoreChecks
             FormatBehaviorOptions behavior,
             IReadOnlySet<string> disabledRules,
             DocPrintConfig printConfig,
-            CancellationToken cancellationToken) =>
+            CancellationToken cancellationToken,
+            SqlFormatCatalogMetadata? metadata = null) =>
             new(transform(maskedSql), [], [], [], [], HadParseErrors: false);
     }
 
@@ -1590,7 +1767,8 @@ internal static class SqlFormatCoreChecks
             FormatBehaviorOptions behavior,
             IReadOnlySet<string> disabledRules,
             DocPrintConfig printConfig,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            SqlFormatCatalogMetadata? metadata = null)
         {
             var lines = maskedSql.Replace("\r\n", "\n").Split('\n')
                 .Select(l => l.Trim()

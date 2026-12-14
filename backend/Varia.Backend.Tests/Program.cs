@@ -20,6 +20,12 @@ if (args is [SearchBench.Argument])
     SearchBench.Run();
     return;
 }
+// tests/bench/format-sql.bench.ts: measures only, no checks.
+if (args is [TsqlFormatBench.Argument])
+{
+    TsqlFormatBench.Run();
+    return;
+}
 // The saved index's page size (docs/search-index.md, Storage: one SQLite database), run by hand: measures only, no checks.
 if (args is [IndexPageSizeBench.Argument, ..])
 {
@@ -224,6 +230,12 @@ if (args is [SqlFormatCoreChecks.Argument])
 {
     await SqlFormatCoreChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " SQL format core checks.");
+    return;
+}
+if (args is [TsqlFormatterChecks.Argument])
+{
+    await TsqlFormatterChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " T-SQL formatter checks.");
     return;
 }
 if (args is ["--bigquery-checks"])
@@ -1105,7 +1117,8 @@ if (liveGroup is null)
         ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check)),
         ("StatementScope", () => StatementScopeChecks.RunAsync(Check)),
         ("XlsxWriter", () => XlsxWriterChecks.RunAsync(Check)),
-        ("SqlFormatCore", () => SqlFormatCoreChecks.RunAsync(Check))
+        ("SqlFormatCore", () => SqlFormatCoreChecks.RunAsync(Check)),
+        ("TsqlFormatter", () => TsqlFormatterChecks.RunAsync(Check))
     ];
     if (args is ["--suite", var onlySuites])
     {

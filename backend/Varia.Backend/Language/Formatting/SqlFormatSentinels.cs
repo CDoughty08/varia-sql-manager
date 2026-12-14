@@ -912,5 +912,6 @@ internal static class SqlFormatMetrics
 
     public static void Reset() => workUnits = 0;
     public static void AddWork(long units) => workUnits += units;
+    public static void SetWork(long units) => workUnits = units;
     public static long CurrentWorkUnits => workUnits;
 }
