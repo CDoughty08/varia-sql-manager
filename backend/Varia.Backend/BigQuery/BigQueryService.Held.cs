@@ -38,9 +38,10 @@ internal sealed partial class BigQueryService
 
     /// <summary>Maximum concurrent detached non-session job watchers.</summary>
     internal const int MaxDetachedWatchers = 64;
-    private readonly ConcurrentDictionary<string, byte> detachedWatchers = new(StringComparer.Ordinal);
+    private readonly Lock detachedGate = new();
+    private readonly HashSet<string> detachedWatchers = new(StringComparer.Ordinal);
     /// <summary>Test seam: active detached non-session job watchers.</summary>
-    internal int DetachedWatcherCount => detachedWatchers.Count;
+    internal int DetachedWatcherCount { get { lock (detachedGate) return detachedWatchers.Count; } }
 
     /// <summary>Polls a detached non-session job (Fresh each run) with backoff until DONE and emits <see cref="JobSettled"/>.
     /// Deduplicated per (project, location, jobId) and bounded at <see cref="MaxDetachedWatchers"/>.</summary>
@@ -48,11 +49,14 @@ internal sealed partial class BigQueryService
     {
         if (JobSettled is null) return;
         var key = project + "\0" + (location ?? "") + "\0" + jobId;
-        if (detachedWatchers.Count >= MaxDetachedWatchers || !detachedWatchers.TryAdd(key, 0)) return;
+        lock (detachedGate)
+        {
+            if (detachedWatchers.Count >= MaxDetachedWatchers || !detachedWatchers.Add(key)) return;
+        }
         var lease = connection.Lease();
         if (lease is null)
         {
-            detachedWatchers.TryRemove(key, out _);
+            lock (detachedGate) detachedWatchers.Remove(key);
             return;
         }
         _ = Task.Run(async () =>
@@ -89,7 +93,7 @@ internal sealed partial class BigQueryService
             }
             finally
             {
-                detachedWatchers.TryRemove(key, out _);
+                lock (detachedGate) detachedWatchers.Remove(key);
             }
         });
     }
