@@ -38,6 +38,7 @@ export default function WindowedProfileView({
   const api = apiOverride ?? (typeof window !== 'undefined' ? window.varia : undefined)
 
   const cappedColumns = columns.slice(0, bigQueryWindowedProfileLimits.maxColumns)
+  const omittedPastCap = Math.max(0, columns.length - cappedColumns.length)
   const cappedKey = cappedColumns.join(',')
 
   const [estimate, setEstimate] = useState<BigQueryWindowedProfileResult | undefined>(initialEstimate)
@@ -146,13 +147,17 @@ export default function WindowedProfileView({
         Rows remain in BigQuery. Push-down profiling runs a single aggregate query over the unexpired result table (capped at {bigQueryWindowedProfileLimits.maxColumns} columns).
       </p>
 
+      {!connectionId && (
+        <div className="bq-windowed-profile-status">Reconnect this tab to BigQuery to run push-down column profiling.</div>
+      )}
+
       {estimating && <div className="bq-windowed-profile-status">Estimating bytes processed (free dry run)…</div>}
 
       {estimate && !result && (
         <div className="bq-windowed-profile-estimate">
           <div className="bq-windowed-profile-cost">
             <span>Estimated scan: <strong>{bytesLabel(estimate.bytesProcessed)}</strong>{estimate.faked ? ' (emulator)' : ''}</span>
-            <span>Columns: <strong>{estimate.profiledColumns}</strong>{estimate.skippedColumns > 0 ? ` (+${estimate.skippedColumns} beyond cap)` : ''}</span>
+            <span>Columns: <strong>{estimate.profiledColumns}</strong>{omittedPastCap > 0 ? ` (+${omittedPastCap} beyond cap)` : ''}</span>
           </div>
           {estimate.skippedStatsColumns.length > 0 && (
             <div className="bq-profile-skipped-note">
@@ -170,9 +175,9 @@ export default function WindowedProfileView({
           <span>
             {result.totalRows !== undefined ? `${formatCount(result.totalRows)} ${plural(result.totalRows, 'row')} · ` : ''}
             Scanned {bytesLabel(result.bytesBilled ?? result.bytesProcessed)} · {result.profiledColumns} {plural(result.profiledColumns, 'column')}
-            {result.skippedColumns > 0 ? ` (${result.skippedColumns} omitted past cap)` : ''}
+            {omittedPastCap > 0 ? ` (${omittedPastCap} omitted past cap)` : ''}
           </span>
-          <button type="button" className="profile-strip-action" disabled={running} onClick={() => void runProfile()}>Re-run</button>
+          <button type="button" className="profile-strip-action" disabled={running || !connectionId} onClick={() => void runProfile()}>Re-run</button>
         </div>
       )}
 

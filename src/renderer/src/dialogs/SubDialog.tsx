@@ -45,17 +45,22 @@ export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel
   const cancel = useRef<HTMLButtonElement>(null)
   // Read while rendering, before the dialog takes focus.
   const returnFocus = useRef(manageReturnFocus ? focusToReturn() : null)
+  // Capture mount-time focus config so toggling `destructive` mid-edit never yanks focus or triggers returnFocusTo.
+  const initialFocusConfig = useRef({ initialFocus, destructive, alert, manageReturnFocus })
   const beforeInitialFocusRef = useRef(onBeforeInitialFocus)
   beforeInitialFocusRef.current = onBeforeInitialFocus
   useEffect(() => {
+    const cfg = initialFocusConfig.current
     beforeInitialFocusRef.current?.()
     const doc = form.current?.ownerDocument ?? ownerDocument
-    const target = (destructive || alert ? cancel.current : null) ?? (initialFocus ? doc.getElementById(initialFocus) : null) ?? form.current?.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), button:not(:disabled)')
+    const target = (cfg.destructive || cfg.alert ? cancel.current : null)
+      ?? (cfg.initialFocus ? doc.getElementById(cfg.initialFocus) : null)
+      ?? form.current?.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), button:not(:disabled)')
     target?.focus()
-    if (!manageReturnFocus) return
+    if (!cfg.manageReturnFocus) return
     const previous = returnFocus.current
     return () => returnFocusTo(previous)
-  }, [initialFocus, destructive, alert, ownerDocument, manageReturnFocus])
+  }, [ownerDocument])
   // OK disabled while its work runs (Killing…) drops focus to the page: keep it in the dialog, where Tab and Escape work.
   useEffect(() => {
     const doc = form.current?.ownerDocument ?? ownerDocument

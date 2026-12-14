@@ -19,6 +19,7 @@ import WindowedProfileView from '../src/renderer/src/bigquery/WindowedProfileVie
 import { outputContribution } from '../src/renderer/src/contributions/output'
 import { explorerContribution } from '../src/renderer/src/contributions/explorer'
 import { CommandService } from '../src/renderer/src/core/commands'
+import ColumnProfilePanel from '../src/renderer/src/results/ColumnProfilePanel'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 
@@ -560,7 +561,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       const entry = {
         key: 'e1', ordinal: 1,
         descriptor: { resultId: 1, generation: 1, kind: opts.kind ?? 'query', columns: [] },
-        handle: { getSnapshot: () => ({ residence: 'remote' }) }
+        handle: { key: { resultId: 1, generation: 1 }, getSnapshot: () => ({ residence: 'remote' }) }
       }
       const doc = { id: 't1', kind: 'sql', name: 'Q1.sql', connectionId: 'c1', database: 'sales', readOnlyLock: opts.readOnlyLock ?? false }
       const tab = { queryId: 'q1', status: opts.status ?? 'completed', sets: [entry], summary: { job: { jobId: 'j1', location: 'US' } } }
@@ -624,5 +625,249 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     expect(expCmds.canRun('explorer.bigQueryTimeTravelClone', explorerArgs)).toBe(true)
     await expCmds.execute('explorer.bigQueryTimeTravelClone', explorerArgs, 'menu')
     expect(openTt).toHaveBeenCalledWith({ connectionId: 'c1', project: 'proj', dataset: 'sales', table: 'orders', initialMode: 'clone' })
+  })
+
+  it('covers Round 2 regressions: derived remote profile & save-to-table, 0-stage child plan & toolbar scoping, SubDialog focus stability, and WindowedProfileView cap/disconnect copy', async () => {
+    // H-1: ColumnProfilePanel profiles the active derived remote view handle (resultId 25), not unfiltered base (resultId 10)
+    const profileRpc = vi.fn(async () => ({
+      ok: true as const,
+      value: { dryRun: true, bytesProcessed: 4096, totalRows: 50, profiledColumns: 1, skippedColumns: 0, skippedStatsColumns: [] }
+    }))
+    const prevVaria = (window as unknown as { varia?: unknown }).varia
+    ;(window as unknown as { varia: unknown }).varia = { bigQueryWindowedProfile: profileRpc }
+    try {
+      const baseSnap = { state: 'complete', residence: 'remote', rowsAvailable: 1000, revision: 1 }
+      const derivedSnap = { state: 'complete', residence: 'remote', rowsAvailable: 50, revision: 1 }
+      const baseHandle = {
+        key: { resultId: 10, generation: 2 },
+        subscribe: () => () => {},
+        getSnapshot: () => baseSnap
+      }
+      const derivedView = {
+        key: { resultId: 25, generation: 2 },
+        viewId: 1,
+        base: baseHandle,
+        filters: [{ column: 0, op: 'in', nulls: false, rows: [1] }],
+        complete: true,
+        baseRows: 1000,
+        subscribe: () => () => {},
+        getSnapshot: () => derivedSnap
+      }
+      const entry = {
+        key: 'r1', ordinal: 1, number: 1,
+        descriptor: { resultId: 10, generation: 2, kind: 'query', columns: [{ name: 'region', type: 'STRING' }] },
+        handle: baseHandle
+      }
+      const tab = { queryId: 'q1', status: 'completed', sets: [entry], focused: 'r1' }
+      const resultsSnap = { t1: tab }
+      const settingsSnap = {
+        values: {
+          'queryResults.grid.columnProfilePosition': 'right',
+          'queryResults.grid.columnProfileWidth': 300,
+          'queryResults.grid.columnProfileSelectedOnly': false,
+          'queryExecution.bigQuery.showCost': 'both'
+        }
+      }
+      const compareSnap = { info: new Map() }
+      const docRef = { id: 't1', connectionId: '00000000-0000-4000-8000-000000000001' }
+      const emptyStore = { subscribe: () => () => {}, getSnapshot: () => 0 }
+      await mount(
+        createElement(ColumnProfilePanel, { tabId: 't1', tab: tab as never, shown: 'r1', paneVisible: true }),
+        {
+          results: {
+            subscribe: () => () => {},
+            getSnapshot: () => resultsSnap,
+            selections: emptyStore,
+            columnLayouts: emptyStore,
+            focusedEntry: () => entry,
+            gridState: () => undefined,
+            sortOf: () => ({ view: derivedView }),
+            selection: () => undefined,
+            columnLayout: () => undefined,
+            selectColumn: vi.fn(),
+            currentEntry: () => entry
+          } as never,
+          commands: { execute: vi.fn() } as never,
+          settings: {
+            subscribe: () => () => {},
+            getSnapshot: () => settingsSnap,
+            choose: vi.fn(async () => {})
+          } as never,
+          profilePeek: { subscribe: () => () => {}, getSnapshot: () => undefined, pointer: vi.fn(), leave: vi.fn() } as never,
+          menuTargets: { register: () => () => {} } as never,
+          gestures: { subscribe: () => () => {}, getSnapshot: () => 0, phrase: () => 'off', matches: () => false } as never,
+          compare: { subscribe: () => () => {}, getSnapshot: () => compareSnap } as never,
+          documents: {
+            subscribe: () => () => {},
+            get: (id: string) => id === 't1' ? docRef : undefined
+          } as never
+        }
+      )
+      await flush()
+      expect(profileRpc).toHaveBeenCalledWith(expect.objectContaining({ resultId: 25, generation: 2, dryRun: true }))
+    } finally {
+      ;(window as unknown as { varia?: unknown }).varia = prevVaria
+    }
+
+    // H-2: outputContribution copies derived remote view and refuses 0-result DDL, bare tabs, filtered in-memory views, and in-memory SCRIPT jobs
+    const makeSaveCmd = (opts: {
+      bare?: boolean
+      emptySets?: boolean
+      residence?: 'remote' | 'memory'
+      drawnResidence?: 'remote' | 'memory'
+      statementType?: string
+    }) => {
+      const cmds = new CommandService()
+      const openSpy = vi.fn()
+      const baseHandle = {
+        key: { resultId: 10, generation: 3 },
+        getSnapshot: () => ({ residence: opts.residence ?? 'memory' })
+      }
+      const derivedHandle = opts.drawnResidence
+        ? { key: { resultId: 42, generation: 3 }, getSnapshot: () => ({ residence: opts.drawnResidence }) }
+        : undefined
+      const entry = {
+        key: 'e1', ordinal: 1,
+        descriptor: { resultId: 10, generation: 3, kind: 'query', columns: [] },
+        handle: baseHandle
+      }
+      const doc = { id: 't1', kind: 'sql', name: 'Q1.sql', connectionId: 'c1', database: 'sales', readOnlyLock: false }
+      const tab = {
+        queryId: 'q1',
+        bare: opts.bare ?? false,
+        status: 'completed',
+        sets: opts.emptySets ? [] : [entry],
+        summary: { job: { jobId: 'j1', location: 'US', statementType: opts.statementType ?? 'SELECT' } }
+      }
+      outputContribution({
+        commands: cmds,
+        documents: { get: (id: string) => id === 't1' ? doc : undefined, getSnapshot: () => ({ activeId: 't1' }) } as never,
+        connections: {
+          isLiveBigQuery: () => true,
+          get: () => ({ id: 'c1', server: 'proj', options: { provider: 'bigquery', project: 'proj', readOnly: false } })
+        } as never,
+        results: {
+          getSnapshot: () => ({ t1: tab }),
+          focusedEntry: () => opts.emptySets ? undefined : entry,
+          drawnViewOf: () => derivedHandle,
+          context: { getSnapshot: () => ({}) }
+        } as never,
+        output: {} as never, queries: {} as never, settings: { get: () => ({}) } as never,
+        resultsSearch: {} as never, menuTargets: {} as never,
+        bigQuerySaveTable: { open: openSpy } as never
+      } as never, { writeClipboardText: vi.fn() } as never)
+      return { cmds, openSpy }
+    }
+
+    // Filtered remote view copies the derived remote view (resultId 42)
+    const derivedRemote = makeSaveCmd({ residence: 'remote', drawnResidence: 'remote' })
+    expect(derivedRemote.cmds.canRun('bigquery.saveResultsToTable')).toBe(true)
+    const runArgs = { state: { activeWorkspace: 'sql' as const, documentProvider: 'bigquery' as const, backendReady: true, hasResults: true } }
+    await derivedRemote.cmds.execute('bigquery.saveResultsToTable', runArgs, 'toolbar')
+    expect(derivedRemote.openSpy).toHaveBeenCalledWith(expect.objectContaining({ resultId: 42, generation: 3 }))
+
+    // 0-result DDL/DML, bare tab, filtered in-memory view, and in-memory SCRIPT must all be refused
+    expect(makeSaveCmd({ emptySets: true }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ bare: true }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ residence: 'memory', drawnResidence: 'memory' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ residence: 'memory', statementType: 'SCRIPT' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ residence: 'memory', statementType: 'SELECT' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(true)
+
+    // M-1 & M-2: 0-stage child job shows empty state (not script chooser) while keeping toolbar select;
+    // toolbar metrics clear while switching to another child and zoom buttons are disabled when !showCanvas
+    let resolveChild3!: (v: unknown) => void
+    const scriptRootPlan: BigQueryJobPlan = {
+      jobId: 'script_root', project: 'varia-alpha', location: 'US', state: 'done', statementType: 'SCRIPT', numChildJobs: 3,
+      stages: [], timeline: [],
+      childJobs: [
+        { jobId: 'child_1', location: 'US', state: 'done', statement: 'DECLARE', sql: 'DECLARE x INT64 DEFAULT 1' },
+        { jobId: 'child_2', location: 'US', state: 'done', statement: 'SELECT', slotMs: 22_700, sql: 'SELECT * FROM sales.orders' },
+        { jobId: 'child_3', location: 'US', state: 'done', statement: 'SELECT', slotMs: 9_000, sql: 'SELECT * FROM sales.customers' }
+      ]
+    }
+    const planApi = vi.fn((params: { jobId: string }) => {
+      if (params.jobId === 'child_1') {
+        return Promise.resolve({
+          ok: true as const,
+          value: { jobId: 'child_1', project: 'varia-alpha', location: 'US', state: 'done' as const, statementType: 'DECLARE', stages: [], timeline: [] }
+        })
+      }
+      if (params.jobId === 'child_2') {
+        return Promise.resolve({ ok: true as const, value: { ...samplePlan, jobId: 'child_2' } })
+      }
+      if (params.jobId === 'child_3') {
+        return new Promise(resolve => { resolveChild3 = resolve }) as never
+      }
+      return Promise.resolve({ ok: true as const, value: scriptRootPlan })
+    })
+    const { host: planHost } = await mount(
+      createElement(BigQueryPlanViewer, { connectionId: '00000000-0000-4000-8000-000000000001', jobId: 'script_root', location: 'US', api: { bigQueryJobPlan: planApi } })
+    )
+    await flush()
+    // Pick child_1 (0 stages) -> shows empty state, NOT script chooser, while toolbar <select> remains visible
+    const child1Btn = [...planHost.querySelectorAll('button')].find(b => b.textContent?.includes('DECLARE x'))!
+    await act(async () => { child1Btn.click() })
+    await flush()
+    expect(planHost.textContent).toContain('No query execution stages available')
+    expect(planHost.textContent).not.toContain('Multi-statement script (3 child jobs)')
+    const picker = planHost.querySelector<HTMLSelectElement>('select[aria-label="Select script child statement"]')!
+    expect(picker).toBeTruthy()
+    // Zoom buttons disabled when !showCanvas
+    const zoomInBtn = planHost.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!
+    expect(zoomInBtn.disabled).toBe(true)
+
+    // Switch to child_2 (has slot time 22.7 s), then switch to pending child_3 -> stale child_2 metrics cleared immediately!
+    await act(async () => { setInputValue(picker, 'child_2') })
+    await flush()
+    expect(planHost.textContent).toContain('22.7 s')
+    await act(async () => { setInputValue(picker, 'child_3') })
+    expect(planHost.textContent).not.toContain('22.7 s')
+    expect(zoomInBtn.disabled).toBe(true)
+    resolveChild3({ ok: false, error: 'Not found' })
+    await flush()
+    expect(planHost.textContent).not.toContain('22.7 s')
+    expect(zoomInBtn.disabled).toBe(true)
+
+    // M-3: Toggling Write mode to WRITE_TRUNCATE and back must NOT yank focus out of the <select>
+    await mount(createElement(SaveToTableDialogContent, {
+      request: {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        defaultProject: 'varia-alpha',
+        defaultDataset: 'analytics',
+        sourceLabel: 'Q1 — Result 1',
+        jobId: 'job_1',
+        location: 'US'
+      },
+      onClose: vi.fn(),
+      api: { bigQueryCopyToTable: vi.fn() }
+    }))
+    await flush()
+    const focusDialog = document.body.querySelector('.bq-save-table-dialog')!
+    const writeModeSelect = focusDialog.querySelector<HTMLSelectElement>('select')!
+    await act(async () => { writeModeSelect.focus() })
+    expect(document.activeElement).toBe(writeModeSelect)
+    await act(async () => { setInputValue(writeModeSelect, 'WRITE_TRUNCATE') })
+    expect(document.activeElement).toBe(writeModeSelect)
+    await act(async () => { setInputValue(writeModeSelect, 'WRITE_EMPTY') })
+    expect(document.activeElement).toBe(writeModeSelect)
+
+    // L-1: WindowedProfileView "beyond cap" copy uses omittedPastCap (columns.length - 32), not backend skippedColumns,
+    // and disables Re-run + shows reconnect hint when disconnected
+    const { host: capHost } = await mount(createElement(WindowedProfileView, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      resultId: 1, generation: 1, columns: [0, 1], prices: false, onPickColumn: vi.fn(),
+      initialEstimate: { dryRun: true, bytesProcessed: 1024, profiledColumns: 2, skippedColumns: 8, skippedStatsColumns: [] }
+    }))
+    expect(capHost.textContent).not.toContain('beyond cap')
+
+    const { host: overCapHost } = await mount(createElement(WindowedProfileView, {
+      connectionId: undefined,
+      resultId: 1, generation: 1, columns: Array.from({ length: 34 }, (_, i) => i), prices: false, onPickColumn: vi.fn(),
+      initialResult: { dryRun: false, bytesProcessed: 2048, totalRows: 100, profiledColumns: 32, skippedColumns: 2, skippedStatsColumns: [], columns: [] }
+    }))
+    expect(overCapHost.textContent).toContain('(2 omitted past cap)')
+    expect(overCapHost.textContent).toContain('Reconnect this tab to BigQuery')
+    const rerunBtn = [...overCapHost.querySelectorAll('button')].find(b => b.textContent === 'Re-run') as HTMLButtonElement
+    expect(rerunBtn.disabled).toBe(true)
   })
 })

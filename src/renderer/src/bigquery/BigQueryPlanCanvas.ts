@@ -2,8 +2,8 @@
 // Renders stage cards with stacked Wait / Read / Compute / Write phase bars, slot time, row & shuffle metrics,
 // and automatic Skew / Shuffle Spill / Wait Contention badges.
 import { CanvasTextMetrics, Container, Graphics, Text, TextStyle } from 'pixi.js'
-import { formatBytes } from '../../../shared/bigquery/cost'
-import { formatPlanCount, formatPlanMs, stageBadges, stagePhaseShares, type BigQueryPlanStage } from '../../../shared/bigquery/plan'
+import { formatBytes, formatSlotTime } from '../../../shared/bigquery/cost'
+import { formatPlanCount, stageBadges, stagePhaseShares, type BigQueryPlanStage } from '../../../shared/bigquery/plan'
 import { composite, contrast, hexColor, opaqueHex } from '../../../shared/theme/color'
 import { radii, typeScale } from '../../../shared/theme/metrics'
 import type { ColorKey } from '../../../shared/theme/registry'
@@ -387,7 +387,8 @@ export class BigQueryPlanCanvas {
       }
 
       if (showText) {
-        const slotText = stage.slotMs !== undefined ? formatPlanMs(stage.slotMs) : ''
+        const rawSlotText = stage.slotMs !== undefined ? formatSlotTime(stage.slotMs) : ''
+        const slotText = rawSlotText ? this.fitText(rawSlotText, 68, slotStyle) : ''
         const slotW = slotText ? Math.min(72, CanvasTextMetrics.measureText(slotText, slotStyle).width + 6) : 0
         const nameText = this.fitText(stage.name, w - 20 - slotW, titleStyle)
         this.placeLabel(`${node.id}:name`, nameText, x + 10, y + 7, titleStyle, textResolution)
@@ -508,7 +509,7 @@ export class BigQueryPlanCanvas {
   }
 
   private readonly onCancelDrag = (event: PointerEvent): void => {
-    this.pointers.delete(event.pointerId)
+    if (!this.pointers.delete(event.pointerId)) return
     this.dragMoved = false
     this.options.root.style.cursor = ''
   }

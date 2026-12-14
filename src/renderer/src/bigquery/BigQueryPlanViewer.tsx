@@ -265,6 +265,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       setError('Connect to BigQuery to load this job\'s execution plan.')
       return
     }
+    setPlan(current => current?.jobId === activeJob.jobId ? current : undefined)
     setLoading(true)
     setError(undefined)
     void api.bigQueryJobPlan({
@@ -302,7 +303,8 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
     return themeService.subscribe(sync)
   }, [themeService])
 
-  const stages = plan?.stages ?? []
+  const activePlan = plan?.jobId === activeJob.jobId ? plan : undefined
+  const stages = activePlan?.stages ?? []
   const layout = useMemo(() => layoutBigQueryPlan(stages), [stages])
   const stageMap = useMemo(() => new Map(stages.map(s => [s.id, s])), [stages])
   const selectedStage = stageMap.get(selectedStageId) ?? stages[0]
@@ -358,16 +360,16 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
     canvasRef.current?.select(id, true)
   }, [])
 
-  const childJobs = parentScriptPlan?.childJobs ?? plan?.childJobs ?? []
+  const childJobs = parentScriptPlan?.childJobs ?? activePlan?.childJobs ?? []
 
   return <div className="bq-plan-viewer" data-testid="bq-plan-viewer">
     <div className="bq-plan-toolbar" role="toolbar" aria-label="BigQuery query plan toolbar">
       <div className="bq-plan-summary">
-        <span className="bq-plan-job-id" title={activeJob.jobId}>{plan?.statementType ?? 'QUERY'} · <code>{activeJob.jobId}</code></span>
-        {plan?.totalSlotMs !== undefined && <span className="bq-plan-metric">Slot time: <strong>{formatSlotTime(plan.totalSlotMs)}</strong></span>}
-        {plan?.totalBytesProcessed !== undefined && <span className="bq-plan-metric">Processed: <strong>{formatBytes(plan.totalBytesProcessed)}</strong></span>}
-        {plan?.cacheHit && <span className="bq-plan-pill bq-plan-pill-cache">Cache hit</span>}
-        {plan?.stagesTruncated && <span className="bq-plan-pill bq-plan-pill-warn">Stages truncated</span>}
+        <span className="bq-plan-job-id" title={activeJob.jobId}>{activePlan?.statementType ?? 'QUERY'} · <code>{activeJob.jobId}</code></span>
+        {activePlan?.totalSlotMs !== undefined && <span className="bq-plan-metric">Slot time: <strong>{formatSlotTime(activePlan.totalSlotMs)}</strong></span>}
+        {activePlan?.totalBytesProcessed !== undefined && <span className="bq-plan-metric">Processed: <strong>{formatBytes(activePlan.totalBytesProcessed)}</strong></span>}
+        {activePlan?.cacheHit && <span className="bq-plan-pill bq-plan-pill-cache">Cache hit</span>}
+        {activePlan?.stagesTruncated && <span className="bq-plan-pill bq-plan-pill-warn">Stages truncated</span>}
       </div>
 
       {childJobs.length > 0 && <label className="bq-plan-child-picker">
@@ -401,10 +403,10 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       </div>
 
       <div className="bq-plan-controls">
-        <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={!stages.length || webglFailed} onClick={() => canvasRef.current?.zoom(1 / 1.2)}><Icon name="zoom-out" /></button>
-        <ZoomButton store={zoomStore} disabled={!stages.length || webglFailed} onReset={() => canvasRef.current?.actualSize()} />
-        <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={!stages.length || webglFailed} onClick={() => canvasRef.current?.zoom(1.2)}><Icon name="zoom-in" /></button>
-        <button type="button" className="icon-button" aria-label="Fit plan to view" title="Fit to view" disabled={!stages.length || webglFailed} onClick={() => canvasRef.current?.fit()}><Icon name="screen-full" /></button>
+        <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={!showCanvas} onClick={() => canvasRef.current?.zoom(1 / 1.2)}><Icon name="zoom-out" /></button>
+        <ZoomButton store={zoomStore} disabled={!showCanvas} onReset={() => canvasRef.current?.actualSize()} />
+        <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={!showCanvas} onClick={() => canvasRef.current?.zoom(1.2)}><Icon name="zoom-in" /></button>
+        <button type="button" className="icon-button" aria-label="Fit plan to view" title="Fit to view" disabled={!showCanvas} onClick={() => canvasRef.current?.fit()}><Icon name="screen-full" /></button>
         <button type="button" className="icon-button" aria-label="Reload query plan" title="Reload query plan" onClick={() => setReloadSeq(n => n + 1)}><Icon name="refresh" /></button>
       </div>
     </div>
@@ -414,7 +416,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
     ) : error ? (
       <InlineError message={error} actions={[{ label: 'Retry', run: () => setReloadSeq(n => n + 1) }]} />
     ) : stages.length === 0 ? (
-      childJobs.length > 0 ? (
+      activeJob.jobId === jobId && childJobs.length > 0 ? (
         <div className="bq-plan-script-chooser">
           <h3>Multi-statement script ({childJobs.length} child jobs)</h3>
           <p>BigQuery records execution stages on each child statement rather than the script envelope. Pick a statement below to inspect its Stage DAG and Slot Timeline.</p>
@@ -434,8 +436,8 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       ) : (
         <EmptyState
           icon="info"
-          title={plan?.cacheHit ? 'Served from BigQuery query cache' : 'No query execution stages available'}
-          detail={plan?.cacheHit
+          title={activePlan?.cacheHit ? 'Served from BigQuery query cache' : 'No query execution stages available'}
+          detail={activePlan?.cacheHit
             ? 'This query returned cached results and did not execute compute stages.'
             : 'BigQuery did not report query plan stages for this job (for example, a DDL statement or an incomplete job).'}
         />
@@ -459,7 +461,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
           ) : (
             <div className="bq-plan-canvas-host" ref={canvasHostRef} role="region" aria-label="BigQuery query plan stage DAG" tabIndex={0} />
           )}
-          <SlotTimelineDock timeline={plan?.timeline ?? []} totalSlotMs={plan?.totalSlotMs} />
+          <SlotTimelineDock timeline={activePlan?.timeline ?? []} totalSlotMs={activePlan?.totalSlotMs} />
         </div>
         <StageInspector stage={selectedStage} stageMap={stageMap} onJumpStage={jumpToStage} />
       </div>

@@ -720,32 +720,33 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         const tabId = args?.tabId ?? documents.getSnapshot().activeId
         const doc = tabId ? documents.get(tabId) : undefined
         const tab = tabId ? results.getSnapshot()[tabId] : undefined
-        if (!doc?.connectionId || !tab || tab.status !== 'completed') return undefined
+        if (!doc?.connectionId || !tab || tab.bare || tab.status !== 'completed') return undefined
         if (doc.readOnlyLock) return undefined
         const conn = connections.get(doc.connectionId)
         if (!conn || !connections.isLiveBigQuery(doc.connectionId)) return undefined
         if (conn.options.provider === 'bigquery' && conn.options.readOnly) return undefined
         const entry = tab.sets.find(s => s.key === args?.outputEntry?.key) ?? results.focusedEntry(tabId) ?? tab.sets[0]
-        if (entry?.descriptor.kind === 'diff') return undefined
-        const isRemote = entry?.handle.getSnapshot().residence === 'remote'
+        if (!entry || entry.descriptor.kind === 'diff') return undefined
+        const activeHandle = results.drawnViewOf?.(tabId, entry.key) ?? entry.handle
+        const isRemote = activeHandle.getSnapshot().residence === 'remote'
         const job = tab.summary?.job
-        if (!isRemote && !job?.jobId) return undefined
-        return { doc, conn, entry, isRemote, job }
+        if (!isRemote && (!job?.jobId || job.statementType === 'SCRIPT' || activeHandle !== entry.handle)) return undefined
+        return { doc, conn, entry, activeHandle, isRemote, job }
       }
       return {
         when: (args?: CommandArgs) => !!targetOf(args),
         run: (args?: CommandArgs) => {
           const target = targetOf(args)
           if (!target || !bigQuerySaveTable) return
-          const { doc, conn, entry, isRemote, job } = target
+          const { doc, conn, entry, activeHandle, isRemote, job } = target
           bigQuerySaveTable.open({
             connectionId: conn.id,
             defaultProject: conn.options.provider === 'bigquery' ? conn.options.project : conn.server,
             defaultDataset: doc.database || (conn.options.provider === 'bigquery' ? conn.options.dataset : undefined),
-            sourceLabel: entry ? `${doc.name} — Result ${entry.ordinal}` : doc.name,
+            sourceLabel: `${doc.name} — Result ${entry.ordinal}`,
             environment: conn.environment,
-            ...isRemote && entry
-              ? { resultId: entry.descriptor.resultId, generation: entry.descriptor.generation }
+            ...isRemote
+              ? { resultId: activeHandle.key.resultId, generation: activeHandle.key.generation }
               : { jobId: job!.jobId, ...job!.location ? { location: job!.location } : {} }
           })
         }
