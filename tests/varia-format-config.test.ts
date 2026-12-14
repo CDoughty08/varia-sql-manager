@@ -27,6 +27,7 @@ import { SqlFormatTrustStore } from '../src/main/sql-format-trust'
 import { SqlFormattingProfileStore } from '../src/main/sql-formatting-profiles'
 import {
   checkJsonComplexity,
+  formatFolderProfileName,
   loadVariaFormatConfigForScriptPath,
   resolveFolderFormatConfigForFileId,
   trustFolderFormatConfigForFileId,
@@ -48,7 +49,7 @@ async function createProjectSandbox(name: string): Promise<{
   await mkdir(fakeTmp, { recursive: true })
   return {
     dir,
-    deps: { tmpdir: () => fakeTmp },
+    deps: { tmpdir: () => fakeTmp, homedir: () => dir, includeDefaultPosixTempRoots: false },
     cleanup: async () => { await rm(dir, { recursive: true, force: true }) }
   }
 }
@@ -398,6 +399,19 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       })
       expect(posixRes.found).toBe(false)
       expect(posixRes.ignoredReason).toBe('unsafePath')
+
+      // Production default (includeDefaultPosixTempRoots omitted) blocks /tmp even if mode is 0o755 and tmpdir points elsewhere.
+      const defaultPosixTmp = await loadVariaFormatConfigForScriptPath('/tmp/project/q.sql', { isTrusted: async () => true }, {
+        platform: 'linux',
+        tmpdir: () => '/other/tmp',
+        homedir: () => '/home/tester',
+        realpath: async p => p,
+        lstat: async () => ({ isSymbolicLink: () => false, isDirectory: () => true }),
+        stat: async () => ({ isDirectory: () => true, isFile: () => false }),
+        statMode: async () => ({ isDirectory: () => true, mode: 0o040755 })
+      })
+      expect(defaultPosixTmp.found).toBe(false)
+      expect(defaultPosixTmp.ignoredReason).toBe('unsafePath')
     } finally {
       await rm(tmpSub, { recursive: true, force: true })
     }
@@ -674,6 +688,122 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       const afterDelete = await store.deleteProfile({ profileId: 'ipc-prof' })
       expect(afterDelete.customProfiles).toEqual([])
       expect(afterDelete.defaults.dialect.tsql).toBeNull()
+    } finally {
+      await sandbox.cleanup()
+    }
+  })
+
+  it('invalidates folder config cache when a closer .varia-format.json appears or a directory symlink/junction is repointed', async () => {
+    const sandbox = await createProjectSandbox('cache-hardening')
+    try {
+      const trustFile = join(sandbox.dir, 'trust.json')
+      const trust = new SqlFormatTrustStore(trustFile, sandbox.deps)
+
+      // 1. Closer .varia-format.json appearing in a walked subdir after cache warm must invalidate the cache.
+      const outer = join(sandbox.dir, 'outer')
+      const inner = join(outer, 'inner')
+      await mkdir(inner, { recursive: true })
+      const sqlPath = join(inner, 'query.sql')
+      await writeFile(sqlPath, 'SELECT 1;\n', 'utf8')
+      await writeFile(join(outer, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'river' }), 'utf8')
+      await trust.trust(outer)
+
+      const warm = await loadVariaFormatConfigForScriptPath(sqlPath, trust, sandbox.deps)
+      expect(warm.trusted).toBe(true)
+      expect(warm.profileId).toBe('river')
+      expect(warm.isAncestorDir).toBe(true)
+
+      // Drop a closer untrusted config into `inner` — next call MUST detect it immediately (not return cached `river`!).
+      await writeFile(join(inner, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'compact' }), 'utf8')
+      const afterCloser = await loadVariaFormatConfigForScriptPath(sqlPath, trust, sandbox.deps)
+      expect(afterCloser.found).toBe(true)
+      expect(afterCloser.trusted).toBe(false)
+      expect(afterCloser.ignoredReason).toBe('untrusted')
+      expect(afterCloser.isAncestorDir).toBeUndefined()
+
+      // 2. Repointed directory link (junction on Windows, dir symlink on POSIX) never serves stale cached trust!
+      const repoTrusted = join(sandbox.dir, 'repo-trusted')
+      const repoUntrusted = join(sandbox.dir, 'repo-untrusted')
+      await mkdir(repoTrusted, { recursive: true })
+      await mkdir(repoUntrusted, { recursive: true })
+      await writeFile(join(repoTrusted, 'script.sql'), 'SELECT 1;\n', 'utf8')
+      await writeFile(join(repoUntrusted, 'script.sql'), 'SELECT 1;\n', 'utf8')
+      await writeFile(join(repoTrusted, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'river' }), 'utf8')
+      await writeFile(join(repoUntrusted, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'compact' }), 'utf8')
+      await trust.trust(repoTrusted)
+
+      const linkDir = join(sandbox.dir, 'active-link')
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+      await symlink(repoTrusted, linkDir, linkType)
+      const linkedSql = join(linkDir, 'script.sql')
+
+      const viaTrustedLink = await loadVariaFormatConfigForScriptPath(linkedSql, trust, sandbox.deps)
+      expect(viaTrustedLink.trusted).toBe(true)
+      expect(viaTrustedLink.profileId).toBe('river')
+
+      // Repoint the exact same raw path `linkDir` to `repoUntrusted`
+      await rm(linkDir, { recursive: true, force: true })
+      await symlink(repoUntrusted, linkDir, linkType)
+
+      const viaUntrustedLink = await loadVariaFormatConfigForScriptPath(linkedSql, trust, sandbox.deps)
+      expect(viaUntrustedLink.found).toBe(true)
+      expect(viaUntrustedLink.trusted).toBe(false)
+      expect(viaUntrustedLink.ignoredReason).toBe('untrusted')
+    } finally {
+      await sandbox.cleanup()
+    }
+  })
+
+  it('truncates folder profile names without splitting UTF-16 surrogate pairs, preserves isAncestorDir on trusted errors, and makes trustFolder idempotent', async () => {
+    // 1. Surrogate pair (🚀 = \uD83D\uDE80) straddling index 53..54 (maxInner - 1 = 54)
+    const folderWithBoundaryEmoji = 'a'.repeat(53) + '🚀' + 'tail'
+    const formattedName = formatFolderProfileName(folderWithBoundaryEmoji)
+    expect(formattedName.length).toBeLessThanOrEqual(formatProfileLimits.maxProfileNameLength)
+    expect(formattedName.startsWith('Folder (')).toBe(true)
+    expect(formattedName.endsWith('…)')).toBe(true)
+    // Must not contain any unpaired high or low surrogate!
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(formattedName)).toBe(false)
+    expect(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(formattedName)).toBe(false)
+    expect(formattedName).toBe(`Folder (${'a'.repeat(53)}…)`)
+
+    // 2. Preserves isAncestorDir on trusted-but-invalid ancestor config + idempotent trustFolder on already-trusted folder
+    const sandbox = await createProjectSandbox('ancestor-idempotent')
+    try {
+      const trustFile = join(sandbox.dir, 'trust.json')
+      const trust = new SqlFormatTrustStore(trustFile, sandbox.deps)
+      const parent = join(sandbox.dir, 'parent')
+      const child = join(parent, 'child')
+      await mkdir(child, { recursive: true })
+      const sqlPath = join(child, 'q.sql')
+      await writeFile(sqlPath, 'SELECT 1;\n', 'utf8')
+      await writeFile(join(parent, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'river' }), 'utf8')
+
+      const fileId = '66666666-6666-4666-8666-666666666666'
+      const files: SessionFileResolver = { sessionFile: id => id === fileId ? { path: sqlPath } : undefined }
+
+      const before = await resolveFolderFormatConfigForFileId(fileId, files, trust, sandbox.deps)
+      expect(before?.ignoredReason).toBe('untrusted')
+      expect(before?.isAncestorDir).toBe(true)
+
+      const firstTrust = await trustFolderFormatConfigForFileId(fileId, before!.configDir!, files, trust, sandbox.deps)
+      expect(firstTrust?.trusted).toBe(true)
+      expect(firstTrust?.profileId).toBe('river')
+      expect(firstTrust?.isAncestorDir).toBe(true)
+
+      // Calling trustFolder again on an already-trusted valid folder is idempotent (returns trusted: true, no error)
+      const secondTrust = await trustFolderFormatConfigForFileId(fileId, before!.configDir!, files, trust, sandbox.deps)
+      expect(secondTrust?.trusted).toBe(true)
+      expect(secondTrust?.profileId).toBe('river')
+      expect(secondTrust?.error).toBeUndefined()
+      expect(secondTrust?.ignoredReason).toBeUndefined()
+
+      // Break the trusted ancestor config -> isAncestorDir MUST still be preserved on the error return!
+      await writeFile(join(parent, VARIA_FORMAT_CONFIG_FILENAME), '{ broken json', 'utf8')
+      const broken = await resolveFolderFormatConfigForFileId(fileId, files, trust, sandbox.deps)
+      expect(broken?.found).toBe(true)
+      expect(broken?.trusted).toBe(true)
+      expect(broken?.ignoredReason).toBe('invalid')
+      expect(broken?.isAncestorDir).toBe(true)
     } finally {
       await sandbox.cleanup()
     }

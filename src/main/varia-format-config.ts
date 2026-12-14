@@ -42,6 +42,8 @@ export type TrustStoreLookup = Pick<SqlFormatTrustStore, 'isTrusted'> & { readon
 
 interface CachedDirStamp {
   readonly dir: string
+  readonly dev: bigint
+  readonly ino: bigint
   readonly mtimeNs: bigint
 }
 
@@ -65,7 +67,7 @@ const folderConfigCacheByTrustStore = new WeakMap<object, Map<string, CachedFold
 
 function canUseFolderCache(deps: VariaFormatConfigDeps): boolean {
   if (deps.bypassCache) return false
-  return !deps.lstat && !deps.lstatBigInt && !deps.realpath && !deps.readlink && !deps.stat && !deps.statMode && !deps.readRegularFile && !deps.homedir
+  return !deps.lstat && !deps.lstatBigInt && !deps.realpath && !deps.readlink && !deps.stat && !deps.statMode && !deps.readRegularFile
 }
 
 function getCacheForStore(trustStore: object): Map<string, CachedFolderConfigEntry> {
@@ -79,14 +81,31 @@ function getCacheForStore(trustStore: object): Map<string, CachedFolderConfigEnt
 
 async function isCacheEntryFresh(
   entry: CachedFolderConfigEntry,
-  trustGeneration: number
+  trustGeneration: number,
+  pathOps: typeof posix | typeof win32
 ): Promise<boolean> {
   if (entry.trustGeneration !== trustGeneration) return false
   try {
     const checks: Promise<boolean>[] = entry.dirStamps.map(async stamp => {
       const st = await lstat(stamp.dir, { bigint: true })
-      return st.isDirectory() && !st.isSymbolicLink() && st.mtimeNs === stamp.mtimeNs
+      return st.isDirectory()
+        && !st.isSymbolicLink()
+        && st.dev === stamp.dev
+        && st.ino === stamp.ino
+        && st.mtimeNs === stamp.mtimeNs
     })
+    // Verify no closer `.varia-format.json` appeared in any walked directory below `configDir` (or any walked dir on miss).
+    const absentDirs = entry.configStamp ? entry.dirStamps.slice(0, -1) : entry.dirStamps
+    for (const stamp of absentDirs) {
+      checks.push((async () => {
+        try {
+          await lstat(pathOps.join(stamp.dir, VARIA_FORMAT_CONFIG_FILENAME))
+          return false
+        } catch (error) {
+          return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
+        }
+      })())
+    }
     if (entry.configStamp) {
       const cfg = entry.configStamp
       checks.push((async () => {
@@ -111,7 +130,12 @@ export function formatFolderProfileName(folderName: string): string {
   const suffix = ')'
   const maxInner = formatProfileLimits.maxProfileNameLength - prefix.length - suffix.length
   if (folderName.length <= maxInner) return `${prefix}${folderName}${suffix}`
-  return `${prefix}${folderName.slice(0, Math.max(1, maxInner - 1))}…${suffix}`
+  let head = folderName.slice(0, Math.max(1, maxInner - 1))
+  // Guard against splitting a UTF-16 surrogate pair at the truncation boundary.
+  if (head.length > 0 && (head.charCodeAt(head.length - 1) & 0xfc00) === 0xd800) {
+    head = head.slice(0, -1)
+  }
+  return `${prefix}${head}…${suffix}`
 }
 
 export interface SessionFileResolver {
@@ -182,15 +206,6 @@ export async function loadVariaFormatConfigForScriptPath(
   const pathOps = platform === 'win32' ? win32 : posix
   const useCache = canUseFolderCache(deps) && typeof trustStore.generation === 'number'
   const trustGen = trustStore.generation ?? -1
-  const cacheKey = useCache ? `${scriptPath}\0${platform}\0${(deps.tmpdir ?? tmpdir)()}` : ''
-  if (useCache) {
-    const storeCache = getCacheForStore(trustStore)
-    const cached = storeCache.get(cacheKey)
-    if (cached && await isCacheEntryFresh(cached, trustGen)) {
-      return structuredClone(cached.resolution)
-    }
-    if (cached) storeCache.delete(cacheKey)
-  }
 
   const rp = deps.realpath ?? nativeRealpath
   const ls = deps.lstat ?? (p => lstat(p))
@@ -205,31 +220,11 @@ export async function loadVariaFormatConfigForScriptPath(
     stat: deps.stat ?? (p => stat(p)),
     statMode: deps.statMode ?? (p => stat(p)),
     readlink: rl,
-    tmpdir: deps.tmpdir ?? tmpdir
+    tmpdir: deps.tmpdir ?? tmpdir,
+    includeDefaultPosixTempRoots: deps.includeDefaultPosixTempRoots
   }
 
-  const storeCacheResult = (
-    resolution: FolderFormatResolution,
-    dirStamps: readonly CachedDirStamp[],
-    configStamp: CachedConfigStamp | null
-  ): FolderFormatResolution => {
-    if (useCache && dirStamps.length > 0 && resolution.ignoredReason !== 'unsafePath' && resolution.ignoredReason !== 'smokeRefused') {
-      const storeCache = getCacheForStore(trustStore)
-      if (storeCache.size >= MAX_FOLDER_CONFIG_CACHE_ENTRIES) {
-        const oldestKey = storeCache.keys().next().value
-        if (oldestKey !== undefined) storeCache.delete(oldestKey)
-      }
-      storeCache.set(cacheKey, {
-        trustGeneration: trustGen,
-        resolution: structuredClone(resolution),
-        dirStamps,
-        configStamp
-      })
-    }
-    return resolution
-  }
-
-  // 1. Validate raw script path syntax and walk symlinks BEFORE calling nativeRealpath.
+  // 1. Validate raw script path syntax and walk symlinks BEFORE calling nativeRealpath (never bypassed by cache).
   try {
     validateRawPathSyntax(scriptPath, true, platform)
     await verifyNoUnsafeSymlinksBeforeRealpath(scriptPath, guardDeps)
@@ -246,7 +241,6 @@ export async function loadVariaFormatConfigForScriptPath(
   let currentDir: string
   try {
     validateRawPathSyntax(rawDir, true, platform)
-    await verifyNoUnsafeSymlinksBeforeRealpath(rawDir, guardDeps)
     currentDir = trimTrailingSeparator(await rp(rawDir), platform)
     validateRawPathSyntax(currentDir, true, platform)
   } catch (error) {
@@ -270,6 +264,47 @@ export async function loadVariaFormatConfigForScriptPath(
     }
   }
 
+  // Cache lookup runs strictly AFTER symlink verification + realpath, keyed on canonical `currentDir`.
+  const cacheKey = useCache
+    ? `${currentDir}\0${platform}\0${(deps.tmpdir ?? tmpdir)()}\0${homeKey ?? ''}\0${deps.includeDefaultPosixTempRoots !== false ? '1' : '0'}`
+    : ''
+  if (useCache) {
+    const storeCache = getCacheForStore(trustStore)
+    const cached = storeCache.get(cacheKey)
+    if (cached && await isCacheEntryFresh(cached, trustGen, pathOps)) {
+      return structuredClone(cached.resolution)
+    }
+    if (cached) storeCache.delete(cacheKey)
+  }
+
+  let cacheable = useCache
+  const storeCacheResult = (
+    resolution: FolderFormatResolution,
+    dirStamps: readonly CachedDirStamp[],
+    configStamp: CachedConfigStamp | null
+  ): FolderFormatResolution => {
+    if (
+      cacheable
+      && dirStamps.length > 0
+      && (!resolution.found || configStamp !== null)
+      && resolution.ignoredReason !== 'unsafePath'
+      && resolution.ignoredReason !== 'smokeRefused'
+    ) {
+      const storeCache = getCacheForStore(trustStore)
+      if (storeCache.size >= MAX_FOLDER_CONFIG_CACHE_ENTRIES) {
+        const oldestKey = storeCache.keys().next().value
+        if (oldestKey !== undefined) storeCache.delete(oldestKey)
+      }
+      storeCache.set(cacheKey, {
+        trustGeneration: trustGen,
+        resolution: structuredClone(resolution),
+        dirStamps,
+        configStamp
+      })
+    }
+    return resolution
+  }
+
   // Hoist tmpdir realpath resolution ONCE before the upward directory walk.
   const unsafeTempRoots = await resolveUnsafeTempRoots(guardDeps)
   const walkedDirStamps: CachedDirStamp[] = []
@@ -280,11 +315,13 @@ export async function loadVariaFormatConfigForScriptPath(
     if (await isUnsafeTempOrStickyDirectory(currentDir, guardDeps, unsafeTempRoots)) {
       return { found: false, trusted: false, ignoredReason: 'unsafePath' }
     }
-    if (useCache) {
+    if (cacheable) {
       try {
         const dirSt = await lstat(currentDir, { bigint: true })
-        walkedDirStamps.push({ dir: currentDir, mtimeNs: dirSt.mtimeNs })
-      } catch { /* skip caching if dir cannot be lstat'd */ }
+        walkedDirStamps.push({ dir: currentDir, dev: dirSt.dev, ino: dirSt.ino, mtimeNs: dirSt.mtimeNs })
+      } catch {
+        cacheable = false
+      }
     }
 
     const candidate = pathOps.join(currentDir, VARIA_FORMAT_CONFIG_FILENAME)
@@ -347,6 +384,7 @@ export async function loadVariaFormatConfigForScriptPath(
           configDir: currentDir,
           configPath: candidate,
           folderName,
+          ...ancestorField,
           ignoredReason: 'unsafePath',
           error: 'Could not safely read .varia-format.json.'
         }
@@ -359,6 +397,7 @@ export async function loadVariaFormatConfigForScriptPath(
           configDir: currentDir,
           configPath: candidate,
           folderName,
+          ...ancestorField,
           ignoredReason: 'unsafePath',
           error: '.varia-format.json changed or was replaced during read (TOCTOU guard).'
         }
@@ -371,6 +410,7 @@ export async function loadVariaFormatConfigForScriptPath(
           configDir: currentDir,
           configPath: candidate,
           folderName,
+          ...ancestorField,
           ignoredReason: 'tooLarge',
           error: `.varia-format.json exceeds the ${VARIA_FORMAT_CONFIG_MAX_BYTES} byte limit.`
         }
@@ -386,6 +426,7 @@ export async function loadVariaFormatConfigForScriptPath(
           configDir: currentDir,
           configPath: candidate,
           folderName,
+          ...ancestorField,
           ignoredReason: 'invalid',
           error: '.varia-format.json must be valid UTF-8.'
         }
@@ -401,6 +442,7 @@ export async function loadVariaFormatConfigForScriptPath(
           configDir: currentDir,
           configPath: candidate,
           folderName,
+          ...ancestorField,
           ignoredReason: 'invalid',
           error: '.varia-format.json contains invalid JSON.'
         }
@@ -414,6 +456,7 @@ export async function loadVariaFormatConfigForScriptPath(
           configDir: currentDir,
           configPath: candidate,
           folderName,
+          ...ancestorField,
           ignoredReason: 'invalid',
           error: complexity.reason
         }
@@ -427,6 +470,7 @@ export async function loadVariaFormatConfigForScriptPath(
           configDir: currentDir,
           configPath: candidate,
           folderName,
+          ...ancestorField,
           ignoredReason: 'invalid',
           error: `Engine behavior setting '${forbiddenBehavior}' is forbidden in .varia-format.json.`
         }
@@ -441,6 +485,7 @@ export async function loadVariaFormatConfigForScriptPath(
           configDir: currentDir,
           configPath: candidate,
           folderName,
+          ...ancestorField,
           ignoredReason: 'invalid',
           error: firstIssue ? firstIssue.message : '.varia-format.json failed schema validation.'
         }
@@ -540,6 +585,9 @@ export async function trustFolderFormatConfigForFileId(
       trusted: false,
       error: `Refused to trust folder: discovered .varia-format.json directory "${initial.configDir}" does not match expected "${expectedConfigDir}".`
     }
+  }
+  if (initial.trusted && !initial.ignoredReason) {
+    return initial
   }
   if (initial.ignoredReason !== 'untrusted') {
     return {

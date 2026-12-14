@@ -181,7 +181,12 @@ export function computeMinimalTextEdit(current: string, next: string): MinimalTe
   while (end < current.length - start && end < next.length - start && current[current.length - 1 - end] === next[next.length - 1 - end]) end++
   // Never inside a line break or a surrogate pair, which the model would split.
   while (start > 0 && (current[start - 1] === '\r' || (current.charCodeAt(start - 1) & 0xfc00) === 0xd800)) start--
-  while (end > 0 && (current[current.length - end - 1] === '\r' || (current.charCodeAt(current.length - end) & 0xfc00) === 0xdc00)) end--
+  while (end > 0 && (
+    current[current.length - end - 1] === '\r'
+    || next[next.length - end - 1] === '\r'
+    || (current.charCodeAt(current.length - end) & 0xfc00) === 0xdc00
+    || (next.charCodeAt(next.length - end) & 0xfc00) === 0xdc00
+  )) end--
   return {
     startOffset: start,
     endOffset: current.length - end,

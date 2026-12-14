@@ -35,7 +35,7 @@ import {
   type ActiveTabProfileResolution,
   type SqlFormattingApi
 } from '../src/renderer/src/services/sql-formatting'
-import { offsetToPositionInText, positionToOffsetInText } from '../src/renderer/src/editor/text-ops'
+import { computeMinimalTextEdit, offsetToPositionInText, positionToOffsetInText } from '../src/renderer/src/editor/text-ops'
 import { editingContribution } from '../src/renderer/src/contributions/editing'
 import SqlFormattingPreview, { PREVIEW_MAX_LINES } from '../src/renderer/src/settings/SqlFormattingPreview'
 import SqlFormattingStudio from '../src/renderer/src/settings/SqlFormattingStudio'
@@ -238,10 +238,20 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
     expect(widget.getSelectedProfileId()).toBe('river')
     expect(widget.getDomNode().textContent).toContain('Connection default')
 
+    // WAI-ARIA listbox focus & aria-activedescendant lives exclusively on role="listbox" (not role="dialog")
+    const listbox = widget.getDomNode().querySelector('[role="listbox"]') as HTMLElement
+    expect(listbox).toBeTruthy()
+    expect(listbox.tabIndex).toBe(-1)
+    expect(listbox.getAttribute('aria-activedescendant')).toBeTruthy()
+    expect(widget.getDomNode().getAttribute('aria-activedescendant')).toBeNull()
+
     // ArrowDown moves to 'compact', Tab cycles scope from connection -> dialect
     widget.getDomNode().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     expect(widget.getSelectedProfileId()).toBe('compact')
     expect(widget.getTargetScope()).toBe('connection')
+    const selectedOpt = listbox.querySelector('[aria-selected="true"]') as HTMLElement
+    expect(listbox.getAttribute('aria-activedescendant')).toBe(selectedOpt.id)
+    expect(widget.getDomNode().getAttribute('aria-activedescendant')).toBeNull()
     widget.getDomNode().dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
     expect(widget.getTargetScope()).toBe('dialect')
 
@@ -2302,6 +2312,8 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
       })
       expect(host.querySelectorAll('.sql-fmt-code-line')).toHaveLength(PREVIEW_MAX_LINES)
       expect(host.querySelector('[data-preview-truncated="true"]')).toBeTruthy()
+      const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Copy') as HTMLButtonElement
+      expect(copyBtn.title).toBe(`Copy formatted preview (first ${PREVIEW_MAX_LINES} lines)`)
       const lastFmtReq = formatSqlSpy.mock.calls.at(-1)?.[0]
       expect(lastFmtReq?.dialect).toBe('bigquery')
 
@@ -2312,5 +2324,18 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
       host.remove()
       ;(window as unknown as { varia: unknown }).varia = prevVaria
     }
+  })
+
+  it('computeMinimalTextEdit never splits CRLF in next and buildAttributedDiff normalizes bare CR line endings', () => {
+    // When `current` has LF and `next` has CRLF sharing trailing `\nb`, suffix trim must back out of `next`'s `\r\n`!
+    const edit = computeMinimalTextEdit('SELECT 1\nFROM t', 'SELECT 1\r\nFROM t')
+    expect(edit).not.toBeNull()
+    expect(edit!.text.endsWith('\r')).toBe(false)
+    expect('SELECT 1\nFROM t'.slice(0, edit!.startOffset) + edit!.text + 'SELECT 1\nFROM t'.slice(edit!.endOffset)).toBe('SELECT 1\r\nFROM t')
+
+    // Bare `\r` line endings split cleanly into separate lines in buildAttributedDiff
+    const diff = buildAttributedDiff('select 1\rselect 2', 'SELECT 1\rSELECT 2', defaultSqlFormatStyleOptions, 'tsql')
+    const added = diff.filter(d => d.kind === 'added')
+    expect(added.map(d => d.text)).toEqual(['SELECT 1', 'SELECT 2'])
   })
 })

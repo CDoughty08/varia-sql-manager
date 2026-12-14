@@ -34,6 +34,8 @@ type TrustFile = z.infer<typeof sqlFormatTrustFileSchema>
 export interface SqlFormatPathGuardDeps extends SsisPathGuardDeps {
   readonly statMode?: (path: string) => Promise<{ isDirectory(): boolean; mode: number }>
   readonly tmpdir?: () => string
+  /** Test-only opt-out for hardcoded POSIX `/tmp` & `/var/tmp` blocks so sandboxes under `/tmp` pass on Linux CI; never passed in production. */
+  readonly includeDefaultPosixTempRoots?: boolean
 }
 
 export interface SqlFormatTrustStoreOptions extends SqlFormatPathGuardDeps {
@@ -69,7 +71,7 @@ export async function resolveUnsafeTempRoots(deps: SqlFormatPathGuardDeps = {}):
       // Ignore if tmpdir cannot be resolved; raw check still applies.
     }
   }
-  if (platform !== 'win32') {
+  if (platform !== 'win32' && deps.includeDefaultPosixTempRoots !== false) {
     candidates.add('/tmp')
     candidates.add('/private/tmp')
     candidates.add('/var/tmp')
@@ -195,7 +197,8 @@ export class SqlFormatTrustStore {
       stat: options.stat,
       statMode: options.statMode,
       readlink: options.readlink,
-      tmpdir: options.tmpdir
+      tmpdir: options.tmpdir,
+      includeDefaultPosixTempRoots: options.includeDefaultPosixTempRoots
     }
   }
 

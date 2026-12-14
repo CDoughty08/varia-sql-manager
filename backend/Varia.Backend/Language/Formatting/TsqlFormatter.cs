@@ -768,7 +768,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         Case
     }
 
-    private readonly record struct CfFrame(CfPhase Phase, int BlockDepth, int ParenDepth, string? SimpleStarter = null);
+    private readonly record struct CfFrame(CfPhase Phase, int BlockDepth, int ParenDepth, string? SimpleStarter = null, int ElseIfCount = 0);
 
     internal static string? CheckNestingDepth(string sql, int baseLine, CancellationToken cancellationToken)
     {
@@ -778,7 +778,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var consecutiveUnary = 0;
         var cfStack = new List<CfFrame>(16);
         var blockKindStack = new List<DepthBlockKind>(16);
-        var elseIfChainByBlock = new int[MaxParseBlockDepth + 2];
+        var unattachedElseIfByBlock = new int[MaxParseBlockDepth + 2];
         var activeElseIfDepth = 0;
         var opChainByParen = new int[MaxParseParenDepth + 2];
         var maxOpChainByParen = new int[MaxParseParenDepth + 2];
@@ -804,6 +804,14 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             return null;
         }
 
+        void PopCfFrame()
+        {
+            var popped = cfStack[^1];
+            cfStack.RemoveAt(cfStack.Count - 1);
+            if (popped.ElseIfCount > 0)
+                activeElseIfDepth = Math.Max(0, activeElseIfDepth - popped.ElseIfCount);
+        }
+
         void CascadePopCompleted(int curBlockDepth, int curParenDepth, bool stopAtIfThenDone)
         {
             while (cfStack.Count > 0)
@@ -817,12 +825,12 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         cfStack[^1] = p with { Phase = CfPhase.IfThenDone };
                         break;
                     }
-                    cfStack.RemoveAt(cfStack.Count - 1);
+                    PopCfFrame();
                     continue;
                 }
                 if (p.Phase is CfPhase.WhileBodyNested or CfPhase.IfElseNested)
                 {
-                    cfStack.RemoveAt(cfStack.Count - 1);
+                    PopCfFrame();
                     continue;
                 }
                 break;
@@ -837,7 +845,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 if (top.BlockDepth != curBlockDepth || top.ParenDepth != curParenDepth) break;
                 if (top.Phase is CfPhase.IfThenDone or CfPhase.IfThenSimple or CfPhase.WhileBodySimple or CfPhase.IfElseSimple)
                 {
-                    cfStack.RemoveAt(cfStack.Count - 1);
+                    PopCfFrame();
                     CascadePopCompleted(curBlockDepth, curParenDepth, stopAtIfThenDone: false);
                     continue;
                 }
@@ -928,7 +936,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                             }
                             else if (top.Phase is CfPhase.WhileBodySimple or CfPhase.IfElseSimple)
                             {
-                                cfStack.RemoveAt(cfStack.Count - 1);
+                                PopCfFrame();
                                 CascadePopCompleted(blockDepth, parenDepth, stopAtIfThenDone: true);
                             }
                         }
@@ -1123,7 +1131,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         return $"Line {line}, column {t.Column}: SQL nests blocks deeper than {MaxParseBlockDepth}.";
                     }
                     blockKindStack.Add(isBeginTry ? DepthBlockKind.BeginTry : (isBeginCatch ? DepthBlockKind.BeginCatch : DepthBlockKind.Begin));
-                    elseIfChainByBlock[blockDepth] = 0;
+                    unattachedElseIfByBlock[blockDepth] = 0;
                 }
                 else
                 {
@@ -1150,7 +1158,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     return $"Line {line}, column {t.Column}: SQL nests CASE/block expressions deeper than {MaxParseBlockDepth}.";
                 }
                 blockKindStack.Add(DepthBlockKind.Case);
-                elseIfChainByBlock[blockDepth] = 0;
+                unattachedElseIfByBlock[blockDepth] = 0;
                 // Do NOT reset opChainByParen[parenDepth] on `CASE`: `CASE ... END` is an expression operand
                 // and can sit inside a binary/boolean operator chain (`1 + 1 + ... + CASE WHEN 1=1 THEN 1 END + 1`).
                 methodChainByParen[parenDepth] = 0;
@@ -1171,8 +1179,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     {
                         if (blockDepth > 0)
                         {
-                            activeElseIfDepth = Math.Max(0, activeElseIfDepth - elseIfChainByBlock[blockDepth]);
-                            elseIfChainByBlock[blockDepth] = 0;
+                            activeElseIfDepth = Math.Max(0, activeElseIfDepth - unattachedElseIfByBlock[blockDepth]);
+                            unattachedElseIfByBlock[blockDepth] = 0;
                             blockDepth--;
                         }
                         // Never reset opChainByParen[parenDepth] or pop cfStack on a `CASE` expression's `END`.
@@ -1182,8 +1190,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
                         if (blockDepth > 0)
                         {
-                            activeElseIfDepth = Math.Max(0, activeElseIfDepth - elseIfChainByBlock[blockDepth]);
-                            elseIfChainByBlock[blockDepth] = 0;
+                            activeElseIfDepth = Math.Max(0, activeElseIfDepth - unattachedElseIfByBlock[blockDepth]);
+                            unattachedElseIfByBlock[blockDepth] = 0;
                             blockDepth--;
                         }
                         // Treat `BEGIN TRY ... END TRY BEGIN CATCH ... END CATCH` as ONE composite block:
@@ -1199,7 +1207,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                                 }
                                 else if (top.Phase is CfPhase.WhileBodyBlock or CfPhase.IfElseBlock)
                                 {
-                                    cfStack.RemoveAt(cfStack.Count - 1);
+                                    PopCfFrame();
                                     CascadePopCompleted(blockDepth, parenDepth, stopAtIfThenDone: true);
                                 }
                             }
@@ -1245,10 +1253,10 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     && cfStack[^1].ParenDepth == parenDepth
                     && cfStack[^1].Phase == CfPhase.IfElseExpectStmt)
                 {
-                    // Flat `ELSE IF` ladder: replace the open ELSE expectation with the new IF predicate
-                    // while bounding cumulative nested ladder length across all enclosing blocks (1,000 branches).
-                    cfStack[^1] = new CfFrame(CfPhase.IfPred, blockDepth, parenDepth);
-                    elseIfChainByBlock[blockDepth]++;
+                    // Flat `ELSE IF` ladder: keep the cumulative count on the open IF frame so popping the
+                    // frame releases its budget for sequential sibling blocks while nested BEGIN blocks stay bounded.
+                    var prevFrame = cfStack[^1];
+                    cfStack[^1] = new CfFrame(CfPhase.IfPred, blockDepth, parenDepth, ElseIfCount: prevFrame.ElseIfCount + 1);
                     if (++activeElseIfDepth > MaxParseElseIfChainDepth)
                     {
                         var line = baseLine + Math.Max(0, t.Line - 1);
@@ -1261,7 +1269,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     {
                         // Defense-in-depth: even if cfStack was empty or desynced on an unusual branch body,
                         // still bound cumulative `ELSE IF` transitions across enclosing blocks.
-                        elseIfChainByBlock[blockDepth]++;
+                        unattachedElseIfByBlock[blockDepth]++;
                         if (++activeElseIfDepth > MaxParseElseIfChainDepth)
                         {
                             var line = baseLine + Math.Max(0, t.Line - 1);
@@ -1280,8 +1288,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     }
                     else if (isIf && !prevWasElse)
                     {
-                        activeElseIfDepth = Math.Max(0, activeElseIfDepth - elseIfChainByBlock[blockDepth]);
-                        elseIfChainByBlock[blockDepth] = 0;
+                        activeElseIfDepth = Math.Max(0, activeElseIfDepth - unattachedElseIfByBlock[blockDepth]);
+                        unattachedElseIfByBlock[blockDepth] = 0;
                     }
 
                     cfStack.Add(new CfFrame(isIf ? CfPhase.IfPred : CfPhase.WhilePred, blockDepth, parenDepth));

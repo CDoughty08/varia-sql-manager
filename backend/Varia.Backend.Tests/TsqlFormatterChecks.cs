@@ -3763,6 +3763,21 @@ internal static class TsqlFormatterChecks
             && deepSkip.Report.SkippedSpans.Any(s => s.Kind == "parseError")
             && swSkip.Elapsed < TimeSpan.FromSeconds(5),
             $"PR1000-BE1b: 55-level x 999-branch ELSE IF/BEGIN ladder returns safe skipped span under skipStatement ({swSkip.ElapsedMilliseconds}ms, skipped={deepSkip.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1c: Sequential sibling blocks (600-branch IF/ELSE IF followed by WHILE BEGIN with 450-branch IF/ELSE IF) must NOT false-abort ──
+        var siblingScript = new StringBuilder(30_000);
+        siblingScript.Append("DECLARE @i INT = 0;\n");
+        siblingScript.Append("IF @i = 0 SET @i = 1\n");
+        for (var b = 1; b <= 600; b++)
+            siblingScript.Append($"ELSE IF @i = {b} SET @i = {b + 1}\n");
+        siblingScript.Append("WHILE @i < 10\nBEGIN\n");
+        siblingScript.Append("    IF @i = 0 SET @i = 1\n");
+        for (var b = 1; b <= 450; b++)
+            siblingScript.Append($"    ELSE IF @i = {b} SET @i = {b + 1}\n");
+        siblingScript.Append("END;\n");
+        var siblingResult = Fmt(service, siblingScript.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!siblingResult.Aborted && siblingResult.Report.Verified && siblingResult.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1c: 600-branch IF/ELSE IF followed by sibling WHILE BEGIN with 450-branch IF/ELSE IF does not false-abort (aborted={siblingResult.Aborted}, reason={siblingResult.AbortReason})");
     }
 
     /// <summary>

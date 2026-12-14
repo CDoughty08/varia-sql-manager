@@ -1391,8 +1391,8 @@ export function buildAttributedDiff(
   _report?: FormatSqlResult['report'],
   enabledClasses?: EnabledStyleClasses
 ): AttributedDiffLine[] {
-  const oldLines = sourceSql.replace(/\r\n/g, '\n').split('\n')
-  const newLines = formattedSql.replace(/\r\n/g, '\n').split('\n')
+  const oldLines = sourceSql.replace(/\r\n|\r/g, '\n').split('\n')
+  const newLines = formattedSql.replace(/\r\n|\r/g, '\n').split('\n')
 
   const offset = MAX_DIFF_MYERS_HALF_STEPS + 1
   const bufSize = 2 * offset + 1

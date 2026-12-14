@@ -275,7 +275,8 @@ export default function SqlFormattingPreview({
   const handleCopy = useCallback(async () => {
     if (!canCopy) return
     try {
-      const res = await window.varia?.writeClipboardText(effectiveOutput)
+      const textToCopy = outputTruncated ? visibleOutputText : effectiveOutput
+      const res = await window.varia?.writeClipboardText(textToCopy)
       if (res?.ok) {
         setCopied(true)
         if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
@@ -285,7 +286,7 @@ export default function SqlFormattingPreview({
         }, 1500)
       }
     } catch { /* ignore */ }
-  }, [canCopy, effectiveOutput])
+  }, [canCopy, effectiveOutput, outputTruncated, visibleOutputText])
 
   const handleToggleDiffLine = useCallback((idx: number) => {
     setSelectedDiffLine(current => current === idx ? null : idx)
@@ -434,7 +435,9 @@ export default function SqlFormattingPreview({
                   ? 'Waiting for formatted output…'
                   : backendStatus
                     ? 'Copy unavailable while formatter backend is unavailable.'
-                    : 'Copy formatted SQL'
+                    : outputTruncated
+                      ? `Copy formatted preview (first ${PREVIEW_MAX_LINES} lines)`
+                      : 'Copy formatted SQL'
             }
             onClick={() => void handleCopy()}
           >

@@ -98,7 +98,6 @@ export class FormatProfileWidget implements editor.IContentWidget {
     this.domNode.setAttribute('role', 'dialog')
     this.domNode.setAttribute('aria-label', 'Format SQL with Profile')
     this.domNode.setAttribute('data-format-profile-widget', 'true')
-    this.domNode.tabIndex = -1
 
     // Header showing active resolution & scope
     const header = doc.createElement('div')
@@ -142,7 +141,7 @@ export class FormatProfileWidget implements editor.IContentWidget {
         event.preventDefault()
         event.stopPropagation()
         this.setScope(scope)
-        this.domNode.focus()
+        this.listNode.focus()
       }
       this.scopeButtons[scope] = btn
       scopeRow.append(btn)
@@ -153,6 +152,7 @@ export class FormatProfileWidget implements editor.IContentWidget {
     this.listNode.className = 'format-profile-widget-list'
     this.listNode.setAttribute('role', 'listbox')
     this.listNode.setAttribute('aria-label', 'SQL formatting profiles')
+    this.listNode.tabIndex = -1
 
     // Footer hints + Open Formatter Studio action
     const footer = doc.createElement('div')
@@ -216,11 +216,11 @@ export class FormatProfileWidget implements editor.IContentWidget {
     }
     doc.addEventListener('pointerdown', this.outsidePointerHandler, true)
 
-    // Focus widget and clamp viewport bounds after layout so arrow keys / Enter / Shift+Enter / Escape work immediately.
+    // Focus listbox and clamp viewport bounds after layout so arrow keys / Enter / Shift+Enter / Escape work immediately.
     const focusAndClamp = () => {
       if (this.disposed) return
       this.clampToViewport()
-      this.domNode.focus()
+      this.listNode.focus()
     }
     queueMicrotask(focusAndClamp)
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusAndClamp)
@@ -336,10 +336,8 @@ export class FormatProfileWidget implements editor.IContentWidget {
     const activeId = this.items.length > 0 ? `${this.optionIdPrefix}${this.selectedIndex}` : ''
     if (activeId) {
       this.listNode.setAttribute('aria-activedescendant', activeId)
-      this.domNode.setAttribute('aria-activedescendant', activeId)
     } else {
       this.listNode.removeAttribute('aria-activedescendant')
-      this.domNode.removeAttribute('aria-activedescendant')
     }
   }
 
