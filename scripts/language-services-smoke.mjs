@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, outputPane, paneMenuButton, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, outputPane, paneMenuButton, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -520,6 +520,19 @@ try {
   const lookups = await languageCalls('language.lookup')
   expect(lookups.filter(call => call.params.connectionId === bigQueryId).length).toBeGreaterThan(0)
   expect((await languageCalls('language.complete')).filter(call => call.params.context.connectionId === bigQueryId)).toEqual([])
+  // Lightbulb Quick Fix menu (Ctrl+. / ⌘.): shows Expand SELECT * + formatting quick fixes and expands columns from the cached index.
+  await setText(page, page, 'SELECT * FROM orders')
+  await caretAt('SELECT '.length)
+  await page.keyboard.press(`${mod}+Period`)
+  const qf = quickFixMenu(page)
+  await expect(qf).toBeVisible()
+  await expect(qf).toContainText('Expand SELECT *')
+  await expect(qf).toContainText('Qualify Unqualified Columns')
+  await expect(qf).toContainText('Normalize AS Aliases')
+  await expect(qf).toContainText('Format Statement at Caret')
+  await page.keyboard.press('Enter')
+  await expect(qf).toBeHidden()
+  await expect.poll(() => text(page)).toBe('SELECT id, customer, placed, address FROM orders')
   // Ctrl+Shift+R refreshes BigQuery IntelliSense via scoped explorer.index without SQL Server's language.refresh or an error banner.
   const indexBefore = (await calls()).filter(call => call.method === 'explorer.index').length
   const refreshBefore = (await languageCalls('language.refresh')).length

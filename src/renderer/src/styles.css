@@ -484,6 +484,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .monaco-hover.workbench-hover.compact { pointer-events: none; }
 .monaco-hover.workbench-hover.compact { width: max-content; max-width: min(400px, calc(100vw - 16px)); }
 .monaco-hover.workbench-hover.compact .hover-contents { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Monaco's ActionWidget (Quick Fix menu) measures item content width assuming content-box sizing. */
+.action-widget { box-sizing: content-box; }
 /* A bookmark in the indicator (glyph) margin: Edit › Bookmarks. */
 .monaco-editor .varia-bookmark { color: var(--varia-editorBookmark-foreground); }
 .filter-dialog { width: min(640px, calc(100vw - 40px)); }

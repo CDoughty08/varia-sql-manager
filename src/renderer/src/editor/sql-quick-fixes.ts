@@ -1,0 +1,918 @@
+import type * as Monaco from 'monaco-editor/editor/editor.api.js'
+import type { VariaApi } from '../../../shared/contracts'
+import {
+  DEFAULT_EXPAND_STAR_CAP,
+  expandStarTarget,
+  findStarAtRange,
+  type ExpandStarDefaults,
+  type ExpandStarDialect,
+  type ExpandStarIndexState,
+  type ExpandStarStatus,
+  type StarTarget
+} from '../../../shared/completion/expand-star'
+import { LookupCache, type LookupAskOptions } from '../../../shared/completion/lookup-cache'
+import type { IndexLookup } from '../../../shared/completion/model'
+import type { FormatSqlRange, SqlFormatStyleOverrides } from '../../../shared/formatting'
+import { languageLimits } from '../../../shared/language-service'
+import type { LanguageLookupPath } from '../../../shared/language-lookup'
+import type { ToastInput } from '../core/notifications'
+import type { Disposable } from '../core/types'
+import { documentProvider, isQueryDocument } from '../documents'
+import { peekModelContext } from '../explorer/peek-editor'
+import { googleSqlLanguageId } from '../languages/googlesql'
+import type { IndexStateStore } from '../languages/IndexCompletionService'
+import type { ConnectionService } from '../services/connections'
+import { isLiveConnection } from '../services/connection-availability'
+import type { DocumentService } from '../services/documents'
+
+/** Scoped Monaco command IDs registered by `SqlQuickFixService`. */
+export const quickFixExpandStarConfirmCommand = 'varia.sqlQuickFix.expandStarConfirm'
+export const quickFixExpandStarAdvisoryCommand = 'varia.sqlQuickFix.expandStarAdvisory'
+export const quickFixQualifyColumnsCommand = 'varia.sqlQuickFix.qualifyColumns'
+export const quickFixNormalizeAsCommand = 'varia.sqlQuickFix.normalizeAs'
+export const quickFixFormatStatementCommand = 'varia.sqlQuickFix.formatStatement'
+
+type QuickFixApi = Partial<Pick<VariaApi, 'languageLookup' | 'languageCancel' | 'resolveStatement' | 'formatSql'>>
+
+interface QuickFixMonacoEditorApi {
+  readonly getEditors?: typeof Monaco.editor.getEditors
+  readonly getModels?: typeof Monaco.editor.getModels
+  readonly registerCommand?: typeof Monaco.editor.registerCommand
+  readonly EditorOption?: { readonly readOnly?: number }
+}
+
+export interface QuickFixMonaco {
+  readonly languages?: Partial<Pick<typeof Monaco.languages, 'registerCodeActionProvider'>>
+  readonly editor: QuickFixMonacoEditorApi
+}
+
+export interface SqlQuickFixDeps {
+  readonly monaco: QuickFixMonaco
+  readonly api: QuickFixApi
+  readonly documents: Pick<DocumentService, 'get' | 'getModel'> & Partial<Pick<DocumentService, 'languageContext' | 'ownsModel'>>
+  readonly connections: Pick<ConnectionService, 'get' | 'isLive' | 'subscribe'>
+  readonly indexState?: IndexStateStore
+  readonly notify?: (toast: ToastInput) => void
+  readonly refreshIntelliSense?: (documentId: string) => Promise<unknown>
+  readonly confirmOverCap?: (info: { readonly label: string; readonly columnCount: number; readonly maxColumns: number }) => Promise<boolean>
+  readonly rulerColumn?: () => number
+  readonly maxExpandColumns?: number
+}
+
+interface ModelTargetContext {
+  readonly dialect: ExpandStarDialect
+  readonly documentId?: string
+  readonly connectionId?: string
+  readonly connectionKey?: string
+  readonly defaults: ExpandStarDefaults
+  readonly indexState: ExpandStarIndexState
+}
+
+interface PlainRange {
+  readonly startLineNumber: number
+  readonly startColumn: number
+  readonly endLineNumber: number
+  readonly endColumn: number
+}
+
+interface ExpandStarConfirmArgs {
+  readonly uri: string
+  readonly version: number
+  readonly range: PlainRange
+  readonly replacement: string
+  readonly label: string
+  readonly columnCount: number
+  readonly maxColumns: number
+}
+
+interface ExpandStarAdvisoryArgs {
+  readonly message: string
+  readonly documentId?: string
+  readonly canRefresh: boolean
+}
+
+interface FormatFixArgs {
+  readonly uri: string
+  readonly version: number
+  readonly range: PlainRange
+}
+
+interface FormatStatementArgs {
+  readonly uri: string
+  readonly version: number
+  readonly line: number
+  readonly column: number
+}
+
+const lookupInFlightCap = 4
+
+/** Style overrides that normalize only `AS` aliases while leaving other normalization rules untouched. */
+const normalizeAsOverrides: SqlFormatStyleOverrides = {
+  tableAliasAs: 'always',
+  colAliasAs: 'always',
+  joinInner: 'preserve',
+  joinOuter: 'preserve',
+  explicitAsc: 'preserve',
+  semicolons: 'preserve',
+  inequalityOp: 'preserve',
+  sqlBrackets: 'preserve',
+  colAliasStyle: 'preserve',
+  topParens: 'preserve',
+  nolockWith: 'preserve',
+  tsqlSynProc: 'preserve',
+  tsqlSynTran: 'preserve',
+  tsqlSynExec: 'preserve',
+  bqBackticks: 'preserve',
+  bqTrailingComma: 'preserve',
+  bqHashComments: 'preserve',
+  bqStringQuotes: 'preserve',
+  bqTypeAliases: 'preserve',
+  normCommentSpace: false,
+  commentStyle: 'preserve'
+}
+
+function toPlainRange(range: Monaco.IRange): PlainRange {
+  return {
+    startLineNumber: range.startLineNumber,
+    startColumn: range.startColumn,
+    endLineNumber: range.endLineNumber,
+    endColumn: range.endColumn
+  }
+}
+
+function isRangeNonEmpty(range: PlainRange): boolean {
+  return range.endLineNumber > range.startLineNumber
+    || (range.endLineNumber === range.startLineNumber && range.endColumn > range.startColumn)
+}
+
+function toFormatRange(range: PlainRange): FormatSqlRange {
+  return {
+    startLine: range.startLineNumber,
+    startColumn: range.startColumn,
+    endLine: range.endLineNumber,
+    endColumn: range.endColumn
+  }
+}
+
+function advisoryTitle(target: StarTarget, status: ExpandStarStatus): string {
+  const subject = target.qualifier ? target.label : 'SELECT *'
+  switch (status) {
+    case 'disconnected': return `Expand ${subject} (connect to expand)`
+    case 'indexStale': return `Expand ${subject} (index stale — refresh)`
+    default: return `Expand ${subject} (columns not indexed)`
+  }
+}
+
+/**
+ * Computes the minimal single-range Monaco text edit transforming `originalText` into `nextText`,
+ * keeping unchanged lines, bookmarks, and decorations outside the edited region intact.
+ */
+export function computeMinimalTextEdit(
+  model: Pick<Monaco.editor.ITextModel, 'getPositionAt'>,
+  originalText: string,
+  nextText: string
+): { readonly range: PlainRange; readonly text: string } | undefined {
+  if (originalText === nextText) return undefined
+  let prefix = 0
+  const minLen = Math.min(originalText.length, nextText.length)
+  while (prefix < minLen && originalText.charCodeAt(prefix) === nextText.charCodeAt(prefix)) prefix++
+  let origEnd = originalText.length
+  let nextEnd = nextText.length
+  while (origEnd > prefix && nextEnd > prefix && originalText.charCodeAt(origEnd - 1) === nextText.charCodeAt(nextEnd - 1)) {
+    origEnd--
+    nextEnd--
+  }
+  const start = model.getPositionAt(prefix)
+  const end = model.getPositionAt(origEnd)
+  return {
+    range: {
+      startLineNumber: start.lineNumber,
+      startColumn: start.column,
+      endLineNumber: end.lineNumber,
+      endColumn: end.column
+    },
+    text: nextText.slice(prefix, nextEnd)
+  }
+}
+
+export type ApplyEditOutcome = 'applied' | 'stale' | 'readonly' | 'disposed'
+
+/** Returns true when `model` is a read-only Peek model or currently shown in a read-only Monaco editor. */
+export function isModelReadOnly(monaco: QuickFixMonaco, model: Monaco.editor.ITextModel): boolean {
+  const peek = peekModelContext(model)
+  if (peek && !peek.editable) return true
+  const editors = monaco.editor.getEditors?.() ?? []
+  const readOnlyOpt = monaco.editor.EditorOption?.readOnly
+  for (const editor of editors) {
+    if (editor.getModel?.() !== model) continue
+    if (typeof readOnlyOpt === 'number' && typeof editor.getOption === 'function') {
+      if (editor.getOption(readOnlyOpt as never)) return true
+    } else if (typeof editor.getRawOptions === 'function' && editor.getRawOptions().readOnly) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Applies `edit` as a single undo stop after verifying the model is still alive, writable,
+ * and still at `expectedVersion` (preventing concurrent edits from being clobbered after an async RPC).
+ */
+export function applySingleUndoEdit(
+  monaco: QuickFixMonaco,
+  model: Monaco.editor.ITextModel,
+  expectedVersion: number,
+  edit: { readonly range: PlainRange; readonly text: string }
+): ApplyEditOutcome {
+  if (model.isDisposed()) return 'disposed'
+  if (isModelReadOnly(monaco, model)) return 'readonly'
+  if (model.getVersionId() !== expectedVersion) return 'stale'
+
+  const editors = monaco.editor.getEditors?.() ?? []
+  const activeEditor = editors.find(editor => editor.getModel?.() === model && (editor.hasTextFocus?.() || editor.hasWidgetFocus?.()))
+    ?? editors.find(editor => editor.getModel?.() === model)
+
+  if (activeEditor && typeof activeEditor.executeEdits === 'function') {
+    activeEditor.pushUndoStop?.()
+    activeEditor.executeEdits('varia.sqlQuickFix', [{ range: edit.range, text: edit.text, forceMoveMarkers: true }])
+    activeEditor.pushUndoStop?.()
+    return 'applied'
+  }
+
+  model.pushStackElement?.()
+  model.pushEditOperations([], [{ range: edit.range, text: edit.text, forceMoveMarkers: true }], () => null)
+  model.pushStackElement?.()
+  return 'applied'
+}
+
+/**
+ * Registers Monaco's Lightbulb Quick Fix `CodeActionProvider` for both SQL Server (`sql`) and
+ * BigQuery (`googlesql`) editors:
+ * 1. `Expand SELECT *` / `Expand t.*` (backed by Varia's cached `language.lookup` index via `expand-star.ts`)
+ * 2. `Qualify Unqualified Columns` (`language.formatSql` with `qualifyColumns: 'qualify'`)
+ * 3. `Normalize AS Aliases` (`language.formatSql` normalizing `tableAliasAs` & `colAliasAs`)
+ * 4. `Format Statement at Caret` (`language.resolveStatement` + range `language.formatSql` preserving base indent)
+ */
+export class SqlQuickFixService implements Disposable {
+  private readonly disposables: Disposable[] = []
+  private readonly lookupCaches = new Map<string, LookupCache>()
+  private readonly indexSignatures = new Map<string, string>()
+  private readonly knownModels = new Map<string, Monaco.editor.ITextModel>()
+  private lookupInFlight = 0
+  private disposed = false
+
+  constructor(private readonly deps: SqlQuickFixDeps) {
+    const provider: Monaco.languages.CodeActionProvider = {
+      provideCodeActions: (model, range, context, token) => this.provideCodeActions(model, range, context, token)
+    }
+    const metadata: Monaco.languages.CodeActionProviderMetadata = {
+      providedCodeActionKinds: ['quickfix']
+    }
+    if (deps.monaco.languages?.registerCodeActionProvider) {
+      this.disposables.push(
+        deps.monaco.languages.registerCodeActionProvider('sql', provider, metadata),
+        deps.monaco.languages.registerCodeActionProvider(googleSqlLanguageId, provider, metadata)
+      )
+    }
+
+    if (deps.monaco.editor.registerCommand) {
+      this.disposables.push(
+        deps.monaco.editor.registerCommand(quickFixExpandStarConfirmCommand, (_accessor: unknown, args?: unknown) => {
+          if (args && typeof args === 'object') void this.runExpandStarConfirm(args as ExpandStarConfirmArgs)
+        }),
+        deps.monaco.editor.registerCommand(quickFixExpandStarAdvisoryCommand, (_accessor: unknown, args?: unknown) => {
+          if (args && typeof args === 'object') this.runExpandStarAdvisory(args as ExpandStarAdvisoryArgs)
+        }),
+        deps.monaco.editor.registerCommand(quickFixQualifyColumnsCommand, (_accessor: unknown, args?: unknown) => {
+          if (args && typeof args === 'object') void this.runQualifyColumns(args as FormatFixArgs)
+        }),
+        deps.monaco.editor.registerCommand(quickFixNormalizeAsCommand, (_accessor: unknown, args?: unknown) => {
+          if (args && typeof args === 'object') void this.runNormalizeAs(args as FormatFixArgs)
+        }),
+        deps.monaco.editor.registerCommand(quickFixFormatStatementCommand, (_accessor: unknown, args?: unknown) => {
+          if (args && typeof args === 'object') void this.runFormatStatement(args as FormatStatementArgs)
+        })
+      )
+    }
+
+    this.disposables.push({ dispose: deps.connections.subscribe(() => this.pruneLookupCaches()) })
+    if (deps.indexState) {
+      this.syncIndexState()
+      this.disposables.push({ dispose: deps.indexState.subscribe(() => this.syncIndexState()) })
+    }
+  }
+
+  /** Clears cached `language.lookup` answers for `connectionId` when the backend invalidates or attaches tiers. */
+  clearConnectionCache(connectionId: string): void {
+    const prefix = `${connectionId}:`
+    for (const [key, cache] of this.lookupCaches) {
+      if (key.startsWith(prefix)) cache.clear()
+    }
+  }
+
+  /** Computes code actions for `model` at `range` (public for direct unit testing). */
+  async provideCodeActions(
+    model: Monaco.editor.ITextModel,
+    range: Monaco.IRange,
+    _context: Monaco.languages.CodeActionContext,
+    token: Monaco.CancellationToken
+  ): Promise<Monaco.languages.CodeActionList> {
+    const empty: Monaco.languages.CodeActionList = { actions: [], dispose: () => {} }
+    if (this.disposed || token.isCancellationRequested || model.isDisposed()) return empty
+    if (isModelReadOnly(this.deps.monaco, model)) return empty
+    if (model.getValueLength() > languageLimits.documentCharacters) return empty
+
+    const targetCtx = this.resolveModelContext(model)
+    if (!targetCtx) return empty
+
+    const version = model.getVersionId()
+    const text = model.getValue()
+    if (!text.trim()) return empty
+
+    this.trackModel(model)
+    const actions: Monaco.languages.CodeAction[] = []
+
+    // 1. Expand SELECT * / Expand t.*
+    const startOffset = model.getOffsetAt({ lineNumber: range.startLineNumber, column: range.startColumn })
+    const endOffset = model.getOffsetAt({ lineNumber: range.endLineNumber, column: range.endColumn })
+    const starTarget = findStarAtRange(text, targetCtx.dialect, startOffset, endOffset)
+    if (starTarget) {
+      const lookup = targetCtx.connectionId && targetCtx.connectionKey && this.deps.api.languageLookup
+        ? this.lookupFor(targetCtx.connectionId, targetCtx.connectionKey, token)
+        : undefined
+      const expanded = await expandStarTarget(starTarget, {
+        dialect: targetCtx.dialect,
+        defaults: targetCtx.defaults,
+        lookup,
+        indexState: targetCtx.indexState,
+        maxColumns: this.deps.maxExpandColumns ?? DEFAULT_EXPAND_STAR_CAP
+      })
+      if (this.disposed || token.isCancellationRequested || model.isDisposed() || model.getVersionId() !== version) {
+        return empty
+      }
+
+      const startPos = model.getPositionAt(starTarget.span.start)
+      const endPos = model.getPositionAt(starTarget.span.end)
+      const starRange: PlainRange = {
+        startLineNumber: startPos.lineNumber,
+        startColumn: startPos.column,
+        endLineNumber: endPos.lineNumber,
+        endColumn: endPos.column
+      }
+
+      if (expanded.status === 'ok' && expanded.replacement) {
+        const title = starTarget.qualifier ? `Expand ${starTarget.label}` : 'Expand SELECT *'
+        actions.push({
+          title,
+          kind: 'quickfix',
+          isPreferred: true,
+          edit: {
+            edits: [{
+              resource: model.uri,
+              textEdit: { range: starRange, text: expanded.replacement },
+              versionId: version
+            }]
+          }
+        })
+      } else if (expanded.status === 'capExceeded' && expanded.replacement) {
+        const label = starTarget.qualifier ? starTarget.label : 'SELECT *'
+        const title = `Expand ${label} (${expanded.columnCount} columns — confirm)`
+        const args: ExpandStarConfirmArgs = {
+          uri: model.uri.toString(),
+          version,
+          range: starRange,
+          replacement: expanded.replacement,
+          label,
+          columnCount: expanded.columnCount,
+          maxColumns: expanded.maxColumns
+        }
+        actions.push({
+          title,
+          kind: 'quickfix',
+          command: { id: quickFixExpandStarConfirmCommand, title, arguments: [args] }
+        })
+      } else if (
+        expanded.status === 'disconnected'
+        || expanded.status === 'indexStale'
+        || expanded.status === 'indexUnavailable'
+        || expanded.status === 'unresolvedSource'
+      ) {
+        const title = advisoryTitle(starTarget, expanded.status)
+        const args: ExpandStarAdvisoryArgs = {
+          message: expanded.message ?? 'Cannot expand SELECT * right now.',
+          documentId: targetCtx.documentId,
+          canRefresh: !!targetCtx.connectionId && expanded.status !== 'disconnected'
+        }
+        actions.push({
+          title,
+          kind: 'quickfix',
+          command: { id: quickFixExpandStarAdvisoryCommand, title, arguments: [args] }
+        })
+      }
+    }
+
+    const plainRange = toPlainRange(range)
+    const uri = model.uri.toString()
+
+    // 2. Qualify Unqualified Columns
+    if (this.deps.api.formatSql) {
+      const title = 'Qualify Unqualified Columns'
+      const args: FormatFixArgs = { uri, version, range: plainRange }
+      actions.push({
+        title,
+        kind: 'quickfix',
+        command: { id: quickFixQualifyColumnsCommand, title, arguments: [args] }
+      })
+
+      // 3. Normalize AS Aliases
+      const normalizeTitle = 'Normalize AS Aliases'
+      actions.push({
+        title: normalizeTitle,
+        kind: 'quickfix',
+        command: { id: quickFixNormalizeAsCommand, title: normalizeTitle, arguments: [args] }
+      })
+    }
+
+    // 4. Format Statement at Caret
+    if (this.deps.api.resolveStatement && this.deps.api.formatSql) {
+      const title = 'Format Statement at Caret'
+      const args: FormatStatementArgs = { uri, version, line: range.startLineNumber, column: range.startColumn }
+      actions.push({
+        title,
+        kind: 'quickfix',
+        command: { id: quickFixFormatStatementCommand, title, arguments: [args] }
+      })
+    }
+
+    return { actions, dispose: () => {} }
+  }
+
+  /** Executes the over-cap `Expand SELECT *` confirmation flow (public for direct unit testing). */
+  async runExpandStarConfirm(args: ExpandStarConfirmArgs): Promise<ApplyEditOutcome | 'cancelled'> {
+    if (this.disposed) return 'disposed'
+    const model = this.findModel(args.uri)
+    if (!model || model.isDisposed()) return 'disposed'
+    if (isModelReadOnly(this.deps.monaco, model)) return 'readonly'
+    if (model.getVersionId() !== args.version) {
+      this.notifyInfo('Skipped Expand SELECT * because the query changed.')
+      return 'stale'
+    }
+
+    if (this.deps.confirmOverCap) {
+      const approved = await this.deps.confirmOverCap({
+        label: args.label,
+        columnCount: args.columnCount,
+        maxColumns: args.maxColumns
+      }).catch(() => false)
+      if (!approved) return 'cancelled'
+      const outcome = applySingleUndoEdit(this.deps.monaco, model, args.version, { range: args.range, text: args.replacement })
+      if (outcome === 'stale') this.notifyInfo('Skipped Expand SELECT * because the query changed while confirming.')
+      return outcome
+    }
+
+    this.deps.notify?.({
+      severity: 'warning',
+      key: 'sqlQuickFix.expandStarCap',
+      message: `Expanding ${args.label} will insert ${args.columnCount} columns (above the ${args.maxColumns}-column limit).`,
+      actions: [{
+        label: `Expand all ${args.columnCount} columns`,
+        run: () => {
+          const current = this.findModel(args.uri)
+          if (!current) return
+          const outcome = applySingleUndoEdit(this.deps.monaco, current, args.version, { range: args.range, text: args.replacement })
+          if (outcome === 'stale') this.notifyInfo('Skipped Expand SELECT * because the query changed.')
+        }
+      }]
+    })
+    return 'cancelled'
+  }
+
+  /** Surfaces an advisory notification for disconnected / stale / unindexed `Expand SELECT *`. */
+  runExpandStarAdvisory(args: ExpandStarAdvisoryArgs): void {
+    if (this.disposed) return
+    const actions = args.canRefresh && args.documentId && this.deps.refreshIntelliSense
+      ? [{
+        label: 'Refresh IntelliSense',
+        run: () => { void this.deps.refreshIntelliSense?.(args.documentId!).catch(() => {}) }
+      }]
+      : undefined
+    this.deps.notify?.({
+      severity: 'info',
+      key: 'sqlQuickFix.expandStarAdvisory',
+      message: args.message,
+      ...actions ? { actions } : {}
+    })
+  }
+
+  /** Runs `Qualify Unqualified Columns` via `language.formatSql` (public for direct unit testing). */
+  async runQualifyColumns(args: FormatFixArgs): Promise<ApplyEditOutcome | 'unchanged' | 'error'> {
+    if (this.disposed || !this.deps.api.formatSql) return 'error'
+    const model = this.findModel(args.uri)
+    if (!model || model.isDisposed()) return 'disposed'
+    if (isModelReadOnly(this.deps.monaco, model)) return 'readonly'
+    if (model.getVersionId() !== args.version) return 'stale'
+
+    const targetCtx = this.resolveModelContext(model)
+    if (!targetCtx) return 'error'
+
+    const sql = model.getValue()
+    const formatRange = await this.resolveTargetFormatRange(sql, targetCtx, args.range)
+    if (this.disposed || model.isDisposed()) return 'disposed'
+    if (model.getVersionId() !== args.version) {
+      this.notifyInfo('Skipped Qualify Unqualified Columns because the query changed.')
+      return 'stale'
+    }
+
+    const editorOpts = this.editorIndentOptions(model)
+    const response = await this.deps.api.formatSql({
+      sql,
+      dialect: targetCtx.dialect,
+      ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
+      ...formatRange ? { range: formatRange } : {},
+      enabledClasses: { layout: true, casing: false, normalize: false, rewrite: true },
+      options: { qualifyColumns: 'qualify', qualifySingleTableExempt: false },
+      ...editorOpts
+    }).catch(() => undefined)
+
+    if (this.disposed || model.isDisposed()) return 'disposed'
+    if (model.getVersionId() !== args.version) {
+      this.notifyInfo('Skipped Qualify Unqualified Columns because the query changed.')
+      return 'stale'
+    }
+    if (!response || !response.ok) {
+      this.notifyWarning(response && !response.ok ? response.error : 'Could not qualify columns.')
+      return 'error'
+    }
+    if (response.value.aborted) {
+      this.notifyWarning(response.value.abortReason || 'Could not qualify columns.')
+      return 'error'
+    }
+    if (!response.value.changed) {
+      const needsMetadata = response.value.report.inactiveRules.some(r => r.rule === 'qualifyColumns' && r.reason === 'requiresMetadata')
+      this.notifyInfo(needsMetadata
+        ? 'Qualify Unqualified Columns requires a connected server with an indexed catalog.'
+        : 'No unqualified columns to qualify.')
+      return 'unchanged'
+    }
+
+    const edit = computeMinimalTextEdit(model, sql, response.value.formattedSql)
+    if (!edit) return 'unchanged'
+    return applySingleUndoEdit(this.deps.monaco, model, args.version, edit)
+  }
+
+  /** Runs `Normalize AS Aliases` via `language.formatSql` (public for direct unit testing). */
+  async runNormalizeAs(args: FormatFixArgs): Promise<ApplyEditOutcome | 'unchanged' | 'error'> {
+    if (this.disposed || !this.deps.api.formatSql) return 'error'
+    const model = this.findModel(args.uri)
+    if (!model || model.isDisposed()) return 'disposed'
+    if (isModelReadOnly(this.deps.monaco, model)) return 'readonly'
+    if (model.getVersionId() !== args.version) return 'stale'
+
+    const targetCtx = this.resolveModelContext(model)
+    if (!targetCtx) return 'error'
+
+    const sql = model.getValue()
+    const formatRange = await this.resolveTargetFormatRange(sql, targetCtx, args.range)
+    if (this.disposed || model.isDisposed()) return 'disposed'
+    if (model.getVersionId() !== args.version) {
+      this.notifyInfo('Skipped Normalize AS Aliases because the query changed.')
+      return 'stale'
+    }
+
+    const editorOpts = this.editorIndentOptions(model)
+    const response = await this.deps.api.formatSql({
+      sql,
+      dialect: targetCtx.dialect,
+      ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
+      ...formatRange ? { range: formatRange } : {},
+      enabledClasses: { layout: true, casing: false, normalize: true, rewrite: false },
+      options: normalizeAsOverrides,
+      ...editorOpts
+    }).catch(() => undefined)
+
+    if (this.disposed || model.isDisposed()) return 'disposed'
+    if (model.getVersionId() !== args.version) {
+      this.notifyInfo('Skipped Normalize AS Aliases because the query changed.')
+      return 'stale'
+    }
+    if (!response || !response.ok) {
+      this.notifyWarning(response && !response.ok ? response.error : 'Could not normalize AS aliases.')
+      return 'error'
+    }
+    if (response.value.aborted) {
+      this.notifyWarning(response.value.abortReason || 'Could not normalize AS aliases.')
+      return 'error'
+    }
+    if (!response.value.changed) {
+      this.notifyInfo('AS aliases are already normalized.')
+      return 'unchanged'
+    }
+
+    const edit = computeMinimalTextEdit(model, sql, response.value.formattedSql)
+    if (!edit) return 'unchanged'
+    return applySingleUndoEdit(this.deps.monaco, model, args.version, edit)
+  }
+
+  /** Runs `Format Statement at Caret` via `language.resolveStatement` + range `language.formatSql` (preserving base indent). */
+  async runFormatStatement(args: FormatStatementArgs): Promise<ApplyEditOutcome | 'unchanged' | 'error'> {
+    if (this.disposed || !this.deps.api.resolveStatement || !this.deps.api.formatSql) return 'error'
+    const model = this.findModel(args.uri)
+    if (!model || model.isDisposed()) return 'disposed'
+    if (isModelReadOnly(this.deps.monaco, model)) return 'readonly'
+    if (model.getVersionId() !== args.version) return 'stale'
+
+    const targetCtx = this.resolveModelContext(model)
+    if (!targetCtx) return 'error'
+
+    const sql = model.getValue()
+    const resolved = await this.deps.api.resolveStatement({
+      sql,
+      line: args.line,
+      column: args.column,
+      dialect: targetCtx.dialect,
+      ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
+      includeBatchSetPreamble: false
+    }).catch(() => undefined)
+
+    if (this.disposed || model.isDisposed()) return 'disposed'
+    if (model.getVersionId() !== args.version) {
+      this.notifyInfo('Skipped Format Statement at Caret because the query changed.')
+      return 'stale'
+    }
+    if (!resolved || !resolved.ok) {
+      this.notifyWarning(resolved && !resolved.ok ? resolved.error : 'Could not resolve the statement at caret.')
+      return 'error'
+    }
+    if (!resolved.value.found || !resolved.value.primaryRange) {
+      this.notifyInfo(resolved.value.notes.join(' ') || 'No SQL statement found at caret to format.')
+      return 'unchanged'
+    }
+
+    const range: FormatSqlRange = {
+      startLine: resolved.value.primaryRange.startLine,
+      startColumn: resolved.value.primaryRange.startColumn,
+      endLine: resolved.value.primaryRange.endLine,
+      endColumn: resolved.value.primaryRange.endColumn
+    }
+    const editorOpts = this.editorIndentOptions(model)
+    const formatted = await this.deps.api.formatSql({
+      sql,
+      dialect: targetCtx.dialect,
+      ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
+      range,
+      ...editorOpts
+    }).catch(() => undefined)
+
+    if (this.disposed || model.isDisposed()) return 'disposed'
+    if (model.getVersionId() !== args.version) {
+      this.notifyInfo('Skipped Format Statement at Caret because the query changed.')
+      return 'stale'
+    }
+    if (!formatted || !formatted.ok) {
+      this.notifyWarning(formatted && !formatted.ok ? formatted.error : 'Could not format the statement at caret.')
+      return 'error'
+    }
+    if (formatted.value.aborted) {
+      this.notifyWarning(formatted.value.abortReason || 'Could not format the statement at caret.')
+      return 'error'
+    }
+    if (!formatted.value.changed) {
+      this.notifyInfo('Statement at caret is already formatted.')
+      return 'unchanged'
+    }
+
+    const edit = computeMinimalTextEdit(model, sql, formatted.value.formattedSql)
+    if (!edit) return 'unchanged'
+    return applySingleUndoEdit(this.deps.monaco, model, args.version, edit)
+  }
+
+  private async resolveTargetFormatRange(
+    sql: string,
+    targetCtx: ModelTargetContext,
+    selection: PlainRange
+  ): Promise<FormatSqlRange | undefined> {
+    if (isRangeNonEmpty(selection)) return toFormatRange(selection)
+    if (!this.deps.api.resolveStatement) return undefined
+    const resolved = await this.deps.api.resolveStatement({
+      sql,
+      line: selection.startLineNumber,
+      column: selection.startColumn,
+      dialect: targetCtx.dialect,
+      ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
+      includeBatchSetPreamble: false
+    }).catch(() => undefined)
+    if (!resolved?.ok || !resolved.value.found || !resolved.value.primaryRange) return undefined
+    const r = resolved.value.primaryRange
+    return { startLine: r.startLine, startColumn: r.startColumn, endLine: r.endLine, endColumn: r.endColumn }
+  }
+
+  private editorIndentOptions(model: Monaco.editor.ITextModel): {
+    readonly editorIndentSize?: number
+    readonly editorInsertSpaces?: boolean
+    readonly editorRulerColumn?: number
+  } {
+    const modelOpts = typeof model.getOptions === 'function' ? model.getOptions() : undefined
+    const indentSize = modelOpts?.indentSize
+    const insertSpaces = modelOpts?.insertSpaces
+    const ruler = this.deps.rulerColumn?.()
+    return {
+      ...typeof indentSize === 'number' && indentSize >= 1 && indentSize <= 8 ? { editorIndentSize: indentSize } : {},
+      ...typeof insertSpaces === 'boolean' ? { editorInsertSpaces: insertSpaces } : {},
+      ...typeof ruler === 'number' && ruler >= 40 && ruler <= 240 ? { editorRulerColumn: ruler } : {}
+    }
+  }
+
+  private resolveModelContext(model: Monaco.editor.ITextModel): ModelTargetContext | undefined {
+    const langId = model.getLanguageId()
+    if (langId !== 'sql' && langId !== googleSqlLanguageId) return undefined
+
+    const langCtx = this.deps.documents.languageContext?.(model, id => this.deps.connections.isLive(id))
+    if (langCtx?.suspended) return undefined
+
+    const documentId = langCtx?.documentId
+    const doc = documentId ? this.deps.documents.get(documentId) : undefined
+    const dialect: ExpandStarDialect = langId === googleSqlLanguageId
+      || langCtx?.provider === 'bigquery'
+      || (doc && isQueryDocument(doc) && documentProvider(doc) === 'bigquery')
+      ? 'bigquery'
+      : 'sqlserver'
+
+    const rawConnectionId = langCtx?.connectionId ?? (doc && isQueryDocument(doc) && !doc.multiMode ? doc.connectionId : undefined)
+    const connection = rawConnectionId ? this.deps.connections.get(rawConnectionId) : undefined
+    const live = connection && isLiveConnection(connection) ? connection : undefined
+    const rawDatabase = langCtx?.database ?? (doc && isQueryDocument(doc) ? doc.database : undefined)
+
+    const defaults: ExpandStarDefaults = dialect === 'bigquery'
+      ? {
+        ...live?.server ? { project: live.server } : {},
+        ...rawDatabase && /^\w{1,1024}$/.test(rawDatabase) ? { dataset: rawDatabase } : {}
+      }
+      : {
+        ...rawDatabase ? { database: rawDatabase } : {}
+      }
+
+    const indexState = this.indexStateFor(live?.id)
+    return {
+      dialect,
+      documentId,
+      connectionId: live?.id,
+      connectionKey: live ? `${live.id}:${live.generation}` : undefined,
+      defaults,
+      indexState
+    }
+  }
+
+  private indexStateFor(connectionId: string | undefined): ExpandStarIndexState {
+    if (!connectionId) return 'disconnected'
+    const entry = this.deps.indexState?.getSnapshot().indexes[connectionId]
+    if (!entry) return 'ready'
+    const status = entry.status
+    if (!status) return entry.requestId ? 'building' : 'ready'
+    if (status.state === 'none') return 'none'
+    if (status.state === 'building') return 'building'
+    if (status.stale && status.stale > 0) return 'stale'
+    return 'ready'
+  }
+
+  private lookupFor(connectionId: string, connectionKey: string, token: Monaco.CancellationToken): IndexLookup {
+    let cache = this.lookupCaches.get(connectionKey)
+    if (!cache) {
+      cache = new LookupCache((requests, _caller, options) => this.askLookup(connectionId, requests, options))
+      this.lookupCaches.set(connectionKey, cache)
+    }
+    return requests => cache.lookup(requests, undefined, { wait: true, token })
+  }
+
+  private async askLookup(connectionId: string, requests: LanguageLookupPath[], options?: LookupAskOptions) {
+    if (this.disposed || !this.deps.api.languageLookup) return undefined
+    if (options?.token?.isCancellationRequested || this.lookupInFlight >= lookupInFlightCap) return undefined
+    const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : undefined
+    this.lookupInFlight++
+    let released = false
+    let cancelled = false
+    let cancelSub: { dispose(): void } | undefined
+    const release = () => {
+      if (released) return
+      released = true
+      this.lookupInFlight = Math.max(0, this.lookupInFlight - 1)
+    }
+    try {
+      const call = this.deps.api.languageLookup({
+        connectionId,
+        requests,
+        wait: true,
+        ...requestId ? { requestId } : {}
+      })
+      const result = options?.token
+        ? await new Promise<Awaited<typeof call> | undefined>((resolve, reject) => {
+          let settled = false
+          const onCancel = () => {
+            if (settled) return
+            settled = true
+            cancelled = true
+            cancelSub?.dispose()
+            release()
+            if (requestId) void this.deps.api.languageCancel?.([requestId]).catch(() => {})
+            resolve(undefined)
+          }
+          cancelSub = options.token!.onCancellationRequested(onCancel)
+          if (options.token!.isCancellationRequested) {
+            onCancel()
+            void call.catch(() => {})
+            return
+          }
+          void call.then(
+            value => { if (!settled) { settled = true; cancelSub?.dispose(); resolve(value) } },
+            error => { if (!settled) { settled = true; cancelSub?.dispose(); reject(error) } }
+          )
+        })
+        : await call
+      if (this.disposed || cancelled || options?.token?.isCancellationRequested || !result) return undefined
+      return result.ok ? result.value : undefined
+    } catch {
+      return undefined
+    } finally {
+      cancelSub?.dispose()
+      release()
+    }
+  }
+
+  private trackModel(model: Monaco.editor.ITextModel): void {
+    const uri = model.uri.toString()
+    if (this.knownModels.get(uri) === model) return
+    this.knownModels.set(uri, model)
+    if (typeof model.onWillDispose === 'function') {
+      const sub = model.onWillDispose(() => {
+        if (this.knownModels.get(uri) === model) this.knownModels.delete(uri)
+        sub.dispose()
+      })
+      this.disposables.push(sub)
+    }
+  }
+
+  private findModel(uri: string): Monaco.editor.ITextModel | undefined {
+    const models = this.deps.monaco.editor.getModels?.()
+    if (models) {
+      const found = models.find(model => model.uri.toString() === uri)
+      if (found) return found
+    }
+    const editors = this.deps.monaco.editor.getEditors?.()
+    if (editors) {
+      for (const editor of editors) {
+        const model = editor.getModel?.()
+        if (model && model.uri.toString() === uri) return model
+      }
+    }
+    return this.knownModels.get(uri)
+  }
+
+  private syncIndexState(): void {
+    if (this.disposed || !this.deps.indexState) return
+    const entries = this.deps.indexState.getSnapshot().indexes
+    const seen = new Set<string>()
+    for (const [connectionId, entry] of Object.entries(entries)) {
+      if (!entry) continue
+      seen.add(connectionId)
+      const sig = `${entry.requestId ?? ''}|${entry.status?.state ?? ''}|${entry.status?.builtAt ?? ''}|${entry.status?.objects ?? ''}|${entry.status?.stale ?? ''}|${entry.error ?? ''}`
+      if (this.indexSignatures.get(connectionId) !== sig) {
+        this.indexSignatures.set(connectionId, sig)
+        this.clearConnectionCache(connectionId)
+      }
+    }
+    for (const connectionId of [...this.indexSignatures.keys()]) {
+      if (!seen.has(connectionId)) {
+        this.indexSignatures.delete(connectionId)
+        this.clearConnectionCache(connectionId)
+      }
+    }
+  }
+
+  private pruneLookupCaches(): void {
+    for (const key of [...this.lookupCaches.keys()]) {
+      const sep = key.indexOf(':')
+      const connectionId = sep >= 0 ? key.slice(0, sep) : key
+      const conn = this.deps.connections.get(connectionId)
+      if (!conn || !isLiveConnection(conn) || `${conn.id}:${conn.generation}` !== key) {
+        this.lookupCaches.delete(key)
+      }
+    }
+  }
+
+  private notifyInfo(message: string): void {
+    this.deps.notify?.({ severity: 'info', key: 'sqlQuickFix.info', message })
+  }
+
+  private notifyWarning(message: string): void {
+    this.deps.notify?.({ severity: 'warning', key: 'sqlQuickFix.warning', message })
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    for (const d of this.disposables) d.dispose()
+    this.disposables.length = 0
+    this.lookupCaches.clear()
+    this.indexSignatures.clear()
+    this.knownModels.clear()
+  }
+}

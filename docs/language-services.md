@@ -246,6 +246,30 @@ GoogleSQL's own tokens: `#` and `--` comments, backtick names, and raw, bytes an
 
 Nothing to change shows a short status-bar message. A query longer than 1,000,000 characters is not changed.
 
+### Lightbulb Quick Fixes
+
+Editable SQL Server (`sql`) and BigQuery (`googlesql`) query editors surface a Monaco lightbulb menu (**Ctrl+.** / **⌘.**
+on macOS, or click the margin lightbulb) backed by `src/renderer/src/editor/sql-quick-fixes.ts` and the shared
+`src/shared/completion/expand-star.ts` helper. **Ctrl+Shift+R** (**⇧⌘R**) stays owned by **Refresh Local Cache**.
+
+- **`Expand SELECT *` / `Expand t.*`:** Detects `SELECT *`, `SELECT t.*`, `SELECT schema.table.*`, and
+  `SELECT project.dataset.table.*` (ignoring comments, strings, multiplication, and `COUNT(*)`), then expands columns in
+  ordinal order directly from the cached `language.lookup` Search Objects index (zero extra database round-trips) plus
+  script-local `WITH` CTEs and derived tables. Multi-table joins prefix columns with aliases or disambiguated table
+  names; BigQuery `* EXCEPT (...)` exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place;
+  nested `STRUCT` fields and pseudo-columns are excluded; identifiers are quoted per dialect (`[col]` on SQL Server,
+  `` `col` `` on BigQuery when reserved or special). Expansions above 200 columns prompt for confirmation before editing,
+  and disconnected, missing, or stale indexes surface an advisory action with one-click **Refresh IntelliSense**.
+- **`Qualify Unqualified Columns`:** Invokes `language.formatSql` with `qualifyColumns: 'qualify'` on the active
+  selection or enclosing statement using cached catalog metadata.
+- **`Normalize AS Aliases`:** Invokes `language.formatSql` normalizing table and column `AS` aliases (`tableAliasAs` and
+  `colAliasAs`).
+- **`Format Statement at Caret`:** Resolves the enclosing statement via `language.resolveStatement` and range-formats it
+  with `language.formatSql`, preserving base indentation outside top-level blocks.
+
+Every Quick Fix checks read-only state and model version before applying a single undo-stop edit so typing while an async
+request runs never clobbers edits.
+
 ### Error checking
 
 Runs in-process after a 500 ms editing pause without executing the query (`TsqlDiagnosticService`, backed by `ScriptDom`

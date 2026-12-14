@@ -673,6 +673,7 @@ export const editorHover = (scope, contents) => scope.locator('.monaco-hover').f
 export const editorDiagnosticMarks = (scope, severity = 'error') => editorSurface(scope).locator(severity === 'warning' ? '.squiggly-warning' : '.squiggly-error')
 export const sqlQueryIssues = page => page.getByRole('status', { name: 'SQL query issues', exact: true })
 export const suggestionWidget = scope => scope.locator('[widgetid="editor.widget.suggestWidget"]:visible')
+export const quickFixMenu = scope => scope.locator('.action-widget:not(.action-list-submenu-panel)')
 export const suggestionItems = scope => scope.getByRole('listbox', { name: 'Suggest', exact: true }).getByRole(process.platform === 'win32' ? 'listitem' : 'option')
 /** Monaco uses listitem on Windows and option elsewhere for its Suggest entries. */
 export const suggestionOption = (scope, label) => {
