@@ -363,8 +363,9 @@ describe('Job Activity Monitor', () => {
     }))
     handle().tables.set('agent.jobs.list:0', { descriptor: { rowsAvailable: 5 }, handle: { getWindow } } as never)
     const list = (seq: number, resorted: boolean) => handle().deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [
-      { probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, ...resorted ? { resorted: true } : {} }
+      { probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, tables: [{ table: 0, descriptor: {} as never, revision: seq }], ...resorted ? { resorted: true } : {} }
     ] })
+    handle().deliver({ type: 'live.tick', seq: 0, sampledAt: 0, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000 }] })
     list(1, true)
     expect(getWindow).not.toHaveBeenCalled()
     list(2, false)

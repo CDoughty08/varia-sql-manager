@@ -176,7 +176,8 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
       // Agent usable again: the service-only view has done its work.
       if (waiting) { if (agentAvailability(this.services.get(connectionId)) === 'running') queueMicrotask(() => this.follow(connectionId)); return }
       const watched = tick.samples.find(sample => sample.probe === agentWatchedProbe)
-      const error = tick.errors?.find(item => item.probe === agentWatchedProbe)
+      // A failed poll has no new idle observation. Keep the watch through a transient timeout.
+      const error = tick.errors?.find(item => item.probe === agentWatchedProbe && item.terminal)
       if (!watched && !service && !error) return
       const availability = agentAvailability(this.services.get(connectionId))
       // Until the service probe has read Agent's state, a watched sample alone decides (Agent is usable when it reads).

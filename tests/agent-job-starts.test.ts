@@ -299,15 +299,15 @@ describe('Agent start receipts', () => {
     expect(send).toHaveBeenCalledTimes(2)
   })
 
-  it.each([true, false])('moves error-only live ticks to review (terminal = %s)', async terminal => {
+  it.each([true, false])('moves only terminal probe errors to review (terminal = %s)', async terminal => {
     const { starts, send, live, action } = setup()
     await starts.start(request())
     for (let seq = 1; seq <= (terminal ? 1 : 4); seq++) live.handles.at(-1)!.deliver({
-      type: 'live.tick', seq, sampledAt: seq, samples: [], errors: [{ probe: 'agent.jobs.watched', terminal, message: 'Gone', code: 'PERMISSION_DENIED', retryInMs: 0 }]
+      type: 'live.tick', seq, sampledAt: seq, samples: [], errors: [{ probe: 'agent.jobs.watched', terminal, message: 'Gone', code: terminal ? 'PERMISSION_DENIED' : 'TIMEOUT', retryInMs: 0 }]
     })
     await starts.start(request())
     expect(send).toHaveBeenCalledTimes(1)
-    expect(action().label).toBe('Check activity')
+    expect(action().label).toBe(terminal ? 'Check activity' : 'View activity')
   })
 
   it.each(['paused', 'dormant'] as const)('resumes a hidden %s watch and records its end', async state => {

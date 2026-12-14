@@ -14,6 +14,7 @@ import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { isTransientResultError, type LiveHandle, type LiveOwner, type LiveService, type LiveTable } from '../live/LiveService'
+import { freshStartEvidence } from './AgentJobStarts'
 
 const historySpec = liveProbes[agentHistoryProbe]
 const columnsOf = (table: number) => Object.fromEntries(historySpec.tables![table].columns.map((column, index) => [column.id, index])) as Record<string, number>
@@ -111,7 +112,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const handle = live.open({ connectionId, source: agentHistorySource, args: jobHistoryArgs(job), probes: [{ probe: agentHistoryProbe, intervalMs: historySpec.intervalMs.default }] }, owner)
     const ticks = handle.onTick(({ tick }) => {
       const sample = tick.samples.find(item => item.probe === agentHistoryProbe)
-      if (sample) void this.read(id, !sample.resorted).catch(onUnexpectedError)
+      if (sample) void this.read(id, freshStartEvidence(tick, sample)).catch(onUnexpectedError)
     })
     this.views.set(id, { jobId: job, handle, stop: () => { ended = true; ticks.dispose(); handle.dispose() } })
   }
@@ -252,7 +253,11 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const handle = this.views.get(id)?.handle
     if (!handle) return
     const connectionId = this.options.connectionOf(id)
-    const completed = fresh && connectionId && this.options.completions?.(connectionId)
+    // Failed hides a running occurrence. Never qualify a prior failure from that list, even across an args change.
+    const args = handle.argsState?.(agentHistoryProbe)
+    const unfiltered = () => !this.get(id)?.failedOnly && !this.settling.has(id)
+    const completed = fresh && connectionId && unfiltered() && (!args || args.seq === args.appliedSeq)
+      && this.options.completions?.(connectionId)
     const read = (this.reads.get(id) ?? 0) + 1
     this.reads.set(id, read)
     const [runTable, stepTable, usualTable] = [handle.table(agentHistoryProbe, 0), handle.table(agentHistoryProbe, 1), handle.table(agentHistoryProbe, 3)]
@@ -267,9 +272,11 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       return
     }
     const state = this.get(id)
-    if (this.reads.get(id) !== read || !state || this.disposed) return
+    if (this.reads.get(id) !== read || this.views.get(id)?.handle !== handle || !state || this.disposed) return
     const runs = runCells.rows.map(cell => runOf(cell)).filter((run): run is JobHistoryRun => !!run)
-    if (completed) {
+    if (completed && unfiltered() && connectionId === this.options.connectionOf(id)
+      && handle.argsState?.(agentHistoryProbe)?.seq === args?.seq
+      && !runCells.incomplete && runs.length === runCells.rows.length) {
       const active = runs.some(run => run.key.job === state.jobId && runIsInProgress(run))
       const latest = runs.find(run => run.key.job === state.jobId)
       // A retry, an orphaned step and history while Agent XPs are off cannot prove completion.
@@ -342,13 +349,15 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
 
 const fresh = (jobId: string): JobHistoryState => ({ jobId, failedOnly: false, runs: [], more: false, spark: [], loaded: false, pinned: false, steps: [] })
 /** The first `limit` rows of a table as cell texts, with how many it has. */
-async function cells(table: LiveTable | undefined, index: number, limit: number): Promise<{ readonly rows: readonly ((column: string) => string)[]; readonly total: number }> {
+async function cells(table: LiveTable | undefined, index: number, limit: number): Promise<{ readonly rows: readonly ((column: string) => string)[]; readonly total: number; readonly incomplete?: boolean }> {
   if (!table) return { rows: [], total: 0 }
   const total = table.descriptor.rowsAvailable, count = Math.min(total, limit)
   const columns = historySpec.tables![index].columns.length
   const names = index === 0 ? runColumns : index === 1 ? stepColumns : usualColumns
-  const window = count ? await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false }) : { count: 0, text: [] as string[] }
-  return { total, rows: Array.from({ length: window.count }, (_, row) => (column: string) => window.text[row * columns + names[column]] ?? '') }
+  if (!count) return { total, rows: [] }
+  const window = await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false })
+  const incomplete = window.count !== count || window.text.length !== count * columns || window.flags?.some(flag => (flag & ~1) !== 0)
+  return { total, incomplete, rows: Array.from({ length: window.count }, (_, row) => (column: string) => window.text[row * columns + names[column]] ?? '') }
 }
 // The live tables give success no tone (src/shared/live/catalog.ts liveTones), so a Succeeded run or step gets it here, for its glyph and pill.
 const succeededLabel = runStatuses.find(status => status.code === 1)!.label

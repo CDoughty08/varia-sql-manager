@@ -34,7 +34,7 @@ import type { CustomDocumentProvider, DocumentService } from '../services/docume
 import type { EditorGroupService } from '../services/editor-groups'
 import type { PaneService } from '../services/panes'
 import { bulkLine, endBulk, jobActivityText, type BulkLineState, type BulkOwner } from './JobActivityService'
-import { agentBinding, noStarts, type AgentJobStarts, type StartResult } from './AgentJobStarts'
+import { agentBinding, freshStartEvidence, noStarts, type AgentJobStarts, type StartResult } from './AgentJobStarts'
 import type { SuspendSnapshotService } from './SuspendSnapshotService'
 
 const listColumns = liveProbes[agentJobsProbe].tables![0]!.columns
@@ -956,7 +956,7 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
         let listSampled = false
         let fresh = false
         for (const sample of tick.samples) {
-          if (sample.probe === agentJobsProbe) { listSampled = true; fresh = !sample.resorted }
+          if (sample.probe === agentJobsProbe) { listSampled = true; fresh = freshStartEvidence(tick, sample) }
           if (sample.probe === agentServiceProbe && sample.status) {
             const val = (id: string) => {
               const entry = sample.status!.find(item => item.id === id)

@@ -3,6 +3,7 @@ import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { ActionExecuteResult, StartJobRequest } from '../../../shared/actions/schema'
 import { fleetLimits } from '../../../shared/agent/fleet'
 import { stampMinus } from '../../../shared/agent/jobs'
+import type { LiveTick } from '../../../shared/live/schema'
 import { SnapshotStore } from '../core/store'
 import type { NotificationService } from '../core/notifications'
 import type { ExternalStore } from '../core/types'
@@ -12,6 +13,12 @@ import type { WorkspaceService } from '../services/workspace'
 import { stampOf, type AgentJobStatusService } from './AgentJobStatusService'
 
 type Connections = ExternalStore<readonly LiveConnection[]>
+/** A metrics-only tick, a resort or a table error can leave the previous job list or history readable. */
+export function freshStartEvidence(tick: LiveTick, sample: LiveTick['samples'][number]): boolean {
+  return !sample.resorted && sample.tables?.some(table => table.table === 0) === true
+    && !tick.errors?.some(error => error.probe === sample.probe && (!error.tables || error.tables.includes(0)))
+}
+
 type Result = ApiResult<ActionExecuteResult>
 interface Job {
   readonly connectionId: string

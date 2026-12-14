@@ -39,7 +39,7 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { EditorGroupService } from '../services/editor-groups'
 import type { PaneService } from '../services/panes'
-import { agentBinding, noStarts, startResult, type AgentJobStarts, type StartBatch, type StartResult } from './AgentJobStarts'
+import { agentBinding, freshStartEvidence, noStarts, startResult, type AgentJobStarts, type StartBatch, type StartResult } from './AgentJobStarts'
 
 /** The list's stored columns the service reads back from a selected row (catalogue order, src/shared/live/catalog.ts). */
 const columnIndex = Object.fromEntries(liveProbes[agentJobsProbe].tables![0].columns.map((column, index) => [column.id, index])) as Record<string, number>
@@ -364,7 +364,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
           const nextSeq = (this.listSampleSeq.get(state.id) ?? 0) + 1
           this.listSampleSeq.set(state.id, nextSeq)
           const currentState = this.get(state.id)
-          if (!sample.resorted && currentState?.connectionId) {
+          if (currentState?.connectionId && freshStartEvidence(tick, sample)) {
             const completed = this.options.starts?.completions(currentState.connectionId)
             if (completed) void this.matchCompletions(state.id, handle, completed)
           }
