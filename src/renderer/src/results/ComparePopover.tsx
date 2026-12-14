@@ -163,7 +163,8 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
   const dismiss = () => {
     if (compare.getSnapshot().pinPicker !== picker) return
     const element = home.current
-    const trigger = element ? anchorOf(element, picker.anchor, tabId, picker.entryKey, '.results-pin-baseline').button : undefined
+    const trigger = element && workbench.output.onScreen(tabId, 'results')
+      ? anchorOf(element, picker.anchor, tabId, picker.entryKey, '.results-pin-baseline').button : undefined
     compare.closePinPicker(picker)
     restoreAnchorFocus(element?.ownerDocument, trigger)
   }
@@ -172,19 +173,27 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
     if (pinning) return
     const trimmed = label.trim()
     if (!trimmed) { setError('Enter a name for this baseline.'); return }
-    const current = focusGuard(workbench, tabId)
     setPinning(true)
     setError(undefined)
     const outcome = await compare.pinBaseline(tabId, picker.entryKey, trimmed)
-    if (compare.getSnapshot().pinPicker !== picker || !home.current?.isConnected || home.current.ownerDocument.body !== host) return
+    if (compare.getSnapshot().pinPicker !== picker || !home.current?.isConnected || home.current.ownerDocument.body !== host) {
+      if (!('error' in outcome)) return
+      const message = `Could not pin baseline “${trimmed}”. ${outcome.error}`
+      // A notice in hidden Results can expire unseen, and the tab may already show another run.
+      const source = workbench.results.currentEntry(tabId, picker.entryKey)
+      if (source && source.handle === entry?.handle && workbench.output.onScreen(tabId, 'results')) workbench.results.notify(tabId, message)
+      else workbench.notifications.notify({ severity: 'error', message })
+      return
+    }
     if ('error' in outcome) {
       setPinning(false)
       setError(outcome.error)
       return
     }
+    // Tabbing within this form or returning to it from the palette still leaves us responsible for focus.
     const owner = home.current.ownerDocument, at = owner.activeElement
-    if (current() && workbench.output.onScreen(tabId, 'results') && (!at || at === owner.body || card.current?.contains(at))) dismiss()
-    else compare.closePinPicker(picker)
+    if (at?.isConnected && at !== owner.body && !card.current?.contains(at)) compare.closePinPicker(picker)
+    else dismiss()
   }
 
   const snap = entry?.handle.getSnapshot()

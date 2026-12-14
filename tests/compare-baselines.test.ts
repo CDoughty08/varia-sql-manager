@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, createElement, StrictMode } from 'react'
+import { act, createElement, Profiler, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { ResultColumn, ResultMemoryDetail, ResultsJobProgress, VariaApi } from '../src/shared/contracts'
 import type { ProviderId } from '../src/shared/providers'
@@ -14,6 +14,7 @@ import { validateRequest, validateResult } from '../src/main/validation'
 import { baselineRequestFor, checkBaselineOwnership, ResultsPortHost, settleBaselineOwnership, type PortMainLike, type ResultsBackend } from '../src/main/backend/results-port'
 import { dismissOutput } from '../src/renderer/src/contributions/output-focus'
 import { EventBus } from '../src/renderer/src/core/events'
+import { SnapshotStore } from '../src/renderer/src/core/store'
 import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -112,7 +113,8 @@ function pickerWorkbench({ results, compare }: ReturnType<typeof makeFixture>) {
     results, compare,
     documents: { getSnapshot: () => ({ activeId: 't1' }), get: () => ({ kind: 'sql' }) },
     queries: { executionVersion: () => 1 },
-    output: { onScreen: () => true }
+    output: { onScreen: () => true },
+    notifications: { notify: vi.fn() }
   } as unknown as Workbench
 }
 
@@ -144,16 +146,39 @@ function pinFixture(local = [descriptor(1), descriptor(2)]) {
     const pin = f.pinBaseline.getMockImplementation()!
     f.pinBaseline.mockImplementationOnce(async args => {
       await gate.promise
-      return success ? pin(args) : { ok: false, error: 'Earlier request failed.' }
+      return success ? pin(args) : { ok: false, code: 'TOO_LARGE', error: 'Earlier request failed.' }
     })
     act(() => submit().click())
     expect(f.pinBaseline).toHaveBeenCalledOnce()
     return () => act(async () => { gate.resolve() })
   }
-  return { ...f, key, container, main, trigger, dialog, submit, delayPin }
+  return { ...f, key, container, main, trigger, dialog, submit, delayPin, output: workbench.output, toast: workbench.notifications.notify }
 }
 
 describe('Comparison picker ownership', () => {
+  it('does not re-render a closed picker for another tab’s results or result memory updates', () => {
+    const f = makeFixture()
+    f.loadTab('t1', 'q1', [descriptor(1)])
+    f.loadTab('t2', 'q2', [descriptor(2)])
+    const resultMemory = new class extends SnapshotStore<number> {
+      change() { this.publish(this.getSnapshot() + 1) }
+    }(0)
+    const workbench = { ...pickerWorkbench(f), resultMemory } as unknown as Workbench
+    const root = createRoot(document.createElement('div'))
+    drawnFixtures.add(() => { act(() => root.unmount()); f.compare.dispose() })
+    const onRender = vi.fn()
+    act(() => root.render(createElement(WorkbenchProvider, {
+      workbench, children: createElement(Profiler, {
+        id: 'closed', onRender, children: createElement(ComparePopover, { tabId: 't1', tab: f.results.getSnapshot().t1 })
+      })
+    })))
+    expect(onRender).toHaveBeenCalledOnce()
+    onRender.mockClear()
+    act(() => f.results.notify('t2', 'Copied'))
+    act(() => resultMemory.change())
+    expect(onRender).not.toHaveBeenCalled()
+  })
+
   it('replaces an initially open pin form with a visible, focused Compare dialog in the same output', () => {
     const f = pinFixture()
     act(() => {
@@ -212,6 +237,11 @@ describe('Comparison picker ownership', () => {
 
   it.each(['success', 'failure'])('ignores a late %s in a new pin form for the same result', async outcome => {
     const f = pinFixture()
+    const name = f.dialog()!.querySelector('input')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, '  Friday orders  ')
+      name.dispatchEvent(new Event('input', { bubbles: true }))
+    })
     const finish = f.delayPin(outcome === 'success')
     // A command can replace the picker without React committing an intermediate closed state.
     act(() => {
@@ -225,8 +255,43 @@ describe('Comparison picker ownership', () => {
     await finish()
     expect(f.compare.getSnapshot().baselines).toHaveLength(outcome === 'success' ? 1 : 0)
     expect(f.compare.getSnapshot().pinPicker).toBe(replacement)
+    expect(f.results.getSnapshot().t1.jobNotice).toBe(outcome === 'success' ? '' : 'Could not pin baseline “Friday orders”. Earlier request failed.')
+    expect(f.toast).not.toHaveBeenCalled()
     expect(f.dialog()?.querySelector('[role="status"]')?.textContent).toBe('')
     expect(document.activeElement).toBe(input)
+  })
+
+  it('reports a late refusal in Results without changing the replacement Compare dialog', async () => {
+    const f = pinFixture()
+    const finish = f.delayPin(false)
+    act(() => f.compare.open('t1', f.key))
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Compare"]')!
+    const active = document.activeElement
+    expect(dialog.contains(active)).toBe(true)
+    await finish()
+    expect(f.results.getSnapshot().t1.jobNotice).toContain('Earlier request failed.')
+    expect(f.toast).not.toHaveBeenCalled()
+    expect(dialog.querySelector('[role="status"]')?.textContent).toBe('')
+    expect(document.activeElement).toBe(active)
+  })
+
+  it.each(['hidden output', 'replaced query', 'closed results', 'closed tab'])('reports a late pin failure once in a toast (%s)', async reason => {
+    const f = pinFixture()
+    const notice = vi.spyOn(f.results, 'notify')
+    const finish = f.delayPin(false)
+    act(() => {
+      if (reason === 'hidden output') {
+        vi.spyOn(f.output, 'onScreen').mockReturnValue(false)
+        f.compare.closePinPicker()
+      } else if (reason === 'replaced query') f.loadTab('t1', 'q2', [descriptor(3)])
+      else if (reason === 'closed results') f.results.closeResults('t1')
+      else f.results.release('t1')
+    })
+    expect(f.dialog()).toBeNull()
+    await finish()
+    const label = f.pinBaseline.mock.calls[0][0].label
+    expect(f.toast).toHaveBeenCalledExactlyOnceWith({ severity: 'error', message: `Could not pin baseline “${label}”. Earlier request failed.` })
+    expect(notice).not.toHaveBeenCalled()
   })
 
   it('does not give focus back to the toolbar after the user opens another dialog while pinning', async () => {
@@ -241,13 +306,52 @@ describe('Comparison picker ownership', () => {
     expect(document.activeElement).toBe(input)
   })
 
-  it('yields focus to newer input even when the palette has already closed', async () => {
+  it('restores focus after Shift+Tab to Cancel during a successful pin', async () => {
     const f = pinFixture()
+    const submit = f.submit(), cancel = f.dialog()!.querySelector<HTMLButtonElement>('.compare-foot button[type="button"]')!
+    act(() => submit.focus())
     const finish = f.delayPin()
-    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F1' })) })
+    act(() => {
+      submit.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }))
+      cancel.focus()
+    })
+    expect(document.activeElement).toBe(cancel)
     await finish()
     expect(f.dialog()).toBeNull()
-    expect(document.activeElement).not.toBe(f.trigger)
+    expect(document.activeElement).toBe(f.trigger)
+  })
+
+  it('restores focus if pressing the hint leaves focus on the document body during a pin', async () => {
+    const f = pinFixture()
+    const submit = f.submit()
+    act(() => submit.focus())
+    const finish = f.delayPin()
+    act(() => {
+      f.dialog()!.querySelector('.pin-baseline-hint')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      submit.blur()
+    })
+    expect(document.activeElement).toBe(document.body)
+    await finish()
+    expect(f.dialog()).toBeNull()
+    expect(document.activeElement).toBe(f.trigger)
+  })
+
+  it('restores focus when the palette returns focus to the form before a pin finishes', async () => {
+    const f = pinFixture()
+    const finish = f.delayPin()
+    const palette = f.container.appendChild(document.createElement('div'))
+    palette.setAttribute('role', 'dialog')
+    const input = palette.appendChild(document.createElement('input'))
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F1' }))
+      input.focus()
+      palette.remove()
+      f.submit().focus()
+    })
+    expect(document.activeElement).toBe(f.submit())
+    await finish()
+    expect(f.dialog()).toBeNull()
+    expect(document.activeElement).toBe(f.trigger)
   })
 
   it('keeps the submit button focused through a delayed refusal and Escape restores the toolbar', async () => {
@@ -262,6 +366,8 @@ describe('Comparison picker ownership', () => {
     expect(f.pinBaseline).toHaveBeenCalledOnce()
     await finish()
     expect(f.dialog()?.querySelector('[role="status"]')?.textContent).toContain('Earlier request failed.')
+    expect(f.results.getSnapshot().t1.jobNotice).toBe('')
+    expect(f.toast).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(submit)
     expect(submit.hasAttribute('aria-disabled')).toBe(false)
     expect(input.readOnly).toBe(false)
