@@ -562,16 +562,17 @@ internal sealed partial class BigQueryService
                             var response = await ReadAsync(t => request.ExecuteAsync(t), limit.Token);
                             if (JobSettled is not null)
                             {
+                                var resolvedLocation = response?.Job?.JobReference?.Location ?? location;
                                 if (response?.Job?.Status?.State == "DONE")
                                 {
-                                    PublishJobSettled(project, location, jobId, response.Job);
+                                    PublishJobSettled(project, resolvedLocation, jobId, response.Job);
                                 }
                                 else
                                 {
                                     using var settleLimit = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
                                     settleLimit.CancelAfter(TimeSpan.FromSeconds(30));
-                                    var done = await WaitDoneAsync(connection, project, jobId, location, settleLimit.Token);
-                                    PublishJobSettled(project, location, jobId, done);
+                                    var done = await WaitDoneAsync(connection, project, jobId, resolvedLocation, settleLimit.Token);
+                                    PublishJobSettled(project, resolvedLocation, jobId, done);
                                 }
                             }
                             return;

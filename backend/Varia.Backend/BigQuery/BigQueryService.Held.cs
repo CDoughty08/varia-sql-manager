@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using Google;
 using Google.Cloud.BigQuery.V2;
@@ -35,40 +36,60 @@ internal sealed partial class BigQueryService
         catch (Exception) { /* Best-effort spend notification. */ }
     }
 
-    /// <summary>Polls a detached non-session job (Fresh each run) with backoff until DONE and emits <see cref="JobSettled"/>.</summary>
+    /// <summary>Maximum concurrent detached non-session job watchers.</summary>
+    internal const int MaxDetachedWatchers = 64;
+    private readonly ConcurrentDictionary<string, byte> detachedWatchers = new(StringComparer.Ordinal);
+    /// <summary>Test seam: active detached non-session job watchers.</summary>
+    internal int DetachedWatcherCount => detachedWatchers.Count;
+
+    /// <summary>Polls a detached non-session job (Fresh each run) with backoff until DONE and emits <see cref="JobSettled"/>.
+    /// Deduplicated per (project, location, jobId) and bounded at <see cref="MaxDetachedWatchers"/>.</summary>
     internal void WatchDetachedJob(BigQueryConnection connection, string project, string jobId, string? location)
     {
         if (JobSettled is null) return;
+        var key = project + "\0" + (location ?? "") + "\0" + jobId;
+        if (detachedWatchers.Count >= MaxDetachedWatchers || !detachedWatchers.TryAdd(key, 0)) return;
         var lease = connection.Lease();
-        if (lease is null) return;
+        if (lease is null)
+        {
+            detachedWatchers.TryRemove(key, out _);
+            return;
+        }
         _ = Task.Run(async () =>
         {
-            using (lease)
+            try
             {
-                var wait = HeldPoll;
-                var since = System.Diagnostics.Stopwatch.StartNew();
-                try
+                using (lease)
                 {
-                    while (!stopping.IsCancellationRequested)
+                    var wait = HeldPoll;
+                    var since = System.Diagnostics.Stopwatch.StartNew();
+                    try
                     {
-                        try
+                        while (!stopping.IsCancellationRequested)
                         {
-                            var job = await GetJobAsync(connection, project, jobId, location, stopping.Token);
-                            Reached();
-                            if (job.Status?.State == "DONE")
+                            try
                             {
-                                PublishJobSettled(project, location, jobId, job);
-                                return;
+                                var job = await GetJobAsync(connection, project, jobId, location, stopping.Token);
+                                Reached();
+                                if (job.Status?.State == "DONE")
+                                {
+                                    PublishJobSettled(project, location, jobId, job);
+                                    return;
+                                }
+                                wait = HeldPoll;
                             }
-                            wait = HeldPoll;
+                            catch (GoogleApiException error) when (error.HttpStatusCode == HttpStatusCode.NotFound) { return; }
+                            catch (Exception) when (!stopping.IsCancellationRequested) { wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, HeldPollMax.Ticks)); }
+                            if (since.Elapsed >= HeldGiveUp) return;
+                            await Task.Delay(wait, stopping.Token);
                         }
-                        catch (GoogleApiException error) when (error.HttpStatusCode == HttpStatusCode.NotFound) { return; }
-                        catch (Exception) when (!stopping.IsCancellationRequested) { wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, HeldPollMax.Ticks)); }
-                        if (since.Elapsed >= HeldGiveUp) return;
-                        await Task.Delay(wait, stopping.Token);
                     }
+                    catch (Exception) { /* Best-effort spend notification. */ }
                 }
-                catch (Exception) { /* Best-effort spend notification. */ }
+            }
+            finally
+            {
+                detachedWatchers.TryRemove(key, out _);
             }
         });
     }

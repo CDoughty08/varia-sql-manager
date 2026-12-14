@@ -219,8 +219,13 @@ export function queryContribution(
       when: args => { const tab = targetTab(args?.tabId); return !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) === 'bigquery' },
       run: args => {
         const tab = targetTab(args?.tabId)
-        if (!tab || !isQueryDocument(tab) || tab.multiMode || documentProvider(tab) !== 'bigquery') return
-        bigQueryParameters?.requestOpen(tab.id)
+        if (!tab || !isQueryDocument(tab) || tab.multiMode || documentProvider(tab) !== 'bigquery' || !bigQueryParameters) return
+        bigQueryParameters.flushExtraction(tab.id)
+        if (bigQueryParameters.stateFor(tab.id)?.extracted.mode === 'none') {
+          notifications?.notify({ severity: 'info', key: 'bigquery.parameters.none', message: 'This query has no @param or ? parameters.' })
+          return
+        }
+        bigQueryParameters.requestOpen(tab.id)
       }
     }),
     commands.register('bigquery.resetTodaySpend', {

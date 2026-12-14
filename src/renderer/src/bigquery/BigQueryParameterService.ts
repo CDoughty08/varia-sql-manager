@@ -478,6 +478,11 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     if (patch.isArray === true && !prev.isArray && patch.arrayValues === undefined) {
       next = { ...next, arrayValues: prev.set && prev.value.trim() ? [prev.value] : [] }
     }
+    const leavingNullOrArray = (patch.isNull === false && prev.isNull) || (patch.isArray === false && prev.isArray)
+    if (leavingNullOrArray && !next.isArray && !next.isNull && next.set && patch.value === undefined && patch.set === undefined
+      && next.value === '' && (next.type === 'BOOL' || validateBigQueryParameter({ type: next.type, value: next.value }) !== undefined)) {
+      next = { ...next, set: false }
+    }
     entry.bindings.set(key, next)
     this.publishEntry(entry)
     this.emitChange(tabId)

@@ -206,8 +206,27 @@ internal static class BigQueryParameterChecks
             return new BigQueryFake.Reply(200, reply.ToJsonString());
         });
         var windowedPageMode = false;
+        var holdAttachJobId = (string?)null;
+        var heldQueryEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var heldQueryRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Hold = async (request, token) =>
+        {
+            if (holdAttachJobId is not null && request.Url.Contains("/queries/" + holdAttachJobId, StringComparison.Ordinal))
+            {
+                heldQueryEntered.TrySetResult();
+                await heldQueryRelease.Task.WaitAsync(token);
+            }
+        };
         fake.On("GET", Base + "/queries/[^/]+", request =>
         {
+            if (holdAttachJobId is not null && request.Url.Contains("/queries/" + holdAttachJobId, StringComparison.Ordinal))
+            {
+                return new BigQueryFake.Reply(200, new JsonObject
+                {
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = holdAttachJobId, ["location"] = "US" },
+                    ["jobComplete"] = false
+                }.ToJsonString());
+            }
             var hasToken = request.Uri.Query.Contains("pageToken=", StringComparison.Ordinal);
             var reply = new JsonObject
             {
@@ -230,17 +249,24 @@ internal static class BigQueryParameterChecks
                         ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "attached_param_job_1", ["location"] = "US" },
                         ["user_email"] = key["client_email"]!.GetValue<string>(),
                         ["status"] = new JsonObject { ["state"] = "DONE" }
+                    },
+                    new JsonObject
+                    {
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "non_adopting_detach_job", ["location"] = "US" },
+                        ["user_email"] = key["client_email"]!.GetValue<string>(),
+                        ["status"] = new JsonObject { ["state"] = "RUNNING" }
                     }
                 }
             }.ToJsonString()));
         fake.On("GET", Base + "/jobs/[^/]+", request =>
         {
             var jobId = request.Url[(request.Url.LastIndexOf('/') + 1)..];
+            var state = jobId == "non_adopting_detach_job" && holdAttachJobId == jobId ? "RUNNING" : "DONE";
             var reply = new JsonObject
             {
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
                 ["user_email"] = key["client_email"]!.GetValue<string>(),
-                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["status"] = new JsonObject { ["state"] = state },
                 ["configuration"] = new JsonObject
                 {
                     ["jobType"] = "QUERY",
@@ -501,6 +527,36 @@ internal static class BigQueryParameterChecks
         }
         check(settledEvent is not null && settledEvent.Type == "bigquery.jobSettled" && settledEvent.Job.BytesBilled == 5368709120L,
             $"CancelJob emits bigquery.jobSettled with final bytesBilled ({settledEvent?.Job.BytesBilled})");
+
+        // 8. Medium 2: Detached non-adopting attach (AdoptSession: false) MUST NOT start WatchDetachedJob or emit bigquery.jobSettled!
+        while (published.TryDequeue(out _)) { }
+        holdAttachJobId = "non_adopting_detach_job";
+        var detachQueryId = Guid.NewGuid().ToString("D");
+        var attachTask = Dispatch("query.attach", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = detachQueryId,
+            ["jobKey"] = Guid.NewGuid().ToString("D"),
+            ["project"] = "varia-alpha",
+            ["jobId"] = "non_adopting_detach_job",
+            ["location"] = "US",
+            ["adoptSession"] = false,
+            ["maxRows"] = 0
+        });
+        await heldQueryEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Dispatch("query.cancel", new JsonObject { ["queryId"] = detachQueryId, ["detach"] = true });
+        heldQueryRelease.TrySetResult();
+        var (detCode, detObj, detMsg) = await attachTask;
+        var detResult = detObj as QueryResult;
+        holdAttachJobId = null;
+        // Give any accidental background task a brief moment to fire; WatchDetachedJob must NOT have been started.
+        await Task.Delay(50);
+        var leakedSettled = false;
+        while (published.TryDequeue(out var ev))
+            if (ev is BigQueryJobSettledEvent s && s.Job.JobId == "non_adopting_detach_job") leakedSettled = true;
+        check(detCode == "ok" && detResult?.Status == "detached" && service.BigQuery.DetachedWatcherCount == 0 && !leakedSettled,
+            $"detached non-adopting attach does not start WatchDetachedJob or emit bigquery.jobSettled ({detCode}: {detMsg}, status={detResult?.Status}, watchers={service.BigQuery.DetachedWatcherCount}, leaked={leakedSettled})");
     }
 
     private static void FactSlotSizeAndCodec(Action<bool, string> check)

@@ -805,7 +805,7 @@ internal sealed partial class SqlService
             if (token.IsCancellationRequested && running.LeavesJob && (sent && !complete && !attachedDone || running.Superseded))
             {
                 status = running.Superseded ? "superseded" : "detached";
-                if (!running.Superseded && session.Id is null && created)
+                if (!running.Superseded && attach is not { AdoptSession: false } && session.Id is null && created)
                     bigQuery.WatchDetachedJob(connection, project, jobId, location);
                 messages.Add(!running.Superseded
                     ? "Varia stopped following BigQuery job " + JobName(project, location, jobId) + ", which keeps running in BigQuery"

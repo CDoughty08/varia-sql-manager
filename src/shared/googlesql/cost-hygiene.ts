@@ -515,7 +515,8 @@ function analyzeSingleBlock(
       continue
     }
 
-    if (isWord(lead, 'MERGE') && isWord(tok, 'WHEN')) {
+    if (isWord(lead, 'MERGE') && isWord(tok, 'WHEN')
+      && (isWord(toks[i + 1], 'MATCHED') || (isWord(toks[i + 1], 'NOT') && isWord(toks[i + 2], 'MATCHED')))) {
       let at = i + 1
       let caseDepth = 0
       let andPos = -1

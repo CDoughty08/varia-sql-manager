@@ -241,24 +241,28 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
                     </button>
                   </div>
                 </div>
-              ) : binding.type === 'BOOL' ? (
-                <select
-                  className="ui-field bigquery-params-input"
-                  aria-label={`Value for ${row.label}`}
-                  aria-invalid={row.error ? true : undefined}
-                  aria-describedby={errorId}
-                  value={row.unset ? '' : (binding.value.trim().toLowerCase() === 'true' ? 'true' : 'false')}
-                  onChange={e => {
-                    if (e.target.value === 'true' || e.target.value === 'false') {
-                      bigQueryParameters.updateBinding(tabId, row.key, { value: e.target.value })
-                    }
-                  }}
-                >
-                  {row.unset && <option value="" disabled>Choose true or false…</option>}
-                  <option value="true">true</option>
-                  <option value="false">false</option>
-                </select>
-              ) : (
+              ) : binding.type === 'BOOL' ? (() => {
+                const normalizedBool = binding.value.trim().toLowerCase()
+                const boolValue = !row.unset && (normalizedBool === 'true' || normalizedBool === 'false') ? normalizedBool : ''
+                return (
+                  <select
+                    className="ui-field bigquery-params-input"
+                    aria-label={`Value for ${row.label}`}
+                    aria-invalid={row.error ? true : undefined}
+                    aria-describedby={errorId}
+                    value={boolValue}
+                    onChange={e => {
+                      if (e.target.value === 'true' || e.target.value === 'false') {
+                        bigQueryParameters.updateBinding(tabId, row.key, { value: e.target.value })
+                      }
+                    }}
+                  >
+                    {boolValue === '' && <option value="" disabled>Choose true or false…</option>}
+                    <option value="true">true</option>
+                    <option value="false">false</option>
+                  </select>
+                )
+              })() : (
                 <div className="bigquery-params-value-row">
                   <input
                     type="text"

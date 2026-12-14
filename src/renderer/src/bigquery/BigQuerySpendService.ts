@@ -235,7 +235,7 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
       return false
     }
 
-    const key = `${input.project}:${input.location ?? ''}:${input.jobId}`
+    const key = `${input.project.toLowerCase()}:${(input.location ?? '').toLowerCase()}:${input.jobId}`
     if (this.resetDismissed.has(key) || this.seenKeys.has(key)) {
       if (rolled) this.publishSnapshot()
       return false

@@ -1462,4 +1462,61 @@ describe('PR #1002 code review fixes, integration, accessibility & benchmarks', 
     expect(ms250).toBeLessThan(500)
     expect(ms1m).toBeLessThan(2_000)
   })
+
+  it('Adversarial follow-ups (M1, L4, L5): BOOL NULL/ARRAY toggle resets unset cleanly, Spend dedup is case-insensitive on project/location, and MERGE ignores CASE WHEN inside THEN UPDATE SET', async () => {
+    // M1: BOOL + NULL on -> off resets unset cleanly (never displays "false" while rejecting "")
+    const model = { getValue: () => 'SELECT @flag', getValueLength: () => 12, isDisposed: () => false, onDidChangeContent: () => ({ dispose: () => {} }) }
+    const docs = {
+      get: () => ({ id: 'tab-bool', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-bool', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+    params.updateBinding('tab-bool', 'named:flag', { type: 'BOOL' })
+    params.updateBinding('tab-bool', 'named:flag', { isNull: true })
+    expect(params.stateFor('tab-bool')?.rows[0].unset).toBe(false)
+    expect(params.buildForSql('tab-bool', 'SELECT @flag').ok).toBe(true)
+
+    // Toggling NULL back off with empty scalar value resets `set` to false so the select shows unselected placeholder, not "false"
+    params.updateBinding('tab-bool', 'named:flag', { isNull: false })
+    expect(params.stateFor('tab-bool')?.rows[0].unset).toBe(true)
+    expect(params.stateFor('tab-bool')?.rows[0].binding.set).toBe(false)
+    expect(params.buildForSql('tab-bool', 'SELECT @flag')).toEqual({ ok: false, error: 'Parameter @flag has no value' })
+
+    // Same for ARRAY on -> off on BOOL with empty scalar value
+    params.updateBinding('tab-bool', 'named:flag', { isArray: true })
+    params.updateBinding('tab-bool', 'named:flag', { isArray: false })
+    expect(params.stateFor('tab-bool')?.rows[0].unset).toBe(true)
+    expect(params.stateFor('tab-bool')?.rows[0].binding.set).toBe(false)
+    params.dispose()
+
+    // L4: Spend dedup key is case-insensitive on project and location (us vs US), case-sensitive on jobId
+    const nowMs = new Date(2026, 11, 14, 17, 0, 0).getTime()
+    const spend = new BigQuerySpendService({ now: () => nowMs, enableTimers: false })
+    expect(spend.recordJob({ project: 'My-Proj', location: 'us', jobId: 'Job_Abc', bytesBilled: 2 * GiB, completedAt: nowMs })).toBe(true)
+    expect(spend.recordJob({ project: 'my-proj', location: 'US', jobId: 'Job_Abc', bytesBilled: 2 * GiB, completedAt: nowMs })).toBe(false)
+    expect(spend.recordJob({ project: 'my-proj', location: 'US', jobId: 'job_abc', bytesBilled: 1 * GiB, completedAt: nowMs })).toBe(true)
+    expect(spend.getSnapshot().jobCount).toBe(2)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(3 * GiB)
+    spend.dispose()
+
+    // L5: CASE WHEN ... AND t.event_date ... THEN inside MERGE ... THEN UPDATE SET must NOT suppress unfiltered-partition hint!
+    const lookup = makeLookup({
+      'proj.ds.events': {
+        object: { name: 'events', kind: 'bqTable', detailed: true, partitioning: 'DAY on event_date', requirePartitionFilter: true, bytes: 200 * MiB },
+        columns: ['event_date', 'id', 'flag', 'val']
+      },
+      'proj.ds.src': {
+        object: { name: 'src', kind: 'bqTable', detailed: true, bytes: 1 * MiB },
+        columns: ['id', 'val']
+      }
+    })
+    const mergeWithCaseSet = `
+      MERGE ds.events t USING ds.src s ON t.id = s.id
+      WHEN MATCHED THEN UPDATE SET val = CASE WHEN t.flag = 1 AND t.event_date = '2026-01-01' THEN s.val ELSE t.val END
+    `
+    const hints = await analyzeBigQueryCostHygiene(mergeWithCaseSet, { project: 'proj', dataset: 'ds' }, lookup)
+    expect(hints.map(h => h.code)).toContain('unfiltered-partition')
+  })
 })
