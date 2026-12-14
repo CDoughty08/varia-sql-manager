@@ -996,6 +996,46 @@ static class StatementScopeChecks
             new ResolveStatementArgs(bqUnclosed, Line: 1, Column: 5, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
         check(!fmtBqErr.Found && !fmtBqErr.FallbackToBatch,
             "PR1001 MF5 bq format mode: lexical/syntax error returns Found=false and never FallbackToBatch");
+
+        // PR #1001 R2 SF2: 300K GO-less T-SQL script in format mode resolves line 2 via script-boundary fallback (no execute refusal!)
+        var big300kTsql = "SELECT 1;\nSELECT a b FROM dbo.T x;\n" + string.Concat(Enumerable.Repeat("SELECT 1234567890 AS col_value;\n", 10_000));
+        var big300kExec = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(big300kTsql, Line: 2, Column: 8, Dialect: Providers.SqlServer, Mode: "execute"), CancellationToken.None);
+        var big300kFmt = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(big300kTsql, Line: 2, Column: 8, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(!big300kExec.Found && big300kFmt.Found && big300kFmt.PrimaryRange is { StartLine: 2, EndLine: 2 }
+            && !big300kFmt.Notes.Any(n => n.Contains("execute", StringComparison.OrdinalIgnoreCase)),
+            $"PR1001 R2 SF2 tsql: 300K GO-less batch resolves line 2 in format mode (execFound={big300kExec.Found}, fmtFound={big300kFmt.Found}, range={big300kFmt.PrimaryRange})");
+
+        // PR #1001 R2 SF2: T-SQL nesting depth limit in format mode uses formatting wording, never execution wording
+        var deepParensTsql = "SELECT " + new string('(', 140) + "1" + new string(')', 140) + ";";
+        var deepFmt = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(deepParensTsql, Line: 1, Column: 5, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(!deepFmt.Found && deepFmt.Notes.Any(n => n.Contains("format", StringComparison.OrdinalIgnoreCase))
+            && !deepFmt.Notes.Any(n => n.Contains("execute", StringComparison.OrdinalIgnoreCase)),
+            $"PR1001 R2 SF2 tsql: deep paren refusal uses formatting wording in format mode (notes={string.Join("; ", deepFmt.Notes)})");
+
+        // PR #1001 R2 SF2: BigQuery format mode only refuses lexer errors in or before the caret's statement (not on a later line)
+        var bqLaterErr = "SELECT a b FROM ds.t x;\nSELECT 'unterminated";
+        var bqLine1Fmt = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(bqLaterErr, Line: 1, Column: 8, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+        var bqLine2Fmt = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(bqLaterErr, Line: 2, Column: 8, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+        check(bqLine1Fmt.Found && bqLine1Fmt.PrimaryRange is { StartLine: 1, EndLine: 1 } && !bqLine2Fmt.Found,
+            $"PR1001 R2 SF2 bq: lexer error on later line allows line 1 format and refuses line 2 (l1={bqLine1Fmt.Found}, l2={bqLine2Fmt.Found})");
+
+        // PR #1001 R2 Nit: caret on comment/blank line between statements in format mode returns Found=false ('No statement at the caret.')
+        var betweenSql = "SELECT 1;\n-- note\n\nSELECT 2;";
+        var tsqlGapComment = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(betweenSql, Line: 2, Column: 3, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        var tsqlGapBlank = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(betweenSql, Line: 3, Column: 1, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        var bqGapComment = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(betweenSql, Line: 2, Column: 3, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+        var bqGapBlank = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(betweenSql, Line: 3, Column: 1, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+        check(!tsqlGapComment.Found && !tsqlGapBlank.Found && !bqGapComment.Found && !bqGapBlank.Found,
+            "PR1001 R2 Nit: caret on comment or blank line between statements returns Found=false in format mode for both dialects");
     }
 
     private static async Task RpcDispatchAndValidationAsync(Action<bool, string> check)
@@ -1019,5 +1059,15 @@ static class StatementScopeChecks
         try { await service.DispatchAsync("language.resolveStatement", badLineReq, Json); }
         catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { rejected = true; }
         check(rejected, "rpc: rejects line < 1 with INVALID_PARAMS");
+
+        // PR #1001 R2 SF5: validate resolveStatement.mode ordinally (rejects 'FORMAT', 'bogus', 100k-char strings)
+        foreach (var badMode in new[] { "FORMAT", "EXECUTE", "bogus", new string('x', 100_000) })
+        {
+            var badModeReq = JsonSerializer.SerializeToElement(new { sql = "SELECT 1;", line = 1, column = 1, dialect = "sqlserver", mode = badMode }, Json);
+            var modeRejected = false;
+            try { await service.DispatchAsync("language.resolveStatement", badModeReq, Json); }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { modeRejected = true; }
+            check(modeRejected, $"PR1001 R2 SF5: rejects invalid resolveStatement.mode (len={badMode.Length}) with INVALID_PARAMS");
+        }
     }
 }

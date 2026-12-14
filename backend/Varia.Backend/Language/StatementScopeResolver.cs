@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Varia.Backend.BigQuery;
+using Varia.Backend.Language.Formatting;
 using Varia.Backend.MultiQuery;
 
 namespace Varia.Backend.Language;
@@ -44,7 +45,9 @@ internal static class StatementScopeResolver
             ? Providers.BigQuery
             : Providers.SqlServer;
 
-        var formatMode = string.Equals(args.Mode, "format", StringComparison.OrdinalIgnoreCase);
+        if (args.Mode is not (null or "execute" or "format"))
+            throw new RequestException("INVALID_PARAMS", "Statement resolution mode must be 'execute' or 'format'.");
+        var formatMode = string.Equals(args.Mode, "format", StringComparison.Ordinal);
 
         if (dialect == Providers.BigQuery)
             return GoogleSqlScanner.ResolveStatement(args.Sql, args.Line, args.Column, args.IncludeBatchSetPreamble, cancellationToken, formatMode);
@@ -128,12 +131,19 @@ internal static class StatementScopeResolver
 
         if (targetBatch.Sql.Length > ResultNames.MaxParseChars)
         {
+            if (formatMode)
+                return ResolveOversizedTsqlFormatFallback(targetBatch, batchRange, line, Math.Max(1, column), cancellationToken);
             return Refused(Providers.SqlServer, "Batch exceeds statement resolver limit",
                 [$"Cannot isolate statement: batch exceeds the {ResultNames.MaxParseChars.ToString("N0", CultureInfo.InvariantCulture)}-character parse limit. Select the statement to execute or run the full batch."]);
         }
 
         if (targetBatch.ParenDepth > ResultNames.MaxParenDepth)
         {
+            if (formatMode)
+            {
+                return Refused(Providers.SqlServer, "Batch exceeds nesting depth limit",
+                    [$"Cannot isolate statement for formatting: batch exceeds the maximum parenthesis nesting depth ({ResultNames.MaxParenDepth.ToString(CultureInfo.InvariantCulture)}). Select the statement to format."]);
+            }
             return Refused(Providers.SqlServer, "Batch exceeds nesting depth limit",
                 [$"Cannot isolate statement: batch exceeds the maximum parenthesis nesting depth ({ResultNames.MaxParenDepth.ToString(CultureInfo.InvariantCulture)}). Select the statement to execute or run the full batch."]);
         }
@@ -228,6 +238,8 @@ internal static class StatementScopeResolver
 
         if (formatMode)
         {
+            if (docLine < primarySpan.StartLine || docLine > primarySpan.EndLine)
+                return Empty(Providers.SqlServer, "No statement at the caret", ["No statement at the caret."]);
             var fmtRange = new StatementRange(primarySpan.StartLine, primarySpan.StartColumn, primarySpan.EndLine, primarySpan.EndColumn, StatementKindLabel(primaryStmt));
             return new ResolveStatementResult(
                 Providers.SqlServer,
@@ -644,6 +656,146 @@ internal static class StatementScopeResolver
             : LastLineLength(lastText) + 1;
 
         return (new TsqlStmtSpan(startOffset, endOffset, startLine, startCol, endLine, endCol), lastIdx);
+    }
+
+    /// <summary>
+    /// Format-mode fallback for GO-less T-SQL batches larger than <see cref="ResultNames.MaxParseChars"/>:
+    /// scans top-level semicolon boundaries in O(N) via <see cref="SqlFormatLexer"/> to isolate the enclosing
+    /// statement without running full ScriptDom over the entire oversized batch.
+    /// </summary>
+    private static ResolveStatementResult ResolveOversizedTsqlFormatFallback(
+        SqlBatch batch,
+        StatementRange batchRange,
+        int docLine,
+        int docColumn,
+        CancellationToken cancellationToken)
+    {
+        var batchSql = batch.Sql;
+        var relLine = Math.Max(1, docLine - batch.StartLine + 1);
+        var tokens = SqlFormatLexer.Tokenize(batchSql, SqlFormatDialect.Tsql, cancellationToken);
+
+        // Compute 0-based line starts inside batchSql so we can map caret and span offsets cleanly.
+        var lineStarts = new List<int> { 0 };
+        for (var i = 0; i < batchSql.Length; i++)
+        {
+            if (batchSql[i] == '\n') lineStarts.Add(i + 1);
+        }
+        var clampedRelLine = Math.Clamp(relLine, 1, lineStarts.Count);
+        var lineStartOff = lineStarts[clampedRelLine - 1];
+        var lineEndOff = clampedRelLine < lineStarts.Count ? lineStarts[clampedRelLine] - 1 : batchSql.Length;
+        if (lineEndOff > lineStartOff && batchSql[lineEndOff - 1] == '\r') lineEndOff--;
+        var caretOff = Math.Clamp(lineStartOff + Math.Max(0, docColumn - 1), lineStartOff, lineEndOff);
+
+        // Partition non-trivia tokens by top-level `;` (at parenDepth==0, beginDepth==0, caseDepth==0).
+        var parenDepth = 0;
+        var beginDepth = 0;
+        var caseDepth = 0;
+        var blockStack = new Stack<bool>(); // true = BEGIN, false = CASE
+        var segCodeStart = -1;
+        var segCodeEnd = -1;
+        var foundStart = -1;
+        var foundEnd = -1;
+
+        static int LineOfOffset(List<int> starts, int offset)
+        {
+            var lo = 0;
+            var hi = starts.Count - 1;
+            while (lo <= hi)
+            {
+                var mid = lo + ((hi - lo) >> 1);
+                if (starts[mid] <= offset) lo = mid + 1;
+                else hi = mid - 1;
+            }
+            return Math.Max(1, hi + 1);
+        }
+
+        void FinalizeSegment()
+        {
+            if (segCodeStart < 0 || segCodeEnd <= segCodeStart) return;
+            var startLineRel = LineOfOffset(lineStarts, segCodeStart);
+            var endLineRel = LineOfOffset(lineStarts, Math.Max(segCodeStart, segCodeEnd - 1));
+            if (clampedRelLine >= startLineRel && clampedRelLine <= endLineRel)
+            {
+                if (foundStart < 0 || (caretOff >= segCodeStart && caretOff <= segCodeEnd))
+                {
+                    foundStart = segCodeStart;
+                    foundEnd = segCodeEnd;
+                }
+            }
+            segCodeStart = -1;
+            segCodeEnd = -1;
+        }
+
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if ((i & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var t = tokens[i];
+            if (t.IsTrivia || t.IsComment) continue;
+
+            if (segCodeStart < 0) segCodeStart = t.Start;
+            segCodeEnd = t.Start + t.Length;
+
+            if (t.Kind == SqlTokenKind.Punctuation)
+            {
+                if (t.Text == "(") parenDepth++;
+                else if (t.Text == ")" && parenDepth > 0) parenDepth--;
+                else if (t.Text == ";" && parenDepth == 0 && beginDepth == 0 && caseDepth == 0)
+                {
+                    FinalizeSegment();
+                }
+            }
+            else if (t.Kind == SqlTokenKind.Word)
+            {
+                if (t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+                {
+                    beginDepth++;
+                    blockStack.Push(true);
+                }
+                else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+                {
+                    caseDepth++;
+                    blockStack.Push(false);
+                }
+                else if (t.Text.Equals("END", StringComparison.OrdinalIgnoreCase) && blockStack.Count > 0)
+                {
+                    if (blockStack.Pop()) beginDepth = Math.Max(0, beginDepth - 1);
+                    else caseDepth = Math.Max(0, caseDepth - 1);
+                }
+            }
+        }
+        FinalizeSegment();
+
+        if (foundStart < 0 || foundEnd <= foundStart)
+            return Empty(Providers.SqlServer, "No statement at the caret", ["No statement at the caret."]);
+
+        if (foundEnd - foundStart > ResultNames.MaxParseChars)
+        {
+            return Refused(Providers.SqlServer, "Statement exceeds formatting parse limit",
+                [$"Cannot isolate statement for formatting: batch exceeds the {ResultNames.MaxParseChars.ToString("N0", CultureInfo.InvariantCulture)}-character parse limit. Select the statement to format."]);
+        }
+
+        var sRelLine = LineOfOffset(lineStarts, foundStart);
+        var eRelLine = LineOfOffset(lineStarts, Math.Max(foundStart, foundEnd - 1));
+        var sCol = foundStart - lineStarts[sRelLine - 1] + 1;
+        var eCol = foundEnd - lineStarts[eRelLine - 1] + 1;
+        var fmtRange = new StatementRange(
+            batch.StartLine + sRelLine - 1,
+            Math.Max(1, sCol),
+            batch.StartLine + eRelLine - 1,
+            Math.Max(1, eCol),
+            "STATEMENT");
+        return new ResolveStatementResult(
+            Providers.SqlServer,
+            Found: true,
+            PrimaryRange: fmtRange,
+            PreambleRanges: [],
+            BatchRange: batchRange,
+            EffectiveSql: "",
+            LineMap: [],
+            Summary: FormatSummary(fmtRange, 0, 0, 0, 0, 0),
+            Notes: [],
+            IsSingleQuery: false,
+            FallbackToBatch: false);
     }
 
     private static int FindCaretTsqlStatementIndex(List<TsqlStmtSpan> spans, int relLine, int column, int batchStartLine)

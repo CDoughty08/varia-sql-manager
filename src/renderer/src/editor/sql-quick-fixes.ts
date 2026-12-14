@@ -223,8 +223,25 @@ function advisoryTitle(target: StarTarget, status: ExpandStarStatus): string {
     case 'disconnected': return `Expand ${subject} (connect to expand)`
     case 'indexStale': return `Expand ${subject} (index stale — refresh)`
     case 'truncated': return `Expand ${subject} (column list truncated)`
+    case 'capExceeded': return `Expand ${subject} (exceeds expansion limit)`
     default: return `Expand ${subject} (columns not indexed)`
   }
+}
+
+function formatSkipMessage(report: {
+  readonly skippedSpans: readonly { readonly kind: string; readonly reason: string }[]
+  readonly conflicts: readonly { readonly rule: string; readonly message: string }[]
+}): string | undefined {
+  if (report.skippedSpans.some(s => s.kind === 'parseError')) {
+    return 'Fix the syntax error in this batch first.'
+  }
+  if (report.conflicts.some(c => c.rule === 'partialStatementRange')) {
+    return 'Select complete statements.'
+  }
+  if (report.conflicts.length > 0 && report.conflicts[0].message) {
+    return report.conflicts[0].message
+  }
+  return undefined
 }
 
 /**
@@ -282,13 +299,238 @@ const STAR_SCAN_LINE_WINDOW = 200
 const CLAUSE_BEFORE_SELECT_RE = /^\s*(?:FROM|WHERE|GROUP|HAVING|QUALIFY|WINDOW|ORDER|LIMIT|OFFSET|FETCH|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|OUTER|ON|USING|SET|VALUES|INTO|UPDATE|DELETE|INSERT|MERGE|CREATE|ALTER|DROP|DECLARE|EXEC|EXECUTE|BEGIN|GO)\b/i
 const SELECT_CLAUSE_END_LINE_RE = /^\s*(?:FROM|WHERE|GROUP|HAVING|QUALIFY|WINDOW|ORDER|LIMIT|OFFSET|FETCH|INTO|UNION|INTERSECT|EXCEPT|GO)\b/i
 const SELECT_START_RE = /\bSELECT\b/i
+const WILDCARD_PRECEDING_KEYWORDS = new Set(['SELECT', 'ALL', 'DISTINCT', 'PERCENT', 'TIES', 'STRUCT', 'VALUE'])
+const WILDCARD_SOL_FOLLOW_KEYWORDS = new Set([
+  'FROM', 'INTO', 'EXCEPT', 'REPLACE', 'WHERE', 'UNION', 'INTERSECT',
+  'ORDER', 'GROUP', 'HAVING', 'QUALIFY', 'WINDOW', 'LIMIT', 'OFFSET', 'FETCH'
+])
+
+function isWordStartCode(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 64 || c === 35 || c >= 128
+}
+
+function isWordPartCode(c: number): boolean {
+  return isWordStartCode(c) || (c >= 48 && c <= 57) || c === 36
+}
+
+/**
+ * Fast token-aware single-line check: returns true only when `line` contains an unquoted, uncommented `*`
+ * that could plausibly be a SQL wildcard (`SELECT *`, `SELECT a, *`, `SELECT t.*`, `SELECT TOP 10 *`, or a
+ * continuation-line `*`), ignoring `*` inside comments (`--`, `#`, `/* *\/`), strings, `(*)` (e.g. `COUNT(*)`),
+ * and binary multiplication (`a * b`, `1 * 2`, `(a + b) * c`).
+ */
+export function lineMayHaveWildcardStar(line: string, dialect: ExpandStarDialect = 'sqlserver'): boolean {
+  if (!line.includes('*')) return false
+  const len = line.length
+  type PrevKind = 'none' | 'comma' | 'dot' | 'lparen' | 'rparen' | 'selectMod' | 'top' | 'topNum' | 'topParen' | 'other'
+  let prev: PrevKind = 'none'
+  let i = 0
+
+  while (i < len) {
+    const ch = line.charCodeAt(i)
+    if (ch <= 32) { i++; continue }
+
+    // Line comments: `--` (both dialects) or `#` (BigQuery only; in T-SQL `#` starts a temp table).
+    if (ch === 45 && i + 1 < len && line.charCodeAt(i + 1) === 45) return false
+    if (dialect === 'bigquery' && ch === 35) return false
+
+    // Block comment `/* ... */` (supports T-SQL nested comments; unclosed comment covers rest of line).
+    if (ch === 47 && i + 1 < len && line.charCodeAt(i + 1) === 42) {
+      i += 2
+      let depth = 1
+      while (i < len && depth > 0) {
+        const c = line.charCodeAt(i)
+        if (dialect === 'sqlserver' && c === 47 && i + 1 < len && line.charCodeAt(i + 1) === 42) {
+          depth++
+          i += 2
+        } else if (c === 42 && i + 1 < len && line.charCodeAt(i + 1) === 47) {
+          depth--
+          i += 2
+        } else {
+          i++
+        }
+      }
+      if (depth > 0) return false
+      continue
+    }
+
+    // Single-quoted string literal `'...'`
+    if (ch === 39) {
+      i++
+      while (i < len) {
+        const c = line.charCodeAt(i)
+        if (dialect === 'bigquery' && c === 92 && i + 1 < len) { i += 2; continue }
+        if (c === 39) {
+          i++
+          if (i < len && line.charCodeAt(i) === 39) { i++; continue }
+          break
+        }
+        i++
+      }
+      prev = 'other'
+      continue
+    }
+
+    // Double-quoted identifier (T-SQL) or string literal (BigQuery) `"..."`
+    if (ch === 34) {
+      i++
+      while (i < len) {
+        const c = line.charCodeAt(i)
+        if (dialect === 'bigquery' && c === 92 && i + 1 < len) { i += 2; continue }
+        if (c === 34) {
+          i++
+          if (dialect === 'sqlserver' && i < len && line.charCodeAt(i) === 34) { i++; continue }
+          break
+        }
+        i++
+      }
+      prev = 'other'
+      continue
+    }
+
+    // T-SQL bracketed identifier `[...]`
+    if (dialect === 'sqlserver' && ch === 91) {
+      i++
+      while (i < len) {
+        if (line.charCodeAt(i) === 93) {
+          i++
+          if (i < len && line.charCodeAt(i) === 93) { i++; continue }
+          break
+        }
+        i++
+      }
+      prev = 'other'
+      continue
+    }
+
+    // BigQuery backticked identifier `` `...` ``
+    if (dialect === 'bigquery' && ch === 96) {
+      i++
+      while (i < len) {
+        const c = line.charCodeAt(i)
+        if (c === 92 && i + 1 < len) { i += 2; continue }
+        if (c === 96) { i++; break }
+        i++
+      }
+      prev = 'other'
+      continue
+    }
+
+    if (ch === 42) { // '*'
+      // Skip whitespace and inline block comments to peek at the next token.
+      let j = i + 1
+      while (j < len) {
+        const c = line.charCodeAt(j)
+        if (c <= 32) { j++; continue }
+        if (c === 47 && j + 1 < len && line.charCodeAt(j + 1) === 42) {
+          j += 2
+          let d = 1
+          while (j < len && d > 0) {
+            if (line.charCodeAt(j) === 42 && j + 1 < len && line.charCodeAt(j + 1) === 47) { d--; j += 2 }
+            else j++
+          }
+          continue
+        }
+        break
+      }
+
+      // `(*)` (e.g. `COUNT(*)`, `COUNT( * )`) is never an expandable wildcard.
+      if (prev === 'lparen' && j < len && line.charCodeAt(j) === 41) {
+        prev = 'other'
+        i++
+        continue
+      }
+
+      if (prev === 'selectMod' || prev === 'comma' || prev === 'dot' || prev === 'topNum' || prev === 'topParen') {
+        return true
+      }
+
+      // Leading `*` on a continuation line (`SELECT\n  *\nFROM t`): allow only if followed by EOL, comment, `,`, `;`, `)`, `|>`, or clause keyword.
+      if (prev === 'none') {
+        if (j >= len) return true
+        const nextCh = line.charCodeAt(j)
+        if (nextCh === 44 || nextCh === 59 || nextCh === 41 // , ; )
+          || (nextCh === 45 && j + 1 < len && line.charCodeAt(j + 1) === 45) // --
+          || (dialect === 'bigquery' && nextCh === 35) // #
+          || (dialect === 'bigquery' && nextCh === 124 && j + 1 < len && line.charCodeAt(j + 1) === 62)) { // |>
+          return true
+        }
+        if (isWordStartCode(nextCh)) {
+          let wEnd = j + 1
+          while (wEnd < len && isWordPartCode(line.charCodeAt(wEnd))) wEnd++
+          if (WILDCARD_SOL_FOLLOW_KEYWORDS.has(line.slice(j, wEnd).toUpperCase())) return true
+        }
+      }
+
+      prev = 'other'
+      i++
+      continue
+    }
+
+    if (ch === 44) { prev = 'comma'; i++; continue } // ,
+    if (ch === 46) { prev = 'dot'; i++; continue } // .
+    if (ch === 41) { prev = 'rparen'; i++; continue } // )
+    if (ch === 40) { // (
+      if (prev === 'top') {
+        let depth = 1
+        let k = i + 1
+        while (k < len && depth > 0) {
+          const c = line.charCodeAt(k)
+          if (c === 40) depth++
+          else if (c === 41) depth--
+          k++
+        }
+        if (depth === 0) {
+          prev = 'topParen'
+          i = k
+          continue
+        }
+      }
+      prev = 'lparen'
+      i++
+      continue
+    }
+
+    if (ch >= 48 && ch <= 57) {
+      let k = i + 1
+      while (k < len) {
+        const c = line.charCodeAt(k)
+        if ((c >= 48 && c <= 57) || c === 46) k++
+        else break
+      }
+      prev = prev === 'top' ? 'topNum' : 'other'
+      i = k
+      continue
+    }
+
+    if (isWordStartCode(ch)) {
+      let k = i + 1
+      while (k < len && isWordPartCode(line.charCodeAt(k))) k++
+      if (ch === 64 || ch === 35) {
+        prev = 'other'
+      } else {
+        const upper = line.slice(i, k).toUpperCase()
+        if (dialect === 'sqlserver' && upper === 'TOP') prev = 'top'
+        else if (WILDCARD_PRECEDING_KEYWORDS.has(upper)) prev = 'selectMod'
+        else prev = 'other'
+      }
+      i = k
+      continue
+    }
+
+    prev = 'other'
+    i++
+  }
+
+  return false
+}
 
 /**
  * Fast local pre-check for `Auto` lightbulb polling: inspects only the caret's line(s) and immediate
- * enclosing `SELECT` list window via `model.getLineContent`, avoiding whole-document `getValue()` and
- * lexing when the caret is not near a `*` (e.g. `SELECT 1` in a 250K-char script).
+ * enclosing `SELECT` list window via `model.getLineContent` using a token-aware wildcard check, avoiding
+ * whole-document `getValue()` and lexing unless the caret is near an expandable `*`.
  */
-function caretRegionMayHaveStar(model: Monaco.editor.ITextModel, range: Monaco.IRange): boolean {
+function caretRegionMayHaveStar(model: Monaco.editor.ITextModel, range: Monaco.IRange, dialect: ExpandStarDialect): boolean {
   if (typeof model.getLineContent !== 'function' || typeof model.getLineCount !== 'function') return true
   const lineCount = model.getLineCount()
   if (lineCount <= 0) return false
@@ -296,7 +538,7 @@ function caretRegionMayHaveStar(model: Monaco.editor.ITextModel, range: Monaco.I
   const endLine = Math.max(startLine, Math.min(range.endLineNumber, lineCount))
 
   for (let line = startLine; line <= endLine; line++) {
-    if (model.getLineContent(line).includes('*')) return true
+    if (lineMayHaveWildcardStar(model.getLineContent(line), dialect)) return true
   }
 
   // If the caret is inside a multi-line SELECT list (between SELECT above and FROM below), check those lines too.
@@ -305,7 +547,7 @@ function caretRegionMayHaveStar(model: Monaco.editor.ITextModel, range: Monaco.I
     const minLine = Math.max(1, startLine - STAR_SCAN_LINE_WINDOW)
     for (let line = startLine - 1; line >= minLine; line--) {
       const content = model.getLineContent(line)
-      if (content.includes('*')) return true
+      if (lineMayHaveWildcardStar(content, dialect)) return true
       if (SELECT_START_RE.test(content)) { foundSelectAbove = true; break }
       if (content.includes(';') || CLAUSE_BEFORE_SELECT_RE.test(content)) break
     }
@@ -315,7 +557,7 @@ function caretRegionMayHaveStar(model: Monaco.editor.ITextModel, range: Monaco.I
   const maxLine = Math.min(lineCount, endLine + STAR_SCAN_LINE_WINDOW)
   for (let line = endLine + 1; line <= maxLine; line++) {
     const content = model.getLineContent(line)
-    if (content.includes('*')) return true
+    if (lineMayHaveWildcardStar(content, dialect)) return true
     if (content.includes(';') || SELECT_CLAUSE_END_LINE_RE.test(content)) break
   }
   return false
@@ -464,7 +706,7 @@ export class SqlQuickFixService implements Disposable {
     const isAutoTrigger = context?.trigger === 2
     const canScanStars = valueLength <= languageLimits.documentCharacters
     if (isAutoTrigger) {
-      if (!canScanStars || !caretRegionMayHaveStar(model, range)) return empty
+      if (!canScanStars || !caretRegionMayHaveStar(model, range, targetCtx.dialect)) return empty
     }
 
     const version = model.getVersionId()
@@ -504,16 +746,21 @@ export class SqlQuickFixService implements Disposable {
         const stars = this.starsForModel(model, text, version, targetCtx.dialect)
         starTarget = matchStarAtRange(text, stars, startOffset, endOffset)
       }
-      if (starTarget) {
+      if (starTarget && !(isAutoTrigger && starTarget.inExists)) {
         const lookup = targetCtx.connectionId && targetCtx.connectionKey && this.deps.api.languageLookup
           ? this.lookupFor(targetCtx.connectionId, targetCtx.connectionKey, token)
           : undefined
+        const maxReplacementCharacters = Math.max(
+          0,
+          languageLimits.documentCharacters - (valueLength - (starTarget.span.end - starTarget.span.start))
+        )
         const expanded = await expandStarTarget(starTarget, {
           dialect: targetCtx.dialect,
           defaults: targetCtx.defaults,
           lookup,
           indexState: targetCtx.indexState,
-          maxColumns: this.deps.maxExpandColumns ?? DEFAULT_EXPAND_STAR_CAP
+          maxColumns: this.deps.maxExpandColumns ?? DEFAULT_EXPAND_STAR_CAP,
+          maxReplacementCharacters
         })
         if (this.disposed || token.isCancellationRequested || model.isDisposed() || model.getVersionId() !== version) {
           return empty
@@ -536,7 +783,7 @@ export class SqlQuickFixService implements Disposable {
           actions.push({
             title,
             kind: 'quickfix',
-            isPreferred: true,
+            ...starTarget.inExists ? {} : { isPreferred: true },
             edit: {
               edits: [{
                 resource: model.uri,
@@ -545,7 +792,12 @@ export class SqlQuickFixService implements Disposable {
               }]
             }
           })
-        } else if (expanded.status === 'capExceeded' && expanded.replacement) {
+        } else if (
+          expanded.status === 'capExceeded'
+          && expanded.replacement
+          && !expanded.budgetExceeded
+          && expanded.replacement.length <= maxReplacementCharacters
+        ) {
           const label = starTarget.qualifier ? starTarget.label : 'SELECT *'
           const title = `Expand ${label} (${expanded.columnCount} columns — confirm)`
           const args: ExpandStarConfirmArgs = {
@@ -563,7 +815,8 @@ export class SqlQuickFixService implements Disposable {
             command: { id: quickFixExpandStarConfirmCommand, title, arguments: [args] }
           })
         } else if (
-          expanded.status === 'disconnected'
+          expanded.status === 'capExceeded'
+          || expanded.status === 'disconnected'
           || expanded.status === 'indexStale'
           || expanded.status === 'indexUnavailable'
           || expanded.status === 'truncated'
@@ -573,6 +826,7 @@ export class SqlQuickFixService implements Disposable {
             && expanded.canRefresh !== false
             && expanded.status !== 'disconnected'
             && expanded.status !== 'truncated'
+            && expanded.status !== 'capExceeded'
           const advisoryStatus: ExpandStarStatus = expanded.status === 'unresolvedSource' && canRefresh && targetCtx.hasStaleUnits
             ? 'indexStale'
             : expanded.status
@@ -757,6 +1011,11 @@ export class SqlQuickFixService implements Disposable {
       return 'error'
     }
     if (response.value.report.changedTokensByClass.rewrite <= 0 || !response.value.changed) {
+      const skipMsg = formatSkipMessage(response.value.report)
+      if (skipMsg) {
+        this.notifyInfo(skipMsg)
+        return 'unchanged'
+      }
       const needsMetadata = response.value.report.inactiveRules.some(r => r.rule === 'qualifyColumns' && r.reason === 'requiresMetadata')
       const ambiguous = response.value.report.ambiguousColumns
       this.notifyInfo(needsMetadata
@@ -821,7 +1080,8 @@ export class SqlQuickFixService implements Disposable {
       return 'error'
     }
     if (response.value.report.changedTokensByClass.normalize <= 0 || !response.value.changed) {
-      this.notifyInfo('AS aliases are already normalized.')
+      const skipMsg = formatSkipMessage(response.value.report)
+      this.notifyInfo(skipMsg ?? 'AS aliases are already normalized.')
       return 'unchanged'
     }
 
@@ -895,7 +1155,8 @@ export class SqlQuickFixService implements Disposable {
       return 'error'
     }
     if (!formatted.value.changed) {
-      this.notifyInfo('Statement at caret is already formatted.')
+      const skipMsg = formatSkipMessage(formatted.value.report)
+      this.notifyInfo(skipMsg ?? 'Statement at caret is already formatted.')
       return 'unchanged'
     }
 
@@ -916,7 +1177,7 @@ export class SqlQuickFixService implements Disposable {
         : { kind: 'noStatement', message: 'No statement at the caret.' }
     }
     const trimmed = nonEmpty ? trimSelectionWhitespace(sql, selection) : selection
-    const resolved = await this.deps.api.resolveStatement({
+    const startResolved = await this.deps.api.resolveStatement({
       sql,
       line: trimmed.startLineNumber,
       column: trimmed.startColumn,
@@ -925,19 +1186,56 @@ export class SqlQuickFixService implements Disposable {
       includeBatchSetPreamble: false,
       mode: 'format'
     }).catch(() => undefined)
-    if (!resolved?.ok || !resolved.value.found || !resolved.value.primaryRange) {
-      if (nonEmpty) return { kind: 'range', range: toFormatRange(selection) }
-      const note = resolved?.ok ? resolved.value.notes.join(' ') : ''
+    if (!startResolved?.ok || !startResolved.value.found || !startResolved.value.primaryRange) {
+      if (nonEmpty) {
+        const startNote = startResolved?.ok ? startResolved.value.notes.join(' ') : ''
+        if (/syntax error/i.test(startNote)) {
+          return { kind: 'noStatement', message: 'Fix the syntax error in this batch first.' }
+        }
+        return { kind: 'range', range: toFormatRange(selection) }
+      }
+      const note = startResolved?.ok ? startResolved.value.notes.join(' ') : ''
       return { kind: 'noStatement', message: note || 'No statement at the caret.' }
     }
-    const r = resolved.value.primaryRange
+    const r = startResolved.value.primaryRange
     const primary: FormatSqlRange = { startLine: r.startLine, startColumn: r.startColumn, endLine: r.endLine, endColumn: r.endColumn }
     if (!nonEmpty) return { kind: 'range', range: primary }
     // Expand sub-statement selections (even with leading/trailing whitespace) to the enclosing statement.
     const startsInside = compareLineCol(primary.startLine, primary.startColumn, trimmed.startLineNumber, trimmed.startColumn) <= 0
     const endsInside = compareLineCol(trimmed.endLineNumber, trimmed.endColumn, primary.endLine, primary.endColumn) <= 0
     if (startsInside && endsInside) return { kind: 'range', range: primary }
-    return { kind: 'range', range: toFormatRange(selection) }
+
+    // Cross-statement or partial multi-statement selection: resolve the selection end too and widen to covering statements.
+    const endLine = trimmed.endLineNumber
+    const endCol = Math.max(1, trimmed.endColumn - 1)
+    const endResolved = await this.deps.api.resolveStatement({
+      sql,
+      line: endLine,
+      column: endCol,
+      dialect: targetCtx.dialect,
+      ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
+      includeBatchSetPreamble: false,
+      mode: 'format'
+    }).catch(() => undefined)
+    if (endResolved?.ok && endResolved.value.found && endResolved.value.primaryRange) {
+      const er = endResolved.value.primaryRange
+      if (compareLineCol(primary.startLine, primary.startColumn, er.endLine, er.endColumn) <= 0) {
+        return {
+          kind: 'range',
+          range: {
+            startLine: primary.startLine,
+            startColumn: primary.startColumn,
+            endLine: er.endLine,
+            endColumn: er.endColumn
+          }
+        }
+      }
+    }
+    const endNote = endResolved?.ok ? endResolved.value.notes.join(' ') : ''
+    if (/syntax error/i.test(endNote)) {
+      return { kind: 'noStatement', message: 'Fix the syntax error in this batch first.' }
+    }
+    return { kind: 'noStatement', message: 'Select complete statements.' }
   }
 
   private starsForModel(

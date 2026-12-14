@@ -1196,12 +1196,16 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
     /// and optional trailing semicolons). Sub-statement ranges (e.g. ending before a table alias or WHERE clause)
     /// return <see langword="false"/> so Layout-OFF AST in-place rewrites never see a truncated FROM clause.
     /// </summary>
-    internal static bool IsCompleteStatementRange(
+    internal static StatementRangeStatus CheckCompleteStatementRange(
         string fullSql,
         int startOffset,
         int endOffset,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        out int parseErrorLine,
+        out string? parseErrorMessage)
     {
+        parseErrorLine = 1;
+        parseErrorMessage = null;
         cancellationToken.ThrowIfCancellationRequested();
         var fullTokens = SqlFormatLexer.Tokenize(fullSql, SqlFormatDialect.BigQuery, cancellationToken);
         var codeStart = -1;
@@ -1216,7 +1220,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             codeEnd = t.Start + t.Length;
         }
         if (codeStart < 0 || codeEnd <= codeStart)
-            return true;
+            return StatementRangeStatus.Complete;
 
         var script = GoogleSqlParser.Parse(
             fullSql,
@@ -1226,6 +1230,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         // so an unbalanced range spanning across a block boundary (e.g. crossing `END IF;`) returns false.
         var listStack = new Stack<IReadOnlyList<GoogleSqlStatementNode>>();
         listStack.Push(script.Statements);
+        var overlapsUnparsed = false;
 
         while (listStack.Count > 0)
         {
@@ -1259,22 +1264,55 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                             var matchesEnd = lastTok.End == codeEnd
                                 || (lastTok.Kind == GoogleSqlTokenKind.Semicolon && prevBeforeSemi is not null && prevBeforeSemi.End == codeEnd);
                             if (matchesEnd)
-                                return true;
+                                return StatementRangeStatus.Complete;
                         }
                     }
                 }
-                else if (matchedStartIdx >= 0)
+                else
                 {
-                    // An unparsed statement inside the candidate slice breaks contiguity.
-                    matchedStartIdx = -1;
+                    GoogleSqlToken? firstTok = null;
+                    GoogleSqlToken? lastTok = null;
+                    foreach (var tok in stmt.DescendantTokens())
+                    {
+                        if (tok.Kind == GoogleSqlTokenKind.EndOfFile) continue;
+                        firstTok ??= tok;
+                        lastTok = tok;
+                    }
+                    if (firstTok is not null && lastTok is not null && firstTok.Start < codeEnd && lastTok.End > codeStart)
+                    {
+                        overlapsUnparsed = true;
+                        parseErrorLine = Math.Max(1, firstTok.Line);
+                        parseErrorMessage ??= "Syntax error prevents formatting this range.";
+                    }
+                    if (matchedStartIdx >= 0)
+                    {
+                        // An unparsed statement inside the candidate slice breaks contiguity.
+                        matchedStartIdx = -1;
+                    }
                 }
 
                 EnqueueNestedStatementLists(stmt, listStack);
             }
         }
 
-        return false;
+        if (overlapsUnparsed)
+        {
+            if (script.Diagnostics.Count > 0)
+            {
+                parseErrorLine = Math.Max(1, script.Diagnostics[0].Line);
+                parseErrorMessage = script.Diagnostics[0].Message;
+            }
+            return StatementRangeStatus.ParseError;
+        }
+        return StatementRangeStatus.Partial;
     }
+
+    internal static bool IsCompleteStatementRange(
+        string fullSql,
+        int startOffset,
+        int endOffset,
+        CancellationToken cancellationToken) =>
+        CheckCompleteStatementRange(fullSql, startOffset, endOffset, cancellationToken, out _, out _) == StatementRangeStatus.Complete;
 
     private static void EnqueueNestedStatementLists(
         GoogleSqlStatementNode stmt,
