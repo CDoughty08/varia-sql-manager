@@ -381,7 +381,7 @@ export class SqlQuickFixService implements Disposable {
   async provideCodeActions(
     model: Monaco.editor.ITextModel,
     range: Monaco.IRange,
-    _context: Monaco.languages.CodeActionContext,
+    context: Monaco.languages.CodeActionContext,
     token: Monaco.CancellationToken
   ): Promise<Monaco.languages.CodeActionList> {
     const empty: Monaco.languages.CodeActionList = { actions: [], dispose: () => {} }
@@ -431,12 +431,17 @@ export class SqlQuickFixService implements Disposable {
         endColumn: endPos.column
       }
 
+      const starDiagnostics = context?.markers?.filter(m =>
+        m.code === 'select-star-wide' || m.source === 'BigQuery cost hygiene'
+      )
+
       if (expanded.status === 'ok' && expanded.replacement) {
         const title = starTarget.qualifier ? `Expand ${starTarget.label}` : 'Expand SELECT *'
         actions.push({
           title,
           kind: 'quickfix',
           isPreferred: true,
+          ...starDiagnostics?.length ? { diagnostics: starDiagnostics } : {},
           edit: {
             edits: [{
               resource: model.uri,
@@ -460,6 +465,7 @@ export class SqlQuickFixService implements Disposable {
         actions.push({
           title,
           kind: 'quickfix',
+          ...starDiagnostics?.length ? { diagnostics: starDiagnostics } : {},
           command: { id: quickFixExpandStarConfirmCommand, title, arguments: [args] }
         })
       } else if (

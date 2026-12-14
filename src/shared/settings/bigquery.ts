@@ -12,6 +12,11 @@ export const bigQuerySettings = [
     description: 'After a pause in typing, a free BigQuery dry run marks the query\'s error at its line and column and updates the estimate beside Execute. A dry run sends the query text to Google, as Execute does; it runs nothing and bills nothing. Off, Execute still dry-runs the query for its estimate.'
   },
   {
+    key: 'textEditor.googleSql.costHygieneHints', page: 'textEditor.googleSql.general', label: 'Show free cost-hygiene hints while editing', type: 'boolean', default: true,
+    keywords: ['bigquery', 'cost', 'hygiene', 'lint', 'partition', 'clustering', 'select *', 'hints'],
+    description: 'Inspects GoogleSQL queries against Varia\'s indexed BigQuery metadata (0 bytes billed) to show calm editor hints for unfiltered partitioned tables, SELECT * on wide tables (with a one-click Expand SELECT * Quick Fix), and non-leading clustering column filters.'
+  },
+  {
     key: 'textEditor.googleSql.jitHydrate', page: 'textEditor.googleSql.general', label: 'Fetch schemas on demand for tables without indexed columns', type: 'boolean', default: true,
     keywords: ['bigquery', 'intellisense', 'autocomplete', 'columns', 'hydrate', 'schema', 'tables.get', 'names only'],
     description: 'When a query references a table or routine in an indexed project whose columns have not been read yet (still in Wave 3 or stopped at the RAM cap), IntelliSense fetches just that object\'s schema with a free tables.get or routines.get metadata call and caches it in memory. Nothing runs or bills in BigQuery. Unstarred external projects are never fetched automatically; they offer one-click Fetch schema (free) and Star project actions.'

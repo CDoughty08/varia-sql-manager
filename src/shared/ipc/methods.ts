@@ -476,7 +476,7 @@ export function optionsAllow(method: BackendMethod, provider: ProviderId | undef
   const options = params as Partial<BackendMethods['query.execute']['params']>
   if (provider === 'bigquery') return !options.stopOnError && !options.includeActualPlan && !options.includeLivePlan && !options.includeClientStatistics && !options.probeTransactionFallback
   return options.dataset === undefined && options.noDefaultDataset === undefined && options.maximumBytesBilled === undefined && options.prices === undefined && options.preview === undefined && options.residence === undefined && options.windowCacheMiB === undefined
-    && options.noSession === undefined
+    && options.noSession === undefined && options.parameters === undefined
 }
 
 /** The header deadline and main's backstop for one request, in ms (0 = none). */

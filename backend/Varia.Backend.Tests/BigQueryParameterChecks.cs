@@ -1,0 +1,471 @@
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using Google.Apis.Bigquery.v2.Data;
+using Varia.Backend.BigQuery;
+using Varia.Backend.Search;
+
+namespace Varia.Backend.Tests;
+
+/// <summary>
+/// Offline checks for QOL-23: BigQuery query parameters (scalar types, ARRAY&lt;T&gt;, NULL, NAMED vs POSITIONAL,
+/// mixed-mode rejection, bounds, SQL Server rejection, REST wire payload for dryRun &amp; execute) AND
+/// <c>requirePartitionFilter</c> index/codec persistence (<c>sizeof(BigQueryFactSlot) == 64</c>, <c>IndexUnitCodec</c>
+/// both decode paths, legacy 61-byte backward compatibility, hostile extra-flag bit rejection, and <c>EditorLookup</c>).
+/// </summary>
+internal static class BigQueryParameterChecks
+{
+    private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+    private const string Base = "https://bigquery.googleapis.com/bigquery/v2/projects/varia-alpha";
+    public static async Task RunAsync(Action<bool, string> check)
+    {
+        ParameterValidation(check);
+        await WireAndSqlServerRejectionAsync(check);
+        FactSlotSizeAndCodec(check);
+    }
+
+    private static void ExpectInvalid(Action<bool, string> check, Action action, string name, string expectedCode = "INVALID_PARAMS")
+    {
+        try
+        {
+            action();
+            check(false, name + ": expected " + expectedCode + " but succeeded");
+        }
+        catch (RequestException ex)
+        {
+            check(ex.Code == expectedCode, $"{name}: expected {expectedCode}, got {ex.Code} ({ex.Message})");
+        }
+    }
+
+    private static void ParameterValidation(Action<bool, string> check)
+    {
+        // Empty / null yields null mode & null list.
+        var (emptyMode, emptyList) = BigQueryParameters.Build(null);
+        check(emptyMode is null && emptyList is null, "null parameters yield null mode and list");
+        var (zeroMode, zeroList) = BigQueryParameters.Build([]);
+        check(zeroMode is null && zeroList is null, "empty parameters yield null mode and list");
+
+        // All 12 supported scalar types in NAMED mode.
+        var scalars = new BigQueryQueryParameterDto[]
+        {
+            new("p_str", "STRING", Value: "hello world"),
+            new("p_int", "INT64", Value: "-42"),
+            new("p_flt", "FLOAT64", Value: "3.14159"),
+            new("p_num", "NUMERIC", Value: "12345.6789"),
+            new("p_bignum", "BIGNUMERIC", Value: "99999999999999999999.12345"),
+            new("p_bool", "BOOL", Value: "TRUE"),
+            new("p_date", "DATE", Value: "2026-12-14"),
+            new("p_dt", "DATETIME", Value: "2026-12-14 09:30:00.5"),
+            new("p_time", "TIME", Value: "09:30:00.123456"),
+            new("p_ts", "TIMESTAMP", Value: "2026-12-14T09:30:00Z"),
+            new("p_bytes", "BYTES", Value: "SGVsbG8="),
+            new("p_json", "JSON", Value: "{\"ok\":true}")
+        };
+        var (namedMode, namedParams) = BigQueryParameters.Build(scalars);
+        check(namedMode == "NAMED" && namedParams is { Count: 12 }, "all 12 BigQuery scalar types build cleanly in NAMED mode");
+        check(namedParams![5].ParameterValue.Value == "true", "BOOL value normalized to lowercase true");
+        check(namedParams[0].ParameterType.Type == "STRING" && namedParams[11].ParameterType.Type == "JSON", "scalar ParameterType preserved");
+
+        // ARRAY<T> and NULL scalar / NULL array.
+        var arrayAndNull = new BigQueryQueryParameterDto[]
+        {
+            new("ids", "INT64", IsArray: true, ArrayValues: ["10", "20", "30"]),
+            new("empty_arr", "STRING", IsArray: true, ArrayValues: []),
+            new("opt_date", "DATE", IsNull: true),
+            new("opt_arr", "STRING", IsArray: true, IsNull: true)
+        };
+        var (arrMode, arrParams) = BigQueryParameters.Build(arrayAndNull);
+        check(arrMode == "NAMED" && arrParams is { Count: 4 }
+            && arrParams[0].ParameterType.Type == "ARRAY" && arrParams[0].ParameterType.ArrayType.Type == "INT64"
+            && arrParams[0].ParameterValue.ArrayValues.Count == 3 && arrParams[0].ParameterValue.ArrayValues[1].Value == "20"
+            && arrParams[2].ParameterValue.Value is null && arrParams[2].ParameterValue.ArrayValues is null
+            && arrParams[3].ParameterType.Type == "ARRAY" && arrParams[3].ParameterValue.ArrayValues is null,
+            "ARRAY<T> and NULL scalar/array parameters build exact BigQuery QueryParameter shapes");
+
+        // POSITIONAL mode.
+        var positional = new BigQueryQueryParameterDto[]
+        {
+            new(null, "STRING", Value: "us-east1"),
+            new(null, "INT64", IsArray: true, ArrayValues: ["1", "2"])
+        };
+        var (posMode, posParams) = BigQueryParameters.Build(positional);
+        check(posMode == "POSITIONAL" && posParams is { Count: 2 } && posParams[0].Name is null && posParams[1].Name is null,
+            "positional parameters build with ParameterMode = POSITIONAL and null names");
+
+        // Mixed NAMED + POSITIONAL MUST be rejected.
+        ExpectInvalid(check, () => BigQueryParameters.Build([
+            new("region", "STRING", Value: "us"),
+            new(null, "INT64", Value: "1")
+        ]), "mixed NAMED and POSITIONAL rejected");
+
+        // Case-insensitive duplicate name rejected.
+        ExpectInvalid(check, () => BigQueryParameters.Build([
+            new("Region", "STRING", Value: "us"),
+            new("region", "STRING", Value: "eu")
+        ]), "case-insensitive duplicate parameter name rejected");
+
+        // Unsupported type, invalid name, bad values, consistency errors, and bounds rejected.
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("x", "STRUCT", Value: "{}")]), "unsupported type STRUCT rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("x", "int64", Value: "1")]), "lowercase type rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("1bad", "STRING", Value: "a")]), "digit-leading parameter name rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("@bad", "STRING", Value: "a")]), "@-prefixed parameter name rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new(new string('a', 129), "STRING", Value: "a")]), "overlong parameter name rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("x", "INT64", Value: "not-an-int")]), "invalid INT64 value rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("x", "BOOL", Value: "yes")]), "invalid BOOL value rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("x", "DATE", Value: "2026-02-30")]), "invalid DATE calendar value rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("x", "JSON", Value: "{invalid")]), "invalid JSON value rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("x", "BYTES", Value: "not base64!!!")]), "invalid BYTES base64 rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("x", "STRING", IsNull: true, Value: "abc")]), "NULL parameter with scalar Value rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("x", "STRING", IsArray: true, Value: "abc")]), "ARRAY parameter with scalar Value rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("x", "STRING", Value: new string('z', BigQueryParameterLimits.MaxValueChars + 1))]), "overlong scalar value rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build(Enumerable.Range(0, BigQueryParameterLimits.MaxCount + 1).Select(i => new BigQueryQueryParameterDto($"p{i}", "INT64", Value: "1")).ToList()),
+            "more than MaxCount parameters rejected");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("arr", "INT64", IsArray: true, ArrayValues: Enumerable.Range(0, BigQueryParameterLimits.MaxArrayItems + 1).Select(_ => "1").ToList())]),
+            "more than MaxArrayItems array elements rejected");
+    }
+
+    private static async Task WireAndSqlServerRejectionAsync(Action<bool, string> check)
+    {
+        using var rsa = System.Security.Cryptography.RSA.Create(2048);
+        var key = BigQueryCredentialChecks.Key(rsa.ExportPkcs8PrivateKeyPem());
+        var seenBodies = new List<JsonNode>();
+        var fake = BigQueryFake.Google();
+        fake.On("GET", Base + "/datasets/varia_fixture", new BigQueryFake.Reply(200, "{\"datasetReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"varia_fixture\"}}"));
+        fake.On("POST", Base + "/jobs", request =>
+        {
+            var parsed = JsonNode.Parse(request.Body)!;
+            seenBodies.Add(parsed);
+            var isDryRun = parsed["configuration"]?["dryRun"]?.GetValue<bool>() == true;
+            var jobId = parsed["jobReference"]?["jobId"]?.GetValue<string>() ?? "dry_job_1";
+            var reply = new JsonObject
+            {
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject
+                {
+                    ["totalBytesProcessed"] = "1048576",
+                    ["query"] = new JsonObject
+                    {
+                        ["statementType"] = "SELECT",
+                        ["totalBytesProcessed"] = "1048576",
+                        ["totalBytesBilled"] = isDryRun ? "0" : "10485760",
+                        ["cacheHit"] = false
+                    }
+                }
+            };
+            return new BigQueryFake.Reply(200, reply.ToJsonString());
+        });
+        fake.On("GET", Base + "/queries/[^/]+", _ =>
+        {
+            var reply = new JsonObject
+            {
+                ["jobComplete"] = true,
+                ["totalRows"] = "1",
+                ["schema"] = new JsonObject { ["fields"] = new JsonArray { new JsonObject { ["name"] = "x", ["type"] = "INT64" } } },
+                ["rows"] = new JsonArray { new JsonObject { ["f"] = new JsonArray { new JsonObject { ["v"] = "42" } } } }
+            };
+            return new BigQueryFake.Reply(200, reply.ToJsonString());
+        });
+        fake.On("GET", Base + "/jobs/[^/]+", request =>
+        {
+            var jobId = request.Url[(request.Url.LastIndexOf('/') + 1)..];
+            var reply = new JsonObject
+            {
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["statistics"] = new JsonObject
+                {
+                    ["totalBytesProcessed"] = "1048576",
+                    ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "1048576", ["totalBytesBilled"] = "10485760" }
+                }
+            };
+            return new BigQueryFake.Reply(200, reply.ToJsonString());
+        });
+
+        var env = new BigQueryEnvironment(null, fake.Factory, new SubjectTokens([]));
+        using var service = new SqlService(store: CheckStores.Unprobed(), bigQuery: env);
+        service.BigQuery.RetryDelay = TimeSpan.FromMilliseconds(1);
+
+        async Task<(string Code, object? Result, string Message)> Dispatch(string method, JsonNode payload)
+        {
+            using var doc = JsonDocument.Parse(payload.ToJsonString());
+            try { return ("ok", await service.DispatchAsync(method, doc.RootElement.Clone(), Wire), ""); }
+            catch (RequestException ex) { return (ex.Code, null, ex.Message); }
+        }
+
+        var (connCode, connResult, connMsg) = await Dispatch("connections.connect", new JsonObject
+        {
+            ["provider"] = "bigquery",
+            ["project"] = "varia-alpha",
+            ["authentication"] = "serviceAccountKey",
+            ["keyFile"] = Guid.NewGuid().ToString("D"),
+            ["dataset"] = "varia_fixture",
+            ["credential"] = new JsonObject { ["source"] = "file", ["json"] = key.ToJsonString() }
+        });
+        check(connCode == "ok" && connResult is ConnectionInfo, $"fake BigQuery connection established for parameter wire checks ({connCode}: {connMsg})");
+        var connId = ((ConnectionInfo)connResult!).Id;
+
+        // 1. bigquery.dryRun with NAMED + ARRAY<INT64> parameters
+        var dryNamed = await service.BigQuery.DryRunQueryAsync(new BigQueryDryRunArgs(
+            ConnectionId: connId,
+            Sql: "SELECT @region, @ids",
+            Parameters: [
+                new("region", "STRING", Value: "us-east1"),
+                new("ids", "INT64", IsArray: true, ArrayValues: ["7", "8"])
+            ]), CancellationToken.None);
+        check(dryNamed.BytesProcessed == 1048576, "bigquery.dryRun with NAMED + ARRAY parameters returns estimate");
+        var dryBody = seenBodies[^1]["configuration"]?["query"];
+        check(dryBody?["parameterMode"]?.GetValue<string>() == "NAMED"
+            && dryBody?["queryParameters"]?.AsArray().Count == 2
+            && dryBody?["queryParameters"]?[1]?["parameterType"]?["type"]?.GetValue<string>() == "ARRAY"
+            && dryBody?["queryParameters"]?[1]?["parameterType"]?["arrayType"]?["type"]?.GetValue<string>() == "INT64",
+            "bigquery.dryRun sends NAMED parameterMode and ARRAY<INT64> queryParameters over REST");
+
+        // 2. bigquery.dryRun with POSITIONAL parameters
+        var dryPos = await service.BigQuery.DryRunQueryAsync(new BigQueryDryRunArgs(
+            ConnectionId: connId,
+            Sql: "SELECT ?",
+            Parameters: [new(null, "INT64", Value: "99")]), CancellationToken.None);
+        check(dryPos.BytesProcessed == 1048576 && seenBodies[^1]["configuration"]?["query"]?["parameterMode"]?.GetValue<string>() == "POSITIONAL",
+            "bigquery.dryRun sends POSITIONAL parameterMode over REST");
+
+        // 3. query.execute on BigQuery with NAMED parameters
+        var (execCode, execResObj, execMsg) = await Dispatch("query.execute", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = Guid.NewGuid().ToString("D"),
+            ["sql"] = "SELECT @x",
+            ["maxRows"] = 100,
+            ["timeoutSeconds"] = 30,
+            ["noSession"] = true,
+            ["parameters"] = new JsonArray
+            {
+                new JsonObject { ["name"] = "x", ["type"] = "INT64", ["value"] = "42" }
+            }
+        });
+        var execResult = execResObj as QueryResult;
+        check(execCode == "ok" && execResult?.Status == "completed"
+            && seenBodies[^1]["configuration"]?["query"]?["parameterMode"]?.GetValue<string>() == "NAMED"
+            && seenBodies[^1]["configuration"]?["query"]?["queryParameters"]?[0]?["name"]?.GetValue<string>() == "x"
+            && seenBodies[^1]["configuration"]?["query"]?["queryParameters"]?[0]?["parameterValue"]?["value"]?.GetValue<string>() == "42",
+            $"query.execute sends NAMED parameterMode and queryParameters into BigQuery jobs.insert ({execCode}: {execMsg})");
+
+        // 4. query.execute on SQL Server MUST reject Parameters with UNSUPPORTED_PROVIDER
+        var (sqlCode, _, _) = await Dispatch("query.execute", new JsonObject
+        {
+            ["connectionId"] = Guid.NewGuid().ToString("D"),
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["database"] = "master",
+            ["queryId"] = Guid.NewGuid().ToString("D"),
+            ["sql"] = "SELECT 1",
+            ["maxRows"] = 100,
+            ["timeoutSeconds"] = 30,
+            ["parameters"] = new JsonArray
+            {
+                new JsonObject { ["name"] = "p", ["type"] = "STRING", ["value"] = "x" }
+            }
+        });
+        check(sqlCode == "UNSUPPORTED_PROVIDER", $"SQL Server ExecuteAsync rejects BigQuery Parameters with UNSUPPORTED_PROVIDER (got '{sqlCode}')");
+    }
+
+    private static void FactSlotSizeAndCodec(Action<bool, string> check)
+    {
+        // 1. Struct size invariant: Unsafe.SizeOf<BigQueryFactSlot>() == 64!
+        check(Unsafe.SizeOf<BigQueryFactSlot>() == 64 && BigQueryFacts.SlotBytes == 64,
+            $"BigQueryFactSlot remains exactly 64 bytes with widened ushort Flags (actual: {Unsafe.SizeOf<BigQueryFactSlot>()})");
+
+        // 2. FactFits rejects unknown flag bits and rejects RequirePartitionFilter when !Present.
+        var unknownBit = BigQueryFactSlot.Of(new BigQueryObjectFacts(100, true), -1, -1, -1);
+        unknownBit.Flags |= (BigQueryFactFlags)512;
+        check(!IndexFileUnit.FactFits(unknownBit, definitionsLeftOut: false), "FactFits rejects unknown BigQueryFactFlags bits");
+
+        var notPresentWithReq = BigQueryFactSlot.Empty;
+        notPresentWithReq.Flags = BigQueryFactFlags.RequirePartitionFilter;
+        check(!IndexFileUnit.FactFits(notPresentWithReq, definitionsLeftOut: false), "FactFits rejects RequirePartitionFilter when !Present");
+
+        // 3. Build a BigQuery dataset index containing one table with RequirePartitionFilter = true and one with false.
+        var tableWithFilter = new Table
+        {
+            Type = "TABLE",
+            CreationTime = 1_700_000_000_000,
+            LastModifiedTime = 1_700_000_010_000,
+            NumRows = 500_000,
+            NumBytes = 250L * 1024 * 1024,
+            RequirePartitionFilter = true,
+            TimePartitioning = new TimePartitioning { Type = "DAY", Field = "event_date" },
+            Clustering = new Clustering { Fields = ["tenant_id", "region"] },
+            Schema = new TableSchema
+            {
+                Fields =
+                [
+                    new TableFieldSchema { Name = "event_date", Type = "DATE", Mode = "REQUIRED" },
+                    new TableFieldSchema { Name = "tenant_id", Type = "STRING", Mode = "NULLABLE" },
+                    new TableFieldSchema { Name = "region", Type = "STRING", Mode = "NULLABLE" }
+                ]
+            }
+        };
+        var detailReq = BigQueryEntries.FromTable(tableWithFilter);
+        check(detailReq.RequirePartitionFilter, "BigQueryEntries.FromTable captures RequirePartitionFilter = true");
+
+        var tablePlain = new Table
+        {
+            Type = "TABLE",
+            CreationTime = 1_700_000_000_000,
+            NumBytes = 1024,
+            Schema = new TableSchema { Fields = [new TableFieldSchema { Name = "id", Type = "INT64" }] }
+        };
+        var detailPlain = BigQueryEntries.FromTable(tablePlain);
+        check(!detailPlain.RequirePartitionFilter, "BigQueryEntries.FromTable defaults RequirePartitionFilter to false");
+
+        var limits = new ObjectIndexLimits();
+        var budget = new IndexBudget(64 * 1024 * 1024);
+        var pool = new StringPool(budget);
+        var reader = new BigQueryReader(limits, pool, null);
+        var entries = new List<BigQueryEntry>
+        {
+            new("bqTable", "bqTables", null, "events_guarded", 1_700_000_000_000, 1_700_000_010_000, Detail: detailReq),
+            new("bqTable", "bqTables", null, "tiny_lookup", 1_700_000_000_000, 1_700_000_010_000, Detail: detailPlain)
+        };
+        var read = reader.Read("proj-1", "analytics", entries, children: true, definitions: true)!;
+        check(read is not null && read.Facts is not null, "BigQueryReader built dataset index with RequirePartitionFilter table");
+
+        // Verify EditorLookup exposes RequirePartitionFilter on both LanguageLookupObject and LanguageLookupItem.
+        var bqLookup = new BigQueryLookup("proj-1", [], [read!], null, [], building: false, built: true, budget);
+        var ans = EditorLookup.Answer(bqLookup, new LanguageLookupArgs(Guid.NewGuid().ToString("D"), [
+            new(["proj-1", "analytics", "events_guarded"]),
+            new(["proj-1", "analytics", "tiny_lookup"]),
+            new(["proj-1", "analytics"])
+        ]));
+        check(ans.Answers[0].Object?.RequirePartitionFilter == true
+            && ans.Answers[1].Object?.RequirePartitionFilter is null
+            && ans.Answers[2].Items.First(i => i.Name == "events_guarded").RequirePartitionFilter == true
+            && ans.Answers[2].Items.First(i => i.Name == "tiny_lookup").RequirePartitionFilter is null,
+            "EditorLookup surfaces RequirePartitionFilter on LanguageLookupObject and LanguageLookupItem");
+
+        // 4. IndexUnitCodec round-trip through BOTH Decode AND DecodeNames!
+        var (summary, blocks) = IndexUnitCodecChecks.Encode(read!, IndexUnitKind.Dataset);
+        check((summary.Flags & IndexUnitSummary.Flag.FactExtraFlags) != 0,
+            "IndexUnitCodec sets Flag.FactExtraFlags when a dataset has RequirePartitionFilter = true");
+
+        // Decode path 1: Full Decode
+        var fullHeld = new IndexFileUnit.Segments<object?>();
+        var fullAcct = new IndexFileUnit.PooledAccount(limits, pool, null, bigQuery: true, 0, 0);
+        var fullLoaded = IndexUnitCodec.Decode(summary, blocks, fullAcct, children: true, fullHeld, CancellationToken.None);
+        var fullReqIdx = Enumerable.Range(0, fullLoaded.Table.NamesCount).First(i => fullLoaded.Table.Name(i) == "events_guarded");
+        var fullPlainIdx = Enumerable.Range(0, fullLoaded.Table.NamesCount).First(i => fullLoaded.Table.Name(i) == "tiny_lookup");
+        check(fullLoaded.Facts?.Of(fullReqIdx)?.RequirePartitionFilter == true
+            && fullLoaded.Facts?.Of(fullPlainIdx)?.RequirePartitionFilter == false,
+            "IndexUnitCodec.Decode preserves RequirePartitionFilter across round-trip");
+
+        // Decode path 2: DecodeNames (Names-only startup reload path)
+        var namesHeld = new IndexFileUnit.Segments<object?>();
+        var namesAcct = new IndexFileUnit.PooledAccount(limits, pool, null, bigQuery: true, 0, 0);
+        var namesLoaded = IndexUnitCodec.DecodeNames(summary, blocks, namesAcct, namesHeld, CancellationToken.None);
+        check(namesLoaded.Facts?.Of(fullReqIdx)?.RequirePartitionFilter == true
+            && namesLoaded.Facts?.Of(fullPlainIdx)?.RequirePartitionFilter == false,
+            "IndexUnitCodec.DecodeNames preserves RequirePartitionFilter across round-trip");
+
+        // 5. Legacy 61-byte unit (no RequirePartitionFilter -> Flag.FactExtraFlags NOT set) decodes cleanly with RequirePartitionFilter = false.
+        var legacyReader = new BigQueryReader(limits, pool, null);
+        var legacyRead = legacyReader.Read("proj-1", "legacy_ds", [new("bqTable", "bqTables", null, "tiny_lookup", 1_700_000_000_000, 1_700_000_010_000, Detail: detailPlain)], true, true)!;
+        var (legacySummary, legacyBlocks) = IndexUnitCodecChecks.Encode(legacyRead, IndexUnitKind.Dataset);
+        check((legacySummary.Flags & IndexUnitSummary.Flag.FactExtraFlags) == 0,
+            "dataset without RequirePartitionFilter omits Flag.FactExtraFlags (legacy 61-byte layout)");
+        var legacyHeld = new IndexFileUnit.Segments<object?>();
+        var legacyLoaded = IndexUnitCodec.DecodeNames(legacySummary, legacyBlocks, new IndexFileUnit.PooledAccount(limits, pool, null, bigQuery: true, 0, 0), legacyHeld, CancellationToken.None);
+        var legacyTblIdx = Enumerable.Range(0, legacyLoaded.Table.NamesCount).First(i => legacyLoaded.Table.Name(i) == "tiny_lookup");
+        check(legacyLoaded.Facts?.Of(legacyTblIdx)?.RequirePartitionFilter == false,
+            "legacy 61-byte unit decodes cleanly with RequirePartitionFilter = false");
+
+        // 6. Hostile extra-flags tests: tamper extra-flags bytes to set unknown bit (0x02) AND set RequirePartitionFilter on entry 0 (!Present dataset slot).
+        // Locate the extra-flags bytes right after the 61-byte fact slots in the single Names block.
+        var rawNames = blocks.Raw(IndexSection.Names, 0);
+        // Find our 3-byte extra flags array [0, 1, 0] right before shardCount (i32 = 0) and first name text.
+        // We know namesCount == 3 (dataset entry 0 has Present=false, events_guarded has RequirePartitionFilter=true, tiny_lookup has false).
+        // Confirm exact offset by encoding an identical unit with extra flags cleared? Even cleaner: scan backwards from end for [0, 1, 0, 0, 0, 0, 0] or compute exact offset by diffing against a copy with Flag cleared?
+        // Actually, compute exact offset from rawNames by finding the single position where setting byte to 0x02 breaks Decode AND DecodeNames with Corrupt!
+        var extraOffset = FindExtraFlagsOffset(rawNames, summary, blocks, limits, pool);
+        check(extraOffset >= 0, "located extra-flags array offset in encoded Names block");
+        if (extraOffset >= 0)
+        {
+            // Tamper A: unknown extra-flag bit (0x02) on entry 1 (events_guarded)
+            var badBitBlocks = blocks.Copy();
+            var badBitRaw = (byte[])rawNames.Clone();
+            badBitRaw[extraOffset + 1] = 0x02;
+            badBitBlocks.Store(IndexSection.Names, 0, badBitRaw);
+            check(DecodeFailsCorrupt(summary, badBitBlocks, limits, pool, namesOnly: false)
+                && DecodeFailsCorrupt(summary, badBitBlocks, limits, pool, namesOnly: true),
+                "both Decode and DecodeNames reject unknown extra-flag bits as Corrupt");
+
+            // Tamper B: RequirePartitionFilter (0x01) on entry 0 (!Present dataset entry)
+            var badPresentBlocks = blocks.Copy();
+            var badPresentRaw = (byte[])rawNames.Clone();
+            badPresentRaw[extraOffset] = 0x01;
+            badPresentBlocks.Store(IndexSection.Names, 0, badPresentRaw);
+            check(DecodeFailsCorrupt(summary, badPresentBlocks, limits, pool, namesOnly: false)
+                && DecodeFailsCorrupt(summary, badPresentBlocks, limits, pool, namesOnly: true),
+                "both Decode and DecodeNames reject RequirePartitionFilter on !Present slot as Corrupt");
+        }
+
+        // 7. IndexUnitSummary.From rejects Flag.FactExtraFlags on non-Dataset units and rejects unknown bit 16384.
+        var sqlSummaryBytes = summary with { Kind = IndexUnitKind.Database, Provider = IndexProvider.SqlServer };
+        check(IndexUnitSummary.From(sqlSummaryBytes.ToBytes()) is null,
+            "IndexUnitSummary.From rejects Flag.FactExtraFlags on non-Dataset units");
+        var unknownSummaryBytes = summary.ToBytes();
+        var flagVal = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(unknownSummaryBytes.AsSpan(4));
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(unknownSummaryBytes.AsSpan(4), (ushort)(flagVal | 16384));
+        check(IndexUnitSummary.From(unknownSummaryBytes) is null,
+            "IndexUnitSummary.From rejects unknown summary flag bit 16384");
+    }
+
+    private static int FindExtraFlagsOffset(byte[] rawNames, IndexUnitSummary summary, IndexUnitCodecChecks.Blocks blocks, ObjectIndexLimits limits, StringPool pool)
+    {
+        // Pattern: 3 extra-flag bytes [0, 1, 0] followed immediately by shardCount (int32 0 = four 0 bytes).
+        for (var i = 0; i <= rawNames.Length - 7; i++)
+        {
+            if (rawNames[i] == 0 && rawNames[i + 1] == 1 && rawNames[i + 2] == 0
+                && rawNames[i + 3] == 0 && rawNames[i + 4] == 0 && rawNames[i + 5] == 0 && rawNames[i + 6] == 0)
+            {
+                // Verify mutating i+1 from 1 to 0 flips RequirePartitionFilter to false on DecodeNames cleanly!
+                var probe = blocks.Copy();
+                var copy = (byte[])rawNames.Clone();
+                copy[i + 1] = 0;
+                probe.Store(IndexSection.Names, 0, copy);
+                try
+                {
+                    var held = new IndexFileUnit.Segments<object?>();
+                    var loaded = IndexUnitCodec.DecodeNames(summary, probe, new IndexFileUnit.PooledAccount(limits, pool, null, bigQuery: true, 0, 0), held, CancellationToken.None);
+                    if (loaded.Facts?.Of(1)?.RequirePartitionFilter == false) return i;
+                }
+                catch { }
+            }
+        }
+        return -1;
+    }
+
+    private static bool DecodeFailsCorrupt(IndexUnitSummary summary, IndexUnitCodecChecks.Blocks blocks, ObjectIndexLimits limits, StringPool pool, bool namesOnly)
+    {
+        var held = new IndexFileUnit.Segments<object?>();
+        var acct = new IndexFileUnit.PooledAccount(limits, pool, null, bigQuery: true, 0, 0);
+        try
+        {
+            if (namesOnly) IndexUnitCodec.DecodeNames(summary, blocks, acct, held, CancellationToken.None);
+            else IndexUnitCodec.Decode(summary, blocks, acct, children: true, held, CancellationToken.None);
+            return false;
+        }
+        catch (IndexFileRefused ex)
+        {
+            return ex.Problem == IndexFileProblem.Corrupt;
+        }
+        finally
+        {
+            pool.Release(held.ToArray());
+        }
+    }
+}

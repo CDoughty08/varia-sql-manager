@@ -173,7 +173,8 @@ internal sealed record BigQueryColumn(string Path, bool Record, string Type, boo
 /// <c>PutBack</c>: <c>Hold</c> kept an older held detail after a successful get because the fresh one did not fit; waits for free room.
 internal sealed record BigQueryDetail(string? Subtype, long? Modified, string? Definition, IReadOnlyList<BigQueryColumn> Columns, long? Rows = null, long? Bytes = null,
     string? Partitioning = null, string? Clustering = null, string? Signature = null, bool ColumnsCut = false, bool DefinitionCut = false, bool Bulk = false, bool Carried = false,
-    bool Stale = false, bool TextLeftOut = false, string? Description = null, long Created = 0, long DetailFetch = 0, bool Unconfirmed = false, bool PutBack = false);
+    bool Stale = false, bool TextLeftOut = false, string? Description = null, long Created = 0, long DetailFetch = 0, bool Unconfirmed = false, bool PutBack = false,
+    bool RequirePartitionFilter = false);
 
 /// <summary>An object's facts beside its entry, as a reader sees them: when it was created (what a refresh compares), whether pass 2
 /// read it, and what it read. Held packed in <see cref="BigQueryFacts"/>; this is the view <see cref="BigQueryFacts.Of"/> answers.</summary>
@@ -185,11 +186,11 @@ internal sealed record BigQueryDetail(string? Subtype, long? Modified, string? D
 /// (<see cref="BigQueryFacts.Description"/>).
 internal readonly record struct BigQueryObjectFacts(long Created, bool Detailed, long? Rows = null, long? Bytes = null, string? Partitioning = null, string? Clustering = null, string? Signature = null,
     bool Whole = true, bool ColumnsCut = false, long? Listed = null, bool Stale = false, bool TextLeftOut = false, bool Unconfirmed = false, bool PutBack = false, ulong Digest = 0,
-    long DetailFetch = 0);
+    long DetailFetch = 0, bool RequirePartitionFilter = false);
 
-/// <summary>A <see cref="BigQueryFactSlot"/>'s flags.</summary>
+/// <summary>A <see cref="BigQueryFactSlot"/>'s flags (widened to <see cref="ushort"/> inside the slot's existing trailing padding, keeping <c>sizeof == 64</c>).</summary>
 [Flags]
-internal enum BigQueryFactFlags : byte
+internal enum BigQueryFactFlags : ushort
 {
     None = 0,
     /// <summary>The entry is an object with facts (the dataset's own entry has none).</summary>
@@ -200,7 +201,9 @@ internal enum BigQueryFactFlags : byte
     Stale = 16,
     TextLeftOut = 32,
     Unconfirmed = 64,
-    PutBack = 128
+    PutBack = 128,
+    /// <summary>BigQuery table has <c>requirePartitionFilter: true</c>.</summary>
+    RequirePartitionFilter = 256
 }
 
 /// <summary>One Names entry's facts, packed: 64 bytes and no references the collector follows. Rows, bytes and listed are -1 for
@@ -230,7 +233,7 @@ internal struct BigQueryFactSlot : IEquatable<BigQueryFactSlot>
         Digest = fact.Digest, DetailFetch = fact.DetailFetch, Partitioning = partitioning, Clustering = clustering, Signature = signature,
         Flags = BigQueryFactFlags.Present | (fact.Detailed ? BigQueryFactFlags.Detailed : 0) | (fact.Whole ? BigQueryFactFlags.Whole : 0) | (fact.ColumnsCut ? BigQueryFactFlags.ColumnsCut : 0)
             | (fact.Stale ? BigQueryFactFlags.Stale : 0) | (fact.TextLeftOut ? BigQueryFactFlags.TextLeftOut : 0) | (fact.Unconfirmed ? BigQueryFactFlags.Unconfirmed : 0)
-            | (fact.PutBack ? BigQueryFactFlags.PutBack : 0)
+            | (fact.PutBack ? BigQueryFactFlags.PutBack : 0) | (fact.RequirePartitionFilter ? BigQueryFactFlags.RequirePartitionFilter : 0)
     };
 
     public readonly bool Has(BigQueryFactFlags flag) => (Flags & flag) != 0;
@@ -286,7 +289,8 @@ internal sealed class BigQueryFacts
         if (!slot.Has(BigQueryFactFlags.Present)) return null;
         return new(slot.Created, slot.Has(BigQueryFactFlags.Detailed), slot.Rows < 0 ? null : slot.Rows, slot.Bytes < 0 ? null : slot.Bytes, Text(slot.Partitioning), Text(slot.Clustering),
             Text(slot.Signature), slot.Has(BigQueryFactFlags.Whole), slot.Has(BigQueryFactFlags.ColumnsCut), slot.Listed < 0 ? null : slot.Listed, slot.Has(BigQueryFactFlags.Stale),
-            slot.Has(BigQueryFactFlags.TextLeftOut), slot.Has(BigQueryFactFlags.Unconfirmed), slot.Has(BigQueryFactFlags.PutBack), slot.Digest, slot.DetailFetch);
+            slot.Has(BigQueryFactFlags.TextLeftOut), slot.Has(BigQueryFactFlags.Unconfirmed), slot.Has(BigQueryFactFlags.PutBack), slot.Digest, slot.DetailFetch,
+            slot.Has(BigQueryFactFlags.RequirePartitionFilter));
     }
 
     private string? Text(int id) => id < 0 ? null : (string?)texts[id];
@@ -636,7 +640,8 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
                 factTexts[at] = (partitioning, clustering, signature);
                 var digest = detail is not null ? BigQueryEntries.DetailsDigest(detail, definitions, limits.DefinitionChars) : 0UL;
                 facts[at] = new(entry.Created, detail is not null, detail?.Rows, detail?.Bytes, ColumnsCut: detail?.ColumnsCut == true, Listed: entry.Modified,
-                    Unconfirmed: detail?.Unconfirmed ?? entry.Unconfirmed, PutBack: detail?.PutBack ?? entry.PutBack, Digest: digest, DetailFetch: detail?.DetailFetch ?? 0);
+                    Unconfirmed: detail?.Unconfirmed ?? entry.Unconfirmed, PutBack: detail?.PutBack ?? entry.PutBack, Digest: digest, DetailFetch: detail?.DetailFetch ?? 0,
+                    RequirePartitionFilter: detail?.RequirePartitionFilter == true);
                 if (entry.Shards is { } group)
                 {
                     Charge(BigQueryFacts.ShardBytes + Strings(group.Prefix, group.First, group.Last));
@@ -930,6 +935,7 @@ internal static partial class BigQueryEntries
 
         Long(detail.Subtype == "clone" ? 1 : 0);
         Long(detail.ColumnsCut ? 1 : 0);
+        Long(detail.RequirePartitionFilter ? 1 : 0);
         Text(ClipFact(detail.Partitioning));
         Text(ClipFact(detail.Clustering));
         Text(ClipFact(detail.Signature));
@@ -1007,7 +1013,8 @@ internal static partial class BigQueryEntries
             var subtype = table.Subtype(at) == "clone" ? "clone" : null;
             known[Key(table.Kind(at), table.Name(at), facts.Shards(at))] = (fact.Created, fact.Listed, new BigQueryDetail(subtype, modified, Definition(at), columns.GetValueOrDefault(at) ?? [],
                 fact.Rows, fact.Bytes, fact.Partitioning, fact.Clustering, fact.Signature, fact.ColumnsCut, table.DefinitionCut(at), Carried: bare || !fact.Whole, Stale: fact.Stale,
-                TextLeftOut: fact.TextLeftOut, Description: facts.Description(at), Created: fact.Created, DetailFetch: fact.DetailFetch, Unconfirmed: fact.Unconfirmed, PutBack: fact.PutBack));
+                TextLeftOut: fact.TextLeftOut, Description: facts.Description(at), Created: fact.Created, DetailFetch: fact.DetailFetch, Unconfirmed: fact.Unconfirmed, PutBack: fact.PutBack,
+                RequirePartitionFilter: fact.RequirePartitionFilter));
         }
         return known;
     }
@@ -1057,7 +1064,8 @@ internal static partial class BigQueryEntries
         var rows = table.NumRows is { } numRows && numRows <= long.MaxValue ? (long)numRows : (long?)null;
         var bytes = table.NumBytes is >= 0 ? table.NumBytes : null;
         var description = string.IsNullOrEmpty(table.Description) ? null : table.Description;
-        return new(subtype, (long?)table.LastModifiedTime, definition, columns, rows, bytes, partitioning, clustering, ColumnsCut: cut, Description: description, Created: table.CreationTime ?? 0);
+        return new(subtype, (long?)table.LastModifiedTime, definition, columns, rows, bytes, partitioning, clustering, ColumnsCut: cut, Description: description, Created: table.CreationTime ?? 0,
+            RequirePartitionFilter: table.RequirePartitionFilter == true);
     }
 
     /// <summary>routines.get as a detail: its body and its signature (arguments and return type).</summary>

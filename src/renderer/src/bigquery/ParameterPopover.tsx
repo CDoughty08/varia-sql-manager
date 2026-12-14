@@ -1,0 +1,256 @@
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import {
+  BIGQUERY_PARAMETER_SCALAR_TYPES,
+  placeholderForParameterType,
+  type BigQueryParameterScalarType
+} from '../../../shared/bigquery/parameters'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import Icon from '../Icon'
+import StateChipPopover from '../kit/StateChipPopover'
+
+const keepFocus = (event: PointerEvent<HTMLButtonElement>) => { if (event.button === 0) event.preventDefault() }
+
+const EMPTY_PARAMS_STORE = {
+  subscribe: () => () => {},
+  getSnapshot: () => new Map<string, undefined>()
+}
+
+/**
+ * Zero-shift `Parameters (N)` toolbar chip + `.state-chip-popover` for BigQuery query tabs.
+ * Supports all 12 BigQuery scalar types, `ARRAY<T>` item lists, `NULL` toggles, live validation,
+ * and mixed `NAMED`/`POSITIONAL` mode blocking. All values remain strictly session-only in memory.
+ */
+export default function ParameterPopover({ tabId }: { readonly tabId: string | undefined }) {
+  const { bigQueryParameters } = useWorkbench()
+  const state = useServiceSelector(bigQueryParameters ?? EMPTY_PARAMS_STORE, snapshot => (tabId ? snapshot.get(tabId) : undefined))
+  const [open, setOpen] = useState(false)
+  const [draftArrayItem, setDraftArrayItem] = useState<Record<string, string>>({})
+  const lastOpenReq = useRef(0)
+
+  useEffect(() => {
+    if (!state) {
+      setOpen(false)
+      lastOpenReq.current = 0
+      return
+    }
+    if (state.openRequestSeq > lastOpenReq.current) {
+      lastOpenReq.current = state.openRequestSeq
+      setOpen(true)
+    }
+  }, [state])
+
+  useEffect(() => {
+    if (open && (!state || state.extracted.mode === 'none')) {
+      setOpen(false)
+    }
+  }, [open, state])
+
+  if (!tabId || !state || state.extracted.mode === 'none') return null
+
+  const mixed = state.extracted.mode === 'mixed'
+  const tone = mixed || state.hasErrors ? 'error' : 'info'
+  const modeLabel = mixed
+    ? 'Mixed mode (invalid)'
+    : state.extracted.mode === 'named'
+      ? 'Named (@param)'
+      : 'Positional (?)'
+  const chipLabel = `Parameters (${state.count})`
+  const chipTitle = mixed
+    ? state.extracted.error
+    : state.hasErrors
+      ? `Query parameters have validation errors: ${state.error}`
+      : `${state.count} BigQuery query ${state.count === 1 ? 'parameter' : 'parameters'} (${modeLabel}). Session-only in memory.`
+
+  const addArrayItem = (key: string, existing: readonly string[], valueToAdd: string) => {
+    bigQueryParameters.updateBinding(tabId, key, { arrayValues: [...existing, valueToAdd] })
+    setDraftArrayItem(prev => ({ ...prev, [key]: '' }))
+  }
+
+  return (
+    <StateChipPopover
+      open={open}
+      onOpenChange={setOpen}
+      tone={tone}
+      placement="below"
+      align="start"
+      dismissOnOutsideClick
+      dismissOnModal
+      autoFocusOnKeyboard
+      triggerClassName="ui-button query-bar-action bigquery-params-chip"
+      triggerTitle={chipTitle}
+      triggerAriaLabel={chipLabel}
+      triggerDataAttributes={{
+        'data-tab-id': tabId,
+        'data-bq-params-mode': state.extracted.mode,
+        'data-has-errors': state.hasErrors ? '' : undefined
+      }}
+      triggerOnPointerDown={keepFocus}
+      triggerContent={
+        <>
+          <Icon name="symbol-parameter" />
+          <span className="bigquery-params-chip-label">{chipLabel}</span>
+          {(mixed || state.hasErrors) && <Icon name="warning" className="bigquery-params-chip-warn" />}
+        </>
+      }
+      popoverClassName="bigquery-params-popover"
+      popoverRole="dialog"
+      popoverAriaLabel="BigQuery Query Parameters"
+    >
+      <div className="bigquery-params-head">
+        <div className="bigquery-params-title-row">
+          <strong>Query Parameters</strong>
+          <span className="bigquery-params-mode-badge" data-mixed={mixed ? '' : undefined}>{modeLabel}</span>
+        </div>
+        <span className="bigquery-params-session-note">Session-only · never saved to disk or history</span>
+      </div>
+
+      {mixed && (
+        <div className="bigquery-params-mixed-error" role="alert">
+          <Icon name="error" />
+          <span>{state.extracted.error}</span>
+        </div>
+      )}
+
+      <div className="bigquery-params-list">
+        {state.rows.map(row => {
+          const { binding } = row
+          const draft = draftArrayItem[row.key] ?? ''
+          return (
+            <div key={row.key} className="bigquery-params-row" data-invalid={row.error ? '' : undefined}>
+              <div className="bigquery-params-row-top">
+                <code className="bigquery-params-name">{row.label}</code>
+                <select
+                  className="ui-field bigquery-params-type"
+                  aria-label={`Type for ${row.label}`}
+                  value={binding.type}
+                  onChange={e => bigQueryParameters.updateBinding(tabId, row.key, { type: e.target.value as BigQueryParameterScalarType })}
+                >
+                  {BIGQUERY_PARAMETER_SCALAR_TYPES.map(t => (
+                    <option key={t} value={t}>{binding.isArray ? `ARRAY<${t}>` : t}</option>
+                  ))}
+                </select>
+                <label className="bigquery-params-toggle" title="Bind as ARRAY<T>">
+                  <input
+                    type="checkbox"
+                    aria-label={`ARRAY for ${row.label}`}
+                    checked={binding.isArray}
+                    onChange={e => bigQueryParameters.updateBinding(tabId, row.key, { isArray: e.target.checked })}
+                  />
+                  <span>ARRAY</span>
+                </label>
+                <label className="bigquery-params-toggle" title="Bind SQL NULL">
+                  <input
+                    type="checkbox"
+                    aria-label={`NULL for ${row.label}`}
+                    checked={binding.isNull}
+                    onChange={e => bigQueryParameters.updateBinding(tabId, row.key, { isNull: e.target.checked })}
+                  />
+                  <span>NULL</span>
+                </label>
+              </div>
+
+              {binding.isNull ? (
+                <input
+                  type="text"
+                  className="ui-field bigquery-params-input"
+                  aria-label={`Value for ${row.label}`}
+                  value=""
+                  placeholder="NULL"
+                  disabled
+                />
+              ) : binding.isArray ? (
+                <div className="bigquery-params-array">
+                  {binding.arrayValues.length > 0 && (
+                    <div className="bigquery-params-array-items">
+                      {binding.arrayValues.map((item, idx) => (
+                        <div key={`${row.key}-${idx}`} className="bigquery-params-array-item">
+                          <input
+                            type="text"
+                            className="ui-field bigquery-params-input"
+                            aria-label={`${row.label} item ${idx + 1}`}
+                            value={item}
+                            placeholder={placeholderForParameterType(binding.type)}
+                            onChange={e => {
+                              const next = [...binding.arrayValues]
+                              next[idx] = e.target.value
+                              bigQueryParameters.updateBinding(tabId, row.key, { arrayValues: next })
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="ui-button bigquery-params-array-remove"
+                            aria-label={`Remove ${row.label} item ${idx + 1}`}
+                            onClick={() => {
+                              const next = binding.arrayValues.filter((_, i) => i !== idx)
+                              bigQueryParameters.updateBinding(tabId, row.key, { arrayValues: next })
+                            }}
+                          >
+                            <Icon name="close" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="bigquery-params-array-add">
+                    <input
+                      type="text"
+                      className="ui-field bigquery-params-input"
+                      aria-label={`Add item to ${row.label}`}
+                      value={draft}
+                      placeholder={`Add ${binding.type} item (${placeholderForParameterType(binding.type)})`}
+                      onChange={e => setDraftArrayItem(prev => ({ ...prev, [row.key]: e.target.value }))}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          addArrayItem(row.key, binding.arrayValues, draft)
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="ui-button"
+                      aria-label={`Add to ${row.label}`}
+                      onClick={() => addArrayItem(row.key, binding.arrayValues, draft)}
+                    >
+                      <Icon name="add" /> Add
+                    </button>
+                  </div>
+                </div>
+              ) : binding.type === 'BOOL' ? (
+                <select
+                  className="ui-field bigquery-params-input"
+                  aria-label={`Value for ${row.label}`}
+                  value={binding.value.trim().toLowerCase() === 'true' ? 'true' : 'false'}
+                  onChange={e => bigQueryParameters.updateBinding(tabId, row.key, { value: e.target.value })}
+                >
+                  <option value="true">true</option>
+                  <option value="false">false</option>
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  className="ui-field bigquery-params-input"
+                  aria-label={`Value for ${row.label}`}
+                  value={binding.value}
+                  placeholder={placeholderForParameterType(binding.type)}
+                  onChange={e => bigQueryParameters.updateBinding(tabId, row.key, { value: e.target.value })}
+                />
+              )}
+
+              {row.error && <div className="bigquery-params-row-error">{row.error}</div>}
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="bigquery-params-foot">
+        <button type="button" className="ui-button" onClick={() => bigQueryParameters.clearTab(tabId)}>
+          Reset values
+        </button>
+        <button type="button" className="ui-button" onClick={() => setOpen(false)}>
+          Close
+        </button>
+      </div>
+    </StateChipPopover>
+  )
+}

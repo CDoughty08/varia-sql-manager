@@ -255,6 +255,12 @@ if (args is [BigQueryFormatterChecks.Argument])
     Console.WriteLine("Passed " + passed + " BigQuery formatter checks.");
     return;
 }
+if (args is ["--bigquery-parameter-checks"])
+{
+    await BigQueryParameterChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " BigQuery parameter & requirePartitionFilter checks.");
+    return;
+}
 if (args is ["--bigquery-checks"])
 {
     var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -268,6 +274,7 @@ if (args is ["--bigquery-checks"])
     await BigQueryJobHistoryChecks.RunAsync(Collect);
     await MultiQueryBigQueryChecks.RunAsync(Collect);
     await BigQueryResultNameChecks.RunAsync(Collect);
+    await BigQueryParameterChecks.RunAsync(Collect);
     GoogleSqlParserChecks.Run(Collect);
     await BigQueryFormatterChecks.RunAsync(Collect);
     foreach (var name in failed) Console.Error.WriteLine("FAIL: " + name);
@@ -1019,6 +1026,7 @@ if (liveGroup is null)
         ("BigQuerySession", () => BigQuerySessionChecks.RunAsync(Check)),
         ("BigQueryExplorer", () => BigQueryExplorerChecks.RunAsync(Check)),
         ("BigQueryIndex", () => BigQueryIndexChecks.RunAsync(Check)),
+        ("BigQueryParameter", () => BigQueryParameterChecks.RunAsync(Check)),
         ("BigQueryJobHistory", () => BigQueryJobHistoryChecks.RunAsync(Check)),
         ("BigQueryResultName", () => BigQueryResultNameChecks.RunAsync(Check)),
         ("GoogleSqlParser", Sync(() => GoogleSqlParserChecks.Run(Check))),

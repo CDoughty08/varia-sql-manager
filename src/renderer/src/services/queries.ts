@@ -299,6 +299,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   notifyJobs?: (text: string, jobIds: readonly string[]) => void
   /** BigQuery: the dry-run estimate in bytes of exactly `sql` (BigQueryCostService), kept with a run for the job prompt. */
   estimateOf?: (tabId: string, sql: string) => number | undefined
+  /** BigQuery: builds session-only query parameter payloads (never persisted); returns an error when mixed-mode or invalid. */
+  bigQueryParametersForSql?: (tabId: string, sql: string) => { readonly ok: true; readonly parameters?: import('../../../shared/bigquery/parameters').BigQueryQueryParameter[] } | { readonly ok: false; readonly error: string }
+  /** BigQuery: invoked when Execute is blocked due to mixed-mode or invalid parameter values (opens the ParameterPopover). */
+  onBigQueryParametersBlocked?: (tabId: string, error: string) => void
   /** Optional hook called after each completed/failed/cancelled SQL execution to record local query history. */
   onQueryRecorded?: (record: QueryHistoryRecordInput) => void
   constructor(private documents: DocumentService, private api: QueryApi, private getConnection: (id: string) => QueryConnection | undefined, private events: EventBus,
@@ -1513,10 +1517,20 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         : this.documents.getExecuteText(tabId)
     const lineMap = !attach && override?.lineMap?.length ? [...override.lineMap] : undefined
     if (!attach && !sql.trim()) return
+    const bigQuery = connection.providerId === 'bigquery'
+    // Validate session-only BigQuery query parameters before opening a run, dry-run, or job (blocks mixed NAMED + POSITIONAL mode).
+    let queryParameters: import('../../../shared/bigquery/parameters').BigQueryQueryParameter[] | undefined
+    if (bigQuery && !attach && !preview && this.bigQueryParametersForSql) {
+      const built = this.bigQueryParametersForSql(tabId, sql)
+      if (!built.ok) {
+        this.onBigQueryParametersBlocked?.(tabId, built.error)
+        return
+      }
+      queryParameters = built.parameters
+    }
     const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
     const provenance: QueryProvenance = Object.freeze({ queryId, connectionId: connection.id, generation: connection.generation, database: document.database, ...connection.targetId ? { targetId: connection.targetId } : {} })
     // A BigQuery query has no SQL Server options (plans, client statistics) and takes the tab's dataset, not a database.
-    const bigQuery = connection.providerId === 'bigquery'
     // Fresh each run: the query runs outside any session and opens none, Preview Rows included (a re-attach takes no session
     // choice; neither stamps the tab's mode).
     // The setting names how new tabs run: a tab keeps the mode of its first run, so changing it later never leaves a session
@@ -1617,7 +1631,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         ...options, ...sqlServerOnly.includeActualPlan ? { includeActualPlan: true } : {},
         ...sqlServerOnly.includeClientStatistics ? { includeClientStatistics: true } : {}, ...sqlServerOnly.includeLivePlan ? { includeLivePlan: true } : {}, ...preview ? { preview } : {}, ...fresh ? { noSession: true as const } : {},
         ...readOnly ? { readOnly: true, ...allowDeclareInReadOnly ? { allowDeclareInReadOnly: true } : {} } : {},
-        ...lineMap ? { lineMap } : {} })
+        ...lineMap ? { lineMap } : {},
+        ...queryParameters?.length ? { parameters: queryParameters } : {} })
       if (response.ok) {
         summary = response.value
         if (summary.status === 'failed' && summary.error?.code === 'READ_ONLY_VIOLATION' && readOnly) {

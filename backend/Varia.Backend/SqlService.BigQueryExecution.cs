@@ -155,6 +155,7 @@ internal sealed partial class SqlService
         // (so it goes without a default dataset BigQuery would refuse) (docs/bigquery.md, Session defaults).
         var defaultsUse = attach is null ? GoogleSqlScanner.SessionDefaults(args.Sql) : default;
         if (attach is null && BigQueryErrors.IsLegacySql(args.Sql)) throw new RequestException("LEGACY_SQL", BigQueryErrors.LegacySql);
+        var (parameterMode, queryParameters) = attach is null ? BigQueryParameters.Build(args.Parameters) : (null, null);
         if (args.MaximumBytesBilled is < 1 or > BigQueryLimits.MaxSafeInteger) throw new RequestException("INVALID_PARAMS", "Maximum bytes billed is outside its supported range.");
         // Checked before any job runs, so a bad setting costs nothing.
         var cellCaps = CellCaps.Resolve(args.MaxTextChars, args.MaxDocumentChars, args.MaxBinaryBytes);
@@ -534,8 +535,8 @@ internal sealed partial class SqlService
                 if (attach is null && args.ReadOnly)
                 {
                     var readOnlyEst = await bigQuery.EstimateAsync(connection, args.Sql, token,
-                        dataset: defaultDataset?.DatasetId, location: location,
-                        session: session.Id is not null ? (session.Id, session.Location) : null);
+                        dataset: defaultDataset?.DatasetId, parameters: queryParameters, location: location,
+                        session: session.Id is not null ? (session.Id, session.Location) : null, parameterMode: parameterMode);
                     if (!readOnlyEst.Faked && readOnlyEst.StatementType is not ("SELECT" or "SCRIPT"))
                         throw new RequestException("READ_ONLY_VIOLATION", $"Read-Only BigQuery dry run reported non-read-only statement type '{readOnlyEst.StatementType ?? "unknown"}'.");
                 }
@@ -550,6 +551,8 @@ internal sealed partial class SqlService
                         Query = new JobConfigurationQuery
                         {
                             Query = args.Sql, UseLegacySql = false,
+                            ParameterMode = parameterMode,
+                            QueryParameters = queryParameters,
                             DefaultDataset = defaultDataset,
                             MaximumBytesBilled = cap,
                             // The tab's first job creates its session (emulator mode has none); later jobs carry its id.
@@ -1210,10 +1213,11 @@ internal sealed partial class SqlService
         }
         var keptChildren = childTables is { Count: > 0 } ? childTables : null;
         if (keptChildren is not null) destination = null;
+        var parentJobId = BigQueryJobLimits.IsJobId(statistics?.ParentJobId) ? statistics!.ParentJobId : null;
         return new(project, jobId, KnownLocation(job.JobReference?.Location) ?? location, statement, Count(query?.TotalBytesProcessed ?? statistics?.TotalBytesProcessed),
             Count(query?.TotalBytesBilled), query?.CacheHit, Count(query?.TotalSlotMs ?? statistics?.TotalSlotMs),
             user, Count(statistics?.CreationTime), Count(statistics?.StartTime), Count(statistics?.EndTime),
-            priority, queryConfig?.UseLegacySql, Count(queryConfig?.MaximumBytesBilled), session, labels, destination, keptChildren);
+            priority, queryConfig?.UseLegacySql, Count(queryConfig?.MaximumBytesBilled), session, labels, destination, keptChildren, parentJobId);
         static long? Count(long? value) => value is >= 0 and <= BigQueryLimits.MaxSafeInteger ? value : null;
     }
 

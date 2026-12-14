@@ -88,7 +88,9 @@ internal sealed record IndexUnitSummary
         /// <summary>BigQuery: whole except objects left out for memory or put back (<see cref="IndexStub.RoomGatedWhole"/>).</summary>
         RoomGatedWhole = 2048,
         /// <summary>The header carries explicit <see cref="AllWhole"/> and <see cref="RoomGatedWhole"/> bits (T-4).</summary>
-        WholenessKnown = 4096
+        WholenessKnown = 4096,
+        /// <summary>BigQuery: Names section includes a trailing high-byte fact-flags array (1 byte per Names entry) right after the 61-byte fact slots.</summary>
+        FactExtraFlags = 8192
     }
 
     public ushort Format { get; init; } = CurrentFormat;
@@ -152,9 +154,10 @@ internal sealed record IndexUnitSummary
         var provider = (IndexProvider)span[3];
         var flags = (Flag)BinaryPrimitives.ReadUInt16LittleEndian(span[4..]);
         var ticks = BinaryPrimitives.ReadInt64LittleEndian(span[6..]);
-        if (kind is < IndexUnitKind.Database or > IndexUnitKind.Ssis || provider != IndexFileUnit.ProviderOf(kind) || ((ushort)flags & ~8191) != 0
+        if (kind is < IndexUnitKind.Database or > IndexUnitKind.Ssis || provider != IndexFileUnit.ProviderOf(kind) || ((ushort)flags & ~16383) != 0
             || (flags & Flag.CaseSensitive) != 0 && (flags & Flag.CaseKnown) == 0
             || (flags & (Flag.AllWhole | Flag.RoomGatedWhole)) != 0 && (flags & Flag.WholenessKnown) == 0
+            || (flags & Flag.FactExtraFlags) != 0 && kind != IndexUnitKind.Dataset
             || ticks < 0 || ticks > DateTime.MaxValue.Ticks) return null;
         var neededBytes = span.Length == Bytes ? BinaryPrimitives.ReadInt64LittleEndian(span[(54 + 12 * Sections)..]) : 0;
         if (neededBytes < 0) return null;
@@ -474,12 +477,15 @@ internal static class IndexUnitCodec
                 if (referenced >= 0) foreignKeys++;
 
         var wholenessFlags = IndexUnitSummary.Flag.None;
+        var extraFactFlags = IndexUnitSummary.Flag.None;
         if (dataset)
         {
             var (allWhole, roomGatedWhole, _) = IndexStub.Wholeness(table, unit.Facts, unit.ChildrenLeftOut, unit.FailedPart);
             wholenessFlags = IndexUnitSummary.Flag.WholenessKnown
                 | (allWhole ? IndexUnitSummary.Flag.AllWhole : 0)
                 | (roomGatedWhole ? IndexUnitSummary.Flag.RoomGatedWhole : 0);
+            for (var at = 0; at < facts.Length; at++)
+                if (((ushort)facts[at].Flags >> 8) != 0) { extraFactFlags = IndexUnitSummary.Flag.FactExtraFlags; break; }
         }
 
         var summary = new IndexUnitSummary
@@ -489,7 +495,7 @@ internal static class IndexUnitCodec
                 | (hasDefinitions ? IndexUnitSummary.Flag.HasDefinitions : 0) | (file.DetailEntries > 0 ? IndexUnitSummary.Flag.HasChildren : 0)
                 | (unit.Detailed ? IndexUnitSummary.Flag.Detailed : 0) | (unit.FailedPart ? IndexUnitSummary.Flag.FailedPart : 0)
                 | (unit.CaseSensitive is not null ? IndexUnitSummary.Flag.CaseKnown : 0) | (unit.CaseSensitive == true ? IndexUnitSummary.Flag.CaseSensitive : 0)
-                | (unit.DottedI ? IndexUnitSummary.Flag.DottedI : 0) | (unit.LeftOut > 0 ? IndexUnitSummary.Flag.LeftOut : 0) | wholenessFlags,
+                | (unit.DottedI ? IndexUnitSummary.Flag.DottedI : 0) | (unit.LeftOut > 0 ? IndexUnitSummary.Flag.LeftOut : 0) | wholenessFlags | extraFactFlags,
             Objects = entries.Length, NamesEntries = namesCount, ChildEntries = file.DetailEntries, ForeignKeys = foreignKeys, MemoryBytes = charge, NamesBytes = namesBytes,
             KindMask = IndexTiers.KindMask(table, unit.Provider), NeededBytes = Math.Max(0, unit.NeededBytes)
         };
@@ -587,6 +593,16 @@ internal static class IndexUnitCodec
                     output.Int32(fact.Clustering);
                     output.Int32(fact.Signature);
                     names.Cut();
+                }
+                if ((summary.Flags & IndexUnitSummary.Flag.FactExtraFlags) != 0)
+                {
+                    for (var from = 0; from < state.Facts.Length; from += Batch)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        for (var at = from; at < Math.Min(state.Facts.Length, from + Batch); at++)
+                            output.Byte((byte)((ushort)state.Facts[at].Flags >> 8));
+                        names.Cut();
+                    }
                 }
                 output.Int32(file.Shards.Length);
                 foreach (var (at, group) in file.Shards)
@@ -1353,7 +1369,8 @@ internal static class IndexUnitCodec
         int FactText(int id) => id == -1 || (uint)id < (uint)nt ? id : throw Corrupt();
         if (dataset)
         {
-            names.Backed(namesCount * 61L);
+            var hasExtraFactFlags = Flag(IndexUnitSummary.Flag.FactExtraFlags);
+            names.Backed(namesCount * (hasExtraFactFlags ? 62L : 61L));
             whole += BigQueryFacts.Bytes(namesCount);
             namesBytes += BigQueryFacts.Bytes(namesCount);
             account.Fact(BigQueryFacts.Bytes(namesCount));
@@ -1361,14 +1378,26 @@ internal static class IndexUnitCodec
             for (var at = 0; at < namesCount; at++)
             {
                 if ((at & (Batch - 1)) == 0) token.ThrowIfCancellationRequested();
-                var slot = new BigQueryFactSlot
+                slots[at] = new BigQueryFactSlot
                 {
                     Flags = (BigQueryFactFlags)names.Byte(), Created = names.Int64(), Rows = names.Int64(), Bytes = names.Int64(), Listed = names.Int64(),
                     Digest = unchecked((ulong)names.Int64()), DetailFetch = names.Int64(), Partitioning = FactText(names.Int32()), Clustering = FactText(names.Int32()),
                     Signature = FactText(names.Int32())
                 };
-                if (!IndexFileUnit.FactFits(slot, !definitionsKept) || slot.Has(BigQueryFactFlags.Present) && (entries[at].Flags & ObjectTable.ChildFlag) != 0) throw Corrupt();
-                slots[at] = slot;
+            }
+            if (hasExtraFactFlags)
+            {
+                for (var at = 0; at < namesCount; at++)
+                {
+                    if ((at & (Batch - 1)) == 0) token.ThrowIfCancellationRequested();
+                    var extraByte = names.Byte();
+                    if ((extraByte & ~IndexFileUnit.ValidExtraFactFlags) != 0) throw Corrupt();
+                    slots[at].Flags |= (BigQueryFactFlags)(extraByte << 8);
+                }
+            }
+            for (var at = 0; at < namesCount; at++)
+            {
+                if (!IndexFileUnit.FactFits(slots[at], !definitionsKept) || slots[at].Has(BigQueryFactFlags.Present) && (entries[at].Flags & ObjectTable.ChildFlag) != 0) throw Corrupt();
             }
             // The descriptions are the Children tier's, charged here as the file charged them: after the facts, before the shards.
             if (children && descriptionBytes > 0) account.Description(descriptionBytes);
@@ -2032,21 +2061,34 @@ internal static class IndexUnitCodec
         int FactText(int id) => id == -1 || (uint)id < (uint)nt ? id : throw Corrupt();
         if (dataset)
         {
-            names.Backed(namesCount * 61L);
+            var hasExtraFactFlags = Flag(IndexUnitSummary.Flag.FactExtraFlags);
+            names.Backed(namesCount * (hasExtraFactFlags ? 62L : 61L));
             namesBytes += BigQueryFacts.Bytes(namesCount);
             account.Fact(BigQueryFacts.Bytes(namesCount));
             slots = new BigQueryFactSlot[namesCount];
             for (var at = 0; at < namesCount; at++)
             {
                 if ((at & (Batch - 1)) == 0) token.ThrowIfCancellationRequested();
-                var slot = new BigQueryFactSlot
+                slots[at] = new BigQueryFactSlot
                 {
                     Flags = (BigQueryFactFlags)names.Byte(), Created = names.Int64(), Rows = names.Int64(), Bytes = names.Int64(), Listed = names.Int64(),
                     Digest = unchecked((ulong)names.Int64()), DetailFetch = names.Int64(), Partitioning = FactText(names.Int32()), Clustering = FactText(names.Int32()),
                     Signature = FactText(names.Int32())
                 };
-                if (!IndexFileUnit.FactFits(slot, !definitionsKept) || slot.Has(BigQueryFactFlags.Present) && (entries[at].Flags & ObjectTable.ChildFlag) != 0) throw Corrupt();
-                slots[at] = slot;
+            }
+            if (hasExtraFactFlags)
+            {
+                for (var at = 0; at < namesCount; at++)
+                {
+                    if ((at & (Batch - 1)) == 0) token.ThrowIfCancellationRequested();
+                    var extraByte = names.Byte();
+                    if ((extraByte & ~IndexFileUnit.ValidExtraFactFlags) != 0) throw Corrupt();
+                    slots[at].Flags |= (BigQueryFactFlags)(extraByte << 8);
+                }
+            }
+            for (var at = 0; at < namesCount; at++)
+            {
+                if (!IndexFileUnit.FactFits(slots[at], !definitionsKept) || slots[at].Has(BigQueryFactFlags.Present) && (entries[at].Flags & ObjectTable.ChildFlag) != 0) throw Corrupt();
             }
             var shardCount = names.Count(namesCount, IndexFileProblem.Corrupt);
             for (int item = 0, last = -1; item < shardCount; item++)

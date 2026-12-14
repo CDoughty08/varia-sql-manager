@@ -1806,6 +1806,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (args.Dataset is not null || args.NoDefaultDataset) throw new RequestException("INVALID_PARAMS", "A dataset applies only to BigQuery connections.");
         if (args.MaximumBytesBilled is not null || args.Prices is not null) throw new RequestException("INVALID_PARAMS", "Maximum bytes billed and prices apply only to BigQuery connections.");
         if (args.Residence is not null || args.WindowCacheMiB is not null) throw new RequestException("INVALID_PARAMS", "Result residence and the window cache apply only to BigQuery connections.");
+        if (args.Parameters is not null) throw new RequestException("UNSUPPORTED_PROVIDER", "BigQuery query parameters apply only to BigQuery connections.");
         if (args.ReadOnly)
         {
             var effectiveStart = args.LineMap is { Count: > 0 } ? 1 : args.StartLine;

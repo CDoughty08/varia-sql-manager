@@ -14,6 +14,7 @@ import type { BigQueryLibraryView, BigQueryProfileInput, BigQueryStarProjectInpu
 import type { StepScriptSubsystem } from './agent/step-file'
 import type { SuspendSnapshot, SuspendSnapshotLoad, SuspendSnapshotSaveResult } from './agent/suspend-snapshot'
 import type { BigQueryDryRunRequest, BigQueryDryRunResult } from './bigquery/dry-run'
+import type { BigQueryQueryParameter } from './bigquery/parameters'
 import type { ResultsRemoteQueryParams } from './bigquery/remote-view'
 import type { BigQueryPreviewTarget, BigQueryProperties, BigQueryPropertiesRequest } from './bigquery/objects'
 import type { JobHistoryCancelResult, JobHistoryDetails, JobHistoryGetParams, JobHistoryJobParams } from './bigquery/history'
@@ -534,6 +535,8 @@ export interface QueryOptions {
   allowDeclareInReadOnly?: boolean
   /** Optional bounded line-mapping segments (max 256) translating synthesized effective SQL lines back to source editor lines. */
   lineMap?: LineMapSegment[]
+  /** BigQuery: bounded session-only query parameters (`NAMED` or `POSITIONAL`, never mixed); SQL Server refuses them. */
+  parameters?: BigQueryQueryParameter[]
 }
 /** A BigQuery tab's session as the query bar shows it (docs/bigquery.md, Session defaults): its default project and dataset as
  *  Varia last read them (`defaultProjectSet` when the project is set, even to a value not shown), the temp tables its
@@ -833,6 +836,8 @@ export interface BigQueryJobSummary {
   labels?: BigQueryJobLabel[]
   destination?: BigQueryDestinationTable
   childTables?: BigQueryChildTable[]
+  /** Parent script job id when this job is a script child; absent on top-level jobs. */
+  parentJobId?: string
 }
 /** An idle session's open transaction as `query.session.state` read it: `checked` is false when its SET options (SHOWPLAN_*,
  *  NOEXEC, PARSEONLY or FMTONLY ON) kept the SELECT from returning @@TRANCOUNT, so it may hold one. */
