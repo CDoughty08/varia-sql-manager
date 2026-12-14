@@ -170,7 +170,7 @@ internal static class BqDmlDdlScriptFormatter
                     reInput,
                     new GoogleSqlParserOptions(MaxInputLength: Math.Max(GoogleSqlParser.DefaultMaxInputLength, reInput.Length)));
                 if (reScript.HasErrors || reScript.HasUnparsedStatements || reScript.Statements.Count != 1)
-                    return new SecondPassOutcome(firstCheck, Aborted: true);
+                    return new SecondPassOutcome(firstCheck, Aborted: true, IntroducedParseErrors: true);
 
                 var reCtx = new BqFormatContext(
                     reScript,

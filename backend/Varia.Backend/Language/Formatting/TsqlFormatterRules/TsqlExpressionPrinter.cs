@@ -158,6 +158,11 @@ internal sealed class TsqlExpressionPrinter
 
         var (insertQual, replaceQual, stripSchema, catColSpelling) = ctx.Scope.ResolveColumn(col, scope);
         var idents = col.MultiPartIdentifier.Identifiers;
+        if (idents.Count == 1 && insertQual is null)
+        {
+            return Doc.Text(ctx.Identifiers.FormatIdentifier(idents[0], TsqlIdentifierRole.Column, catalogSpelling: catColSpelling));
+        }
+
         var outParts = new List<Doc>(idents.Count * 2 + 2);
 
         if (insertQual is not null && idents.Count == 1)
@@ -245,56 +250,192 @@ internal sealed class TsqlExpressionPrinter
         return Doc.Concat(Doc.Text(op), FormatScalar(unary.Expression, scope));
     }
 
-    private Doc FormatBinary(BinaryExpression bin, TsqlQueryScope? scope)
+    private Doc FormatBinary(BinaryExpression root, TsqlQueryScope? scope)
     {
-        var (op, category) = bin.BinaryExpressionType switch
-        {
-            BinaryExpressionType.Add => ("+", IsStringLike(bin.FirstExpression) || IsStringLike(bin.SecondExpression) ? "concat" : "arithmetic"),
-            BinaryExpressionType.Subtract => ("-", "arithmetic"),
-            BinaryExpressionType.Multiply => ("*", "arithmetic"),
-            BinaryExpressionType.Divide => ("/", "arithmetic"),
-            BinaryExpressionType.Modulo => ("%", "arithmetic"),
-            BinaryExpressionType.BitwiseAnd => ("&", "arithmetic"),
-            BinaryExpressionType.BitwiseOr => ("|", "arithmetic"),
-            BinaryExpressionType.BitwiseXor => ("^", "arithmetic"),
-            _ => ("+", "arithmetic")
-        };
+        // Iteratively flatten arbitrary binary expression spines (e.g. 40,000-term `+` chains)
+        // in O(N) time and O(1) C# stack depth so Doc.Concat never quadratically re-copies left spines.
+        var splitConcatSpacing = !string.Equals(
+            ctx.ResolveOpSpacing("concat"),
+            ctx.ResolveOpSpacing("arithmetic"),
+            StringComparison.Ordinal);
+        var preserveArithSpacing = ctx.ResolveOpSpacing("arithmetic") == "preserve";
+        var preserveConcatSpacing = ctx.ResolveOpSpacing("concat") == "preserve";
+        var stringLikeNodes = splitConcatSpacing ? ComputeStringLikeExpressions(root) : null;
 
-        var opTokIdx = ctx.Stream.FindNextCodeToken(bin.FirstExpression.LastTokenIndex + 1, bin.SecondExpression.FirstTokenIndex);
-        var rhsStartsMinus = StartsWithUnaryMinus(bin.SecondExpression);
-        var left = FormatScalar(bin.FirstExpression, scope);
-        var right = FormatScalar(bin.SecondExpression, scope);
-        return Doc.Concat(left, ctx.FormatBinaryOp(op, category, rhsStartsMinus, opTokIdx), right);
-    }
+        var work = new Stack<(bool IsOp, ScalarExpression? Expr, BinaryExpression? OpNode)>(16);
+        work.Push((false, root, null));
+        var parts = new List<Doc>(8);
 
-    private static bool IsStringLike(ScalarExpression expr)
-    {
-        var stack = new Stack<ScalarExpression>();
-        stack.Push(expr);
-        var budget = 64;
-        while (stack.Count > 0 && budget-- > 0)
+        while (work.Count > 0)
         {
-            var cur = stack.Pop();
-            if (cur is StringLiteral) return true;
-            if (cur is ParenthesisExpression paren)
+            var (isOp, exprNode, opNode) = work.Pop();
+            if (isOp && opNode is not null)
             {
-                stack.Push(paren.Expression);
+                var isConcat = opNode.BinaryExpressionType == BinaryExpressionType.Add
+                    && stringLikeNodes is not null
+                    && stringLikeNodes.Contains(opNode);
+
+                if (!TryFormatBinaryOp(opNode.BinaryExpressionType, isConcat, out var op, out var category))
+                {
+                    // Defensive guard; unknown BinaryExpressionType nodes are caught on expansion below.
+                    parts.Add(ctx.EmitFragmentTokensPreserving(opNode, preserveOriginalLineBreaks: false));
+                    continue;
+                }
+
+                var needOpTok = category == "concat" ? preserveConcatSpacing : preserveArithSpacing;
+                var opTokIdx = needOpTok
+                    ? ctx.Stream.FindNextCodeToken(opNode.FirstExpression.LastTokenIndex + 1, opNode.SecondExpression.FirstTokenIndex)
+                    : -1;
+                var rhsStartsMinus = StartsWithUnaryMinus(opNode.SecondExpression);
+                parts.Add(ctx.FormatBinaryOp(op, category, rhsStartsMinus, opTokIdx));
+                continue;
             }
-            else if (cur is BinaryExpression { BinaryExpressionType: BinaryExpressionType.Add } add)
+
+            if (exprNode is BinaryExpression bin)
             {
-                stack.Push(add.SecondExpression);
-                stack.Push(add.FirstExpression);
+                if (!TryFormatBinaryOp(bin.BinaryExpressionType, isConcat: false, out _, out _))
+                {
+                    parts.Add(ctx.EmitFragmentTokensPreserving(bin, preserveOriginalLineBreaks: false));
+                }
+                else
+                {
+                    work.Push((false, bin.SecondExpression, null));
+                    work.Push((true, null, bin));
+                    work.Push((false, bin.FirstExpression, null));
+                }
+            }
+            else if (exprNode is not null)
+            {
+                parts.Add(FormatScalar(exprNode, scope));
             }
         }
-        return false;
+
+        return Doc.Concat(parts);
     }
 
-    private static bool StartsWithUnaryMinus(ScalarExpression expr) => expr switch
+    private static bool TryFormatBinaryOp(BinaryExpressionType type, bool isConcat, out string op, out string category)
     {
-        UnaryExpression { UnaryExpressionType: UnaryExpressionType.Negative } => true,
-        BinaryExpression bin => StartsWithUnaryMinus(bin.FirstExpression),
-        _ => false
-    };
+        switch (type)
+        {
+            case BinaryExpressionType.Add:
+                op = "+";
+                category = isConcat ? "concat" : "arithmetic";
+                return true;
+            case BinaryExpressionType.Subtract:
+                op = "-";
+                category = "arithmetic";
+                return true;
+            case BinaryExpressionType.Multiply:
+                op = "*";
+                category = "arithmetic";
+                return true;
+            case BinaryExpressionType.Divide:
+                op = "/";
+                category = "arithmetic";
+                return true;
+            case BinaryExpressionType.Modulo:
+                op = "%";
+                category = "arithmetic";
+                return true;
+            case BinaryExpressionType.BitwiseAnd:
+                op = "&";
+                category = "arithmetic";
+                return true;
+            case BinaryExpressionType.BitwiseOr:
+                op = "|";
+                category = "arithmetic";
+                return true;
+            case BinaryExpressionType.BitwiseXor:
+                op = "^";
+                category = "arithmetic";
+                return true;
+            case BinaryExpressionType.Concat:
+                op = "||";
+                category = "concat";
+                return true;
+            case BinaryExpressionType.LeftShift:
+                op = "<<";
+                category = "arithmetic";
+                return true;
+            case BinaryExpressionType.RightShift:
+                op = ">>";
+                category = "arithmetic";
+                return true;
+            default:
+                op = "";
+                category = "arithmetic";
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Iteratively computes which <see cref="ScalarExpression"/> nodes in a binary expression tree
+    /// are string-like (string literals, <c>||</c> concat, parenthesized string-like expressions,
+    /// or <c>+</c> expressions with at least one string-like operand) in O(N) time and O(1) stack depth.
+    /// </summary>
+    private static HashSet<ScalarExpression> ComputeStringLikeExpressions(BinaryExpression root)
+    {
+        var stringLike = new HashSet<ScalarExpression>(ReferenceEqualityComparer.Instance);
+        var stack = new Stack<(ScalarExpression Node, bool Expanded)>(16);
+        stack.Push((root, false));
+        while (stack.Count > 0)
+        {
+            var (node, expanded) = stack.Pop();
+            if (node is StringLiteral)
+            {
+                stringLike.Add(node);
+                continue;
+            }
+            if (node is ParenthesisExpression paren)
+            {
+                if (!expanded)
+                {
+                    if (paren.Expression is not null)
+                    {
+                        stack.Push((paren, true));
+                        stack.Push((paren.Expression, false));
+                    }
+                }
+                else if (paren.Expression is not null && stringLike.Contains(paren.Expression))
+                {
+                    stringLike.Add(paren);
+                }
+                continue;
+            }
+            if (node is BinaryExpression bin)
+            {
+                if (bin.BinaryExpressionType == BinaryExpressionType.Concat)
+                {
+                    stringLike.Add(bin);
+                    continue;
+                }
+                if (!expanded)
+                {
+                    if (bin.BinaryExpressionType == BinaryExpressionType.Add)
+                        stack.Push((bin, true));
+                    if (bin.SecondExpression is not null)
+                        stack.Push((bin.SecondExpression, false));
+                    if (bin.FirstExpression is not null)
+                        stack.Push((bin.FirstExpression, false));
+                }
+                else if (bin.BinaryExpressionType == BinaryExpressionType.Add
+                    && ((bin.FirstExpression is not null && stringLike.Contains(bin.FirstExpression))
+                        || (bin.SecondExpression is not null && stringLike.Contains(bin.SecondExpression))))
+                {
+                    stringLike.Add(bin);
+                }
+            }
+        }
+        return stringLike;
+    }
+
+    private static bool StartsWithUnaryMinus(ScalarExpression expr)
+    {
+        var cur = expr;
+        while (cur is BinaryExpression bin)
+            cur = bin.FirstExpression;
+        return cur is UnaryExpression { UnaryExpressionType: UnaryExpressionType.Negative };
+    }
 
     private Doc FormatParenScalar(ParenthesisExpression paren, TsqlQueryScope? scope)
     {
@@ -899,7 +1040,8 @@ internal sealed class TsqlExpressionPrinter
         Doc ThenDoc,
         IReadOnlyList<TsqlCommentInfo> LeadingComments,
         TsqlCommentInfo? TrailingComment,
-        bool HasBlankBefore);
+        bool HasBlankBefore,
+        bool HasWhenTrail = false);
 
     private int FindLastTokenIndex(TSqlTokenType type, int minIdx, int maxIdx)
     {
@@ -944,7 +1086,7 @@ internal sealed class TsqlExpressionPrinter
                 wDoc = Doc.Concat(wDoc, Doc.LineSuffix(whenTrail.FormattedText, ctx.Options.TrailCommentGap, whenTrail.IsLineComment));
             var tDoc = FormatScalar(wc.ThenExpression, scope);
             var trail = ctx.Stream.TryTakeTrailingLineComment(wc.LastTokenIndex, endTokIdx);
-            branches.Add(new CaseBranchItem(wKw, tKw, wDoc, tDoc, leading, trail, hasBlank));
+            branches.Add(new CaseBranchItem(wKw, tKw, wDoc, tDoc, leading, trail, hasBlank, HasWhenTrail: whenTrail is not null));
             cursor = wc.LastTokenIndex + 1;
         }
 
@@ -1005,7 +1147,7 @@ internal sealed class TsqlExpressionPrinter
                 wDoc = Doc.Concat(wDoc, Doc.LineSuffix(whenTrail.FormattedText, ctx.Options.TrailCommentGap, whenTrail.IsLineComment));
             var tDoc = FormatScalar(wc.ThenExpression, scope);
             var trail = ctx.Stream.TryTakeTrailingLineComment(wc.LastTokenIndex, endTokIdx);
-            branches.Add(new CaseBranchItem(wKw, tKw, wDoc, tDoc, leading, trail, hasBlank));
+            branches.Add(new CaseBranchItem(wKw, tKw, wDoc, tDoc, leading, trail, hasBlank, HasWhenTrail: whenTrail is not null));
             cursor = wc.LastTokenIndex + 1;
         }
 
@@ -1072,7 +1214,7 @@ internal sealed class TsqlExpressionPrinter
         var bodyLines = new List<Doc>();
         var canAlignThen = ctx.Options.AlignCaseThen
             && branches.Count > 1
-            && branches.All(c => !c.WhenDoc.HasForcedBreak && !c.ThenDoc.HasForcedBreak);
+            && branches.All(c => !c.WhenDoc.HasForcedBreak && !c.HasWhenTrail && !c.ThenDoc.HasForcedBreak);
 
         if (canAlignThen)
         {
@@ -1104,7 +1246,7 @@ internal sealed class TsqlExpressionPrinter
                     bodyLines.Add(Doc.Text(lc.FormattedText, lc.IsLineComment));
                     bodyLines.Add(Doc.HardLine);
                 }
-                bodyLines.Add(b.WhenDoc.HasForcedBreak
+                bodyLines.Add((b.WhenDoc.HasForcedBreak || b.HasWhenTrail)
                     ? Doc.Concat(Doc.Text(b.WhenKw + " "), b.WhenDoc, Doc.Indent(Doc.Concat(Doc.HardLine, Doc.Text(b.ThenKw + " "), b.ThenDoc)))
                     : Doc.Concat(Doc.Text(b.WhenKw + " "), b.WhenDoc, Doc.Text(" " + b.ThenKw + " "), b.ThenDoc));
                 if (b.TrailingComment is { } tr)
@@ -1420,23 +1562,48 @@ internal sealed class TsqlExpressionPrinter
         }
     }
 
+    internal bool TryFormatComparisonOp(BooleanComparisonType comparisonType, out string effectiveOp)
+    {
+        switch (comparisonType)
+        {
+            case BooleanComparisonType.Equals:
+                effectiveOp = "=";
+                return true;
+            case BooleanComparisonType.GreaterThan:
+                effectiveOp = ">";
+                return true;
+            case BooleanComparisonType.LessThan:
+                effectiveOp = "<";
+                return true;
+            case BooleanComparisonType.GreaterThanOrEqualTo:
+                effectiveOp = ">=";
+                return true;
+            case BooleanComparisonType.LessThanOrEqualTo:
+                effectiveOp = "<=";
+                return true;
+            case BooleanComparisonType.NotEqualToBrackets:
+                effectiveOp = ctx.NormalizeInequality("<>");
+                return true;
+            case BooleanComparisonType.NotEqualToExclamation:
+                effectiveOp = ctx.NormalizeInequality("!=");
+                return true;
+            case BooleanComparisonType.NotLessThan:
+                effectiveOp = "!<";
+                return true;
+            case BooleanComparisonType.NotGreaterThan:
+                effectiveOp = "!>";
+                return true;
+            default:
+                effectiveOp = "";
+                return false;
+        }
+    }
+
     public Doc FormatComparison(BooleanComparisonExpression cmp, TsqlQueryScope? scope)
     {
-        var rawOp = cmp.ComparisonType switch
-        {
-            BooleanComparisonType.Equals => "=",
-            BooleanComparisonType.GreaterThan => ">",
-            BooleanComparisonType.LessThan => "<",
-            BooleanComparisonType.GreaterThanOrEqualTo => ">=",
-            BooleanComparisonType.LessThanOrEqualTo => "<=",
-            BooleanComparisonType.NotEqualToBrackets => "<>",
-            BooleanComparisonType.NotEqualToExclamation => "!=",
-            BooleanComparisonType.NotLessThan => "!<",
-            BooleanComparisonType.NotGreaterThan => "!>",
-            _ => "="
-        };
+        if (!TryFormatComparisonOp(cmp.ComparisonType, out var effectiveOp))
+            return ctx.EmitFragmentTokensPreserving(cmp, preserveOriginalLineBreaks: false);
 
-        var effectiveOp = rawOp is "!=" or "<>" ? ctx.NormalizeInequality(rawOp) : rawOp;
         var opTokIdx = ctx.Stream.FindNextCodeToken(cmp.FirstExpression.LastTokenIndex + 1, cmp.SecondExpression.FirstTokenIndex);
 
         var left = FormatScalar(cmp.FirstExpression, scope);
@@ -1702,19 +1869,8 @@ internal sealed class TsqlExpressionPrinter
 
     private Doc FormatSubqueryComparison(SubqueryComparisonPredicate subCmp, TsqlQueryScope? scope)
     {
-        var op = subCmp.ComparisonType switch
-        {
-            BooleanComparisonType.Equals => "=",
-            BooleanComparisonType.GreaterThan => ">",
-            BooleanComparisonType.LessThan => "<",
-            BooleanComparisonType.GreaterThanOrEqualTo => ">=",
-            BooleanComparisonType.LessThanOrEqualTo => "<=",
-            BooleanComparisonType.NotEqualToBrackets => ctx.NormalizeInequality("<>"),
-            BooleanComparisonType.NotEqualToExclamation => ctx.NormalizeInequality("!="),
-            BooleanComparisonType.NotLessThan => "!<",
-            BooleanComparisonType.NotGreaterThan => "!>",
-            _ => "="
-        };
+        if (!TryFormatComparisonOp(subCmp.ComparisonType, out var op))
+            return ctx.EmitFragmentTokensPreserving(subCmp, preserveOriginalLineBreaks: false);
         var qStart = subCmp.Expression.LastTokenIndex + 1;
         var qEnd = subCmp.Subquery.FirstTokenIndex - 1;
         string quantKw;

@@ -36,7 +36,7 @@ internal sealed record DeclaredTokenEdit(
     string? OriginalText,
     string? NewText);
 
-internal sealed record SecondPassOutcome(string Text, bool Aborted);
+internal sealed record SecondPassOutcome(string Text, bool Aborted, bool IntroducedParseErrors = false);
 
 internal sealed record SqlVerificationResult(
     bool Verified,
@@ -279,7 +279,13 @@ internal static class SqlFormatLexer
                 continue;
             }
 
-            // 9. Multi-character operators
+            // 9. Multi-character operators (including SQL Server 2025 `||=` concat-assignment)
+            if (i + 2 < sql.Length && sql[i] == '|' && sql[i + 1] == '|' && sql[i + 2] == '=')
+            {
+                i += 3; col += 3;
+                tokens.Add(new SqlFormatToken(SqlTokenKind.Operator, "||=", start, 3, startLine, startCol));
+                continue;
+            }
             if (i + 1 < sql.Length)
             {
                 var two = sql.Substring(i, 2);
@@ -841,6 +847,10 @@ internal static class SqlFormatVerifier
         {
             cancellationToken.ThrowIfCancellationRequested();
             var second = formatAgain(formattedSql);
+            if (second.IntroducedParseErrors)
+            {
+                return new SqlVerificationResult(false, false, "Formatting output does not parse.", counts);
+            }
             if (second.Aborted || !string.Equals(formattedSql, second.Text, StringComparison.Ordinal))
             {
                 return new SqlVerificationResult(false, false, "Formatting output failed 2nd-pass idempotence check.", counts);

@@ -332,9 +332,11 @@ internal sealed class TsqlIdentifierRules
             "SEMANTICSIMILARITYDETAILSTABLE", "SEMANTICSIMILARITYTABLE", "SESSION_USER", "SET",
             "SETUSER", "SHUTDOWN", "SOME", "STATISTICS", "SYSTEM_USER", "TABLE", "TABLESAMPLE",
             "TEXTSIZE", "THEN", "TO", "TOP", "TRAN", "TRANSACTION", "TRIGGER", "TRUNCATE",
-            "TRY_CONVERT", "TSEQUAL", "UNION", "UNIQUE", "UNPIVOT", "UPDATE", "UPDATETEXT", "USE",
-            "USER", "VALUES", "VARYING", "VIEW", "WAITFOR", "WHEN", "WHERE", "WHILE", "WITH",
-            "WRITETEXT"
+            "TRY_CAST", "TRY_CONVERT", "TRY_PARSE", "TSEQUAL", "UNION", "UNIQUE", "UNPIVOT", "UPDATE",
+            "UPDATETEXT", "USE", "USER", "VALUES", "VARYING", "VIEW", "WAITFOR", "WHEN", "WHERE",
+            "WHILE", "WINDOW", "WITH", "WITHIN", "WRITETEXT",
+            "APPLY", "AT", "CAST", "IIF", "MATCHED", "OFFSET", "OPENJSON", "OUTPUT", "PARSE",
+            "READONLY", "THROW"
         ];
         foreach (var w in extra) set.Add(w);
         return set;

@@ -80,6 +80,7 @@ internal static class TsqlFormatBench
             $"5,000-row UNION ALL seed ({scriptUnionAll5k.Length:N0} chars) managed allocations; median of 3");
 
         MeasureNestedSubqueryDepth(service);
+        MeasureBinaryAndParenChains(service);
         MeasureRangeFormatting(service);
         MeasureCatalogBuild();
     }
@@ -160,6 +161,39 @@ internal static class TsqlFormatBench
         times.Sort();
         Print("node.formatSql.nestedSubqueryDepthMs", times[times.Count / 2], "ms",
             "40 nested scalar subqueries + 40 nested EXISTS + 60 parenthesised JOINs combined; median of 5 warm runs");
+    }
+
+    private static void MeasureBinaryAndParenChains(SqlFormatService service)
+    {
+        // 1. 40,000-term `+ bN` binary expression chain (Must stay < 1 s and < 300 MB allocated — catches quadratic Doc.Concat)
+        var sbChain = new StringBuilder(360_000);
+        sbChain.Append("SELECT b0");
+        for (var i = 1; i < 40_000; i++)
+            sbChain.Append(" + b").Append(i);
+        sbChain.Append(';');
+        var binaryChain40k = sbChain.ToString();
+
+        var (chainMs, chainAllocMb) = MeasureFormat(service, binaryChain40k, warmup: 1, runs: 3);
+        Print("node.formatSql.binaryChain40kMs", chainMs, "ms",
+            $"40,000-term `+ bN` binary chain ({binaryChain40k.Length:N0} chars); median of 3 warm runs");
+        Print("node.formatSql.binaryChain40kAllocatedMb", chainAllocMb, "MB",
+            $"40,000-term `+ bN` binary chain managed allocations (Pass 1 + Verifier + Pass 2); median of 3");
+
+        // 2. ~400 KB AND chain distributed across 127 nested parentheses (stays inside 128-paren and 50k-op guards)
+        var sbParenAnd = new StringBuilder(420_000);
+        sbParenAnd.Append("SELECT 1 WHERE ").Append('(', 127).Append("1 = 1");
+        for (var level = 0; level < 127; level++)
+        {
+            for (var k = 0; k < 315; k++)
+                sbParenAnd.Append(" AND 1 = 1");
+            sbParenAnd.Append(')');
+        }
+        sbParenAnd.Append(';');
+        var parenAnd400k = sbParenAnd.ToString();
+
+        var (parenAndMs, _) = MeasureFormat(service, parenAnd400k, warmup: 1, runs: 3);
+        Print("node.formatSql.parenAndChain127Ms", parenAndMs, "ms",
+            $"40,005-term AND chain across 127 nested parentheses ({parenAnd400k.Length:N0} chars); median of 3 warm runs");
     }
 
     private static void MeasureRangeFormatting(SqlFormatService service)
@@ -307,7 +341,7 @@ internal static class TsqlFormatBench
     private static string BuildAliasInsertionScript(int maxInputChars)
     {
         // Multi-edit workload inserting explicit AS, WITH (NOLOCK), and trailing `;` on every statement
-        // (~580 KB input -> ~930 KB formatted output, exercising O(1) verifier resync on tens of thousands of edits).
+        // (~580 KB input -> ~729 KB formatted output, exercising O(1) verifier resync on tens of thousands of edits).
         var sb = new StringBuilder(maxInputChars + 256);
         var i = 0;
         while (sb.Length < maxInputChars - 120)
