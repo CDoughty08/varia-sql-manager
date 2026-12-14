@@ -3760,6 +3760,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-job-status button:focus-visible, .agent-stopped-status button:focus-visible { outline-offset: -2px; transition: none; }
 .agent-job-status-text { min-width: 0; max-width: 48ch; overflow: hidden; text-overflow: ellipsis; }
 .agent-job-status-more { color: inherit; opacity: 0.8; flex-shrink: 0; }
+.state-chip-popover.agent-start-reviews { width: min(380px, calc(100vw - 16px)); white-space: normal; overflow-wrap: anywhere; }
+.agent-start-reviews p, .agent-start-reviews ul { margin: var(--varia-space-2) 0; }
+.agent-start-reviews select { display: block; width: 100%; }
+.agent-start-reviews ul { list-style: none; max-height: 40vh; overflow: auto; padding: 0; }
+.agent-start-reviews li { padding: var(--varia-space-2) 0; border-top: 1px solid var(--varia-widget-border); }
+.agent-start-reviews button { margin: var(--varia-space-1) var(--varia-space-2) 0 0; }
 .agent-job-start { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 560px; padding: var(--varia-space-4); }
 .agent-job-start-choice { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-3); text-align: left; white-space: normal; border-color: var(--varia-widget-border); }
 .agent-job-start-choice > span { display: flex; flex-direction: column; gap: var(--varia-space-0); }

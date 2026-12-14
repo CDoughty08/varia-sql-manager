@@ -40,7 +40,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   (Object Explorer's menu) and `explorerSelectionAgentRole` carry for Agent nodes.
 - **Job verbs** (object actions, docs/object-actions.md). A job's context menu offers Start Job at Step… and Stop Job, then
   Disable (Enable on a disabled job), Rename and Delete. Start Job at Step… reads the job and its steps (`sp_help_jobstep`):
-  a job with one step starts as the dialog opens, as SSMS's does, and one with more lists its steps, the first chosen.
+  a job with one step requests a start as the dialog opens, and one with more lists its steps, the first chosen.
+  After Agent accepts a start, the chooser closes. Job Properties stays open with unsaved edits intact.
   Stop Job, Disable, Enable and Rename run as status-bar jobs with Stop; Delete is Delete Object, which also deletes the
   job's history and the schedules no other job uses. Each verb sends the listed job's immutable msdb `job_id` and name. If another job has
   taken the name, the batch returns `NOT_FOUND` before calling the procedure. The batches call only the msdb
@@ -92,7 +93,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   `lastRunRows` rows of `sp_help_jobhistory`; when that read stops inside the run, the panel says only its newest steps
   show, or that no finished run is among those rows; a job that left the list says so).
   Start, Stop, Enable and Disable act on the selected jobs (at most `startJobs`), one AG-2 request per job in turn with
-  the job's identity from the list, and list one result line per job; Stop on that list sends no more. A login msdb
+  the job's identity from the list, and list one result line per job. **Cancel remaining** skips queued starts.
+  **Stop** on the results for other actions sends no more. A login msdb
   refuses sees "No access to SQL Server Agent" with the roles that grant it; Change owner… and Attach schedule… (AG-3b)
   open a form below the bulk bar for the jobs selected then. Change owner reads New Job's describe for the logins (a login
   that is not sysadmin is told msdb lets only sysadmin change an owner, and Change stays off) and sends one `changeJobOwner`
@@ -572,10 +574,35 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
     Cancel takes focus, so Enter recycles nothing. It is the `recycleAgentErrorLog` object action (target the Agent node, one
     exact-shape batch, `AgentSql.LintRecycle`), sysadmin only and not offered on Managed Instance; Agent stopped or Agent XPs off
     is `AGENT_STOPPED`. Afterwards the viewer reads the logs again and Object Explorer reloads the Error Logs folder.
-- **Status bar.** A job Start started from Job Activity Monitor is followed in the status bar ("Nightly: running step 1
+- **Start requests.** Object Explorer, Job Properties (including Start at step), Job Activity Monitor and Fleet use
+  one window-local registry keyed by authenticated connection target and immutable job ID. A legacy connection is
+  scoped to its original handle and generation. **Start requested** means Agent accepted the request.
+  **View activity** opens the job’s History in Job Properties by job ID, without changing monitor selections or filters.
+  **View current run** is offered for an already running job.
+  A definite refusal releases the reservation. After Agent accepts a request, a completed run in either monitor,
+  Job Properties, History or the status bar releases it when the run started at or after the server-dated request
+  and after the previous run. This also works for fast jobs and jobs outside the status bar’s watch limit.
+  An active row can still show the previous run. If the watch ended before it read the server time, use
+  **View activity** to get a fresh reading in Job Properties.
+  When a newer job takes a watch slot, the earlier job stays protected against duplicate starts. It appears
+  in **Review starts** only if the connection changes or five minutes pass without evidence of activity or completion.
+  **Review starts** groups these requests by connection target, along with lost replies and watches that ended
+  without a result. Check activity before choosing **Acknowledge** for one job or
+  **Acknowledge all for this server** for the selected target. When that target clears, select another to continue.
+  A lost reply always needs acknowledgment.
+  No action automatically resends the earlier request. Closing a tab or reconnecting keeps the guard, including when
+  main authenticates equivalent targets. After a window restart, check the server before repeating a request.
+  A batch reserves space for its new requests before dispatch, up to `fleetLimits.maxGridRows` unresolved starts.
+  Each result stays in the original monitor independently of the live watch limit. The monitors distinguish requested,
+  already running, failed, unconfirmed and unsent starts. If a selected server reconnects or changes environment
+  during Fleet confirmation, Varia warns you and sends nothing. Review the selection before trying again.
+  Closing the monitor cancels the remainder. Replacing a
+  connection skips that server’s remaining jobs while other servers continue. A request already sent to Agent may still run.
+- **Status bar.** Accepted job starts are followed in the status bar ("Nightly: running step 1
   of 3", then its outcome and start in server time) with Stop and Dismiss, and +N for more; at most `watchedJobs` per
   connection are followed, and as many ended items are kept (the oldest goes). Each connection has one view of `agent.jobs.watched` and `agent.jobs.service` with
-  `whileHidden: 'statusOnly'`, so the job's end is seen while the window is hidden; a run counts only when its start is
+  `whileHidden: 'statusOnly'`. Hidden watches beyond the live service’s limit resume when the window is shown.
+  A run counts only when its start is
   later than the job's last run before the start (the list's, or the one a sample reads while the job runs) and not
   before the Start itself, dated in server time by the watched probe's clock (unless the job was seen running since, as
   Start is refused while a job runs). Agent

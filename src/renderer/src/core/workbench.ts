@@ -162,6 +162,7 @@ import { FleetJobActivityService } from '../agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
 import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
+import { AgentJobStarts } from '../agent/AgentJobStarts'
 import { JobDocumentService } from '../agent/JobDocumentService'
 import { stepMenuProviders } from '../agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../agent/job-categories'
@@ -404,6 +405,7 @@ export interface Workbench extends Disposable {
   readonly agentOverview: AgentOverviewService
   /** The status bar's running Agent jobs this window started, followed while hidden (AG-3). */
   readonly agentJobs: AgentJobStatusService
+  readonly starts: AgentJobStarts
   readonly jobDocuments: JobDocumentService
   /** Cross-server SQL Server Agent Job Compare (QOL-20). */
   readonly jobDiff: JobDiffService
@@ -755,8 +757,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const startup = bindStartupReconnect({ api, connections, documents, targets, backend, settings, ready: connectionReady })
   const connectionPruning = bindConnectionPruning({ registry: connectionTargets, documents, api, ready: connectionReady })
+  const agentJobs = new AgentJobStatusService({ api, live, connections })
+  const starts = new AgentJobStarts({
+    api, status: agentJobs, connections, notifications, workspace,
+    view: (connectionId, job) => jobDocuments.viewJob(connectionId, job) === documents.active?.id
+  })
+  const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
   const dialogs = new ObjectDialogService({
-    api, connections, explorer, documents, files, serverFiles, longRuns, focusEditor: () => focusLater(() => documents.focusActive()),
+    api, starts, connections, explorer, documents, files, serverFiles, longRuns, focusEditor: () => focusLater(() => documents.focusActive()),
     // Database Properties documents of a database a dialog took offline or brought online follow it.
     databaseState: (connectionId, database, offline) => properties.databaseStateChanged(connectionId, database, offline),
     databaseGone: gone => databaseGone(gone), tabNames: ids => queries.tabNames(ids),
@@ -879,10 +887,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, panes, groups: editorGroups, live, connections, settings, queries, targetIdOf,
     focus: id => focusLater(() => findInWindows(`[data-bq-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
-  const agentJobs = new AgentJobStatusService({ api, live, connections })
   // The SQL Server Agent job document (AG-6a): its first section's item in the list once loaded, or New Job's start panel.
   const jobDocuments = new JobDocumentService({
-    api, documents, files, connections, live, targetIdOf,
+    api, starts, documents, files, connections, live, targetIdOf,
     openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) },
     openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
     focus: id => focusLater(() => {
@@ -916,13 +923,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const deadlocks = new DeadlockService(documents, connections, api, notifications)
   const jobActivity = new JobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
-    started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
+    starts,
     focus: id => focusLater(() => findInWindows(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
   })
   const fleetJobActivity = new FleetJobActivityService({
-    api, documents, panes, groups: editorGroups, live, connections, settings, suspendSnapshots,
-    started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
+    api, documents, panes, groups: editorGroups, live, connections, settings, suspendSnapshots, notifications,
+    starts,
     focus: id => focusLater(() => findInWindows(`[data-agent-fleet="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
   const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
@@ -1338,6 +1345,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     logViewer,
     agentOverview,
     agentJobs,
+    starts,
     jobDocuments,
     jobDiff,
     alertDocuments,
@@ -1432,6 +1440,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       suspendSnapshots.dispose()
       logViewer.dispose()
       agentOverview.dispose()
+      stopStartMigration()
+      starts.dispose()
       agentJobs.dispose()
       jobDocuments.dispose()
       jobDiff.dispose()

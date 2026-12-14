@@ -2,7 +2,6 @@
 // confirmations, which stay open on their steps as SSMS's service progress dialog does. No React here (definitions.ts).
 import type { AgentServiceAction } from '../../../shared/actions/catalog.ts'
 import type { AgentJobFacts, AgentServiceFacts, AgentServiceStateName } from '../../../shared/actions/schema.ts'
-import { displayText } from '../../../shared/explorer/refs.ts'
 import type { BuiltRequest, ObjectDialogDefinition } from './definitions'
 
 /** Start Job at Step's choice: the step it starts at, by id (the first step unless chosen), and the job's ID as the tree listed
@@ -18,7 +17,6 @@ export const agentDialogText = {
   disabled: 'The job is disabled. SQL Server Agent starts it all the same when asked.',
   running: 'The job is already running.',
   replaced: 'This job was deleted and created again since Object Explorer listed it. Refresh Object Explorer.',
-  started: (label: string) => `Started the job ${label}.`,
   stopped: (label: string) => `Asked SQL Server Agent to stop the job ${label}.`,
   enabled: (label: string) => `Enabled the job ${label}.`,
   disabledJob: (label: string) => `Disabled the job ${label}.`,
@@ -57,8 +55,8 @@ export const startJobAtStepDefinition: ObjectDialogDefinition<AgentJobFacts, Sta
   blocked: startJobBlocked,
   runOnOpen: model => model.steps.length === 1 && !model.running,
   okLabel: () => 'Start',
-  // The Jobs folder's row says nothing about running; the notice says it started.
-  afterSuccess: (effects, _request, subject) => effects.notify(agentDialogText.started(displayText(subject.label)))
+  // AgentJobStarts supplies the request notice with View activity.
+  afterSuccess: () => {}
 }
 
 const serviceDefinition = (dialog: AgentServiceAction, label: string): ObjectDialogDefinition<AgentServiceFacts, AgentServiceDraft> => ({

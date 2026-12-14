@@ -14,6 +14,7 @@ import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { isTransientResultError, type LiveHandle, type LiveOwner, type LiveService, type LiveTable } from '../live/LiveService'
+import { freshStartEvidence } from './AgentJobStarts'
 
 const historySpec = liveProbes[agentHistoryProbe]
 const columnsOf = (table: number) => Object.fromEntries(historySpec.tables![table].columns.map((column, index) => [column.id, index])) as Record<string, number>
@@ -58,6 +59,7 @@ export interface JobHistoryState {
 export interface JobHistorySnapshot { readonly documents: Readonly<Record<string, JobHistoryState>> }
 
 export interface JobHistoryServiceOptions {
+  readonly completions?: (connectionId: string) => import('./AgentJobStarts').CompletedJob | undefined
   readonly api: Partial<Pick<VariaApi, 'agentHistoryMessage' | 'writeClipboardText'>>
   readonly live?: Pick<LiveService, 'open'>
   /** The document's connection while it is usable, else undefined. */
@@ -135,7 +137,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const ticks = handle.onTick(({ tick }) => {
       const sample = tick.samples.find(item => item.probe === agentHistoryProbe)
       if (!sample) return
-      void this.read(id, sample.tables?.map(entry => entry.table)).catch(onUnexpectedError)
+      void this.read(id, sample.tables?.map(entry => entry.table), freshStartEvidence(tick, sample)).catch(onUnexpectedError)
     })
     this.views.set(id, { jobId: job, handle, stop: () => { ended = true; ticks.dispose(); handle.dispose() } })
   }
@@ -334,7 +336,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   }
 
   /** After each sample: reads only tables whose snapshot/revision/limit or filter changed; skips re-rendering unchanged live ticks by preserving snapshot identity. */
-  private async read(id: string, changedTableIndices?: readonly number[]): Promise<void> {
+  private async read(id: string, changedTableIndices?: readonly number[], fresh = false): Promise<void> {
     const handle = this.views.get(id)?.handle
     const before = this.get(id)
     if (!handle || !before) return
@@ -355,6 +357,12 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       return
     }
 
+    // A window change can read retained rows. Only a fresh, unfiltered list can prove a start completed.
+    const connectionId = this.options.connectionOf(id)
+    const args = handle.argsState?.(agentHistoryProbe)
+    const unfiltered = () => !this.get(id)?.failedOnly && !this.settling.has(id)
+    const completed = fresh && needRuns && connectionId && unfiltered() && (!args || args.seq === args.appliedSeq)
+      && this.options.completions?.(connectionId)
     const read = (this.reads.get(id) ?? 0) + 1
     this.reads.set(id, read)
 
@@ -371,7 +379,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       return
     }
     const state = this.get(id)
-    if (this.reads.get(id) !== read || !state || this.disposed) return
+    if (this.reads.get(id) !== read || this.views.get(id)?.handle !== handle || !state || this.disposed) return
     if (dirty && this.argsDirty.get(id)?.seq === dirty.seq) this.argsDirty.delete(id)
     this.lastReads.set(id, {
       runTable, runRevision: runTable?.revision, runLimit, runCells,
@@ -379,6 +387,14 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       usualTable, usualRevision: usualTable?.revision, usualCells
     })
     const parsedRuns = runCells.rows.map(cell => runOf(cell)).filter((run): run is JobHistoryRun => !!run)
+    if (completed && unfiltered() && connectionId === this.options.connectionOf(id)
+      && handle.argsState?.(agentHistoryProbe)?.seq === args?.seq
+      && !runCells.incomplete && parsedRuns.length === runCells.rows.length) {
+      const active = parsedRuns.some(run => run.key.job === state.jobId && runIsInProgress(run))
+      const latest = parsedRuns.find(run => run.key.job === state.jobId)
+      // A retry, an orphaned step and history while Agent XPs are off cannot prove completion.
+      if (latest && terminalOutcomes.has(latest.outcome)) completed(state.jobId, latest.started, active)
+    }
     // Reuse existing JobHistoryRun objects per key when fields match so a single new/changed run under All only re-renders changed HistoryRunRow items.
     const allRuns = reuseRuns(parsedRuns, state.runs, state.spark)
     const slicedRuns = sliceHistoryWindow(allRuns, state.window)
@@ -471,7 +487,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
 export const windowReadLimit = (window: JobHistoryWindow): number =>
   window === 'all' ? jobHistoryLimits.maxRuns : Math.max(window, jobHistoryLimits.listRuns)
 
-type CellsRead = { readonly rows: readonly ((column: string) => string)[]; readonly total: number }
+type CellsRead = Awaited<ReturnType<typeof cells>>
 interface LastHistoryRead {
   readonly runTable: LiveTable | undefined
   readonly runRevision: number | undefined
@@ -541,16 +557,19 @@ function sameUsual(a: JobUsual | undefined, b: JobUsual | undefined): boolean {
 
 const fresh = (jobId: string): JobHistoryState => ({ jobId, failedOnly: false, window: 50, runs: [], more: false, spark: [], sparkMore: false, loaded: false, pinned: false, steps: [] })
 /** The first `limit` rows of a table as cell texts, with how many it has. */
-async function cells(table: LiveTable | undefined, index: number, limit: number): Promise<{ readonly rows: readonly ((column: string) => string)[]; readonly total: number }> {
+async function cells(table: LiveTable | undefined, index: number, limit: number): Promise<{ readonly rows: readonly ((column: string) => string)[]; readonly total: number; readonly incomplete?: boolean }> {
   if (!table) return { rows: [], total: 0 }
   const total = table.descriptor.rowsAvailable, count = Math.min(total, limit)
   const columns = historySpec.tables![index].columns.length
   const names = index === 0 ? runColumns : index === 1 ? stepColumns : usualColumns
-  const window = count ? await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false }) : { count: 0, text: [] as string[] }
-  return { total, rows: Array.from({ length: window.count }, (_, row) => (column: string) => window.text[row * columns + names[column]] ?? '') }
+  if (!count) return { total, rows: [] }
+  const window = await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false })
+  const incomplete = window.count !== count || window.text.length !== count * columns || window.flags?.some(flag => (flag & ~1) !== 0)
+  return { total, incomplete, rows: Array.from({ length: window.count }, (_, row) => (column: string) => window.text[row * columns + names[column]] ?? '') }
 }
 // The live tables give success no tone (src/shared/live/catalog.ts liveTones), so a Succeeded run or step gets it here, for its glyph and pill.
 const succeededLabel = runStatuses.find(status => status.code === 1)!.label
+const terminalOutcomes = new Set(runStatuses.filter(status => [0, 1, 3].includes(status.code)).map(status => status.label))
 const toneOf = (tone: string, outcome: string) => tone || (outcome === succeededLabel ? 'success' : '')
 function runOf(cell: (column: string) => string): JobHistoryRun | undefined {
   const key = parseHistoryRunKey(cell('runKey'))
