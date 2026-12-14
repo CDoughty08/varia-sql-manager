@@ -248,27 +248,35 @@ Nothing to change shows a short status-bar message. A query longer than 1,000,00
 
 ### Lightbulb Quick Fixes
 
-Editable SQL Server (`sql`) and BigQuery (`googlesql`) query editors surface a Monaco lightbulb menu (**Ctrl+.** / **⌘.**
-on macOS, or click the margin lightbulb) backed by `src/renderer/src/editor/sql-quick-fixes.ts` and the shared
-`src/shared/completion/expand-star.ts` helper. **Ctrl+Shift+R** (**⇧⌘R**) stays owned by **Refresh Local Cache**.
+Editable SQL Server (`sql`) and BigQuery (`googlesql`) query editors provide code actions via **Quick Fix…** (**Ctrl+.** / **⌘.**
+on macOS, **Edit › IntelliSense › Quick Fix…**, or the editor context menu) backed by `src/renderer/src/editor/sql-quick-fixes.ts`
+and the shared `src/shared/completion/expand-star.ts` helper. **Ctrl+Shift+R** (**⇧⌘R**) stays owned by **Refresh Local Cache**.
+Automatic margin lightbulb polling only fires when the caret sits on or inside a `SELECT *` / `t.*` wildcard; explicit
+invocation (**Ctrl+.** / **⌘.**) surfaces all applicable actions below.
 
-- **`Expand SELECT *` / `Expand t.*`:** Detects `SELECT *`, `SELECT t.*`, `SELECT schema.table.*`, and
+- **`Expand SELECT *` / `Expand t.*` (`quickfix`):** Detects `SELECT *`, `SELECT t.*`, `SELECT schema.table.*`, and
   `SELECT project.dataset.table.*` (ignoring comments, strings, multiplication, and `COUNT(*)`), then expands columns in
   ordinal order directly from the cached `language.lookup` Search Objects index (zero extra database round-trips) plus
   script-local `WITH` CTEs and derived tables. Multi-table joins prefix columns with aliases or disambiguated table
-  names; BigQuery `* EXCEPT (...)` exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place;
-  nested `STRUCT` fields and pseudo-columns are excluded; identifiers are quoted per dialect (`[col]` on SQL Server,
-  `` `col` `` on BigQuery when reserved or special). Expansions above 200 columns prompt for confirmation before editing,
-  and disconnected, missing, or stale indexes surface an advisory action with one-click **Refresh IntelliSense**.
-- **`Qualify Unqualified Columns`:** Invokes `language.formatSql` with `qualifyColumns: 'qualify'` on the active
-  selection or enclosing statement using cached catalog metadata.
-- **`Normalize AS Aliases`:** Invokes `language.formatSql` normalizing table and column `AS` aliases (`tableAliasAs` and
-  `colAliasAs`).
-- **`Format Statement at Caret`:** Resolves the enclosing statement via `language.resolveStatement` and range-formats it
-  with `language.formatSql`, preserving base indentation outside top-level blocks.
+  names; BigQuery `JOIN ... USING (...)` emits coalesced join keys once, unqualified and first; BigQuery `* EXCEPT (...)`
+  exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
+  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded; sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT`, and ambiguous
+  multi-schema 1-part names fail closed with an advisory; identifiers are quoted per dialect (`[col]` on SQL Server,
+  `` `col` `` on BigQuery when reserved or special). Expansions above the fixed 200-column cap prompt for confirmation before
+  editing, and disconnected, missing, or unresolvable lookups while index units are stale surface an advisory action with
+  one-click **Refresh Local Cache** (when refreshing can resolve the source).
+- **`Qualify Unqualified Columns` (`refactor.rewrite`, explicit invoke, connected indexed tabs only):** Resolves the
+  enclosing statement span via `language.resolveStatement` (`mode: 'format'`) and invokes `language.formatSql` with
+  `qualifyColumns: 'qualify'` (Layout OFF) using cached SQL Server or BigQuery catalog metadata, preserving existing
+  whitespace and never falling back to whole-document rewrites when no statement resolves.
+- **`Normalize AS Aliases` (`refactor.rewrite`, explicit invoke):** Normalizes table and column `AS` aliases (`tableAliasAs`
+  and `colAliasAs`, Layout OFF) on the active selection or resolved statement span.
+- **`Format Statement at Caret` (`refactor.rewrite`, explicit invoke):** Resolves the enclosing statement via
+  `language.resolveStatement` (`mode: 'format'`) and range-formats it with `language.formatSql` (up to 1,000,000 characters),
+  preserving base indentation outside top-level blocks.
 
-Every Quick Fix checks read-only state and model version before applying a single undo-stop edit so typing while an async
-request runs never clobbers edits.
+Every Quick Fix checks read-only state and model version before applying a single undo-stop edit (with surrogate-pair and
+CRLF-safe minimal diffing) so typing while an async request runs never clobbers edits.
 
 ### Error checking
 
@@ -443,7 +451,7 @@ Formats directly over the lossless `GoogleSqlParser` CST and Doc-IR (inline on t
 
 - **AST-role casing (`[C]`):** Distinguishes `DATE(x)` (`fnCase`) from `CAST(x AS DATE)` (`typeCase`), restricts `fnCase` to built-in GoogleSQL functions and built-in namespaces (`SAFE.`/`NET.`/`KEYS.`/`AEAD.`/etc.) so case-sensitive user-defined functions (UDFs), TVFs, qualified calls, backticked names, and `CREATE [TEMP] FUNCTION` names stay as written, keeps `IS NULL`/`NOT NULL` on `kwCase`, supports `fnLikeKwCase` (`CAST`/`SAFE_CAST`/`EXTRACT`/`COALESCE`/`NULLIF`/`IF`), `STRUCT`/`ARRAY` types, `literalCase`, `asCase`, `hexLiteralCase`/`exponentCase`, `@@system_var`, and `insertedKwCase: 'matchPrevailing'`, while never altering backticked identifiers or JS UDF bodies.
 - **BigQuery-specific constructs & normalizations:** Pipe syntax (`|>` with `bqPipeLayout`, `bqPipeBreakOverN`, `bqPipeIndent`, `AGGREGATE ... GROUP BY`, `EXTEND`, `SET`, `WHERE`, `SELECT`, `ORDER BY`, `LIMIT`), `bqTrailingComma` (`preserve`/`add`/`remove`, never dropped when Layout-only runs without Normalize, conflict-reported alongside leading commas, suppressed adjacent to protected `-- fmt: skip`/`off` spans and template sentinels), `bqTypeAliases` strictly in type positions only, `bqBackticks` (`preserve`/`always`/`perSegment`/`strip` with GoogleSQL reserved-word and hyphenated-project guards, never inventing dataset/project prefixes), `bqStringQuotes` (preserving triple-quoted and `r`/`b`/`rb`/`br` literals verbatim), `bqHashComments` (exempting `########`/`--------` banners and `#standardSQL`/`#legacySQL`/`# #Name` directives), `STRUCT<...>`/`ARRAY<...>`/`SELECT * EXCEPT`/`REPLACE`, `UNNEST ... WITH OFFSET`, DDL `OPTIONS (...)` measured independently of `PARTITION BY`/`CLUSTER BY`, scripting blocks (`BEGIN...EXCEPTION...END`, `IF`, `LOOP`, `WHILE`, `FOR`, `REPEAT`, `CALL`, `DECLARE`), and verbatim JS UDF bodies.
-- **Anchors, semicolons & shared Doc-IR parity:** `whereAnchor`/`havingAnchor`/`qualifyAnchor` with top-level `OR` safety (`parenthesize`/`skip`), `whereAnchorScope` (`selectOnly`/`allDml`), safe `removeExisting`, `semicolons: 'finalOptional'` preserving all inter-statement, script-block, and non-EOF range semicolons, River alignment (including `QUALIFY` and `LIMIT`), tabs-for-indent / spaces-for-alignment discipline, `alignAs`/`alignEquals`/`alignOnEquals`/`alignDdl`/`alignCaseThen`/`alignTrailComments` with unified `maxAlignmentPadding` and `alignOutlierPolicy`, unary-minus guard (`a - -1`), and width-driven `IN`-list `fill`. Metadata-backed rewrite rules (`identCase`, `autoGenAliases`, `qualifyColumns`, `qualifyDefaultSchema`) remain honestly reported inactive (`requiresMetadata`) and disabled until connected-session BigQuery catalog metadata is wired into `language.formatSql`.
+- **Anchors, semicolons & shared Doc-IR parity:** `whereAnchor`/`havingAnchor`/`qualifyAnchor` with top-level `OR` safety (`parenthesize`/`skip`), `whereAnchorScope` (`selectOnly`/`allDml`), safe `removeExisting`, `semicolons: 'finalOptional'` preserving all inter-statement, script-block, and non-EOF range semicolons, River alignment (including `QUALIFY` and `LIMIT`), tabs-for-indent / spaces-for-alignment discipline, `alignAs`/`alignEquals`/`alignOnEquals`/`alignDdl`/`alignCaseThen`/`alignTrailComments` with unified `maxAlignmentPadding` and `alignOutlierPolicy`, unary-minus guard (`a - -1`), and width-driven `IN`-list `fill`. Metadata-backed rewrite rules (`qualifyColumns`, `autoGenAliases`, and `identCase`) read a cached in-memory catalog assembled from connected BigQuery Search Objects metadata (`TryBuildBigQueryFormatCatalog`, strictly bounded to 8,192 table entries and 131,072 columns, skipping date-part/keyword argument positions, table qualifiers, and unknown/correlated column names) and report `requiresMetadata` when disconnected or unindexed.
 
 ## Scope and limits
 

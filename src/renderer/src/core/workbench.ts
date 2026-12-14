@@ -601,7 +601,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // Sorts, filters and value lists of results windowed in BigQuery, each after its estimate and the cost prompts (the cost
   // service is built further down; the closure reads it when one runs).
   const remoteViews = new RemoteViews({ api, client: resultClient, estimate: (tabId, remote, signal) => bigQueryCost.beforeRemote(tabId, remote, signal),
-    messages: (tabId, messages) => results.remoteMessages(tabId, messages) })
+    messages: (tabId, messages) => results.remoteMessages(tabId, messages),
+    onJobSummary: (tabId, summary) => { bigQuerySpend.recordFromSummary(summary, documents.get(tabId)?.connectionId) } })
   const results = new ResultsService({ client: resultClient, api, events, documents, retainedPlans, frame: callback => { frame(callback) }, sortText: () => settings.get('queryResults.grid.sortText'), memory: () => resultMemory.getSnapshot(),
     remote: remoteViews,
     cellPreview: { get: () => settings.get('queryResults.grid.cellPreview'), subscribe: settings.subscribe },
@@ -662,9 +663,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // The saved choice is read after the service exists, so it re-renders the chips once a choice is known.
   let costChoiceChanged = () => {}
   const optOut = costOptOut(api, () => costChoiceChanged())
-  const bigQueryParameters = new BigQueryParameterService(documents)
+  const bigQueryParameters = new BigQueryParameterService(documents, { connections })
   const bigQuerySpend = new BigQuerySpendService({
     events,
+    onJobSettled: api.onBigQueryJobSettled ? cb => api.onBigQueryJobSettled!(cb) : undefined,
     connectionForTab: tabId => documents.get(tabId)?.connectionId
   })
   const bigQueryCost = new BigQueryCostService({
@@ -675,13 +677,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     parameters: bigQueryParameters
   })
   costChoiceChanged = () => bigQueryCost.optOutChanged()
-  queries.estimateOf = (id, sql, slice) => bigQueryCost.estimateFor(id, sql, slice)
+  queries.estimateOf = (id, sql, slice, prebuiltParams) => bigQueryCost.estimateFor(id, sql, slice, prebuiltParams)
   queries.bigQueryParametersForSql = (tabId, sql, slice) => bigQueryParameters.buildForSql(tabId, sql, slice)
   queries.onBigQueryParametersBlocked = (tabId, error) => {
     bigQueryParameters.requestOpen(tabId)
     notifications.notify({ severity: 'error', key: 'bigquery.parameters.invalid', message: error })
   }
-  queries.setCostGate((tabId, sql, origin, signal, rerunOf, lineMap) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf, lineMap))
+  queries.setCostGate((tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams))
   const safetyPrompts = new SafetyPromptService()
   const safetyGuard = new SafetyGuardService({ api, monaco, documents, connections, queries, settings, safetyPrompts, events })
   queries.setSafetyGate((tabId, sql, origin, signal, lineMap) => safetyGuard.beforeExecute(tabId, sql, origin, signal, lineMap))
@@ -1003,6 +1005,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     indexState: objectSearch,
     notify: toast => { notifications.notify(toast) },
     refreshIntelliSense: documentId => commands.execute('edit.refreshIntelliSense', { tabId: documentId }, 'api'),
+    refreshShortcut: () => keybindings.lookup('edit.refreshIntelliSense')?.text,
     rulerColumn: () => editorOptions.getSnapshot().rulerColumn
   })
   const bigQueryCostHygiene = new BigQueryCostHygieneService({

@@ -424,7 +424,11 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             combiner: combiner,
             sqlValidator: readOnlyValidator,
             providerOf: LiveProvider);
-        if (publish is not null) memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); IndexChanges.Tick(); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
+        if (publish is not null)
+        {
+            this.bigQuery.JobSettled = summary => publish(new BigQueryJobSettledEvent("bigquery.jobSettled", summary));
+            memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); IndexChanges.Tick(); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
+        }
     }
 
     /// <summary>The service as the backend process runs it. Test hooks, and the budget override VARIA_RESULT_BUDGET_BYTES,
@@ -991,7 +995,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         }
         var probed = profile.ProductVersion is not null;
         return new(id, options.Server, database, serverVersion, options.DisplayName, options.Color, builder.CommandTimeout,
-            profile.ProductVersion, profile.Login, probed ? profile.EngineEdition : null, probed ? profile.Linux : null, principalId, BindingRevisionOf(id));
+            profile.ProductVersion, profile.Login, probed ? profile.EngineEdition : null, probed ? profile.Linux : null, principalId, BindingRevisionOf(id),
+            DefaultSchema: profile.DefaultSchema);
     }
 
     /// <summary>Records a connected profile under a new id: its settings, the server's profile, and the database its session

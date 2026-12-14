@@ -127,6 +127,50 @@ internal static class BigQueryParameterChecks
             "more than MaxCount parameters rejected");
         ExpectInvalid(check, () => BigQueryParameters.Build([new("arr", "INT64", IsArray: true, ArrayValues: Enumerable.Range(0, BigQueryParameterLimits.MaxArrayItems + 1).Select(_ => "1").ToList())]),
             "more than MaxArrayItems array elements rejected");
+
+        // Nit 1: Non-ASCII digits (e.g., Arabic-Indic) MUST be rejected by Decimal/Date/Timestamp patterns.
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("n", "NUMERIC", Value: "١٢٣.٤٥")]), "non-ASCII digits rejected for NUMERIC");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("d", "DATE", Value: "٢٠٢٦-٠١-٠١")]), "non-ASCII digits rejected for DATE");
+        ExpectInvalid(check, () => BigQueryParameters.Build([new("t", "TIMESTAMP", Value: "٢٠٢٦-٠١-٠١T00:00:00Z")]), "non-ASCII digits rejected for TIMESTAMP");
+
+        // Should Fix 2: BigQueryParameters.FromJobQuery round-trips NAMED, POSITIONAL, ARRAY, NULL, and rejects STRUCT / over-limit.
+        var fromNamed = BigQueryParameters.FromJobQuery(new JobConfigurationQuery
+        {
+            ParameterMode = "NAMED",
+            QueryParameters =
+            [
+                new QueryParameter { Name = "x", ParameterType = new QueryParameterType { Type = "INT64" }, ParameterValue = new QueryParameterValue { Value = "42" } },
+                new QueryParameter { Name = "tags", ParameterType = new QueryParameterType { Type = "ARRAY", ArrayType = new QueryParameterType { Type = "STRING" } }, ParameterValue = new QueryParameterValue { ArrayValues = [new QueryParameterValue { Value = "a" }, new QueryParameterValue { Value = "b" }] } },
+                new QueryParameter { Name = "opt", ParameterType = new QueryParameterType { Type = "DATE" }, ParameterValue = new QueryParameterValue() }
+            ]
+        });
+        check(fromNamed is { ParameterMode: "NAMED", Dtos.Count: 3, QueryParameters.Count: 3 }
+            && fromNamed.Value.Dtos[0] is { Name: "x", Type: "INT64", Value: "42" }
+            && fromNamed.Value.Dtos[1] is { Name: "tags", Type: "STRING", IsArray: true, ArrayValues.Count: 2 }
+            && fromNamed.Value.Dtos[2] is { Name: "opt", Type: "DATE", IsNull: true },
+            "BigQueryParameters.FromJobQuery recovers NAMED scalar, ARRAY, and NULL parameters");
+
+        var fromPos = BigQueryParameters.FromJobQuery(new JobConfigurationQuery
+        {
+            ParameterMode = "POSITIONAL",
+            QueryParameters = [new QueryParameter { ParameterType = new QueryParameterType { Type = "STRING" }, ParameterValue = new QueryParameterValue { Value = "us" } }]
+        });
+        check(fromPos is { ParameterMode: "POSITIONAL", Dtos.Count: 1 } && fromPos.Value.Dtos[0].Name is null,
+            "BigQueryParameters.FromJobQuery recovers POSITIONAL parameters");
+
+        ExpectInvalid(check, () => BigQueryParameters.FromJobQuery(new JobConfigurationQuery
+        {
+            ParameterMode = "NAMED",
+            QueryParameters = [new QueryParameter { Name = "s", ParameterType = new QueryParameterType { Type = "STRUCT" }, ParameterValue = new QueryParameterValue() }]
+        }), "FromJobQuery rejects unsupported STRUCT parameter");
+        ExpectInvalid(check, () => BigQueryParameters.FromJobQuery(new JobConfigurationQuery
+        {
+            ParameterMode = "NAMED",
+            QueryParameters = Enumerable.Range(0, BigQueryParameterLimits.MaxCount + 1).Select(i => new QueryParameter
+            {
+                Name = $"p{i}", ParameterType = new QueryParameterType { Type = "INT64" }, ParameterValue = new QueryParameterValue { Value = "1" }
+            }).ToList()
+        }), "FromJobQuery enforces MaxCount parameter bound");
     }
 
     private static async Task WireAndSqlServerRejectionAsync(Action<bool, string> check)
@@ -145,6 +189,7 @@ internal static class BigQueryParameterChecks
             var reply = new JsonObject
             {
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
+                ["user_email"] = key["client_email"]!.GetValue<string>(),
                 ["status"] = new JsonObject { ["state"] = "DONE" },
                 ["statistics"] = new JsonObject
                 {
@@ -161,8 +206,27 @@ internal static class BigQueryParameterChecks
             return new BigQueryFake.Reply(200, reply.ToJsonString());
         });
         var windowedPageMode = false;
+        var holdAttachJobId = (string?)null;
+        var heldQueryEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var heldQueryRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Hold = async (request, token) =>
+        {
+            if (holdAttachJobId is not null && request.Url.Contains("/queries/" + holdAttachJobId, StringComparison.Ordinal))
+            {
+                heldQueryEntered.TrySetResult();
+                await heldQueryRelease.Task.WaitAsync(token);
+            }
+        };
         fake.On("GET", Base + "/queries/[^/]+", request =>
         {
+            if (holdAttachJobId is not null && request.Url.Contains("/queries/" + holdAttachJobId, StringComparison.Ordinal))
+            {
+                return new BigQueryFake.Reply(200, new JsonObject
+                {
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = holdAttachJobId, ["location"] = "US" },
+                    ["jobComplete"] = false
+                }.ToJsonString());
+            }
             var hasToken = request.Uri.Query.Contains("pageToken=", StringComparison.Ordinal);
             var reply = new JsonObject
             {
@@ -174,13 +238,35 @@ internal static class BigQueryParameterChecks
             if (windowedPageMode && !hasToken) reply["pageToken"] = "page-1";
             return new BigQueryFake.Reply(200, reply.ToJsonString());
         });
+        fake.On("GET", Base + "/jobs$", _ =>
+            new BigQueryFake.Reply(200, new JsonObject
+            {
+                ["kind"] = "bigquery#jobList",
+                ["jobs"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "attached_param_job_1", ["location"] = "US" },
+                        ["user_email"] = key["client_email"]!.GetValue<string>(),
+                        ["status"] = new JsonObject { ["state"] = "DONE" }
+                    },
+                    new JsonObject
+                    {
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "non_adopting_detach_job", ["location"] = "US" },
+                        ["user_email"] = key["client_email"]!.GetValue<string>(),
+                        ["status"] = new JsonObject { ["state"] = "RUNNING" }
+                    }
+                }
+            }.ToJsonString()));
         fake.On("GET", Base + "/jobs/[^/]+", request =>
         {
             var jobId = request.Url[(request.Url.LastIndexOf('/') + 1)..];
+            var state = jobId == "non_adopting_detach_job" && holdAttachJobId == jobId ? "RUNNING" : "DONE";
             var reply = new JsonObject
             {
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
-                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["user_email"] = key["client_email"]!.GetValue<string>(),
+                ["status"] = new JsonObject { ["state"] = state },
                 ["configuration"] = new JsonObject
                 {
                     ["jobType"] = "QUERY",
@@ -188,11 +274,24 @@ internal static class BigQueryParameterChecks
                     {
                         ["query"] = "SELECT @x",
                         ["useLegacySql"] = false,
+                        ["parameterMode"] = "NAMED",
+                        ["queryParameters"] = new JsonArray
+                        {
+                            new JsonObject
+                            {
+                                ["name"] = "x",
+                                ["parameterType"] = new JsonObject { ["type"] = "INT64" },
+                                ["parameterValue"] = new JsonObject { ["value"] = "42" }
+                            }
+                        },
                         ["destinationTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_anon_fake", ["tableId"] = "res_1" }
                     }
                 },
                 ["statistics"] = new JsonObject
                 {
+                    ["creationTime"] = "1700000000000",
+                    ["startTime"] = "1700000000100",
+                    ["endTime"] = "1700000001000",
                     ["totalBytesProcessed"] = "1048576",
                     ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "1048576", ["totalBytesBilled"] = "10485760" }
                 }
@@ -203,9 +302,31 @@ internal static class BigQueryParameterChecks
             new BigQueryFake.Reply(200, "{\"kind\":\"bigquery#table\",\"tableReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"_anon_fake\",\"tableId\":\"res_1\"},\"numRows\":\"2\",\"numBytes\":\"32\"}"));
         fake.On("GET", Base + "/datasets/_anon_fake/tables/res_1/data", _ =>
             new BigQueryFake.Reply(200, "{\"kind\":\"bigquery#tableDataList\",\"totalRows\":\"2\",\"rows\":[{\"f\":[{\"v\":\"42\"}]},{\"f\":[{\"v\":\"43\"}]}]}"));
+        fake.On("POST", Base + "/jobs/[^/]+/cancel", request =>
+        {
+            var segments = request.Uri.AbsolutePath.Split('/');
+            var jobId = segments[^2];
+            var reply = new JsonObject
+            {
+                ["kind"] = "bigquery#jobCancelResponse",
+                ["job"] = new JsonObject
+                {
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
+                    ["status"] = new JsonObject { ["state"] = "DONE" },
+                    ["statistics"] = new JsonObject
+                    {
+                        ["endTime"] = "1700000005000",
+                        ["totalBytesProcessed"] = "5368709120",
+                        ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "5368709120", ["totalBytesBilled"] = "5368709120", ["cacheHit"] = false }
+                    }
+                }
+            };
+            return new BigQueryFake.Reply(200, reply.ToJsonString());
+        });
 
+        var published = new System.Collections.Concurrent.ConcurrentQueue<object>();
         var env = new BigQueryEnvironment(null, fake.Factory, new SubjectTokens([]));
-        using var service = new SqlService(store: CheckStores.Unprobed(), bigQuery: env);
+        using var service = new SqlService(store: CheckStores.Unprobed(), publish: ev => { published.Enqueue(ev); return true; }, bigQuery: env);
         service.BigQuery.RetryDelay = TimeSpan.FromMilliseconds(1);
 
         async Task<(string Code, object? Result, string Message)> Dispatch(string method, JsonNode payload)
@@ -346,6 +467,96 @@ internal static class BigQueryParameterChecks
                 && rerunExecQuery?["queryParameters"]?[0]?["parameterValue"]?["value"]?.GetValue<string>() == "42",
                 $"windowed rerun execute forwards window.Args.Parameters ({rerunExecCode}: {rerunExecMsg})");
         }
+
+        // 6. Should Fix 2: Rerun of a re-attached parameterized windowed result recovers parameters from jobs.get!
+        var (attachCode, attachObj, attachMsg) = await Dispatch("query.attach", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = Guid.NewGuid().ToString("D"),
+            ["jobKey"] = Guid.NewGuid().ToString("D"),
+            ["project"] = "varia-alpha",
+            ["jobId"] = "attached_param_job_1",
+            ["location"] = "US",
+            ["adoptSession"] = false,
+            ["maxRows"] = 0,
+            ["residence"] = "windowed"
+        });
+        var attachResult = attachObj as QueryResult;
+        var attachResultId = attachResult?.ResultSets.FirstOrDefault()?.ResultId ?? 0;
+        check(attachCode == "ok" && attachResultId > 0, $"re-attached parameterized job opens windowed result ({attachCode}: {attachMsg} status={attachResult?.Status} err={attachResult?.Error?.Message})");
+        if (attachResultId > 0)
+        {
+            var (attDryCode, _, attDryMsg) = await Dispatch("bigquery.dryRun", new JsonObject
+            {
+                ["connectionId"] = connId,
+                ["remote"] = new JsonObject { ["resultId"] = attachResultId, ["kind"] = "rerun" }
+            });
+            var attDryQuery = seenBodies[^1]["configuration"]?["query"];
+            check(attDryCode == "ok"
+                && attDryQuery?["parameterMode"]?.GetValue<string>() == "NAMED"
+                && attDryQuery?["queryParameters"]?[0]?["name"]?.GetValue<string>() == "x"
+                && attDryQuery?["queryParameters"]?[0]?["parameterValue"]?["value"]?.GetValue<string>() == "42",
+                $"re-attached parameterized result rerun dryRun recovers parameters from jobs.get ({attDryCode}: {attDryMsg})");
+
+            var (attRerunCode, _, attRerunMsg) = await Dispatch("results.remoteQuery", new JsonObject
+            {
+                ["resultId"] = attachResultId,
+                ["kind"] = "rerun",
+                ["queryId"] = Guid.NewGuid().ToString("D")
+            });
+            var attRerunQuery = seenBodies[^1]["configuration"]?["query"];
+            check(attRerunCode == "ok"
+                && attRerunQuery?["parameterMode"]?.GetValue<string>() == "NAMED"
+                && attRerunQuery?["queryParameters"]?[0]?["name"]?.GetValue<string>() == "x"
+                && attRerunQuery?["queryParameters"]?[0]?["parameterValue"]?["value"]?.GetValue<string>() == "42",
+                $"re-attached parameterized result rerun execute recovers parameters from jobs.get ({attRerunCode}: {attRerunMsg})");
+        }
+
+        // 7. Must Fix 4: CancelJob emits bigquery.jobSettled with final bytesBilled when BigQuery reports DONE.
+        var bqConn = service.BigQuery.Find(connId)!;
+        service.BigQuery.CancelJob(bqConn, "varia-alpha", "cancelled_scan_job_1", "US");
+        BigQueryJobSettledEvent? settledEvent = null;
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            while (published.TryDequeue(out var ev))
+                if (ev is BigQueryJobSettledEvent s && s.Job.JobId == "cancelled_scan_job_1") settledEvent = s;
+            if (settledEvent is not null) break;
+            await Task.Delay(15);
+        }
+        check(settledEvent is not null && settledEvent.Type == "bigquery.jobSettled" && settledEvent.Job.BytesBilled == 5368709120L,
+            $"CancelJob emits bigquery.jobSettled with final bytesBilled ({settledEvent?.Job.BytesBilled})");
+
+        // 8. Medium 2: Detached non-adopting attach (AdoptSession: false) MUST NOT start WatchDetachedJob or emit bigquery.jobSettled!
+        while (published.TryDequeue(out _)) { }
+        holdAttachJobId = "non_adopting_detach_job";
+        var detachQueryId = Guid.NewGuid().ToString("D");
+        var attachTask = Dispatch("query.attach", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = detachQueryId,
+            ["jobKey"] = Guid.NewGuid().ToString("D"),
+            ["project"] = "varia-alpha",
+            ["jobId"] = "non_adopting_detach_job",
+            ["location"] = "US",
+            ["adoptSession"] = false,
+            ["maxRows"] = 0
+        });
+        await heldQueryEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Dispatch("query.cancel", new JsonObject { ["queryId"] = detachQueryId, ["detach"] = true });
+        heldQueryRelease.TrySetResult();
+        var (detCode, detObj, detMsg) = await attachTask;
+        var detResult = detObj as QueryResult;
+        holdAttachJobId = null;
+        // Give any accidental background task a brief moment to fire; WatchDetachedJob must NOT have been started.
+        await Task.Delay(50);
+        var leakedSettled = false;
+        while (published.TryDequeue(out var ev))
+            if (ev is BigQueryJobSettledEvent s && s.Job.JobId == "non_adopting_detach_job") leakedSettled = true;
+        check(detCode == "ok" && detResult?.Status == "detached" && service.BigQuery.DetachedWatcherCount == 0 && !leakedSettled,
+            $"detached non-adopting attach does not start WatchDetachedJob or emit bigquery.jobSettled ({detCode}: {detMsg}, status={detResult?.Status}, watchers={service.BigQuery.DetachedWatcherCount}, leaked={leakedSettled})");
     }
 
     private static void FactSlotSizeAndCodec(Action<bool, string> check)
@@ -444,6 +655,31 @@ internal static class BigQueryParameterChecks
         check(namesLoaded.Facts?.Of(fullReqIdx)?.RequirePartitionFilter == true
             && namesLoaded.Facts?.Of(fullPlainIdx)?.RequirePartitionFilter == false,
             "IndexUnitCodec.DecodeNames preserves RequirePartitionFilter across round-trip");
+
+        // 4b. Must Fix 1: ALL THREE cold stub readers (InSlotStubNames.Parse, StubNamesStreamer, StubNamesScanFilter)
+        // must cleanly parse encoded BigQuery dataset units with Flag.FactExtraFlags set!
+        var rawNamesForCold = blocks.Raw(IndexSection.Names, 0);
+        var inSlot = InSlotStubNames.Parse(rawNamesForCold, 0, rawNamesForCold.Length, summary);
+        check(inSlot is not null
+            && inSlot.GetName(fullReqIdx) == "events_guarded"
+            && inSlot.GetName(fullPlainIdx) == "tiny_lookup",
+            "InSlotStubNames.Parse cleanly reads dataset unit with Flag.FactExtraFlags set");
+
+        var streamer = new StubNamesStreamer(summary, [fullReqIdx, fullPlainIdx]);
+        var streamerOk = streamer.FeedBlock(rawNamesForCold, isLastBlock: true) && streamer.Finished;
+        var resolvedStub = streamerOk ? streamer.BuildResult() : null;
+        check(streamerOk && resolvedStub is not null
+            && resolvedStub.GetName(fullReqIdx) == "events_guarded"
+            && resolvedStub.GetName(fullPlainIdx) == "tiny_lookup",
+            "StubNamesStreamer cleanly streams dataset unit with Flag.FactExtraFlags set");
+
+        var coldQuery = new SearchQuery("events_guarded", false, false, false, true, false, null, null, 100);
+        var coldPreFilter = ColdSearchPreFilter.Create(coldQuery).Names;
+        var scanFilter = new StubNamesScanFilter(summary, coldPreFilter, dbNameMatchesPreFilter: false, coldQuery, hotScannedEntries: 0);
+        var pass0Ok = scanFilter.FeedBlock(rawNamesForCold, isLastBlock: true);
+        var pass1Ok = pass0Ok && (scanFilter.Finished || scanFilter.FeedBlock(rawNamesForCold, isLastBlock: true));
+        check(pass0Ok && pass1Ok && scanFilter.Finished && scanFilter.CandidateCount >= 1,
+            $"StubNamesScanFilter cleanly scans dataset unit with Flag.FactExtraFlags set (candidates={scanFilter.CandidateCount})");
 
         // 5. Legacy 61-byte unit (no RequirePartitionFilter -> Flag.FactExtraFlags NOT set) decodes cleanly with RequirePartitionFilter = false.
         var legacyReader = new BigQueryReader(limits, pool, null);

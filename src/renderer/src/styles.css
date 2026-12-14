@@ -14416,21 +14416,26 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-params-mixed-error { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-notificationsError-border); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); line-height: var(--varia-line-sm); }
 .bigquery-params-list { display: flex; flex-direction: column; gap: var(--varia-space-2); max-height: 320px; overflow-y: auto; padding-right: 2px; }
 .bigquery-params-row { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
+.bigquery-params-row[data-unset] { border-style: dashed; }
 .bigquery-params-row[data-invalid] { border-color: var(--varia-notificationsError-border); }
 .bigquery-params-row-top { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .bigquery-params-name { font-family: var(--varia-font-mono); font-weight: 600; color: var(--varia-foreground); margin-right: auto; }
-.bigquery-params-type { height: 24px; padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); }
+.bigquery-params-unset-badge { padding: 1px 6px; border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); font-weight: 600; }
+.bigquery-params-type { height: var(--varia-control); padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); }
 .bigquery-params-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--varia-descriptionForeground); cursor: pointer; user-select: none; }
-.bigquery-params-input { width: 100%; height: 26px; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
+.bigquery-params-value-row { display: flex; align-items: center; gap: var(--varia-space-1); }
+.bigquery-params-input { width: 100%; height: var(--varia-control); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
+.bigquery-params-set-empty { flex: none; padding: 0 var(--varia-space-2); height: var(--varia-control); font-family: var(--varia-font-mono); }
 .bigquery-params-array { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .bigquery-params-array-items { display: flex; flex-direction: column; gap: 4px; }
 .bigquery-params-array-item, .bigquery-params-array-add { display: flex; align-items: center; gap: var(--varia-space-1); }
-.bigquery-params-array-remove { flex: none; padding: 0 6px; height: 26px; }
+.bigquery-params-array-remove { flex: none; padding: 0 6px; height: var(--varia-control); }
 .bigquery-params-row-error { color: var(--varia-errorForeground); font-size: var(--varia-size-xs); }
 .bigquery-params-foot { display: flex; justify-content: flex-end; gap: var(--varia-space-2); padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-menu-separatorBackground); }
 
-.bigquery-cost-chip-button { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 0; border: none; background: transparent; cursor: pointer; max-width: 22em; }
-.bigquery-hygiene-badge { display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 6px; border: 1px solid var(--varia-chip-activeBorder); border-radius: var(--varia-radius-pill); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); font-size: var(--varia-size-xs); font-weight: 600; }
+.bigquery-cost-group { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 24em; }
+.bigquery-hygiene-trigger { display: inline-flex; align-items: center; padding: 0; border: none; background: transparent; cursor: pointer; }
+.bigquery-hygiene-badge { display: inline-flex; align-items: center; gap: 3px; height: var(--varia-row); padding: 0 6px; border: 1px solid var(--varia-chip-activeBorder); border-radius: var(--varia-radius-pill); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); font-size: var(--varia-size-xs); font-weight: 600; }
 .state-chip-popover.bigquery-hygiene-popover { width: min(440px, calc(100vw - 16px)); max-width: min(440px, calc(100vw - 16px)); gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .bigquery-hygiene-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--varia-space-2); padding-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-menu-separatorBackground); }
 .bigquery-hygiene-head > span { color: var(--varia-descriptionForeground); }
@@ -14445,7 +14450,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-hygiene-item-actions { display: flex; justify-content: flex-end; gap: var(--varia-space-1); }
 .bigquery-hygiene-foot { display: flex; justify-content: flex-end; padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-menu-separatorBackground); }
 
-.bigquery-spend-chip { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; }
+.bigquery-spend-chip { display: inline-flex; align-items: center; gap: 4px; height: var(--varia-row); padding: 0 6px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; }
 .bigquery-spend-chip:hover { border-color: var(--varia-panel-border); background: var(--varia-toolbar-hoverBackground); }
 .bigquery-spend-icon { opacity: 0.85; }
 .state-chip-popover.bigquery-spend-popover { width: min(400px, calc(100vw - 16px)); max-width: min(400px, calc(100vw - 16px)); gap: var(--varia-space-2); font-size: var(--varia-size-xs); }

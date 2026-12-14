@@ -393,6 +393,15 @@ export const commandCatalog = {
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !activeDocumentIsMultiServer && !queryRunning', providers: ['bigquery'], methods: ['bigquery.resetSessionDefaults'],
     unavailableHint: 'Connect this BigQuery query tab and let its query finish first.'
   },
+  'bigquery.openParameters': {
+    title: 'Open Query Parameters', category: 'BigQuery', icon: 'symbol-parameter', keywords: ['bigquery', 'parameters', 'param', 'named', 'positional', 'bind', 'values'],
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer && !documentBusy', providers: ['bigquery'],
+    unavailableHint: 'Open a BigQuery query tab first.'
+  },
+  'bigquery.resetTodaySpend': {
+    title: "Reset Today's Spend", category: 'BigQuery', icon: 'clear-all', keywords: ['bigquery', 'spend', 'cost', 'today', 'reset', 'bytes', 'counter'],
+    providers: ['bigquery'], providerContext: 'own'
+  },
   'query.resetClientStatistics': {
     title: 'Reset Client Statistics', category: 'Query', icon: 'clear-all', precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     menus: [{ menu: 'query', group: '1_execute', order: 10, mnemonic: 'r' }]
@@ -1201,6 +1210,12 @@ export const commandCatalog = {
   'edit.nextBookmarkInDocument': {
     title: 'Next Bookmark In Document', category: 'Edit', icon: 'bookmark', precondition: 'activeDocumentHasBookmarks', unavailableHint: noDocumentBookmarks, providers: both,
     menus: [{ menu: 'edit.bookmarks', group: '4_document', order: 2, mnemonic: 'x' }]
+  },
+  'edit.quickFix': {
+    title: 'Quick Fix…', category: 'Edit', keywords: ['expand', 'star', 'qualify', 'alias', 'as', 'format', 'statement', 'codeaction', 'refactor', 'lightbulb'],
+    precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst, providers: both,
+    keybindings: [{ key: 'mod+.', when: 'editorFocus', native: true }],
+    menus: [{ menu: 'edit.intellisense', group: '1_snippets', order: 3, mnemonic: 'q' }, { menu: 'editor.context', group: '0_snippets', order: 3, mnemonic: 'q' }]
   },
   'edit.insertSnippet': {
     title: 'Insert Snippet…', category: 'Edit', icon: 'symbol-snippet', keywords: ['template', 'create'], precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst,

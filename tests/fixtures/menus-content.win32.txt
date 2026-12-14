@@ -79,6 +79,7 @@ Edit
   &IntelliSense >
     &Insert Snippet…  Ctrl+K Ctrl+X  +++-
     &Surround With…  Ctrl+K Ctrl+S  +++-
+    &Quick Fix…  Ctrl+.  +++-
     ---
     &Refresh Local Cache  Ctrl+Shift+R  -++-
     ---

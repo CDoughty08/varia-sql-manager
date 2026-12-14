@@ -187,10 +187,22 @@ internal sealed partial class SqlService
         if (plan.FirstRows) return new(0, StatementType: "SELECT");
         var sql = plan.Sql;
         var dataset = plan.Dataset;
+        var planParameters = plan.Parameters;
+        var planParameterMode = plan.ParameterMode;
         if (plan.Kind == "rerun")
         {
             // A rerun reads what its statement reads, not the result table, so whether that expired does not matter.
-            if (plan.FromJob) (sql, dataset, _) = await StatementAsync(plan, token);
+            if (plan.FromJob)
+            {
+                var stmt = await StatementAsync(plan, token);
+                sql = stmt.Sql;
+                dataset = stmt.Dataset;
+                if (stmt.Parameters is { Count: > 0 })
+                {
+                    planParameters = [.. stmt.Parameters];
+                    planParameterMode = stmt.ParameterMode ?? "NAMED";
+                }
+            }
         }
         // TABLESAMPLE reads a table, never a subquery: a sample of an expired result has nothing to fall back to.
         else if (plan.Kind == "sample") await SampleTableAsync(connection, window.Table, token);
@@ -199,9 +211,11 @@ internal sealed partial class SqlService
             plan = PlanRemote(remote.ResultId, remote.Kind, remote.Sort, remote.Filters, remote.Column, remote.Kept, true, estimate: true);
             sql = plan.Sql;
             dataset = window.Args.NoDefaultDataset ? null : window.Args.Dataset ?? connection.Options.Dataset;
+            planParameters = plan.Parameters;
+            planParameterMode = plan.ParameterMode;
         }
         BigQueryEstimate estimate;
-        try { estimate = await bigQuery.EstimateAsync(connection, sql, token, dataset, plan.Parameters, window.Location, parameterMode: plan.Parameters.Count > 0 ? plan.ParameterMode : null); }
+        try { estimate = await bigQuery.EstimateAsync(connection, sql, token, dataset, planParameters, window.Location, parameterMode: planParameters.Count > 0 ? planParameterMode : null); }
         catch (RequestException error) when (plan.Kind == "rerun" && ShouldAddDeclareRerunHint(error, window, plan.Kind))
         {
             throw WithDeclareRerunHint(error, window, plan.Kind);
@@ -318,13 +332,20 @@ internal sealed partial class SqlService
                 // A random sample's table is checked against TABLESAMPLE's limitations (free) before anything is billed.
                 var sampled = sample ? await SampleTableAsync(connection, window.Table, token) : null;
                 // A rerun's statement is read from its job (free) before anything is billed.
+                var jobParameters = plan.Parameters;
+                var jobParameterMode = plan.ParameterMode;
                 if (plan.FromJob)
                 {
-                    var (statement, from, session) = await StatementAsync(plan, token);
+                    var stmt = await StatementAsync(plan, token);
                     // The window it opens keeps them, so its own rerun starts from what ran.
-                    queryArgs = queryArgs with { Sql = statement, Dataset = from, NoDefaultDataset = from is null };
-                    dataset = from;
-                    if (session) messages.Add(RerunOutsideSession);
+                    queryArgs = queryArgs with { Sql = stmt.Sql, Dataset = stmt.Dataset, NoDefaultDataset = stmt.Dataset is null, Parameters = stmt.ParameterDtos ?? queryArgs.Parameters };
+                    dataset = stmt.Dataset;
+                    if (stmt.Parameters is { Count: > 0 })
+                    {
+                        jobParameters = [.. stmt.Parameters];
+                        jobParameterMode = stmt.ParameterMode ?? "NAMED";
+                    }
+                    if (stmt.Session) messages.Add(RerunOutsideSession);
                     if (plan.Kind == "rerun" && window.Child && GoogleSqlScanner.HasTopLevelDeclare(window.Args.Sql))
                         messages.Add(RerunWithoutDeclareVariables);
                 }
@@ -337,7 +358,7 @@ internal sealed partial class SqlService
                         JobTimeoutMs = timeout > 0 ? timeout * 1000L : null,
                         Query = new JobConfigurationQuery
                         {
-                            Query = queryArgs.Sql, UseLegacySql = false, QueryParameters = plan.Parameters, ParameterMode = plan.ParameterMode,
+                            Query = queryArgs.Sql, UseLegacySql = false, QueryParameters = jobParameters, ParameterMode = jobParameterMode,
                             DefaultDataset = dataset is null ? null : new DatasetReference { ProjectId = project, DatasetId = dataset },
                             MaximumBytesBilled = cap
                         }

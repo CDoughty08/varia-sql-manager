@@ -32,7 +32,10 @@ internal static class BigQueryFormatterChecks
             Tables: [
                 new SqlFormatCatalogTable("MyDataset", "MyTable", ["UnaliasedCol", "AliasedCol", "FilterCol", "WhereCol"]),
                 new SqlFormatCatalogTable("ds", "orders", ["id", "order_id", "amount"]),
-                new SqlFormatCatalogTable("ds", "items", ["oid", "id"])
+                new SqlFormatCatalogTable("ds", "items", ["oid", "id"]),
+                new SqlFormatCatalogTable("ds", "t", ["id"]),
+                new SqlFormatCatalogTable("p.d", "orders", ["id", "order_id", "amount"]),
+                new SqlFormatCatalogTable("p.d", "my-table", ["id"])
             ]);
 
         FormatSqlResult Fmt(
@@ -2897,6 +2900,202 @@ internal static class BigQueryFormatterChecks
             check(!bqR3m3Merge.Aborted && bqR3m3Merge.Report.Verified && bqR3m3Merge.Report.Idempotent
                 && bqR3m3Merge.FormattedSql == "MERGE sales.orders AS o USING (SELECT 1) AS s ON o.order_id = 1 WHEN MATCHED THEN DELETE",
                 $"QOL-08 R3 M3: BigQuery Layout-OFF MERGE USING subquery alias receives AS (got: {bqR3m3Merge.AbortReason ?? bqR3m3Merge.FormattedSql})");
+        }
+
+        // 18. PR #1001 Review Regressions (Must Fix #1, Should Fix #8, Nit #4, Perf #4 / Should Fix #13 / Nit #5)
+        {
+            var reviewCatalog = new SqlFormatCatalogMetadata(
+                DefaultSchema: "ds",
+                IsCaseSensitiveOrBinary: false,
+                Tables: [
+                    new SqlFormatCatalogTable("ds", "orders", ["id", "order_id", "ts", "ts1", "ts2", "total"]),
+                    new SqlFormatCatalogTable("ds", "customers", ["customer_id", "name"])
+                ]);
+
+            foreach (var layoutOn in new[] { false, true })
+            {
+                var modeLabel = layoutOn ? "Layout-ON" : "Layout-OFF";
+                var classes = layoutOn
+                    ? new { layout = true, casing = false, normalize = false, rewrite = true }
+                    : new { layout = false, casing = false, normalize = false, rewrite = true };
+                var qualOpts = new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false };
+
+                // DATE_TRUNC(ts, MONTH) & WEEK(MONDAY) & TIMESTAMP_TRUNC(ts, HOUR) & EXTRACT(DAY FROM ts) & DATE_DIFF(ts1, ts2, DAY)
+                var dateSql = "SELECT DATE_TRUNC(ts, MONTH), DATE_TRUNC(ts, WEEK(MONDAY)), TIMESTAMP_TRUNC(ts, HOUR), EXTRACT(DAY FROM ts), DATE_DIFF(ts1, ts2, DAY) FROM ds.orders o;";
+                var dateRes = Fmt(dateSql, options: qualOpts, enabledClasses: classes, metadata: reviewCatalog);
+                check(!dateRes.Aborted && dateRes.Report.Verified && dateRes.Report.Idempotent
+                    && dateRes.FormattedSql.Contains("DATE_TRUNC(o.ts, MONTH)", StringComparison.Ordinal)
+                    && dateRes.FormattedSql.Contains("DATE_TRUNC(o.ts, WEEK(MONDAY))", StringComparison.Ordinal)
+                    && dateRes.FormattedSql.Contains("TIMESTAMP_TRUNC(o.ts, HOUR)", StringComparison.Ordinal)
+                    && dateRes.FormattedSql.Contains("EXTRACT(DAY FROM o.ts)", StringComparison.Ordinal)
+                    && dateRes.FormattedSql.Contains("DATE_DIFF(o.ts1, o.ts2, DAY)", StringComparison.Ordinal)
+                    && !dateRes.FormattedSql.Contains("o.MONTH", StringComparison.Ordinal)
+                    && !dateRes.FormattedSql.Contains("o.MONDAY", StringComparison.Ordinal)
+                    && !dateRes.FormattedSql.Contains("o.HOUR", StringComparison.Ordinal)
+                    && !dateRes.FormattedSql.Contains("o.DAY", StringComparison.Ordinal),
+                    $"PR1001 MF1 ({modeLabel}): date-part arguments are never qualified while real column args are (got: {dateRes.FormattedSql})");
+
+                // TO_JSON_STRING(o) & ARRAY_AGG(t ORDER BY id) must NEVER qualify table/alias qualifier itself
+                var structRefSql = "SELECT TO_JSON_STRING(o) FROM ds.orders o;";
+                var structRefRes = Fmt(structRefSql, options: qualOpts, enabledClasses: classes, metadata: reviewCatalog);
+                check(!structRefRes.Aborted && structRefRes.Report.Verified && structRefRes.Report.Idempotent
+                    && structRefRes.FormattedSql.Contains("TO_JSON_STRING(o)", StringComparison.Ordinal)
+                    && !structRefRes.FormattedSql.Contains("o.o", StringComparison.Ordinal),
+                    $"PR1001 MF1 ({modeLabel}): TO_JSON_STRING(o) never qualifies table alias o as o.o (got: {structRefRes.FormattedSql})");
+
+                var arrayAggSql = "SELECT ARRAY_AGG(t ORDER BY id) FROM ds.orders t;";
+                var arrayAggRes = Fmt(arrayAggSql, options: qualOpts, enabledClasses: classes, metadata: reviewCatalog);
+                check(!arrayAggRes.Aborted && arrayAggRes.Report.Verified && arrayAggRes.Report.Idempotent
+                    && arrayAggRes.FormattedSql.Contains("ARRAY_AGG(t ORDER BY t.id)", StringComparison.Ordinal)
+                    && !arrayAggRes.FormattedSql.Contains("t.t", StringComparison.Ordinal),
+                    $"PR1001 MF1 ({modeLabel}): ARRAY_AGG(t ORDER BY id) qualifies id without qualifying t as t.t (got: {arrayAggRes.FormattedSql})");
+
+                // Correlated EXISTS: customers has no `total` column, so `total` must NOT be rebound to `c.total`
+                var corrSql = "SELECT o.id FROM ds.orders o WHERE EXISTS (SELECT 1 FROM ds.customers c WHERE c.customer_id = total);";
+                var corrRes = Fmt(corrSql, options: qualOpts, enabledClasses: classes, metadata: reviewCatalog);
+                check(!corrRes.Aborted && corrRes.Report.Verified && corrRes.Report.Idempotent
+                    && !corrRes.FormattedSql.Contains("c.total", StringComparison.Ordinal),
+                    $"PR1001 MF1 ({modeLabel}): correlated EXISTS never rebinds outer total to inner alias c (got: {corrRes.FormattedSql})");
+
+                // Unknown column `nonexistent_col` must NOT be qualified
+                var unknownSql = "SELECT id, nonexistent_col FROM ds.orders o;";
+                var unknownRes = Fmt(unknownSql, options: qualOpts, enabledClasses: classes, metadata: reviewCatalog);
+                check(!unknownRes.Aborted && unknownRes.Report.Verified && unknownRes.Report.Idempotent
+                    && unknownRes.FormattedSql.Contains("o.id", StringComparison.Ordinal)
+                    && !unknownRes.FormattedSql.Contains("o.nonexistent_col", StringComparison.Ordinal),
+                    $"PR1001 MF1 ({modeLabel}): nonexistent_col is left unqualified while known id is qualified (got: {unknownRes.FormattedSql})");
+            }
+
+            // Should Fix #8: Layout-OFF partial range ending before table alias must NOT qualify bare column as table name
+            const string partialBqSql = "SELECT 1;\nSELECT total FROM ds.orders o WHERE order_id > 1;";
+            var partialBqRes = Fmt(
+                partialBqSql,
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false },
+                enabledClasses: new { layout = false, casing = false, normalize = false, rewrite = true },
+                range: new FormatSqlRange(1, 1, 2, 27),
+                metadata: reviewCatalog);
+            check(!partialBqRes.Aborted && !partialBqRes.FormattedSql.Contains("orders.total", StringComparison.Ordinal),
+                $"PR1001 SF8: BigQuery Layout-OFF partial range ending before alias never qualifies total as orders.total (got: {partialBqRes.FormattedSql})");
+
+            // Nit #4: WITH OFFSET o -> WITH OFFSET AS o and omit AS before newline leaves no trailing space
+            var offsetAs = Fmt(
+                "SELECT elem, pos FROM UNNEST([1, 2]) elem WITH OFFSET pos",
+                options: new { tableAliasAs = "always", colAliasAs = "preserve", bqBackticks = "preserve", bqStringQuotes = "preserve", bqHashComments = "preserve", bqTypeAliases = "preserve", inequalityOp = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+                enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false },
+                behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true });
+            check(!offsetAs.Aborted && offsetAs.Report.Verified && offsetAs.Report.Idempotent
+                && offsetAs.FormattedSql == "SELECT elem, pos FROM UNNEST([1, 2]) AS elem WITH OFFSET AS pos",
+                $"PR1001 Nit4: BigQuery Layout-OFF normalizes WITH OFFSET pos to WITH OFFSET AS pos (got: {offsetAs.AbortReason ?? offsetAs.FormattedSql})");
+
+            var omitBeforeNl = Fmt(
+                "SELECT id FROM ds.orders AS\n o",
+                options: new { tableAliasAs = "omit", colAliasAs = "preserve", bqBackticks = "preserve", bqStringQuotes = "preserve", bqHashComments = "preserve", bqTypeAliases = "preserve", inequalityOp = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+                enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false },
+                behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true });
+            check(!omitBeforeNl.Aborted && omitBeforeNl.Report.Verified && omitBeforeNl.Report.Idempotent
+                && omitBeforeNl.FormattedSql == "SELECT id FROM ds.orders\n o",
+                $"PR1001 Nit4: BigQuery Layout-OFF omit AS before newline leaves no trailing space (got: {omitBeforeNl.AbortReason ?? omitBeforeNl.FormattedSql})");
+
+            // Should Fix #13 + Nit #5 + Perf #4: BuildBigQueryFormatCatalog cache hit/miss, clipped-no-cache, defaultDataset override, BillingTables cap
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            var connId = Guid.NewGuid().ToString("D");
+            var connIndex = search.IndexForChecks(connId, IndexStoreScope.BigQuery("bq-fmt-check@example.com")!);
+            search.MarkReadyForChecks(connId, bigQuery: true);
+
+            DatabaseIndex MakeBqDs(string proj, string ds, params (string Table, string[] Cols)[] tables)
+            {
+                var entries = tables.Select(t => new BigQueryEntry(
+                    "bqTable", "bqTables", null, t.Table, 1_700_000_000_000L, null,
+                    Detail: new BigQueryDetail(null, 1_700_000_000_000L, null,
+                        [.. t.Cols.Select(c => new BigQueryColumn(c, false, "INT64", false, null))],
+                        Description: null))).ToList();
+                return new BigQueryReader(search.Limits, search.Pool, null).Read(proj, ds, entries, children: true, definitions: false)!;
+            }
+
+            connIndex.Put(MakeBqDs("proj-a", "ds1", ("orders", ["id", "total"]), ("items", ["item_id", "order_id"])));
+            connIndex.Put(MakeBqDs("proj-a", "ds2", ("customers", ["customer_id", "name"])));
+            var bqLookup = search.LookupBigQuery(connId, "proj-a");
+            var catalogCache = new SqlService.BqFormatCatalogCache();
+
+            var cat1 = SqlService.BuildBigQueryFormatCatalog(bqLookup, "proj-a", "ds1", CancellationToken.None, catalogCache, cacheKey: "conn-1");
+            var cat2 = SqlService.BuildBigQueryFormatCatalog(bqLookup, "proj-a", "ds1", CancellationToken.None, catalogCache, cacheKey: "conn-1");
+            check(cat1 is not null && ReferenceEquals(cat1, cat2) && cat1.DefaultSchema == "ds1"
+                && cat1.Tables.Any(t => t.Schema == "ds1" && t.Name == "orders" && t.Columns.Contains("total"))
+                && cat1.Tables.Any(t => t.Schema == "proj-a.ds1" && t.Name == "orders"),
+                "PR1001 SF13/Perf4: BuildBigQueryFormatCatalog returns cached assembled instance on cache hit with billing + qualified entries");
+
+            // Dataset override produces a distinct defaultSchema catalog
+            var catOverride = SqlService.BuildBigQueryFormatCatalog(bqLookup, "proj-a", "ds2", CancellationToken.None, catalogCache, cacheKey: "conn-1");
+            check(catOverride is not null && !ReferenceEquals(cat1, catOverride) && catOverride.DefaultSchema == "ds2",
+                "PR1001 SF13: BuildBigQueryFormatCatalog respects defaultDataset override and invalidates assembled cache");
+
+            // Replacing a dataset ObjectTable invalidates assembled cache
+            connIndex.Put(MakeBqDs("proj-a", "ds1", ("orders", ["id", "total", "currency"]), ("items", ["item_id", "order_id"])));
+            var bqLookup2 = search.LookupBigQuery(connId, "proj-a");
+            var catAfterReplace = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds1", CancellationToken.None, catalogCache, cacheKey: "conn-1");
+            check(catAfterReplace is not null && !ReferenceEquals(cat1, catAfterReplace)
+                && catAfterReplace.Tables.Any(t => t.Schema == "ds1" && t.Name == "orders" && t.Columns.Contains("currency")),
+                "PR1001 SF13: BuildBigQueryFormatCatalog misses cache when underlying dataset ObjectTable changes");
+
+            // Nit #5 + clipped-no-cache rule: maxTables=3 counts BOTH QualifiedTables and BillingTables strictly,
+            // and a clipped build does NOT pollute the per-dataset cache for a subsequent unclipped build!
+            var clippedCache = new SqlService.BqFormatCatalogCache();
+            var clipped = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds1", CancellationToken.None, clippedCache, cacheKey: "conn-cap", maxTables: 3, maxColumns: 100);
+            check(clipped is not null && clipped.Tables.Count <= 3 && clipped.IsPartialColumns,
+                $"PR1001 Nit5: maxTables counts both QualifiedTables and BillingTables strictly (count={clipped?.Tables.Count}, partial={clipped?.IsPartialColumns})");
+            var fullAfterClipped = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds1", CancellationToken.None, clippedCache, cacheKey: "conn-full", maxTables: 100, maxColumns: 100);
+            check(fullAfterClipped is not null && fullAfterClipped.Tables.Count == 6 && !fullAfterClipped.IsPartialColumns,
+                $"PR1001 SF13: clipped dataset build never poisons per-dataset cache for subsequent full build (count={fullAfterClipped?.Tables.Count})");
+
+            // Adversarial R2 M1: two tabs with different defaultDataset overrides on the same cacheKey stay cached without thrashing,
+            // and a non-billing per-dataset cache entry never drops BillingTables when later queried as the billing project.
+            var multiTabCache = new SqlService.BqFormatCatalogCache();
+            var tabDs1First = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds1", CancellationToken.None, multiTabCache, cacheKey: "shared-conn");
+            var tabDs2First = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds2", CancellationToken.None, multiTabCache, cacheKey: "shared-conn");
+            var tabDs1Second = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds1", CancellationToken.None, multiTabCache, cacheKey: "shared-conn");
+            var tabDs2Second = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds2", CancellationToken.None, multiTabCache, cacheKey: "shared-conn");
+            check(tabDs1First is not null && ReferenceEquals(tabDs1First, tabDs1Second)
+                && tabDs2First is not null && ReferenceEquals(tabDs2First, tabDs2Second)
+                && !ReferenceEquals(tabDs1First, tabDs2First),
+                "PR1001 Adv M1: two tabs with different defaultDataset overrides on the same cacheKey do not thrash assembled cache");
+
+            var billingFlipCache = new SqlService.BqFormatCatalogCache();
+            var asNonBilling = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "other-billing", "ds1", CancellationToken.None, billingFlipCache, cacheKey: "flip-conn");
+            var asBilling = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds1", CancellationToken.None, billingFlipCache, cacheKey: "flip-conn");
+            check(asNonBilling is not null && !asNonBilling.Tables.Any(t => t.Schema == "ds1")
+                && asBilling is not null && asBilling.Tables.Any(t => t.Schema == "ds1" && t.Name == "orders"),
+                "PR1001 Adv M1: non-billing DatasetTables cache entry never drops BillingTables when queried as billing project");
+
+            // Adversarial R2 M3: GoogleSqlTableReference.WithOffset alias normalized when qualifyColumns == "qualify" + tableAliasAs == "always"
+            var trWithOffset = Fmt(
+                "SELECT id, pos FROM ds.orders o, o.items AS item WITH OFFSET pos",
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, tableAliasAs = "always", colAliasAs = "preserve", bqBackticks = "preserve", bqStringQuotes = "preserve", bqHashComments = "preserve", bqTypeAliases = "preserve", inequalityOp = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+                enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = true },
+                behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true },
+                metadata: reviewCatalog);
+            check(!trWithOffset.Aborted && trWithOffset.Report.Verified && trWithOffset.Report.Idempotent
+                && trWithOffset.FormattedSql == "SELECT id, pos FROM ds.orders AS o, o.items AS item WITH OFFSET AS pos",
+                $"PR1001 Adv M3: GoogleSqlTableReference WITH OFFSET alias normalizes AS under qualifyColumns=qualify (got: {trWithOffset.AbortReason ?? trWithOffset.FormattedSql})");
+
+            // Adversarial R2 M4: BigQueryFormatter.IsCompleteStatementRange rejects unbalanced range crossing END IF;
+            const string unbalancedIfSql = "IF TRUE THEN\n  SELECT total FROM ds.orders o;\nEND IF;\nSELECT 2;";
+            var innerSelStart = unbalancedIfSql.IndexOf("SELECT total", StringComparison.Ordinal);
+            var endIfEnd = unbalancedIfSql.IndexOf("END IF;", StringComparison.Ordinal) + "END IF;".Length;
+            var outerSelEnd = unbalancedIfSql.Length;
+            check(!BigQueryFormatter.IsCompleteStatementRange(unbalancedIfSql, innerSelStart, endIfEnd, CancellationToken.None)
+                && !BigQueryFormatter.IsCompleteStatementRange(unbalancedIfSql, innerSelStart, outerSelEnd, CancellationToken.None)
+                && BigQueryFormatter.IsCompleteStatementRange(unbalancedIfSql, innerSelStart, unbalancedIfSql.IndexOf("o;", StringComparison.Ordinal) + 2, CancellationToken.None),
+                "PR1001 Adv M4: IsCompleteStatementRange rejects unbalanced ranges crossing END IF; while accepting complete inner statement");
+
+            // Adversarial R3 M1: CREATE PROCEDURE ... BEGIN ... END; inner statements remain valid complete statement ranges
+            const string procSql = "CREATE PROCEDURE ds.p()\nBEGIN\n  SELECT total FROM ds.orders o;\nEND;";
+            var procInnerStart = procSql.IndexOf("SELECT total", StringComparison.Ordinal);
+            var procInnerEnd = procSql.IndexOf("o;", StringComparison.Ordinal) + 2;
+            check(BigQueryFormatter.IsCompleteStatementRange(procSql, procInnerStart, procInnerEnd, CancellationToken.None)
+                && !BigQueryFormatter.IsCompleteStatementRange(procSql, procInnerStart, procSql.Length, CancellationToken.None),
+                "PR1001 Adv R3 M1: IsCompleteStatementRange accepts inner statement inside CREATE PROCEDURE BEGIN..END and rejects slice across END;");
+
+            search.Forget(connId);
         }
 
         await Task.CompletedTask;

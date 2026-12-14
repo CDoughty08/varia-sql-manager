@@ -32,19 +32,19 @@ internal static partial class BigQueryParameterLimits
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]{0,127}\z")]
     public static partial Regex NamePattern();
 
-    [GeneratedRegex(@"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\z")]
+    [GeneratedRegex(@"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z")]
     public static partial Regex DecimalPattern();
 
-    [GeneratedRegex(@"^(\d{4})-(\d{2})-(\d{2})\z")]
+    [GeneratedRegex(@"^([0-9]{4})-([0-9]{2})-([0-9]{2})\z")]
     public static partial Regex DatePattern();
 
-    [GeneratedRegex(@"^(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?\z")]
+    [GeneratedRegex(@"^([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?\z")]
     public static partial Regex TimePattern();
 
-    [GeneratedRegex(@"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?\z")]
+    [GeneratedRegex(@"^([0-9]{4})-([0-9]{2})-([0-9]{2})[T ]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?\z")]
     public static partial Regex DateTimePattern();
 
-    [GeneratedRegex(@"^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?)?(?:Z|[+-]\d{2}(?::?\d{2})?|\s+UTC)?\z", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[T ]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?)?(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?|\s+UTC)?\z", RegexOptions.IgnoreCase)]
     public static partial Regex TimestampPattern();
 }
 
@@ -132,6 +132,88 @@ internal static class BigQueryParameters
         }
 
         return (hasNamed ? "NAMED" : "POSITIONAL", list);
+    }
+
+    /// <summary>
+    /// Converts query parameters returned by BigQuery <c>jobs.get</c> into bounded DTOs and re-validates them through
+    /// <see cref="Build"/> so re-running a re-attached parameterized job preserves its exact parameters safely.
+    /// </summary>
+    public static (List<BigQueryQueryParameterDto> Dtos, string ParameterMode, IList<QueryParameter> QueryParameters)? FromJobQuery(JobConfigurationQuery? query)
+    {
+        if (query?.QueryParameters is not { Count: > 0 } raw) return null;
+        if (raw.Count > BigQueryParameterLimits.MaxCount)
+            throw Invalid($"At most {BigQueryParameterLimits.MaxCount} query parameters are allowed.");
+        var positional = string.Equals(query.ParameterMode, "POSITIONAL", StringComparison.OrdinalIgnoreCase);
+        var dtos = new List<BigQueryQueryParameterDto>(raw.Count);
+        for (var i = 0; i < raw.Count; i++)
+        {
+            var param = raw[i] ?? throw Invalid("A query parameter entry cannot be null.");
+            var pType = param.ParameterType;
+            var outerType = pType?.Type?.ToUpperInvariant();
+            if (string.IsNullOrEmpty(outerType))
+                throw Invalid("Unsupported BigQuery query parameter type.");
+            bool isArray;
+            string scalarType;
+            if (outerType == "ARRAY")
+            {
+                isArray = true;
+                scalarType = pType?.ArrayType?.Type?.ToUpperInvariant() ?? "";
+                if (scalarType == "ARRAY" || !BigQueryParameterLimits.ScalarTypes.Contains(scalarType))
+                    throw Invalid("This job uses a query parameter type (such as STRUCT, RANGE, or nested ARRAY) that cannot be re-run in place. Run the query again from a query tab.");
+            }
+            else if (BigQueryParameterLimits.ScalarTypes.Contains(outerType))
+            {
+                isArray = false;
+                scalarType = outerType;
+            }
+            else
+            {
+                throw Invalid("This job uses a query parameter type (such as STRUCT or RANGE) that cannot be re-run in place. Run the query again from a query tab.");
+            }
+
+            var name = positional ? null : (string.IsNullOrEmpty(param.Name) ? null : param.Name);
+            var val = param.ParameterValue;
+            if (isArray)
+            {
+                if (val is null || (val.ArrayValues is null && val.Value is null))
+                {
+                    dtos.Add(new(name, scalarType, IsArray: true, IsNull: true));
+                }
+                else if (val.ArrayValues is { } items)
+                {
+                    if (items.Count > BigQueryParameterLimits.MaxArrayItems)
+                        throw Invalid($"An ARRAY query parameter may contain at most {BigQueryParameterLimits.MaxArrayItems} items.");
+                    var values = new List<string>(items.Count);
+                    for (var j = 0; j < items.Count; j++)
+                    {
+                        var elem = items[j]?.Value ?? throw Invalid("An ARRAY query parameter cannot contain a null element.");
+                        values.Add(elem);
+                    }
+                    dtos.Add(new(name, scalarType, IsArray: true, IsNull: false, ArrayValues: values));
+                }
+                else
+                {
+                    throw Invalid("An ARRAY query parameter must specify arrayValues.");
+                }
+            }
+            else
+            {
+                if (val is null || (val.Value is null && val.ArrayValues is null))
+                {
+                    dtos.Add(new(name, scalarType, IsArray: false, IsNull: true));
+                }
+                else if (val.Value is not null)
+                {
+                    dtos.Add(new(name, scalarType, IsArray: false, IsNull: false, Value: val.Value));
+                }
+                else
+                {
+                    throw Invalid("A scalar query parameter must specify a scalar value.");
+                }
+            }
+        }
+        var (mode, built) = Build(dtos);
+        return (dtos, mode!, built!);
     }
 
     private static void ValidateScalar(string type, string raw, ref long totalChars)

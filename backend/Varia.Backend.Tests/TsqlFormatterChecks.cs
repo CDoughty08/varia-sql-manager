@@ -50,6 +50,7 @@ internal static class TsqlFormatterChecks
         PostReviewAdversarialRegressionChecks(service, check);
         await Round2ReviewRegressionChecksAsync(service, check);
         Round4ReviewRegressionChecks(service, check);
+        Pr1001ReviewRegressionChecks(service, check);
         AdversarialCorpusPropertyChecks(service, check);
         await RpcAndParseFailureChecksAsync(check);
     }
@@ -3923,6 +3924,94 @@ internal static class TsqlFormatterChecks
             && h2Lines.Any(l => l.Contains("a = 1 AND  -- about a", StringComparison.Ordinal))
             && !h2Lines.Any(l => l.Trim() == "AND"),
             $"Stack-Adv-H2b: T-SQL boolPos='after' keeps AND on predicate line before trailing line comment: {h2BoolAfter.AbortReason ?? h2BoolAfter.FormattedSql}");
+    }
+
+    private static void Pr1001ReviewRegressionChecks(SqlFormatService service, Action<bool, string> check)
+    {
+        // Should Fix #8: Layout-OFF partial range ending before table alias must NOT qualify bare column as table name
+        const string partialSql = "SELECT 1;\nSELECT Total FROM dbo.Orders o WHERE Id > 1;";
+        var partialRes = service.Format(new FormatSqlArgs(
+            Sql: partialSql,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(1, 1, 2, 29),
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)),
+            catalog: CiCatalog);
+        check(!partialRes.Aborted && !partialRes.FormattedSql.Contains("Orders.Total", StringComparison.Ordinal),
+            $"PR1001 SF8: T-SQL Layout-OFF partial range ending before alias never qualifies Total as Orders.Total (got: {partialRes.FormattedSql})");
+
+        // Should Fix #9: Chained CTEs in T-SQL Layout-OFF push each CTE into scope before visiting subsequent CTE bodies
+        const string chainedCteSql = "WITH x AS (SELECT Total FROM dbo.Orders), y AS (SELECT Total, Region FROM x JOIN dbo.Customers c ON 1=1) SELECT Total FROM y;";
+        var chainedCteRes = Fmt(
+            service,
+            chainedCteSql,
+            options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false },
+            enabledClasses: new { layout = false, casing = false, normalize = false, rewrite = true },
+            catalog: CiCatalog);
+        check(!chainedCteRes.Aborted && chainedCteRes.Report.Verified && chainedCteRes.Report.Idempotent
+            && chainedCteRes.FormattedSql == "WITH x AS (SELECT Orders.Total FROM dbo.Orders), y AS (SELECT x.Total, c.Region FROM x JOIN dbo.Customers c ON 1=1) SELECT y.Total FROM y;",
+            $"PR1001 SF9: T-SQL Layout-OFF chained CTE resolves earlier CTE columns in subsequent CTE body (got: {chainedCteRes.AbortReason ?? chainedCteRes.FormattedSql})");
+
+        // Should Fix #13: Renderer's exact qualifyColumnsOverrides + enabledClasses preserves whitespace byte-for-byte
+        const string qualWhitespaceSql = "SELECT   Id  FROM   dbo.Orders   o";
+        var qualWhitespaceRes = Fmt(
+            service,
+            qualWhitespaceSql,
+            options: new
+            {
+                qualifyColumns = "qualify",
+                qualifySingleTableExempt = false,
+                autoGenAliases = "preserve",
+                qualifyDefaultSchema = "preserve",
+                identCase = "preserve",
+                whereAnchor = "preserve",
+                havingAnchor = "preserve",
+                qualifyAnchor = "preserve"
+            },
+            enabledClasses: new { layout = false, casing = false, normalize = false, rewrite = true },
+            behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true },
+            catalog: CiCatalog);
+        check(!qualWhitespaceRes.Aborted && qualWhitespaceRes.Report.Verified && qualWhitespaceRes.Report.Idempotent
+            && qualWhitespaceRes.FormattedSql == "SELECT   o.Id  FROM   dbo.Orders   o",
+            $"PR1001 SF13: T-SQL Layout-OFF Qualify preserves whitespace byte-for-byte (got: {qualWhitespaceRes.AbortReason ?? qualWhitespaceRes.FormattedSql})");
+
+        // Nit #4: MERGE target + USING aliases normalize AS, and omit AS before newline leaves no trailing space
+        var mergeAsRes = Fmt(
+            service,
+            "MERGE dbo.Orders t USING dbo.Customers s ON t.Id = s.Id WHEN MATCHED THEN DELETE;",
+            options: new { tableAliasAs = "always", colAliasAs = "preserve", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+            enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false },
+            behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true });
+        check(!mergeAsRes.Aborted && mergeAsRes.Report.Verified && mergeAsRes.Report.Idempotent
+            && mergeAsRes.FormattedSql == "MERGE dbo.Orders AS t USING dbo.Customers AS s ON t.Id = s.Id WHEN MATCHED THEN DELETE;",
+            $"PR1001 Nit4: T-SQL Layout-OFF MERGE normalizes AS on both target and USING aliases (got: {mergeAsRes.AbortReason ?? mergeAsRes.FormattedSql})");
+
+        var omitNlRes = Fmt(
+            service,
+            "SELECT Id FROM dbo.Orders AS\n o;",
+            options: new { tableAliasAs = "omit", colAliasAs = "preserve", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+            enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false },
+            behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true });
+        check(!omitNlRes.Aborted && omitNlRes.Report.Verified && omitNlRes.Report.Idempotent
+            && omitNlRes.FormattedSql == "SELECT Id FROM dbo.Orders\n o;",
+            $"PR1001 Nit4: T-SQL Layout-OFF omit AS before newline leaves no trailing space (got: {omitNlRes.AbortReason ?? omitNlRes.FormattedSql})");
+
+        // Perf #3: Forward-append in-place edit application stays fast on 250K-char multi-statement script
+        const string stmt = "SELECT a b FROM dbo.T o;\n";
+        var repeatCount = (250_000 / stmt.Length) + 1;
+        var bigSql = string.Concat(Enumerable.Repeat(stmt, repeatCount));
+        var sw = Stopwatch.StartNew();
+        var bigRes = Fmt(
+            service,
+            bigSql,
+            options: new { tableAliasAs = "always", colAliasAs = "always", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+            enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false },
+            behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = false });
+        sw.Stop();
+        check(!bigRes.Aborted && bigRes.Changed && bigRes.FormattedSql.StartsWith("SELECT a AS b FROM dbo.T AS o;\n", StringComparison.Ordinal)
+            && sw.ElapsedMilliseconds < 5_000,
+            $"PR1001 Perf3: 250K-char Layout-OFF Normalize AS applies {repeatCount * 2} edits in {sw.ElapsedMilliseconds} ms (< 5000 ms)");
     }
 
     /// <summary>

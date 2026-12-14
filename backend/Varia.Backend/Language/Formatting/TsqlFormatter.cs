@@ -273,21 +273,24 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             }
             else
             {
-                // Apply edits from end to start so character offsets stay exact and untouched bytes remain verbatim.
-                var edits = visitor.Edits;
-                edits.Sort((a, b) => b.StartOffset.CompareTo(a.StartOffset));
-                var sb = new StringBuilder(batchText);
-                var lastAppliedOffset = int.MaxValue;
-                foreach (var edit in edits)
+                // Apply edits in a single O(N) forward pass so untouched bytes stay verbatim in linear time & memory.
+                // OrderBy/ThenBy is stable, tie-breaking equal StartOffset deterministically by DeleteLength then insertion order.
+                var orderedEdits = visitor.Edits
+                    .OrderBy(e => e.StartOffset)
+                    .ThenBy(e => e.DeleteLength);
+                var pos = 0;
+                foreach (var edit in orderedEdits)
                 {
-                    if (edit.StartOffset < 0 || edit.StartOffset + edit.DeleteLength > sb.Length) continue;
-                    if (edit.StartOffset + edit.DeleteLength > lastAppliedOffset) continue;
-                    if (edit.DeleteLength > 0) sb.Remove(edit.StartOffset, edit.DeleteLength);
-                    if (edit.InsertText.Length > 0) sb.Insert(edit.StartOffset, edit.InsertText);
-                    lastAppliedOffset = edit.StartOffset;
+                    if (edit.StartOffset < pos || edit.StartOffset + edit.DeleteLength > batchText.Length) continue;
+                    if (edit.StartOffset > pos)
+                        output.Append(batchText, pos, edit.StartOffset - pos);
+                    if (edit.InsertText.Length > 0)
+                        output.Append(edit.InsertText);
+                    pos = edit.StartOffset + edit.DeleteLength;
                     declaredEdits.Add(edit.DeclaredEdit);
                 }
-                output.Append(sb);
+                if (pos < batchText.Length)
+                    output.Append(batchText, pos, batchText.Length - pos);
             }
 
             foreach (var amb in scopeRules.AmbiguousColumns)
@@ -401,14 +404,26 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 visitBody();
                 return;
             }
-            var map = scopeRules.BuildCteColumnMap(withClause, CurrentScope);
+            var fullMap = scopeRules.BuildCteColumnMap(withClause, CurrentScope);
+            var progressiveMap = new Dictionary<string, TsqlCteColumnSet>(StringComparer.OrdinalIgnoreCase);
             if (CurrentCtes is { Count: > 0 } outerCtes)
             {
-                foreach (var kv in outerCtes) map.TryAdd(kv.Key, kv.Value);
+                foreach (var kv in outerCtes) progressiveMap[kv.Key] = kv.Value;
             }
-            withClause.AcceptChildren(this);
-            cteStack.Push(map);
-            try { visitBody(); }
+            withClause.XmlNamespaces?.Accept(this);
+            cteStack.Push(progressiveMap);
+            try
+            {
+                foreach (var cte in withClause.CommonTableExpressions)
+                {
+                    var cteName = cte.ExpressionName?.Value;
+                    // Push each CTE before subsequent CTE bodies so chained CTEs (`WITH x AS (...), y AS (... FROM x)`) resolve x cleanly.
+                    if (!string.IsNullOrEmpty(cteName) && fullMap.TryGetValue(cteName, out var cteCols))
+                        progressiveMap[cteName] = cteCols;
+                    cte.QueryExpression?.Accept(this);
+                }
+                visitBody();
+            }
             finally { cteStack.Pop(); }
         }
 
@@ -479,6 +494,58 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
         public override void ExplicitVisit(DeleteStatement node) =>
             VisitWithCtes(node.WithCtesAndXmlNamespaces, () => node.DeleteSpecification?.Accept(this));
+
+        public override void ExplicitVisit(MergeStatement node) =>
+            VisitWithCtes(node.WithCtesAndXmlNamespaces, () => node.MergeSpecification?.Accept(this));
+
+        public override void ExplicitVisit(MergeSpecification node)
+        {
+            if (tblAsMode != "preserve"
+                && node.TableAlias is { } alias
+                && alias.FirstTokenIndex >= 0
+                && alias.FirstTokenIndex < tokens.Count
+                && !IsSentinel(tokens[alias.FirstTokenIndex].Text))
+            {
+                var asIdx = FindPrecedingAsTokenIndex(alias.FirstTokenIndex - 1);
+                RecordAsEdit(tblAsMode, "tableAliasAs", alias.FirstTokenIndex, asIdx);
+            }
+            var refs = node.TableReference is not null ? new[] { node.TableReference } : null;
+            var namedTarget = node.Target as NamedTableReference;
+            var scope = scopeRules.BuildScope(
+                refs,
+                CurrentCtes,
+                CurrentScope,
+                dmlTarget: namedTarget,
+                dmlTargetAlias: node.TableAlias?.Value ?? namedTarget?.Alias?.Value);
+            scopeStack.Push(scope);
+            try
+            {
+                node.TopRowFilter?.Accept(this);
+                node.Target?.Accept(this);
+                node.TableReference?.Accept(this);
+                node.SearchCondition?.Accept(this);
+                foreach (var action in node.ActionClauses) action.Accept(this);
+                suppressQualifyDepth++;
+                try
+                {
+                    node.OutputClause?.Accept(this);
+                    node.OutputIntoClause?.Accept(this);
+                }
+                finally { suppressQualifyDepth--; }
+            }
+            finally { scopeStack.Pop(); }
+        }
+
+        public override void ExplicitVisit(InsertMergeAction node)
+        {
+            suppressQualifyDepth++;
+            try
+            {
+                foreach (var c in node.Columns) c.Accept(this);
+            }
+            finally { suppressQualifyDepth--; }
+            node.Source?.Accept(this);
+        }
 
         public override void ExplicitVisit(DeleteSpecification node)
         {
@@ -801,31 +868,41 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             else if (mode == "omit" && asTokenIdx >= 0)
             {
                 var asTok = tokens[asTokenIdx];
+                var startOffset = asTok.Offset;
                 var deleteLen = asTok.Text.Length;
                 // H1: When horizontal whitespace precedes `AS`, delete the entire immediately-following horizontal
                 // whitespace run (stopping before any newline/comment/token) so `a   AS   x` -> `a   x` cleanly.
-                var hasPrecedingSpace = asTokenIdx > 0
-                    && tokens[asTokenIdx - 1].TokenType == TSqlTokenType.WhiteSpace
-                    && tokens[asTokenIdx - 1].Text.Length > 0
-                    && tokens[asTokenIdx - 1].Text[^1] is ' ' or '\t';
-                if (asTokenIdx + 1 < tokens.Count
-                    && tokens[asTokenIdx + 1].TokenType == TSqlTokenType.WhiteSpace
-                    && tokens[asTokenIdx + 1].Text.Length > 0)
+                // When a newline immediately follows `AS` (e.g. `FROM dbo.Orders AS\n o`), strip preceding
+                // horizontal spaces on the line instead so omitting `AS` never leaves trailing whitespace.
+                var prevWs = asTokenIdx > 0 && tokens[asTokenIdx - 1].TokenType == TSqlTokenType.WhiteSpace
+                    ? tokens[asTokenIdx - 1].Text
+                    : null;
+                var hasPrecedingSpace = prevWs is { Length: > 0 } && prevWs[^1] is ' ' or '\t';
+                var nextWs = asTokenIdx + 1 < tokens.Count && tokens[asTokenIdx + 1].TokenType == TSqlTokenType.WhiteSpace
+                    ? tokens[asTokenIdx + 1].Text
+                    : null;
+                if (nextWs is { Length: > 0 })
                 {
-                    var ws = tokens[asTokenIdx + 1].Text;
                     if (hasPrecedingSpace)
                     {
                         var horizLen = 0;
-                        while (horizLen < ws.Length && ws[horizLen] is ' ' or '\t') horizLen++;
+                        while (horizLen < nextWs.Length && nextWs[horizLen] is ' ' or '\t') horizLen++;
                         deleteLen += horizLen;
+                        if (horizLen < nextWs.Length && nextWs[horizLen] is '\r' or '\n')
+                        {
+                            var backLen = 0;
+                            while (backLen < prevWs!.Length && prevWs[^(backLen + 1)] is ' ' or '\t') backLen++;
+                            startOffset -= backLen;
+                            deleteLen += backLen;
+                        }
                     }
-                    else if (ws[0] is ' ' or '\t')
+                    else if (nextWs[0] is ' ' or '\t')
                     {
                         deleteLen += 1;
                     }
                 }
                 Edits.Add(new InPlaceEdit(
-                    StartOffset: asTok.Offset,
+                    StartOffset: startOffset,
                     DeleteLength: deleteLen,
                     InsertText: "",
                     DeclaredEdit: new DeclaredTokenEdit("normalize", ruleName, asTok.Text, null)));

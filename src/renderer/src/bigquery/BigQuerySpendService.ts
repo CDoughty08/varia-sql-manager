@@ -1,11 +1,12 @@
 import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
+import type { BigQueryJobSummary, QueryMultiResult, QueryResult } from '../../../shared/contracts'
 import type { EventBus } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 
 /** One completed BigQuery job candidate for Today's Spend Counter. */
 export interface SpendJobInput {
-  readonly connectionId: string
+  readonly connectionId?: string
   readonly project: string
   readonly jobId: string
   readonly location?: string
@@ -20,7 +21,7 @@ export interface SpendJobInput {
 
 export interface SpendJobEntry {
   readonly key: string
-  readonly connectionId: string
+  readonly connectionId?: string
   readonly project: string
   readonly jobId: string
   readonly location?: string
@@ -78,12 +79,13 @@ export function formatTodaySpendLabel(totalBytesBilled: number, prices: boolean)
 }
 
 /**
- * Tracks local-day completed BigQuery spend across the workbench session.
+ * Tracks local-day completed BigQuery spend across this workbench session.
  * Invariants:
- * 1. Accumulates ONLY terminal top-level jobs where `parentJobId == null` (never double-counting multi-statement `SCRIPT` children, and ignoring non-terminal `detached`/`superseded` summaries).
- * 2. Deduplicates strictly by `(connectionId, jobId)` with bounded memory (`MAX_SEEN_KEYS`).
+ * 1. Accumulates ONLY terminal top-level jobs where `parentJobId == null` (never double-counting multi-statement `SCRIPT` children, ignoring non-terminal `detached`/`superseded` stubs, and ignoring historical Job History > Open Results non-adopting attaches).
+ * 2. Deduplicates strictly by BigQuery job identity (`${project}:${location ?? ''}:${jobId}`) with bounded memory (`MAX_SEEN_KEYS`), so reconnects or multiple connection handles never double-count the same job.
  * 3. Uses billed bytes strictly (`cacheHit ? 0 : bytesBilled ?? 0`), never inflating spend from `bytesProcessed`.
- * 4. Automatically rolls over at local midnight and on window focus / visibility changes.
+ * 4. Counts single-tab executions, multi-target BigQuery executions, remote view/sort/filter/distinct/sample/rerun jobs, and settled cancelled/timed-out/detached jobs once DONE.
+ * 5. Automatically rolls over at local midnight and on window focus / visibility changes.
  */
 export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> implements Disposable {
   private dayKey: string
@@ -94,6 +96,7 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
   private readonly resetDismissed = new Set<string>()
   private readonly now: () => number
   private readonly stopEvents?: Disposable
+  private readonly stopSettled?: () => void
   private midnightTimer?: ReturnType<typeof setTimeout>
   private readonly onFocus?: () => void
   private readonly onVisibility?: () => void
@@ -101,6 +104,7 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
 
   constructor(deps?: {
     readonly events?: Pick<EventBus, 'subscribe'>
+    readonly onJobSettled?: (callback: (job: BigQueryJobSummary) => void) => () => void
     readonly connectionForTab?: (tabId: string) => string | undefined
     readonly now?: () => number
     readonly enableTimers?: boolean
@@ -114,27 +118,21 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
     if (deps?.events) {
       this.stopEvents = deps.events.subscribe(event => {
         if (event.type !== 'query.finished') return
-        const summary = event.summary
-        if (!summary) return
-        // Non-terminal outcomes (detached/superseded) have not finished billing; wait for terminal completion or re-attach.
-        if (summary.status === 'detached' || summary.status === 'superseded') return
-        const job = summary.job
-        if (!job) return
-        // Require terminal completion/billing metadata so an incomplete stub never poisons dedup with 0 B.
-        if (job.endedAt === undefined && job.bytesBilled === undefined && job.cacheHit === undefined) return
-        const connectionId = deps.connectionForTab?.(event.tabId) ?? job.project
-        this.recordJob({
-          connectionId,
-          project: job.project,
-          jobId: job.jobId,
-          location: job.location,
-          statementType: job.statementType,
-          bytesBilled: job.bytesBilled,
-          bytesProcessed: job.bytesProcessed,
-          cacheHit: job.cacheHit,
-          parentJobId: job.parentJobId,
-          completedAt: job.endedAt ?? this.now()
-        })
+        // Skip non-adopting query.attach runs (Job History > Open Results): viewing an older job's results is not new spend.
+        if (event.attach && !event.attach.adopt) return
+        const connectionId = deps.connectionForTab?.(event.tabId)
+        if (event.summary) {
+          this.recordFromSummary(event.summary, connectionId)
+        }
+        if (event.multiSummary) {
+          this.recordFromMultiSummary(event.multiSummary)
+        }
+      })
+    }
+
+    if (deps?.onJobSettled) {
+      this.stopSettled = deps.onJobSettled(job => {
+        this.recordSummaryJob(job)
       })
     }
 
@@ -149,6 +147,41 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
         document.addEventListener('visibilitychange', this.onVisibility)
       }
     }
+  }
+
+  /** Records a completed `QueryResult` (from `query.execute`, adopting `query.attach`, or `results.remoteQuery`). */
+  recordFromSummary(summary: Pick<QueryResult, 'status' | 'job'>, connectionId?: string): boolean {
+    if (!summary.job) return false
+    return this.recordSummaryJob(summary.job, summary.status, connectionId)
+  }
+
+  /** Records all terminal BigQuery target jobs from a `query.executeMulti` result. */
+  recordFromMultiSummary(multiSummary: Pick<QueryMultiResult, 'targets'>): number {
+    let recorded = 0
+    for (const target of multiSummary.targets) {
+      if (target.provider !== 'bigquery' || !target.job) continue
+      if (this.recordSummaryJob(target.job, target.status)) recorded++
+    }
+    return recorded
+  }
+
+  /** Records a `BigQueryJobSummary` when terminal (ignoring non-terminal stubs without billing/completion stats). */
+  recordSummaryJob(job: BigQueryJobSummary, status?: string, connectionId?: string): boolean {
+    if (status === 'detached' || status === 'superseded') return false
+    // Require terminal completion/billing metadata so an incomplete cancel/timeout stub never poisons dedup with 0 B.
+    if (job.endedAt === undefined && job.bytesBilled === undefined && job.cacheHit === undefined) return false
+    return this.recordJob({
+      ...connectionId ? { connectionId } : {},
+      project: job.project,
+      jobId: job.jobId,
+      location: job.location,
+      statementType: job.statementType,
+      bytesBilled: job.bytesBilled,
+      bytesProcessed: job.bytesProcessed,
+      cacheHit: job.cacheHit,
+      parentJobId: job.parentJobId,
+      completedAt: job.endedAt ?? this.now()
+    })
   }
 
   private scheduleMidnightRollover(): void {
@@ -184,7 +217,7 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
 
   /**
    * Records a completed BigQuery job into Today's Spend Counter.
-   * Returns `true` if counted, or `false` if skipped (script child job, duplicate `(connectionId, jobId)`, wrong day, or reset-dismissed).
+   * Returns `true` if counted, or `false` if skipped (script child job, duplicate `${project}:${location}:${jobId}`, wrong day, or reset-dismissed).
    */
   recordJob(input: SpendJobInput): boolean {
     if (this.disposed) return false
@@ -192,7 +225,7 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
     if (input.parentJobId !== undefined && input.parentJobId !== null && input.parentJobId !== '') {
       return false
     }
-    if (!input.jobId || !input.connectionId) return false
+    if (!input.jobId || !input.project) return false
     const nowMs = this.now()
     const rolled = this.ensureCurrentDay(nowMs)
     const completedAt = input.completedAt ?? nowMs
@@ -202,7 +235,7 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
       return false
     }
 
-    const key = `${input.connectionId}:${input.jobId}`
+    const key = `${input.project.toLowerCase()}:${(input.location ?? '').toLowerCase()}:${input.jobId}`
     if (this.resetDismissed.has(key) || this.seenKeys.has(key)) {
       if (rolled) this.publishSnapshot()
       return false
@@ -217,7 +250,7 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
 
     const entry: SpendJobEntry = {
       key,
-      connectionId: input.connectionId,
+      ...input.connectionId ? { connectionId: input.connectionId } : {},
       project: input.project,
       jobId: input.jobId,
       ...input.location ? { location: input.location } : {},
@@ -285,6 +318,7 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
       document.removeEventListener('visibilitychange', this.onVisibility)
     }
     this.stopEvents?.dispose()
+    this.stopSettled?.()
     this.seenKeys.clear()
     this.resetDismissed.clear()
     this.recentJobs = []

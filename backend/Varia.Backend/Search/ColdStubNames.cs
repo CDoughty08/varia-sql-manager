@@ -203,8 +203,9 @@ internal sealed class InSlotStubNames : IStubNamesView
         Dictionary<int, BigQueryShardsDto>? shards = null;
         if (dataset && (unitFlags & IndexFileUnit.FactsFlag) != 0)
         {
-            if (!Need((long)namesCount * 61L)) return null;
-            pos += namesCount * 61;
+            var factBytes = (long)namesCount * ((summary.Flags & IndexUnitSummary.Flag.FactExtraFlags) != 0 ? 62L : 61L);
+            if (!Need(factBytes)) return null;
+            pos += (int)factBytes;
             if (!Need(4)) return null;
             var shardCount = ReadInt32();
             if (shardCount < 0 || shardCount > namesCount) return null;
@@ -644,7 +645,7 @@ internal sealed class StubNamesStreamer
                     shardCount = dateCount; // reuse counter field for dates loop
                     itemIndex = 0;
                     phase = dateCount > 0 ? Phase.Dates : (summary.Kind == IndexUnitKind.Dataset && (unitFlags & IndexFileUnit.FactsFlag) != 0 ? Phase.FactsSkip : Phase.TextHeader);
-                    if (phase == Phase.FactsSkip) skipBytes = (long)namesCount * 61L;
+                    if (phase == Phase.FactsSkip) skipBytes = (long)namesCount * ((summary.Flags & IndexUnitSummary.Flag.FactExtraFlags) != 0 ? 62L : 61L);
                     break;
 
                 case Phase.Dates:
@@ -668,7 +669,7 @@ internal sealed class StubNamesStreamer
                     }
                     if (summary.Kind == IndexUnitKind.Dataset && (unitFlags & IndexFileUnit.FactsFlag) != 0)
                     {
-                        skipBytes = (long)namesCount * 61L;
+                        skipBytes = (long)namesCount * ((summary.Flags & IndexUnitSummary.Flag.FactExtraFlags) != 0 ? 62L : 61L);
                         phase = Phase.FactsSkip;
                     }
                     else
@@ -1115,7 +1116,7 @@ internal sealed class StubNamesScanFilter
                     }
                     else if (summary.Kind == IndexUnitKind.Dataset && (unitFlags & IndexFileUnit.FactsFlag) != 0)
                     {
-                        skipBytes = (long)namesCount * 61L;
+                        skipBytes = (long)namesCount * ((summary.Flags & IndexUnitSummary.Flag.FactExtraFlags) != 0 ? 62L : 61L);
                         phase = Phase.FactsSkip;
                     }
                     else
@@ -1129,7 +1130,7 @@ internal sealed class StubNamesScanFilter
                     if (!TrySkip(block, ref pos, ref skipBytes)) goto needMore;
                     if (summary.Kind == IndexUnitKind.Dataset && (unitFlags & IndexFileUnit.FactsFlag) != 0)
                     {
-                        skipBytes = (long)namesCount * 61L;
+                        skipBytes = (long)namesCount * ((summary.Flags & IndexUnitSummary.Flag.FactExtraFlags) != 0 ? 62L : 61L);
                         phase = Phase.FactsSkip;
                     }
                     else

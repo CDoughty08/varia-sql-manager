@@ -31,7 +31,7 @@ export default function BigQuerySpendChip({ placement = 'above' }: { readonly pl
   if (!bigQuerySpend) return null
 
   const label = formatTodaySpendLabel(spend.totalBytesBilled, prices)
-  const title = `${label} across ${spend.jobCount} top-level BigQuery ${spend.jobCount === 1 ? 'job' : 'jobs'} today (${spend.dayKey}). On-demand estimate; $0 on slot reservations.`
+  const title = `${label} across ${spend.jobCount} top-level BigQuery ${spend.jobCount === 1 ? 'job' : 'jobs'} since Varia started today (${spend.dayKey}; resets on restart). On-demand estimate; $0 on slot reservations.`
 
   return (
     <StateChipPopover
@@ -64,7 +64,7 @@ export default function BigQuerySpendChip({ placement = 'above' }: { readonly pl
       <div className="bigquery-spend-head">
         <div>
           <strong>Today&apos;s BigQuery Spend</strong>
-          <div className="bigquery-spend-date">{spend.dayKey} · {spend.jobCount} {spend.jobCount === 1 ? 'job' : 'jobs'}</div>
+          <div className="bigquery-spend-date">{spend.dayKey} · {spend.jobCount} {spend.jobCount === 1 ? 'job' : 'jobs'} · Since Varia started today (resets on restart)</div>
         </div>
         <div className="bigquery-spend-total">
           <strong>{formatBytes(spend.totalBytesBilled)}</strong>
@@ -74,12 +74,12 @@ export default function BigQuerySpendChip({ placement = 'above' }: { readonly pl
 
       <div className="bigquery-spend-note">
         <Icon name="info" />
-        <span>On-demand estimate; $0 on slot reservations</span>
+        <span>On-demand estimate ($0 on slot reservations). Counts top-level queries, multi-server runs, remote grid sorts/filters/samples/reruns, and settled cancelled or detached jobs started in this session. Excludes Job History Open Results and background metadata or index queries.</span>
       </div>
 
       <div className="bigquery-spend-jobs">
         {spend.recentJobs.length === 0 ? (
-          <div className="bigquery-spend-empty">No completed top-level BigQuery jobs counted today.</div>
+          <div className="bigquery-spend-empty">No completed top-level BigQuery jobs counted since Varia started today.</div>
         ) : (
           spend.recentJobs.map(job => (
             <div key={job.key} className="bigquery-spend-job">

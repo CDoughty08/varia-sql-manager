@@ -38,13 +38,6 @@ export function costChip(state: EstimateState, settings: Pick<SettingsValues, 'q
   }
 }
 
-function mapChipTone(tone: StatusTone): StateChipTone {
-  if (tone === 'critical') return 'error'
-  if (tone === 'warning') return 'warning'
-  if (tone === 'success') return 'success'
-  return 'info'
-}
-
 function hintBadgeTitle(hints: readonly CostHygieneHint[]): string {
   return `${hints.length} free cost-hygiene ${hints.length === 1 ? 'hint' : 'hints'} (0 bytes billed). Click to inspect.`
 }
@@ -77,98 +70,95 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
 
   const chip = state
     ? costChip(state, values, bigQueryCost.asksAboveThreshold(tabId!), bigQueryCost.thresholdFor(tabId!))
-    : { tone: 'neutral' as StatusTone, label: `${hints.length} ${hints.length === 1 ? 'hint' : 'hints'}`, title: hintBadgeTitle(hints) }
+    : undefined
 
-  if (hints.length === 0) {
-    return (
-      <span className="bigquery-cost-chip" role="status" aria-label={`Estimate: ${chip.label}`} title={chip.title}>
-        <StatusPill tone={chip.tone} label={chip.label} size="small" title={chip.title} {...chip.icon ? { icon: chip.icon } : {}} />
-      </span>
-    )
-  }
+  const estimateNode = chip ? (
+    <span className="bigquery-cost-chip" role="status" aria-label={`Estimate: ${chip.label}`} title={chip.title}>
+      <StatusPill tone={chip.tone} label={chip.label} size="small" title={chip.title} {...chip.icon ? { icon: chip.icon } : {}} />
+    </span>
+  ) : null
 
-  const popoverTone = state ? mapChipTone(chip.tone) : 'info'
-  const triggerAria = state
-    ? `Estimate: ${chip.label} · ${hints.length} cost-hygiene ${hints.length === 1 ? 'hint' : 'hints'}`
-    : `Cost hygiene: ${hints.length} ${hints.length === 1 ? 'hint' : 'hints'}`
-  const combinedTitle = state ? `${chip.title}\n${hintBadgeTitle(hints)}` : hintBadgeTitle(hints)
+  if (hints.length === 0) return estimateNode
+
+  const popoverTone: StateChipTone = hints.some(h => h.severity === 'info') ? 'warning' : 'info'
+  const triggerAria = `Cost hygiene: ${hints.length} ${hints.length === 1 ? 'hint' : 'hints'}`
 
   return (
-    <StateChipPopover
-      open={open}
-      onOpenChange={setOpen}
-      tone={popoverTone}
-      placement="below"
-      align="start"
-      dismissOnOutsideClick
-      dismissOnModal
-      autoFocusOnKeyboard
-      triggerClassName="bigquery-cost-chip bigquery-cost-chip-button"
-      triggerTitle={combinedTitle}
-      triggerAriaLabel={triggerAria}
-      triggerDataAttributes={{ 'data-hygiene-count': String(hints.length) }}
-      triggerOnPointerDown={keepFocus}
-      triggerContent={
-        <>
-          {state && <StatusPill tone={chip.tone} label={chip.label} size="small" {...chip.icon ? { icon: chip.icon } : {}} />}
+    <span className="bigquery-cost-group">
+      {estimateNode}
+      <StateChipPopover
+        open={open}
+        onOpenChange={setOpen}
+        tone={popoverTone}
+        placement="below"
+        align="start"
+        dismissOnOutsideClick
+        dismissOnModal
+        autoFocusOnKeyboard
+        triggerClassName="bigquery-hygiene-trigger"
+        triggerTitle={hintBadgeTitle(hints)}
+        triggerAriaLabel={triggerAria}
+        triggerDataAttributes={{ 'data-hygiene-count': String(hints.length) }}
+        triggerOnPointerDown={keepFocus}
+        triggerContent={
           <span className="bigquery-hygiene-badge" aria-hidden="true">
             <Icon name="info" />
             <span>{hints.length}</span>
           </span>
-        </>
-      }
-      popoverClassName="bigquery-hygiene-popover"
-      popoverRole="dialog"
-      popoverAriaLabel="BigQuery Cost Hygiene Hints"
-    >
-      <div className="bigquery-hygiene-head">
-        <strong>Cost Hygiene ({hints.length})</strong>
-        <span>Free metadata check · 0 B billed</span>
-      </div>
-      {state && (
-        <div className="bigquery-hygiene-estimate">
-          <StatusPill tone={chip.tone} label={chip.label} size="small" />
+        }
+        popoverClassName="bigquery-hygiene-popover"
+        popoverRole="dialog"
+        popoverAriaLabel="BigQuery Cost Hygiene Hints"
+      >
+        <div className="bigquery-hygiene-head">
+          <strong>Cost Hygiene ({hints.length})</strong>
+          <span>Free metadata check · 0 B billed</span>
         </div>
-      )}
-      <div className="bigquery-hygiene-list">
-        {hints.map((hint, idx) => (
-          <div key={`${hint.code}-${hint.span.start}-${idx}`} className="bigquery-hygiene-item" data-code={hint.code}>
-            <div className="bigquery-hygiene-item-main">
-              <Icon name={hint.severity === 'info' ? 'warning' : 'info'} className="bigquery-hygiene-item-icon" />
-              <div className="bigquery-hygiene-item-copy">
-                <div className="bigquery-hygiene-item-msg">{hint.message}</div>
-                <div className="bigquery-hygiene-item-detail">{hint.detail}</div>
+        {chip && (
+          <div className="bigquery-hygiene-estimate">
+            <StatusPill tone={chip.tone} label={chip.label} size="small" />
+          </div>
+        )}
+        <div className="bigquery-hygiene-list">
+          {hints.map((hint, idx) => (
+            <div key={`${hint.code}-${hint.span.start}-${idx}`} className="bigquery-hygiene-item" data-code={hint.code}>
+              <div className="bigquery-hygiene-item-main">
+                <Icon name={hint.severity === 'info' ? 'warning' : 'info'} className="bigquery-hygiene-item-icon" />
+                <div className="bigquery-hygiene-item-copy">
+                  <div className="bigquery-hygiene-item-msg">{hint.message}</div>
+                  <div className="bigquery-hygiene-item-detail">{hint.detail}</div>
+                </div>
               </div>
-            </div>
-            <div className="bigquery-hygiene-item-actions">
-              <button
-                type="button"
-                className="ui-button"
-                onClick={() => {
-                  if (tabId) bigQueryCostHygiene.revealHint(tabId, hint)
-                  setOpen(false)
-                }}
-              >
-                Show in editor
-              </button>
-              {hint.code === 'select-star-wide' && (
+              <div className="bigquery-hygiene-item-actions">
                 <button
                   type="button"
-                  className="ui-button primary"
+                  className="ui-button"
                   onClick={() => {
-                    if (tabId) void bigQueryCostHygiene.expandStarHint(tabId, hint).then(ok => { if (ok) setOpen(false) })
+                    if (tabId) bigQueryCostHygiene.revealHint(tabId, hint)
+                    setOpen(false)
                   }}
                 >
-                  Expand SELECT *
+                  Show in editor
                 </button>
-              )}
+                {hint.code === 'select-star-wide' && (
+                  <button
+                    type="button"
+                    className="ui-button primary"
+                    onClick={() => {
+                      if (tabId) void bigQueryCostHygiene.expandStarHint(tabId, hint).then(ok => { if (ok) setOpen(false) })
+                    }}
+                  >
+                    Expand SELECT *
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
-      </div>
-      <div className="bigquery-hygiene-foot">
-        <button type="button" className="ui-button" onClick={() => setOpen(false)}>Close</button>
-      </div>
-    </StateChipPopover>
+          ))}
+        </div>
+        <div className="bigquery-hygiene-foot">
+          <button type="button" className="ui-button" onClick={() => setOpen(false)}>Close</button>
+        </div>
+      </StateChipPopover>
+    </span>
   )
 }

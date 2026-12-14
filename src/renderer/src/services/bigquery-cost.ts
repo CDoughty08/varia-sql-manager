@@ -13,7 +13,7 @@ import type { DocumentService } from './documents'
 import type { ConnectionService, LiveConnection } from './connections'
 import { isBigQueryConnection } from './connection-availability'
 import { disableIncompleteWarning, isIncompleteWarningEnabled } from './bigquery-cost-prompt'
-import type { BigQueryParameterService, BigQueryParameterSliceContext } from '../bigquery/BigQueryParameterService'
+import type { BigQueryParameterService, BigQueryParameterSliceContext, BuiltParametersResult } from '../bigquery/BigQueryParameterService'
 
 export const dryRunMarkerOwner = 'varia.googlesql.dryRun'
 /** The editing pause before a diagnostics dry run (docs/bigquery.md, Cost). */
@@ -516,11 +516,11 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   /** Dry-runs `sql` for the tab and records the outcome when it is still current: the estimate, or BigQuery's error marked
    *  at its position (`origin` is where `sql` starts in the document: a selection's start). Resolves with the estimate,
    *  or undefined when there is none. */
-  private async dryRun(entry: Entry, sql: string, origin: { readonly line: number; readonly column: number }, lineMap?: readonly LineMapSegment[]): Promise<BigQueryDryRunResult | undefined> {
+  private async dryRun(entry: Entry, sql: string, origin: { readonly line: number; readonly column: number }, lineMap?: readonly LineMapSegment[], prebuiltParams?: Extract<BuiltParametersResult, { readonly ok: true }>): Promise<BigQueryDryRunResult | undefined> {
     const connection = this.connection(entry.id)
     if (!connection) return undefined
     const slice: BigQueryParameterSliceContext = { startLine: origin.line, startColumn: origin.column, ...lineMap?.length ? { lineMap } : {} }
-    const builtParams = this.deps.parameters?.buildForSql(entry.id, sql, slice)
+    const builtParams = prebuiltParams ?? this.deps.parameters?.buildForSql(entry.id, sql, slice)
     if (builtParams && !builtParams.ok) {
       this.clearMarkers(entry)
       this.putDocumentState(entry, { phase: 'refused', message: builtParams.error })
@@ -606,15 +606,15 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   }
 
   /** The bytes of the last dry run of exactly `sql` (with the same dataset and parameters), if it is the one held. */
-  estimateFor(tabId: string, sql: string, slice?: BigQueryParameterSliceContext): number | undefined {
+  estimateFor(tabId: string, sql: string, slice?: BigQueryParameterSliceContext, prebuiltParams?: Extract<BuiltParametersResult, { readonly ok: true }>): number | undefined {
     const estimated = this.entries.get(tabId)?.estimated
     if (!estimated || estimated.sql !== sql || estimated.dataset !== this.dataset(tabId)) return undefined
-    const sig = this.paramSig(tabId, sql, slice)
+    const sig = prebuiltParams ? prebuiltParams.signature : this.paramSig(tabId, sql, slice)
     if (sig === undefined || (estimated.paramSig ?? '') !== sig) return undefined
     return estimated.result.bytesProcessed
   }
 
-  async beforeExecute(tabId: string, sql: string, origin: { readonly line: number; readonly column: number } = { line: 1, column: 1 }, signal?: AbortSignal, rerunOf?: string, lineMap?: readonly LineMapSegment[]): Promise<boolean> {
+  async beforeExecute(tabId: string, sql: string, origin: { readonly line: number; readonly column: number } = { line: 1, column: 1 }, signal?: AbortSignal, rerunOf?: string, lineMap?: readonly LineMapSegment[], prebuiltParams?: Extract<BuiltParametersResult, { readonly ok: true }>): Promise<boolean> {
     const connection = this.connection(tabId), entry = this.entries.get(tabId)
     if (!connection || !entry) return true
     clearTimeout(entry.timer)
@@ -625,7 +625,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     entry.previewPrior = undefined
     const dataset = this.dataset(tabId)
     const slice: BigQueryParameterSliceContext = { startLine: origin.line, startColumn: origin.column, ...lineMap?.length ? { lineMap } : {} }
-    const builtParams = this.deps.parameters?.buildForSql(tabId, sql, slice)
+    const builtParams = prebuiltParams ?? this.deps.parameters?.buildForSql(tabId, sql, slice)
     if (builtParams && !builtParams.ok) {
       this.clearMarkers(entry)
       this.putDocumentState(entry, { phase: 'refused', message: builtParams.error })
@@ -647,7 +647,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // The revision of the text Execute runs, read before any await: an edit while the dry run is out is newer.
     entry.executed = entry.revision
     if (!estimate) {
-      const run = this.dryRun(entry, sql, origin, lineMap)
+      const run = this.dryRun(entry, sql, origin, lineMap, builtParams?.ok ? builtParams : undefined)
       this.hold(entry, run)
       estimate = await run
     }

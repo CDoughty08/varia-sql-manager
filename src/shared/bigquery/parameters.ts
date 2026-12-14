@@ -111,6 +111,29 @@ const TIME_RE = /^(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?$/
 const DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?$/
 const TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?)?(?:Z|[+-]\d{2}(?::?\d{2})?|\s+UTC)?$/i
 const BASE64_CHARS_RE = /^[A-Za-z0-9+/]+={0,2}$/
+/** Matches C#'s `JsonDocumentOptions { MaxDepth = 64 }` in `BigQueryParameters.cs`. */
+export const MAX_JSON_PARAMETER_DEPTH = 64
+
+function exceedsJsonDepth(value: unknown, maxDepth: number): boolean {
+  if (value === null || typeof value !== 'object') return false
+  const stack: Array<{ readonly node: unknown; readonly depth: number }> = [{ node: value, depth: 1 }]
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    if (current.depth > maxDepth) return true
+    const node = current.node
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        const child = node[i]
+        if (child !== null && typeof child === 'object') stack.push({ node: child, depth: current.depth + 1 })
+      }
+    } else if (node !== null && typeof node === 'object') {
+      for (const child of Object.values(node as Record<string, unknown>)) {
+        if (child !== null && typeof child === 'object') stack.push({ node: child, depth: current.depth + 1 })
+      }
+    }
+  }
+  return false
+}
 
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
   if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return false
@@ -196,7 +219,10 @@ export function validateBigQueryScalarValue(type: BigQueryParameterScalarType, r
     case 'JSON': {
       if (!raw.trim()) return 'Enter valid JSON (e.g. {"key": "value"}).'
       try {
-        JSON.parse(raw)
+        const parsed = JSON.parse(raw)
+        if (exceedsJsonDepth(parsed, MAX_JSON_PARAMETER_DEPTH)) {
+          return `JSON nesting depth exceeds ${MAX_JSON_PARAMETER_DEPTH}.`
+        }
         return undefined
       } catch {
         return 'Enter valid JSON.'

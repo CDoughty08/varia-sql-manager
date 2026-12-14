@@ -156,6 +156,7 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
     commands.register('edit.nextBookmarkInDocument', { run: () => bookmarks.go(1, 'document') }),
     commands.register('edit.previousBookmarkInDocument', { run: () => bookmarks.go(-1, 'document') }),
     commands.register('edit.clearBookmarks', { run: () => { bookmarks.clear(); focusedEditor(documents) } }),
+    commands.register('edit.quickFix', { run: withEditor(target => { target.trigger('menu', 'editor.action.quickFix', null) }) }),
     commands.register('edit.insertSnippet', { run: pickSnippet('expansion') }),
     commands.register('edit.surroundWith', { run: pickSnippet('surround') })
   ]

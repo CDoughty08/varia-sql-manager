@@ -42,25 +42,14 @@ interface SignificantToken {
   readonly token: GoogleSqlToken
   readonly rawIndex: number
   readonly text: string
-  readonly upper: string
-}
-
-const STATEMENT_START_WORDS = new Set(['BEGIN', 'THEN', 'ELSE', 'DO', 'LOOP', 'REPEAT'])
-const DECLARE_NON_VAR_WORDS = new Set(['ELSE', 'END', 'WHEN', 'THEN', 'FROM', 'WHERE', 'SELECT', 'AND', 'OR'])
-
-function isStatementStart(sig: readonly SignificantToken[], index: number): boolean {
-  if (index === 0) return true
-  const prev = sig[index - 1]
-  if (prev.token.kind === 'punctuation' && prev.text === ';') return true
-  if (prev.token.kind === 'word' && STATEMENT_START_WORDS.has(prev.upper)) return true
-  return false
 }
 
 /**
- * Extracts undeclared BigQuery query parameters from GoogleSQL text using `scanGoogleSql`:
- * - Detects `@named_param` (case-insensitively deduplicated, preserving first-occurrence order)
+ * Extracts BigQuery query parameters from GoogleSQL text using `scanGoogleSql`:
+ * - Detects `@named_param` (case-insensitively deduplicated, preserving first-occurrence order; GoogleSQL script
+ *   `DECLARE` variables are referenced bare without `@`, so `@x` is always a query parameter even when `DECLARE x` exists)
  * - Detects positional `?` parameters
- * - Strictly ignores `@@system_var`, script `DECLARE`d variables, string/comment/backtick contents,
+ * - Strictly ignores `@@system_var`, string/comment/backtick contents,
  *   and legacy table snapshot decorators (`table@timestamp`, `table@-3600000`, `table@snap`, `` `p.d.t`@snap ``)
  * - Explicitly flags mixed `NAMED` + `POSITIONAL` mode (`mode: 'mixed'`) with an error message.
  */
@@ -74,37 +63,10 @@ export function extractGoogleSqlParameters(sql: string): ExtractedGoogleSqlParam
     const token = rawTokens[i]
     if (token.kind === 'whitespace' || token.kind === 'comment') continue
     const text = sql.slice(token.start, token.end)
-    sig.push({ token, rawIndex: i, text, upper: token.kind === 'word' ? text.toUpperCase() : '' })
+    sig.push({ token, rawIndex: i, text })
   }
 
-  // Pass 1: Collect script variables declared via statement-initial `DECLARE var1 [, var2, ...] [type] [DEFAULT expr]`.
-  const declared = new Set<string>()
-  for (let i = 0; i < sig.length; i++) {
-    const cur = sig[i]
-    if (cur.token.kind !== 'word' || cur.upper !== 'DECLARE') continue
-    if (!isStatementStart(sig, i)) continue
-    let j = i + 1
-    while (j < sig.length) {
-      const nameTok = sig[j]
-      if (nameTok.token.kind === 'word') {
-        if (DECLARE_NON_VAR_WORDS.has(nameTok.upper)) break
-        declared.add(nameTok.text.toLowerCase())
-      } else if (nameTok.token.kind === 'parameter') {
-        // Also tolerate T-SQL-style `DECLARE @x` so it is never flagged as an unbound query parameter.
-        declared.add(nameTok.text.slice(1).toLowerCase())
-      } else {
-        break
-      }
-      j++
-      if (j < sig.length && sig[j].token.kind === 'punctuation' && sig[j].text === ',') {
-        j++
-        continue
-      }
-      break
-    }
-  }
-
-  // Pass 2: Extract undeclared `@named_param` and positional `?` parameters.
+  // Extract `@named_param` and positional `?` parameters (`@@system_var` is already lexed separately from `parameter`).
   const namedByKey = new Map<string, { name: string; key: string; spans: GoogleSqlParameterSpan[] }>()
   const namedOrder: string[] = []
   const positional: ExtractedPositionalParameter[] = []
@@ -125,7 +87,6 @@ export function extractGoogleSqlParameters(sql: string): ExtractedGoogleSqlParam
       const name = cur.text.slice(1)
       if (!name) continue
       const key = name.toLowerCase()
-      if (declared.has(key)) continue
       const existing = namedByKey.get(key)
       if (existing) {
         existing.spans.push({ start: token.start, end: token.end })
@@ -152,7 +113,7 @@ export function extractGoogleSqlParameters(sql: string): ExtractedGoogleSqlParam
     return { kind: 'named', name: entry.name, key: entry.key, spans: entry.spans }
   })
 
-  const declaredVariables = [...declared]
+  const declaredVariables: readonly string[] = []
   if (named.length > 0 && positional.length > 0) {
     return { mode: 'mixed', named, positional, declaredVariables, error: MIXED_PARAMETER_MODE_ERROR }
   }

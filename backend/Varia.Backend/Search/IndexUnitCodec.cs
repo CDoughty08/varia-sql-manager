@@ -209,7 +209,7 @@ internal sealed record IndexUnitSummary
 /// description bytes | i32 child definitions | child definitions cut</c>; the Names entries column by column <c>(u8 flags, u16
 /// shape)[n] | i32 name[n] | schema[n] | owner[n] | definition[n] | u32 modified[n]</c>; <c>i32 n</c> out-of-range dates, each
 /// <c>i32 entry | i64 ticks and kind</c> (every entry's, the detail children's too); BigQuery's fact slots (the file's 61 bytes
-/// each) and shard groups (<c>i32 n</c>, each <c>i32 entry | text prefix | i32 count | text first | text last</c>); then each
+/// each, plus a trailing 1-byte-per-entry high fact-flags array when <see cref="IndexUnitSummary.Flag.FactExtraFlags"/> is set) and shard groups (<c>i32 n</c>, each <c>i32 entry | text prefix | i32 count | text first | text last</c>); then each
 /// name text as <c>u8 use | text</c>. A text on disk is <c>u8 form (0 UTF-8, 1 UTF-16 for one UTF-8 cannot carry, such as an
 /// unpaired surrogate) | i32 bytes | bytes</c>.</para>
 /// <para><b>Children range 1</b> (self-contained blocks of about <see cref="ChildBlockBytes"/>, never splitting a run of one

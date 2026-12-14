@@ -45,6 +45,23 @@ interface Entry {
   key: string
   timer?: ReturnType<typeof setTimeout>
   revision: number
+  lastMarkersSig: string
+}
+
+function hintsEqual(a: readonly CostHygieneHint[] | undefined, b: readonly CostHygieneHint[] | undefined): boolean {
+  const lenA = a?.length ?? 0
+  const lenB = b?.length ?? 0
+  if (lenA !== lenB) return false
+  if (lenA === 0) return true
+  for (let i = 0; i < lenA; i++) {
+    const x = a![i], y = b![i]
+    if (x.code !== y.code || x.severity !== y.severity || x.span.start !== y.span.start || x.span.end !== y.span.end
+      || x.message !== y.message || x.detail !== y.detail || x.tableName !== y.tableName
+      || x.column !== y.column || x.leadingColumn !== y.leadingColumn || x.starLabel !== y.starLabel) {
+      return false
+    }
+  }
+  return true
 }
 
 function cacheKey(connection: LiveConnection): string {
@@ -160,6 +177,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
           model,
           key: '',
           revision: 0,
+          lastMarkersSig: '',
           content: model.onDidChangeContent(() => {
             const cur = this.entries.get(id)
             if (cur?.model === model) this.scheduleAnalysis(cur, costHygieneDebounceMs)
@@ -234,12 +252,13 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     if (this.disposed || this.entries.get(entry.id) !== entry || entry.model.isDisposed() || entry.revision !== revision || entry.model.getVersionId() !== version) {
       return []
     }
-    this.applyMarkers(entry.model, hints, version)
+    this.applyMarkers(entry, hints, version)
     this.put(entry.id, hints)
     return hints
   }
 
-  private applyMarkers(model: Monaco.editor.ITextModel, hints: readonly CostHygieneHint[], version: number): void {
+  private applyMarkers(entry: Entry, hints: readonly CostHygieneHint[], version: number): void {
+    const model = entry.model
     const markers: Monaco.editor.IMarkerData[] = hints.map(hint => {
       const start = model.getPositionAt(hint.span.start)
       const end = model.getPositionAt(Math.max(hint.span.end, hint.span.start + 1))
@@ -255,6 +274,11 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
         modelVersionId: version
       }
     })
+    const sig = markers.length === 0
+      ? ''
+      : markers.map(m => `${m.code}:${m.severity}:${m.startLineNumber}:${m.startColumn}:${m.endLineNumber}:${m.endColumn}:${m.message}`).join('\u0000')
+    if (sig === entry.lastMarkersSig) return
+    entry.lastMarkersSig = sig
     this.deps.monaco.editor.setModelMarkers(model, costHygieneMarkerOwner, markers)
   }
 
@@ -338,7 +362,9 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
   }
 
   private clearTab(id: string, model?: Monaco.editor.ITextModel): void {
-    if (model && !model.isDisposed()) {
+    const entry = this.entries.get(id)
+    if (model && !model.isDisposed() && (!entry || entry.lastMarkersSig !== '')) {
+      if (entry) entry.lastMarkersSig = ''
       this.deps.monaco.editor.setModelMarkers(model, costHygieneMarkerOwner, [])
     }
     this.put(id, undefined)
@@ -349,14 +375,18 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     entry.timer = undefined
     entry.content.dispose()
     this.entries.delete(entry.id)
-    this.clearTab(entry.id, entry.model)
+    if (entry.lastMarkersSig !== '' && !entry.model.isDisposed()) {
+      entry.lastMarkersSig = ''
+      this.deps.monaco.editor.setModelMarkers(entry.model, costHygieneMarkerOwner, [])
+    }
+    this.put(entry.id, undefined)
   }
 
   private put(id: string, hints: readonly CostHygieneHint[] | undefined): void {
     if (this.disposed) return
     const current = this.getSnapshot()
     const prev = current.get(id)
-    if ((!hints || hints.length === 0) && (!prev || prev.length === 0)) return
+    if (hintsEqual(prev, hints)) return
     const next = new Map(current)
     if (hints && hints.length > 0) next.set(id, hints)
     else next.delete(id)

@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, outputPane, paneMenuButton, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, outputPane, paneMenuButton, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -482,6 +482,41 @@ try {
   await page.screenshot({ path: resolve('artifacts', 'language-suggest-bottom-edge.png') })
   await page.keyboard.press('Escape')
   console.log('Language checks: hover and suggestions remain inside the viewport beside a last-line caret at the bottom edge.')
+
+  // T-SQL Lightbulb Quick Fix menu (Ctrl+. / ⌘.): verifies Expand SELECT *, Normalize AS Aliases, Qualify Unqualified Columns,
+  // and Format Statement at Caret rewrite the editor text cleanly with zero error/warning notifications.
+  await setText(page, bottomB, 'SELECT * FROM dbo.Orders o')
+  await editorTextbox(bottomB).focus()
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 'SELECT '.length; i++) await page.keyboard.press('ArrowRight')
+  await page.keyboard.press(`${mod}+Period`)
+  const tsqlQf = quickFixMenu(page)
+  await expect(tsqlQf).toBeVisible()
+  await expect(tsqlQf).toContainText('Expand SELECT *')
+  await expect(tsqlQf).toContainText('Qualify Unqualified Columns')
+  await expect(tsqlQf).toContainText('Normalize AS Aliases')
+  await expect(tsqlQf).toContainText('Format Statement at Caret')
+  await page.keyboard.press('Enter')
+  await expect(tsqlQf).toBeHidden()
+  await expect.poll(() => text(bottomB)).toBe('SELECT OrderId, CustomerId, PlacedAt, TotalAmount FROM dbo.Orders o')
+  await page.keyboard.press(`${mod}+Period`)
+  await expect(tsqlQf).toBeVisible()
+  await tsqlQf.getByText('Normalize AS Aliases', { exact: true }).click()
+  await expect(tsqlQf).toBeHidden()
+  await expect.poll(() => text(bottomB)).toBe('SELECT OrderId, CustomerId, PlacedAt, TotalAmount FROM dbo.Orders AS o')
+  await page.keyboard.press(`${mod}+Period`)
+  await expect(tsqlQf).toBeVisible()
+  await tsqlQf.getByText('Qualify Unqualified Columns', { exact: true }).click()
+  await expect(tsqlQf).toBeHidden()
+  await expect.poll(() => text(bottomB)).toBe('SELECT o.OrderId, o.CustomerId, o.PlacedAt, o.TotalAmount FROM dbo.Orders AS o')
+  await page.keyboard.press(`${mod}+Period`)
+  await expect(tsqlQf).toBeVisible()
+  await tsqlQf.getByText('Format Statement at Caret', { exact: true }).click()
+  await expect(tsqlQf).toBeHidden()
+  await expect.poll(() => text(bottomB)).toBe('SELECT o.OrderId, o.CustomerId, o.PlacedAt, o.TotalAmount\nFROM dbo.Orders AS o')
+  await expect(errorBanner(page)).toHaveCount(0)
+  await expect(toasts(page).filter({ hasNotText: /GoogleSQL/ })).toHaveCount(0)
+  console.log('Language checks: T-SQL Quick Fixes expand SELECT *, normalize AS aliases, qualify columns, and format statement cleanly.')
   expect(failures).toEqual([])
   await close()
 
@@ -533,24 +568,29 @@ try {
   await page.keyboard.press('Enter')
   await expect(qf).toBeHidden()
   await expect.poll(() => text(page)).toBe('SELECT id, customer, placed, address FROM orders o')
-  // Clicking Normalize AS Aliases, Qualify Unqualified Columns, and Format Statement at Caret dispatches validated IPC calls.
+  // Clicking Normalize AS Aliases, Qualify Unqualified Columns, and Format Statement at Caret dispatches validated IPC calls
+  // and applies deterministic editor text updates with zero warning/error notifications.
   await caretAt('SELECT id'.length)
   await page.keyboard.press(`${mod}+Period`)
   await expect(qf).toBeVisible()
   await qf.getByText('Normalize AS Aliases', { exact: true }).click()
   await expect(qf).toBeHidden()
-  await expect.poll(async () => (await languageCalls('language.formatSql')).some(c => c.params?.options?.tableAliasAs === 'always' && c.params?.database === 'sales')).toBe(true)
+  await expect.poll(() => text(page)).toBe('SELECT id, customer, placed, address FROM orders AS o')
+  await expect.poll(async () => (await languageCalls('language.formatSql')).some(c => c.params?.options?.tableAliasAs === 'always' && c.params?.database === undefined)).toBe(true)
   await page.keyboard.press(`${mod}+Period`)
   await expect(qf).toBeVisible()
   await qf.getByText('Qualify Unqualified Columns', { exact: true }).click()
   await expect(qf).toBeHidden()
+  await expect.poll(() => text(page)).toBe('SELECT o.id, o.customer, o.placed, o.address FROM orders AS o')
   await expect.poll(async () => (await languageCalls('language.formatSql')).some(c => c.params?.options?.qualifyColumns === 'qualify' && c.params?.database === 'sales')).toBe(true)
   const resolveBefore = (await languageCalls('language.resolveStatement')).length
   await page.keyboard.press(`${mod}+Period`)
   await expect(qf).toBeVisible()
   await qf.getByText('Format Statement at Caret', { exact: true }).click()
   await expect(qf).toBeHidden()
+  await expect.poll(() => text(page)).toBe('SELECT o.id, o.customer, o.placed, o.address\nFROM orders AS o')
   await expect.poll(async () => (await languageCalls('language.resolveStatement')).length).toBeGreaterThan(resolveBefore)
+  await expect(toasts(page).filter({ hasNotText: /GoogleSQL/ })).toHaveCount(0)
   // Ctrl+Shift+R refreshes BigQuery IntelliSense via scoped explorer.index without SQL Server's language.refresh or an error banner.
   const indexBefore = (await calls()).filter(call => call.method === 'explorer.index').length
   const refreshBefore = (await languageCalls('language.refresh')).length
