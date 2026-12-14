@@ -275,7 +275,7 @@ try {
   await page.keyboard.press('Escape')
   await expect(paramsDialog).toHaveCount(0)
   // Dismiss the unset-parameter error toast so the toast layer does not intercept result-strip buttons on smaller viewports.
-  const unsetToast = page.locator('.toast-layer .toast', { hasText: 'Parameter @region has no value' })
+  const unsetToast = page.getByRole('region', { name: 'Notifications', exact: true }).getByRole('group').filter({ hasText: 'Parameter @region has no value' })
   await expect(unsetToast).toBeVisible({ timeout: 5000 })
   await unsetToast.getByRole('button', { name: 'Dismiss notification', exact: true }).click()
   await expect(unsetToast).toHaveCount(0)
