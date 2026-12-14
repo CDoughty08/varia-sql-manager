@@ -186,7 +186,7 @@ internal sealed record BigQueryDetail(string? Subtype, long? Modified, string? D
 /// (<see cref="BigQueryFacts.Description"/>).
 internal readonly record struct BigQueryObjectFacts(long Created, bool Detailed, long? Rows = null, long? Bytes = null, string? Partitioning = null, string? Clustering = null, string? Signature = null,
     bool Whole = true, bool ColumnsCut = false, long? Listed = null, bool Stale = false, bool TextLeftOut = false, bool Unconfirmed = false, bool PutBack = false, ulong Digest = 0,
-    long DetailFetch = 0, bool RequirePartitionFilter = false);
+    long DetailFetch = 0, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequirePartitionFilter = false);
 
 /// <summary>A <see cref="BigQueryFactSlot"/>'s flags (widened to <see cref="ushort"/> inside the slot's existing trailing padding, keeping <c>sizeof == 64</c>).</summary>
 [Flags]
@@ -935,7 +935,6 @@ internal static partial class BigQueryEntries
 
         Long(detail.Subtype == "clone" ? 1 : 0);
         Long(detail.ColumnsCut ? 1 : 0);
-        Long(detail.RequirePartitionFilter ? 1 : 0);
         Text(ClipFact(detail.Partitioning));
         Text(ClipFact(detail.Clustering));
         Text(ClipFact(detail.Signature));
@@ -959,6 +958,8 @@ internal static partial class BigQueryEntries
             Long(column.Nullable ? 1 : 0);
             Text(ClipColDesc(column.Description));
         }
+        // Only mix RequirePartitionFilter into the digest when true so existing v3 units (false) keep their digest unchanged.
+        if (detail.RequirePartitionFilter) Long(1);
         var bytes = hash.GetHashAndReset();
         var digest = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(bytes);
         return digest == 0 ? 1UL : digest;

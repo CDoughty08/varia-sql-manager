@@ -110,7 +110,7 @@ const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
 const TIME_RE = /^(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?$/
 const DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?$/
 const TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?)?(?:Z|[+-]\d{2}(?::?\d{2})?|\s+UTC)?$/i
-const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
+const BASE64_CHARS_RE = /^[A-Za-z0-9+/]+={0,2}$/
 
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
   if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return false
@@ -190,7 +190,7 @@ export function validateBigQueryScalarValue(type: BigQueryParameterScalarType, r
     }
     case 'BYTES': {
       const compact = raw.replace(/\s+/g, '')
-      if (compact.length > 0 && !BASE64_RE.test(compact)) return 'Enter valid Base64-encoded bytes.'
+      if (compact.length > 0 && (compact.length % 4 !== 0 || !BASE64_CHARS_RE.test(compact))) return 'Enter valid Base64-encoded bytes.'
       return undefined
     }
     case 'JSON': {

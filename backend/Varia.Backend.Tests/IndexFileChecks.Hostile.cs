@@ -110,10 +110,15 @@ internal static partial class IndexFileChecks
         public static Raw Of(DatabaseIndex unit)
         {
             var table = unit.Table;
+            var hasExtraFactFlags = false;
+            if (unit.Facts is { } unitFacts)
+                foreach (var slot in unitFacts.Slots)
+                    if (((ushort)slot.Flags >> 8) != 0) { hasExtraFactFlags = true; break; }
             var raw = new Raw
             {
                 Flags = (ushort)((unit.ChildrenLeftOut ? 1 : 0) | (unit.DefinitionsLeftOut ? 2 : 0) | (unit.Detailed ? 4 : 0) | (unit.FailedPart ? 8 : 0) | (unit.CaseSensitive is not null ? 16 : 0)
-                    | (unit.CaseSensitive == true ? 32 : 0) | (unit.DottedI ? 64 : 0) | (unit.Facts is not null ? 128 : 0) | (unit.Dataset is not null ? 256 : 0)),
+                    | (unit.CaseSensitive == true ? 32 : 0) | (unit.DottedI ? 64 : 0) | (unit.Facts is not null ? 128 : 0) | (unit.Dataset is not null ? 256 : 0)
+                    | (hasExtraFactFlags ? 512 : 0)),
                 Name = unit.Database, Dataset = unit.Dataset, Modules = unit.Modules, Cut = unit.Cut, LeftOut = unit.LeftOut,
                 Shapes = [.. table.Shapes.Select(shape => (shape.Kind, shape.Folder, shape.Subtype))], Texts = [.. table.Texts.Select(text => text!)], Entries = table.Entries.ToArray(),
                 Dates = [.. (table.Dates ?? new Dictionary<int, DateTime>()).OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value.Ticks | (long)pair.Value.Kind << 62))],
@@ -291,6 +296,9 @@ internal static partial class IndexFileChecks
                     writer.Write(fact.Clustering);
                     writer.Write(fact.Signature);
                 }
+                if ((Flags & 512) != 0)
+                    foreach (var fact in Facts)
+                        writer.Write((byte)((ushort)fact.Flags >> 8));
                 writer.Write(Descriptions.Count);
                 foreach (var (at, text) in Descriptions)
                 {
@@ -1291,7 +1299,11 @@ internal static partial class IndexFileChecks
             IndexFile.SaveResource(stream, set, GoldenReadAt, options);
             return (stream.ToArray(), GoldenDump(set.Key, set.LeftOut, set.Table));
         }
-        var read = unit == "database" ? await Database(world) : Dataset(world, DatasetEntries());
+        // The committed v3 dataset golden predates QOL-23's optional FactExtraFlagsFlag (RequirePartitionFilter);
+        // Structure() still exercises RequirePartitionFilter = true end-to-end against Raw.Write() and hostile mutations.
+        var read = unit == "database"
+            ? await Database(world)
+            : Dataset(world, [.. DatasetEntries().Select(entry => entry.Detail is { RequirePartitionFilter: true } detail ? entry with { Detail = detail with { RequirePartitionFilter = false } } : entry)]);
         IndexFile.Save(stream, read, unit == "database" ? IndexUnitKind.Database : IndexUnitKind.Dataset, options);
         return (stream.ToArray(), Dump(read, readAt: false));
     }
