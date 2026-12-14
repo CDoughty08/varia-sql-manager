@@ -3845,6 +3845,36 @@ internal static class TsqlFormatterChecks
         var parenBodiesRes = Fmt(service, parenBodies.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
         check(!parenBodiesRes.Aborted && parenBodiesRes.Report.Verified && parenBodiesRes.Report.SkippedSpans.Count == 0,
             $"PR1000-BE1i: flat 200-branch ELSE IF with parenthesized (SELECT n) bodies formats cleanly (aborted={parenBodiesRes.Aborted}, reason={parenBodiesRes.AbortReason})");
+
+        // ── PR1000-BE1j: Flat 1,500-branch ladder with quantified `ANY (SELECT 1) BEGIN BREAK END` every 900th branch cannot bypass budget ──
+        var flatAnyLadder = new StringBuilder(45_000);
+        flatAnyLadder.Append("IF 1=1 BREAK ");
+        for (var b = 1; b <= 1500; b++)
+            flatAnyLadder.Append(b % 900 == 0 ? "ELSE IF 1 = ANY (SELECT 1) BEGIN BREAK END " : "ELSE IF 1=1 BREAK ");
+        var flatAnyRes = Fmt(service, flatAnyLadder.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(flatAnyRes.Aborted && flatAnyRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1j: flat 1,500-branch ladder with ANY (SELECT 1) BEGIN BREAK END every 900th branch is rejected (aborted={flatAnyRes.Aborted}, skipped={flatAnyRes.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1k: Nested 3x999 ladders with `ALL (SELECT 1) BEGIN ... END` and `ELSE WHILE 1 = SOME (SELECT 1) BEGIN ... END` cannot bypass cumulative budget ──
+        var nestedAllLadder = new StringBuilder(70_000);
+        for (var level = 0; level < 3; level++)
+        {
+            nestedAllLadder.Append("IF 1=1 BREAK ");
+            for (var b = 1; b <= 999; b++)
+                nestedAllLadder.Append(b % 333 == 0 ? "ELSE IF 1 = ALL (SELECT 1) BEGIN BREAK END " : "ELSE IF 1=1 BREAK ");
+            nestedAllLadder.Append("ELSE WHILE 1 = SOME (SELECT 1) BEGIN ");
+        }
+        nestedAllLadder.Append("BREAK ");
+        for (var level = 0; level < 3; level++)
+            nestedAllLadder.Append("END ");
+        var nestedAllRes = Fmt(service, nestedAllLadder.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(nestedAllRes.Aborted && nestedAllRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1k: nested 3x999 ladder with ALL/SOME quantified subqueries is rejected (aborted={nestedAllRes.Aborted}, skipped={nestedAllRes.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1l: Legitimate `IF 1 = ANY (SELECT 1) (SELECT 2)` formats cleanly without false abort ──
+        var legitAnyParen = Fmt(service, "IF 1 = ANY (SELECT 1) (SELECT 2)", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!legitAnyParen.Aborted && legitAnyParen.Report.Verified && legitAnyParen.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1l: legitimate IF 1 = ANY (SELECT 1) (SELECT 2) formats cleanly (aborted={legitAnyParen.Aborted}, reason={legitAnyParen.AbortReason})");
     }
 
     /// <summary>

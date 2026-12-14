@@ -491,7 +491,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         + formatted.report.changedTokensByClass.rewrite
       const wouldChange = formatted.wouldChange || formatted.report.wouldChange || eolNeedsChange
       const msg = wouldChange
-        ? `Format lint (${resolved.name}): would change ${tokenTotal > 0 ? `${tokenTotal} token(s)` : 'line endings'}.`
+        ? `Format lint (${resolved.name}): would change ${tokenTotal > 0 ? `${tokenTotal} token(s)` : (eolNeedsChange ? 'line endings' : 'whitespace/formatting')}.`
         : fallbackSpans.length > 0
           ? `Format lint (${resolved.name}): ${describeSkippedFallbackSpans(fallbackSpans)}.`
           : `Format lint (${resolved.name}): no formatting issues found.`

@@ -2932,6 +2932,95 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       'added:SELECT a FROM dbo.t;'
     ])
     expect(paired.otherFormattingChanges).toBe(2)
+
+    // Audit Finding 3 (Medium): removeExisting must NOT tag unrelated SELECT/FROM lines with whereAnchor
+    const removeAnchorDiff = buildAttributedDiff(
+      'select a\nfrom t\nwhere 1 = 1\n  and x = 1;',
+      'SELECT a\nFROM t\nWHERE x = 1;',
+      { ...defaultSqlFormatStyleOptions, whereAnchor: 'removeExisting' },
+      'tsql',
+      undefined,
+      defaultEnabledStyleClasses
+    )
+    const addedSelect = removeAnchorDiff.find(d => d.kind === 'added' && d.text === 'SELECT a')!
+    const addedFrom = removeAnchorDiff.find(d => d.kind === 'added' && d.text === 'FROM t')!
+    const addedWhere = removeAnchorDiff.find(d => d.kind === 'added' && d.text === 'WHERE x = 1;')!
+    expect(addedSelect.attributedRules).not.toContain('whereAnchor')
+    expect(addedFrom.attributedRules).not.toContain('whereAnchor')
+    expect(addedWhere.attributedRules).toContain('whereAnchor')
+
+    // Audit Finding 4 (Low): lint-only 0-token wouldChange reports "whitespace/formatting" vs "line endings"
+    const lintNotif = { notify: vi.fn() }
+    const mLintWs = createFakeModel('SELECT 1;')
+    const edLintWs = createFakeCodeEditor(mLintWs.model)
+    const lintWsSvc = new SqlFormattingService(
+      {
+        formatSql: vi.fn(async () => ({
+          ok: true as const,
+          value: makeFormatResult('SELECT 1;', {
+            changed: false,
+            wouldChange: true,
+            report: {
+              verified: true,
+              idempotent: true,
+              changed: false,
+              wouldChange: true,
+              lintOnly: true,
+              aborted: false,
+              linesOverWidth: 0,
+              changedTokensByClass: { layout: 0, casing: 0, normalize: 0, rewrite: 0 },
+              inactiveRules: [],
+              conflicts: [],
+              skippedSpans: [],
+              ambiguousColumns: [],
+              directivesSeen: [],
+              sentinelsMasked: 0
+            }
+          })
+        }))
+      },
+      makeSettings({ 'textEditor.sqlFormatting.lintOnlyMode': true }),
+      lintNotif
+    )
+    await lintWsSvc.formatDocument(edLintWs.editor, doc)
+    expect(lintNotif.notify).toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringContaining('would change whitespace/formatting.')
+    }))
+
+    lintNotif.notify.mockClear()
+    const lintEolSvc = new SqlFormattingService(
+      {
+        formatSql: vi.fn(async () => ({
+          ok: true as const,
+          value: makeFormatResult('SELECT 1;', {
+            changed: false,
+            wouldChange: false,
+            report: {
+              verified: true,
+              idempotent: true,
+              changed: false,
+              wouldChange: false,
+              lintOnly: true,
+              aborted: false,
+              linesOverWidth: 0,
+              changedTokensByClass: { layout: 0, casing: 0, normalize: 0, rewrite: 0 },
+              inactiveRules: [],
+              conflicts: [],
+              skippedSpans: [],
+              ambiguousColumns: [],
+              directivesSeen: [],
+              sentinelsMasked: 0
+            }
+          })
+        }))
+      },
+      makeSettings({ 'textEditor.sqlFormatting.lintOnlyMode': true, 'textEditor.sqlFormatting.lineEndings': 'crlf' }),
+      lintNotif
+    )
+    await lintEolSvc.formatDocument(edLintWs.editor, doc)
+    expect(lintNotif.notify).toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringContaining('would change line endings.')
+    }))
   })
 
   it('SF6: Detect Style scans pasted Custom SQL rather than the active editor when Custom SQL preview source is selected', async () => {

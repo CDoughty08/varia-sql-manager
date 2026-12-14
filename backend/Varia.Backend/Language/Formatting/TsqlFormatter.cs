@@ -1685,16 +1685,66 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         return afterExists is not null && !(afterExists.Value.Kind == SqlTokenKind.Punctuation && afterExists.Value.Text == "(");
     }
 
+    private static bool IsPredicateContinuationKeyword(string word) =>
+        word.Equals("IF", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("WHILE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("EXISTS", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ANY", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("SOME", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ALL", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("IN", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("NOT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("AND", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("OR", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("CASE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("WHEN", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("THEN", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ELSE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("BETWEEN", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("LIKE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("IS", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("AS", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ESCAPE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("COLLATE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("OVER", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("PARTITION", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ORDER", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("GROUP", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("BY", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("FROM", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("JOIN", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ON", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("WHERE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("HAVING", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("VALUES", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("TOP", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("WITH", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("INTO", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("SET", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("USING", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("APPLY", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("UNION", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("EXCEPT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("INTERSECT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("CAST", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("CONVERT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("TRY_CAST", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("TRY_CONVERT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("PARSE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("TRY_PARSE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("COALESCE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("NULLIF", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("IIF", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("DISTINCT", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsParenQueryBodyStart(IReadOnlyList<SqlFormatToken> tokens, int openParenIndex, SqlFormatToken? prevSig)
     {
         if (prevSig is null || !IsExpressionBoundaryAllowed(prevSig)) return false;
-        if (prevSig.Value.Kind == SqlTokenKind.Word
-            && (prevSig.Value.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
-                || prevSig.Value.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase)
-                || prevSig.Value.Text.Equals("EXISTS", StringComparison.OrdinalIgnoreCase)))
-        {
+        if (prevSig.Value.Kind == SqlTokenKind.Punctuation && prevSig.Value.Text != ")")
             return false;
-        }
+        if (prevSig.Value.Kind == SqlTokenKind.Word && IsPredicateContinuationKeyword(prevSig.Value.Text))
+            return false;
         var firstInside = FindNextSignificantToken(tokens, openParenIndex + 1);
         if (firstInside is null) return false;
         if (firstInside.Value.Kind == SqlTokenKind.Word && firstInside.Value.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase))

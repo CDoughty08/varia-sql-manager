@@ -51,7 +51,7 @@ function cachedWhen(clause: string) {
 }
 /**
  * Menu items left without an access key. The result grid's menu shows more items than its titles have letters (none has
- * k, q or x), so Update Pivot takes 'u' and Pivot Results… goes without; every other item keeps the key users know. More results tools has used every letter of Column Profile on Left, and Edit › Advanced has used all 20 letters appearing in Format Statement at Caret and Format With Profile… while keeping every existing item's key, so those go without too.
+ * k, q or x), so Update Pivot takes 'u' and Pivot Results… goes without; every other item keeps the key users know. More results tools has used every letter of Column Profile on Left, and Edit › Advanced has used all 15 distinct letters appearing in Format Statement at Caret and Format With Profile… while keeping every existing item's key, so those go without too.
  */
 const keylessItems: Partial<Record<MenuId, readonly string[]>> = { window: ['Toggle Output Position'], 'documentTab.context': ['Pin Tab'], 'edit.advanced': ['Format Statement at Caret', 'Format With Profile…'], 'output.context': ['View Live Plan', 'View Cached Plan', 'Copy Raw', 'Then Sort Descending', 'Pin as Baseline…', 'Pivot Results…', 'Go to Previous Difference', 'Go to Possible Match', 'Preview Cell', 'Cell Preview', 'Export All Results to Excel…', 'Columns'], 'output.tools': ['Columns…', 'Pin as Baseline…', 'Go to Next Difference', 'Go to Previous Difference', 'Cell Preview', 'Cell Preview on Left', 'Column Profile on Left', 'Export All Results to Excel…'], 'explorer.tools': ['Reconnect All'] }
 /** Whether two placements' `when` clauses can both hold: for Object Explorer's menu, on some node, with any other keys. */

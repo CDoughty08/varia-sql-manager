@@ -198,7 +198,7 @@ it('measures resolveFolderConfig cache hit vs cache miss (bypassCache)', async (
     const scriptPath = join(nested, 'monthly.sql')
     await writeFile(scriptPath, 'SELECT 1;\n', 'utf8')
     await writeFile(join(repo, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'river' }), 'utf8')
-    const deps = { tmpdir: () => join(root, '__synthetic_tmp__'), homedir: () => join(root, '__synthetic_home__') }
+    const deps = { tmpdir: () => join(root, '__synthetic_tmp__'), homedir: () => join(root, '__synthetic_home__'), includeDefaultPosixTempRoots: false }
     const trust = new SqlFormatTrustStore(join(root, 'trust.json'), deps)
     await trust.trust(repo)
 

@@ -1339,18 +1339,27 @@ function attributeLineChange(
     if (whereAnchorOpt !== 'preserve') {
       const addedHas = /\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean)
       const removedHas = /\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)
-      if (addedHas !== removedHas) reasons.add('whereAnchor')
+      if ((addedHas && !removedHas)
+        || (!addedHas && removedHas && (/\bWHERE\b/i.test(addedLex.clean) || /\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(removedLineClean)))) {
+        reasons.add('whereAnchor')
+      }
     }
     const havingAnchorOpt = resolveDialectValue(options.havingAnchor, dialect)
     if (havingAnchorOpt !== 'preserve') {
       const addedHas = /\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean)
       const removedHas = /\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)
-      if (addedHas !== removedHas) reasons.add('havingAnchor')
+      if ((addedHas && !removedHas)
+        || (!addedHas && removedHas && (/\bHAVING\b/i.test(addedLex.clean) || /\bHAVING\s+(1\s*=\s*1|TRUE)\b/i.test(removedLineClean)))) {
+        reasons.add('havingAnchor')
+      }
     }
     if (dialect === 'bigquery' && options.qualifyAnchor !== 'preserve') {
       const addedHas = /\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(addedLex.clean)
       const removedHas = /\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(removedClean)
-      if (addedHas !== removedHas) reasons.add('qualifyAnchor')
+      if ((addedHas && !removedHas)
+        || (!addedHas && removedHas && (/\bQUALIFY\b/i.test(addedLex.clean) || /\bQUALIFY\s+(1\s*=\s*1|TRUE)\b/i.test(removedLineClean)))) {
+        reasons.add('qualifyAnchor')
+      }
     }
     if (dialect === 'tsql' && options.forceBeginEnd !== 'preserve') {
       const countBe = (s: string) => (s.match(/\b(BEGIN|END)\b/gi) ?? []).length
