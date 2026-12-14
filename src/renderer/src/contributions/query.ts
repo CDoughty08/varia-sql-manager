@@ -141,7 +141,32 @@ export function queryContribution(
             const editor = documents.editorOf?.(tab.id)
             const hasSelection = !!editor && editor.getModel() === model && !(editor.getSelection()?.isEmpty() ?? true)
             if (!hasSelection) {
-              return sqlFormatting.maybeFormatOnExecute(tab, model, editor).then(() => executesAttached(tab.id) ? queries.execute(tab.id) : undefined)
+              const version = queries.executionVersion(tab.id)
+              const targetSnap = {
+                connectionId: tab.connectionId,
+                database: tab.database,
+                targetId: tab.targetId
+              }
+              return sqlFormatting.maybeFormatOnExecute(tab, model, editor).then(() => {
+                if (documents.get(tab.id) && queries.executionVersion(tab.id) !== version) return
+                const latestTab = documents.get(tab.id)
+                if (
+                  !latestTab
+                  || !executesAttached(tab.id)
+                  || latestTab.connectionId !== targetSnap.connectionId
+                  || latestTab.database !== targetSnap.database
+                  || latestTab.targetId !== targetSnap.targetId
+                ) {
+                  if (latestTab) {
+                    notifications?.notify({
+                      severity: 'info',
+                      message: 'Query execution was cancelled because the connection or database changed while formatting. Review the query and run it again.'
+                    })
+                  }
+                  return
+                }
+                return queries.execute(tab.id)
+              })
             }
           }
           return queries.execute(tab.id)
@@ -252,7 +277,7 @@ export function queryContribution(
                 dialect: documentProvider(latestTab) === 'bigquery' ? 'bigquery' : 'sqlserver',
                 includeBatchSetPreamble: settings.getSnapshot().values['queryExecution.statementAtCaret.includeBatchSetPreamble'] ?? true
               })
-              if (documents.get(tab.id) && queries.executionVersion(tab.id) !== version) return
+              if ((documents.get(tab.id) && queries.executionVersion(tab.id) !== version) || choice.status() === 'superseded') return
               const postTab = documents.get(tab.id)
               if (!targetUnchanged(postTab) || model.isDisposed() || (model.getVersionId?.() ?? model.getAlternativeVersionId()) !== postFormatVersion) {
                 notifications?.notify({ severity: 'info', message: staleMessage })

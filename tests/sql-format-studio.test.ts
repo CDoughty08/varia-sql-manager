@@ -1138,8 +1138,8 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         kwInput.focus()
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(kwInput, '   ')
         kwInput.dispatchEvent(new Event('input', { bubbles: true }))
-        kwInput.blur()
       })
+      await act(async () => { kwInput.blur() })
       await act(async () => { await Promise.resolve() })
       expect(saveProfileSpy).not.toHaveBeenCalled()
 
@@ -1226,6 +1226,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     const executedCalls: unknown[][] = []
     let tab: QueryDocument = { id: 'tab-cte', name: 'Cte.sql', dirty: false, savedVersionId: null, database: 'master', connectionId: 'conn-1', targetId: 't-1' }
     let activeTabId = tab.id
+    let currentExecVersion = 1
     let currentChoiceStatus: 'current' | 'stale' | 'superseded' = 'current'
     let holdFormat = false
     let formatCalledResolve: (() => void) | undefined
@@ -1307,7 +1308,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       queries: {
         isRunning: () => false,
         canExecute: () => true,
-        executionVersion: () => 1,
+        executionVersion: () => currentExecVersion,
         execute: vi.fn((...args: unknown[]) => { executedCalls.push(args) })
       } as unknown as Workbench['queries'],
       documents: {
@@ -1404,15 +1405,74 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     expect(executedCalls).toHaveLength(0)
     expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'info' }))
 
-    // 5. H-R3-1: When !formatted (no changes), stale choice.status() cancels instead of executing stale SQL!
+    // 5. H-R3-1: When !formatted (no changes), choice.status() flipping to 'stale' during formatOnExecute cancels instead of executing stale SQL!
     m.setValue(initialSql)
     executedCalls.length = 0
     notifications.notify.mockClear()
-    currentChoiceStatus = 'stale'
-    formatSql.mockResolvedValueOnce({ ok: true as const, value: makeFormatResult(initialSql, { changed: false }) })
+    currentChoiceStatus = 'current'
+    formatSql.mockImplementationOnce(async () => {
+      currentChoiceStatus = 'stale'
+      return { ok: true as const, value: makeFormatResult(initialSql, { changed: false }) }
+    })
     await handlers.get('query.executeStatementAtCaret')!()
     expect(executedCalls).toHaveLength(0)
     expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'info' }))
+
+    // 6. H-R4-1: choice.status() flips to 'superseded' while post-format api.resolveStatement is in flight -> silent cancel (no execution, no toast)!
+    m.setValue(initialSql)
+    executedCalls.length = 0
+    notifications.notify.mockClear()
+    currentChoiceStatus = 'current'
+    holdResolve = true
+    const waitSupersededResolve = new Promise<void>(r => { resolveCalledResolve = r })
+    const runSuperseded = handlers.get('query.executeStatementAtCaret')!() as Promise<void>
+    await waitSupersededResolve
+    currentChoiceStatus = 'superseded'
+    holdResolve = false
+    resolveDeferred!({
+      ok: true,
+      value: {
+        dialect: 'sqlserver',
+        effectiveSql: 'WITH cte AS (SELECT 1)',
+        summary: 'L2',
+        fallbackToBatch: false,
+        notes: [],
+        lineMap: [],
+        primaryRange: { startLine: 2, startColumn: 2, endLine: 5, endColumn: 10 }
+      }
+    })
+    await runSuperseded
+    expect(executedCalls).toHaveLength(0)
+    expect(notifications.notify).not.toHaveBeenCalled()
+
+    // 7. H-R4-2: query.execute cancels without executing when database changes OR executionVersion advances while maybeFormatOnExecute is in flight!
+    m.setValue('select 1;')
+    executedCalls.length = 0
+    notifications.notify.mockClear()
+    holdFormat = true
+    const waitExecDbSwap = new Promise<void>(r => { formatCalledResolve = r })
+    const runExecDbSwap = handlers.get('query.execute')!() as Promise<void>
+    await waitExecDbSwap
+    tab = { ...tab, database: 'billing_prod' }
+    holdFormat = false
+    formatDeferred!({ ok: true, value: makeFormatResult('SELECT 1;') })
+    await runExecDbSwap
+    expect(executedCalls).toHaveLength(0)
+    expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'info' }))
+
+    m.setValue('select 2;')
+    executedCalls.length = 0
+    notifications.notify.mockClear()
+    holdFormat = true
+    const waitExecVerBump = new Promise<void>(r => { formatCalledResolve = r })
+    const runExecVerBump = handlers.get('query.execute')!() as Promise<void>
+    await waitExecVerBump
+    currentExecVersion += 1
+    holdFormat = false
+    formatDeferred!({ ok: true, value: makeFormatResult('SELECT 2;') })
+    await runExecVerBump
+    expect(executedCalls).toHaveLength(0)
+    expect(notifications.notify).not.toHaveBeenCalled()
     contrib.dispose()
   })
 
