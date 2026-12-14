@@ -213,6 +213,12 @@ if (args is [ServerLogChecks.Argument])
     Console.WriteLine("Passed " + passed + " server error log checks.");
     return;
 }
+if (args is [DeadlockChecks.Argument])
+{
+    await DeadlockChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " deadlock checks.");
+    return;
+}
 if (args is [StatementScopeChecks.Argument])
 {
     await StatementScopeChecks.RunAsync(Check);
@@ -678,6 +684,12 @@ if (args is ["--authentication-catalog-checks"])
     Console.WriteLine("Passed " + passed + " scripting, action and SSIS authentication catalog checks.");
     return;
 }
+if (args is ["--query-store-checks"])
+{
+    await QueryStoreChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " Query Store checks.");
+    return;
+}
 var liveGroup = LiveGroups.Parse(args);
 // Focused SQL Server lanes: their scratch and permission checks are required, never an offline-only or skipped success.
 if (args is [var lane and ("--activity-actions-live" or "--explorer-status-live" or "--server-files-live" or "--seams-live" or "--new-database-live" or "--action-progress-live" or "--attach-live" or "--restore-live" or "--logins-live" or "--login-listing-live" or "--database-state-live" or "--delete-live" or "--detach-live" or "--rename-database-live" or "--login-actions-live" or "--login-delete-live" or "--login-properties-live" or "--securables-live" or "--login-kinds-live")])
@@ -1075,6 +1087,8 @@ if (liveGroup is null)
         ("ActivityQuery", Sync(() => ActivityQueryChecks.Run(Check))),
         ("ActivityAction", () => ActivityActionChecks.RunAsync(Check, json)),
         ("ActivityMemory", () => ActivityMemoryChecks.RunAsync(Check, json)),
+        ("QueryStore", () => QueryStoreChecks.RunAsync(Check)),
+        ("Deadlock", () => DeadlockChecks.RunAsync(Check, json)),
         ("SsisOperations", Sync(() => SsisOperationsChecks.Run(Check))),
         ("SsisCore", Sync(() => SsisCoreChecks.Run(Check))),
         ("SsisCoreAudit", () => SsisCoreAuditChecks.RunAsync(Check)),
@@ -1231,9 +1245,9 @@ if (liveGroup is null)
         && ScratchDatabase.Lasting(Names("master", "model")) != ScratchDatabase.Lasting(Names("master", "model", "Sales"))
         && ScratchDatabase.Lasting(Names("master", "model")) != ScratchDatabase.Lasting(Names("master")),
         "\"the server is unchanged\" checks ignore other runs' scratch databases but see any other database come or go");
-    Check(new[] { "", "_ro", "_off", "_su", "_rs", "_rv", "_rvs", "_snap", "_rt", "_inj", "_act", "_actr", "_dbp", "_tbd", "_tbd.]", "_live", "_ssis", "_ssisref", "_ssiscc", "_files", "_seam", "_seamt", "_nd", "_ap", "_at", "_at']", "_at2", "_rst", "_rstr", "_dbs", "_del", "_delc", "_delcs", "_delo", "_det", "_dets", "_ldu", "_ldk", "_hd", "_lo" }.All(suffix => ScratchDatabase.Sweepable("VariaScratch_20261018120000_0123abcd" + suffix))
+    Check(new[] { "", "_ro", "_off", "_su", "_rs", "_rv", "_rvs", "_snap", "_rt", "_inj", "_act", "_actr", "_dbp", "_tbd", "_tbd.]", "_live", "_ssis", "_ssisref", "_ssiscc", "_files", "_seam", "_seamt", "_nd", "_ap", "_at", "_at']", "_at2", "_rst", "_rstr", "_dbs", "_del", "_delc", "_delcs", "_delo", "_det", "_dets", "_ldu", "_ldk", "_hd", "_lo", "_dl" }.All(suffix => ScratchDatabase.Sweepable("VariaScratch_20261018120000_0123abcd" + suffix))
         && !new[] { "VariaScratch_20261018120000_0123abcd_acts", "VariaScratch_20261018120000_0123abcd_iso", "VariaScratch_20261018120000_0123abcd_dbpx", "VariaScratch_x_act", "varia_scratch_0123456789ab", "VariaScratch_20261018120000_0123ABCD",
-            "VariaScratch_20261018120000_0123abcd_ssisx", "VariaScratch_20261018120000_0123abcd_ssis_ref", "VariaScratch_20261018120000_0123abcd_ssiscc_", "VariaScratch_20261018120000_0123abcd_file", "VariaScratch_20261018120000_0123abcd_seamx", "VariaScratch_20261018120000_0123abcd_ndx", "VariaScratch_20261018120000_0123abcd_apx", "VariaScratch_20261018120000_0123abcd_at']]", "VariaScratch_20261018120000_0123abcd_at3", "VariaScratch_20261018120000_0123abcd_rstx", "VariaScratch_20261018120000_0123abcd_detx", "VariaScratch_20261018120000_0123abcd_ld", "SSISDB" }.Any(ScratchDatabase.Sweepable)
+            "VariaScratch_20261018120000_0123abcd_ssisx", "VariaScratch_20261018120000_0123abcd_ssis_ref", "VariaScratch_20261018120000_0123abcd_ssiscc_", "VariaScratch_20261018120000_0123abcd_file", "VariaScratch_20261018120000_0123abcd_seamx", "VariaScratch_20261018120000_0123abcd_ndx", "VariaScratch_20261018120000_0123abcd_apx", "VariaScratch_20261018120000_0123abcd_at']]", "VariaScratch_20261018120000_0123abcd_at3", "VariaScratch_20261018120000_0123abcd_rstx", "VariaScratch_20261018120000_0123abcd_detx", "VariaScratch_20261018120000_0123abcd_ld", "VariaScratch_20261018120000_0123abcd_dlx", "SSISDB" }.Any(ScratchDatabase.Sweepable)
         && ScratchDatabase.IsScratchJob("VariaScratch_20261018120000_0123abcd_job")
         && !new[] { "VariaScratch_x_job", "VariaScratch_cleanup_job", "VariaScratch_nightly_job", "VariaScratch_20261018120000_0123abcd", "VariaScratch_20261018120000_0123ABCD_job",
             "VariaScratch_20261018120000_0123abcd_job2", "VariaScratch_20261018120000_0123abcd_x_job", "xVariaScratch_20261018120000_0123abcd_job" }.Any(ScratchDatabase.IsScratchJob),
@@ -1700,11 +1714,13 @@ try
     await Suite("ActivityQuery", () => ActivityQueryLiveChecks.RunAsync(Check, service, info));
     await Suite("ActivityAction", () => ActivityActionLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("ActivityMemory", () => ActivityMemoryChecks.LiveAsync(Check, service, info, json));
+    await Suite("Deadlocks", () => DeadlockChecks.LiveAsync(Check, service, info, json));
     await Suite("SsisCreate", () => SsisCreateLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("Entra", () => EntraChecks.LiveAsync(Check, Live("master"), json));
     await Suite("Agent", () => AgentLiveChecks.RunAsync(Check, service, info, json));
     await Suite("SsisDeploy", () => SsisDeployLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("SsisEnvMatrix", () => SsisEnvMatrixLiveChecks.RunAsync(Check, service, info, Live, json));
+    await Suite("QueryStore", () => QueryStoreLiveChecks.RunAsync(Check, service, info, json));
     await Suite("AgentService", () => AgentActionLiveChecks.ServiceAsync(Check, service, info, json));
     await Suite("SsisScriptMatrix", () => SsisScriptMatrixLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("SsisEngineParity", () => SsisEngineParityLiveChecks.RunAsync(Check, service, info, Live, json));

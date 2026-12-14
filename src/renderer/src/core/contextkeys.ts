@@ -56,7 +56,7 @@ export interface ActivityContextState { readonly byDocument: Readonly<Record<str
 export interface SsisOperationsKeys {
   readonly stoppable: boolean; readonly paused: boolean; readonly refreshable: boolean; readonly pausable: boolean
   /** The Integration Services document's shown place, and whether Back and Forward have a step. */
-  readonly place: 'list' | 'package' | 'execution'; readonly canGoBack: boolean; readonly canGoForward: boolean
+  readonly place: 'list' | 'package' | 'execution' | 'compare'; readonly canGoBack: boolean; readonly canGoForward: boolean
 }
 export interface SsisOperationsContextState { readonly byDocument: Readonly<Record<string, SsisOperationsKeys>> }
 /** A Job History document's state for its commands: JobHistoryService publishes one per document. */
@@ -278,7 +278,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     propertiesRefreshable: !!properties?.refreshable, activeDocumentIsTableProperties: active?.kind === 'tableProperties',
     activeDocumentIsNewDatabase: active?.kind === 'newDatabase', newDatabaseCreatable: !!newDatabase?.creatable, newDatabaseCreating: !!newDatabase?.creating,
     activeDocumentIsRestore: active?.kind === 'restoreDatabase', restoreRunnable: !!restore?.runnable, restoreRunning: !!restore?.running, restoreRefreshable: !!restore?.refreshable,
-    activeDocumentIsActivityMonitor: active?.kind === 'activityMonitor', activeDocumentIsPeek: active?.kind === 'peek', activityPaused: !!monitor?.paused, activitySplit: !!monitor?.split,
+    activeDocumentIsActivityMonitor: active?.kind === 'activityMonitor', activeDocumentIsQueryStore: active?.kind === 'queryStore', activeDocumentIsPeek: active?.kind === 'peek', activityPaused: !!monitor?.paused, activitySplit: !!monitor?.split,
     activeDocumentIsJobActivity: active?.kind === 'agentJobActivity', activeDocumentIsFleetJobActivity: active?.kind === 'agentFleetJobActivity', activeDocumentIsAgentJob: active?.kind === 'agentJob',
     activeDocumentIsAgentAlert: active?.kind === 'agentAlert', activeDocumentIsAgentOperator: active?.kind === 'agentOperator', activeDocumentIsAgentOperators: active?.kind === 'agentOperators',
     activeDocumentIsAgentProxy: active?.kind === 'agentProxy', activeDocumentIsCredential: active?.kind === 'credential',

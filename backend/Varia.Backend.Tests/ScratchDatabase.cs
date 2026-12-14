@@ -61,6 +61,8 @@ internal sealed partial class ScratchDatabase : IAsyncDisposable
     public string Properties => Name + "_dbp";
     /// <summary>Where the Table Properties checks read and change a table (created on demand).</summary>
     public string TableProperties => Name + "_tbp";
+    /// <summary>Where the Query Store Dashboard checks enable Query Store and test reads and plan actions (created on demand).</summary>
+    public string QueryStore => Name + "_qs";
     /// <summary>Where the table designer checks create tables (created on demand).</summary>
     public string Designer => Name + "_tbd";
     /// <summary>A second table designer database, whose name HAS_PERMS_BY_NAME cannot read unbracketed (created on demand).</summary>
@@ -161,8 +163,8 @@ internal sealed partial class ScratchDatabase : IAsyncDisposable
     // database, a database with its snapshot, and the login's own; _det Detach's and _dets its snapshot (a run that crashes while _det is detached
     // leaves only its files, which disposal attaches again when it can); and _ren, _renn and _rent the database rename checks' (D3c): a crashed run
     // can leave either name, or one in SINGLE_USER, which the DROP handles; _ldu and _ldk a login's Delete's (D4c): its mapped users' databases; _lpr
-    // Login Properties' (D2c); _mo Peek's memory-optimized table's; _hd the index hardening checks'; _lo the low-privilege index checks'.
-    [GeneratedRegex(@"^VariaScratch_\d{14}_[0-9a-f]{8}(_ro|_off|_su|_rs|_rv|_rvs|_snap|_rt|_inj|_act|_actr|_dbp|_tbd|_tbd\.\]|_live|_ssis|_ssisref|_ssiscc|_files|_seam|_seamt|_nd|_ap|_at|_at'\]|_at2|_rst|_rstr|_rstf|_rfl|_lgn|_lgm|_lgmo|_lgmr|_dbs|_del|_delc|_delcs|_delo|_det|_dets|_ren|_renn|_rent|_ldu|_ldk|_lpr|_mo|_hd|_lo)?$")]
+    // Login Properties' (D2c); _mo Peek's memory-optimized table's; _hd the index hardening checks'; _lo the low-privilege index checks'; _qs the Query Store live checks'; _dl the deadlock live checks'.
+    [GeneratedRegex(@"^VariaScratch_\d{14}_[0-9a-f]{8}(_ro|_off|_su|_rs|_rv|_rvs|_snap|_rt|_inj|_act|_actr|_dbp|_tbd|_tbd\.\]|_live|_ssis|_ssisref|_ssiscc|_files|_seam|_seamt|_nd|_ap|_at|_at'\]|_at2|_rst|_rstr|_rstf|_rfl|_lgn|_lgm|_lgmo|_lgmr|_dbs|_del|_delc|_delcs|_delo|_det|_dets|_ren|_renn|_rent|_ldu|_ldk|_lpr|_mo|_hd|_lo|_qs|_dl)?$")]
     private static partial Regex Pattern();
     [GeneratedRegex(@"^[a-z0-9]{1,8}\.(bak|trn)$")]
     private static partial Regex PartPattern();
@@ -651,6 +653,9 @@ internal sealed partial class ScratchDatabase : IAsyncDisposable
         created.Add(ActionsRenamed);
         return CreateMarkedAsync(Actions);
     }
+
+    /// <summary>Creates the empty, marked Query Store scratch database.</summary>
+    public Task<string> CreateQueryStoreAsync() => CreateMarkedAsync(QueryStore);
 
     /// <summary>A second object-action database under <see cref="ActionsRenamed"/>, once <see cref="Actions"/> is gone
     /// (already in the dispose list).</summary>

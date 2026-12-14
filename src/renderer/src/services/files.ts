@@ -1,4 +1,4 @@
-import type { ApiResult, DocumentKind, OpenedFiles, OpenSqlFile, OpenSsisLaunchFile, SqlFile, VariaApi } from '../../../shared/contracts'
+import type { ApiResult, DocumentKind, OpenFileKind, OpenedFiles, OpenSqlFile, OpenSsisLaunchFile, SqlFile, VariaApi } from '../../../shared/contracts'
 import { lineEndingLabel } from '../../../shared/files/encoding'
 import { parseCrossEngineSql } from '../../../shared/multi-query'
 import { SnapshotStore } from '../core/store'
@@ -112,7 +112,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         // Main gives a file one id, however its path was spelled or linked.
         const existing = this.documents.getSnapshot().documents.find(document => document.file?.id === file.id)
         if (existing) { this.documents.activate(existing.id); continue }
-        if (file.kind === 'sqlplan') this.documents.openText({ name: file.name, text: file.content, kind: file.kind, file: registeredFile(file), eol: file.eol })
+        if (file.kind === 'sqlplan' || file.kind === 'xdl') this.documents.openText({ name: file.name, text: file.content, kind: file.kind, file: registeredFile(file), eol: file.eol })
         else if (parseCrossEngineSql(file.content).ok) {
           // Canonical -- #Dialect file: auto-activate Cross-Engine Split without inheriting the active single-server tab's target/connection.
           this.documents.openMultiQuery({
@@ -135,9 +135,9 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     // Visual Studio asks; this is a notice, and the text opens with one kind of line ending, which Save writes.
     if (mixed.length) this.reportError(mixed.join(' '), 'warning')
   }
-  async open(): Promise<void> {
+  async open(preferredKind?: OpenFileKind): Promise<void> {
     const target = this.documents.active
-    await this.perform(async () => { await this.openFiles(unwrap(await this.api.openSqlFiles()), target) })
+    await this.perform(async () => { await this.openFiles(unwrap(await this.api.openSqlFiles(preferredKind)), target) })
   }
   /** File › Recent Files: one entry, by the id main gave its path. */
   async openRecent(id: string): Promise<void> {

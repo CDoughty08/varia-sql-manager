@@ -59,7 +59,9 @@ export interface SsisSearchJumpTarget {
   readonly packageId?: string
   readonly surface: SsisSearchSurface
   readonly nodeId?: string
+  readonly nodeCandidates?: readonly string[]
   readonly parentTaskId?: string
+  readonly parentTaskCandidates?: readonly string[]
   readonly scriptPath?: string
   readonly line?: number
   readonly column?: number

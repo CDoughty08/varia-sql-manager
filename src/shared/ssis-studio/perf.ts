@@ -465,20 +465,72 @@ export function computePeakParallelism(spans: readonly RawPerfInterval[]): numbe
   return Math.max(1, peak)
 }
 
-function indexHeatMetric(target: Record<string, SsisNodeHeatMetric>, metric: SsisNodeHeatMetric, keys: readonly (string | null | undefined)[]): void {
-  for (const raw of keys) {
-    if (!raw) continue
-    const trimmed = raw.trim()
-    if (!trimmed) continue
-    target[trimmed] = metric
-    target[trimmed.toLowerCase()] = metric
+const GUID_PATTERN = /^\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?$/
+
+function putHeatKey(
+  target: Record<string, SsisNodeHeatMetric>,
+  metric: SsisNodeHeatMetric,
+  key: string,
+  overwrite: boolean
+): void {
+  if (overwrite || !Object.hasOwn(target, key)) target[key] = metric
+}
+
+/**
+ * Indexes a single raw identifier directly into the heat-map record without allocating intermediate
+ * Sets or arrays (hot path shared with live local execution event batches).
+ */
+function indexHeatKey(
+  target: Record<string, SsisNodeHeatMetric>,
+  metric: SsisNodeHeatMetric,
+  raw: string | null | undefined,
+  overwrite: boolean
+): void {
+  if (!raw) return
+  const trimmed = raw.trim()
+  const len = trimmed.length
+  if (len === 0) return
+
+  const lower = trimmed.toLowerCase()
+  putHeatKey(target, metric, trimmed, overwrite)
+  if (lower !== trimmed) putHeatKey(target, metric, lower, overwrite)
+
+  // Strip leading/trailing backslashes once without regex allocation.
+  const first = lower.charCodeAt(0)
+  const last = lower.charCodeAt(len - 1)
+  if (first === 92 || last === 92) {
+    let start = 0
+    let end = len
+    while (start < end && lower.charCodeAt(start) === 92) start++
+    while (end > start && lower.charCodeAt(end - 1) === 92) end--
+    if (start < end && (start > 0 || end < len)) {
+      const strippedLower = lower.slice(start, end)
+      putHeatKey(target, metric, strippedLower, overwrite)
+      if (lower !== trimmed) {
+        const strippedOrig = trimmed.slice(start, end)
+        if (strippedOrig !== strippedLower) putHeatKey(target, metric, strippedOrig, overwrite)
+      }
+    }
+    return
+  }
+
+  // Only run GUID regex when length is 36/38 or braced; add only the complementary bare/braced lowercase alias.
+  if (len === 36 || (len === 38 && first === 123)) {
+    const match = GUID_PATTERN.exec(lower)
+    if (match) {
+      const bare = match[1]!
+      putHeatKey(target, metric, len === 38 ? bare : `{${bare}}`, overwrite)
+    }
   }
 }
 
 export function buildHeatMapRecord(metrics: readonly SsisPerfNodeMetricView[]): Readonly<Record<string, SsisNodeHeatMetric>> {
   const map: Record<string, SsisNodeHeatMetric> = {}
-  for (const m of metrics) {
-    const heat: SsisNodeHeatMetric = {
+  const len = metrics.length
+  const heats = new Array<SsisNodeHeatMetric>(len)
+  for (let i = 0; i < len; i++) {
+    const m = metrics[i]!
+    heats[i] = {
       nodeId: m.matchedNodeId ?? m.nodeId,
       durationMs: m.totalDurationMs,
       durationShare: m.durationShare,
@@ -494,8 +546,39 @@ export function buildHeatMapRecord(metrics: readonly SsisPerfNodeMetricView[]): 
       rowsProcessed: m.rowsProcessed ?? null,
       rowsPerSec: m.rowsPerSec ?? null
     }
-    indexHeatMetric(map, heat, [m.matchedNodeId, m.nodeId, m.executablePath, m.executableName])
   }
+
+  // Pass 1: High-specificity Control Flow IDs, GUIDs (bare + braced), and normalized refId paths.
+  for (let i = 0; i < len; i++) {
+    const m = metrics[i]!
+    if (m.surface === 'dataFlow') continue
+    const heat = heats[i]!
+    indexHeatKey(map, heat, m.matchedNodeId, true)
+    if (m.nodeId !== m.matchedNodeId) indexHeatKey(map, heat, m.nodeId, true)
+    indexHeatKey(map, heat, m.executablePath, true)
+  }
+
+  // Pass 2: Data Flow scoped nodeIds (`taskId::componentName`) without overwriting Control Flow keys.
+  for (let i = 0; i < len; i++) {
+    const m = metrics[i]!
+    if (m.surface !== 'dataFlow') continue
+    const heat = heats[i]!
+    indexHeatKey(map, heat, m.nodeId, false)
+    indexHeatKey(map, heat, m.executablePath, false)
+  }
+
+  // Pass 3: Lower-specificity bare names (`executableName`, Data Flow `matchedNodeId`) only if not already claimed.
+  for (let i = 0; i < len; i++) {
+    const m = metrics[i]!
+    const heat = heats[i]!
+    if (m.surface === 'dataFlow') {
+      if (m.matchedNodeId !== m.nodeId) indexHeatKey(map, heat, m.matchedNodeId, false)
+      indexHeatKey(map, heat, m.executableName, false)
+    } else {
+      indexHeatKey(map, heat, m.executableName, false)
+    }
+  }
+
   return map
 }
 

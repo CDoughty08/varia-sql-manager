@@ -198,7 +198,8 @@ export default function DataFlowView({
   externalReloadSeq = 0,
   onRunPackage,
   onStopExecution,
-  sessionStore
+  sessionStore,
+  overlayChip
 }: SsisDataFlowSlotProps) {
   const { platform, gestures, ssisStudio, ssisDocuments, ssisPanes, connections, commands, notifications } = useWorkbench()
   const durableStore = sessionStore ?? ssisDocuments?.packages
@@ -2680,10 +2681,13 @@ export default function DataFlowView({
     if (focusComponentSeq <= lastHandledFocusSeqRef.current) return
     const eng = engineRef.current
     if (!eng || !eng.isReady()) return
-    const target = focusComponentId.toLowerCase()
+    const unscoped = focusComponentId.includes('::')
+      ? focusComponentId.slice(focusComponentId.lastIndexOf('::') + 2)
+      : focusComponentId
+    const target = unscoped.trim().replace(/^\\+|\\+$/g, '').toLowerCase()
     const comp = scene.components.find(c =>
       c.id.toLowerCase() === target
-      || c.component.refId?.toLowerCase() === target
+      || c.component.refId?.replace(/^\\+|\\+$/g, '').toLowerCase() === target
       || c.component.name.toLowerCase() === target
     )
     if (!comp) return
@@ -3579,6 +3583,7 @@ export default function DataFlowView({
             <span>Drag Sources, Transforms, or Destinations from the Data Flow Toolbox onto the canvas.</span>
           </div>}
 
+          {overlayChip}
           {/* Bottom-left Calm Pro Zoom & Mode HUD */}
           <div className="ssis-canvas-hud-bl" role="toolbar" aria-label="Data Flow canvas navigation">
             <button

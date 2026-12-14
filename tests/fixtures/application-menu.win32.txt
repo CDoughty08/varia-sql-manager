@@ -103,6 +103,7 @@
   {"type":"separator"}
   {"id":"activity.open","label":"Activity Monitor","registerAccelerator":false,"type":"normal","click":[["command","activity.open"]]}
   {"id":"ssis.allOperations","label":"Integration Services Operations","registerAccelerator":false,"type":"normal","click":[["command","ssis.allOperations"]]}
+  {"id":"deadlocks.recent","label":"View Recent Deadlocks…","registerAccelerator":false,"type":"normal","click":[["command","deadlocks.recent"]]}
   {"id":"agent.jobActivity","label":"Job Activity Monitor","registerAccelerator":false,"type":"normal","click":[["command","agent.jobActivity"]]}
   {"id":"agent.fleetJobActivity","label":"Fleet Job Activity Monitor","registerAccelerator":false,"type":"normal","click":[["command","agent.fleetJobActivity"]]}
   {"type":"separator"}

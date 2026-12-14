@@ -1285,6 +1285,14 @@ export const commandCatalog = {
       { menu: 'explorer.context', group: '1_query', order: 5, mnemonic: 't', when: "explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected" }
     ]
   },
+  'queryStore.open': {
+    title: 'Query Store', category: 'Tools', icon: 'graph', keywords: ['querystore', 'regressed', 'forced', 'resource', 'tracked', 'performance', 'plans'],
+    methods: ['queryStore.query'],
+    precondition: 'backendReady && !documentBusy', unavailableHint: 'Connect to a SQL Server 2016+ or Azure SQL database first.',
+    menus: [
+      { menu: 'explorer.context', group: '1_query', order: 6, title: 'Open Query Store', mnemonic: 'o', when: "(explorerNode == 'queryStoreView' || (explorerNode == 'folder' && explorerFolder == 'queryStore')) && !explorerServerLost && !explorerMultiSelected" }
+    ]
+  },
   // The monitor's header verbs and keys act on the active monitor. Pause stops collecting (no SQL), as SSMS's does.
   'activity.togglePause': {
     title: 'Pause', category: 'Activity Monitor', icon: 'debug-pause', keywords: ['resume', 'stop', 'live'], toggled: 'activityPaused',
@@ -1353,6 +1361,25 @@ export const commandCatalog = {
   'activity.close': {
     title: 'Close Activity Monitor', category: 'Activity Monitor', icon: 'close', precondition: 'activeDocumentIsActivityMonitor && !documentBusy', unavailableHint: openMonitor,
     keybindings: [{ key: 'shift+escape', when: 'activityMonitorFocus' }]
+  },
+  // Deadlock Graph Viewer (QOL-17): live system_health deadlocks and .xdl file viewing on the Pixi canvas.
+  'deadlocks.recent': {
+    title: 'View Recent Deadlocks…', category: 'Tools', icon: 'graph',
+    keywords: ['deadlock', 'graph', 'systemhealth', 'xdl', 'xml', 'locks', 'victim', 'activity', 'events'],
+    methods: ['deadlocks.list', 'deadlocks.get'],
+    precondition: 'backendReady && !documentBusy',
+    unavailableHint: 'Wait for the backend to start and for the open document task to finish.',
+    menus: [
+      { menu: 'view', group: '2_monitor', order: 2, mnemonic: 'k' },
+      { menu: 'explorer.context', group: '1_query', order: 13, mnemonic: 'l', when: "explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected" }
+    ]
+  },
+  'deadlocks.openFile': {
+    title: 'Open Deadlock Graph…', category: 'File', icon: 'graph',
+    keywords: ['deadlock', 'xdl', 'graph', 'open', 'xml', 'victim'],
+    precondition: '!documentBusy',
+    unavailableHint: 'Wait for the open document task to finish.',
+    providers: both
   },
   // Not theme.*: PR1's theme menu items (theme.mode.*, theme.create, …) come from themeMenuModel and keep those ids.
   'preferences.colorTheme': {

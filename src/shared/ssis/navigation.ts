@@ -10,9 +10,11 @@ export interface SsisPackagePlace { readonly kind: 'package'; readonly key: stri
 /** One run's page: `types` are the event chips chosen (absent: All), `source` the task the timeline filters to, `view` Details
  *  or Data Flows in place of Messages. */
 export interface SsisExecutionPlace { readonly kind: 'execution'; readonly key: string; readonly executionId: number; readonly types?: readonly number[]; readonly source?: string; readonly view?: 'details' | 'dataFlows' }
-export type SsisPlace = SsisListPlace | SsisPackagePlace | SsisExecutionPlace
+/** Side-by-side comparison of two executions (`leftExecutionId` baseline vs `rightExecutionId` target). */
+export interface SsisComparePlace { readonly kind: 'compare'; readonly key: string; readonly leftExecutionId: number; readonly rightExecutionId: number }
+export type SsisPlace = SsisListPlace | SsisPackagePlace | SsisExecutionPlace | SsisComparePlace
 /** A place before the history gives it its key. */
-export type SsisPlaceTarget = Omit<SsisListPlace, 'key'> | Omit<SsisPackagePlace, 'key'> | Omit<SsisExecutionPlace, 'key'>
+export type SsisPlaceTarget = Omit<SsisListPlace, 'key'> | Omit<SsisPackagePlace, 'key'> | Omit<SsisExecutionPlace, 'key'> | Omit<SsisComparePlace, 'key'>
 
 /** The places visited, oldest first, and the one shown. */
 export interface SsisTrail { readonly places: readonly SsisPlace[]; readonly at: number }
@@ -35,6 +37,7 @@ export function samePlace(place: SsisPlace, target: SsisPlaceTarget): boolean {
   if (place.kind !== target.kind) return false
   if (place.kind === 'package' && target.kind === 'package') return place.folder === target.folder && place.project === target.project && place.package === target.package
   if (place.kind === 'execution' && target.kind === 'execution') return place.executionId === target.executionId
+  if (place.kind === 'compare' && target.kind === 'compare') return place.leftExecutionId === target.leftExecutionId && place.rightExecutionId === target.rightExecutionId
   return true
 }
 
@@ -71,5 +74,8 @@ export function keptKeys(trail: SsisTrail): ReadonlySet<string> {
 
 /** A place as Back's and Forward's tooltips and the breadcrumb name it. */
 export function placeName(place: SsisPlace | SsisPlaceTarget): string {
-  return place.kind === 'list' ? 'SSISDB' : place.kind === 'package' ? place.package : `Execution ${place.executionId}`
+  return place.kind === 'list' ? 'SSISDB'
+    : place.kind === 'package' ? place.package
+    : place.kind === 'compare' ? `Compare #${place.leftExecutionId} vs #${place.rightExecutionId}`
+    : `Execution ${place.executionId}`
 }

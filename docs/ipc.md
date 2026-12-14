@@ -226,7 +226,7 @@ backend schedules it:
 | `results` | One of 16 read slots, waited for at most 30 s or the remaining deadline, then `BUSY`. |
 | `explorer` | At once, under Object Explorer's gates (4 statements per connection, 8 in all; static folders need neither). |
 | `actions` | At once, under the action service's gates: execute 1 per Varia connection, 2 in all; long actions (restore, backup) a separate long gate, also 1 and 2; each waited for at most 30 s, then `BUSY`. `activity.kill` has its own gates (1 and 2, waited for at most 5 s, then `BUSY`), so it never queues behind a DROP waiting on the session it kills. A DROP waiting on a lock never holds a metadata slot. |
-| `live` | No slot. A subscription samples on its own task; its statements and unary `live` methods (`activity.details`, `activity.sessionPlan`, `activity.bufferPoolSnapshot`, via `LiveService.RunGatedAsync`) run under the live gates (2 per connection, 8 in all, waited for at most the statement's budget — Details 10 s, plan peek and buffer pool snapshot 15 s — then `BUSY`; an unconnected id is `NOT_CONNECTED`). |
+| `live` | No slot. A subscription samples on its own task; its statements and unary `live` methods (`activity.details`, `activity.sessionPlan`, `activity.bufferPoolSnapshot`, `deadlocks.list`, `deadlocks.get`, via `LiveService.RunGatedAsync`) run under the live gates (2 per connection, 8 in all, waited for at most the statement's budget — Details 10 s; plan peek, buffer pool snapshot and deadlocks 15 s — then `BUSY`; an unconnected id is `NOT_CONNECTED`). |
 | `ssis` | At once, under the SSIS gates (reads 2 per connection and 4 in all, writes 1 and 2, waited for at most 30 s, then `BUSY`). |
 | `ssisStudio` | At once, for local SSIS Studio solution/project authoring RPCs (`SsisStudioDispatcher`); never competes with SQL Server `metadata`, `explorer`, or `ssis` catalog slots. |
 
@@ -398,7 +398,10 @@ noted where it matters.
 | `activity.details` | invoke; `cancelActivity` (closing Details) | unary | live (live gates) | 15 s, budget 10 s |
 | `activity.sessionPlan` | invoke; `cancelActivity` (superseded peek or closing monitor); SQL Server only | unary | live (live gates) | 20 s, budget 15 s; fetches live (`sys.dm_exec_query_statistics_xml`) or cached (`sys.dm_exec_query_plan` with `sys.dm_exec_text_query_plan` fallback) Showplan XML pinned to `(sessionId, loginTime, sqlRequestId, sqlConnectionId, startTime)`, capped at 16 MiB |
 | `activity.bufferPoolSnapshot` | invoke; `cancelActivity` (Cancel Snapshot or closing monitor); SQL Server only (refused on Azure SQL Database) | unary | live (live gates) | 20 s, budget 15 s; strictly manual one-shot `sys.dm_os_buffer_descriptors` scan with `OPTION (MAXDOP 1)` (never polled on a live timer), capped at 200 databases |
+| `deadlocks.list` | invoke; `cancelActivity` (Refresh, tab close or disconnect); SQL Server only (2016+ box and Managed Instance; gated off on Azure SQL Database) | unary | live (live gates) | 20 s, budget 15 s; materializes `system_health` `ring_buffer` once into `@doc xml` via `TRY_CAST` before server-side `@doc.nodes('/RingBufferTarget/event[@name="xml_deadlock_report"]')` shredding (detecting both valid-XML `/RingBufferTarget/@truncated="1"` output capping and invalid-XML NULL / error 9400 linear raw-text salvage) and supplements from the single latest rollover `.xel` file newest-first with `OPTION (MAXDOP 1)` under a linked `.xel` time budget (preserving `ring_buffer` entries on slow `.xel` scans) and a 16 Mi-character read budget (~16 Mi chars plus up to one in-flight row of at most 4 Mi chars per source); returns up to `limit` (1 – 50, default 25) deduplicated entries, separates normal `> limit` pagination (`truncated`) from actual coverage loss (`coverageLost`: `.xel` failure/timeout/unavailability on a truncated ring buffer or read/cache budget cap), and populates the per-connection 8 MiB UTF-16 XML cache ([Deadlock Graph Viewer](deadlock-viewer.md)) |
+| `deadlocks.get` | invoke; `cancelActivity` (superseded selection, tab close or disconnect); SQL Server only | unary | live (live gates) | 20 s, budget 15 s; serves raw deadlock XML (`<= 4,194,304` chars) from the per-connection cache (no duplicated parsed graph on the wire) or re-reads a `xel:<offset>:<hash>` entry from the single latest rollover `.xel` file filtered by `file_offset` and verified by SHA-256 hash |
 | `activity.kill` | invoke | unary | actions (own gates) | 30 s, budget 25 s, answered with the outcomes of the sessions tried. Never re-sent |
+| `queryStore.query` | invoke; `cancelQueryStore` (`varia:query-store-cancel`); SQL Server only | unary | metadata (Query Store gates: 2 per connection, 6 in all) | 35 s, budget 30 s; database-scoped parameterized DMV reads (`overview`, `ranked`, `detail`, `planXml`) on Query Store's dedicated ` - Query Store` pool (`LOCK_TIMEOUT 1000`, `DEADLOCK_PRIORITY LOW`); capped at 200 ranked queries, 100 plans, 100 distinct intervals, 262,144-char SQL text, and 16 MiB − 64 KiB Showplan XML ([Query Store](query-store.md)) |
 | `agent.profile` | invoke | unary: one login's SQL Server Agent facts ([SQL Server Agent](sql-server-agent.md)); SQL Server only | explorer, on its own slot per connection (never behind the tree's paging) | 15 s, budget 10 s from when it has the slot (`agentLimits.profileMs`). Main checks the answer (`agentProfileResultSchema`) |
 | `language.parse` | invoke (the job step editor's Parse) | unary | metadata | 15 s; ScriptDom's parser only, no connection, nothing runs. Takes `{ text }` of at most `parseChars`; answers `{ errors: [{ line, column, number, message }], truncated }` with at most `parseErrors` errors ([SQL Server Agent](sql-server-agent.md)) |
 | `agent.errorLogs` | invoke | unary: lists SQL Server Agent (`source: 'agent'`, default, `xp_enumerrorlogs 2`) or SQL Server (`source: 'server'`, `xp_enumerrorlogs 1`) error logs for the Log File Viewer's sources ([SQL Server Agent](sql-server-agent.md)); SQL Server only (box, Express, Managed Instance) | metadata (the actions path, read-only) | 45 s, budget 40 s (the describe budget). Where the server lists none (Linux, Managed Instance) the answer is Current alone with `archives: false` |
@@ -506,7 +509,8 @@ sent right after it; one for an unseen id is a 60 s tombstone, and that request 
 | `ScriptingRequests` | `varia:scripting-cancel` | 1–64 | 256 | 256 | `scripting.script` |
 | `ActionRequests` | `varia:actions-cancel` | 1–16 | 64 | 128 | `actions.describe`, `.script`, `.execute` |
 | `SsisRequests` | `varia:ssis-cancel` | 1–64 | 64 | 256 | every `ssis.*` |
-| `ActivityRequests` | `varia:activity-cancel` | 1–16 | 64 | 32 | `activity.details`, `activity.sessionPlan`, `activity.bufferPoolSnapshot` |
+| `ActivityRequests` | `varia:activity-cancel` | 1–16 | 64 | 32 | `activity.details`, `activity.sessionPlan`, `activity.bufferPoolSnapshot`, `deadlocks.list`, `deadlocks.get` |
+| `RendererRequests('Query Store')` | `varia:query-store-cancel` | 1–16 | 128 | 32 | `queryStore.query` |
 
 **Connect cancellation.** The Connect dialog's Stop, a changed form, and a closed dialog cancel a connect or Load
 databases.
@@ -613,12 +617,18 @@ the SSIS read pool (program name + " - Integration Services", Initial Catalog th
 - The SSIS profile is read once per connection (role checks `LOCK_TIMEOUT 1000`). `result.error` codes:
   `CATALOG_MISSING`, `NO_DB_ACCESS`, `DATABASE_UNAVAILABLE`, `BLOCKED`, `TIMEOUT`, `PERMISSION_DENIED`, `NOT_FOUND`,
   `NOT_SUPPORTED` (before 2016, Linux), `CONNECTION_LOST`, `AUTH_KERBEROS`, `AUTH_UNSUPPORTED`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `SQL_ERROR`.
-- `ssis.execution { connectionId, requestId, executionId: 1 – 2^53 − 1, types?: message type codes [1..all, distinct], source?: task name ≤ 4,000 }`
+- `ssis.execution { connectionId, requestId, executionId: 1 – 2^53 − 1, types?: message type codes [1..all, distinct], source?: task name ≤ 4,000, summaryOnly?: boolean }`
   answers `{ model?, elapsedMs, error? }` on the same pool and prologue as `ssis.describe`: the execution's overview, its
   messages counted by type, the newest ≤ 5,000 of the chosen types and task (all when left out), each message and path
   ≤ 4,000 characters (a longer one ends in "…"; past the row bound or about 4,000,000 bytes, `truncated`), its tasks
-  (≤ 1,000), the parameter values it used (≤ 1,000, never a sensitive value), the package's runs up to this one (≤ 16)
-  and its next run. A missing (purged) execution is `NOT_FOUND`; the other codes are describe's.
+  (≤ 1,000, each carrying `executableGuid` ≤ 38 characters from `catalog.executables.executable_guid` when present), the
+  parameter values it used (≤ 1,000, never a sensitive value), the package's runs up to this one (≤ 30) and its next run,
+  earliest error, and Data Flow row counts (`catalog.execution_data_statistics`, ≤ 1,000). When `summaryOnly: true` (used
+  by Execution Compare and SSIS Studio deep links), `types` and `source` are forbidden (rejected by Zod and C# validation)
+  and the lean read cuts wire transfer size by omitting the ≤ 5,000 `event_messages` rows, the 30-run history, `newer`,
+  and usual-duration medians (returning empty `messages` and `runs` with `truncated: false`, while still aggregating
+  message counts, earliest error, and live PreExecute/PostExecute status). A missing (purged) execution is `NOT_FOUND`;
+  the other codes are describe's.
 - `ssis.packageRuns { connectionId, requestId, folder, project ≤ 128, package ≤ 260 }` answers `{ model?, elapsedMs, error? }`:
   one package's runs, newest first (≤ 1,000, then `truncated`), each with its error and warning counts; the codes are describe's.
 - **SSIS cancellation** is `varia:ssis-cancel`: an attention, answered `CANCELLED`.
@@ -700,6 +710,20 @@ pool. Refusals: Azure SQL Database, Managed Instance and other cloud editions, b
 - Value codes: `BLOCKED`, `TIMEOUT`, `PERMISSION_DENIED`, `CONNECTION_LOST`, `DATABASE_UNAVAILABLE`, `LOGIN_FAILED`,
   `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `NOT_SUPPORTED`, `SQL_ERROR`. Envelope: `INVALID_PARAMS`, `NOT_CONNECTED`, `BUSY`,
   `CANCELLED`, `TIMEOUT`, `BACKEND_ERROR`. Nothing about a session is logged.
+
+**Query Store reads** ([docs/query-store.md](query-store.md)).
+- `queryStore.query { connectionId, requestId, database, operation: overview | ranked | detail | planXml, view?, window?,
+  metric?, statistic?, top?: 1–200, queryId?, planId?, searchText? ≤ 200 }` runs on Query Store's own dedicated
+  ` - Query Store` database-scoped pool (`READ UNCOMMITTED`, `LOCK_TIMEOUT 1000`, `DEADLOCK_PRIORITY LOW`) under Query
+  Store's concurrency gates (2 per connection, 6 in all) within a 30 s backend budget (35 s header deadline), cancellable
+  via preload `cancelQueryStore` → `varia:query-store-cancel` → `RendererRequests('Query Store')` (1–16 ids per call, 32
+  running, 128 tombstones). Requires SQL Server 2016+ / Azure SQL Database / Azure SQL Managed Instance (`waitTime` gated
+  strictly to SQL Server 2017+ / Azure SQL Database / Azure SQL Managed Instance, returning `NOT_SUPPORTED` before opening
+  a connection otherwise). Answers `{ operation, database, elapsedMs, options?, capabilities?, summary?, rows? (≤ 200),
+  truncated?, detail? (≤ 100 plans, ≤ 100 distinct intervals, ≤ 262,144-char SQL text), plan? (≤ 16,711,680 UTF-8 bytes),
+  error? }`. Value codes: `NOT_SUPPORTED`, `PERMISSION_DENIED`, `DATABASE_UNAVAILABLE`, `QUERY_STORE_OFF`, `BLOCKED`,
+  `TIMEOUT`, `NOT_FOUND`, `TOO_LARGE`, `CONNECTION_LOST`, `SQL_ERROR`. Envelope: `INVALID_PARAMS`, `NOT_CONNECTED`,
+  `UNSUPPORTED_PROVIDER`, `BUSY`, `CANCELLED`, `TIMEOUT`, `BACKEND_ERROR`.
 
 **Object action dialogs.** The dialogs below add no method: each is `actions.describe { connectionId, requestId, dialog,
 target, … }` and `actions.script` / `actions.execute { action, connectionId, requestId, target, … }`

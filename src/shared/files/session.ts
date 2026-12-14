@@ -5,6 +5,7 @@ import type { ProviderId } from '../providers'
 import type { RestoredJob } from '../bigquery/jobs'
 import { keptAgentKinds, keptAgentLimits } from '../agent/kept'
 import { keptDesignerLimits } from '../designer/kept'
+import { deadlockLimits } from '../deadlocks/schema'
 import { planLimits } from '../plans'
 import type { WorkspaceId } from '../workspace'
 
@@ -55,7 +56,8 @@ export const documentMaxChars: Readonly<Record<DocumentKind, number>> = {
   sql: 5_000_000,
   xml: 4_194_304,
   json: 4_194_304,
-  sqlplan: planLimits.characters
+  sqlplan: planLimits.characters,
+  xdl: deadlockLimits.xmlChars
 }
 
 export const sessionLimits = {
