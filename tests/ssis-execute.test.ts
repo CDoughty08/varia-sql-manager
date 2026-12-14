@@ -781,8 +781,8 @@ const liveConn = (server: string) => ({ ...connectionInfo(server), options: { se
 const dummyDesc = {} as LiveTable['descriptor']
 
 describe('Independent SSIS execution tabs', () => {
-  function setup() {
-    const f = workbenchFixture()
+  function setup(status = 2, pauseWhenHidden = true) {
+    const f = workbenchFixture({ settings: { 'liveData.pauseWhenHidden': pauseWhenHidden } })
     f.panes.set({ ...f.panes.getSnapshot(), editor: true })
     f.api.push(readyBackend())
     const connection = connectionInfo('run-tabs')
@@ -795,7 +795,7 @@ describe('Independent SSIS execution tabs', () => {
     })
     f.api.executionSsis.mockImplementation(async ({ executionId }) => ({ ok: true, value: { elapsedMs: 1, model: {
       overview: {
-        id: executionId, folder: 'F', project: 'P', package: 'Load.dtsx', status: 2, started: '2026-05-01T10:00:00Z',
+        id: executionId, folder: 'F', project: 'P', package: 'Load.dtsx', status, started: '2026-05-01T10:00:00Z',
         now: '2026-05-01T10:00:01Z', executedAs: 'sa', caller: 'sa', use32bit: false
       },
       counts: [], messages: [], truncated: false, tasks: [], tasksTruncated: false, parameters: [], runs: [], dataFlows: []
@@ -803,7 +803,77 @@ describe('Independent SSIS execution tabs', () => {
     return { f, connection, streams, ops: f.operations }
   }
 
-  it('follows four launches in one untouched preview, then protects manual inspection and releases hidden detail', async () => {
+  it.each([true, false])('retains models and live handles on 20 quick switches with pauseWhenHidden=%s', async paused => {
+    const { f, connection, ops, streams } = setup(2, paused)
+    const a = ops.openRunTab(connection.id, 81), b = ops.openRunTab(connection.id, 82)
+    await vi.waitFor(() => expect(streams.length).toBe(2))
+    for (let i = 0; i < 20; i++) {
+      const id = i % 2 ? b : a
+      f.documents.activate(id)
+      const read = f.ssisPlaces.run(ops.detailPlace(id)!.key)
+      expect(read?.model?.overview.id).toBe(i % 2 ? 82 : 81)
+      expect(read?.loading).toBe(false)
+    }
+    expect(f.api.executionSsis).toHaveBeenCalledTimes(2)
+    expect(streams).toHaveLength(2)
+    f.dispose()
+  })
+
+  it.runIf(process.env.VARIA_BENCH_SSIS_PREVIEW === '1')('measures stepping through full SSIS preview logs', async () => {
+    const { messagesTable } = await import('../src/renderer/src/ssis/run-page')
+    const { f, connection, ops } = setup(7)
+    const log = Array.from({ length: 5000 }, (_, index) => ({
+      id: index + 1, type: 70, time: '2026-05-01T10:00:00Z', message: String(index).padEnd(250, 'x')
+    }))
+    const normal = f.api.executionSsis.getMockImplementation()!
+    f.api.executionSsis.mockImplementation(async args => {
+      const reply = await normal(args)
+      if (!reply.ok || !reply.value.model) throw new Error('Expected a catalog model')
+      return { ok: true, value: { ...reply.value, model: { ...reply.value.model, messages: structuredClone(log) } } }
+    })
+    const id = ops.open(connection.id, 'executions')
+    const visit = async (execution: number) => {
+      const start = performance.now()
+      ops.preview(id, execution)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      const model = f.ssisPlaces.run(ops.detailPlace(id)!.key)?.model
+      if (!model || messagesTable(model.messages).rows.length !== log.length) throw new Error('Expected a full preview')
+      return performance.now() - start
+    }
+    await visit(80)
+    f.api.executionSsis.mockClear()
+    const cold: number[] = [], warm: number[] = []
+    for (let step = 0; step < 10; step++) {
+      cold.push(await visit(81 + step))
+      warm.push(await visit(80 + step))
+    }
+    const median = (times: number[]) => times.sort((a, b) => a - b).slice(4, 6).reduce((a, b) => a + b) / 2
+    console.log('Full preview, 20 visits, median milliseconds', { cold: median(cold), warm: median(warm), reads: f.api.executionSsis.mock.calls.length })
+    expect(f.api.executionSsis).toHaveBeenCalledTimes(10)
+    f.dispose()
+  })
+
+  it('keeps finished tabs on reveal and reuses only the three most recent completed previews', async () => {
+    const { f, connection, ops, streams } = setup(7)
+    const tab = ops.openRunTab(connection.id, 80)
+    const list = ops.openLaunched(connection.id, 81)
+    const select = async (id: number) => {
+      ops.preview(list, id)
+      await vi.waitFor(() => expect(f.ssisPlaces.run(ops.detailPlace(list)!.key)?.model?.overview.id).toBe(id))
+    }
+    await select(81)
+    f.documents.activate(tab)
+    f.documents.activate(list)
+    await select(82)
+    await select(81)
+    expect(f.api.executionSsis).toHaveBeenCalledTimes(3)
+    for (const id of [83, 84, 81, 82]) await select(id)
+    expect(f.api.executionSsis).toHaveBeenCalledTimes(6)
+    expect(streams).toHaveLength(0)
+    f.dispose()
+  })
+
+  it('follows four launches in one untouched preview, then protects manual inspection and preserves hidden detail', async () => {
     const { f, connection, ops, streams } = setup()
     const list = ops.openLaunched(connection.id, 81)
     const trail = ops.get(list)?.trail
@@ -821,8 +891,8 @@ describe('Independent SSIS execution tabs', () => {
     await vi.waitFor(() => expect(ops.executionHandle(list)).toBeDefined())
     const fixed = ops.openLaunched(connection.id, 85)
     expect(ops.get(fixed)?.fixedExecutionId).toBe(85)
-    expect(ops.executionHandle(list)).toBeUndefined()
-    expect(f.ssisPlaces.run(key)).toBeUndefined()
+    expect(ops.executionHandle(list)).toBeDefined()
+    expect(f.ssisPlaces.run(key)?.model?.overview.id).toBe(82)
     f.documents.activate(list)
     await vi.waitFor(() => expect(ops.executionHandle(list)).toBeDefined())
     expect(ops.detailPlace(list)).toMatchObject({ executionId: 82, key, view: 'details' })

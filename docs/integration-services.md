@@ -20,12 +20,19 @@ when the list changes. In a narrow group, use **Choose another execution** to re
 or choose **Open** for the full page. **Open in tab** and **Open beside** keep an execution available while
 you continue working. When a run already has its own tab, **Focus run** returns there.
 
+Row selection waits 350 ms before loading a preview so stepping through the list skips intermediate reads.
+Each monitor keeps up to three recent preview models, including the selected run. Only completed runs
+are reused after selecting another row. Hidden run pages retain their last model. Live Data settings
+control when updates pause and resume. Switching tabs does not reload the full message log.
+
 A foreground start with monitoring enabled uses an untouched All Executions preview. If you have selected
 another run, adjusted the view or paused it, the new run opens in a separate tab. The status bar's **Watching**
 menu shows starts followed by this window, grouped by connection and workload. It tracks up to three active
 SSIS executions and three Agent jobs per connection. After a newer start takes a slot, the older link stays
-available for manual inspection. Dismiss removes the watch. Closing a view or dismissing a watch leaves the
-execution running.
+available for manual inspection. Choose the package name to open the exact execution or **Stop** to request
+that it stop. **Watching** and **Operations** both honor **Ask before Stop Operation** and share any
+pending stop request for that execution. Closing a view or choosing **Dismiss** leaves the execution running. Watches paused while
+the window is hidden resume when it returns. Reconnect to the same connection target to resume after a disconnect.
 
 ## Execute Package
 
@@ -112,7 +119,7 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
   a row goes to that run, and the grid's selected run is outlined in the chart. `ssis.packageRuns` reads it.
 - **A run** (Open on an operation, the package node's **Last Execution** — or **Current Live Execution** while the package is
-  running — a SQL Server Agent job's SSIS execution link, or clicking the status bar watcher pill): one screen, combining
+  running — a SQL Server Agent job's SSIS execution link, or opening the execution from **Watching** in the status bar): one screen, combining
   SSMS's Overview, All Messages, Execution Performance and live progress in one place. The header shows the status, started,
   duration (with the package's usual time), error and warning counts, caller and environment, with Older run and Newer run.
   While an execution is open (Created, Running, Pending or Stopping), the run page subscribes to `ssis.execution`

@@ -166,6 +166,24 @@ describe('Integration Services Operations documents', () => {
       expect(emptyDetail({ ...withText(base, field, 'Slow'), prefix: true })).toBe(operationsText.permissions)
     }
   })
+  it('coalesces keyboard steps at 300 ms and reads only the final row after settling', async () => {
+    const { operations: service, api } = operations()
+    const id = service.open('c1', 'executions')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    vi.useFakeTimers()
+    try {
+      for (const key of ['81', '82', '83', '84']) {
+        grid.snapshot(key)
+        service.choosePreview(id)
+        await vi.advanceTimersByTimeAsync(300)
+      }
+      expect(api.executionSsis).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(60)
+      expect(api.executionSsis).toHaveBeenCalledTimes(1)
+      expect(service.get(id)?.preview?.executionId).toBe(84)
+    } finally { vi.useRealTimers() }
+  })
   it('waits for a late key on the same revision, and cancels a preview still queued when closing', async () => {
     const { operations: service, panes } = operations()
     panes.set({ ...panes.getSnapshot(), editor: true })
@@ -182,7 +200,7 @@ describe('Integration Services Operations documents', () => {
     service.choosePreview(id)
     await new Promise(resolve => setTimeout(resolve, 20))
     service.closePreview(id)
-    await new Promise(resolve => setTimeout(resolve, 120))
+    await new Promise(resolve => setTimeout(resolve, 400))
     expect(service.get(id)?.preview).toBeUndefined()
   })
 

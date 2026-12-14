@@ -840,7 +840,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       else findInWindows(`.ssis-monitor:has([data-ssis-operations="${CSS.escape(id)}"]) .ssis-preview-picker`)?.focus()
     })
   })
-  const ssisWatched = new SsisWatchedService({ api, live, connections })
+  const ssisWatched = new SsisWatchedService({ api, live, connections, operations })
   const ssisExecute = new SsisExecutePackageService({
     api, documents, files, connections, targetIdOf, targets,
     foreground: id => {

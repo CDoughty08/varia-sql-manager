@@ -575,10 +575,14 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
     Cancel takes focus, so Enter recycles nothing. It is the `recycleAgentErrorLog` object action (target the Agent node, one
     exact-shape batch, `AgentSql.LintRecycle`), sysadmin only and not offered on Managed Instance; Agent stopped or Agent XPs off
     is `AGENT_STOPPED`. Afterwards the viewer reads the logs again and Object Explorer reloads the Error Logs folder.
-- **Status bar.** A job Start started from Job Activity Monitor is followed in the status bar ("Nightly: running step 1
-  of 3", then its outcome and start in server time) with Stop and Dismiss, and +N for more; at most `watchedJobs` per
-  connection are followed, and as many ended items are kept (the oldest goes). Each connection has one view of `agent.jobs.watched` and `agent.jobs.service` with
-  `whileHidden: 'statusOnly'`, so the job's end is seen while the window is hidden; a run counts only when its start is
+- **Status bar.** Open **Watching** for jobs and SSIS executions grouped by connection. Choose a job name to
+  view job activity in Job Activity Monitor. **Stop** is available when the latest sample shows the job
+  running with the same start time. Agent applies Stop to the current job. **Dismiss** removes the watch
+  and leaves the job running. Each connection follows up to three active jobs. When a newer start
+  takes a slot, the older job stays available as a link without live progress. The menu keeps up to 100 such
+  links per workload. Reconnecting to the same target restores watches and links. Each connection has one
+  view of `agent.jobs.watched` and `agent.jobs.service` with `whileHidden: 'statusOnly'`. Watches beyond
+  the hidden window’s status-only limit resume when the window returns. A run counts only when its start is
   later than the job's last run before the start (the list's, or the one a sample reads while the job runs) and not
   before the Start itself, dated in server time by the watched probe's clock (unless the job was seen running since, as
   Start is refused while a job runs). Agent

@@ -11,7 +11,8 @@ export function openAgentJobActivity(
   connectionId: string
 ): void {
   try {
-    if (workspace.active !== 'sql') workspace.switchTo('sql')
+    if (workspace.active !== 'sql' && !workspace.switchTo('sql')) throw new Error('Could not switch to SQL Workbench.')
+    if (workspace.active !== 'sql') throw new Error('SQL Workbench is unavailable.')
     jobActivity.open(connectionId)
   } catch (error) {
     reportError(error instanceof Error ? error.message : 'Job Activity Monitor could not open.')

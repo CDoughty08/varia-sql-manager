@@ -831,8 +831,8 @@ function Monitor({ state }: { readonly state: SsisOperationsState }) {
     onPointerDownCapture={() => operations.protect(id)}>
     <StopConfirm state={state} onAnswer={stop => operations.answerStop(id, stop, state.confirm)} />
     <StoppingBar stopping={state.stopping} canCancel={operationId => operations.canCancelStop(id, operationId)} onCancel={operationId => operations.cancelStop(id, operationId)} />
-    {preview && compact && <button type="button" className="ssis-tool ssis-preview-picker" disabled={!!state.confirm} aria-expanded={picker} onClick={() => setPicker(!picker)}>
-      {picker ? `Return to execution #${preview.executionId}` : 'Choose another execution'}
+    {compact && <button type="button" className="ssis-tool ssis-preview-picker" disabled={!preview || !!state.confirm} aria-expanded={picker} onClick={() => setPicker(!picker)}>
+      {!preview ? 'Select an execution to preview' : picker ? `Return to execution #${preview.executionId}` : 'Choose another execution'}
     </button>}
     <div className="ssis-monitor-body">
       <div className="ssis-monitor-list" inert={showingRun} onFocusCapture={() => focus(false)} onPointerDownCapture={() => focus(false)}>

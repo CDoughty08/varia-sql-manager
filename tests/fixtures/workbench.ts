@@ -578,7 +578,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   }
   const agentOverview = new AgentOverviewService({ documents, panes, live, connections, targetIdOf, fixes: overviewFixes, focus: focusAgentOverview })
   const ssisExplorer = new SsisExplorerStatusService({ connections, live, settings, events, visibility: { get: () => panes.getSnapshot().explorer, subscribe: panes.subscribe } })
-  const ssisWatched = new SsisWatchedService({ api, live, connections })
+  const ssisWatched = new SsisWatchedService({ api, live, connections, operations })
   const ssisExecute = new SsisExecutePackageService({
     api, documents, files, connections, targetIdOf, targets,
     notify: toast => { notifications.notify(toast) },

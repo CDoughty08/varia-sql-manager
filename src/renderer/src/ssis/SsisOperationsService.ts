@@ -293,8 +293,6 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly choices = new Map<string, number>()
   private readonly selectionTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly savedGrids = new Map<string, SsisRunState['grids']>()
-  private readonly hidden = new Set<string>()
-  private readonly stopVisibility: () => void
   private readonly stopSettings: () => void
   private readonly stopFollowing: () => void
   private readonly stopPlaces: () => void
@@ -332,7 +330,6 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const follow = () => { try { this.following() } catch (failure) { onUnexpectedError(failure) } }
     const stopDocuments = options.documents.subscribe(follow), stopConnections = options.connections.subscribe(follow)
     this.stopFollowing = () => { stopDocuments(); stopConnections() }
-    this.stopVisibility = documentOwner('', options.documents, options.panes, options.groups).subscribe(() => this.syncVisibility())
     this.stopPlaces = options.places.subscribe(() => {
       try {
         for (const id of Object.keys(this.getSnapshot().documents)) this.syncLiveExecution(id)
@@ -511,7 +508,6 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       return document.id
     } finally {
       this.opening.delete(key)
-      this.syncVisibility()
     }
   }
 
@@ -660,7 +656,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         if (target && String(target.executionId) === expected && this.choices.get(id) === serial && this.grids.get(id) === entry && this.get(id)?.preset === 'executions')
           this.preview(id, target.executionId)
       }).catch(onUnexpectedError)
-    }, 90))
+    }, 350))
   }
 
   preview(id: string, executionId: number, manual = true): void {
@@ -676,6 +672,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     while (cache.size > navigationLimits.places) {
       const oldest = cache.values().next().value!
       cache.delete(oldest.executionId)
+      this.options.places.keepOnly(new Set(), [oldest.key])
       this.execGridStates.delete(`${id}:${oldest.key}`)
       this.savedGrids.delete(oldest.key)
       this.pausedPlaces.delete(oldest.key)
@@ -683,7 +680,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.closeLiveExecution(id)
     const old = state.preview
     this.patch(id, { preview: place, missingPreview: false, liveExecution: undefined, failedStreamKey: undefined })
-    if (old) this.releaseRun(old.key)
+    // Keep a few recently visited final snapshots. A running, failed or pending read is never
+    // reused as a settled one. The longer navigation history retains only the user's grid state.
+    if (old) {
+      const read = this.options.places.run(old.key)
+      if (!read?.model || read.loading || read.error || read.gone || executionRunning(read.model.overview.status)) this.releaseRun(old.key)
+    }
+    for (const stale of [...cache.values()].slice(0, -navigationLimits.kept)) {
+      if (this.options.places.run(stale.key)) this.releaseRun(stale.key)
+    }
     this.show(id)
   }
 
@@ -732,30 +737,6 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const read = this.options.places.run(key)
     if (read) this.savedGrids.set(key, read.grids)
     this.options.places.keepOnly(new Set(), [key])
-  }
-
-  /** Hidden previews and fixed tabs release both RPCs and their result payloads. */
-  private visible(id: string): boolean {
-    return documentOwner(id, this.options.documents, this.options.panes, this.options.groups).visible()
-  }
-
-  private syncVisibility(): void {
-    // openCustom activates synchronously. Finish handing the read and paused state to its new owner first.
-    if (this.opening.size || this.disposed) return
-    for (const state of Object.values(this.getSnapshot().documents)) {
-      const { id } = state
-      const place = this.detailPlace(id)
-      if (place?.kind !== 'execution' || !this.options.documents.get(id)) continue
-      if (!this.visible(id)) {
-        if (this.hidden.has(id)) continue
-        this.hidden.add(id)
-        if (this.executionHandle(id)?.getSnapshot().pausedBy === 'user') this.pausedPlaces.add(place.key)
-        this.closeLiveExecution(id)
-        const overlay = state.liveExecution
-        this.patch(id, { liveExecution: overlay && { ...overlay, tasks: undefined, dataFlows: undefined, counts: undefined } })
-        this.releaseRun(place.key)
-      } else if (this.hidden.delete(id)) this.show(id)
-    }
   }
 
   openMonitor(connectionId: string): string {
@@ -885,8 +866,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const state = this.get(id), place = this.detailPlace(id)
     if (!state?.connectionId || !place || !this.live(id) || this.shadowed(id)) return
     if (place.kind === 'execution') {
-      if (!this.visible(id)) { this.hidden.add(id); return }
-      this.hidden.delete(id)
+      // LiveService owns the user's pause and dormancy settings through documentOwner.visible.
       this.options.places.showRun(place.key, state.connectionId, place.executionId, place.types, place.source, this.savedGrids.get(place.key))
       this.savedGrids.delete(place.key)
       this.syncLiveExecution(id)
@@ -972,7 +952,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
 
   private syncLiveExecution(id: string): void {
     const state = this.get(id), place = this.detailPlace(id)
-    if (!state?.connectionId || !place || place.kind !== 'execution' || !this.live(id) || this.shadowed(id) || this.hidden.has(id)) {
+    if (!state?.connectionId || !place || place.kind !== 'execution' || !this.live(id) || this.shadowed(id)) {
       this.closeLiveExecution(id)
       return
     }
@@ -1186,7 +1166,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         this.clearPendingLastRun(id)
         this.closeLiveExecution(id)
         const keys = state.trail.places.map(place => place.key)
-        if (state.preview) keys.push(state.preview.key)
+        for (const preview of this.previews.get(id)?.values() ?? []) keys.push(preview.key)
         for (const key of keys) this.savedGrids.delete(key)
         if (generation === undefined) this.generations.delete(id)
         else this.generations.set(id, generation)
@@ -1462,7 +1442,32 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private syncStops(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
       const stopping = this.stopsFor(state.id).map(([, request]) => request.operationId)
-      if (stopping.length !== state.stopping.length || stopping.some((value, index) => value !== state.stopping[index])) this.patch(state.id, { stopping })
+      const withdraw = state.confirm && stopping.includes(state.confirm.id)
+      if (withdraw || stopping.length !== state.stopping.length || stopping.some((value, index) => value !== state.stopping[index]))
+        this.patch(state.id, { stopping, ...withdraw ? { confirm: undefined } : {} })
+    }
+  }
+
+  /** Operations and the Watching chooser share one request per execution on the same authenticated target. */
+  stopPending(connectionId: string, generation: number | undefined, operationId: number): boolean {
+    const targetId = this.options.targetIdOf?.(connectionId)
+    for (const request of this.stopRequests.values()) {
+      if (request.operationId === operationId && (request.targetId !== undefined ? request.targetId === targetId
+        : request.connectionId === connectionId && request.generation === generation)) return true
+    }
+    return false
+  }
+
+  reserveStop(connectionId: string, generation: number | undefined, operationId: number, requestId: string): (() => boolean) | undefined {
+    if (this.disposed || generation === undefined || this.connectionGeneration(connectionId) !== generation
+      || this.stopRequests.has(requestId) || this.stopPending(connectionId, generation, operationId)) return
+    const targetId = this.options.targetIdOf?.(connectionId)
+    this.stopRequests.set(requestId, { connectionId, generation, targetId, operationId })
+    this.syncStops()
+    return () => {
+      if (!this.stopRequests.delete(requestId) || this.disposed) return false
+      this.syncStops()
+      return true
     }
   }
 
@@ -1484,16 +1489,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
 
   private async stop(id: string, operation: StopTarget): Promise<void> {
     const state = this.get(id)
-    if (!state || !this.sameStopTarget(id, operation) || this.stopsFor(id).some(([, request]) => request.operationId === operation.id)) return
+    if (!state || !this.sameStopTarget(id, operation)) return
     const { connectionId, generation, expectedExecution } = operation
     const targetId = this.options.targetIdOf?.(connectionId)
     const requestId = this.newId()
-    this.stopRequests.set(requestId, { connectionId, generation, targetId, operationId: operation.id })
-    this.syncStops()
+    const release = this.reserveStop(connectionId, generation, operation.id, requestId)
+    if (!release) return
     this.patch(id, { notice: undefined })
     if (this.disposed || !this.sameStopTarget(id, operation, true) || targetId !== this.options.targetIdOf?.(connectionId)) {
-      this.stopRequests.delete(requestId)
-      this.syncStops()
+      release()
       return
     }
     let result: ApiResult<SsisExecuteResult>
@@ -1505,8 +1509,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     } catch (failure) {
       result = { ok: false, error: failure instanceof Error ? failure.message : String(failure), code: 'BACKEND_ERROR' }
     }
-    if (!this.stopRequests.delete(requestId) || this.disposed) return
-    this.syncStops()
+    if (!release()) return
     const notice = stopNotice(operation, result)
     const now = this.get(id)
     if (!now || now.connectionId !== connectionId || this.actionPlace(id)?.key !== operation.placeKey || !this.live(id)
@@ -1573,7 +1576,6 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const keys = this.get(id)?.trail.places.map(place => place.key) ?? []
     for (const place of this.previews.get(id)?.values() ?? []) keys.push(place.key)
     for (const key of keys) this.savedGrids.delete(key)
-    this.hidden.delete(id)
     this.previews.delete(id)
     this.choices.delete(id)
     this.intent.delete(id)
@@ -1616,7 +1618,6 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.registration.dispose()
     this.runRegistration.dispose()
     this.stopSettings()
-    this.stopVisibility()
     this.stopFollowing()
     this.stopPlaces()
     this.clearListeners()
