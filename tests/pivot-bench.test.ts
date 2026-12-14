@@ -1,19 +1,63 @@
+// @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
-import { expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+// @ts-expect-error Playwright evaluates this plain JavaScript callback in the page.
+import { watchPivotBuild } from '../scripts/fixtures/pivot-bench.mjs'
 
 const bench = readFileSync('scripts/pivot-bench.mjs', 'utf8')
 
-// With two Tables, the Pivot sits between them. Rebuilding leaves the old cells readable
-// in the same slot until the backend supplies a different stored result.
-it('times the first drawn cell of the new Pivot in the active query', () => {
-  const watcher = bench.slice(bench.indexOf('const arm ='), bench.indexOf('async function builds('))
-  expect(watcher).toContain('pivotPanel(page).evaluate(')
-  expect(watcher).toContain("resultGridSelector('Result 1', 'pivot')")
-  expect(watcher).toContain('panel.closest(pane)')
-  expect(watcher).toMatch(/previous = output\.querySelector\(pivot\)\?\.dataset\.resultId[\s\S]*?root\.dataset\.resultId !== previous/)
-  expect(watcher).toMatch(/if \(!fresh[^\n]+return[\s\S]*?marks\.mounted = elapsed[\s\S]*?node\.matches\(loading\)[\s\S]*?marks\.drawn = elapsed/)
-  expect(watcher).toMatch(/marks\.answered !== undefined && marks\.drawn !== undefined[\s\S]*?marks\.painted =/)
-  expect(watcher).not.toContain('document.querySelectorAll')
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  Reflect.deleteProperty(window, '__pivotBench')
+  document.body.replaceChildren()
+})
+
+it('times only a drawn cell of the new Pivot in the active query', async () => {
+  expect(bench).toContain('pivotPanel(page).evaluate(watchPivotBuild,')
+  expect(bench).toContain("resultGridSelector('Result 1', 'pivot')")
+  vi.useFakeTimers()
+  vi.stubGlobal('PerformanceObserver', class {
+    observe() {}
+    takeRecords() { return [] }
+    disconnect() {}
+  })
+  // Two queries have a Pivot. Rebuilding in the second leaves its old cells readable in the same slot.
+  document.body.innerHTML = `<section><article data-result-id="other"><span>12</span></article></section>
+    <section><button>Build</button><article data-result-id="old" data-result-entry="slot"><span>19</span></article></section>`
+  const panel = document.querySelector('button')!
+  const grid = panel.nextElementSibling as HTMLElement
+  const cell = grid.querySelector('span')!
+  cell.checkVisibility = () => !cell.hidden
+  watchPivotBuild(panel, { pane: 'section', pivot: 'article', stackPart: 'main', cell: 'span', loading: '[data-loading]' })
+  const result = (window as typeof window & { __pivotBench: Promise<unknown> }).__pivotBench
+  const current = () => Promise.race([result, 'pending'])
+  const click = new MouseEvent('click')
+  panel.dispatchEvent(click)
+  // A stale grid could already have painted in these frames.
+  const frames = (count: number) => { for (let i = 0; i < count; i++) vi.advanceTimersToNextFrame() }
+  frames(3)
+  expect(await current()).toBe('pending')
+  delete grid.dataset.resultId
+  frames(3)
+  expect(await current()).toBe('pending')
+  grid.dataset.resultId = 'new'
+  cell.dataset.loading = 'true'
+  frames(1)
+  const mounted = performance.now() - click.timeStamp
+  delete cell.dataset.loading
+  cell.hidden = true
+  frames(3)
+  expect(await current()).toBe('pending')
+  cell.hidden = false
+  frames(1)
+  const drawn = performance.now() - click.timeStamp
+  frames(1)
+  expect(await current()).toBe('pending')
+  frames(1)
+  expect(await current()).toMatchObject({
+    resultId: 'new', slot: 'slot', answered: mounted, mounted, drawn, painted: performance.now() - click.timeStamp
+  })
 })
 
 it('keeps 40 same-slot builds separate from the 42-result panel workload', () => {

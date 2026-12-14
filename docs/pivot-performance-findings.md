@@ -26,8 +26,8 @@ print no user data, SQL text or values.
   - The default is 20,463 rows per Table and seven builds. The `narrow200000`, `narrow1000000` and
     `narrow5000000` cases use their fixed row counts. `--only repeat` times 40 builds that reuse one Pivot slot.
     `--only stack` builds one Pivot among 41 Tables. `--only panel` runs the same stack and then times 40 draft changes.
-  - The panel response, grid mount and first cell with data are timed from the click. Two further frames
-    give an estimate of paint time. The report also shows the longest frame gap. Renderer long tasks and
+  - The panel response, grid mount and first visible cell with data are timed from the click. The cell
+    must belong to a new result ID. Two further frames give an estimate of paint time. The report also shows the longest frame gap. Renderer long tasks and
     main-thread task time cover a slightly wider interval that starts before the driver clicks.
     The median and maximum include the first build, which is also recorded separately.
     Find the report in `artifacts/bench/pivot-e2e.json`, or `pivot-e2e-<name>.json` there with `--only`.
@@ -156,20 +156,33 @@ builds at once); the five-million-row rows are three runs.
 
 ## End to end
 
-`scripts/pivot-bench.mjs` on 2026-11-11 (Electron 44, SQL Server 2025, before the sort-key changes above, so the backend
-share is now smaller). One result of an `int` column of 40 values and NULL, Count by the column, click to painted:
+Measured on 2026-12-13 with `node scripts/pivot-bench.mjs` on Windows x64, Intel Core Ultra 9 285K
+(24 logical processors), Electron 45.3.2 and local SQL Server 2025. The table reports
+click-to-paint estimates from `artifacts/bench/pivot-e2e.json`. Each timed build must draw a visible cell
+with data under a **new result ID**. The script then waits two more frames. Query execution and setup
+are outside the interval.
 
-| Rows | Painted |
-| ---: | ---: |
-| 20,463 | 112 ms |
-| 200,000 | 113 ms |
-| 1,000,000 | 246 ms |
-| 5,000,000 | 1.21 s |
+| Workload | Rows per Table | Builds | Median | Slowest |
+| --- | ---: | ---: | ---: | ---: |
+| Two Tables | 20,463 | 7 | 80 ms | 147 ms |
+| One Table | 20,463 | 7 | 80 ms | 113 ms |
+| Up to 20,000 status values | 20,463 | 7 | 80 ms | 113 ms |
+| Seven columns | 20,463 | 7 | 96 ms | 130 ms |
+| Group across columns | 20,463 | 7 | 80 ms | 131 ms |
+| Column Profile open | 20,463 | 7 | 80 ms | 113 ms |
+| Row size shown | 20,463 | 7 | 80 ms | 112 ms |
+| Active search | 20,463 | 7 | 80 ms | 113 ms |
+| Same Pivot slot | 20,463 | 40 | 80 ms | 113 ms |
+| 41 Tables and one Pivot | 20,463 | 7 | 80 ms | 113 ms |
+| One Table | 200,000 | 7 | 80 ms | 131 ms |
+| One Table | 1,000,000 | 7 | 97 ms | 130 ms |
+| One Table | 5,000,000 | 7 | 297 ms | 330 ms |
 
-The renderer's share is 80 to 100 ms (three or four frames) in every row and does not grow with the source, the pivot
-or the number of results in the stack. At 20,463 rows the click-to-paint time was 110 to 180 ms in every UI state tried
-(two results, about 17,000 row groups, 252 columns, Column Profile open, Row size shown, 42 results in the stack), with
-no long task and a longest frame of 17 ms.
+The 40 builds in the same slot had a median of 80 ms for the first five and 80 ms for the last five.
+That case replaces the prior Pivot on every rebuild. The separate stack case starts with 41 Tables
+and adds one Pivot. With 42 results in the stack, 40 draft changes averaged
+10.9 ms of renderer task time per change. The longest frame gap during those edits was
+16.9 ms.
 
 ## Not measured
 
@@ -177,4 +190,3 @@ no long task and a longest frame of 17 ms.
 - Budgets between 2 and 16 GiB, and sources past 100 million rows.
 - Source closure and backend loss in the middle of a build (`PivotChecks` covers the released-source and closed-view
   answers).
-- End-to-end figures since the sort-key changes.

@@ -155,9 +155,10 @@ to column commands in Tools > Options > Environment > Shortcuts.
   XML cell in one query can open Cell Preview in other query windows too. Each panel follows its own query and
   result. Closing a panel closes it everywhere.
 - **Narrow grids.** When the open panels would leave less than 160 px for the grid even at their minimum
-  widths, Column Profile, Cell Preview and Pivot fold into buttons on the right. Choose a button to open one
-  panel over the grid. Press **Escape** to return to its button. Widening the group brings the panels back
-  beside the grid. Folding keeps your saved widths.
+  widths, Column Profile, Cell Preview and Pivot fold into buttons on the right. With Results visible, use the
+  toolbar, menu or command palette to open a panel over that query’s grid. Use the buttons to switch panels.
+  Column Profile stays open when you select another column in the grid. Press **Escape** in the panel to
+  return to its button. Widening the group brings the panels back beside the grid at their saved widths.
 - **Profile** (results toolbar, or **Column Profile** on the grid menu) opens a panel with each column's NULLs, distinct
   values (exact up to 16,384, then estimated; equal under the column's collation), lowest and highest values, lengths in
   characters and bytes, and a histogram, computed in the backend over the rows the grid shows. A re-sort of a loaded

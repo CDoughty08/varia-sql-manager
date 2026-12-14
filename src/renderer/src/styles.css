@@ -4585,7 +4585,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .index-status button.index-status-text { border-color: transparent; padding: 0; cursor: pointer; }
 .index-status button.index-status-text:hover { text-decoration: underline; }
 /* The pivot panel (PivotPanel): the column profile's frame, with its draft's fields stacked. */
-.results-main > .pivot-panel { flex: 0 0 280px; }
 .pivot-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 8px; }
 .pivot-field { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; color: var(--varia-descriptionForeground); }
 .pivot-panel select { min-width: 0; height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); }

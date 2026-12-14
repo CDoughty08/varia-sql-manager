@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { windows } from '../core/windows'
 import Icon from '../Icon'
+import type { PanelRequest } from './ResultsService'
 import { cellPreviewRequests } from './cell-preview'
 
 const panels = [
@@ -28,12 +29,16 @@ function restorePanelFocus(node: HTMLElement | null) {
 
 /** One local overlay per narrow Results view. Folding unmounts the panel, releasing its reads
  * and editor. Preferences, the Pivot draft and any pinned cell belong to longer-lived services. */
-export default function FoldedPanels({ tabId, ...content }: { tabId: string } & Record<Panel, ReactElement | null>) {
+export default function FoldedPanels({ tabId, request, ...content }: { tabId: string; request?: PanelRequest } & Record<Panel, ReactElement | null>) {
   const [selected, select] = useState<Panel>()
   const rail = useRef<HTMLDivElement>(null)
   const id = useId()
   const current = panels.find(panel => panel.id === selected && content[panel.id])
   const preview = !!content.preview
+
+  useLayoutEffect(() => {
+    if (request) select(request.panel)
+  }, [request])
 
   // Observe without consuming. The preview itself takes the buffered target when it mounts.
   useLayoutEffect(() => {
@@ -53,6 +58,8 @@ export default function FoldedPanels({ tabId, ...content }: { tabId: string } & 
     const outside = (event: Event) => {
       const owner = rail.current
       if (!owner || event.composedPath().includes(owner)) return
+      // Grid interaction chooses the column being profiled. Keep the dialog up for both pointer and focus.
+      if (current.id === 'profile' && host?.contains((event.target as Element | null)?.closest?.('[data-result-grid]') ?? null)) return
       // Our context menu is portaled to the document. Keep its target mounted for Escape.
       if (owner.querySelector('[data-menu-target]') && (event.target as Element | null)?.closest?.('.menu-layer')) return
       close()

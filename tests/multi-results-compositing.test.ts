@@ -359,7 +359,9 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     expect(resolveMoreTabIndex(host.querySelector('.results-toolbar')!, 0)).toBe(0)
     expect(moreBtn.tabIndex).toBe(0)
 
-    // OutputPane guards ColumnProfilePanel on Summary and renders pure-DDL multi-server Summary.
+    // Make a regressed panel visible rather than letting a zero-width test DOM fold it away.
+    const widthSpy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800)
+    cleanups.add(() => widthSpy.mockRestore())
     await act(async () => { await f.settings.choose('queryResults.grid.columnProfile', true) })
     const emptyRetained = { entries: [] }
     const emptyQueryPlans = {}
@@ -379,6 +381,7 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     }))
     expect(paneHost.querySelector('[data-multi-summary]')).not.toBeNull()
     expect(paneHost.querySelector('.column-profile')).toBeNull()
+    expect(paneHost.querySelector('.results-folded')).toBeNull()
   })
 })
 

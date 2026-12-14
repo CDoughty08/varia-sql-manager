@@ -8,6 +8,7 @@ import { selectedColumns } from '../grid/selection'
 import { filterHiddenColumns } from '../grid/column-layout'
 import Icon from '../Icon'
 import { ResultError, type OperationProgressListener, type ResultHandle, type ResultSnapshot, type ResultView } from './ResultClient'
+import { isRemoteView } from './remote-views'
 import { entryOf, entryTitle, filtersIdentity, setKey, type EntryKey, type ResultSetEntry, type TabResults } from './ResultsService'
 import { chunked, columnChangeCounts, columnChangeShares, columnChangeText, histogramCaptions, histogramHeights, profileLines, profileList, profileStrip, rowSizeText, type ColumnChangeCounts } from './profile-format'
 import { measureCards, playCardMoves, revealCard, type CardPlace } from './profile-motion'
@@ -23,11 +24,13 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 interface Profiled { readonly profile: ColumnProfile; readonly rows: number }
 
 interface Profiles {
-  /** The result the figures are of (its own handle, never a view's) and the rows they describe there (`profiledRows`). */
+  /** The stored result the figures are of and the rows they describe there (`profiledRows`). */
   readonly base: ResultHandle
   readonly of: ProfiledRows
   readonly rows?: number
   readonly complete?: boolean
+  /** Every chunk covered the same completed result. `complete` alone describes the latest chunk. */
+  readonly reusable?: boolean
   readonly rowBytes?: ProfileLengths
   /** Each column's figures with the rows they were computed over: requests of 32 columns each see the rows sealed when
    *  they ran, so a set still loading gives each chunk its own count. */
@@ -226,8 +229,9 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     const keys = diffKeyFlags(compared.match, entry.descriptor.columns.slice(0, visibleColumnCount(entry.descriptor)).map(column => column.name))
     return keys.map((isKey, column) => ({ isKey, changes: columnChangeCounts(compared, column) }))
   }, [compared, entry])
-  const base = entry?.handle
   const view = entry ? results.sortOf(tabId, entry.key)?.view : undefined
+  // A remote view is a new query result, even when it represents the same sort and filters.
+  const base = isRemoteView(view) ? view : entry?.handle
   const handle = view ?? base
   const snapshot = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noSnapshot)
   const [profiles, setProfiles] = useState<Profiles | undefined>(undefined)
@@ -261,10 +265,20 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     // An interrupted refresh still carries earlier cards. Only a finished request can satisfy a later reveal.
     if (!enabled || !base || !handle || !held || key === undefined) return
     const wanted = columnKey ? columnKey.split(',').map(Number) : []
+    const hasAll = (columns: Profiles['columns']) => columns.size === wanted.length && wanted.every(col => columns.has(col))
+    const completeSource = snapshot.state === 'complete' && (!view || view.complete)
     const existing = latest.current
     if (existing && existing.base === base && existing.of.filters === filters && existing.of.settled === settled && !existing.loading) {
       if (existing.cancelled || existing.failed === handle) return
-      if (!existing.error && existing.columns.size === wanted.length && wanted.every(col => existing.columns.has(col))) return
+      // Streaming cards may show different row counts until the result finishes.
+      const valid = !completeSource || existing.reusable && existing.rows === snapshot.rowsAvailable
+      if (valid && !existing.error && hasAll(existing.columns)) return
+    }
+    const state = results.viewState(tabId)
+    const cached = state.lastProfile?.get(base)
+    if (completeSource && cached && cached.of.filters === filters && cached.of.settled === settled && cached.rows === snapshot.rowsAvailable && hasAll(cached.columns)) {
+      setProfiles({ ...cached, base, complete: true, reusable: true, loading: false })
+      return
     }
     const abort = new AbortController()
     const of: ProfiledRows = { filters, settled }
@@ -284,6 +298,8 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
       setProfiles({ ...current, loading: false, cancelled: true })
     } })
     const parts = wanted.length ? chunked(wanted, wire.profile.maxColumns) : [[]]
+    // Never promote carried cards or a partially loaded result to a completed scan on remount.
+    let reusable = completeSource
     void (async () => {
       try {
         for (const [at, part] of parts.entries()) {
@@ -303,12 +319,15 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
             result = await reader.profile(part, abort.signal, onProgress)
           }
           if (abort.signal.aborted) return
+          reusable &&= result.complete && result.rows === snapshot.rowsAvailable
+            && part.every(index => result.columns.some(column => column.column === index))
           const merged = new Map(current.columns)
           for (const column of result.columns) merged.set(column.column, { profile: column, rows: result.rows })
           current = { base, of, rows: result.rows, complete: result.complete, rowBytes: result.rowBytes, columns: merged, loading: true }
           setProfiles(current)
         }
-        setProfiles({ ...current, loading: false })
+        if (reusable) state.lastProfile = new WeakMap([[base, { of, rows: snapshot.rowsAvailable, rowBytes: current.rowBytes, columns: current.columns }]])
+        setProfiles({ ...current, reusable, loading: false })
         outcome = 'done'
       } catch (error) {
         if (abort.signal.aborted) return
