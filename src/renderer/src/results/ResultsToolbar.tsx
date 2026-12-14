@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { CommandId } from '../../../shared/commands/catalog'
 import type { ViewSortMode } from '../../../shared/contracts'
 import { focusOutput } from '../contributions/output-focus'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useCommandEnabled } from '../core/useCommand'
 import { observeResize, windows } from '../core/windows'
 import { useMenuTarget } from '../menus/useMenuTarget'
@@ -234,7 +234,7 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
           availTight = availableWidth(head, element, view, headDisplay)
           tightGain = Math.max(0, availTight - availNormal)
           const need2 = element.scrollWidth
-          const need3 = Math.max(0, need2 - widthWithGap(element, view, '.results-transpose, .results-compare, .results-columns'))
+          const need3 = Math.max(0, need2 - widthWithGap(element, view, '.results-transpose, .results-compare, .results-pin-baseline, .results-columns'))
           const need4 = Math.max(0, need3 - widthWithGap(element, view, '.results-sort'))
           const need5 = Math.max(0, need4 - widthWithGap(element, view, '.results-space'))
           tightNeeds = [need2, need3, need4, need5]
@@ -557,7 +557,10 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const canTranspose = useCommandEnabled('output.transpose', toolArgs)
   const pivotOpen = !!useServiceSnapshot(pivot).tabs[tabId]?.open
   const canCompare = useCommandEnabled('output.compare', toolArgs)
-  const compareOpen = !!useServiceSnapshot(compare).pickers[tabId]
+  const canPinBaseline = useCommandEnabled('output.pinBaseline', toolArgs)
+  const compareOpen = useServiceSelector(compare, state => !!state.pickers[tabId])
+  const pinOpen = useServiceSelector(compare, state => state.pinPicker?.tabId === tabId)
+  const pinnedCount = useServiceSelector(compare, state => state.baselines.length)
   // The grid the toolbar's commands act on (the one that last had the focus), while it is drawn transposed: the button is
   // pressed, and Headers beside it names the column that heads the drawn columns.
   const turned = useServiceSnapshot(results.turned)[tabId]
@@ -571,6 +574,7 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   // Grid-only controls disable while Summary is active (or on pure-DDL/DML runs with 0 result sets).
   const gridDisabled = !tab || tab.sets.length === 0 || (tabs && isSummaryActive(tab))
   const activeEntry = !gridDisabled ? selectedEntry(tab) : undefined
+  const activeRemote = activeEntry?.handle.getSnapshot().residence === 'remote'
   const activeTotalCols = activeEntry ? visibleColumnCount(activeEntry.descriptor) : 0
   const activeColLayout = activeEntry ? results.columnLayout(tabId, activeEntry.key) : undefined
   const columnsDisabled = gridDisabled || !!turned || !activeEntry || activeTotalCols === 0
@@ -645,7 +649,7 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     event.preventDefault()
     items[next].focus()
   }
-  const fold = useToolbarFold(`${whitespace}|${sortText}|${turned ? headers : ''}|${columnsBadge}`)
+  const fold = useToolbarFold(`${whitespace}|${sortText}|${turned ? headers : ''}|${columnsBadge}|${pinnedCount}`)
   return <div ref={fold} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown}>
     <ResultsSearchBox tabId={tabId} disabled={gridDisabled} />
     <ToolbarChoiceMenu tabId={tabId} label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled}
@@ -680,8 +684,15 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
         <Icon name="search-columns" />{columnsBadge && <span>{columnsBadge}</span>}
       </button>
       <button type="button" className="results-icon-toggle results-compare" aria-label="Compare" aria-haspopup="dialog" aria-expanded={compareOpen} tabIndex={-1} disabled={!compareOpen && !canCompare}
-        title="Compare: compare the focused grid's result with another result of this run"
+        title={activeRemote ? 'Compare: Load result into memory first (windowed BigQuery result)' : "Compare: compare the focused grid's result with another result, a pinned baseline, or an open result in another tab"}
         onClick={event => { if (compareOpen) compare.close(tabId); else void commands.execute('output.compare', { ...toolArgs, anchor: event.currentTarget }, 'toolbar') }}><Icon name="git-compare" /></button>
+      <button type="button" className="results-choice-trigger results-pin-baseline" data-active={pinnedCount > 0 ? 'true' : undefined}
+        aria-label={pinnedCount > 0 ? `Pin as Baseline (${pinnedCount} pinned)` : 'Pin as Baseline'} aria-haspopup="dialog" aria-expanded={pinOpen}
+        tabIndex={-1} disabled={!pinOpen && !canPinBaseline}
+        title={activeRemote ? 'Pin as Baseline: Load result into memory first (windowed BigQuery result)' : `Pin as Baseline…: keep an immutable snapshot for cross-tab comparison${pinnedCount > 0 ? ` (${pinnedCount} pinned)` : ''}`}
+        onClick={event => { if (pinOpen) compare.closePinPicker(); else void commands.execute('output.pinBaseline', { ...toolArgs, anchor: event.currentTarget }, 'toolbar') }}>
+        <Icon name="pin" />{pinnedCount > 0 && <span>{pinnedCount}</span>}
+      </button>
       <button type="button" className="results-icon-toggle results-transpose" aria-label="Transposed" aria-pressed={!!turned} tabIndex={-1} disabled={gridDisabled || !canTranspose}
         title={gridDisabled ? 'Transposed: unavailable on Summary' : "Transposed: draw the focused grid's columns as rows and its rows as columns. Nothing is copied; the grid follows its sort and filters"}
         onClick={() => void commands.execute('output.transpose', toolArgs, 'toolbar')}><Icon name="transpose" /></button>

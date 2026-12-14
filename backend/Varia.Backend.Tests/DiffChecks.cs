@@ -41,13 +41,14 @@ internal static partial class DiffChecks
         IndexChecks(check);
         LayoutChecks(check);
         AllowanceChecks(check);
+        BaselineChecks(check);
     }
 
-    private static ResultSetBuffer Fill(ResultStore store, QueryBudget budget, int index, string?[][] rows, ResultColumn[]? columns = null, string kind = "rows")
+    private static ResultSetBuffer Fill(ResultStore store, QueryBudget budget, int index, string?[][] rows, ResultColumn[]? columns = null, string kind = "rows", int batchNumber = 1, int iteration = 1)
     {
         columns ??= Columns;
         var wires = columns.Select(column => column.Wire == "binary" ? WireKind.Binary : WireKind.Text).ToArray();
-        var set = store.Open(budget, index, 1, 1, kind, columns, wires) ?? throw new InvalidOperationException("The result set was not kept.");
+        var set = store.Open(budget, index, batchNumber, iteration, kind, columns, wires) ?? throw new InvalidOperationException("The result set was not kept.");
         foreach (var row in rows)
         {
             set.CountRow();
@@ -560,7 +561,10 @@ internal static partial class DiffChecks
         };
         check(string.Join(",", codes) == "INVALID_PARAMS,INVALID_PARAMS,RESULT_NOT_FOUND,RESULT_OPEN,INVALID_PARAMS,INVALID_PARAMS",
             "results.diff checks its results: two different, complete, comparable results of one query: " + string.Join(",", codes));
-        check(Code("results.diff", new { left = left.ResultId, right = other.ResultId }) == "INVALID_PARAMS", "results of different queries are not compared");
+        var cross = Call<ResultsDiffResult>("results.diff", new { left = left.ResultId, right = other.ResultId, owner = other.ResultId });
+        check(cross.Descriptor.Kind == "diff" && ReferenceEquals(store.Find(cross.Descriptor.ResultId)?.Budget, other.Budget),
+            "results of different queries can be compared and charge the explicit owner's query budget");
+        store.Release(cross.Descriptor.ResultId);
         // Tables only (grouped results PR 16): a pivot, a plan set or a comparison of the same query is refused either way
         // round, before anything is compared, with the sentence that says so.
         var pivot = Fill(store, left.Budget, 7, [["1", "a", "1"]], kind: "pivot");

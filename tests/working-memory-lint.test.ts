@@ -53,7 +53,7 @@ const handoffs: Record<string, RegExp[]> = {
   ProfileAsync: [/\bnew ColumnProfiler\.Charges\(steps\.TryReserve\)/, /\bColumnProfiler\.Profile\([^;]*\bcharges\b/],
   SelectionStatsAsync: [/\bSelectionStats\.Compute\([^;]*\bsteps\.TryReserve\b/],
   DistinctAsync: [/\bViewSorter\.DistinctValues\([^;]*\bkeyMemory\)/],
-  DiffWritten: [/\bResultDiffer\.Compare\([^;]*\bcells\.TryReserve\b/, /\bnew DiffIndex\.Builder\([^;]*\bstore\.TryReserveWork\(left\.Budget, bytes\)\)/],
+  DiffWritten: [/\bResultDiffer\.Compare\([^;]*\bcells\.TryReserve\b/, /\bnew DiffIndex\.Builder\([^;]*\bstore\.TryReserveWork\(targetBudget, bytes\)\)/],
   PivotAsync: [/\bResultPivoter\.Build\([^;]*\bfigures\.TryReserve, keyMemory\)/]
 }
 
@@ -95,7 +95,7 @@ it('lists every method that reserves working memory, so a new one is added to th
   expect(counts(body('DiffWritten').replace(/\bstore\.TryReserveWork\(/, 'store.Return('))).not.toEqual(expected.DiffWritten)
   expect(counts(body('DiffWritten').replace(/cells\.TryReserve\b/, '_ => true'))).not.toEqual(expected.DiffWritten)
   // Commented or compiled out, it is gone too.
-  expect(counts(strip(body('DiffWritten').replace('!store.TryReserveWork(left.Budget, working)', 'false /* !store.TryReserveWork(left.Budget, working) */')))).not.toEqual(expected.DiffWritten)
+  expect(counts(strip(body('DiffWritten').replace('!store.TryReserveWork(targetBudget, working)', 'false /* !store.TryReserveWork(targetBudget, working) */')))).not.toEqual(expected.DiffWritten)
   expect(counts(strip(body('PivotAsync').replace(/^.*figures\.TryReserve, keyMemory.*$/m, line => `#if false\n${line}\n#endif`)))).not.toEqual(expected.PivotAsync)
 })
 

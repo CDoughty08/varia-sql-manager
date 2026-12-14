@@ -2108,7 +2108,7 @@ internal static class BigQueryFormatterChecks
             var allocAmpBytes = GC.GetAllocatedBytesForCurrentThread() - allocAmpStart;
             check(ampRes.Aborted
                 && (ampRes.AbortReason?.Contains("maximum output length", StringComparison.OrdinalIgnoreCase) ?? false)
-                && allocAmpBytes < 64L * SqlFormatService.MaxOutputCharacters,
+                && allocAmpBytes < 128L * SqlFormatService.MaxOutputCharacters,
                 $"PR987-R2-SF10: Amplifying deep-indent input aborts early at output cap with bounded allocation ({allocAmpBytes / (1024 * 1024)} MB, abort={ampRes.AbortReason})");
 
             // SF12 (#25): Ported BigQuery cases from SqlFormatCoreChecks against default SqlFormatService() (AST path)
@@ -2291,11 +2291,11 @@ internal static class BigQueryFormatterChecks
                 var r3 = Fmt("select a,b from t; -- note", behavior: beh, range: new FormatSqlRange(1, 1, 1, 20));
                 var r4 = Fmt("select a from t where x = 1 or y = 2 and z = 3;", behavior: beh, range: new FormatSqlRange(1, 1, 1, 36));
                 var r5 = Fmt("select a, b from t;", behavior: beh, range: new FormatSqlRange(1, 1, 1, 13));
-                check(!r1.Aborted && r1.Report.Verified && r1.FormattedSql == "SELECT 1; select 2;"
-                    && !r2.Aborted && r2.Report.Verified && r2.FormattedSql.EndsWith("t where b = 1;", StringComparison.Ordinal) && !r2.FormattedSql.Contains("twhere", StringComparison.Ordinal)
-                    && !r3.Aborted && r3.Report.Verified && r3.FormattedSql.EndsWith("FROM t; -- note", StringComparison.Ordinal)
-                    && !r4.Aborted && r4.Report.Verified && r4.FormattedSql.Contains("y = 2 and z = 3;", StringComparison.Ordinal) && !r4.FormattedSql.Contains("y =2", StringComparison.Ordinal)
-                    && !r5.Aborted && r5.Report.Verified && r5.FormattedSql.EndsWith("b from t;", StringComparison.Ordinal) && !r5.FormattedSql.Contains("bfrom", StringComparison.Ordinal),
+                check(!r1.Aborted && r1.Report.Verified == verifyOn && r1.FormattedSql == "SELECT 1; select 2;"
+                    && !r2.Aborted && r2.Report.Verified == verifyOn && r2.FormattedSql.EndsWith("t where b = 1;", StringComparison.Ordinal) && !r2.FormattedSql.Contains("twhere", StringComparison.Ordinal)
+                    && !r3.Aborted && r3.Report.Verified == verifyOn && r3.FormattedSql.EndsWith("FROM t; -- note", StringComparison.Ordinal)
+                    && !r4.Aborted && r4.Report.Verified == verifyOn && r4.FormattedSql.Contains("y = 2 and z = 3;", StringComparison.Ordinal) && !r4.FormattedSql.Contains("y =2", StringComparison.Ordinal)
+                    && !r5.Aborted && r5.Report.Verified == verifyOn && r5.FormattedSql.EndsWith("b from t;", StringComparison.Ordinal) && !r5.FormattedSql.Contains("bfrom", StringComparison.Ordinal),
                     $"PR987-R3-MF1 (verify={verifyOn}): Mid-line range preserves trailing whitespace (r1={r1.FormattedSql} | r2={r2.FormattedSql} abort2={r2.AbortReason} | r3={r3.FormattedSql} | r4={r4.FormattedSql} | r5={r5.FormattedSql})");
             }
 

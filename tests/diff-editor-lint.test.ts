@@ -1,0 +1,24 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+
+it('attaches Monaco diff editors only through ownDiffEditor', () => {
+  const offenders: string[] = []
+  const creators: string[] = []
+  for (const file of readdirSync('src', { recursive: true, encoding: 'utf8' })) {
+    if (!/\.[cm]?[jt]sx?$/.test(file)) continue
+    const source = readFileSync(join('src', file), 'utf8')
+    if (/\bsetModel\s*(?:\?\.)?\s*\(\s*\{\s*(?:original|modified)\b/.test(source)) {
+      offenders.push(file + ' attaches raw diff models')
+    }
+    const created = source.match(/\bcreateDiffEditor\s*(?:\?\.)?\s*\(/g)?.length ?? 0
+    if (!created) continue
+    creators.push(file.replace(/\\/g, '/'))
+    const importsOwner = /\bimport\s*\{[^}]*\bownDiffEditor\b[^}]*\}\s*from\s*['"][^'"]*\/own-diff-editor['"]/.test(source)
+    if (!importsOwner || (source.match(/\bownDiffEditor\s*\(/g)?.length ?? 0) < created) {
+      offenders.push(file + ' creates a diff editor without ownDiffEditor')
+    }
+  }
+  expect(creators).toContain('renderer/src/diff/ObjectDiffDocument.tsx')
+  expect(offenders).toEqual([])
+})

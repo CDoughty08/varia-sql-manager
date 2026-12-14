@@ -263,7 +263,7 @@ noted where it matters.
 | `language.hydrate` | invoke | unary | metadata | 15 s, BigQuery only. Free on-demand REST `tables.get` / `routines.get` schema hydration for referenced BigQuery objects: `{ connectionId, targets: { project ≤ 128, dataset ≤ 1,024, name ≤ 1,024, kind?: 'table' \| 'routine', allowExternal? }[1..8] }`. Answers `{ outcomes: { project, dataset, name, status: 'hydrated' \| 'cached' \| 'notFound' \| 'forbidden' \| 'external' \| 'budget' \| 'throttled' \| 'error', code? }[] }`. Rate-limited per principal and sliding window, cached into `DatabaseIndex` under the shared memory budget, with a short negative cache for 404/403; never runs billed queries |
 | `language.classifySafety` | invoke | unary | lookup | 5 s, BigQuery and SQL Server. Slotless `lookup` lane (`maxScriptCharacters = 1,000,000`). Takes `{ sql, dialect?: 'sqlserver' \| 'bigquery', startLine?, allowDeclareInReadOnly? }` and answers `{ dialect, statements, hasSyntaxErrors, readOnlySafe }` via `StatementSafetyClassifier` (`TSql180Parser` full recursive AST walk + `ReadOnlySqlValidator.InspectSubtree` for T-SQL; `GoogleSqlScanner.ClassifySafety` for BigQuery), failing closed with `unparsed` on syntax errors, `GO n`, oversize scripts, or BigQuery scripts that cannot be classified |
 | `language.resolveStatement` | invoke; cancel via `varia:language-cancel` | unary | lookup | 5 s, BigQuery and SQL Server. Slotless `lookup` lane (`maxScriptCharacters = 1,000,000`). Takes `{ sql, dialect?: 'sqlserver' \| 'bigquery', connectionId?, line, column, includeBatchSetPreamble?, requestId? }` (`connectionId` validates against open connections and answers `NOT_CONNECTED` if closed; `requestId` routes to `LanguageRequests` only when present) and resolves the enclosing statement at caret plus pure in-scope preambles (`StatementScopeResolver` using `SqlScript.Parse` + `TSql180Parser` for T-SQL; `GoogleSqlScanner.ResolveStatement` for BigQuery), failing closed (`found: false`) when a needed variable or table variable has an impure `DECLARE`, dynamic assignment, or DML population before the caret or exceeds parse/preamble limits, answering `{ dialect, found, primaryRange?, preambleRanges, batchRange?, effectiveSql, lineMap, summary, notes, isSingleQuery?, fallbackToBatch? }` where `lineMap` has at most 256 `{ effectiveStartLine, sourceStartLine, lineCount, sourceStartColumn? }` segments |
-| `language.formatSql` | invoke | unary | lookup | 10 s, BigQuery and SQL Server. Slotless `lookup` lane (`maxScriptCharacters = 1,000,000`). Takes `{ sql, dialect?: 'sqlserver' \| 'bigquery', connectionId?, range?, enabledClasses?, options?, behavior?, baseVersion?, profileName? ≤ 64, editorIndentSize?, editorInsertSpaces?, editorRulerColumn? }` (strict Zod & C# schemas; `[B]` engine behavior keys are forbidden inside `options`; formatting profiles are resolved in renderer/main before calling the backend) and answers `{ dialect, formattedSql, changed, wouldChange, aborted, abortReason?, report }` via `SqlFormatService` (`changed` reflects whether `formattedSql` differs from input — `false` under `lintOnlyMode`, while `wouldChange` reports whether formatting would change the script; reversible O(N) pre-parse SQLCMD/Jinja/Dataform, `#standardSQL`/`#legacySQL` & `-- fmt: off` sentinels, shared Wadler-style `SqlFormatCore` Doc-IR, whole-document token-boundary-safe range formatting, dialect-aware `SqlFormatVerifier` + 2nd-pass idempotence check reverting to source on abort); SQL text is never logged |
+| `language.formatSql` | invoke | unary | lookup | 10 s, BigQuery and SQL Server. Slotless `lookup` lane (`maxScriptCharacters = 1,000,000`). Takes `{ sql, dialect?: 'sqlserver' \| 'bigquery', connectionId?, range?, enabledClasses?, options?, behavior?, baseVersion?, profileName? ≤ 64, editorIndentSize?, editorInsertSpaces?, editorRulerColumn? }` (strict Zod & C# schemas; `[B]` engine behavior keys are forbidden inside `options`; formatting profiles are resolved in renderer/main before calling the backend) and answers `{ dialect, formattedSql, changed, wouldChange, aborted, abortReason?, report }` via `SqlFormatService` (`changed` reflects whether `formattedSql` differs from input — `false` under `lintOnlyMode`, while `wouldChange` reports whether formatting would change the script; reversible O(N) pre-parse SQLCMD/Jinja/Dataform, `#standardSQL`/`#legacySQL` & `-- fmt: off` sentinels, shared Wadler-style `SqlFormatCore` Doc-IR, registered `TsqlFormatter` built directly over `TSql180Parser` + `ScriptTokenStream` on the 32 MB parse-worker thread with iterative pre-parse nesting guards, `QUOTED_IDENTIFIER` tracking, cached Search Objects catalog + connect-time `SCHEMA_NAME()`, whole-document token-boundary-safe & sub-statement-safe range formatting, dialect-aware `SqlFormatVerifier` + 2nd-pass idempotence check reverting to source on abort and reporting `verified: false` when `verifyFormattingOutput: false`); SQL text is never logged |
 | `plans.parse` | invoke | unary | metadata | 15 s; parses Showplan only, no SQL connection. Main compresses raw XML before the 4 MiB request bound ([Execution plan viewer](#execution-plan-viewer)) |
 | `plans.estimate` | invoke | unary | query | 35 s; 30 s acquisition budget (connection and compilation; a full gate of 2 answers `BUSY` at once); `mode: isolated \| session` (default isolated), two acquisitions, 64 documents / 2,097,152 XML characters in total; cancelled by `query.cancel(requestId)`; no query events or summary fields ([estimated plans](execution-plans.md#estimated-plans)) |
 | `query.execute` | invoke, events on the port | unary with EVENTs | query | none; backstop `timeoutSeconds + 30` s |
@@ -284,8 +284,11 @@ noted where it matters.
 | `results.identify` | port | unary | results | 120 s ([Row identities and highlights](#row-identities-and-highlights)) |
 | `results.rowIds` | port | unary | control | 10 s; 1 – 16,384 rows |
 | `results.findRows` | port | unary | results | 60 s; 1 – 10,000 identities in a result or view |
-| `results.diff` | port | unary | results | 120 s; stored as a new result, two rows a change or one row an entry, optionally replacing an earlier comparison under its allowance ([Result diffs](#result-diffs)) |
+| `results.diff` | port | unary | results | 120 s; stored as a new result, two rows a change or one row an entry, supporting same-tab, cross-tab, and pinned-baseline comparisons via `owner`, optionally replacing an earlier comparison under its allowance ([Result diffs](#result-diffs)) |
 | `results.diffSeek` | port | unary | results | 10 s; the next or previous change, or a look-alike's partner, in a comparison or its view ([Result diffs](#result-diffs)) |
+| `results.pinBaseline` | invoke | unary | control | 10 s; clones a complete in-memory `rows` result into a dedicated immutable `BaselineBudget` (max 8 baselines, max 25% of result memory; `REMOTE_RESULT` on windowed BigQuery results, `TOO_LARGE` when over budget) |
+| `results.unpinBaseline` | invoke | unary | control | 10 s; releases a pinned baseline from `BaselineBudget` and returns updated usage |
+| `results.renameBaseline` | invoke | unary | control | 10 s; renames a pinned baseline's display label |
 | `results.search` | port | unary | results | 120 s ([Search in results](#search-in-results)) |
 | `results.pivot` | port | unary | results | 120 s; stored as a new result ([Pivots](#pivots)) |
 | `results.combine` | port | unary | results | 120 s; combines 2 – 32 complete `rows` results of one query into a `combined` result |
@@ -1674,19 +1677,34 @@ the renderer never compares rows.
 
 ## Result diffs
 
-Compare with Previous Result and the Compare popover compare two results of one query in the backend
-(`Results/ResultDiff.cs`), producing a new result. The main window and its query popouts share a limit of four
-comparisons and Pivot builds (`DerivedJobs`). The renderer retries `TOO_MANY_REQUESTS` or `BUSY` after 1, 4 and 16 s.
+Compare with Previous Result and the Compare popover compare two result sets in the backend (same query, another open
+tab, or a pinned baseline; `Results/ResultDiff.cs`), producing a new result. The main window and its query popouts share
+a limit of four comparisons and Pivot builds (`DerivedJobs`). The renderer retries `TOO_MANY_REQUESTS` or `BUSY` after
+1, 4 and 16 s.
 
-- **`results.diff { left, right, exact?, context?, match?, layout?, replaces? }`** answers `{ descriptor, match, same,
+- **`results.diff { left, right, exact?, context?, match?, layout?, replaces?, owner? }`** answers `{ descriptor, match, same,
   changed, added, removed, soft, approximate, leftOnly, rightOnly, repeated, possible, possibleSkipped, nothingPaired,
   columnChanges, trailingHidden, overview, units, layout }`. `layout` is `unified` (absent: two rows a change) or `entry`
-  (one row an entry, below); any other is `INVALID_PARAMS`, and the answer says which was written. Both must be the same query's own `rows` sets (`INVALID_PARAMS`, "Only a query's
-  own result sets can be compared: not a pivot, a comparison or an execution plan set."), complete (`RESULT_OPEN`,
-  "Compare the results after they finish loading."), and the query must not have stopped storing (`BUDGET_STOPPED`, see
-  [Pivots](#pivots)). Columns pair by name case-insensitively (`src/shared/ordinal-casing.ts`), in `left`'s order, when
+  (one row an entry, below); any other is `INVALID_PARAMS`, and the answer says which was written. Both inputs must be complete
+  in-memory `rows` sets (`REMOTE_RESULT` on windowed BigQuery results, `INVALID_PARAMS` on pivots, comparisons, or plan sets,
+  `RESULT_OPEN` while still loading). Inputs may come from the same query, another open tab, or a pinned baseline: the backend
+  pins both buffers in canonical ascending `resultId` order, verifies neither budget is `Executing`, and charges working memory
+  and the derived diff set to the initiating live `owner` budget (never to `BaselineBudget`, `BUDGET_STOPPED` when that budget
+  stopped storing). When a packed baseline or foreign-budget `left` result is read out of page order (`!Local`), its packed
+  pages are unpacked into temporary bodies charged to `owner`'s budget and released when the diff finishes (`TOO_LARGE` if
+  refused), leaving the baseline or foreign set packed and its budget untouched. Same-budget diffs open under `right`'s
+  index, batch, and iteration; cross-budget diffs open under `owner`'s. Columns pair by name case-insensitively (`src/shared/ordinal-casing.ts`), in `left`'s order, when
   both are text or both binary, repeats pairing with the next unused one (`tests/fixtures/compare-pairing/cases.json`).
   1 to 4,092 must pair (`INVALID_PARAMS`); `leftOnly`/`rightOnly` name up to 64 unpaired columns, not compared.
+- **Pinned baselines (`results.pinBaseline`, `results.unpinBaseline`, `results.renameBaseline`).** `results.pinBaseline { generation,
+  resultId, label? }` clones a complete in-memory `rows` result (`ResultSetBuffer.CloneForBaseline` under `Pin()`) into a
+  dedicated bounded `BaselineBudget` (at most 8 pinned baselines, capped at 25% of global result memory; `TOO_LARGE` when
+  exceeded, `REMOTE_RESULT` on windowed BigQuery results). Cloned baselines own distinct `StoredPage` wrappers over immutable
+  page payloads (copy-on-write sharing, so managed heap growth on pin is O(pages)). A baseline reserves its full stored
+  size on its own against both `BaselineBudget` and the global result budget (and accounts its pages in
+  `ResultMemoryDetail` and packing totals) until unpinned or the backend restarts; while its source result is still open,
+  those rows are counted twice, guaranteeing independent packing, unpacking, and releasing never cause an unbudgeted overrun. Every pinned baseline is reported in
+  `ResultMemoryDetail.baselines` independently of `largest` and cleared automatically on backend restart.
 - **Match modes.** `match` is `{ mode: 'auto' }` (absent: auto), `{ mode: 'position' }`, `{ mode: 'rows' }` or
   `{ mode: 'columns', columns }` with 1 to 16 distinct pair indexes, each below the pair count (`limits.diff.maxKeyColumns`;
   zod, then the backend, `INVALID_PARAMS`). `auto` matches by the first shared column unique, NULL-free and untruncated in
@@ -3174,10 +3192,21 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   over `sys.messages` with one SELECT. Its `--room-pool-bench` mode (`RoomPoolBench.cs`) reads 200 random 128-row tiles
   of a scattered view of 400,000 packed W1 rows and reports the memory a tile allocates and the full collections
   (`node.roomPool.*`; about 0.2 MB and none with the room pool, 23 to 33 MB and one every tile or two without it).
+- **The T-SQL formatter** (`tests/bench/format-sql.bench.ts`) runs the .NET test program's `--tsql-format-bench` mode
+  (`backend/Varia.Backend.Tests/TsqlFormatBench.cs`) over synthetic T-SQL scripts and catalog snapshots: 1k-line,
+  10k-line, and near-limit (~840 KB input / ~955 KB formatted) multi-batch scripts (median elapsed time and total
+  Pass 1 + Verifier + Pass 2 managed allocations), a near-limit single-batch script with no `GO` separators, a dense
+  100,000-statement `select n` near-limit script without semicolons, a near-limit single-token `AS`/`WITH`/`;`
+  insertion workload, OS peak working set across those near-limit runs, a 5,000-row `UNION ALL` seed script (managed
+  allocations), a combined nested-subquery depth check (40 nested scalar subqueries + 40 nested `EXISTS` + 60
+  parenthesized `JOIN`s), ~500 KB 1-line range formats (with semicolons, without semicolons, and inside a
+  `CREATE PROCEDURE ... BEGIN...END` body) plus an 18,000-`GO` full-range format, and cold `BuildTsqlFormatCatalog`
+  builds both below (8,192 × 8 columns) and above (8,192 × 30 = 245,760 columns) the 131,072-column cap
+  (`node.formatSql.*`). Every latency floor stays below `language.formatSql`'s 10,000 ms IPC deadline.
 - **The BigQuery formatter** (`tests/bench/bigquery-format.bench.ts`) runs the .NET test program's `--bigquery-format-bench`
   mode (`backend/Varia.Backend.Tests/BigQueryFormatBench.cs`) with full verification and 2nd-pass idempotence near the
   1,000,000-character cap: ~960K chars with 120,000 `!=` → `<>` normalize edits plus an inserted `;`
-  (`node.bqFormat.denseNormalize1MMs`), and ~977K chars wrapped in 100-deep nested `COALESCE(...)` calls
+  (`node.bqFormat.denseNormalize1MMs`), and ~921K chars wrapped in 100-deep nested `COALESCE(...)` calls
   (`node.bqFormat.deepNesting1MMs` and `node.bqFormat.deepNesting1MAllocatedMb`).
 - **The e2e run** reads every row through `window.__variaResults` in the built app (four windows in flight), watching the
   UI thread for long tasks and frame gaps, measures main event-loop p99 delay during a ~64 MiB Copy (`ResultsJobHost.copy`
@@ -3247,10 +3276,16 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
 | Plan ordered layout: 10,000 operators, four-way tree, p95 | ≤ 75 ms | ≤ 1,000 ms | 9.9 – 12 ms (Windows, 24 CPUs) | not measured |
 | Plan cached layout lookup: 10,000 operators, p95 | ≤ 5 ms | ≤ 50 ms | 0.92 – 1.08 ms (Windows, 24 CPUs) | not measured |
 | Plan comparison: two 10,000-operator inputs, unique/ambiguous, worst p95 (worker transport excluded) | ≤ 200 ms | ≤ 2,000 ms | 27–167 ms (Windows, 24 CPUs, varying concurrent load) | not measured |
+| T-SQL formatter: 1k / 10k / near-limit (~840 KB in) multi-batch scripts, median | ≤ 350 / 1,500 / 2,500 ms | ≤ 1,500 / 4,000 / 6,000 ms | 138 / 629 / 922 ms (Windows) | not measured |
+| T-SQL formatter: near-limit single batch (no `GO`) / dense 100k `select n` / alias-insertion, median | ≤ 3,000 / 4,000 / 3,000 ms | ≤ 8,000 / 9,500 / 9,000 ms | 1,342 / 2,218 / 1,134 ms (Windows) | not measured |
+| T-SQL formatter: near-limit managed alloc / 5k-row `UNION ALL` alloc / peak working set | ≤ 1,000 / 350 / 600 MB | ≤ 2,500 / 800 / 1,500 MB | 863 / 242 / 498 MB (Windows) | not measured |
+| T-SQL formatter: nested depth (40 scalar + 40 `EXISTS` + 60 paren `JOIN`s combined), median | ≤ 50 ms | ≤ 500 ms | 21.2 ms (Windows) | not measured |
+| T-SQL formatter: ~500 KB 1-line range (semis / no-semi / in-proc) / 18,000-`GO` full range, median | ≤ 200 / 200 / 200 / 2,500 ms | ≤ 500 / 500 / 500 / 6,000 ms | 164 / 135 / 138 / 859 ms (Windows) | not measured |
+| T-SQL formatter: cold `BuildTsqlFormatCatalog` (8k × 8 cols / 8k × 30 cols over 131k cap), median | ≤ 15 / 40 ms | ≤ 200 / 400 ms | 2.4 / 8.1 ms (Windows) | not measured |
 | Chart draw: 7,200 samples × 6 series bucketed and stroked at 1,600 px | ≥ 1,000 ops/s | ≥ 100 ops/s | 770 – 780 ops/s (Windows, 24 CPUs) | not measured |
 | BigQuery formatter: ~960K chars, 120,000 `!=` → `<>` + 1 inserted `;`, full verify + 2nd pass, median of 3 | ≤ 2,500 ms | ≤ 6,000 ms | 1,661 ms (already-formatted re-run: 728 ms; Windows, 24 CPUs) | not measured |
-| BigQuery formatter: ~977K chars, 100-deep nested `COALESCE` calls, full verify + 2nd pass, median of 3 | ≤ 2,500 ms | ≤ 6,000 ms | 1,707 ms (Windows, 24 CPUs) | not measured |
-| BigQuery formatter: managed memory allocated by that 100-deep nested ~977K-char format, median of 3 | ≤ 2,000 MB | ≤ 3,500 MB | 1,509 MB (Windows, 24 CPUs) | not measured |
+| BigQuery formatter: ~921K chars, 100-deep nested `COALESCE` calls, full verify + 2nd pass, median of 3 | ≤ 2,500 ms | ≤ 6,000 ms | 1,547 ms (Windows, 24 CPUs) | not measured |
+| BigQuery formatter: managed memory allocated by that 100-deep nested ~921K-char format, median of 3 | ≤ 2,000 MB | ≤ 3,500 MB | 1,413 MB (Windows, 24 CPUs) | not measured |
 | Renderer invoke → backend → renderer, p50 / p99 | ≤ 1 / 5 ms | p50 ≤ 5 ms | 0.4 / 1.2 – 1.6 ms | 0.4 / 2 ms |
 | Live tick round trip in the app, acknowledgement → next tick at the page, p50 / p99 | ≤ 2 / 10 ms | p50 ≤ 10 ms | 0.7 / 2.8 – 4 ms (Windows, 24 CPUs) | not measured |
 | W1, 500,000 rows into the worker and UI windows | ≥ 500,000 rows/s, ≥ 100 MB/s | ≥ 100,000 rows/s, ≥ 20 MB/s | 240,000 – 303,000 rows/s, 52 – 66 MB/s | 200,000 rows/s, 44 MB/s |

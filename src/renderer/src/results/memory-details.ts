@@ -1,4 +1,4 @@
-import type { IndexMemoryDetail, IndexStoreMode, IndexStoreStatus, ResultMemoryDetail, ResultMemoryEntry } from '../../../shared/contracts'
+import type { IndexMemoryDetail, IndexStoreMode, IndexStoreStatus, ResultMemoryBaseline, ResultMemoryDetail, ResultMemoryEntry } from '../../../shared/contracts'
 import { formatBytes, formatCount } from './status'
 import { numberedName } from './ResultsService'
 
@@ -43,6 +43,7 @@ export interface ResultLabel { readonly tab?: string; readonly result: string }
 /** Owning tab and entry key for a Biggest results row that can be released directly from the Memory popover. */
 export interface ResultTarget { readonly tabId: string; readonly entryKey: string; readonly running: boolean }
 export interface BiggestRow { readonly resultId: number; readonly name: string; readonly label: ResultLabel; readonly logical: string; readonly stored: string; readonly state: ResultMemoryEntry['state']; readonly stateLabel: string; readonly logicalShare: number; readonly storedShare: number }
+export interface BaselineRow { readonly resultId: number; readonly label: string; readonly rows: string; readonly logical: string; readonly stored: string; readonly state: ResultMemoryBaseline['state']; readonly stateLabel: string; readonly createdAt: number; readonly createdLabel: string }
 export interface Counter { readonly label: string; readonly value: string }
 export interface NerdMetricsModel {
   /** Whether any page is compressed: the ring's second tone, the packed chip and the ratio only show then. */
@@ -54,6 +55,10 @@ export interface NerdMetricsModel {
   readonly bars: readonly Bar[]
   readonly legend: readonly Segment[]
   readonly biggest: readonly BiggestRow[]
+  /** Dedicated pinned baselines list (bounded at 8), independent of `biggest` so small baselines always appear. */
+  readonly baselines: readonly BaselineRow[]
+  /** Summary of pinned baseline count & budget usage (e.g. "2 / 8 · 12 MB / 128 MB"). */
+  readonly baselineUsage?: string
   /** What the Biggest results list says when it lists none: windowed results hold blocks, not rows in pages. */
   readonly biggestEmpty: string
   readonly counters: readonly Counter[]
@@ -101,12 +106,30 @@ export function nerdMetrics(detail: ResultMemoryDetail, name: (entry: ResultMemo
   const asRead = [segment('raw', Math.max(0, logical - packedLogical)), segment('packed', packedLogical)].filter(part => part.bytes > 0)
   const now = [segment('raw', rawBytes), segment('packed', compressed), segment('cache', cache), segment('window', window), segment('returned', givenBack)].filter(part => part.bytes > 0)
   const legend = [segment('raw', rawBytes), ...[segment('packed', compressed), segment('cache', cache), segment('window', window), segment('returned', givenBack)].filter(part => part.bytes > 0)]
+  const baselineMap = new Map((detail.baselines ?? []).map(item => [item.resultId, item.label]))
   const widest = Math.max(1, ...detail.largest.map(entry => entry.logicalBytes))
-  const biggest = detail.largest.map(entry => ({
-    resultId: entry.resultId, label: name(entry), name: labelText(name(entry)), logical: bytes(entry.logicalBytes), stored: bytes(entry.storedBytes), state: entry.state,
-    stateLabel: entry.state === 'unpacking' && entry.progress !== undefined ? `Unpacking ${entry.progress}%` : stateLabels[entry.state],
-    logicalShare: entry.logicalBytes / widest, storedShare: Math.min(entry.storedBytes, entry.logicalBytes) / widest
+  const biggest = detail.largest.map(entry => {
+    const resolved = entry.baseline && baselineMap.has(entry.resultId) ? { tab: 'Baseline', result: baselineMap.get(entry.resultId)! } : name(entry)
+    return {
+      resultId: entry.resultId, label: resolved, name: labelText(resolved), logical: bytes(entry.logicalBytes), stored: bytes(entry.storedBytes), state: entry.state,
+      stateLabel: entry.state === 'unpacking' && entry.progress !== undefined ? `Unpacking ${entry.progress}%` : stateLabels[entry.state],
+      logicalShare: entry.logicalBytes / widest, storedShare: Math.min(entry.storedBytes, entry.logicalBytes) / widest
+    }
+  })
+  const baselines: BaselineRow[] = (detail.baselines ?? []).map(item => ({
+    resultId: item.resultId,
+    label: item.label,
+    rows: plural(item.rows, 'row', 'rows'),
+    logical: formatBytes(item.logicalBytes),
+    stored: formatBytes(item.storedBytes),
+    state: item.state,
+    stateLabel: stateLabels[item.state],
+    createdAt: item.createdAt,
+    createdLabel: formatBaselineTime(item.createdAt)
   }))
+  const baselineUsage = baselines.length > 0
+    ? `${baselines.length} / 8${detail.baselineLimitBytes ? ` · ${formatBytes(detail.baselineUsedBytes ?? 0)} / ${formatBytes(detail.baselineLimitBytes)}` : ''}`
+    : undefined
   const counters: Counter[] = [
     { label: 'Pages packed', value: formatCount(codec.pagesPacked) },
     { label: 'Pack speed', value: speed(codec.packInputBytes, codec.packMicroseconds) },
@@ -121,11 +144,18 @@ export function nerdMetrics(detail: ResultMemoryDetail, name: (entry: ResultMemo
   return {
     compressed: isCompressed, codecOn, logicalBytes: logical, memoryBytes: memory, givenBack, tiles,
     bars: [{ label: 'Rows as read', total: logical, segments: asRead }, { label: 'In memory now', total: memory, segments: now }],
-    legend, biggest, counters, bytes, cozy,
+    legend, biggest, baselines, ...baselineUsage ? { baselineUsage } : {}, counters, bytes, cozy,
     biggestEmpty: window > 0 ? 'Only windowed results are open: their rows stay in BigQuery, and their blocks are the Window cache above.' : 'No results held.',
     // The runtime reports nothing before its first collection: a new backend's heap is unmeasured, not empty.
     heap: heap.committedBytes > 0 ? `Heap ${bytes(heap.committedBytes)} · ${bytes(heap.freeBytes)} free for reuse` : 'Heap not measured yet'
   }
+}
+
+export function formatBaselineTime(createdAt: number): string {
+  if (!Number.isFinite(createdAt) || createdAt <= 0) return dash
+  const date = new Date(createdAt)
+  if (Number.isNaN(date.getTime())) return dash
+  return date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
 export const labelText = (label: ResultLabel): string => label.tab ? `${label.tab} · ${label.result}` : label.result
@@ -139,7 +169,7 @@ export function resultNames(tabs: Readonly<Record<string, { readonly sets: reado
     const document = documentName(tabId)
     for (const set of tab.sets) if (set.descriptor.generation === generation) names.set(set.descriptor.resultId, { ...document ? { tab: document } : {}, result: numberedName(set) })
   }
-  return entry => names.get(entry.resultId) ?? { result: entry.live ? 'Live view table' : 'Unlisted result' }
+  return entry => names.get(entry.resultId) ?? { result: entry.baseline ? 'Pinned baseline' : entry.live ? 'Live view table' : 'Unlisted result' }
 }
 
 /** Maps each backend resultId (in `generation`) to its owning query tab, entry key and running state for quick-free actions. */

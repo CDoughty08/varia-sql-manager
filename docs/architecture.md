@@ -242,11 +242,12 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 ## Query editor and language services
 
+- Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are cancelled before their text models are released.
 - **Language features** belong to each Monaco model, never the globally active editor. The engine-neutral broker routes
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed
   language operations cross IPC. SQL Server completion, hover, diagnostics, and cache refresh (`TsqlLanguageService`) run
-  100% in-process using `ScriptDom` (`TSql180Parser` on two lazy 32 MB reserved-stack parse worker threads—foreground for
-  completion, hover, and Go To Definition, and background for diagnostics—with bounded-syntax guards) and Search Objects' `IndexLookup`, across SQL Login, Windows, Microsoft Entra ID, and
+  100% in-process using `ScriptDom` (`TSql180Parser` on three lazy 32 MB reserved-stack parse worker threads—foreground for
+  completion, hover, and Go To Definition, background for diagnostics, and a dedicated format worker for `language.formatSql`—with bounded-syntax guards) and Search Objects' `IndexLookup`, across SQL Login, Windows, Microsoft Entra ID, and
   disconnected tabs, with zero external language-server child processes. Stale responses are discarded, management
   actions pause language requests and mark Search Objects stale, and analysis never executes the buffer.
   - Diagnostics carry their model version and a dedicated marker owner; edits, context changes and backend loss clear
@@ -411,8 +412,13 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   tint, NULL's) is its `background-color`; the row's highlight, a search match and the selection lie over it in that order
   as translucent `background-image` layers set through `--rg-hl`, `--rg-hit` and `--rg-sel`, so none replaces another, and
   no other cell rule sets an image or the `background` shorthand outside forced colours (`tests/results-diff.test.ts`).
-  Diffs (`Results/ResultDiff.cs`,
-  `results.diff`) store the unified diff as a derived result of the same query: its data columns, then a hidden suffix
+  Diffs (`Results/ResultDiff.cs`, `results.diff`) store the unified diff as a derived result under the initiating query's
+  owning budget (`owner` / `targetBudget`, never `BaselineBudget`), reading inputs from the same query, another open tab,
+  or a pinned baseline (pinned in canonical ascending `resultId` order; same-budget diffs open under `right`'s index,
+  batch, and iteration, while cross-budget diffs use `owner`'s). When a packed baseline or foreign-budget left side is
+  read far out of page order (`!Local`), its packed pages are unpacked into temporary bodies charged to `targetBudget`
+  and released when the diff ends, never mutating the baseline or foreign set. Its columns are its data columns, then a
+  hidden suffix
   (roles `mark`, `leftRow`, `rightRow`, `tone`) that the grid draws as a gutter in the row header and colours from; the
   one-row layout (`layout: 'entry'`) adds a previous-value column a pair after the data (role `old`, `of` its pair, the
   first result's type), holding the old value in each changed cell, at most 2,046 pairs. Hidden columns are one set, tested only by `isHiddenColumn`
@@ -529,7 +535,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   ring on the sort button (text by `nodeValue`). `tests/result-operations.test.ts` and `tests/results-service.test.ts`
   hold this.
 - **Release, pins and leases.** Results are released on re-execute, tab close, Close Results, closing one result and
-  backend loss; jobs lease them. Every backend reader of stored pages (results.read, view pages, sort, filter, distinct
+  backend loss, except pinned baselines (`BaselineBudget`, session id `baseline:<id>`), which outlive source re-execution
+  and tab close by design and are released on `results.unpinBaseline`, `results.close`, `Unsent`/`Dropped` cleanup,
+  workbench disposal, or backend loss/restart; jobs lease results. Every backend reader of stored pages (results.read, view pages, sort, filter, distinct
   values, profile, search, row identity, diff, pivot, Copy and Save, plan pairing) reads bytes only through
   `StoredPage.Body()` (`ResultSetBuffer.Body`) and pins its result while reading (`ResultSetBuffer.Pin`, a count beside
   the leases): a release ends reads at their next check but frees pages and budget only when the last pin and lease end.

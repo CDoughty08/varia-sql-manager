@@ -12,7 +12,7 @@ namespace Varia.Backend.Tests;
 /// and 2nd-pass idempotence checking near the 1,000,000-character cap on:
 /// <list type="bullet">
 ///   <item>Dense normalize edits (~120,000 <c>!=</c> → <c>&lt;&gt;</c>) plus an inserted trailing <c>;</c></item>
-///   <item>100-deep nested function calls wrapping ~980K characters of arguments (guarding O(n) allocation vs O(n·depth))</item>
+///   <item>100-deep nested function calls wrapping ~921K characters of arguments (guarding O(n) allocation vs O(n·depth))</item>
 /// </list>
 /// Prints one JSON line per metric; measures only.
 /// </summary>
@@ -60,9 +60,9 @@ internal static class BigQueryFormatBench
                 insertFinalNewline = false
             }, WireJson));
 
-        // 2. 100-deep nested function calls wrapping a ~980K-char binary expression (stays within DefaultMaxNestingDepth=128 & 2M output cap)
+        // 2. 100-deep nested function calls wrapping a ~921K-char binary expression (~965K formatted chars, stays within DefaultMaxNestingDepth=128 & 1M script cap)
         const int nestDepth = 100;
-        const int innerTerms = 244_000; // " + 1" x 244,000 = 976,000 chars inside 100 nested COALESCE(...) calls
+        const int innerTerms = 230_000; // " + 1" x 230,000 = 920,000 chars inside 100 nested COALESCE(...) calls
         var nestSb = new StringBuilder(1_000_000);
         nestSb.Append("SELECT ");
         for (var d = 0; d < nestDepth; d++) nestSb.Append("COALESCE(");

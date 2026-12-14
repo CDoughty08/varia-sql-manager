@@ -765,6 +765,11 @@ internal static class SqlFormatCore
         {
             if (segment is AlignBreakRow br)
             {
+                if (!br.IsBlankLine && string.IsNullOrEmpty(br.CommentText))
+                {
+                    // Pure alignment-group separator: splits groups without emitting an extra blank line.
+                    continue;
+                }
                 if (emittedAny)
                 {
                     FlushSuffixes(sb, pendingSuffixes, baseIndent, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
@@ -773,12 +778,25 @@ internal static class SqlFormatCore
                 if (br.IsBlankLine)
                 {
                     TrimCurrentLineTrailingSpaces(sb, config.TrimTrailingWhitespace);
+                    lastWasVerbatim = false;
                 }
                 else if (!string.IsNullOrEmpty(br.CommentText))
                 {
-                    EmitText(sb, br.CommentText, baseIndent, config, ref currentCol, ref atLineStart);
+                    if (br.CommentText.Contains('\n'))
+                    {
+                        EmitVerbatim(sb, br.CommentText, config.TabWidth, ref currentCol, ref atLineStart);
+                        lastWasVerbatim = true;
+                    }
+                    else
+                    {
+                        EmitText(sb, br.CommentText, baseIndent, config, ref currentCol, ref atLineStart);
+                        lastWasVerbatim = false;
+                    }
                 }
-                lastWasVerbatim = false;
+                else
+                {
+                    lastWasVerbatim = false;
+                }
                 emittedAny = true;
                 continue;
             }
@@ -913,9 +931,85 @@ internal static class SqlFormatCore
     internal static bool ContainsForcedBreakOrLineComment(Doc doc) => doc.HasForcedBreak;
 
     /// <summary>
+    /// Zero-allocation bounded flat-width probe. Returns <see langword="true"/> with the exact single-line
+    /// visual width when <paramref name="doc"/> has no forced breaks/newlines and fits within <paramref name="maxWidth"/>;
+    /// exits immediately on overflow or forced breaks so nested subqueries never allocate or blow up.
+    /// </summary>
+    internal static bool TryMeasureFlatWidth(Doc doc, int maxWidth, int tabWidth, out int width)
+    {
+        width = 0;
+        if (doc.HasForcedBreak || maxWidth < 0) return false;
+
+        var stack = new Stack<Doc>();
+        stack.Push(doc);
+        while (stack.Count > 0)
+        {
+            switch (stack.Pop())
+            {
+                case EmptyDoc:
+                case BlankLineMarkerDoc:
+                    break;
+                case TextDoc text:
+                    if (text.IsLineComment || text.Value.Contains('\n')) return false;
+                    width += VisualWidthOf(text.Value, tabWidth);
+                    if (width > maxWidth) return false;
+                    break;
+                case VerbatimDoc verbatim:
+                    if (verbatim.Value.Contains('\n')) return false;
+                    width += VisualWidthOf(verbatim.Value, tabWidth);
+                    if (width > maxWidth) return false;
+                    break;
+                case LineDoc line:
+                    if (line.Hard) return false;
+                    if (!line.Soft)
+                    {
+                        width += 1;
+                        if (width > maxWidth) return false;
+                    }
+                    break;
+                case BlankLinesDoc:
+                case RiverBlockDoc:
+                case AlignTableDoc:
+                    return false;
+                case LineSuffixDoc suffix:
+                    if (suffix.IsLineComment || suffix.Value.Contains('\n')) return false;
+                    width += suffix.MinGap + VisualWidthOf(suffix.Value, tabWidth);
+                    if (width > maxWidth) return false;
+                    break;
+                case ConcatDoc concat:
+                    for (var i = concat.Parts.Count - 1; i >= 0; i--)
+                        stack.Push(concat.Parts[i]);
+                    break;
+                case IndentDoc ind:
+                    stack.Push(ind.Content);
+                    break;
+                case AlignDoc align:
+                    stack.Push(align.Content);
+                    break;
+                case GroupDoc group:
+                    if (group.ForceBreak) return false;
+                    stack.Push(group.Content);
+                    break;
+                case FillDoc fill:
+                    for (var i = fill.Parts.Count - 1; i >= 0; i--)
+                        stack.Push(fill.Parts[i]);
+                    break;
+                case FillSliceDoc slice:
+                    for (var i = slice.Parts.Count - 1; i >= slice.Offset; i--)
+                        stack.Push(slice.Parts[i]);
+                    break;
+            }
+        }
+        return true;
+    }
+
+    private readonly record struct ProbeFrame(Mode Mode, Doc Doc, int Index = 0);
+
+    /// <summary>
     /// Zero-copy lookahead: reads the local probe first, then lazily peeks <paramref name="outerStack"/>
-    /// by index without calling <c>ToArray()</c>. Measures outer trailing <see cref="LineSuffixDoc"/>
-    /// width rather than falsely breaking the group.
+    /// by index without calling <c>ToArray()</c>, and walks <see cref="ConcatDoc"/> / <see cref="FillDoc"/> /
+    /// <see cref="FillSliceDoc"/> lazily one element at a time so probing a <see cref="GroupDoc"/> inside a
+    /// 10,000-part <c>UNION ALL</c> or <c>JOIN</c> chain is O(1) instead of O(N).
     /// </summary>
     private static bool Fits(int maxWidth, int currentCol, List<Command> outerStack, Command first, DocPrintConfig config)
     {
@@ -923,28 +1017,29 @@ internal static class SqlFormatCore
         var remaining = maxWidth - currentCol;
         if (remaining < 0) return false;
 
-        var probe = new Stack<Command>();
-        probe.Push(first);
+        var probe = new Stack<ProbeFrame>();
+        probe.Push(new ProbeFrame(first.Mode, first.Doc));
         var outerIdx = outerStack.Count - 1;
         var sawLineSuffix = false;
 
         while (remaining >= 0)
         {
-            Command cmd;
+            ProbeFrame frame;
             if (probe.Count > 0)
             {
-                cmd = probe.Pop();
+                frame = probe.Pop();
             }
             else if (outerIdx >= 0)
             {
-                cmd = outerStack[outerIdx--];
+                var outerCmd = outerStack[outerIdx--];
+                frame = new ProbeFrame(outerCmd.Mode, outerCmd.Doc);
             }
             else
             {
                 break;
             }
 
-            switch (cmd.Doc)
+            switch (frame.Doc)
             {
                 case EmptyDoc:
                 case BlankLineMarkerDoc:
@@ -984,7 +1079,7 @@ internal static class SqlFormatCore
                     remaining -= VisualWidthOf(verbatim.Value, config.TabWidth);
                     break;
                 case LineDoc line:
-                    if (line.Hard || cmd.Mode == Mode.Break) return true;
+                    if (line.Hard || frame.Mode == Mode.Break) return true;
                     if (!line.Soft && !sawLineSuffix) remaining -= 1;
                     break;
                 case BlankLinesDoc:
@@ -1000,27 +1095,42 @@ internal static class SqlFormatCore
                     sawLineSuffix = true;
                     break;
                 case ConcatDoc concat:
-                    for (var i = concat.Parts.Count - 1; i >= 0; i--)
-                        probe.Push(cmd with { Doc = concat.Parts[i] });
+                    if (frame.Index < concat.Parts.Count)
+                    {
+                        if (frame.Index + 1 < concat.Parts.Count)
+                            probe.Push(frame with { Index = frame.Index + 1 });
+                        probe.Push(new ProbeFrame(frame.Mode, concat.Parts[frame.Index]));
+                    }
                     break;
                 case IndentDoc ind:
-                    probe.Push(cmd with { Doc = ind.Content });
+                    probe.Push(new ProbeFrame(frame.Mode, ind.Content));
                     break;
                 case AlignDoc align:
-                    probe.Push(cmd with { Doc = align.Content });
+                    probe.Push(new ProbeFrame(frame.Mode, align.Content));
                     break;
                 case GroupDoc group:
                     if (group.ForceBreak) return false;
-                    probe.Push(cmd with { Mode = Mode.Flat, Doc = group.Content });
+                    probe.Push(new ProbeFrame(Mode.Flat, group.Content));
                     break;
                 case FillDoc fill:
-                    for (var i = fill.Parts.Count - 1; i >= 0; i--)
-                        probe.Push(cmd with { Mode = Mode.Flat, Doc = fill.Parts[i] });
+                    if (frame.Index < fill.Parts.Count)
+                    {
+                        if (frame.Index + 1 < fill.Parts.Count)
+                            probe.Push(frame with { Mode = Mode.Flat, Index = frame.Index + 1 });
+                        probe.Push(new ProbeFrame(Mode.Flat, fill.Parts[frame.Index]));
+                    }
                     break;
                 case FillSliceDoc slice:
-                    for (var i = slice.Parts.Count - 1; i >= slice.Offset; i--)
-                        probe.Push(cmd with { Mode = Mode.Flat, Doc = slice.Parts[i] });
+                {
+                    var pos = frame.Index == 0 ? slice.Offset : frame.Index;
+                    if (pos < slice.Parts.Count)
+                    {
+                        if (pos + 1 < slice.Parts.Count)
+                            probe.Push(frame with { Mode = Mode.Flat, Index = pos + 1 });
+                        probe.Push(new ProbeFrame(Mode.Flat, slice.Parts[pos]));
+                    }
                     break;
+                }
             }
         }
         return remaining >= 0;
@@ -1032,12 +1142,12 @@ internal static class SqlFormatCore
     /// so Pass 1 width probing agrees identically with Pass 2 <see cref="LineSuffixDoc"/> width probing.
     /// </summary>
     private static bool TrailingBlockConvertsToLineInFits(
-        Stack<Command> probe,
+        Stack<ProbeFrame> probe,
         List<Command> outerStack,
         int outerIdx,
         DocPrintConfig config)
     {
-        var lookahead = new Stack<Command>();
+        var lookahead = new Stack<ProbeFrame>();
         var probeArr = probe.ToArray();
         for (var k = probeArr.Length - 1; k >= 0; k--)
             lookahead.Push(probeArr[k]);
@@ -1045,7 +1155,16 @@ internal static class SqlFormatCore
 
         while (lookahead.Count > 0 || oIdx >= 0)
         {
-            var c = lookahead.Count > 0 ? lookahead.Pop() : outerStack[oIdx--];
+            ProbeFrame c;
+            if (lookahead.Count > 0)
+            {
+                c = lookahead.Pop();
+            }
+            else
+            {
+                var outerCmd = outerStack[oIdx--];
+                c = new ProbeFrame(outerCmd.Mode, outerCmd.Doc);
+            }
             switch (c.Doc)
             {
                 case EmptyDoc:
@@ -1059,17 +1178,21 @@ internal static class SqlFormatCore
                 case BlankLineMarkerDoc:
                     return true;
                 case ConcatDoc concat:
-                    for (var i = concat.Parts.Count - 1; i >= 0; i--)
-                        lookahead.Push(c with { Doc = concat.Parts[i] });
+                    if (c.Index < concat.Parts.Count)
+                    {
+                        if (c.Index + 1 < concat.Parts.Count)
+                            lookahead.Push(c with { Index = c.Index + 1 });
+                        lookahead.Push(new ProbeFrame(c.Mode, concat.Parts[c.Index]));
+                    }
                     break;
                 case IndentDoc ind:
-                    lookahead.Push(c with { Doc = ind.Content });
+                    lookahead.Push(new ProbeFrame(c.Mode, ind.Content));
                     break;
                 case AlignDoc align:
-                    lookahead.Push(c with { Doc = align.Content });
+                    lookahead.Push(new ProbeFrame(c.Mode, align.Content));
                     break;
                 case GroupDoc group:
-                    lookahead.Push(c with { Mode = group.ForceBreak ? Mode.Break : Mode.Flat, Doc = group.Content });
+                    lookahead.Push(new ProbeFrame(group.ForceBreak ? Mode.Break : Mode.Flat, group.Content));
                     break;
                 default:
                     return false;
@@ -1225,10 +1348,17 @@ internal static class SqlFormatCore
             sb.Append(suffix.Value);
             currentCol = AdvanceVisualColumn(currentCol, suffix.Value, config.TabWidth);
             atLineStart = false;
-            prevWasLineComment = suffix.IsLineComment;
+            prevWasLineComment = suffix.IsLineComment || EndsWithLineComment(suffix.Value);
         }
         suffixes.Clear();
         lastWasVerbatim = false;
+    }
+
+    private static bool EndsWithLineComment(string value)
+    {
+        var lastLf = value.LastIndexOf('\n');
+        var span = lastLf >= 0 ? value.AsSpan(lastLf + 1) : value.AsSpan();
+        return span.TrimStart().StartsWith("--", StringComparison.Ordinal);
     }
 
     private static void TrimCurrentLineTrailingSpaces(StringBuilder sb, bool trim)

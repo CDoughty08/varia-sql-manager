@@ -90,10 +90,10 @@ internal static class SqlFormatLexer
                 continue;
             }
 
-            // 2. Horizontal whitespace
-            if (ch is ' ' or '\t' or '\v' or '\f')
+            // 2. Horizontal & Unicode whitespace (including NBSP U+00A0, U+2028, U+2029, etc. — ScriptDom treats all char.IsWhiteSpace as trivia)
+            if (ch is ' ' or '\t' or '\v' or '\f' || char.IsWhiteSpace(ch))
             {
-                while (i < sql.Length && sql[i] is ' ' or '\t' or '\v' or '\f') { i++; col++; }
+                while (i < sql.Length && sql[i] is not ('\r' or '\n') && (sql[i] is ' ' or '\t' or '\v' or '\f' || char.IsWhiteSpace(sql[i]))) { i++; col++; }
                 tokens.Add(new SqlFormatToken(SqlTokenKind.Whitespace, sql[start..i], start, i - start, startLine, startCol));
                 continue;
             }
@@ -622,33 +622,41 @@ internal static class SqlFormatVerifier
         }
 
         // 5. Normalize and/or Rewrite enabled:
-        //    5a. Partition declared edits into comment edits vs code edits and tokenize code edits.
+        //    5a. Partition declared edits into comment edits vs code edits and extract ordered per-edit diff hunks.
         var commentEdits = new List<DeclaredTokenEdit>();
-        var expectedRemovedCode = new List<SqlFormatToken>(edits.Count);
-        var expectedInsertedCode = new List<SqlFormatToken>(edits.Count);
+        var declaredSubHunks = new List<DeclaredSubHunk>(edits.Count);
+        var nextGroupId = 0;
+        var hasDeclaredStringEdit = false;
         var structuralInsertDeleteCount = 0;
         var editsContainNewline = false;
-        Dictionary<string, (List<SqlFormatToken> Parts, bool AllComments)>? editTokenCache =
-            edits.Count > 16 ? new Dictionary<string, (List<SqlFormatToken>, bool)>(Math.Min(edits.Count, 256), StringComparer.Ordinal) : null;
+        Dictionary<string, (List<SqlFormatToken> Parts, List<SqlFormatToken> CodeParts, bool AllComments, bool HasString)>? editTokenCache =
+            edits.Count > 16 ? new Dictionary<string, (List<SqlFormatToken>, List<SqlFormatToken>, bool, bool)>(Math.Min(edits.Count, 256), StringComparer.Ordinal) : null;
         var emptyTokenList = new List<SqlFormatToken>(0);
 
-        (List<SqlFormatToken> Parts, bool AllComments) TokenizeEditFragment(string? text)
+        (List<SqlFormatToken> Parts, List<SqlFormatToken> CodeParts, bool AllComments, bool HasString) TokenizeEditFragment(string? text)
         {
-            if (string.IsNullOrEmpty(text)) return (emptyTokenList, false);
+            if (string.IsNullOrEmpty(text)) return (emptyTokenList, emptyTokenList, false, false);
             if (editTokenCache is not null && editTokenCache.TryGetValue(text, out var cached))
                 return cached;
 
             var raw = SqlFormatLexer.Tokenize(text, dialect, cancellationToken);
             var parts = new List<SqlFormatToken>(raw.Count);
+            var codeParts = new List<SqlFormatToken>(raw.Count);
             var allComments = true;
+            var hasString = false;
             for (var tIdx = 0; tIdx < raw.Count; tIdx++)
             {
                 var tok = raw[tIdx];
                 if (tok.IsTrivia) continue;
                 parts.Add(tok);
-                if (!tok.IsComment) allComments = false;
+                if (!tok.IsComment)
+                {
+                    allComments = false;
+                    codeParts.Add(tok);
+                    if (tok.Kind == SqlTokenKind.StringLiteral) hasString = true;
+                }
             }
-            var entry = (parts, parts.Count > 0 && allComments);
+            var entry = (parts, codeParts, parts.Count > 0 && allComments, hasString);
             if (editTokenCache is not null && editTokenCache.Count < 4096)
                 editTokenCache[text] = entry;
             return entry;
@@ -658,8 +666,8 @@ internal static class SqlFormatVerifier
         {
             if ((eIdx & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
             var edit = edits[eIdx];
-            var (origParts, origAllComments) = TokenizeEditFragment(edit.OriginalText);
-            var (newParts, newAllComments) = TokenizeEditFragment(edit.NewText);
+            var (origParts, origCodeParts, origAllComments, origHasString) = TokenizeEditFragment(edit.OriginalText);
+            var (newParts, newCodeParts, newAllComments, newHasString) = TokenizeEditFragment(edit.NewText);
 
             if ((edit.OriginalText?.Contains('\n') ?? false) || (edit.NewText?.Contains('\n') ?? false))
                 editsContainNewline = true;
@@ -673,9 +681,47 @@ internal static class SqlFormatVerifier
             }
             else
             {
-                expectedRemovedCode.AddRange(origParts);
-                expectedInsertedCode.AddRange(newParts);
-                if (origParts.Count != newParts.Count) structuralInsertDeleteCount++;
+                if (origCodeParts.Count == 0 && newCodeParts.Count == 0)
+                    continue;
+
+                if (origCodeParts.Count == 0)
+                {
+                    if (newHasString) hasDeclaredStringEdit = true;
+                    declaredSubHunks.Add(new DeclaredSubHunk(nextGroupId++, 0, 0, [], newCodeParts));
+                }
+                else if (newCodeParts.Count == 0)
+                {
+                    if (origHasString) hasDeclaredStringEdit = true;
+                    declaredSubHunks.Add(new DeclaredSubHunk(nextGroupId++, 0, 0, origCodeParts, []));
+                }
+                else if (origCodeParts.Count == 1 && newCodeParts.Count == 1)
+                {
+                    if (!SingleTokenMatches(origCodeParts[0], newCodeParts[0], classes.Casing))
+                    {
+                        if (origHasString || newHasString) hasDeclaredStringEdit = true;
+                        declaredSubHunks.Add(new DeclaredSubHunk(nextGroupId++, 0, 1, origCodeParts, newCodeParts));
+                    }
+                }
+                else
+                {
+                    var (_, editHunks) = DiffCodeTokensToHunks(origCodeParts, newCodeParts, classes.Casing, cancellationToken);
+                    if (editHunks.Count > 0)
+                    {
+                        var groupId = nextGroupId++;
+                        var maxOrigGap = origCodeParts.Count;
+                        for (var h = 0; h < editHunks.Count; h++)
+                        {
+                            var hunk = editHunks[h];
+                            if (hunk.Removed.Any(t => t.Kind == SqlTokenKind.StringLiteral)
+                                || hunk.Inserted.Any(t => t.Kind == SqlTokenKind.StringLiteral))
+                            {
+                                hasDeclaredStringEdit = true;
+                            }
+                            declaredSubHunks.Add(new DeclaredSubHunk(groupId, h, maxOrigGap, hunk.Removed, hunk.Inserted));
+                        }
+                    }
+                }
+                if (origCodeParts.Count != newCodeParts.Count) structuralInsertDeleteCount++;
             }
         }
 
@@ -717,14 +763,6 @@ internal static class SqlFormatVerifier
         var fmtStrings = new List<string>();
         var origCode = new List<SqlFormatToken>(origTokens.Count);
         var fmtCode = new List<SqlFormatToken>(fmtTokens.Count);
-        var hasDeclaredStringEdit = false;
-        for (var k = 0; k < expectedRemovedCode.Count; k++)
-            if (expectedRemovedCode[k].Kind == SqlTokenKind.StringLiteral) { hasDeclaredStringEdit = true; break; }
-        if (!hasDeclaredStringEdit)
-        {
-            for (var k = 0; k < expectedInsertedCode.Count; k++)
-                if (expectedInsertedCode[k].Kind == SqlTokenKind.StringLiteral) { hasDeclaredStringEdit = true; break; }
-        }
 
         for (var k = 0; k < origTokens.Count; k++)
         {
@@ -757,16 +795,20 @@ internal static class SqlFormatVerifier
             return new SqlVerificationResult(false, true, "Formatting unexpectedly modified a string literal.", ZeroCounts);
         }
 
-        //    5e. Anchor-resyncing diff over code tokens (`!IsTrivia && !IsComment`) matched against exact declared (OriginalText, NewText) edits!
-        var (casingCount, actualRemoved, actualInserted) = DiffCodeTokens(origCode, fmtCode, classes.Casing, cancellationToken);
+        //    5e. Anchor-resyncing diff over code tokens (`!IsTrivia && !IsComment`) matched against ordered contiguous
+        //        declared diff hunks (preserving token order, hunk adjacency, and multi-hunk group locality).
+        var (casingCount, actualHunks) = DiffCodeTokensToHunks(origCode, fmtCode, classes.Casing, cancellationToken);
 
-        if (!TokenBagsMatch(actualRemoved, expectedRemovedCode, classes.Casing, cancellationToken)
-            || !TokenBagsMatch(actualInserted, expectedInsertedCode, classes.Casing, cancellationToken))
+        if (!HunksMatchDeclaredEdits(origCode, fmtCode, actualHunks, declaredSubHunks, nextGroupId, classes.Casing, cancellationToken))
         {
+            var actualRemCount = actualHunks.Sum(h => h.Removed.Count);
+            var actualInsCount = actualHunks.Sum(h => h.Inserted.Count);
+            var expectedRemCount = declaredSubHunks.Sum(h => h.Removed.Count);
+            var expectedInsCount = declaredSubHunks.Sum(h => h.Inserted.Count);
             return new SqlVerificationResult(
                 false,
                 true,
-                $"Formatting produced undeclared token changes (removed: {actualRemoved.Count} vs declared {expectedRemovedCode.Count}; inserted: {actualInserted.Count} vs declared {expectedInsertedCode.Count}).",
+                $"Formatting produced undeclared token changes (removed: {actualRemCount} vs declared {expectedRemCount}; inserted: {actualInsCount} vs declared {expectedInsCount}).",
                 ZeroCounts);
         }
 
@@ -842,20 +884,32 @@ internal static class SqlFormatVerifier
         return true;
     }
 
+    private sealed record CodeDiffHunk(
+        int OrigStart,
+        int FmtStart,
+        List<SqlFormatToken> Removed,
+        List<SqlFormatToken> Inserted);
+
+    private sealed record DeclaredSubHunk(
+        int GroupId,
+        int OrderInGroup,
+        int MaxOrigGap,
+        List<SqlFormatToken> Removed,
+        List<SqlFormatToken> Inserted);
+
     /// <summary>
-    /// Exact local-window DP LCS diff over code tokens supporting arbitrary multi-token insertions/deletions
-    /// (e.g., <c>1 = 1 AND</c>, <c>WITH (NOLOCK)</c>, <c>BEGIN ... END</c>) even when inserted tokens overlap
-    /// neighboring expressions like <c>a = 1 AND</c>, without desynchronizing the remaining stream.
+    /// Exact local-window DP LCS diff over code tokens returning contiguous diff hunks (broken whenever
+    /// an unchanged anchor token synchronizes <paramref name="orig"/> and <paramref name="fmt"/>).
     /// </summary>
-    private static (int CasingChanges, List<SqlFormatToken> Removed, List<SqlFormatToken> Inserted) DiffCodeTokens(
+    private static (int CasingChanges, List<CodeDiffHunk> Hunks) DiffCodeTokensToHunks(
         List<SqlFormatToken> orig,
         List<SqlFormatToken> fmt,
         bool allowCaseDiff,
         CancellationToken cancellationToken)
     {
         var casing = 0;
-        var removed = new List<SqlFormatToken>();
-        var inserted = new List<SqlFormatToken>();
+        var hunks = new List<CodeDiffHunk>();
+        CodeDiffHunk? openHunk = null;
         var i = 0;
         var j = 0;
         var origEnd = orig.Count;
@@ -864,6 +918,26 @@ internal static class SqlFormatVerifier
         int[,]? dp = null;
         Dictionary<(SqlTokenKind Kind, string Key), List<int>>? origPositions = null;
         Dictionary<(SqlTokenKind Kind, string Key), List<int>>? fmtPositions = null;
+
+        void AddRemoved(int origIdx, int fmtIdx)
+        {
+            if (openHunk is null)
+            {
+                openHunk = new CodeDiffHunk(origIdx, fmtIdx, [], []);
+                hunks.Add(openHunk);
+            }
+            openHunk.Removed.Add(orig[origIdx]);
+        }
+
+        void AddInserted(int origIdx, int fmtIdx)
+        {
+            if (openHunk is null)
+            {
+                openHunk = new CodeDiffHunk(origIdx, fmtIdx, [], []);
+                hunks.Add(openHunk);
+            }
+            openHunk.Inserted.Add(fmt[fmtIdx]);
+        }
 
         // O(N) common-prefix and common-suffix stripping resolves single-site large deletions/insertions
         // (e.g. 40..5,000 stacked WHERE anchors even when trailing expressions contain `AND` or `=`) directly!
@@ -874,25 +948,35 @@ internal static class SqlFormatVerifier
             i++;
             j++;
         }
+
         // Strip a single trailing inserted or removed `;` (e.g. semicolons=always / finalOptional) before common-suffix
-        // stripping so trailing expressions (like `x = 1` after 20+ removed `1 = 1 AND` anchors) strip cleanly in O(N).
-        if (fmtEnd > j && fmt[fmtEnd - 1] is { Kind: SqlTokenKind.Punctuation, Text: ";" }
-            && (origEnd <= i || orig[origEnd - 1] is not { Kind: SqlTokenKind.Punctuation, Text: ";" }))
+        // stripping ONLY when the immediately preceding token matches the other side's tail (so removing `END` after
+        // an existing `;` like `BEGIN SET @x = 1; END` -> `SET @x = 1;` does not misclassify the existing `;` as inserted).
+        var trailingSemiInsertedIdx = -1;
+        var trailingSemiRemovedIdx = -1;
+        if (fmtEnd - 1 > j && origEnd > i
+            && fmt[fmtEnd - 1] is { Kind: SqlTokenKind.Punctuation, Text: ";" }
+            && orig[origEnd - 1] is not { Kind: SqlTokenKind.Punctuation, Text: ";" }
+            && SingleTokenMatches(orig[origEnd - 1], fmt[fmtEnd - 2], allowCaseDiff))
         {
-            inserted.Add(fmt[--fmtEnd]);
+            trailingSemiInsertedIdx = --fmtEnd;
         }
-        else if (origEnd > i && orig[origEnd - 1] is { Kind: SqlTokenKind.Punctuation, Text: ";" }
-            && (fmtEnd <= j || fmt[fmtEnd - 1] is not { Kind: SqlTokenKind.Punctuation, Text: ";" }))
+        else if (origEnd - 1 > i && fmtEnd > j
+            && orig[origEnd - 1] is { Kind: SqlTokenKind.Punctuation, Text: ";" }
+            && fmt[fmtEnd - 1] is not { Kind: SqlTokenKind.Punctuation, Text: ";" }
+            && SingleTokenMatches(orig[origEnd - 2], fmt[fmtEnd - 1], allowCaseDiff))
         {
-            removed.Add(orig[--origEnd]);
+            trailingSemiRemovedIdx = --origEnd;
         }
 
+        var suffixMatched = 0;
         while (origEnd > i && fmtEnd > j && SingleTokenMatches(orig[origEnd - 1], fmt[fmtEnd - 1], allowCaseDiff))
         {
             if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
             if (!string.Equals(orig[origEnd - 1].Text, fmt[fmtEnd - 1].Text, StringComparison.Ordinal)) casing++;
             origEnd--;
             fmtEnd--;
+            suffixMatched++;
         }
 
         while (i < origEnd && j < fmtEnd)
@@ -902,32 +986,59 @@ internal static class SqlFormatVerifier
             if (SingleTokenMatches(orig[i], fmt[j], allowCaseDiff))
             {
                 if (!string.Equals(orig[i].Text, fmt[j].Text, StringComparison.Ordinal)) casing++;
+                openHunk = null;
                 i++;
                 j++;
                 continue;
             }
 
-            // O(1) fast paths for single-token replacement (`!=` -> `<>`, type alias, backtick, string quote),
-            // single-token insertion (`,`, `;`, `AS`, `ASC`, `INNER`), and single-token deletion — avoiding the 64x64 DP window.
-            if (i + 1 < origEnd && j + 1 < fmtEnd
-                && SingleTokenMatches(orig[i + 1], fmt[j + 1], allowCaseDiff)
-                && !SingleTokenMatches(orig[i], fmt[j + 1], allowCaseDiff)
-                && !SingleTokenMatches(orig[i + 1], fmt[j], allowCaseDiff))
+            // O(1) resync probes for common 1-2 token insertions/deletions and 1-to-1 / 3-to-1 replacements
+            // (e.g. `;`, `,`, `AS`, `WITH`, `o`, `o.`, `!=` -> `<>`, `'a'` -> `"a"`, `Orders` -> `o`, `dbo.Orders` -> `o`)
+            // requiring a 2-token contiguous sync (or exact slice end) so we never run the 64x64 LCS DP window on routine edits.
+            if (StrongSyncAt(orig, origEnd, fmt, fmtEnd, i, j + 1, allowCaseDiff))
             {
-                removed.Add(orig[i++]);
-                inserted.Add(fmt[j++]);
+                AddInserted(i, j);
+                j++;
                 continue;
             }
-            if (j + 1 < fmtEnd && SingleTokenMatches(orig[i], fmt[j + 1], allowCaseDiff)
-                && (i + 1 >= origEnd || j + 2 >= fmtEnd || SingleTokenMatches(orig[i + 1], fmt[j + 2], allowCaseDiff)))
+            if (j + 2 <= fmtEnd && StrongSyncAt(orig, origEnd, fmt, fmtEnd, i, j + 2, allowCaseDiff))
             {
-                inserted.Add(fmt[j++]);
+                AddInserted(i, j);
+                AddInserted(i, j + 1);
+                j += 2;
                 continue;
             }
-            if (i + 1 < origEnd && SingleTokenMatches(orig[i + 1], fmt[j], allowCaseDiff)
-                && (i + 2 >= origEnd || j + 1 >= fmtEnd || SingleTokenMatches(orig[i + 2], fmt[j + 1], allowCaseDiff)))
+            if (StrongSyncAt(orig, origEnd, fmt, fmtEnd, i + 1, j, allowCaseDiff))
             {
-                removed.Add(orig[i++]);
+                AddRemoved(i, j);
+                i++;
+                continue;
+            }
+            if (IsSingleTokenReplacementPair(orig[i], fmt[j]) && StrongSyncAt(orig, origEnd, fmt, fmtEnd, i + 1, j + 1, allowCaseDiff))
+            {
+                AddRemoved(i, j);
+                AddInserted(i, j);
+                i++;
+                j++;
+                continue;
+            }
+            if (i + 2 <= origEnd && StrongSyncAt(orig, origEnd, fmt, fmtEnd, i + 2, j, allowCaseDiff))
+            {
+                AddRemoved(i, j);
+                AddRemoved(i + 1, j);
+                i += 2;
+                continue;
+            }
+            if (i + 3 <= origEnd
+                && IsThreeToOneQualifiedReplacement(orig, i, fmt[j])
+                && StrongSyncAt(orig, origEnd, fmt, fmtEnd, i + 3, j + 1, allowCaseDiff))
+            {
+                AddRemoved(i, j);
+                AddRemoved(i + 1, j);
+                AddRemoved(i + 2, j);
+                AddInserted(i + 3, j);
+                i += 3;
+                j++;
                 continue;
             }
 
@@ -1008,12 +1119,12 @@ internal static class SqlFormatVerifier
                         while (i < bestK)
                         {
                             if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
-                            removed.Add(orig[i++]);
+                            AddRemoved(i++, j);
                         }
                         while (j < bestL)
                         {
                             if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
-                            inserted.Add(fmt[j++]);
+                            AddInserted(i, j++);
                         }
                         continue;
                     }
@@ -1022,8 +1133,8 @@ internal static class SqlFormatVerifier
                 if (dp[0, 0] == 0)
                 {
                     // No common token inside the window or further ahead: skip the whole window instead of one token per DP.
-                    for (var a = 0; a < m; a++) removed.Add(orig[i + a]);
-                    for (var b = 0; b < n; b++) inserted.Add(fmt[j + b]);
+                    for (var a = 0; a < m; a++) AddRemoved(i + a, j);
+                    for (var b = 0; b < n; b++) AddInserted(i + m, j + b);
                     i += m;
                     j += n;
                     continue;
@@ -1031,25 +1142,49 @@ internal static class SqlFormatVerifier
             }
 
             // Follow optimal LCS traceback until we hit the first matching anchor token (and consume it).
+            // Prefer the diagonal on ties so periodic token streams longer than `ResyncLookahead` never
+            // falsely skip real matches; only defer a 1-token match when immediately followed by another
+            // mismatch AND skipping keeps the optimal LCS while reaching a >=2-token contiguous sync
+            // (e.g. `dbo.Orders.Id` -> `o.Id` skips the first `.` to sync on `. Id`).
             var pa = 0;
             var pb = 0;
             while (pa < m && pb < n)
             {
                 if (SingleTokenMatches(orig[i + pa], fmt[j + pb], allowCaseDiff))
                 {
+                    var nextAlsoMatches = pa + 1 < m && pb + 1 < n
+                        && SingleTokenMatches(orig[i + pa + 1], fmt[j + pb + 1], allowCaseDiff);
+                    if (!nextAlsoMatches)
+                    {
+                        if (dp[pa + 1, pb] == dp[pa, pb]
+                            && DeferredPathReachesStrongSync(orig, fmt, i, j, pa + 1, pb, m, n, dp, allowCaseDiff))
+                        {
+                            AddRemoved(i + pa, j + pb);
+                            pa++;
+                            continue;
+                        }
+                        if (dp[pa, pb + 1] == dp[pa, pb]
+                            && DeferredPathReachesStrongSync(orig, fmt, i, j, pa, pb + 1, m, n, dp, allowCaseDiff))
+                        {
+                            AddInserted(i + pa, j + pb);
+                            pb++;
+                            continue;
+                        }
+                    }
                     if (!string.Equals(orig[i + pa].Text, fmt[j + pb].Text, StringComparison.Ordinal)) casing++;
+                    openHunk = null;
                     pa++;
                     pb++;
                     break;
                 }
                 if (dp[pa, pb + 1] >= dp[pa + 1, pb])
                 {
-                    inserted.Add(fmt[j + pb]);
+                    AddInserted(i + pa, j + pb);
                     pb++;
                 }
                 else
                 {
-                    removed.Add(orig[i + pa]);
+                    AddRemoved(i + pa, j + pb);
                     pa++;
                 }
             }
@@ -1058,9 +1193,12 @@ internal static class SqlFormatVerifier
         }
 
         SqlFormatMetrics.AddWork(iter);
-        while (i < origEnd) removed.Add(orig[i++]);
-        while (j < fmtEnd) inserted.Add(fmt[j++]);
-        return (casing, removed, inserted);
+        while (i < origEnd) AddRemoved(i++, j);
+        while (j < fmtEnd) AddInserted(i, j++);
+        if (suffixMatched > 0) openHunk = null;
+        if (trailingSemiInsertedIdx >= 0) AddInserted(orig.Count, trailingSemiInsertedIdx);
+        else if (trailingSemiRemovedIdx >= 0) AddRemoved(trailingSemiRemovedIdx, fmt.Count);
+        return (casing, hunks);
     }
 
     private static Dictionary<(SqlTokenKind Kind, string Key), List<int>> BuildTokenPositionIndex(
@@ -1116,35 +1254,441 @@ internal static class SqlFormatVerifier
         return -1;
     }
 
-    private static bool TokenBagsMatch(
+    private static bool IsIdentToken(SqlFormatToken tok) =>
+        tok.Kind is SqlTokenKind.Word or SqlTokenKind.QuotedIdentifier;
+
+    private static bool IsSingleTokenReplacementPair(SqlFormatToken a, SqlFormatToken b) =>
+        (a.Kind == SqlTokenKind.Operator && b.Kind == SqlTokenKind.Operator)
+        || (a.Kind == SqlTokenKind.StringLiteral && b.Kind == SqlTokenKind.StringLiteral)
+        || (IsIdentToken(a) && IsIdentToken(b));
+
+    private static bool IsThreeToOneQualifiedReplacement(List<SqlFormatToken> orig, int i, SqlFormatToken fmtTok) =>
+        orig[i + 1].Kind == SqlTokenKind.Punctuation
+        && orig[i + 1].Text == "."
+        && IsIdentToken(orig[i])
+        && IsIdentToken(orig[i + 2])
+        && IsIdentToken(fmtTok);
+
+    private static bool StrongSyncAt(
+        List<SqlFormatToken> orig,
+        int origEnd,
+        List<SqlFormatToken> fmt,
+        int fmtEnd,
+        int oi,
+        int fj,
+        bool allowCaseDiff)
+    {
+        if (oi > origEnd || fj > fmtEnd) return false;
+        if (oi == origEnd && fj == fmtEnd) return true;
+        if (oi == origEnd || fj == fmtEnd) return false;
+        if (!SingleTokenMatches(orig[oi], fmt[fj], allowCaseDiff)) return false;
+        if (oi + 1 == origEnd && fj + 1 == fmtEnd) return true;
+        return oi + 1 < origEnd && fj + 1 < fmtEnd
+            && SingleTokenMatches(orig[oi + 1], fmt[fj + 1], allowCaseDiff);
+    }
+
+    private static bool DeferredPathReachesStrongSync(
+        List<SqlFormatToken> orig,
+        List<SqlFormatToken> fmt,
+        int i,
+        int j,
+        int qa,
+        int qb,
+        int m,
+        int n,
+        int[,] dp,
+        bool allowCaseDiff)
+    {
+        const int maxProbeSteps = 8;
+        var steps = 0;
+        while (qa < m && qb < n && steps < maxProbeSteps)
+        {
+            if (SingleTokenMatches(orig[i + qa], fmt[j + qb], allowCaseDiff))
+            {
+                if (qa + 1 < m && qb + 1 < n && SingleTokenMatches(orig[i + qa + 1], fmt[j + qb + 1], allowCaseDiff))
+                    return true;
+                if (dp[qa + 1, qb] == dp[qa, qb]) { qa++; steps++; continue; }
+                if (dp[qa, qb + 1] == dp[qa, qb]) { qb++; steps++; continue; }
+                return false;
+            }
+            if (dp[qa, qb + 1] >= dp[qa + 1, qb]) qb++;
+            else qa++;
+            steps++;
+        }
+        return false;
+    }
+
+    private static (bool IsRemoved, SqlTokenKind Kind, string Key) SubHunkBucketKey(DeclaredSubHunk sub, bool allowCaseDiff)
+    {
+        if (sub.Removed.Count > 0)
+        {
+            var t = sub.Removed[0];
+            return (true, t.Kind, allowCaseDiff && IsCaseable(t.Kind) ? t.Text.ToUpperInvariant() : t.Text);
+        }
+        var ins = sub.Inserted[0];
+        return (false, ins.Kind, allowCaseDiff && IsCaseable(ins.Kind) ? ins.Text.ToUpperInvariant() : ins.Text);
+    }
+
+    private static bool TokenSliceMatches(
         List<SqlFormatToken> actual,
-        List<SqlFormatToken> declared,
+        int offset,
+        List<SqlFormatToken> expected,
+        bool allowCaseDiff) =>
+        TokenRangeMatches(actual, offset, expected, 0, expected.Count, allowCaseDiff);
+
+    private static bool TokenRangeMatches(
+        List<SqlFormatToken> actual,
+        int actualOffset,
+        List<SqlFormatToken> expected,
+        int expectedOffset,
+        int length,
+        bool allowCaseDiff)
+    {
+        if (actualOffset < 0 || actualOffset + length > actual.Count) return false;
+        if (expectedOffset < 0 || expectedOffset + length > expected.Count) return false;
+        for (var i = 0; i < length; i++)
+        {
+            if (!SingleTokenMatches(actual[actualOffset + i], expected[expectedOffset + i], allowCaseDiff)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Verifies every contiguous actual diff hunk in document order against exact ordered declared sub-hunks.
+    /// Supports adjacent independent edits coalescing into a single actual hunk and mathematically exact
+    /// greedy-prefix boundary shifts for pure multi-token insertions/deletions (verified against the real
+    /// preceding tokens in <paramref name="origCode"/>/<paramref name="fmtCode"/>), while strictly enforcing:
+    /// (1) exact token sequence order within each sub-hunk (preventing token reversal like <c>[b, =]</c> vs <c>[=, b]</c>),
+    /// (2) exact sub-hunk order and bounded original-token locality for multi-hunk edits (preventing split-edit smuggling across clauses).
+    /// </summary>
+    private static bool HunksMatchDeclaredEdits(
+        List<SqlFormatToken> origCode,
+        List<SqlFormatToken> fmtCode,
+        List<CodeDiffHunk> actualHunks,
+        List<DeclaredSubHunk> declared,
+        int groupCount,
         bool allowCaseDiff,
         CancellationToken cancellationToken)
     {
-        if (actual.Count != declared.Count) return false;
-        if (actual.Count == 0) return true;
-
-        var counts = new Dictionary<(SqlTokenKind Kind, string Key), int>(declared.Count);
-        for (var i = 0; i < declared.Count; i++)
+        var totalActualRem = 0;
+        var totalActualIns = 0;
+        foreach (var h in actualHunks)
         {
-            if ((i & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
-            var tok = declared[i];
-            var key = (tok.Kind, allowCaseDiff && IsCaseable(tok.Kind) ? tok.Text.ToUpperInvariant() : tok.Text);
-            counts[key] = counts.TryGetValue(key, out var n) ? n + 1 : 1;
+            totalActualRem += h.Removed.Count;
+            totalActualIns += h.Inserted.Count;
+        }
+        var totalDeclRem = 0;
+        var totalDeclIns = 0;
+        foreach (var d in declared)
+        {
+            totalDeclRem += d.Removed.Count;
+            totalDeclIns += d.Inserted.Count;
+        }
+        if (totalActualRem != totalDeclRem || totalActualIns != totalDeclIns) return false;
+        if (declared.Count == 0) return actualHunks.Count == 0;
+
+        var buckets = new Dictionary<(bool IsRemoved, SqlTokenKind Kind, string Key), List<int>>(declared.Count);
+        Dictionary<(bool IsRemoved, SqlTokenKind Kind, string Key), List<(int SubIdx, int Shift)>>? shiftedBuckets = null;
+
+        for (var idx = 0; idx < declared.Count; idx++)
+        {
+            if ((idx & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var sub = declared[idx];
+            var key = SubHunkBucketKey(sub, allowCaseDiff);
+            if (!buckets.TryGetValue(key, out var list))
+            {
+                list = [];
+                buckets[key] = list;
+            }
+            list.Add(idx);
+
+            // Index pure single-hunk multi-token insertions/deletions by their shifted start tokens (1..m-1)
+            // so greedy leading-equal-token shifts (e.g. `WHERE 1 = 2` -> `WHERE 1 = 1 AND 1 = 2` or `t` -> `t.t`)
+            // are verified in O(1) lookup against exact adjacent stream tokens.
+            if (sub.OrderInGroup == 0 && sub.MaxOrigGap == 0)
+            {
+                var isPureDel = sub.Removed.Count >= 2 && sub.Inserted.Count == 0;
+                var isPureIns = sub.Inserted.Count >= 2 && sub.Removed.Count == 0;
+                if (isPureDel || isPureIns)
+                {
+                    var seq = isPureDel ? sub.Removed : sub.Inserted;
+                    shiftedBuckets ??= [];
+                    for (var shift = 1; shift < seq.Count; shift++)
+                    {
+                        var tok = seq[shift];
+                        var sKey = (isPureDel, tok.Kind, allowCaseDiff && IsCaseable(tok.Kind) ? tok.Text.ToUpperInvariant() : tok.Text);
+                        if (!shiftedBuckets.TryGetValue(sKey, out var sList))
+                        {
+                            sList = [];
+                            shiftedBuckets[sKey] = sList;
+                        }
+                        sList.Add((idx, shift));
+                    }
+                }
+            }
         }
 
-        for (var i = 0; i < actual.Count; i++)
+        var bucketHeads = new Dictionary<(bool IsRemoved, SqlTokenKind Kind, string Key), int>(buckets.Count);
+        var shiftedHeads = shiftedBuckets is null
+            ? null
+            : new Dictionary<(bool IsRemoved, SqlTokenKind Kind, string Key), int>(shiftedBuckets.Count);
+
+        var used = new bool[declared.Count];
+        var usedCount = 0;
+        var groupNextOrder = new int[groupCount];
+        var groupLastOrigPos = new int[groupCount];
+        Array.Fill(groupLastOrigPos, -1);
+
+        var chosenBuffer = new List<int>();
+        for (var hIdx = 0; hIdx < actualHunks.Count; hIdx++)
         {
-            if ((i & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
-            var tok = actual[i];
-            var key = (tok.Kind, allowCaseDiff && IsCaseable(tok.Kind) ? tok.Text.ToUpperInvariant() : tok.Text);
-            if (!counts.TryGetValue(key, out var n) || n <= 0) return false;
-            if (n == 1) counts.Remove(key);
-            else counts[key] = n - 1;
+            if ((hIdx & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var hunk = actualHunks[hIdx];
+            chosenBuffer.Clear();
+            var budget = 4096;
+            if (!MatchSingleHunk(
+                origCode,
+                fmtCode,
+                hunk,
+                0,
+                0,
+                allowShiftedRem: true,
+                allowShiftedIns: true,
+                declared,
+                buckets,
+                bucketHeads,
+                shiftedBuckets,
+                shiftedHeads,
+                used,
+                groupNextOrder,
+                groupLastOrigPos,
+                chosenBuffer,
+                allowCaseDiff,
+                ref budget,
+                cancellationToken))
+            {
+                return false;
+            }
+            usedCount += chosenBuffer.Count;
         }
 
-        return counts.Count == 0;
+        return usedCount == declared.Count;
+    }
+
+    private static bool MatchSingleHunk(
+        List<SqlFormatToken> origCode,
+        List<SqlFormatToken> fmtCode,
+        CodeDiffHunk hunk,
+        int remOffset,
+        int insOffset,
+        bool allowShiftedRem,
+        bool allowShiftedIns,
+        List<DeclaredSubHunk> declared,
+        Dictionary<(bool IsRemoved, SqlTokenKind Kind, string Key), List<int>> buckets,
+        Dictionary<(bool IsRemoved, SqlTokenKind Kind, string Key), int> bucketHeads,
+        Dictionary<(bool IsRemoved, SqlTokenKind Kind, string Key), List<(int SubIdx, int Shift)>>? shiftedBuckets,
+        Dictionary<(bool IsRemoved, SqlTokenKind Kind, string Key), int>? shiftedHeads,
+        bool[] used,
+        int[] groupNextOrder,
+        int[] groupLastOrigPos,
+        List<int> chosen,
+        bool allowCaseDiff,
+        ref int budget,
+        CancellationToken cancellationToken)
+    {
+        if (remOffset == hunk.Removed.Count && insOffset == hunk.Inserted.Count) return true;
+        if (--budget < 0) return false;
+        if ((budget & 63) == 0) cancellationToken.ThrowIfCancellationRequested();
+
+        var curOrigPos = hunk.OrigStart + remOffset;
+        var curFmtPos = hunk.FmtStart + insOffset;
+
+        // Pass 0: exact unshifted candidates starting with Removed[remOffset]
+        // Pass 1: exact unshifted pure-insertion candidates starting with Inserted[insOffset]
+        // Pass 2: boundary-shifted pure-deletion candidates starting with Removed[remOffset]
+        // Pass 3: boundary-shifted pure-insertion candidates starting with Inserted[insOffset]
+        for (var pass = 0; pass < 4; pass++)
+        {
+            var isShifted = pass >= 2;
+            var isRemovedPass = (pass & 1) == 0;
+
+            if (isRemovedPass && remOffset >= hunk.Removed.Count) continue;
+            if (!isRemovedPass && insOffset >= hunk.Inserted.Count) continue;
+            if (isShifted)
+            {
+                if (shiftedBuckets is null) continue;
+                if (isRemovedPass && !allowShiftedRem) continue;
+                if (!isRemovedPass && !allowShiftedIns) continue;
+            }
+
+            var leadTok = isRemovedPass ? hunk.Removed[remOffset] : hunk.Inserted[insOffset];
+            var bucketKey = (isRemovedPass, leadTok.Kind, allowCaseDiff && IsCaseable(leadTok.Kind) ? leadTok.Text.ToUpperInvariant() : leadTok.Text);
+
+            if (!isShifted)
+            {
+                if (!buckets.TryGetValue(bucketKey, out var candidates)) continue;
+                var prevHead = bucketHeads.GetValueOrDefault(bucketKey, 0);
+                var head = prevHead;
+                while (head < candidates.Count && used[candidates[head]]) head++;
+                bucketHeads[bucketKey] = head;
+
+                HashSet<(int RemLen, int InsLen, bool IsContinuation)>? triedShapes = null;
+                for (var cIdx = head; cIdx < candidates.Count; cIdx++)
+                {
+                    if ((cIdx & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    var subIdx = candidates[cIdx];
+                    if (used[subIdx]) continue;
+                    var sub = declared[subIdx];
+
+                    // Enforce strict order & locality within multi-hunk declared edits.
+                    if (groupNextOrder[sub.GroupId] != sub.OrderInGroup) continue;
+                    var prevOrigPos = groupLastOrigPos[sub.GroupId];
+                    if (sub.OrderInGroup > 0)
+                    {
+                        if (prevOrigPos < 0 || curOrigPos < prevOrigPos || curOrigPos - prevOrigPos > sub.MaxOrigGap)
+                            continue;
+                    }
+
+                    if (!TokenSliceMatches(hunk.Removed, remOffset, sub.Removed, allowCaseDiff)
+                        || !TokenSliceMatches(hunk.Inserted, insOffset, sub.Inserted, allowCaseDiff))
+                    {
+                        continue;
+                    }
+
+                    var shapeKey = (sub.Removed.Count, sub.Inserted.Count, sub.OrderInGroup > 0);
+                    if (sub.OrderInGroup == 0 && sub.MaxOrigGap == 0)
+                    {
+                        triedShapes ??= [];
+                        if (!triedShapes.Add(shapeKey)) continue;
+                    }
+
+                    used[subIdx] = true;
+                    groupNextOrder[sub.GroupId] = sub.OrderInGroup + 1;
+                    groupLastOrigPos[sub.GroupId] = curOrigPos;
+                    chosen.Add(subIdx);
+
+                    var nextAllowShiftedRem = isRemovedPass ? false : allowShiftedRem;
+                    var nextAllowShiftedIns = (!isRemovedPass || sub.Inserted.Count > 0) ? false : allowShiftedIns;
+
+                    if (MatchSingleHunk(
+                        origCode,
+                        fmtCode,
+                        hunk,
+                        remOffset + sub.Removed.Count,
+                        insOffset + sub.Inserted.Count,
+                        nextAllowShiftedRem,
+                        nextAllowShiftedIns,
+                        declared,
+                        buckets,
+                        bucketHeads,
+                        shiftedBuckets,
+                        shiftedHeads,
+                        used,
+                        groupNextOrder,
+                        groupLastOrigPos,
+                        chosen,
+                        allowCaseDiff,
+                        ref budget,
+                        cancellationToken))
+                    {
+                        return true;
+                    }
+
+                    chosen.RemoveAt(chosen.Count - 1);
+                    groupLastOrigPos[sub.GroupId] = prevOrigPos;
+                    groupNextOrder[sub.GroupId] = sub.OrderInGroup;
+                    used[subIdx] = false;
+                }
+
+                bucketHeads[bucketKey] = prevHead;
+            }
+            else
+            {
+                if (!shiftedBuckets!.TryGetValue(bucketKey, out var sCandidates)) continue;
+                var prevSHead = shiftedHeads!.GetValueOrDefault(bucketKey, 0);
+                var sHead = prevSHead;
+                while (sHead < sCandidates.Count && used[sCandidates[sHead].SubIdx]) sHead++;
+                shiftedHeads![bucketKey] = sHead;
+
+                var stream = isRemovedPass ? origCode : fmtCode;
+                var streamPos = isRemovedPass ? curOrigPos : curFmtPos;
+                var actualList = isRemovedPass ? hunk.Removed : hunk.Inserted;
+                var actualOff = isRemovedPass ? remOffset : insOffset;
+
+                HashSet<(int Len, int Shift)>? triedShifts = null;
+                for (var cIdx = sHead; cIdx < sCandidates.Count; cIdx++)
+                {
+                    if ((cIdx & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    var (subIdx, shift) = sCandidates[cIdx];
+                    if (used[subIdx]) continue;
+                    var sub = declared[subIdx];
+                    var expectedSeq = isRemovedPass ? sub.Removed : sub.Inserted;
+                    var len = expectedSeq.Count;
+
+                    // Mathematically exact boundary-shift check:
+                    // 1. When at hunk start (`actualOff == 0`), the preceding `shift` tokens MUST be true unchanged
+                    //    anchor tokens present in BOTH `origCode[OrigStart - shift..]` and `fmtCode[FmtStart - shift..]`.
+                    //    When chaining after an earlier shifted edit (`actualOff > 0`), verify against `stream[streamPos - shift..]`.
+                    // 2. The actual slice at `actualOff` MUST match `expected[shift..len]` followed by `expected[0..shift]`.
+                    var anchorValid = actualOff == 0
+                        ? (hunk.OrigStart >= shift
+                            && hunk.FmtStart >= shift
+                            && TokenRangeMatches(origCode, hunk.OrigStart - shift, expectedSeq, 0, shift, allowCaseDiff)
+                            && TokenRangeMatches(fmtCode, hunk.FmtStart - shift, expectedSeq, 0, shift, allowCaseDiff))
+                        : (streamPos >= shift
+                            && TokenRangeMatches(stream, streamPos - shift, expectedSeq, 0, shift, allowCaseDiff));
+
+                    if (!anchorValid
+                        || !TokenRangeMatches(actualList, actualOff, expectedSeq, shift, len - shift, allowCaseDiff)
+                        || !TokenRangeMatches(actualList, actualOff + (len - shift), expectedSeq, 0, shift, allowCaseDiff))
+                    {
+                        continue;
+                    }
+
+                    triedShifts ??= [];
+                    if (!triedShifts.Add((len, shift))) continue;
+
+                    var prevOrigPos = groupLastOrigPos[sub.GroupId];
+                    used[subIdx] = true;
+                    groupNextOrder[sub.GroupId] = sub.OrderInGroup + 1;
+                    groupLastOrigPos[sub.GroupId] = curOrigPos;
+                    chosen.Add(subIdx);
+
+                    if (MatchSingleHunk(
+                        origCode,
+                        fmtCode,
+                        hunk,
+                        remOffset + sub.Removed.Count,
+                        insOffset + sub.Inserted.Count,
+                        allowShiftedRem: isRemovedPass ? true : allowShiftedRem,
+                        allowShiftedIns: !isRemovedPass ? true : allowShiftedIns,
+                        declared,
+                        buckets,
+                        bucketHeads,
+                        shiftedBuckets,
+                        shiftedHeads,
+                        used,
+                        groupNextOrder,
+                        groupLastOrigPos,
+                        chosen,
+                        allowCaseDiff,
+                        ref budget,
+                        cancellationToken))
+                    {
+                        return true;
+                    }
+
+                    chosen.RemoveAt(chosen.Count - 1);
+                    groupLastOrigPos[sub.GroupId] = prevOrigPos;
+                    groupNextOrder[sub.GroupId] = sub.OrderInGroup;
+                    used[subIdx] = false;
+                }
+
+                shiftedHeads![bucketKey] = prevSHead;
+            }
+        }
+
+        return false;
     }
 
     private static int CountTriviaMultisetDiff(List<string> a, List<string> b)
