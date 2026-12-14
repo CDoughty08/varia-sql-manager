@@ -31,6 +31,7 @@ import { FormatProfileWidget } from '../src/renderer/src/editor/FormatProfileWid
 import {
   AUTO_FORMAT_MAX_CHARS,
   clampSelectionsToText,
+  MAX_SCOPED_LAST_REPORTS,
   selectRewriteConfirmationHunks,
   SqlFormattingService,
   type ActiveTabProfileResolution,
@@ -3619,6 +3620,198 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     } finally {
       mSurrogate.dispose()
     }
+
+    // (e) Truncated CRLF cut landing directly between `\r` and `\n` never emits a trailing lone `\r`!
+    const mCrlfCut = monacoApi.editor.createModel('SELECT 1;\r\nSELECT 2;\r\nSELECT 3;', 'sql')
+    try {
+      mCrlfCut.setEOL(monacoApi.editor.EndOfLineSequence.CRLF)
+      // Line 1 is 9 chars ('SELECT 1;'), followed by '\r\n' at indices 9 and 10 -> maxChars=10 lands between '\r' and '\n'!
+      const snap = readCappedModelSql(mCrlfCut, PREVIEW_MAX_LINES, 10)
+      expect(snap.truncated).toBe(true)
+      expect(snap.truncatedByChars).toBe(true)
+      expect(snap.text).toBe('SELECT 1;')
+      expect(snap.text.endsWith('\r')).toBe(false)
+    } finally {
+      mCrlfCut.dispose()
+    }
+  })
+
+  it('Round 3 Cert #3: Studio Rewrite modal traps Escape inside modal, restores focus on close, and resolves false on unmount', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const m = createFakeModel('select a from t;')
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'cert3-modal', name: 'Cert3.sql', dirty: false, savedVersionId: null, database: 'master' }
+    const rewriteResult = makeFormatResult('SELECT a\nFROM dbo.t;\n', {
+      report: {
+        verified: true,
+        idempotent: true,
+        changed: true,
+        wouldChange: true,
+        lintOnly: false,
+        aborted: false,
+        linesOverWidth: 0,
+        changedTokensByClass: { layout: 1, casing: 2, normalize: 0, rewrite: 1 },
+        inactiveRules: [],
+        conflicts: [],
+        skippedSpans: [],
+        ambiguousColumns: [],
+        directivesSeen: [],
+        sentinelsMasked: 0
+      }
+    })
+    let lastOutcomePromise: Promise<{ status: string }> | undefined
+    const svc = new SqlFormattingService(
+      { formatSql: vi.fn(async () => ({ ok: true as const, value: rewriteResult })) },
+      makeSettings({ 'textEditor.sqlFormatting.confirmRewriteDiff': true }),
+      { notify: vi.fn() }
+    )
+    await svc.ensureLoaded()
+    const origFormatDetailed = svc.formatDocumentDetailed.bind(svc)
+    vi.spyOn(svc, 'formatDocumentDetailed').mockImplementation((...args) => {
+      const p = origFormatDetailed(...args)
+      lastOutcomePromise = p
+      return p
+    })
+
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn(async () => ({ ok: true as const, value: rewriteResult })),
+      formattingProfiles: {
+        listState: vi.fn(async () => ({ ok: true as const, value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [], defaults: defaultScopedDefaults } })),
+        listTrustedFolders: vi.fn(async () => ({ ok: true as const, value: [] })),
+        resolveFolderConfig: vi.fn(async () => ({ ok: true as const, value: null }))
+      }
+    }
+
+    const parentEscapeSpy = vi.fn()
+    const onParentKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') parentEscapeSpy() }
+    document.addEventListener('keydown', onParentKeyDown)
+
+    try {
+      const fakeWb = {
+        documents: { active: doc, getModel: () => m.model, editorOf: () => ed.editor },
+        connections: { get: () => undefined },
+        sqlFormatting: svc,
+        notifications: { notify: vi.fn() }
+      } as unknown as Workbench
+
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: fakeWb,
+          children: createElement(SqlFormattingStudio, { draft: { ...defaultSettings, 'textEditor.sqlFormatting.confirmRewriteDiff': true } })
+        }))
+      })
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      await act(async () => {
+        sourceSelect.value = 'currentEditor'
+        sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      await vi.waitFor(() => { expect(applyBtn.disabled).toBe(false) })
+
+      // 1. Focus Apply, open modal -> Escape on document/backdrop cancels ONLY modal, parent listener never fires, focus restores to Apply!
+      applyBtn.focus()
+      expect(document.activeElement).toBe(applyBtn)
+      await act(async () => { applyBtn.click() })
+      const modalBackdrop = host.querySelector('[data-studio-rewrite-confirm="true"]') as HTMLElement
+      expect(modalBackdrop).not.toBeNull()
+      await act(async () => {
+        modalBackdrop.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      expect(host.querySelector('[data-studio-rewrite-confirm="true"]')).toBeNull()
+      expect(parentEscapeSpy).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(applyBtn)
+      expect((await lastOutcomePromise)?.status).toBe('cancelled')
+
+      // 2. Open modal and unmount Studio -> pending confirmRewrite Promise resolves false (cancelled, never hangs!)
+      await act(async () => { applyBtn.click() })
+      expect(host.querySelector('[data-studio-rewrite-confirm="true"]')).not.toBeNull()
+      await act(async () => { root.unmount() })
+      expect((await lastOutcomePromise)?.status).toBe('cancelled')
+    } finally {
+      document.removeEventListener('keydown', onParentKeyDown)
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it('Round 3 Cert #4 & #5: lastReportsByDocId bounds to 64 LRU entries with clearDocumentReport, and unattributed Rewrite overflow says "changed lines"', async () => {
+    const pickCalls: Array<{ items: ReadonlyArray<{ id: string; label: string }> }> = []
+    const svc = new SqlFormattingService(
+      {
+        formatSql: vi.fn(async (req: { sql: string }) => ({
+          ok: true as const,
+          value: makeFormatResult(req.sql.toUpperCase(), {
+            report: {
+              verified: true,
+              idempotent: true,
+              changed: true,
+              wouldChange: true,
+              lintOnly: false,
+              aborted: false,
+              linesOverWidth: 0,
+              changedTokensByClass: { layout: 0, casing: 8, normalize: 0, rewrite: 1 },
+              inactiveRules: [],
+              conflicts: [],
+              skippedSpans: [],
+              ambiguousColumns: [],
+              directivesSeen: [],
+              sentinelsMasked: 0
+            }
+          })
+        }))
+      },
+      makeSettings({ 'textEditor.sqlFormatting.confirmRewriteDiff': true }),
+      { notify: vi.fn() },
+      {
+        pick: vi.fn(async (opts: { items: ReadonlyArray<{ id: string; label: string }> }) => {
+          pickCalls.push(opts)
+          return { id: 'cancel', label: 'Cancel' }
+        }) as unknown as Workbench['quickInput']['pick']
+      }
+    )
+    await svc.ensureLoaded()
+
+    // #5: 8 changed casing-only lines where backend reported rewrite: 1 but line attribution found 0 Rewrite rules
+    // -> fallback overflow label must say "more changed lines", NOT "more rewrite lines"!
+    const multiLine = Array.from({ length: 8 }, (_, i) => `select ${i};`).join('\n')
+    const mMulti = createFakeModel(multiLine)
+    const edMulti = createFakeCodeEditor(mMulti.model)
+    const docMulti: QueryDocument = { id: 'doc-overflow', name: 'Overflow.sql', dirty: false, savedVersionId: null, database: 'master' }
+    await svc.formatDocument(edMulti.editor, docMulti)
+    const summaryItem = pickCalls[0]?.items.find(item => item.id === 'preview-summary')
+    expect(summaryItem?.label).toContain('more changed line')
+    expect(summaryItem?.label).not.toContain('more rewrite line')
+
+    // #4: Format 70 distinct documents -> lastReportsByDocId stays capped at MAX_SCOPED_LAST_REPORTS (64) LRU
+    const svcLru = new SqlFormattingService(
+      {
+        formatSql: vi.fn(async (req: { sql: string }) => ({ ok: true as const, value: makeFormatResult(req.sql) }))
+      },
+      makeSettings(),
+      { notify: vi.fn() }
+    )
+    await svcLru.ensureLoaded()
+    for (let i = 0; i < MAX_SCOPED_LAST_REPORTS + 6; i++) {
+      const m = createFakeModel(`SELECT ${i};`)
+      const ed = createFakeCodeEditor(m.model)
+      await svcLru.formatDocument(ed.editor, { id: `lru-${i}`, name: `Doc${i}.sql`, dirty: false, savedVersionId: null, database: 'master' })
+    }
+    const keys = Object.keys(svcLru.getSnapshot().lastReportsByDocId ?? {})
+    expect(keys).toHaveLength(MAX_SCOPED_LAST_REPORTS)
+    expect(keys).not.toContain('lru-0')
+    expect(keys).not.toContain('lru-5')
+    expect(keys).toContain('lru-6')
+    expect(keys).toContain(`lru-${MAX_SCOPED_LAST_REPORTS + 5}`)
+
+    // clearDocumentReport removes the entry and clears top-level lastReport when matching
+    const lastId = `lru-${MAX_SCOPED_LAST_REPORTS + 5}`
+    svcLru.clearDocumentReport(lastId)
+    expect(Object.keys(svcLru.getSnapshot().lastReportsByDocId ?? {})).not.toContain(lastId)
+    expect(svcLru.getSnapshot().lastReport).toBeUndefined()
+    expect(svcLru.getSnapshot().lastReportMeta).toBeUndefined()
   })
 
   it('Round 3 Nit 1: selectRewriteConfirmationHunks preserves original block order [-L3, -L4, +L3]', () => {

@@ -57,6 +57,7 @@ export interface RewriteConfirmationRequest {
   readonly rewriteCount: number
   readonly selectedHunks: readonly AttributedDiffLine[]
   readonly otherFormattingChanges: number
+  readonly hasAttributedRewrite: boolean
 }
 
 export interface FormatDocumentOptions {
@@ -246,6 +247,9 @@ export function isReadOnlyEditor(
 
 /** Maximum document UTF-16 character length eligible for automatic background triggers (`formatOnSave`, `formatOnPaste`, `formatOnExecute`). */
 export const AUTO_FORMAT_MAX_CHARS = languageLimits.documentCharacters
+
+/** Maximum per-document formatting reports retained in `SqlFormattingSnapshot.lastReportsByDocId` (LRU eviction). */
+export const MAX_SCOPED_LAST_REPORTS = 64
 
 /**
  * Renderer service coordinating SQL formatting profiles, scoped defaults, hardened `.varia-format.json`
@@ -491,9 +495,18 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         docVersion
       }
       const prev = this.getSnapshot()
-      const nextByDocId = doc?.id
-        ? { ...(prev.lastReportsByDocId ?? {}), [doc.id]: { report: formatted.report, meta } }
-        : prev.lastReportsByDocId
+      let nextByDocId = prev.lastReportsByDocId
+      if (doc?.id) {
+        const entries = new Map<string, ScopedLastFormattingReport>(Object.entries(prev.lastReportsByDocId ?? {}))
+        entries.delete(doc.id)
+        entries.set(doc.id, { report: formatted.report, meta })
+        while (entries.size > MAX_SCOPED_LAST_REPORTS) {
+          const oldestKey = entries.keys().next().value
+          if (oldestKey === undefined) break
+          entries.delete(oldestKey)
+        }
+        nextByDocId = Object.fromEntries(entries)
+      }
       this.publish({
         ...prev,
         lastReport: formatted.report,
@@ -591,13 +604,14 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         effectiveEnabledClasses,
         { rewriteOnly: true, maxAttributedLines: 25_000 }
       )
-      const { selectedHunks, otherFormattingChanges } = selectRewriteConfirmationHunks(diffLines)
+      const { selectedHunks, otherFormattingChanges, hasAttributedRewrite } = selectRewriteConfirmationHunks(diffLines)
       if (opts.confirmRewrite) {
         const confirmed = await opts.confirmRewrite({
           profileName: resolved.name,
           rewriteCount,
           selectedHunks,
-          otherFormattingChanges
+          otherFormattingChanges,
+          hasAttributedRewrite
         })
         if (!confirmed) {
           return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
@@ -624,7 +638,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         const extraRewriteHunks = Math.max(0, selectedHunks.length - previewItems.length)
         if (otherFormattingChanges > 0 || extraRewriteHunks > 0) {
           const parts: string[] = []
-          if (extraRewriteHunks > 0) parts.push(`${extraRewriteHunks} more rewrite line${extraRewriteHunks === 1 ? '' : 's'}`)
+          const extraLabel = hasAttributedRewrite ? 'rewrite' : 'changed'
+          if (extraRewriteHunks > 0) parts.push(`${extraRewriteHunks} more ${extraLabel} line${extraRewriteHunks === 1 ? '' : 's'}`)
           if (otherFormattingChanges > 0) parts.push(`${otherFormattingChanges} other formatting change${otherFormattingChanges === 1 ? '' : 's'}`)
           previewItems.push({
             id: 'preview-summary',
@@ -936,6 +951,27 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       }).catch(() => {})
     })
     return { dispose: () => { pasteSub.dispose() } }
+  }
+
+  /** Removes any cached per-document formatting report when a query tab closes. */
+  clearDocumentReport(docId: string): void {
+    const prev = this.getSnapshot()
+    const hasScoped = prev.lastReportsByDocId
+      ? Object.prototype.hasOwnProperty.call(prev.lastReportsByDocId, docId)
+      : false
+    const matchesTop = prev.lastReportMeta?.docId === docId
+    if (!hasScoped && !matchesTop) return
+    let nextByDocId = prev.lastReportsByDocId
+    if (hasScoped && prev.lastReportsByDocId) {
+      const copy = { ...prev.lastReportsByDocId }
+      delete copy[docId]
+      nextByDocId = copy
+    }
+    this.publish({
+      ...prev,
+      ...(matchesTop ? { lastReport: undefined, lastReportMeta: undefined } : {}),
+      ...(nextByDocId ? { lastReportsByDocId: nextByDocId } : {})
+    })
   }
 
   dispose(): void {

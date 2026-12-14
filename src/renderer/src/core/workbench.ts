@@ -674,10 +674,6 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const planPreparation = new PlanPreparationCache()
   const planReleases = resultClient.onRelease(keys => planPreparation.release(keys))
   const planGenerations = resultClient.onGeneration(() => planPreparation.clear())
-  const planEvents = events.subscribe(event => {
-    if (event.type === 'documents.closed') planPreparation.close(event.tabId)
-    if (event.type === 'query.started') planPreparation.forgetScope(event.tabId)
-  })
   const sqlFormatting = new SqlFormattingService(
     api,
     settings,
@@ -687,6 +683,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     monaco.editor?.EditorOption?.readOnly,
     () => settings.openDialog('textEditor.sqlFormatting')
   )
+  const planEvents = events.subscribe(event => {
+    if (event.type === 'documents.closed') {
+      planPreparation.close(event.tabId)
+      sqlFormatting.clearDocumentReport(event.tabId)
+    }
+    if (event.type === 'query.started') planPreparation.forgetScope(event.tabId)
+  })
   const files = new FileService(documents, queries, api, {
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],
     ssisDirty: ssisStudio.dirtyCloseGuard,

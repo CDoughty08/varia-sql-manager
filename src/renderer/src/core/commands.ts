@@ -14,7 +14,7 @@ export interface CommandHandler {
   capture?(args?: CommandArgs): CommandArgs | undefined
   run(args?: CommandArgs): void | Promise<void>
   /** Live keys for a command acting on another document. Keep checks and toggle state tied to that target. */
-  targetState?(args?: CommandArgs): Partial<Pick<ContextKeys, 'activeDocumentProvider' | 'activeDocumentIsQuery' | 'hasResults' | 'hasResultSets' | 'hasExecutionPlan' | 'hasClientStatistics' | 'outputPaneVisible'>>
+  targetState?(args?: CommandArgs): Partial<Pick<ContextKeys, 'activeDocumentProvider' | 'activeDocumentIsQuery' | 'activeDocumentConnected' | 'activeDocumentIsMultiServer' | 'queryRunning' | 'hasResults' | 'hasResultSets' | 'hasExecutionPlan' | 'hasClientStatistics' | 'outputPaneVisible'>>
   when?(args?: CommandArgs): boolean
   /** Why the command is unavailable now, when it can say (a greyed action's reason): a key that reaches it, or the palette's greyed row, shows this. */
   unavailable?(args?: CommandArgs): string | undefined

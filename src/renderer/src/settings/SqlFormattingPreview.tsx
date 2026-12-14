@@ -81,6 +81,7 @@ export interface CappedPreviewSql {
 function sliceSurrogateSafe(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
   let end = maxChars
+  if (end > 0 && end < text.length && text.charCodeAt(end - 1) === 13 && text.charCodeAt(end) === 10) end--
   if (end > 0 && (text.charCodeAt(end - 1) & 0xfc00) === 0xd800) end--
   return text.slice(0, end)
 }

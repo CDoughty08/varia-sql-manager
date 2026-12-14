@@ -100,10 +100,23 @@ export function queryContribution(
     const tab = targetTab(tabId)
     return !!tab && !tab.multiMode && !!tab.connectionId && connections.isLive(tab.connectionId) && queries.canExecute(tab.id)
   }
+  const queryTargetState = (args?: CommandArgs) => {
+    if (!args?.tabId) return {}
+    const tab = documents.get(args.tabId)
+    const isQuery = !!tab && isQueryDocument(tab)
+    return {
+      activeDocumentIsQuery: isQuery,
+      activeDocumentConnected: !!tab?.connectionId && connections.isLive(tab.connectionId),
+      activeDocumentIsMultiServer: !!tab?.multiMode,
+      activeDocumentProvider: documentProvider(tab),
+      queryRunning: tab ? queries.isRunning(tab.id) : false
+    }
+  }
   const registrations = [
     // SSMS's F5 on a disconnected single-server query opens Connect, then runs the query on the server chosen.
     // Multi-server and Cross-Engine tabs route exclusively through executeMultiTab (never single-server connectsFirst).
     commands.register('query.execute', {
+      targetState: queryTargetState,
       when: args => canExecuteMulti(args?.tabId) || executesAttached(args?.tabId) || connectsFirst(args?.tabId),
       run: args => {
         const tab = targetTab(args?.tabId)
@@ -189,6 +202,7 @@ export function queryContribution(
       }
     }),
     commands.register('query.executeStatementAtCaret', {
+      targetState: queryTargetState,
       when: args => {
         const tab = targetTab(args?.tabId)
         return !!tab && !tab.multiMode && (executesAttached(tab.id) || connectsFirst(tab.id))

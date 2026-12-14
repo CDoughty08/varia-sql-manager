@@ -48,6 +48,7 @@ import {
 } from '../editor/text-ops'
 import { googleSqlLanguageId } from '../languages/googlesql'
 import { describeSkippedFallbackSpans, isReadOnlyEditor, type RewriteConfirmationRequest } from '../services/sql-formatting'
+import { trapFocus } from '../trap-focus'
 import type { OptionsDraft } from './options-form'
 import SqlFormattingPreview, { type LastRunFormattingReport, type PreviewDetectSource } from './SqlFormattingPreview'
 
@@ -512,16 +513,44 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   } | null>(null)
   const pendingRewriteRef = useRef<typeof pendingRewriteConfirm>(null)
   pendingRewriteRef.current = pendingRewriteConfirm
+  const studioRootRef = useRef<HTMLDivElement | null>(null)
   const rewriteApplyBtnRef = useRef<HTMLButtonElement | null>(null)
+  const rewriteReturnFocusRef = useRef<HTMLElement | null>(null)
+
+  const closeRewriteConfirm = useCallback((confirmed: boolean) => {
+    const cur = pendingRewriteRef.current
+    if (!cur) return
+    pendingRewriteRef.current = null
+    setPendingRewriteConfirm(null)
+    cur.resolve(confirmed)
+    const toRestore = rewriteReturnFocusRef.current
+    rewriteReturnFocusRef.current = null
+    if (toRestore && toRestore.isConnected) {
+      try { toRestore.focus() } catch { /* ignore */ }
+    }
+  }, [])
 
   useEffect(() => {
-    if (pendingRewriteConfirm) {
-      rewriteApplyBtnRef.current?.focus()
+    if (!pendingRewriteConfirm) return
+    rewriteApplyBtnRef.current?.focus()
+    const ownerDoc = studioRootRef.current?.ownerDocument ?? document
+    const onDocKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation?.()
+      closeRewriteConfirm(false)
     }
-  }, [pendingRewriteConfirm])
+    ownerDoc.addEventListener('keydown', onDocKeyDown, true)
+    return () => {
+      ownerDoc.removeEventListener('keydown', onDocKeyDown, true)
+    }
+  }, [pendingRewriteConfirm, closeRewriteConfirm])
 
   useEffect(() => () => {
-    pendingRewriteRef.current?.resolve(false)
+    const cur = pendingRewriteRef.current
+    pendingRewriteRef.current = null
+    cur?.resolve(false)
   }, [])
   const [hoveredRule, setHoveredRule] = useState<SqlFormatRuleKey | null>(null)
   const [statusMessage, setStatusMessage] = useState('')
@@ -956,6 +985,10 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       skipLintOnly: true,
       confirmRewrite: (request: RewriteConfirmationRequest) => new Promise<boolean>(resolve => {
         if (!mountedRef.current) { resolve(false); return }
+        pendingRewriteRef.current?.resolve(false)
+        const ownerDoc = studioRootRef.current?.ownerDocument ?? document
+        const active = ownerDoc.activeElement
+        rewriteReturnFocusRef.current = active instanceof HTMLElement ? active : null
         setPendingRewriteConfirm({ request, resolve })
       })
     }
@@ -1022,7 +1055,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   }, [filteredRules])
 
   return (
-    <div className="sql-fmt-studio" data-sql-fmt-studio>
+    <div className="sql-fmt-studio" ref={studioRootRef} data-sql-fmt-studio>
       {/* ── Profile Bar ── */}
       <section className="sql-fmt-profile-bar" aria-label="Formatting profile bar">
         <div className="sql-fmt-profile-row">
@@ -1531,21 +1564,21 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
         <div
           className="sql-fmt-confirm-backdrop"
           data-studio-rewrite-confirm="true"
-          onKeyDown={event => {
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              event.stopPropagation()
-              const cur = pendingRewriteConfirm
-              setPendingRewriteConfirm(null)
-              cur.resolve(false)
-            }
-          }}
         >
           <div
             className="sql-fmt-confirm-dialog"
             role="dialog"
             aria-modal="true"
             aria-labelledby="sql-fmt-rewrite-confirm-title"
+            tabIndex={-1}
+            onKeyDown={event => {
+              trapFocus(event)
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                closeRewriteConfirm(false)
+              }
+            }}
           >
             <h4 id="sql-fmt-rewrite-confirm-title" className="sql-fmt-confirm-title">
               Apply {pendingRewriteConfirm.request.rewriteCount} Rewrite change{pendingRewriteConfirm.request.rewriteCount === 1 ? '' : 's'}?
@@ -1574,7 +1607,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                 <li className="sql-fmt-confirm-summary">
                   …and {[
                     pendingRewriteConfirm.request.selectedHunks.length > 6
-                      ? `${pendingRewriteConfirm.request.selectedHunks.length - 6} more rewrite line${pendingRewriteConfirm.request.selectedHunks.length - 6 === 1 ? '' : 's'}`
+                      ? `${pendingRewriteConfirm.request.selectedHunks.length - 6} more ${pendingRewriteConfirm.request.hasAttributedRewrite ? 'rewrite' : 'changed'} line${pendingRewriteConfirm.request.selectedHunks.length - 6 === 1 ? '' : 's'}`
                       : '',
                     pendingRewriteConfirm.request.otherFormattingChanges > 0
                       ? `${pendingRewriteConfirm.request.otherFormattingChanges} other formatting change${pendingRewriteConfirm.request.otherFormattingChanges === 1 ? '' : 's'}`
@@ -1588,11 +1621,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                 type="button"
                 className="ui-button"
                 data-control-variant="secondary"
-                onClick={() => {
-                  const cur = pendingRewriteConfirm
-                  setPendingRewriteConfirm(null)
-                  cur.resolve(false)
-                }}
+                onClick={() => closeRewriteConfirm(false)}
               >
                 Cancel
               </button>
@@ -1601,11 +1630,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                 type="button"
                 className="ui-button"
                 data-control-variant="primary"
-                onClick={() => {
-                  const cur = pendingRewriteConfirm
-                  setPendingRewriteConfirm(null)
-                  cur.resolve(true)
-                }}
+                onClick={() => closeRewriteConfirm(true)}
               >
                 Apply Rewrite changes
               </button>

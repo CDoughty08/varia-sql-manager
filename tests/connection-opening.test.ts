@@ -366,9 +366,13 @@ describe('explicit Execute after reconnect', () => {
     expect(documents.get(offline.id)).toMatchObject({ connectionId: undefined, attachWanted: true, targetId: opened.targetId })
   })
 
-  it('runs formatOnExecute before executing a pending batch after connect when routed through query.execute (SF3)', async () => {
+  it('runs formatOnExecute before executing a pending batch after connect even while a modal dialog is mounted and another tab is active (SF3)', async () => {
     const formatCalls: string[] = []
-    const workbench = workbenchFixture({ settings: { 'textEditor.sqlFormatting.formatOnExecute': true } })
+    let modalMounted = true
+    const workbench = workbenchFixture({
+      modal: () => modalMounted,
+      settings: { 'textEditor.sqlFormatting.formatOnExecute': true }
+    })
     cleanups.push(workbench.dispose)
     workbench.api.formatSql.mockImplementation(async req => {
       formatCalls.push(req.sql)
@@ -404,16 +408,25 @@ describe('explicit Execute after reconnect', () => {
     workbench.documents.update(query.id, { targetId: opened.targetId, attachWanted: true })
     workbench.targets.attachTarget(opened.targetId!, opened.id)
 
+    // Switch active tab to a non-query / different tab while the Connect modal is still mounted
+    const otherTab = workbench.documents.create('other-running.sql', 'SELECT 2;', 'master')
+    workbench.documents.activate(otherTab.id)
+    expect(workbench.documents.getSnapshot().activeId).toBe(otherTab.id)
+
     let sqlAtExecute = ''
     const execute = vi.spyOn(workbench.queries, 'execute').mockImplementation(async id => {
       sqlAtExecute = workbench.documents.getModel(id ?? query.id)?.getValue() ?? ''
     })
 
+    // Passing 'keybinding' while a modal is mounted would be silently dropped by CommandService; 'api' + targetState executes cleanly!
+    expect(await workbench.commands.execute('query.execute', { tabId: query.id }, 'keybinding')).toBe(false)
+    expect(execute).not.toHaveBeenCalled()
+
     await executePendingQuery({
       ...workbench,
       tabId: query.id,
       opened,
-      executeBatch: id => workbench.commands.execute('query.execute', { tabId: id }, 'keybinding')
+      executeBatch: id => workbench.commands.execute('query.execute', { tabId: id }, 'api')
     })
 
     await vi.waitFor(() => {
@@ -422,5 +435,6 @@ describe('explicit Execute after reconnect', () => {
     expect(formatCalls).toEqual(['select 1;'])
     expect(sqlAtExecute).toBe('SELECT 1;')
     expect(workbench.documents.getModel(query.id)?.getValue()).toBe('SELECT 1;')
+    modalMounted = false
   })
 })
