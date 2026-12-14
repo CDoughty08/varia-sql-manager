@@ -135,6 +135,8 @@ export interface ExpandedJob {
 export interface JobActivityState {
   readonly id: string
   readonly connectionId?: string
+  /** The drawer's live binding. A reconnect can reuse the previous connection ID. */
+  readonly connectionGeneration?: number
   /** Durable server target identity preserved across disconnects so offline Maintenance Suspend snapshots remain inspectable/dismissible. */
   readonly targetId: string
   /** Optional connection-target UUID preserved for matching legacy targetId-keyed snapshots. */
@@ -148,7 +150,7 @@ export interface JobActivityState {
   readonly columnFilters: readonly AgentJobColumnFilter[]
   /** The job inspected below the grid, independent of the bulk selection. */
   readonly expanded?: ExpandedJob
-  /** The expanded job changed and no list sample has come since: the last run table is still another job's (or none). */
+  /** The expanded job or its connection changed. Wait for a fresh last-run table before using the retained rows. */
   readonly lastRunPending?: boolean
   readonly selected: readonly SelectedJob[]
   /** The selection holds more jobs than most bulk verbs take (agentLimits.startJobs); only Change category (bulkCap) takes them all. */
@@ -348,7 +350,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const document = this.options.documents.openCustom('agentJobActivity', jobActivityTabName(label), connection.id, 'msdb')
     this.targetBindings.bind(document.id, connection.id)
     const state: JobActivityState = {
-      id: document.id, connectionId: connection.id, targetId: durableServerTargetId(connection), ...connection.targetId ? { connectionTargetId: connection.targetId } : {}, server: connection.server, label, linux: !!connection.linux, view: 'all', text: '', columnFilters: [], selected: [], overCap: false, facets: {}
+      id: document.id, connectionId: connection.id, connectionGeneration: connection.generation, targetId: durableServerTargetId(connection), ...connection.targetId ? { connectionTargetId: connection.targetId } : {}, server: connection.server, label, linux: !!connection.linux, view: 'all', text: '', columnFilters: [], selected: [], overCap: false, facets: {}
     }
     this.put(state)
     this.subscribeLive(state)
@@ -362,7 +364,15 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const handle = this.options.live.open({
       connectionId: state.connectionId!, source: agentJobsSource, args: jobActivityArgs(state),
       probes: [{ probe: agentJobsProbe, intervalMs: liveProbes[agentJobsProbe].intervalMs.default }, { probe: agentServiceProbe, intervalMs: liveProbes[agentServiceProbe].intervalMs.default }]
-    }, { ...owner, connectionId: () => this.live(state.id) ? this.options.documents.get(state.id)?.connectionId : undefined })
+    }, {
+      ...owner,
+      connectionId: () => this.live(state.id) ? this.options.documents.get(state.id)?.connectionId : undefined,
+      connectionGeneration: () => this.get(state.id)?.connectionGeneration,
+      subscribe: listener => {
+        const stopOwner = owner.subscribe(listener), stopConnections = this.options.connections.subscribe(listener)
+        return () => { stopOwner(); stopConnections() }
+      }
+    })
     this.handles.set(state.id, handle)
     const ticks = handle.onTick(({ tick }) => {
       let patch: Partial<JobActivityState> = {}
@@ -370,7 +380,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
         if (sample.probe === agentJobsProbe) {
           // A real read only: a resorted sample re-sends the rows held from before the expand change.
           const argsState = handle.argsState?.(agentJobsProbe)
-          if (!sample.resorted && this.get(state.id)?.lastRunPending && (!argsState || argsState.appliedSeq === argsState.seq)
+          if (!sample.resorted && this.get(state.id)?.lastRunPending && this.live(state.id) && (!argsState || argsState.appliedSeq === argsState.seq)
             && sample.tables?.some(table => table.table === 1)
             && !tick.errors?.some(error => error.probe === agentJobsProbe && (!error.tables || error.tables.includes(1)))) {
             patch = { ...patch, lastRunPending: false }
@@ -445,6 +455,14 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       const connectionId = this.options.documents.get(state.id)?.connectionId
       const batch = this.batches.get(state.id)
       if (batch && !batch.current()) batch.invalidate()
+      const connectionGeneration = this.liveConnection(state.id, connectionId)?.generation
+      if (connectionId === state.connectionId && connectionGeneration === state.connectionGeneration) continue
+      // Keep the inspected identity, but never its snapshot or message across loss, even if React batches the reconnect.
+      const drawer = {
+        connectionGeneration,
+        expanded: state.expanded && { ...state.expanded, revision: (state.expanded.revision ?? 0) + 1 },
+        lastRunPending: !!jobActivityArgs(state).expand
+      }
       if (connectionId !== state.connectionId) {
         const connection = connectionId ? this.options.connections.getSnapshot().find(item => item.id === connectionId) : undefined
         // Preserve durable targetId across disconnects so offline snapshots stay accessible.
@@ -454,11 +472,11 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
           connectionId, targetId,
           ...(connection?.targetId ? { connectionTargetId: connection.targetId } : {}),
           ...(connection ? { server: connection.server } : {}),
-          profile: undefined, selected: [], overCap: false, form: undefined, lastRunPending: !!state.expanded
+          profile: undefined, selected: [], overCap: false, form: undefined, ...drawer
         })
         if (!connectionId) this.cancelUnfilteredWaiters(state.id)
         else void this.ensureProfile(state.id)
-      }
+      } else this.patch(state.id, drawer)
     }
   }
 
@@ -1398,10 +1416,11 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     return false
   }
 
-  private live(id: string): boolean {
-    const connectionId = this.get(id)?.connectionId
-    return this.targetBindings.matchesConnection(id, connectionId) && this.options.connections.getSnapshot().some(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
+  private liveConnection(id: string, connectionId: string | undefined): LiveConnection | undefined {
+    if (!this.targetBindings.matchesConnection(id, connectionId)) return
+    return this.options.connections.getSnapshot().find(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
   }
+  private live(id: string): boolean { return !!this.liveConnection(id, this.get(id)?.connectionId) }
   isLive(id: string): boolean { return this.live(id) }
 
   // --- CustomDocumentProvider ------------------------------------------------------------------------------------------

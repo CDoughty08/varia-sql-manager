@@ -11,7 +11,7 @@ import JobActivityMonitor from '../src/renderer/src/agent/JobActivityMonitor'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -340,6 +340,66 @@ describe('Job Activity Monitor run drawer', () => {
     expect(button('Open in tab').disabled).toBe(true)
     await act(async () => button('Retry').click())
     expect(history()[2].spec.args).toMatchObject({ fixed: true, run: { job, instance: 81 } })
+  })
+
+  it.each(['loss', 'replacement'])('waits for fresh last-run steps when the connection ID is reused after %s', async change => {
+    const { fixture, service, id, host, list, history, button } = await mount()
+    const clipped = 'x'.repeat(agentLimits.gridMessageChars - 1) + '…'
+    const rows = [result(91, 'Outcome'), ['90', '1', 'Extract', 'Failed', stamp, '00:00:02', clipped, 'error']]
+    const beside = vi.spyOn(fixture.agentRuns, 'openBeside').mockReturnValue('tab')
+    const bindings: (number | undefined)[] = []
+    const unsubscribe = list.owner.subscribe(() => bindings.push(list.owner.connectionGeneration?.()))
+    expect(list.owner.connectionGeneration?.()).toBe(1)
+    fixture.api.agentHistoryMessage
+      .mockResolvedValueOnce({ ok: true, value: { message: clipped.slice(0, -1) + 'Old details', elapsedMs: 1 } })
+      .mockResolvedValueOnce({ ok: true, value: { message: clipped.slice(0, -1) + 'Fresh details', elapsedMs: 1 } })
+    await sample(list, 1, { 1: rows })
+    expect(host.textContent).toContain('Old details')
+    await act(async () => button('Open beside').click())
+    const valid = beside.mock.calls[0][4]!
+    expect(valid()).toBe(true)
+    if (change === 'loss') {
+      await act(async () => fixture.connections.markLostBefore(2))
+      expect(service.get(id)?.lastRunPending).toBe(true)
+    }
+    await act(async () => fixture.connections.replace('c1', connectionInfo('c1', 2), connectionOptions))
+    unsubscribe()
+    expect(bindings.at(-1)).toBe(2)
+    expect(service.isLive(id)).toBe(true)
+    expect(service.get(id)?.expanded).toMatchObject({ run: { job, instance: 91 }, step: 90 })
+    expect(valid()).toBe(false)
+    const retained = list.table(agentJobsProbe, 1)!
+    await act(async () => list.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{
+      probe: agentJobsProbe, costMs: 0, effectiveIntervalMs: 5000, resorted: true,
+      tables: [{ table: 1, revision: retained.revision!, descriptor: retained.descriptor }]
+    }] }))
+    expect(service.get(id)?.lastRunPending).toBe(true)
+    expect(host.textContent).not.toContain('Old details')
+    expect(host.querySelector('.agent-last-run-grid')).toBeNull()
+    expect(button('Open in tab').disabled).toBe(true)
+    expect(button('Open beside').disabled).toBe(true)
+    expect(fixture.api.agentHistoryMessage).toHaveBeenCalledOnce()
+    await sample(list, 3, { 1: rows })
+    expect(service.get(id)?.lastRunPending).toBe(false)
+    expect(host.textContent).toContain('Fresh details')
+    expect(host.textContent).not.toContain('Old details')
+    expect(button('Open in tab').disabled).toBe(false)
+    expect(button('Open beside').disabled).toBe(false)
+    expect(valid()).toBe(false)
+    expect(history()).toHaveLength(0)
+  })
+
+  it('reopens the inspected Current run on a reused connection without waiting for a Last run sample', async () => {
+    const { fixture, service, id, history, button } = await mount(true)
+    await sample(history()[0], 1, { 0: [run(51)], 2: activity })
+    await sample(history()[1], 1, { 0: [run(51)], 1: [step(51, 51)] })
+    await act(async () => fixture.connections.replace('c1', connectionInfo('c1', 2), connectionOptions))
+    expect(service.get(id)?.lastRunPending).toBe(false)
+    expect(history()[1].disposed).toBe(true)
+    expect(history()[2].spec.args).toMatchObject({ fixed: true, run: { job, instance: 51 } })
+    expect(button('Open in tab').disabled).toBe(true)
+    await sample(history()[2], 2, { 0: [run(51)], 1: [step(51, 51)] })
+    expect(button('Open in tab').disabled).toBe(false)
   })
 
   it('cancels message reads and blocks drawer actions on a lost connection with its id retained', async () => {

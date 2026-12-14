@@ -284,8 +284,9 @@ function DrawerStepGrid({ label, rows, selected, onSelect }: {
     }} />
 }
 
-function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, errorCode, service, documentId, onRefresh, onOpenJob, onOpenHistory, onHide }: {
+function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, problem, waiting, errorCode, service, documentId, onRefresh, onOpenJob, onOpenHistory, onHide }: {
   readonly connectionId?: string
+  readonly connectionGeneration?: number
   readonly expanded: ExpandedJob
   readonly lastRun: LiveTable | undefined
   readonly problem?: string
@@ -326,7 +327,7 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
 
   const run = shown?.run
   const owner = useServiceSelector(agentRuns, () => {
-    if (!connectionId) return undefined
+    if (!connectionId || (!current && waiting)) return undefined
     const identity = run ?? pinned ?? candidate
     return (identity && agentRuns.find(connectionId, identity)) ?? (candidate && agentRuns.find(connectionId, candidate))
   })
@@ -353,7 +354,7 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
     if (run && !sameRun(pinned, run)) service.inspectRun(documentId, expanded, run, expanded.step ?? activeRow?.instance)
   }, [service, documentId, expanded, pinned, run, activeRow?.instance])
   const instance = activeRow?.instance, stepId = activeRow?.stepId, started = activeRow?.started, message = activeRow?.message
-  const cacheKey = JSON.stringify([connectionId, job, run?.instance, instance, stepId, started, message])
+  const cacheKey = JSON.stringify([connectionId, connectionGeneration, job, run?.instance, instance, stepId, started, message])
   const cached = cacheKey === fullMessage?.key
   useEffect(() => {
     if (!instance || stepId === undefined || !started || !message || !connectionId || owner || cached || !isHistoryMessageCut(message)) return
@@ -401,15 +402,18 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
     else onRefresh()
   }
   const cannotOpen = !connectionId || (!owner && (!run || !!error || !!note))
+  const sourceCurrent = () => {
+    const source = service.get(documentId)
+    return !!source && service.isLive(documentId) && source.connectionId === connectionId && source.connectionGeneration === connectionGeneration
+      && source.expanded?.id === job && source.expanded.revision === expanded.revision && (current || !source.lastRunPending)
+  }
   const open = (beside: boolean) => {
     const key = owner?.run ?? run
-    if (cannotOpen || !connectionId || !key || !service.isLive(documentId)) return
+    if (cannotOpen || !connectionId || !key || !sourceCurrent()) return
     try {
       releasePreview.current?.()
-      if (beside) agentRuns.openBeside(documentId, connectionId, key, expanded.name, () => {
-        const source = service.get(documentId)
-        return service.isLive(documentId) && source?.connectionId === connectionId && sameRun(source.expanded?.run, key)
-      }, instance)
+      if (beside) agentRuns.openBeside(documentId, connectionId, key, expanded.name,
+        () => sourceCurrent() && sameRun(service.get(documentId)?.expanded?.run, key), instance)
       else agentRuns.open(connectionId, key, expanded.name, instance)
     } catch (failure) {
       commands.reportError(failure instanceof Error ? failure.message : 'This run could not be opened.')
@@ -667,8 +671,9 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
         </div>
         {override && <p className="agent-jobs-note" role="note">Status: {override}. The Status column shows msdb's last reading.</p>}
         {drawerVisible && state.expanded && <LastRunDrawer
-          key={`${drawerConnection}:${state.expanded.id}:${state.expanded.revision ?? 0}`}
+          key={`${drawerConnection}:${state.connectionGeneration}:${state.expanded.id}:${state.expanded.revision ?? 0}`}
           connectionId={drawerConnection}
+          connectionGeneration={state.connectionGeneration}
           expanded={state.expanded}
           lastRun={lastRun}
           problem={problems.lastRun}
