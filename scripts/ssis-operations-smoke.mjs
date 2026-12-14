@@ -146,10 +146,12 @@ try {
   await grid().locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^108$/ }) }).locator(gridPart.cell).nth(2).click({ button: 'right' })
   const operationsMenu = menuNamed('Integration Services Operations')
   await expect(operationsMenu).toBeVisible()
-  expect(await menuItemNames(operationsMenu)).toEqual(['Open', 'Stop Operation', 'Copy', 'Copy with Headers', 'Refresh', 'Pause'])
+  expect(await menuItemNames(operationsMenu)).toEqual(['Open', 'Open in tab', 'Open beside', 'Stop Operation', 'Copy', 'Copy with Headers', 'Refresh', 'Pause'])
   await operationsMenu.getByRole('menuitem', { name: 'Stop Operation', exact: true }).click()
   const question = frame().getByRole('alertdialog', { name: 'Stop Operation', exact: true })
   await expect(question).toContainText('Stop Daily.dtsx? It stops after its current work.')
+  await expect(question).toContainText('server-a')
+  await expect(question).toContainText('Execution #108')
   await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(question).toHaveCount(0)
@@ -157,8 +159,10 @@ try {
   // The header's verb asks again; Stop Operation stops it: Stopping (stopped by the login), then it leaves Active Operations.
   await verb('Stop Operation').click()
   await question.getByRole('button', { name: 'Stop Operation', exact: true }).click()
-  await expect(frame().getByRole('status').filter({ hasText: 'Stop Operation sent for operation 108.' })).toBeVisible()
-  expect((await calls('ssis.execute')).map(call => call.action)).toEqual([{ verb: 'stopOperation', operationId: 108 }])
+  await expect(page.getByText(/Stop Operation sent for operation 108\./).first()).toBeAttached()
+  expect((await calls('ssis.execute')).map(call => call.action)).toEqual([{
+    verb: 'stopOperation', operationId: 108, expectedExecution: { folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' }
+  }])
   await expect.poll(async () => (await rows()).find(row => row.id === '108')?.status ?? 'gone').toBe('Stopping')
   expect((await rows()).find(row => row.id === '108')).toMatchObject({ tone: 'warning' })
   await expect(verb('Stop Operation')).toBeDisabled()
@@ -447,6 +451,23 @@ try {
   await history().getByRole('button', { name: 'SSISDB', exact: true }).click()
   await expect(frame()).toBeVisible()
   console.log('Package node passed: Executions and Last Execution open the package and its newest run in the document.')
+
+  step = 'independent execution tabs'
+  await selectOperation('103')
+  await verb('Open in tab').click()
+  const runTab = documentTab(page, 'Daily.dtsx #103 - server-a')
+  await expect(runTab).toHaveAttribute('aria-selected', 'true')
+  await expect(documentFrame(page, 'Execution 103')).toContainText('Failed at Load facts')
+  await documentTab(page, 'Operations - server-a').click()
+  await selectOperation('103')
+  await verb('Open beside').click()
+  await expect(documentFrame(page, 'Execution 103')).toBeVisible()
+  await expect(frame()).toBeVisible()
+  await expect(runTab).toHaveCount(1)
+  await page.getByRole('button', { name: 'Close Daily.dtsx #103 - server-a', exact: true }).click()
+  await expect(runTab).toHaveCount(0)
+  await expect(frame()).toBeVisible()
+  expect((await calls('ssis.execute')).length).toBe(1)
 
   step = 'light'
   await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))

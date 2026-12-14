@@ -5410,6 +5410,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @media (forced-colors: active) { .activity-details-fields .activity-job-link { color: LinkText; } }
 /* The Integration Services document: the history bar over the shown place's frame. */
 .ssis-document { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.ssis-document .ssis-confirm, .ssis-document .ssis-notice { flex-wrap: wrap; overflow-wrap: anywhere; }
+.ssis-document .ssis-confirm > p { flex: 1 1 15rem; unicode-bidi: isolate; }
+@container (max-width: 1000px) {
+  .document-frame[data-ssis-operations] .document-header { flex-wrap: wrap; }
+  .document-frame[data-ssis-operations] .document-actions { flex: 1 1 100%; margin-left: 0; }
+}
 .ssis-navbar { flex: none; display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-nav-button { display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; border: none; background: none; color: var(--varia-foreground); }
 .ssis-nav-button:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); }

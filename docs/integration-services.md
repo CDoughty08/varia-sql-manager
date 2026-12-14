@@ -66,8 +66,14 @@ under Configure Catalog in the reference below.
 
 ## The Integration Services document
 
-Each connection has one Integration Services document, "Operations - server-a", that drills down in place rather than opening
-a tab per report: the catalog's operations, then a package's runs, then one run. A history bar above it has Back and Forward
+Each connection has one **Operations** document. Select an execution and choose **Open in tab** to keep that run open
+while investigating others. **Open beside** puts it next to the source. If that would hide an investigation in another
+group, Varia asks before moving the tab. Each execution has its own filters, task selection and live updates. A second
+open of the same execution on the same connection focuses its tab. Closing the tab leaves the package running.
+
+**Open** drills down in Operations. If you return to a history entry whose execution is already open separately,
+choose **Focus run** to see its tab. After closing the separate tab, Operations can follow the run again.
+The history bar has Back and Forward
 (Alt+Left and Alt+Right, or Cmd+[ and Cmd+] on macOS, and the mouse's back and forward buttons), where the document is
 (server › SSISDB › folder › project › package › Execution 48213; each step before the shown one goes there) and the step's
 place in the history ("3 of 4"). Back and Forward show a step as it was left, with its filters and scroll, without reading it again;

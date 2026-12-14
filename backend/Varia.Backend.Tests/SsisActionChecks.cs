@@ -68,6 +68,7 @@ internal static class SsisActionChecks
         check(problems.Count == 0 && templates.All(pair => pair.Value == (pair.Key == "configureCatalog" ? 1 : pair.Key == "executePackage" ? 6 : SsisCatalog.Current.Action(pair.Key)!.Steps.Count)),
             "every verb's write templates pass the write lint: " + string.Join("; ", problems));
         check(SsisSql.All(SsisCatalog.Current.Views).Any(item => item.Id == "operationPreflight" && item.Text == SsisSql.OperationPreflight && SsisSql.Lint(item.Text, item.List).Count == 0)
+            && SsisSql.All(SsisCatalog.Current.Views).Any(item => item.Id == "stopExecutionPreflight" && item.Text == SsisSql.StopExecutionPreflight && SsisSql.Lint(item.Text, item.List).Count == 0)
             && SsisSql.OperationPreflight.StartsWith("SET LOCK_TIMEOUT 10000;\n", StringComparison.Ordinal) && SsisSql.WriteTemplates("stopOperation")[0].StartsWith("SET LOCK_TIMEOUT -1;\n", StringComparison.Ordinal)
             && SsisSql.ActionPrologue.Contains("READ COMMITTED;", StringComparison.Ordinal) && SsisSql.ActionPrologue.Contains("LOCK_TIMEOUT -1", StringComparison.Ordinal)
             && !SsisSql.ActionPrologue.Contains("XACT_ABORT", StringComparison.Ordinal),
@@ -107,6 +108,11 @@ internal static class SsisActionChecks
         var cases = new (SsisExecuteArgs Args, string Expected)[]
         {
             (Stop(), "ok"), (Stop(1), "ok"), (Stop(MaxSafeInteger), "ok"),
+            (Stop() with { Action = new("stopOperation", 42, ExpectedExecution: new("F", "P", "Daily.dtsx")) }, "ok"),
+            (Stop() with { Action = new("stopOperation", 42, ExpectedExecution: new("", "P", "Daily.dtsx")) }, "INVALID_PARAMS"),
+            (Stop() with { Action = new("stopOperation", 42, ExpectedExecution: new("F", "P\0", "Daily.dtsx")) }, "INVALID_PARAMS"),
+            (Stop() with { Action = new("stopOperation", 42, ExpectedExecution: new("F", "P", new string('p', 261))) }, "INVALID_PARAMS"),
+            (Stop() with { Action = new("createFolder", Folder: "F", ExpectedExecution: new("F", "P", "Daily.dtsx")) }, "INVALID_PARAMS"),
             (Stop(0), "INVALID_PARAMS"), (Stop(-1), "INVALID_PARAMS"), (Stop(MaxSafeInteger + 1), "INVALID_PARAMS"), (Stop(null), "INVALID_PARAMS"),
             (Stop() with { Action = new("startExecution", 42) }, "INVALID_PARAMS"), (Stop() with { Action = null! }, "INVALID_PARAMS"), (Stop() with { Action = new(null!, 42) }, "INVALID_PARAMS"),
             (Stop(revision: revision), "INVALID_PARAMS"), (Stop(revision: "x"), "INVALID_PARAMS"),
@@ -148,12 +154,21 @@ internal static class SsisActionChecks
             ((200, 7), "ALREADY_FINAL", "has already ended (Succeeded)"), ((300, 4), "ALREADY_FINAL", "(Failed)"), ((200, 3), "ALREADY_FINAL", "(Canceled)"), ((301, 6), "ALREADY_FINAL", "(Ended unexpectedly)"),
             ((200, 9), "ALREADY_FINAL", "(Completed)"), ((200, 8), "ALREADY_FINAL", "is already stopping"),
             ((200, 1), "NOT_STARTED", "Operation 42 was created but has not been started, so there is nothing to stop."),
+            ((200, 99), "NOT_SUPPORTED", "unrecognized status"),
             ((200, 2), null, ""), ((300, 2), null, ""), ((301, 2), null, ""), ((200, 5), null, "")
         };
         var wrong = cases.Where(item => service.Unstoppable(42, item.Row) is var error && (error?.Code != item.Code || error is not null && !error.Message.Contains(item.Text, StringComparison.Ordinal)))
             .Select(item => item.Row + " " + JsonSerializer.Serialize(service.Unstoppable(42, item.Row), Json)).ToList();
         check(wrong.Count == 0, "Stop Operation's preflight refuses an operation it cannot see, one that is not an execution or validation, one that has ended or is stopping, "
             + "and a created one nobody started (NOT_STARTED, which no retry helps), and leaves running and pending ones to the catalog: " + string.Join("; ", wrong));
+
+        var expected = new SsisExpectedExecution("F", "P", "Daily.dtsx");
+        check(SsisActionService.MatchesExecution(expected, 200, "F", "P", "Daily.dtsx")
+            && !SsisActionService.MatchesExecution(expected, 301, "F", "P", "Daily.dtsx")
+            && !SsisActionService.MatchesExecution(expected, 200, "f", "P", "Daily.dtsx")
+            && !SsisActionService.MatchesExecution(expected, 200, "F", "p", "Daily.dtsx")
+            && !SsisActionService.MatchesExecution(expected, 200, "F", "P", "daily.dtsx"),
+            "a guarded Stop binds to an execution with the exact catalog path, independent of SQL collation");
 
         // A connection lost before the step is sent changed nothing; once the step runs, its outcome is unknown.
         var lost = ConnectionFailureChecks.Sql(10054, 0, 20, "sql.contoso.com", "A transport-level error has occurred.");

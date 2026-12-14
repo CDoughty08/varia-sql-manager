@@ -13,6 +13,7 @@ import type { TabDocumentAdapter, TabDocumentItem, TabDocumentSnapshot } from '.
 import WorkbenchEditorArea from '../src/renderer/src/editor-groups/WorkbenchEditorArea'
 import { documentDrag, documentDragType } from '../src/renderer/src/popouts/drag'
 import { EditorGroupService, type EditorGroupHost } from '../src/renderer/src/services/editor-groups'
+import { placeRunTab } from '../src/renderer/src/services/run-tab-placement'
 import { workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -330,6 +331,41 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     Object.defineProperty(dragOver, 'dataTransfer', { value: transfer })
     editorRoot.dispatchEvent(dragOver)
     expect(dragOver.defaultPrevented).toBe(false)
+  })
+
+  it('honors explicit main groups for run documents even when another group is active', async () => {
+    const f = createAdapterFixture('sql', [makeDoc('q1', 'First.sql'), makeDoc('q2', 'Second.sql')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench, children: createElement(WorkbenchEditorArea, { adapter: f.adapter })
+      }))
+    })
+    await act(async () => { f.editorGroups.split('q2', 'right') })
+    const left = f.editorGroups.groupOf('q1')!
+    expect(f.editorGroups.getSnapshot().activeGroup).toBe(f.editorGroups.groupOf('q2')!.id)
+    let accept: (() => void) | undefined
+    await act(async () => {
+      placeRunTab({
+        groups: f.editorGroups, sourceId: 'q1', activate: f.adapter.activate, valid: () => true,
+        notify: toast => { accept = toast.actions?.[0].run },
+        create: () => {
+          f.store.set({
+            documents: [...f.store.getSnapshot().documents, makeDoc('run', 'Execution #17', { canPopOut: false })],
+            activeId: 'run'
+          })
+          return 'run'
+        }
+      })
+    })
+    expect(f.editorGroups.groupOf('run')).toMatchObject({ id: left.id, active: 'run' })
+    expect(f.editorGroups.groupOf('q2')!.documents).toEqual(['q2'])
+    expect(f.editorGroups.canPopOut('run')).toBe(false)
+    expect(accept).toBeTypeOf('function')
+    await act(async () => { accept!() })
+    expect(f.editorGroups.groupOf('q1')).toMatchObject({ id: left.id, active: 'q1' })
+    expect(f.editorGroups.groupOf('q2')).toMatchObject({ active: 'run', documents: ['q2', 'run'] })
+    expect(f.store.getSnapshot().activeId).toBe('run')
   })
 
   it('reports the covered group as hidden only while its sibling is maximized', async () => {

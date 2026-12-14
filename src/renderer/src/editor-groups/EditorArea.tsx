@@ -136,7 +136,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     {kind === 'bigQueryJobs' && <JobHistory documentId={id} />}
     {kind === 'releaseNotes' && <ReleaseNotes documentId={id} />}
     {kind === 'help' && <HelpDocument documentId={id} />}
-    {kind === 'ssisOperations' && <SsisOperations documentId={id} />}
+    {(kind === 'ssisOperations' || kind === 'ssisExecution') && <SsisOperations documentId={id} />}
     {kind === 'ssisExecutePackage' && <SsisExecutePackage documentId={id} />}
     {kind === 'agentJobActivity' && <JobActivityMonitor documentId={id} />}
     {kind === 'agentFleetJobActivity' && <FleetJobActivity documentId={id} />}

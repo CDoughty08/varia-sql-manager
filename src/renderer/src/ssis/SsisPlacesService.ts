@@ -97,6 +97,18 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
   /** Refresh (F5), Retry, a run page's new filters: read once more; the shown model stays until the answer. */
   refresh(key: string, types?: readonly number[], source?: string): void { if (this.get(key)) void this.read(key, types, source) }
 
+  /** Transfer a kept view, never its in-flight read. Back to the source later gets a fresh read. */
+  transferRun(from: string, to: string): void {
+    const run = this.run(from)
+    if (!run || this.get(to)) return
+    const request = this.requests.get(from)
+    this.requests.delete(from)
+    if (request) this.cancel([request])
+    const { [from]: _old, ...places } = this.getSnapshot().places
+    const ready = !run.loading && run.model && !run.error
+    this.publish({ places: ready ? { ...places, [to]: { ...run, key: to } } : places })
+  }
+
   /** Reads still going on a connection that went away end, and their pages keep what they showed. */
   stopReads(keys: Iterable<string>): void {
     for (const key of keys) {

@@ -295,6 +295,8 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
       const execution = await operations.selectedExecution(id)
       if (execution) operations.go(id, { kind: 'execution', executionId: execution.executionId })
     }, id => operations.executionSelected(id))),
+    commands.register('ssis.openRunTab', on(id => operations.openSelectedTab(id), id => operations.canOpenTab(id))),
+    commands.register('ssis.openRunBeside', on(id => operations.openSelectedTab(id, true), id => operations.canOpenTab(id))),
     commands.register('ssis.goBack', on(id => operations.step(id, -1), id => operations.canGoBack(id))),
     commands.register('ssis.goForward', on(id => operations.step(id, 1), id => operations.canGoForward(id))),
     commands.register('ssis.executePackage', {

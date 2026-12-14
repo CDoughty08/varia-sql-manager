@@ -160,17 +160,18 @@ describe('Integration Services Operations documents', () => {
     }
   })
   it('reads the selected operation from the grid and stops it after asking, saying what the catalog answered', async () => {
-    const { operations: service, handle, api, context, commands } = operations()
+    const { operations: service, handle, api, context, commands, notifications } = operations()
     const id = service.open('c1', 'active')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
     grid.select('42', ['42', 'Create and start execution', 'Running', 'Finance', 'Loads', 'Daily.dtsx', ''])
     await settled()
-    expect(service.get(id)?.selected).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx' })
+    const expectedExecution = { folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' }
+    expect(service.get(id)?.selected).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx', expectedExecution })
     expect(context.getState().ssisOperationStoppable).toBe(true)
     expect(evaluateWhen(compileWhen(commandDescriptor('ssis.stopOperation').precondition!), context.getState())).toBe(true)
     await commands.execute('ssis.stopOperation', undefined, 'api')
-    expect(service.get(id)?.confirm).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx' })
+    expect(service.get(id)?.confirm).toMatchObject({ id: 42, type: 200, status: 2, name: 'Daily.dtsx', expectedExecution, connectionId: 'c1' })
     expect(operationsText.stopQuestion('Daily.dtsx')).toBe('Stop Daily.dtsx? It stops after its current work.')
     // Keep running: nothing is sent.
     service.answerStop(id, false)
@@ -180,8 +181,9 @@ describe('Integration Services Operations documents', () => {
     expect(service.get(id)?.stopping).toEqual([42])
     expect(context.getState().ssisOperationStoppable).toBe(false)
     await settled()
-    expect(api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'c1', action: { verb: 'stopOperation', operationId: 42 } }))
-    expect(service.get(id)).toMatchObject({ stopping: [], notice: { tone: 'info', text: operationsText.stopSent(42) } })
+    expect(api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'c1', action: { verb: 'stopOperation', operationId: 42, expectedExecution } }))
+    expect(service.get(id)?.stopping).toEqual([])
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain(operationsText.stopSent(42))
     // The row turns Stopping on the next sample; reading at once shows it sooner.
     expect(handle().refreshes).toBe(1)
     // A created, a stopping or a finished operation is not offered.
@@ -196,7 +198,7 @@ describe('Integration Services Operations documents', () => {
     expect(service.get(id)?.selected).toBeUndefined()
   })
   it('treats nothing left to stop as information and a refusal as an error, and stops at once when Options says not to ask', async () => {
-    const { operations: service, api } = operations({ 'integrationServices.confirmStop': false })
+    const { operations: service, api, notifications } = operations({ 'integrationServices.confirmStop': false })
     const id = service.open('c1', 'active')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
@@ -206,7 +208,7 @@ describe('Integration Services Operations documents', () => {
     await service.requestStop(id)
     expect(service.get(id)?.confirm).toBeUndefined()
     await settled()
-    expect(service.get(id)?.notice).toEqual({ tone: 'info', text: 'Operation 7 has already ended.', code: 'ALREADY_FINAL' })
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain('Operation 7 has already ended.')
     const operation = { id: 7, name: 'Loads' }
     expect(stopNotice(operation, { ok: true, value: { steps: [], elapsedMs: 1, error: { code: 'NOT_STARTED', message: 'Never started.', retryable: false } } })).toMatchObject({ tone: 'info', code: 'NOT_STARTED' })
     expect(stopNotice(operation, { ok: true, value: { steps: [], elapsedMs: 1, error: { code: 'WINDOWS_AUTH_REQUIRED', message: 'Use Windows authentication.', retryable: false } } }))
@@ -297,7 +299,7 @@ describe('Integration Services Operations documents', () => {
     await settled()
     expect(service.get(id)?.stopping).toEqual([])
     expect(service.canCancelStop(id, 42)).toBe(false)
-    expect(service.get(id)?.notice).toEqual({ tone: 'info', text: cancelMessage, code: 'CANCELLED' })
+    expect(fixture.notifications.getSnapshot().visible.at(-1)?.message).toContain(cancelMessage)
     expect(stopNotice({ id: 42, name: 'Daily.dtsx' }, { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' }))
       .toEqual({ tone: 'info', text: 'The operation was cancelled.', code: 'CANCELLED' })
   })
