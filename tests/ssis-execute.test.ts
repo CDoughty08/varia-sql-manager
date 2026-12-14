@@ -15,6 +15,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { rowStatus } from '../src/renderer/src/explorer/ExplorerStatusService'
 import { dataFlowsTable, timeline } from '../src/renderer/src/ssis/run-page'
 import SsisExecutePackageView from '../src/renderer/src/ssis/SsisExecutePackage'
+import { verifiedLaunch } from '../src/renderer/src/ssis/launch-outcome'
 import { SsisExplorerStatusService, ssisExplorerProbe } from '../src/renderer/src/ssis/SsisExplorerStatusService'
 import { executionLiveProbe } from '../src/renderer/src/ssis/SsisOperationsService'
 import { SsisWatchedService, ssisWatchedProbe, watchedSsisText } from '../src/renderer/src/ssis/SsisWatchedService'
@@ -452,13 +453,17 @@ describe('Execute Package single-use launch', () => {
     fixture.dispose()
   })
 
-  it('restores the draft only after a settled start and a matching Created row with no start or end', async () => {
+  it('restores the draft after Cancel start request only with a settled start and a matching Created row with no start or end', async () => {
     const { fixture, service, target, id } = await ready()
     const { api } = fixture
     service.updateDraft(id, { loggingLevel: 3, overrides: { password: 'keep-this' } })
     const draft = service.get(id)!.draft
     api.executeSsis.mockResolvedValueOnce(uncertain)
-    await service.execute(id)
+    const start = service.execute(id)
+    service.stop(id)
+    expect(api.cancelSsis).toHaveBeenCalledWith([api.executeSsis.mock.calls[0][0].requestId])
+    await start
+    expect(service.canExecute(id)).toBe(false)
     const record = {
       ...target, id: 42, status: 1, now: '2026-05-01T10:00:01Z', executedAs: 'sa', caller: 'sa', use32bit: false
     }
@@ -473,6 +478,53 @@ describe('Execute Package single-use launch', () => {
     expect(service.get(id)?.draft).toEqual(draft)
     expect(service.get(id)?.unconfirmed).toBeUndefined()
     expect(fixture.ssisWatched.getSnapshot().runs).toHaveLength(0)
+    expect(api.executeSsis).toHaveBeenCalledOnce()
+    fixture.dispose()
+  })
+
+  it('distinguishes a failed launch from a confirmed start only on a complete matching failure record', () => {
+    const target = { connectionId: 'server', folder: 'Finance', project: 'Warehouse', package: 'LoadSales.dtsx' }
+    const record = {
+      ...target, id: 42, status: 4, started: '2026-05-01T10:00:00Z', ended: '2026-05-01T10:00:01Z',
+      now: '2026-05-01T10:00:02Z', executedAs: 'sa', caller: 'sa', use32bit: false
+    }
+    expect(verifiedLaunch(target, 42, record)).toBe('failed')
+    for (const change of [{ folder: 'Other' }, { id: 41 }, { started: undefined }, { ended: undefined }, { ended: 'bad' }, { ended: '2026-05-01T09:59:59Z' }]) {
+      expect(verifiedLaunch(target, 42, { ...record, ...change })).toBeUndefined()
+    }
+  })
+
+  it('keeps the failed receipt and values until Edit values, without watching or resubmitting', async () => {
+    const { fixture, service, id, target } = await ready()
+    const { api } = fixture
+    service.updateDraft(id, { loggingLevel: 3, overrides: { password: 'keep-this' } })
+    const draft = service.get(id)!.draft
+    api.executeSsis.mockResolvedValueOnce(uncertain)
+    await service.execute(id)
+    const requestId = service.get(id)!.unconfirmed!.requestId
+    api.executionSsis.mockResolvedValueOnce({ ok: true, value: { elapsedMs: 1, verification: {
+      ...target, id: 42, status: 4, started: '2026-05-01T10:00:00Z', ended: '2026-05-01T10:00:01Z',
+      now: '2026-05-01T10:00:02Z', executedAs: 'sa', caller: 'sa', use32bit: false
+    } } })
+    await service.verifyStart(id)
+    expect(service.get(id)?.unconfirmed).toEqual({ requestId, executionId: 42, failed: true })
+    expect(service.get(id)?.draft).toEqual(draft)
+    expect(service.canExecute(id)).toBe(false)
+    const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    const markup = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench, children: createElement(SsisExecutePackageView, { documentId: id })
+    }))
+    expect(markup).toContain('Execution #42 ended (Failed)')
+    expect(markup).toContain('>Edit values<')
+    expect(markup).not.toMatch(/Prepare another|Start unconfirmed|keep-this/)
+    await service.execute(id)
+    await service.verifyStart(id)
+    expect(api.executionSsis).toHaveBeenCalledOnce()
+    expect(fixture.ssisWatched.getSnapshot().runs).toHaveLength(0)
+    expect(fixture.documents.active?.kind).not.toBe('ssisOperations')
+    service.prepareAnother(id, requestId)
+    expect(service.canExecute(id)).toBe(true)
+    expect(service.get(id)?.draft).toEqual(draft)
     expect(api.executeSsis).toHaveBeenCalledOnce()
     fixture.dispose()
   })

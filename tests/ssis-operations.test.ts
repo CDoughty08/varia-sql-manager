@@ -132,6 +132,83 @@ describe('Integration Services Operations filters', () => {
 })
 
 describe('Integration Services Operations documents', () => {
+  it('binds Enter only in the Operations list grid, leaving the run and preview grids alone', () => {
+    const binding = commandDescriptor('ssis.openExecution').keybindings?.[0]
+    expect(binding?.key).toBe('enter')
+    const when = compileWhen(binding!.when!)
+    const list = { activeDocumentIsSsisOperations: true, liveGridFocus: true, ssisPlace: 'list' }
+    expect(evaluateWhen(when, list)).toBe(true)
+    expect(evaluateWhen(when, { ...list, liveGridFocus: false })).toBe(false)
+    expect(evaluateWhen(when, { ...list, ssisPlace: 'execution' })).toBe(false)
+    expect(evaluateWhen(when, { ...list, activeDocumentIsSsisOperations: false })).toBe(false)
+  })
+  it.each([
+    { action: 'Open', running: false }, { action: 'Enter', running: false },
+    { action: 'Open', running: true }, { action: 'Enter', running: true }
+  ])('$action keeps the preview model, grid and user pause in place (running: $running)', async ({ action, running }) => {
+    const { operations: service, api, commands, ssisPlaces, live } = operations()
+    const model = finished(81, 'original')
+    if (running) model.overview.status = 2
+    api.executionSsis.mockResolvedValue({ ok: true, value: { model, elapsedMs: 1 } })
+    const id = service.open('c1', 'executions')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select('81', ['81', 'Create and start execution', running ? 'Running' : 'Succeeded', 'Finance', 'Loads', 'Daily.dtsx', ''])
+    service.preview(id, 81)
+    await settled()
+    service.setRunView(id, 'details')
+    const preview = service.get(id)!.preview!
+    const read = ssisPlaces.run(preview.key)!
+    expect(read.model?.overview.id).toBe(81)
+    service.executionGridState(id, preview.key).topRow = 17
+    const handle = service.executionHandle(id)
+    if (running) {
+      service.focusPreview(id, true)
+      service.togglePause(id)
+      expect(handle?.getSnapshot().pausedBy).toBe('user')
+    }
+    if (action === 'Open') service.go(id, preview)
+    else {
+      service.focusPreview(id, false)
+      await commands.execute('ssis.openExecution', undefined, 'keybinding')
+    }
+    const page = service.place(id)!
+    expect(page).toMatchObject({ kind: 'execution', executionId: 81, view: 'details' })
+    expect(service.get(id)?.preview).toBeUndefined()
+    expect(ssisPlaces.run(page.key)?.model).toBe(read.model)
+    expect(ssisPlaces.run(page.key)?.loading).toBe(false)
+    expect(service.executionGridState(id, page.key).topRow).toBe(17)
+    expect(api.executionSsis).toHaveBeenCalledTimes(1)
+    if (running) {
+      expect(service.executionHandle(id)).toBe(handle)
+      expect(service.paused(id)).toBe(true)
+      expect(live.open).toHaveBeenCalledTimes(2) // The list and its original preview.
+    }
+    // Previewing that row again must not give the cache ownership of the Forward entry.
+    service.step(id, -1)
+    service.preview(id, 81)
+    expect(service.detailPlace(id)?.key).not.toBe(page.key)
+    service.step(id, 1)
+    expect(ssisPlaces.run(page.key)?.model).toBe(read.model)
+    if (running) expect(live.handles.at(-1)?.spec.paused).toBe(true)
+  })
+  it('keeps the pending preview read when a double-click opens the row before it finishes', async () => {
+    const { operations: service, api, ssisPlaces } = operations()
+    const gate = deferred<void>()
+    api.executionSsis.mockImplementation(async ({ executionId }) => {
+      await gate.promise
+      return { ok: true, value: { model: finished(executionId, 'original'), elapsedMs: 1 } }
+    })
+    const id = service.open('c1', 'executions')
+    service.preview(id, 81)
+    service.go(id, { kind: 'execution', executionId: 81 })
+    const key = service.place(id)!.key
+    expect(ssisPlaces.run(key)?.loading).toBe(true)
+    gate.resolve()
+    await settled()
+    expect(ssisPlaces.run(key)?.model?.overview.id).toBe(81)
+    expect(api.executionSsis).toHaveBeenCalledTimes(1)
+  })
   it('seeds Compare from a finished preview before releasing it and reads only the other side', async () => {
     const { operations: service, api, ssisPlaces } = operations()
     api.executionSsis.mockImplementation(async ({ executionId }) => ({ ok: true, value: { model: finished(executionId, 'original'), elapsedMs: 1 } }))
@@ -253,6 +330,29 @@ describe('Integration Services Operations documents', () => {
       expect(emptyDetail({ ...withText(base, field, 'Slow'), prefix: true })).toBe(operationsText.permissions)
     }
   })
+  it('previews a click at 90 ms, cancelling a pending keyboard selection and ignoring a context click', async () => {
+    const { operations: service, api } = operations()
+    const id = service.open('c1', 'executions')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    vi.useFakeTimers()
+    try {
+      grid.snapshot('81')
+      service.choosePreview(id)
+      await vi.advanceTimersByTimeAsync(100)
+      grid.snapshot('82')
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(89)
+      expect(api.executionSsis).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(service.get(id)?.preview?.executionId).toBe(82)
+      grid.snapshot('83')
+      service.choosePreview(id, 'context')
+      await vi.advanceTimersByTimeAsync(400)
+      expect(api.executionSsis).toHaveBeenCalledTimes(1)
+      expect(service.get(id)?.preview?.executionId).toBe(82)
+    } finally { vi.useRealTimers() }
+  })
   it('coalesces keyboard steps at 300 ms and reads only the final row after settling', async () => {
     const { operations: service, api } = operations()
     const id = service.open('c1', 'executions')
@@ -265,8 +365,9 @@ describe('Integration Services Operations documents', () => {
         service.choosePreview(id)
         await vi.advanceTimersByTimeAsync(300)
       }
+      await vi.advanceTimersByTimeAsync(49)
       expect(api.executionSsis).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(60)
+      await vi.advanceTimersByTimeAsync(1)
       expect(api.executionSsis).toHaveBeenCalledTimes(1)
       expect(service.get(id)?.preview?.executionId).toBe(84)
     } finally { vi.useRealTimers() }
@@ -277,18 +378,23 @@ describe('Integration Services Operations documents', () => {
     const id = service.open('c1', 'executions')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
-    grid.snapshot('42')
-    service.choosePreview(id)
-    grid.setKey()
-    await new Promise(resolve => setTimeout(resolve, 20))
-    grid.setKey('42')
-    await vi.waitFor(() => expect(service.get(id)?.preview?.executionId).toBe(42))
-    grid.snapshot('43')
-    service.choosePreview(id)
-    await new Promise(resolve => setTimeout(resolve, 20))
-    service.closePreview(id)
-    await new Promise(resolve => setTimeout(resolve, 400))
-    expect(service.get(id)?.preview).toBeUndefined()
+    vi.useFakeTimers()
+    try {
+      grid.snapshot('42')
+      service.choosePreview(id, 'click')
+      grid.setKey()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(service.get(id)?.preview).toBeUndefined()
+      grid.setKey('42')
+      await vi.advanceTimersByTimeAsync(90)
+      expect(service.get(id)?.preview?.executionId).toBe(42)
+      grid.snapshot('43')
+      service.choosePreview(id)
+      await vi.advanceTimersByTimeAsync(20)
+      service.closePreview(id)
+      await vi.advanceTimersByTimeAsync(350)
+      expect(service.get(id)?.preview).toBeUndefined()
+    } finally { vi.useRealTimers() }
   })
 
   it('never promotes a displaced row to preview or Stop while the selected execution leaves the grid', async () => {

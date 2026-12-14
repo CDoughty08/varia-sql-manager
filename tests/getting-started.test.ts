@@ -303,6 +303,10 @@ describe('contextual references', () => {
     expect(lessonShortcut('ssis.findInSolution', 'workbench', platform, rules)).toBeUndefined()
     expect(lessonShortcut('ssisDataViewer.find', 'ssisDataViewer', platform, rules)).toBe(platform === 'darwin' ? '⌘F' : 'Ctrl+F')
     expect(lessonShortcut('ssisDataViewer.find', 'resultsGrid', platform, rules)).toBeUndefined()
+    expect(lessonShortcut('ssis.openExecution', 'ssisOperationsGrid', platform, rules)).toBe(platform === 'darwin' ? '↩' : 'Enter')
+    expect(lessonShortcut('ssis.openExecution', 'resultsGrid', platform, rules)).toBeUndefined()
+    const customOpen = resolveKeybinding('ssis.openExecution', { key: 'shift+enter', when: 'activeDocumentIsSsisOperations && liveGridFocus' }, platform)!
+    expect(lessonShortcut('ssis.openExecution', 'ssisOperationsGrid', platform, [customOpen])).toBe(platform === 'darwin' ? '⇧↩' : 'Shift+Enter')
     expect(lessonShortcut('workbench.search', 'ssisStudio', platform, rules)).toBe(platform === 'win32' ? 'Ctrl+Q' : undefined)
   })
   it('suppresses global shortcuts shadowed by a narrower scope and respects native editor prefixes', () => {

@@ -2,7 +2,7 @@ import type { CommandId } from '../commands/catalog'
 import type { GestureId } from '../commands/gestures'
 import type { SettingKey } from '../settings/catalog'
 
-export type LessonContext = 'workbench' | 'explorerServer' | 'queryEditor' | 'resultsGrid' | 'comparisonGrid' | 'ssisStudio' | 'ssisDataViewer'
+export type LessonContext = 'workbench' | 'explorerServer' | 'queryEditor' | 'resultsGrid' | 'comparisonGrid' | 'ssisOperationsGrid' | 'ssisStudio' | 'ssisDataViewer'
 export interface GuideMetadata {
   readonly title: string
   readonly summary: string
@@ -201,6 +201,7 @@ export const guideCatalog = {
       { id: 'ssis.cloneEnvironment', context: 'workbench' },
       { id: 'ssis.editParameterBinding', context: 'workbench' },
       { id: 'ssis.executePackage', context: 'workbench' },
+      { id: 'ssis.openExecution', context: 'ssisOperationsGrid' },
       { id: 'ssis.openRunTab', context: 'workbench' },
       { id: 'ssis.openRunBeside', context: 'workbench' },
       { id: 'ssis.stopOperation', context: 'workbench' },

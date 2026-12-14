@@ -137,6 +137,7 @@ export function executionCommandEntries(): { readonly [K in ExecutionCommandId]:
     'ssis.openExecution': {
       title: 'Open Execution', category: 'Integration Services', icon: 'output', keywords: ['ssis', 'execution', 'messages', 'errors', 'log', 'report', 'overview', 'tasks', 'parameters'],
       precondition: 'backendReady && activeDocumentIsSsisOperations', unavailableHint: 'Select an execution in Integration Services.',
+      keybindings: [{ key: 'enter', when: "activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsJobHistory && ssisPlace == 'list' && liveGridFocus" }],
       menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 1, title: 'Open', mnemonic: 'o' }]
     },
     'ssis.openRunTab': {
