@@ -909,11 +909,9 @@ internal static class SqlFormatMetrics
 {
     [ThreadStatic]
     private static long workUnits;
-    private static long lastFormatWorkUnits;
 
     public static void Reset() => workUnits = 0;
     public static void AddWork(long units) => workUnits += units;
+    public static void SetWork(long units) => workUnits = units;
     public static long CurrentWorkUnits => workUnits;
-    public static void CommitFormatWork() => Volatile.Write(ref lastFormatWorkUnits, workUnits);
-    public static long LastFormatWorkUnits => Volatile.Read(ref lastFormatWorkUnits);
 }

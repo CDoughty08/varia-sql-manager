@@ -867,7 +867,9 @@ internal sealed class TsqlDmlAndDdlPrinter
             var elseIdx = hasElse
                 ? ctx.Stream.FindTokenIndex(TSqlTokenType.Else, current.ThenStatement.LastTokenIndex + 1, current.ElseStatement!.FirstTokenIndex - 1)
                 : -1;
-            var thenEndExclusive = elseIdx >= 0 ? elseIdx : (current.ThenStatement.LastTokenIndex + 1);
+            var thenEndExclusive = elseIdx >= 0
+                ? elseIdx
+                : (stmt.ExtendEndForTruncatedLeaf(current.ThenStatement, current.ThenStatement.LastTokenIndex, ctx.Stream.Count, includeTrailingSemi: true) + 1);
 
             parts.Add(FormatControlFlowBody(
                 current.ThenStatement,
@@ -909,7 +911,7 @@ internal sealed class TsqlDmlAndDdlPrinter
 
             parts.Add(FormatControlFlowBody(
                 current.ElseStatement,
-                bodyEndExclusive: current.ElseStatement.LastTokenIndex + 1,
+                bodyEndExclusive: stmt.ExtendEndForTruncatedLeaf(current.ElseStatement, current.ElseStatement.LastTokenIndex, ctx.Stream.Count, includeTrailingSemi: true) + 1,
                 leadingComments: preElseComments,
                 hasFollowingElse: false,
                 appendSemicolon: appendSemicolon,
@@ -950,7 +952,7 @@ internal sealed class TsqlDmlAndDdlPrinter
 
         parts.Add(FormatControlFlowBody(
             whileStmt.Statement,
-            bodyEndExclusive: whileStmt.Statement.LastTokenIndex + 1,
+            bodyEndExclusive: stmt.ExtendEndForTruncatedLeaf(whileStmt.Statement, whileStmt.Statement.LastTokenIndex, ctx.Stream.Count, includeTrailingSemi: true) + 1,
             leadingComments: preBodyComments,
             hasFollowingElse: false,
             appendSemicolon: appendSemicolon,

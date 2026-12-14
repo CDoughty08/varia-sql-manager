@@ -188,8 +188,11 @@ internal sealed class TsqlScopeAndRewriteRules
             var idents = node.MultiPartIdentifier?.Identifiers;
             if (idents is { Count: >= 2 })
             {
-                if (!string.IsNullOrEmpty(idents[0].Value)) OpaqueQualifiers.Add(idents[0].Value);
-                if (idents.Count >= 3 && !string.IsNullOrEmpty(idents[1].Value)) OpaqueQualifiers.Add(idents[1].Value);
+                for (var k = 0; k < idents.Count - 1; k++)
+                {
+                    if (!string.IsNullOrEmpty(idents[k].Value))
+                        OpaqueQualifiers.Add(idents[k].Value);
+                }
             }
             base.Visit(node);
         }

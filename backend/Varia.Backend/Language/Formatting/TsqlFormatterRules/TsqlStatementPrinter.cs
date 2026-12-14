@@ -100,6 +100,12 @@ internal sealed class TsqlStatementPrinter
                 }
                 effEnd = ctx.Stream.FindLastCodeBeforeTrailingSemicolons(stmt.FirstTokenIndex, effEnd);
             }
+            else if (stmt is IfStatement or WhileStatement)
+            {
+                // If an unblocked IF/WHILE ends with a truncated leaf statement (e.g. `TRUNCATE TABLE t WITH (PARTITIONS (1, 3 TO 5))`),
+                // advance effEnd past its unmatched closing `)` tokens (and optional `;`) so boundary semicolon/cursor accounting stays exact.
+                effEnd = ExtendEndForTruncatedLeaf(UnwindFinalControlFlowBranch(stmt), effEnd, nextStart, includeTrailingSemi: true);
+            }
             effectiveLastCode[i] = Math.Max(stmt.FirstTokenIndex, effEnd);
         }
 
@@ -107,7 +113,7 @@ internal sealed class TsqlStatementPrinter
         {
             var gapStart = b == 0
                 ? rangeStartTokIdx
-                : (delegatesSemi[b - 1] ? statements[b - 1].LastTokenIndex + 1 : effectiveLastCode[b - 1] + 1);
+                : (delegatesSemi[b - 1] ? Math.Max(statements[b - 1].LastTokenIndex, effectiveLastCode[b - 1]) + 1 : effectiveLastCode[b - 1] + 1);
             var gapEnd = b < count ? statements[b].FirstTokenIndex : rangeEndTokIdx;
             origBoundarySemis[b] = CountStandaloneSemicolonsInRange(gapStart, gapEnd);
 
@@ -178,36 +184,53 @@ internal sealed class TsqlStatementPrinter
                 carriedStrayComments = null;
             }
 
-            if (i > 0)
+            if (emitExtraSemis[i] > 0 && leadingComments.Count > 0)
             {
-                var blankCount = Math.Min(ctx.Options.BlankBetweenStatements, ctx.Options.MaxBlankLines);
+                var blankCount = i > 0 ? Math.Min(ctx.Options.BlankBetweenStatements, ctx.Options.MaxBlankLines) : 0;
                 if (!isBatchLevel && blankCount > 1) blankCount = 1;
+                EmitInterleavedBoundary(
+                    parts,
+                    leadingComments,
+                    cursorTok,
+                    stmt.FirstTokenIndex,
+                    emitExtraSemis[i],
+                    hasPrevStmt: i > 0,
+                    hasNextStmt: true,
+                    stmtBlankCount: blankCount);
+            }
+            else
+            {
+                if (i > 0)
+                {
+                    var blankCount = Math.Min(ctx.Options.BlankBetweenStatements, ctx.Options.MaxBlankLines);
+                    if (!isBatchLevel && blankCount > 1) blankCount = 1;
+                    if (leadingComments.Count > 0)
+                    {
+                        var leadingGap = Math.Max(blankCount, Math.Min(leadingComments[0].BlankLinesBefore, ctx.Options.MaxBlankLines));
+                        parts.Add(leadingGap > 0 ? Doc.BlankLines(leadingGap) : Doc.HardLine);
+                    }
+                    else
+                    {
+                        parts.Add(blankCount > 0 ? Doc.BlankLines(blankCount) : Doc.HardLine);
+                    }
+                }
+
                 if (leadingComments.Count > 0)
                 {
-                    var leadingGap = Math.Max(blankCount, Math.Min(leadingComments[0].BlankLinesBefore, ctx.Options.MaxBlankLines));
-                    parts.Add(leadingGap > 0 ? Doc.BlankLines(leadingGap) : Doc.HardLine);
+                    parts.Add(ctx.RenderLeadingComments(leadingComments));
                 }
-                else
+
+                if (emitExtraSemis[i] > 0)
                 {
-                    parts.Add(blankCount > 0 ? Doc.BlankLines(blankCount) : Doc.HardLine);
+                    parts.Add(Doc.Text(new string(';', emitExtraSemis[i])));
                 }
-            }
-
-            if (leadingComments.Count > 0)
-            {
-                parts.Add(ctx.RenderLeadingComments(leadingComments));
-            }
-
-            if (emitExtraSemis[i] > 0)
-            {
-                parts.Add(Doc.Text(new string(';', emitExtraSemis[i])));
             }
 
             var nextStmt = i + 1 < count ? statements[i + 1] : null;
             var nextStart = nextStmt?.FirstTokenIndex ?? rangeEndTokIdx;
 
             var lastCodeBeforeSemi = effectiveLastCode[i];
-            var semiSearchStart = delegatesSemi[i] ? stmt.LastTokenIndex + 1 : lastCodeBeforeSemi + 1;
+            var semiSearchStart = delegatesSemi[i] ? Math.Max(stmt.LastTokenIndex, lastCodeBeforeSemi) + 1 : lastCodeBeforeSemi + 1;
             var firstSemiIdx = FindFirstSemicolonInRange(semiSearchStart, nextStart);
             var semiIdx = firstSemiIdx;
 
@@ -254,7 +277,7 @@ internal sealed class TsqlStatementPrinter
                 && !passTransferredSemi[i]
                 && !passTransferredOutSemi[i])
             {
-                var verifyEndTok = delegatesSemi[i] ? stmt.LastTokenIndex : lastCodeBeforeSemi;
+                var verifyEndTok = delegatesSemi[i] ? Math.Max(stmt.LastTokenIndex, lastCodeBeforeSemi) : lastCodeBeforeSemi;
                 if (!VerifySingleFormattedStatement(stmt, verifyEndTok, stmtDoc, stmtSnap, emitLeadingSemiWith[i], appendSemiNow))
                 {
                     ctx.Restore(stmtSnap);
@@ -323,37 +346,197 @@ internal sealed class TsqlStatementPrinter
             }
 
             parts.Add(stmtDoc);
-            cursorTok = Math.Max(strayEnd + 1, firstSemiIdx >= 0 ? firstSemiIdx + 1 : strayEnd + 1);
+            var consumedFirstSemi = firstSemiIdx >= 0 && (emitTrailingSemi[i] || stripEmptySemis);
+            cursorTok = Math.Max(strayEnd + 1, consumedFirstSemi ? firstSemiIdx + 1 : strayEnd + 1);
             if (cursorTok > nextStart) cursorTok = nextStart;
         }
 
-        if (emitExtraSemis[count] > 0)
-        {
-            parts.Add(Doc.Text(new string(';', emitExtraSemis[count])));
-        }
-
-        // Emit any trailing comments at end of batch/block
+        // Emit any trailing extra semicolons and trailing comments at end of batch/block in exact stream order
         var trailingComments = ctx.Stream.TakeCommentsInRange(cursorTok, rangeEndTokIdx);
         if (carriedStrayComments is { Count: > 0 })
         {
             carriedStrayComments.AddRange(trailingComments);
             trailingComments = carriedStrayComments;
         }
-        if (trailingComments.Count > 0)
+        if (emitExtraSemis[count] > 0 && trailingComments.Count > 0)
         {
-            for (var i = 0; i < trailingComments.Count; i++)
+            EmitInterleavedBoundary(
+                parts,
+                trailingComments,
+                cursorTok,
+                rangeEndTokIdx,
+                emitExtraSemis[count],
+                hasPrevStmt: parts.Count > 0,
+                hasNextStmt: false,
+                stmtBlankCount: 0);
+        }
+        else
+        {
+            if (emitExtraSemis[count] > 0)
             {
-                var c = trailingComments[i];
-                if (parts.Count > 0)
+                parts.Add(Doc.Text(new string(';', emitExtraSemis[count])));
+            }
+            if (trailingComments.Count > 0)
+            {
+                for (var i = 0; i < trailingComments.Count; i++)
                 {
-                    var blanks = Math.Min(c.BlankLinesBefore, ctx.Options.MaxBlankLines);
-                    parts.Add(blanks > 0 ? Doc.BlankLines(blanks) : Doc.HardLine);
+                    var c = trailingComments[i];
+                    if (parts.Count > 0)
+                    {
+                        var blanks = Math.Min(c.BlankLinesBefore, ctx.Options.MaxBlankLines);
+                        parts.Add(blanks > 0 ? Doc.BlankLines(blanks) : Doc.HardLine);
+                    }
+                    parts.Add(TsqlDocContext.CommentDoc(c));
                 }
-                parts.Add(TsqlDocContext.CommentDoc(c));
             }
         }
 
         return Doc.Concat(parts);
+    }
+
+    internal int ExtendEndForTruncatedLeaf(TSqlStatement leaf, int currentEnd, int maxExclusive, bool includeTrailingSemi = false)
+    {
+        if (leaf is not TruncateTableStatement || leaf.FirstTokenIndex < 0 || leaf.LastTokenIndex < leaf.FirstTokenIndex)
+            return currentEnd;
+
+        var openParens = 0;
+        var scanLo = leaf.FirstTokenIndex;
+        var scanHi = Math.Min(leaf.LastTokenIndex, ctx.Stream.Count - 1);
+        for (var k = scanLo; k <= scanHi; k++)
+        {
+            var tt = ctx.Stream[k].TokenType;
+            if (tt == TSqlTokenType.LeftParenthesis) openParens++;
+            else if (tt == TSqlTokenType.RightParenthesis && openParens > 0) openParens--;
+        }
+        if (openParens == 0) return currentEnd;
+
+        var end = Math.Max(currentEnd, leaf.LastTokenIndex);
+        var limit = Math.Min(maxExclusive, ctx.Stream.Count);
+        for (var k = leaf.LastTokenIndex + 1; k < limit && openParens > 0; k++)
+        {
+            var tt = ctx.Stream[k].TokenType;
+            if (TsqlTokenStream.IsTrivia(tt) || TsqlTokenStream.IsComment(tt)) continue;
+            if (tt == TSqlTokenType.RightParenthesis)
+            {
+                openParens--;
+                end = k;
+                continue;
+            }
+            break;
+        }
+        if (includeTrailingSemi)
+        {
+            var nextCode = ctx.Stream.FindNextCodeToken(end + 1, limit);
+            if (nextCode >= 0 && ctx.Stream[nextCode].TokenType == TSqlTokenType.Semicolon)
+                end = nextCode;
+        }
+        return end;
+    }
+
+    private void EmitInterleavedBoundary(
+        List<Doc> parts,
+        IReadOnlyList<TsqlCommentInfo> comments,
+        int rangeStart,
+        int rangeEnd,
+        int extraSemiCount,
+        bool hasPrevStmt,
+        bool hasNextStmt,
+        int stmtBlankCount)
+    {
+        // Collect the exact stream positions of up to `extraSemiCount` standalone semicolons in [rangeStart..rangeEnd)
+        // so preserved extra semicolons and comments are NEVER reordered across each other.
+        var semiPositions = new List<int>(extraSemiCount);
+        var limit = Math.Min(rangeEnd, ctx.Stream.Count);
+        for (var k = Math.Max(0, rangeStart); k < limit && semiPositions.Count < extraSemiCount; k++)
+        {
+            if (ctx.Stream[k].TokenType == TSqlTokenType.Semicolon)
+                semiPositions.Add(k);
+        }
+
+        var ci = 0;
+        var si = 0;
+        var emittedAny = false;
+        var emittedStmtGap = false;
+        var lastTokIdx = rangeStart - 1;
+        var lastWasLineComment = false;
+        var lastWasSemi = false;
+
+        while (ci < comments.Count || si < semiPositions.Count)
+        {
+            var pickSemi = si < semiPositions.Count
+                && (ci >= comments.Count || semiPositions[si] < comments[ci].TokenIndex);
+
+            if (pickSemi)
+            {
+                var semiTok = semiPositions[si++];
+                var adjacentToPrev = (hasPrevStmt || emittedAny)
+                    && !lastWasLineComment
+                    && lastTokIdx >= 0
+                    && !ctx.Stream.HasNewlineBetween(lastTokIdx, semiTok);
+                if (!adjacentToPrev && (hasPrevStmt || emittedAny))
+                {
+                    if (hasPrevStmt && hasNextStmt && !emittedStmtGap && stmtBlankCount > 0)
+                    {
+                        parts.Add(Doc.BlankLines(stmtBlankCount));
+                        emittedStmtGap = true;
+                    }
+                    else
+                    {
+                        parts.Add(Doc.HardLine);
+                    }
+                }
+                parts.Add(Doc.Text(";"));
+                emittedAny = true;
+                lastTokIdx = semiTok;
+                lastWasLineComment = false;
+                lastWasSemi = true;
+            }
+            else
+            {
+                var c = comments[ci++];
+                if (hasPrevStmt || emittedAny)
+                {
+                    var blanks = Math.Min(c.BlankLinesBefore, ctx.Options.MaxBlankLines);
+                    if (hasPrevStmt && hasNextStmt && !emittedStmtGap)
+                    {
+                        blanks = Math.Max(stmtBlankCount, blanks);
+                        emittedStmtGap = true;
+                    }
+                    parts.Add(blanks > 0 ? Doc.BlankLines(blanks) : Doc.HardLine);
+                }
+                parts.Add(TsqlDocContext.CommentDoc(c));
+                emittedAny = true;
+                lastTokIdx = c.TokenIndex;
+                lastWasLineComment = c.IsLineComment;
+                lastWasSemi = false;
+            }
+        }
+
+        // If `extraSemiCount` exceeded scanned semicolons in [rangeStart..rangeEnd), emit remaining safely at end.
+        while (si < extraSemiCount)
+        {
+            if (lastWasLineComment)
+            {
+                parts.Add(Doc.HardLine);
+                lastWasLineComment = false;
+            }
+            parts.Add(Doc.Text(";"));
+            si++;
+            lastWasSemi = true;
+            emittedAny = true;
+        }
+
+        if (hasNextStmt && emittedAny)
+        {
+            if (lastWasSemi && lastTokIdx >= 0 && !ctx.Stream.HasNewlineBetween(lastTokIdx, rangeEnd))
+            {
+                // Preserved semicolon sat directly on the same line before the next statement (e.g. `;SELECT 2;`).
+            }
+            else
+            {
+                parts.Add(Doc.HardLine);
+            }
+        }
     }
 
     private bool VerifySingleFormattedStatement(
@@ -741,10 +924,11 @@ internal sealed class TsqlStatementPrinter
         }
 
         ctx.Depth++;
-        var prevExplicitAliases = stmt is SelectStatement or InsertStatement or UpdateStatement or DeleteStatement or MergeStatement
+        var pushedExplicitAliases = stmt is SelectStatement or InsertStatement or UpdateStatement or DeleteStatement or MergeStatement
+            or ViewStatementBody or FunctionStatementBody or SetVariableStatement or DeclareVariableStatement or ReturnStatement or PrintStatement;
+        var prevExplicitAliases = pushedExplicitAliases
             ? ctx.Scope.PushStatementExplicitAliases(stmt)
             : null;
-        var pushedExplicitAliases = stmt is SelectStatement or InsertStatement or UpdateStatement or DeleteStatement or MergeStatement;
         try
         {
             var body = stmt switch
@@ -1453,25 +1637,33 @@ internal sealed class TsqlStatementPrinter
                 var rightCell = commaPos != "leading" && !isLast ? alignRight + "," : alignRight;
                 alignableRows.Add(new AlignDataRow(leftCell, alignSep, rightCell, trail?.FormattedText, ctx.Options.TrailCommentGap));
             }
-            else
+            else if (canAlignAs || canAlignEq)
             {
-                // Unaligned row breaks an alignment group cleanly if multiline, or stays as no-sep row
-                var isLast = i == elements.Count - 1;
-                var commaPos = ctx.ResolveCommaPos("select");
-                var flat = ctx.PrintInline(doc);
-                if (flat.Contains('\n'))
+                if (doc.HasForcedBreak)
                 {
                     canAlignAs = false;
                     canAlignEq = false;
                 }
                 else
                 {
-                    var leftCell = commaPos == "leading" && i > 0 ? (ctx.Options.CommaSpacing == "none" ? "," : ", ") + flat : flat;
-                    if (commaPos != "leading" && !isLast) leftCell += ",";
-                    // Unaliased rows break the `AS`/`=` alignment group cleanly!
-                    alignableRows.Add(new AlignBreakRow(IsBlankLine: false));
-                    alignableRows.Add(new AlignDataRow(leftCell, "", "", trail?.FormattedText, ctx.Options.TrailCommentGap));
-                    alignableRows.Add(new AlignBreakRow(IsBlankLine: false));
+                    // Unaligned row breaks an alignment group cleanly if multiline, or stays as no-sep row
+                    var isLast = i == elements.Count - 1;
+                    var commaPos = ctx.ResolveCommaPos("select");
+                    var flat = ctx.PrintInline(doc);
+                    if (flat.Contains('\n'))
+                    {
+                        canAlignAs = false;
+                        canAlignEq = false;
+                    }
+                    else
+                    {
+                        var leftCell = commaPos == "leading" && i > 0 ? (ctx.Options.CommaSpacing == "none" ? "," : ", ") + flat : flat;
+                        if (commaPos != "leading" && !isLast) leftCell += ",";
+                        // Unaliased rows break the `AS`/`=` alignment group cleanly!
+                        alignableRows.Add(new AlignBreakRow(IsBlankLine: false));
+                        alignableRows.Add(new AlignDataRow(leftCell, "", "", trail?.FormattedText, ctx.Options.TrailCommentGap));
+                        alignableRows.Add(new AlignBreakRow(IsBlankLine: false));
+                    }
                 }
             }
         }
@@ -2175,11 +2367,17 @@ internal sealed class TsqlStatementPrinter
             ctx.CancellationToken.ThrowIfCancellationRequested();
             if (joinNode is QualifiedJoin qj)
             {
-                var preJoinComments = ctx.Stream.TakeCommentsInRange(qj.FirstTableReference.LastTokenIndex + 1, qj.SecondTableReference.FirstTokenIndex);
+                var joinKwStart = ctx.Stream.FindNextCodeToken(qj.FirstTableReference.LastTokenIndex + 1, qj.SecondTableReference.FirstTokenIndex);
+                var preJoinEnd = joinKwStart >= 0 ? joinKwStart : qj.SecondTableReference.FirstTokenIndex;
+                var preJoinComments = ctx.Stream.TakeCommentsInRange(qj.FirstTableReference.LastTokenIndex + 1, preJoinEnd);
+                var joinKwEnd = ctx.Stream.FindTokenIndex(TSqlTokenType.Join, qj.FirstTableReference.LastTokenIndex + 1, qj.SecondTableReference.FirstTokenIndex - 1);
+                var postJoinKwComments = joinKwEnd >= 0
+                    ? ctx.Stream.TakeCommentsInRange(joinKwEnd + 1, qj.SecondTableReference.FirstTokenIndex)
+                    : [];
                 var joinKw = FormatQualifiedJoinKeyword(qj);
                 var right = FormatTableReference(qj.SecondTableReference, scope);
                 var onClause = FormatJoinOnClause(qj, scope, forceNlBeforeOn: right.HasForcedBreak);
-                var joinLine = Doc.Concat(Doc.Text(joinKw + " "), right, onClause);
+                var joinLine = BuildJoinWithPostKwComments(joinKw, joinKwEnd, postJoinKwComments, right, onClause);
                 var joinTrail = ctx.Stream.TryTakeTrailingLineComment(qj.LastTokenIndex);
                 if (joinTrail is not null)
                     joinLine = Doc.Concat(joinLine, Doc.LineSuffix(joinTrail.FormattedText, ctx.Options.TrailCommentGap, joinTrail.IsLineComment));
@@ -2199,12 +2397,18 @@ internal sealed class TsqlStatementPrinter
             }
             else if (joinNode is UnqualifiedJoin uj)
             {
-                var preJoinComments = ctx.Stream.TakeCommentsInRange(uj.FirstTableReference.LastTokenIndex + 1, uj.SecondTableReference.FirstTokenIndex);
+                var joinKwStart = ctx.Stream.FindNextCodeToken(uj.FirstTableReference.LastTokenIndex + 1, uj.SecondTableReference.FirstTokenIndex);
+                var preJoinEnd = joinKwStart >= 0 ? joinKwStart : uj.SecondTableReference.FirstTokenIndex;
+                var preJoinComments = ctx.Stream.TakeCommentsInRange(uj.FirstTableReference.LastTokenIndex + 1, preJoinEnd);
+                var joinKwEnd = ctx.Stream.FindPrevCodeToken(uj.SecondTableReference.FirstTokenIndex - 1, uj.FirstTableReference.LastTokenIndex + 1);
+                var postJoinKwComments = joinKwEnd >= 0
+                    ? ctx.Stream.TakeCommentsInRange(joinKwEnd + 1, uj.SecondTableReference.FirstTokenIndex)
+                    : [];
                 var kw = FormatUnqualifiedJoinKeyword(uj);
                 var right = FormatTableReference(uj.SecondTableReference, scope);
                 var isApply = uj.UnqualifiedJoinType is UnqualifiedJoinType.CrossApply or UnqualifiedJoinType.OuterApply;
                 var indent = !ctx.IsRiver && ctx.Options.IndentJoin && (!isApply || ctx.Options.ApplyLayout == "sameAsJoin");
-                var joinLine = Doc.Concat(Doc.Text(kw + " "), right);
+                var joinLine = BuildJoinWithPostKwComments(kw, joinKwEnd, postJoinKwComments, right, onClause: null);
                 foreach (var jc in preJoinComments)
                 {
                     var blanks = Math.Min(jc.BlankLinesBefore, ctx.Options.MaxBlankLines);
@@ -2222,6 +2426,37 @@ internal sealed class TsqlStatementPrinter
         }
 
         return Doc.Concat(parts);
+    }
+
+    private Doc BuildJoinWithPostKwComments(string joinKw, int joinKwEndIdx, IReadOnlyList<TsqlCommentInfo> postKwComments, Doc right, Doc? onClause)
+    {
+        if (postKwComments.Count == 0)
+            return onClause is null ? Doc.Concat(Doc.Text(joinKw + " "), right) : Doc.Concat(Doc.Text(joinKw + " "), right, onClause);
+
+        var segs = new List<Doc>(postKwComments.Count * 2 + 4) { Doc.Text(joinKw) };
+        var prevTokIdx = joinKwEndIdx;
+        var endedWithLineComment = false;
+        foreach (var c in postKwComments)
+        {
+            var hasNl = prevTokIdx >= 0 && ctx.Stream.HasNewlineBetween(prevTokIdx, c.TokenIndex);
+            if (c.IsLineComment || hasNl || endedWithLineComment)
+            {
+                segs.Add(hasNl || endedWithLineComment ? Doc.HardLine : Doc.Text(" "));
+                segs.Add(TsqlDocContext.CommentDoc(c));
+                endedWithLineComment = c.IsLineComment;
+            }
+            else
+            {
+                segs.Add(Doc.Text(" "));
+                segs.Add(TsqlDocContext.CommentDoc(c));
+                endedWithLineComment = false;
+            }
+            prevTokIdx = c.TokenIndex;
+        }
+        segs.Add(endedWithLineComment ? Doc.HardLine : Doc.Text(" "));
+        segs.Add(right);
+        if (onClause is not null) segs.Add(onClause);
+        return Doc.Concat(segs);
     }
 
     private string FormatQualifiedJoinKeyword(QualifiedJoin qj)

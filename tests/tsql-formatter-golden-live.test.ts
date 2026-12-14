@@ -322,6 +322,13 @@ describe('T-SQL CST/Doc-IR formatter golden vectors over real backend (QOL-07b)'
     const methodChain75k = `select @g${'.STBuffer(1)'.repeat(75_000)}`
     const nestedWhileIf30k = `while 1=1 ${'if 1=1 print 1 else while 1=1 '.repeat(30_000)}print 2`
     const nestedElseIfIf30k = `if 1=1 select 0 ${'else if 1=1 if 1=1 select 1 '.repeat(30_000)}`
+    const caseOpBypass = `SELECT 1${(`${'+1'.repeat(49_000)}+CASE WHEN 1=1 THEN 1 END`).repeat(5)}`
+    const caseBoolBypass = `SELECT 1 WHERE 1=1${(`${' AND 1=1'.repeat(49_000)} AND 1=CASE WHEN 1=1 THEN 1 END`).repeat(2)}`
+    const overSendBypass = `SELECT 1${(`${'+1'.repeat(49_000)}+SUM(1) OVER send`).repeat(5)} FROM t WINDOW send AS ()`
+    const elseIfInsertSelect30k = `if 1=1 insert t select 1 ${'else if 1=1 insert t select 1 '.repeat(30_000)}`
+    const whileIfInsertSelect20k = `while 1=1 ${'if 1=1 insert t select 1 else while 1=1 '.repeat(20_000)}print 1`
+    const elseIfTryCatch17k = `if 1=1 begin try end try begin catch end catch ${'else if 1=1 begin try end try begin catch end catch '.repeat(17_000)}`
+    const whileIfTryCatch15k = `while 1=1 ${'if 1=1 begin try end try begin catch end catch else while 1=1 '.repeat(15_000)}print 1`
     const longAndChain = `SELECT 1 WHERE 1 = 1${' AND 1 = 1'.repeat(20_000)};`
 
     for (const [label, sql] of [
@@ -334,7 +341,14 @@ describe('T-SQL CST/Doc-IR formatter golden vectors over real backend (QOL-07b)'
       ['+send op-chain bypass', sendResetBypass],
       ['75k .STBuffer(1) chain', methodChain75k],
       ['30k nested while/if/else/while', nestedWhileIf30k],
-      ['30k nested else if/if', nestedElseIfIf30k]
+      ['30k nested else if/if', nestedElseIfIf30k],
+      ['CASE op-chain bypass', caseOpBypass],
+      ['CASE boolean-chain bypass', caseBoolBypass],
+      ['OVER send op-chain bypass', overSendBypass],
+      ['30k else if insert select', elseIfInsertSelect30k],
+      ['20k while if insert select', whileIfInsertSelect20k],
+      ['17k else if begin try/catch', elseIfTryCatch17k],
+      ['15k while if begin try/catch', whileIfTryCatch15k]
     ] as const) {
       const res = await formatTsql({ sql })
       expect(res.aborted, label).toBe(false)

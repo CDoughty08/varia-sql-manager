@@ -800,12 +800,12 @@ internal static class TsqlFormatterChecks
             var swSmall = Stopwatch.StartNew();
             var rSmall = svc.Format(new FormatSqlArgs(smallSql, Dialect: Providers.SqlServer));
             swSmall.Stop();
-            var workSmall = SqlFormatMetrics.LastFormatWorkUnits;
+            var workSmall = SqlFormatMetrics.CurrentWorkUnits;
 
             var swLarge = Stopwatch.StartNew();
             var rLarge = svc.Format(new FormatSqlArgs(largeSql, Dialect: Providers.SqlServer));
             swLarge.Stop();
-            var workLarge = SqlFormatMetrics.LastFormatWorkUnits;
+            var workLarge = SqlFormatMetrics.CurrentWorkUnits;
 
             var workRatio = (double)workLarge / Math.Max(workSmall, 1);
             chk(!rSmall.Aborted && rSmall.Report.Verified && rSmall.Report.Idempotent
@@ -3066,6 +3066,111 @@ internal static class TsqlFormatterChecks
             && createIdxRes.FormattedSql.Contains("INCLUDE(c)", StringComparison.Ordinal)
             && createIdxRes.FormattedSql.Contains("ONLINE = ON", StringComparison.Ordinal),
             $"R3-Nit2: CREATE INDEX cases INCLUDE and ONLINE properly: {createIdxRes.AbortReason ?? createIdxRes.FormattedSql}");
+
+        // ── R3-Adv1 & R3-Adv2 (Critical): CASE/OVER-window op-chain bypasses & INSERT..SELECT / BEGIN TRY..CATCH cfStack bypasses ──
+        var r3AdvBombs = new (string Label, string Sql)[]
+        {
+            ("CASE op-chain bypass", "SELECT 1" + string.Concat(Enumerable.Repeat(string.Concat(Enumerable.Repeat("+1", 49_000)) + "+CASE WHEN 1=1 THEN 1 END", 5))),
+            ("CASE boolean-chain bypass", "SELECT 1 WHERE 1=1" + string.Concat(Enumerable.Repeat(string.Concat(Enumerable.Repeat(" AND 1=1", 49_000)) + " AND 1=CASE WHEN 1=1 THEN 1 END", 2))),
+            ("OVER send op-chain bypass", "SELECT 1" + string.Concat(Enumerable.Repeat(string.Concat(Enumerable.Repeat("+1", 49_000)) + "+SUM(1) OVER send", 5)) + " FROM t WINDOW send AS ()"),
+            ("ELSE IF INSERT SELECT 30k", "if 1=1 insert t select 1 " + string.Concat(Enumerable.Repeat("else if 1=1 insert t select 1 ", 30_000))),
+            ("WHILE IF INSERT SELECT 20k", "while 1=1 " + string.Concat(Enumerable.Repeat("if 1=1 insert t select 1 else while 1=1 ", 20_000)) + "print 1"),
+            ("ELSE IF BEGIN TRY/CATCH 17k", "if 1=1 begin try end try begin catch end catch " + string.Concat(Enumerable.Repeat("else if 1=1 begin try end try begin catch end catch ", 17_000))),
+            ("WHILE IF BEGIN TRY/CATCH 15k", "while 1=1 " + string.Concat(Enumerable.Repeat("if 1=1 begin try end try begin catch end catch else while 1=1 ", 15_000)) + "print 1")
+        };
+        foreach (var (label, sql) in r3AdvBombs)
+        {
+            var r = Fmt(service, sql);
+            check(!r.Aborted && r.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+                $"R3-Adv ({label}): Fails closed as parseError skipped span without crashing: aborted={r.Aborted}, skipped={r.Report.SkippedSpans.Count}");
+        }
+
+        // ── R3-Adv3 (High): autoGenAliases opaque call-target protection in CREATE VIEW, inline TVF, SET, DECLARE, RETURN, and 4-part call targets ──
+        var r3AdvAliasCases = new (string Label, string Sql)[]
+        {
+            ("CREATE VIEW .STIsValid()", "CREATE VIEW dbo.v AS SELECT Id FROM Orders WHERE Orders.Geo.STIsValid() = 1;"),
+            ("Inline TVF .STIsValid()", "CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN (SELECT Id FROM Orders WHERE Orders.Geo.STIsValid() = 1);"),
+            ("SET @x = (SELECT ... .STIsValid())", "DECLARE @x INT; SET @x = (SELECT TOP 1 Id FROM Orders WHERE Orders.Geo.STIsValid() = 1);"),
+            ("DECLARE @x = (SELECT ... .STIsValid())", "DECLARE @x INT = (SELECT TOP 1 Id FROM Orders WHERE Orders.Geo.STIsValid() = 1);"),
+            ("RETURN (SELECT ... .STIsValid())", "RETURN (SELECT TOP 1 Id FROM Orders WHERE Orders.Geo.STIsValid() = 1);"),
+            ("4-part HomeDb.dbo.Orders.Geo.STIsValid()", "SELECT Id FROM Orders WHERE HomeDb.dbo.Orders.Geo.STIsValid() = 1;")
+        };
+        foreach (var (label, sql) in r3AdvAliasCases)
+        {
+            var r = Fmt(service, sql, options: new { autoGenAliases = "initials" }, catalog: homeCatalog);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent
+                && !r.FormattedSql.Contains("Orders o", StringComparison.Ordinal),
+                $"R3-Adv3 ({label}): Leaves Orders unaliased so qualifier stays valid: {r.AbortReason ?? r.FormattedSql}");
+        }
+
+        // ── R3-Adv4 (Medium): Comments right after JOIN / CROSS APPLY never reorder before the join keyword ──
+        foreach (var (label, sql) in new[]
+        {
+            ("JOIN /* note */ s", "SELECT a FROM t JOIN /* note */ s ON s.x = t.x"),
+            ("CROSS APPLY /* note */ fn()", "SELECT a FROM t CROSS APPLY /* note */ dbo.fn(t.a) f")
+        })
+        {
+            var rDef = Fmt(service, sql);
+            var rLayoutOnly = Fmt(service, sql, enabledClasses: new { layout = true, casing = true, normalize = false, rewrite = false });
+            check(!rDef.Aborted && rDef.Report.Verified && rDef.Report.Idempotent && HasCommentsInRelativeOrder(sql, rDef.FormattedSql)
+                && rDef.FormattedSql.Contains('\n') && rDef.Report.SkippedSpans.Count == 0,
+                $"R3-Adv4 ({label}, default): Keeps comment after keyword with full layout: {rDef.AbortReason ?? rDef.FormattedSql}");
+            check(!rLayoutOnly.Aborted && rLayoutOnly.Report.Verified && rLayoutOnly.Report.Idempotent && HasCommentsInRelativeOrder(sql, rLayoutOnly.FormattedSql)
+                && rLayoutOnly.FormattedSql.Contains('\n') && rLayoutOnly.Report.SkippedSpans.Count == 0,
+                $"R3-Adv4 ({label}, Normalize=off): Keeps comment after keyword with full layout: {rLayoutOnly.AbortReason ?? rLayoutOnly.FormattedSql}");
+        }
+
+        // ── R3-Adv5 (Medium): Preserved extra semicolons never reorder across comments ──
+        foreach (var (label, sql) in new[]
+        {
+            ("SELECT 1;;\\n-- note\\nSELECT 2;", "SELECT 1;;\n-- note\nSELECT 2;"),
+            ("SELECT 1;\\n-- note\\n;", "SELECT 1;\n-- note\n;")
+        })
+        {
+            var rNormOff = Fmt(service, sql, enabledClasses: new { layout = true, casing = true, normalize = false, rewrite = false });
+            var rPreserve = Fmt(service, sql, options: new { semicolons = "preserve" });
+            check(!rNormOff.Aborted && rNormOff.Report.Verified && rNormOff.Report.Idempotent
+                && rNormOff.FormattedSql.IndexOf(";;", StringComparison.Ordinal) < (sql.Contains(";;") ? rNormOff.FormattedSql.IndexOf("-- note", StringComparison.Ordinal) : int.MaxValue)
+                && (!sql.EndsWith("\n;") || rNormOff.FormattedSql.IndexOf("-- note", StringComparison.Ordinal) < rNormOff.FormattedSql.LastIndexOf(';')),
+                $"R3-Adv5 ({label}, Normalize=off): Preserves exact semicolon/comment stream order: {rNormOff.AbortReason ?? rNormOff.FormattedSql}");
+            check(!rPreserve.Aborted && rPreserve.Report.Verified && rPreserve.Report.Idempotent
+                && rPreserve.FormattedSql.IndexOf(";;", StringComparison.Ordinal) < (sql.Contains(";;") ? rPreserve.FormattedSql.IndexOf("-- note", StringComparison.Ordinal) : int.MaxValue)
+                && (!sql.EndsWith("\n;") || rPreserve.FormattedSql.IndexOf("-- note", StringComparison.Ordinal) < rPreserve.FormattedSql.LastIndexOf(';')),
+                $"R3-Adv5 ({label}, preserve): Preserves exact semicolon/comment stream order: {rPreserve.AbortReason ?? rPreserve.FormattedSql}");
+        }
+
+        // ── R3-Adv8 (Low): No-semicolon range narrowing keeps working AFTER an earlier IF/WHILE in the same batch ──
+        var sbNoSemiAfterIf = new StringBuilder(500_000);
+        sbNoSemiAfterIf.Append("IF @flag = 1 PRINT 'start'\n");
+        for (var i = 1; i <= 10_000; i++)
+            sbNoSemiAfterIf.Append("select a, b from dbo.Orders where Id = ").Append(i).Append('\n');
+        var noSemiAfterIfSql = sbNoSemiAfterIf.ToString();
+        var swAfterIfRange = Stopwatch.StartNew();
+        var afterIfRangeRes = service.Format(new FormatSqlArgs(
+            Sql: noSemiAfterIfSql,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(5_001, 1, 5_001, 45),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)));
+        swAfterIfRange.Stop();
+        check(!afterIfRangeRes.Aborted && afterIfRangeRes.Report.Verified && afterIfRangeRes.Report.Idempotent
+            && afterIfRangeRes.FormattedSql.Contains("SELECT\n    a,\n    b\nFROM dbo.Orders\nWHERE Id = 5000;", StringComparison.Ordinal)
+            && swAfterIfRange.ElapsedMilliseconds < 2_000,
+            $"R3-Adv8: No-semicolon range narrows cleanly AFTER earlier IF statement ({swAfterIfRange.ElapsedMilliseconds}ms): {afterIfRangeRes.AbortReason ?? "ok"}");
+
+        // ── R3-Adv10 (Low): TRUNCATE TABLE ... WITH (PARTITIONS (...)) inside single-statement IF/WHILE formats directly without fallback ──
+        foreach (var (label, sql) in new[]
+        {
+            ("IF TRUNCATE PARTITIONS", "IF @x = 1 TRUNCATE TABLE dbo.t WITH (PARTITIONS (1, 3 TO 5));"),
+            ("IF ELSE TRUNCATE PARTITIONS", "IF @x = 1 PRINT 1 ELSE TRUNCATE TABLE dbo.t WITH (PARTITIONS (1, 3 TO 5));"),
+            ("WHILE TRUNCATE PARTITIONS", "WHILE @x = 1 TRUNCATE TABLE dbo.t WITH (PARTITIONS (1, 3 TO 5));")
+        })
+        {
+            var r = Fmt(service, sql);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent
+                && r.Report.SkippedSpans.Count == 0
+                && r.FormattedSql.Contains("WITH (PARTITIONS(1, 3 TO 5))", StringComparison.Ordinal),
+                $"R3-Adv10 ({label}): Formats directly without fallback and preserves closing )): {r.AbortReason ?? r.FormattedSql}");
+        }
     }
 
     private static void AdversarialCorpusPropertyChecks(SqlFormatService service, Action<bool, string> check)

@@ -11,7 +11,6 @@ namespace Varia.Backend.Language.Formatting;
 internal sealed class SqlFormatService
 {
     public const int MaxScriptCharacters = 1_000_000;
-    public const int MaxOutputCharacters = 2_000_000;
     public const int MaxProfileNameLength = 64;
     private const int MaxInactiveRules = 256;
     private const int MaxConflicts = 128;
@@ -38,26 +37,34 @@ internal sealed class SqlFormatService
         // and never blocks the foreground IntelliSense parse worker.
         if (dialect == SqlFormatDialect.Tsql && dialectFormatters.TryGetValue(dialect, out var fmt) && fmt is TsqlFormatter)
         {
-            return TsqlScopeReader.RunOnFormatThread(
+            var (result, work) = TsqlScopeReader.RunOnFormatThread(
                 () => FormatCore(args, dialectString, dialect, cancellationToken, catalog),
                 cancellationToken);
+            SqlFormatMetrics.SetWork(work);
+            return result;
         }
 
-        return FormatCore(args, dialectString, dialect, cancellationToken, catalog);
+        var (inlineResult, inlineWork) = FormatCore(args, dialectString, dialect, cancellationToken, catalog);
+        SqlFormatMetrics.SetWork(inlineWork);
+        return inlineResult;
     }
 
-    public Task<FormatSqlResult> FormatAsync(FormatSqlArgs args, CancellationToken cancellationToken = default, SqlFormatCatalogMetadata? catalog = null)
+    public async Task<FormatSqlResult> FormatAsync(FormatSqlArgs args, CancellationToken cancellationToken = default, SqlFormatCatalogMetadata? catalog = null)
     {
         var (dialectString, dialect) = ValidateAndResolveDialect(args, cancellationToken);
 
         if (dialect == SqlFormatDialect.Tsql && dialectFormatters.TryGetValue(dialect, out var fmt) && fmt is TsqlFormatter)
         {
-            return TsqlScopeReader.RunOnFormatThreadAsync(
+            var (result, work) = await TsqlScopeReader.RunOnFormatThreadAsync(
                 () => FormatCore(args, dialectString, dialect, cancellationToken, catalog),
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
+            SqlFormatMetrics.SetWork(work);
+            return result;
         }
 
-        return Task.FromResult(FormatCore(args, dialectString, dialect, cancellationToken, catalog));
+        var (inlineResult, inlineWork) = FormatCore(args, dialectString, dialect, cancellationToken, catalog);
+        SqlFormatMetrics.SetWork(inlineWork);
+        return inlineResult;
     }
 
     private static (string DialectString, SqlFormatDialect Dialect) ValidateAndResolveDialect(FormatSqlArgs args, CancellationToken cancellationToken)
@@ -79,7 +86,7 @@ internal sealed class SqlFormatService
         return (dialectString, dialect);
     }
 
-    private FormatSqlResult FormatCore(
+    private (FormatSqlResult Result, long WorkUnits) FormatCore(
         FormatSqlArgs args,
         string dialectString,
         SqlFormatDialect dialect,
@@ -87,14 +94,8 @@ internal sealed class SqlFormatService
         SqlFormatCatalogMetadata? catalog)
     {
         SqlFormatMetrics.Reset();
-        try
-        {
-            return FormatCoreInner(args, dialectString, dialect, cancellationToken, catalog);
-        }
-        finally
-        {
-            SqlFormatMetrics.CommitFormatWork();
-        }
+        var result = FormatCoreInner(args, dialectString, dialect, cancellationToken, catalog);
+        return (result, SqlFormatMetrics.CurrentWorkUnits);
     }
 
     private FormatSqlResult FormatCoreInner(
