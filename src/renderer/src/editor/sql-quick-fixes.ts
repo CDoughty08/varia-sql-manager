@@ -3,7 +3,8 @@ import type { VariaApi } from '../../../shared/contracts'
 import {
   DEFAULT_EXPAND_STAR_CAP,
   expandStarTarget,
-  findStarAtRange,
+  findStarsInQuery,
+  matchStarAtRange,
   type ExpandStarDefaults,
   type ExpandStarDialect,
   type ExpandStarIndexState,
@@ -66,6 +67,7 @@ interface ModelTargetContext {
   readonly connectionKey?: string
   readonly defaults: ExpandStarDefaults
   readonly indexState: ExpandStarIndexState
+  readonly hasStaleUnits: boolean
 }
 
 interface PlainRange {
@@ -106,8 +108,77 @@ interface FormatStatementArgs {
 
 const lookupInFlightCap = 4
 
-/** Style overrides that normalize only `AS` aliases while leaving other normalization rules untouched. */
+/** Layout-preserving style overrides so targeted Quick Fixes do not reflow unrelated whitespace/linebreaks. */
+const preserveLayoutOverrides: SqlFormatStyleOverrides = {
+  maxLineWidthMode: 'off',
+  indentStyle: 'preserve',
+  shortStatementInline: 'preserve',
+  preserveSelectBlankLines: true,
+  clauseAlign: 'preserve',
+  alignAs: false,
+  alignEquals: false,
+  alignOnEquals: false,
+  alignDdl: false,
+  alignCaseThen: false,
+  alignTrailComments: false,
+  colLayout: 'preserve',
+  cteColLayout: 'preserve',
+  commaPos: 'preserve',
+  nlAfterSelect: false,
+  indentJoin: false,
+  nlBeforeOn: 'preserve',
+  shortOnInline: false,
+  onPredicateLayout: 'preserve',
+  applyLayout: 'preserve',
+  subqueryParenStyle: 'preserve',
+  boolPos: 'preserve',
+  andBreakPolicy: 'preserve',
+  orBreakPolicy: 'preserve',
+  parenOrLayout: 'preserve',
+  indentBool: false,
+  shortWhereInline: false,
+  opSpacing: 'preserve',
+  commaSpacing: 'preserve',
+  betweenInline: 'preserve',
+  inListLayout: 'preserve',
+  windowLayout: 'preserve',
+  groupOrderLayout: 'preserve',
+  inlineShortCase: false,
+  insertColLayout: 'preserve',
+  insertValuesLayout: 'preserve',
+  updateSetLayout: 'preserve',
+  ddlConstraintLayout: 'preserve',
+  mergeLayout: 'preserve',
+  parenSpace: 'preserve',
+  fnParenSpace: 'preserve',
+  kwBeforeParenSpace: 'preserve',
+  tsqlOptionClauseLayout: 'preserve',
+  tsqlProcParamAlign: false,
+  bqPipeLayout: 'preserve',
+  bqPipeIndent: false,
+  bqStructLayout: 'preserve',
+  bqDdlOptionsLayout: 'preserve',
+  bqExceptLayout: 'preserve',
+  bqUnnestOffsetLayout: 'preserve',
+  commentWrapAtWidth: false
+}
+
+/** Style overrides that qualify unqualified columns while preserving layout and other rewrite rules. */
+const qualifyColumnsOverrides: SqlFormatStyleOverrides = {
+  ...preserveLayoutOverrides,
+  qualifyColumns: 'qualify',
+  qualifySingleTableExempt: false,
+  autoGenAliases: 'preserve',
+  qualifyDefaultSchema: 'preserve',
+  identCase: 'preserve',
+  whereAnchor: 'preserve',
+  havingAnchor: 'preserve',
+  qualifyAnchor: 'preserve'
+}
+
+/** Style overrides that normalize only `AS` aliases while preserving layout and other normalization rules. */
 const normalizeAsOverrides: SqlFormatStyleOverrides = {
+  ...preserveLayoutOverrides,
   tableAliasAs: 'always',
   colAliasAs: 'always',
   joinInner: 'preserve',
@@ -129,6 +200,19 @@ const normalizeAsOverrides: SqlFormatStyleOverrides = {
   bqTypeAliases: 'preserve',
   normCommentSpace: false,
   commentStyle: 'preserve'
+}
+
+function compareLineCol(lineA: number, colA: number, lineB: number, colB: number): number {
+  return lineA !== lineB ? lineA - lineB : colA - colB
+}
+
+function sameTargetContext(a: ModelTargetContext, b: ModelTargetContext): boolean {
+  return a.dialect === b.dialect
+    && a.connectionKey === b.connectionKey
+    && a.defaults.database === b.defaults.database
+    && a.defaults.defaultSchema === b.defaults.defaultSchema
+    && a.defaults.project === b.defaults.project
+    && a.defaults.dataset === b.defaults.dataset
 }
 
 function toPlainRange(range: Monaco.IRange): PlainRange {
@@ -255,9 +339,15 @@ export function applySingleUndoEdit(
  */
 export class SqlQuickFixService implements Disposable {
   private readonly disposables: Disposable[] = []
+  private readonly modelDisposables = new Map<string, Disposable>()
   private readonly lookupCaches = new Map<string, LookupCache>()
   private readonly indexSignatures = new Map<string, string>()
   private readonly knownModels = new Map<string, Monaco.editor.ITextModel>()
+  private readonly starCache = new WeakMap<Monaco.editor.ITextModel, {
+    readonly version: number
+    readonly dialect: ExpandStarDialect
+    readonly stars: readonly StarTarget[]
+  }>()
   private lookupInFlight = 0
   private disposed = false
 
@@ -335,7 +425,8 @@ export class SqlQuickFixService implements Disposable {
     // 1. Expand SELECT * / Expand t.*
     const startOffset = model.getOffsetAt({ lineNumber: range.startLineNumber, column: range.startColumn })
     const endOffset = model.getOffsetAt({ lineNumber: range.endLineNumber, column: range.endColumn })
-    const starTarget = findStarAtRange(text, targetCtx.dialect, startOffset, endOffset)
+    const stars = this.starsForModel(model, text, version, targetCtx.dialect)
+    const starTarget = matchStarAtRange(text, stars, startOffset, endOffset)
     if (starTarget) {
       const lookup = targetCtx.connectionId && targetCtx.connectionKey && this.deps.api.languageLookup
         ? this.lookupFor(targetCtx.connectionId, targetCtx.connectionKey, token)
@@ -350,6 +441,9 @@ export class SqlQuickFixService implements Disposable {
       if (this.disposed || token.isCancellationRequested || model.isDisposed() || model.getVersionId() !== version) {
         return empty
       }
+      if (isModelReadOnly(this.deps.monaco, model)) return empty
+      const nextCtx = this.resolveModelContext(model)
+      if (!nextCtx || !sameTargetContext(targetCtx, nextCtx)) return empty
 
       const startPos = model.getPositionAt(starTarget.span.start)
       const endPos = model.getPositionAt(starTarget.span.end)
@@ -397,9 +491,16 @@ export class SqlQuickFixService implements Disposable {
         || expanded.status === 'indexUnavailable'
         || expanded.status === 'unresolvedSource'
       ) {
-        const title = advisoryTitle(starTarget, expanded.status)
+        const advisoryStatus: ExpandStarStatus = expanded.status === 'unresolvedSource' && targetCtx.hasStaleUnits
+          ? 'indexStale'
+          : expanded.status
+        const title = advisoryTitle(starTarget, advisoryStatus)
+        const baseMessage = expanded.message ?? 'Cannot expand SELECT * right now.'
+        const message = advisoryStatus === 'indexStale' && expanded.status !== 'indexStale'
+          ? `${baseMessage} Some index units on this connection are stale.`
+          : baseMessage
         const args: ExpandStarAdvisoryArgs = {
-          message: expanded.message ?? 'Cannot expand SELECT * right now.',
+          message,
           documentId: targetCtx.documentId,
           canRefresh: !!targetCtx.connectionId && expanded.status !== 'disconnected'
         }
@@ -464,9 +565,11 @@ export class SqlQuickFixService implements Disposable {
         columnCount: args.columnCount,
         maxColumns: args.maxColumns
       }).catch(() => false)
+      if (this.disposed || model.isDisposed()) return 'disposed'
       if (!approved) return 'cancelled'
       const outcome = applySingleUndoEdit(this.deps.monaco, model, args.version, { range: args.range, text: args.replacement })
       if (outcome === 'stale') this.notifyInfo('Skipped Expand SELECT * because the query changed while confirming.')
+      else if (outcome === 'readonly') this.notifyInfo('Skipped Expand SELECT * because the editor is read-only.')
       return outcome
     }
 
@@ -477,10 +580,12 @@ export class SqlQuickFixService implements Disposable {
       actions: [{
         label: `Expand all ${args.columnCount} columns`,
         run: () => {
+          if (this.disposed) return
           const current = this.findModel(args.uri)
-          if (!current) return
+          if (!current || current.isDisposed()) return
           const outcome = applySingleUndoEdit(this.deps.monaco, current, args.version, { range: args.range, text: args.replacement })
           if (outcome === 'stale') this.notifyInfo('Skipped Expand SELECT * because the query changed.')
+          else if (outcome === 'readonly') this.notifyInfo('Skipped Expand SELECT * because the editor is read-only.')
         }
       }]
     })
@@ -524,13 +629,15 @@ export class SqlQuickFixService implements Disposable {
     }
 
     const editorOpts = this.editorIndentOptions(model)
+    const activeDatabase = targetCtx.defaults.database ?? targetCtx.defaults.dataset
     const response = await this.deps.api.formatSql({
       sql,
       dialect: targetCtx.dialect,
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
+      ...activeDatabase ? { database: activeDatabase } : {},
       ...formatRange ? { range: formatRange } : {},
       enabledClasses: { layout: true, casing: false, normalize: false, rewrite: true },
-      options: { qualifyColumns: 'qualify', qualifySingleTableExempt: false },
+      options: qualifyColumnsOverrides,
       ...editorOpts
     }).catch(() => undefined)
 
@@ -547,11 +654,14 @@ export class SqlQuickFixService implements Disposable {
       this.notifyWarning(response.value.abortReason || 'Could not qualify columns.')
       return 'error'
     }
-    if (!response.value.changed) {
+    if (response.value.report.changedTokensByClass.rewrite <= 0 || !response.value.changed) {
       const needsMetadata = response.value.report.inactiveRules.some(r => r.rule === 'qualifyColumns' && r.reason === 'requiresMetadata')
+      const ambiguous = response.value.report.ambiguousColumns
       this.notifyInfo(needsMetadata
         ? 'Qualify Unqualified Columns requires a connected server with an indexed catalog.'
-        : 'No unqualified columns to qualify.')
+        : ambiguous.length > 0
+          ? `Could not unambiguously qualify: ${ambiguous.slice(0, 5).join(', ')}.`
+          : 'No unqualified columns to qualify.')
       return 'unchanged'
     }
 
@@ -580,10 +690,12 @@ export class SqlQuickFixService implements Disposable {
     }
 
     const editorOpts = this.editorIndentOptions(model)
+    const activeDatabase = targetCtx.defaults.database ?? targetCtx.defaults.dataset
     const response = await this.deps.api.formatSql({
       sql,
       dialect: targetCtx.dialect,
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
+      ...activeDatabase ? { database: activeDatabase } : {},
       ...formatRange ? { range: formatRange } : {},
       enabledClasses: { layout: true, casing: false, normalize: true, rewrite: false },
       options: normalizeAsOverrides,
@@ -603,7 +715,7 @@ export class SqlQuickFixService implements Disposable {
       this.notifyWarning(response.value.abortReason || 'Could not normalize AS aliases.')
       return 'error'
     }
-    if (!response.value.changed) {
+    if (response.value.report.changedTokensByClass.normalize <= 0 || !response.value.changed) {
       this.notifyInfo('AS aliases are already normalized.')
       return 'unchanged'
     }
@@ -655,10 +767,12 @@ export class SqlQuickFixService implements Disposable {
       endColumn: resolved.value.primaryRange.endColumn
     }
     const editorOpts = this.editorIndentOptions(model)
+    const activeDatabase = targetCtx.defaults.database ?? targetCtx.defaults.dataset
     const formatted = await this.deps.api.formatSql({
       sql,
       dialect: targetCtx.dialect,
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
+      ...activeDatabase ? { database: activeDatabase } : {},
       range,
       ...editorOpts
     }).catch(() => undefined)
@@ -691,8 +805,8 @@ export class SqlQuickFixService implements Disposable {
     targetCtx: ModelTargetContext,
     selection: PlainRange
   ): Promise<FormatSqlRange | undefined> {
-    if (isRangeNonEmpty(selection)) return toFormatRange(selection)
-    if (!this.deps.api.resolveStatement) return undefined
+    const nonEmpty = isRangeNonEmpty(selection)
+    if (!this.deps.api.resolveStatement) return nonEmpty ? toFormatRange(selection) : undefined
     const resolved = await this.deps.api.resolveStatement({
       sql,
       line: selection.startLineNumber,
@@ -701,9 +815,30 @@ export class SqlQuickFixService implements Disposable {
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
       includeBatchSetPreamble: false
     }).catch(() => undefined)
-    if (!resolved?.ok || !resolved.value.found || !resolved.value.primaryRange) return undefined
+    if (!resolved?.ok || !resolved.value.found || !resolved.value.primaryRange) {
+      return nonEmpty ? toFormatRange(selection) : undefined
+    }
     const r = resolved.value.primaryRange
-    return { startLine: r.startLine, startColumn: r.startColumn, endLine: r.endLine, endColumn: r.endColumn }
+    const primary: FormatSqlRange = { startLine: r.startLine, startColumn: r.startColumn, endLine: r.endLine, endColumn: r.endColumn }
+    if (!nonEmpty) return primary
+    // Expand sub-statement selections to the enclosing statement so AST qualification and AS normalization work cleanly.
+    const startsInside = compareLineCol(primary.startLine, primary.startColumn, selection.startLineNumber, selection.startColumn) <= 0
+    const endsInside = compareLineCol(selection.endLineNumber, selection.endColumn, primary.endLine, primary.endColumn) <= 0
+    if (startsInside && endsInside) return primary
+    return toFormatRange(selection)
+  }
+
+  private starsForModel(
+    model: Monaco.editor.ITextModel,
+    text: string,
+    version: number,
+    dialect: ExpandStarDialect
+  ): readonly StarTarget[] {
+    const cached = this.starCache.get(model)
+    if (cached && cached.version === version && cached.dialect === dialect) return cached.stars
+    const stars = findStarsInQuery(text, dialect)
+    this.starCache.set(model, { version, dialect, stars })
+    return stars
   }
 
   private editorIndentOptions(model: Monaco.editor.ITextModel): {
@@ -729,18 +864,26 @@ export class SqlQuickFixService implements Disposable {
     const langCtx = this.deps.documents.languageContext?.(model, id => this.deps.connections.isLive(id))
     if (langCtx?.suspended) return undefined
 
-    const documentId = langCtx?.documentId
-    const doc = documentId ? this.deps.documents.get(documentId) : undefined
+    const peek = peekModelContext(model)
+    if (!langCtx && !peek?.editable) return undefined
+
+    const documentId = langCtx?.documentId ?? peek?.documentId
+    const doc = langCtx?.documentId ? this.deps.documents.get(langCtx.documentId) : undefined
+    const rawConnectionId = langCtx?.connectionId
+      ?? (doc && isQueryDocument(doc) && !doc.multiMode ? doc.connectionId : undefined)
+      ?? peek?.connectionId
+    const connection = rawConnectionId ? this.deps.connections.get(rawConnectionId) : undefined
+    const live = connection && isLiveConnection(connection) ? connection : undefined
+    const rawDatabase = langCtx?.database
+      ?? (doc && isQueryDocument(doc) ? doc.database : undefined)
+      ?? peek?.database
+
     const dialect: ExpandStarDialect = langId === googleSqlLanguageId
       || langCtx?.provider === 'bigquery'
       || (doc && isQueryDocument(doc) && documentProvider(doc) === 'bigquery')
+      || live?.providerId === 'bigquery'
       ? 'bigquery'
       : 'sqlserver'
-
-    const rawConnectionId = langCtx?.connectionId ?? (doc && isQueryDocument(doc) && !doc.multiMode ? doc.connectionId : undefined)
-    const connection = rawConnectionId ? this.deps.connections.get(rawConnectionId) : undefined
-    const live = connection && isLiveConnection(connection) ? connection : undefined
-    const rawDatabase = langCtx?.database ?? (doc && isQueryDocument(doc) ? doc.database : undefined)
 
     const defaults: ExpandStarDefaults = dialect === 'bigquery'
       ? {
@@ -751,27 +894,29 @@ export class SqlQuickFixService implements Disposable {
         ...rawDatabase ? { database: rawDatabase } : {}
       }
 
-    const indexState = this.indexStateFor(live?.id)
+    const { indexState, hasStaleUnits } = this.indexStateFor(live?.id)
     return {
       dialect,
       documentId,
       connectionId: live?.id,
       connectionKey: live ? `${live.id}:${live.generation}` : undefined,
       defaults,
-      indexState
+      indexState,
+      hasStaleUnits
     }
   }
 
-  private indexStateFor(connectionId: string | undefined): ExpandStarIndexState {
-    if (!connectionId) return 'disconnected'
+  private indexStateFor(connectionId: string | undefined): { readonly indexState: ExpandStarIndexState; readonly hasStaleUnits: boolean } {
+    if (!connectionId) return { indexState: 'disconnected', hasStaleUnits: false }
     const entry = this.deps.indexState?.getSnapshot().indexes[connectionId]
-    if (!entry) return 'ready'
+    if (!entry) return { indexState: 'ready', hasStaleUnits: false }
     const status = entry.status
-    if (!status) return entry.requestId ? 'building' : 'ready'
-    if (status.state === 'none') return 'none'
-    if (status.state === 'building') return 'building'
-    if (status.stale && status.stale > 0) return 'stale'
-    return 'ready'
+    const hasStaleUnits = (status?.stale ?? 0) > 0
+    if (!status) return { indexState: entry.requestId ? 'building' : 'ready', hasStaleUnits }
+    if (status.state === 'none') return { indexState: 'none', hasStaleUnits }
+    if (status.state === 'building') return { indexState: 'building', hasStaleUnits }
+    // Never short-circuit the whole connection when an unrelated DB/dataset is stale; query language.lookup normally.
+    return { indexState: 'ready', hasStaleUnits }
   }
 
   private lookupFor(connectionId: string, connectionKey: string, token: Monaco.CancellationToken): IndexLookup {
@@ -840,13 +985,16 @@ export class SqlQuickFixService implements Disposable {
   private trackModel(model: Monaco.editor.ITextModel): void {
     const uri = model.uri.toString()
     if (this.knownModels.get(uri) === model) return
+    this.modelDisposables.get(uri)?.dispose()
+    this.modelDisposables.delete(uri)
     this.knownModels.set(uri, model)
     if (typeof model.onWillDispose === 'function') {
       const sub = model.onWillDispose(() => {
         if (this.knownModels.get(uri) === model) this.knownModels.delete(uri)
+        if (this.modelDisposables.get(uri) === sub) this.modelDisposables.delete(uri)
         sub.dispose()
       })
-      this.disposables.push(sub)
+      this.modelDisposables.set(uri, sub)
     }
   }
 
@@ -911,6 +1059,8 @@ export class SqlQuickFixService implements Disposable {
     this.disposed = true
     for (const d of this.disposables) d.dispose()
     this.disposables.length = 0
+    for (const d of this.modelDisposables.values()) d.dispose()
+    this.modelDisposables.clear()
     this.lookupCaches.clear()
     this.indexSignatures.clear()
     this.knownModels.clear()

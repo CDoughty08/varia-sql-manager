@@ -1914,6 +1914,44 @@ internal static class TsqlFormatterChecks
             var cat3 = liveSvc.TryBuildTsqlFormatCatalog(connId, CancellationToken.None);
             check(cat3 is not null && !ReferenceEquals(cat1, cat3) && cat3.Tables.Count == 2,
                 "MF-7h/Perf-4: Swapping DatabaseIndex ObjectTable invalidates cached format catalog");
+
+            // QOL-08 C1: FormatSqlArgs.Database overrides the connection's home DB so tabs switched to another DB qualify accurately
+            var archOrders = new IndexedObject("table", "tables", "dbo", "ArchiveOrders");
+            var archOrderId = DatabaseReader.Child(archOrders, "column", "columns", "ArchiveOrderId")!;
+            var archCust = new IndexedObject("table", "tables", "dbo", "ArchiveCustomers");
+            var archCustName = DatabaseReader.Child(archCust, "column", "columns", "CustomerName")!;
+            liveSvc.Search.Held(connId).Put(new DatabaseIndex("ArchiveDb", ObjectTable.Of([archOrders, archOrderId, archCust, archCustName]), 0, 0, 0) { CaseSensitive = false });
+
+            var overrideRes = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "SELECT ArchiveOrderId, CustomerName FROM dbo.ArchiveOrders o JOIN dbo.ArchiveCustomers c ON o.ArchiveOrderId = c.CustomerName;",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = true, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "preserve", clauseAlign = "preserve", nlAfterSelect = false }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!overrideRes.Aborted && overrideRes.Report.Verified && overrideRes.Report.Idempotent
+                && overrideRes.Report.ChangedTokensByClass.Rewrite == 2
+                && overrideRes.FormattedSql.Contains("o.ArchiveOrderId", StringComparison.Ordinal)
+                && overrideRes.FormattedSql.Contains("c.CustomerName", StringComparison.Ordinal),
+                $"QOL-08 C1: FormatSqlArgs.Database qualifies against tab's active non-home DB ArchiveDb (got: {overrideRes.AbortReason ?? overrideRes.FormattedSql})");
+
+            // QOL-08 C1 security boundary: reject control chars or >1024-char Database values with INVALID_PARAMS
+            var badCtrl = false;
+            try
+            {
+                _ = liveSvc.FormatSql(new FormatSqlArgs(Sql: "SELECT 1;", Dialect: Providers.SqlServer, ConnectionId: connId, Database: "Bad\0Db"), CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { badCtrl = true; }
+            var badLen = false;
+            try
+            {
+                _ = liveSvc.FormatSql(new FormatSqlArgs(Sql: "SELECT 1;", Dialect: Providers.SqlServer, ConnectionId: connId, Database: new string('a', 1025)), CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { badLen = true; }
+            check(badCtrl && badLen, "QOL-08 C1: FormatSqlArgs.Database rejects NUL/control chars and >1024-char values with INVALID_PARAMS");
         }
 
         // ── MF-8 (Inline #8): forceBeginEnd: removeRedundant dangling ELSE guard across nested WHILE/IF ──

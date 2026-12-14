@@ -340,7 +340,9 @@ internal static class BqRewriteRules
                 var leaf = ExtractTableLeafName(tr.Name);
                 var existing = tr.Alias is not null ? BqTokenRules.UnquoteBacktickSingle(tr.Alias.Alias.Text) : null;
                 var isCte = tr.Name.Segments.Count == 1 && leaf is not null && ctx.ActiveCteColumns.ContainsKey(leaf);
-                HashSet<string>? knownCols = isCte && leaf is not null ? ctx.ActiveCteColumns[leaf] : null;
+                HashSet<string>? knownCols = isCte && leaf is not null
+                    ? ctx.ActiveCteColumns[leaf]
+                    : ResolveCatalogColumns(ctx.Metadata, tr.Name);
 
                 string? generated = null;
                 if (existing is null
@@ -562,6 +564,59 @@ internal static class BqRewriteRules
         var dot = unquoted.LastIndexOf('.');
         var leaf = dot >= 0 ? unquoted[(dot + 1)..] : unquoted;
         return leaf.Length > 0 ? leaf : null;
+    }
+
+    private static HashSet<string>? ResolveCatalogColumns(SqlFormatCatalogMetadata? metadata, GoogleSqlNameNode name)
+    {
+        if (metadata is null || name.Segments.Count == 0) return null;
+        var parts = SplitTableNameParts(name);
+        SqlFormatCatalogTable? found = parts.Count switch
+        {
+            1 => metadata.FindTable(null, parts[0]),
+            2 => metadata.FindTable(parts[0], parts[1]),
+            3 => metadata.FindTable(string.Concat(parts[0], ".", parts[1]), parts[2])
+                ?? (string.Equals(parts[0], metadata.DatabaseName, StringComparison.OrdinalIgnoreCase)
+                    ? metadata.FindTable(parts[1], parts[2])
+                    : null),
+            _ => null
+        };
+        if (found is not { ColumnsComplete: true, Columns.Count: > 0 }) return null;
+        return new HashSet<string>(found.Columns, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static List<string> SplitTableNameParts(GoogleSqlNameNode name)
+    {
+        var parts = new List<string>(3);
+        foreach (var seg in name.Segments)
+        {
+            var raw = BqTokenRules.UnquoteBacktickSingle(seg.Text);
+            if (string.IsNullOrEmpty(raw)) continue;
+
+            // Preserve domain-scoped projects like `example.com:my-proj.dataset.table`
+            var colonIdx = raw.IndexOf(':');
+            if (colonIdx >= 0)
+            {
+                var dotAfterColon = raw.IndexOf('.', colonIdx + 1);
+                if (dotAfterColon < 0)
+                {
+                    parts.Add(raw);
+                    continue;
+                }
+                parts.Add(raw[..dotAfterColon]);
+                raw = raw[(dotAfterColon + 1)..];
+            }
+
+            if (raw.Contains('.', StringComparison.Ordinal))
+            {
+                foreach (var piece in raw.Split('.', StringSplitOptions.RemoveEmptyEntries))
+                    parts.Add(piece);
+            }
+            else if (raw.Length > 0)
+            {
+                parts.Add(raw);
+            }
+        }
+        return parts;
     }
 
     private static bool ContainsSentinel(BqFormatContext ctx, GoogleSqlNameNode name)

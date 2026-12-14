@@ -29,6 +29,16 @@ internal sealed partial class SqlService
             throw new RequestException("INVALID_PARAMS", "SQL script is null or exceeds the 1,000,000 character limit.");
         if (args.ProfileName is { Length: > SqlFormatService.MaxProfileNameLength })
             throw new RequestException("INVALID_PARAMS", "profileName exceeds the 64 character limit.");
+        if (args.Database is not null)
+        {
+            if (args.Database.Length == 0 || args.Database.Length > 1_024)
+                throw new RequestException("INVALID_PARAMS", "database must be between 1 and 1,024 characters.");
+            foreach (var ch in args.Database)
+            {
+                if (char.IsControl(ch) || char.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format)
+                    throw new RequestException("INVALID_PARAMS", "database cannot contain control characters.");
+            }
+        }
 
         string dialect;
         if (!string.IsNullOrEmpty(args.ConnectionId))
@@ -52,11 +62,13 @@ internal sealed partial class SqlService
             throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.");
         }
 
-        var catalog = dialect == Providers.SqlServer
-            && !string.IsNullOrEmpty(args.ConnectionId)
-            && NeedsTsqlFormatCatalog(args)
-            ? TryBuildTsqlFormatCatalog(args.ConnectionId, token)
-            : null;
+        SqlFormatCatalogMetadata? catalog = null;
+        if (!string.IsNullOrEmpty(args.ConnectionId) && NeedsFormatCatalog(args, dialect))
+        {
+            catalog = dialect == Providers.SqlServer
+                ? TryBuildTsqlFormatCatalog(args.ConnectionId, args.Database, token)
+                : TryBuildBigQueryFormatCatalog(args.ConnectionId, args.Database, token);
+        }
 
         return sqlFormatter.FormatAsync(args with { Dialect = dialect }, token, catalog);
     }
@@ -64,11 +76,12 @@ internal sealed partial class SqlService
     private const int MaxFormatCatalogTables = 8_192;
     private const int MaxFormatCatalogColumns = 131_072;
 
-    private static bool NeedsTsqlFormatCatalog(FormatSqlArgs args)
+    private static bool NeedsFormatCatalog(FormatSqlArgs args, string dialect)
     {
         var classes = SqlFormatOptionsParser.ParseEnabledClasses(args.EnabledClasses);
         if (!classes.Rewrite) return false;
-        var options = SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, args.Options, args.BaseVersion);
+        var formatDialect = dialect == Providers.BigQuery ? SqlFormatDialect.BigQuery : SqlFormatDialect.Tsql;
+        var options = SqlFormatOptionsParser.ParseOptions(formatDialect, args.Options, args.BaseVersion);
         return options.QualifyColumns != "preserve"
             || options.AutoGenAliases != "preserve"
             || options.QualifyDefaultSchema != "preserve"
@@ -78,11 +91,14 @@ internal sealed partial class SqlService
     /// <summary>Builds a bounded, strictly in-memory <see cref="SqlFormatCatalogMetadata"/> snapshot from the active
     /// database's hot Search Objects index tiers without issuing any SQL Server queries or blocking on cold disk loads.
     /// Cached per <c>(connectionId, database)</c> against the immutable <see cref="ObjectTable"/> snapshot reference.</summary>
-    internal SqlFormatCatalogMetadata? TryBuildTsqlFormatCatalog(string connectionId, CancellationToken token)
+    internal SqlFormatCatalogMetadata? TryBuildTsqlFormatCatalog(string connectionId, CancellationToken token) =>
+        TryBuildTsqlFormatCatalog(connectionId, overrideDatabase: null, token);
+
+    internal SqlFormatCatalogMetadata? TryBuildTsqlFormatCatalog(string connectionId, string? overrideDatabase, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!connections.TryGetValue(connectionId, out var connText)) return null;
-        var database = DatabaseOf(connectionId, connText);
+        var database = !string.IsNullOrEmpty(overrideDatabase) ? overrideDatabase : DatabaseOf(connectionId, connText);
         if (string.IsNullOrEmpty(database)) return null;
 
         var lookup = search.Lookup(connectionId);
@@ -186,6 +202,129 @@ internal sealed partial class SqlService
             Tables: catalogTables,
             DatabaseName: databaseName,
             IsPartialColumns: !hasChildren || truncatedParents is { Count: > 0 });
+    }
+
+    /// <summary>Builds a bounded, strictly in-memory <see cref="SqlFormatCatalogMetadata"/> snapshot from the BigQuery
+    /// connection's hot Search Objects index tiers without issuing any BigQuery API calls or blocking on cold disk loads.</summary>
+    internal SqlFormatCatalogMetadata? TryBuildBigQueryFormatCatalog(string connectionId, string? overrideDataset, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!bigQuery.Owns(connectionId)) return null;
+        var billing = ((IBigQueryIndexSource)bigQuery).BillingProject(connectionId);
+        if (string.IsNullOrEmpty(billing)) return null;
+        var defaultDataset = !string.IsNullOrEmpty(overrideDataset)
+            ? overrideDataset
+            : bigQuery.DefaultDataset(connectionId) ?? string.Empty;
+        var lookup = search.LookupBigQuery(connectionId, billing);
+        return BuildBigQueryFormatCatalog(lookup, billing, defaultDataset, token);
+    }
+
+    internal static SqlFormatCatalogMetadata? BuildBigQueryFormatCatalog(
+        BigQueryLookup lookup,
+        string billingProject,
+        string defaultDataset,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (string.Equals(lookup.Index, "none", StringComparison.Ordinal)) return null;
+
+        using var leaseScope = lookup.LeaseScope();
+        var catalogTables = new List<SqlFormatCatalogTable>();
+        var tableCount = 0;
+        var totalCols = 0;
+        var anyPartial = false;
+
+        foreach (var project in lookup.Projects)
+        {
+            if (tableCount >= MaxFormatCatalogTables)
+            {
+                anyPartial = true;
+                break;
+            }
+            var isBilling = string.Equals(project, billingProject, StringComparison.Ordinal);
+            foreach (var datasetName in lookup.Datasets(project))
+            {
+                token.ThrowIfCancellationRequested();
+                if (tableCount >= MaxFormatCatalogTables)
+                {
+                    anyPartial = true;
+                    break;
+                }
+
+                var ds = lookup.Dataset(project, datasetName);
+                if (ds.Held is null || ds.State == LookupState.Absent) continue;
+                if (lookup.LeasedColdTiers(ds.Held, IndexLedgerTier.Names) != IndexLedgerTier.None)
+                {
+                    anyPartial = true;
+                    continue;
+                }
+
+                ds = lookup.LeaseDataset(ds, IndexLedgerTier.Names | IndexLedgerTier.Children);
+                if (ds.Held is null || lookup.LeasedColdTiers(ds.Held, IndexLedgerTier.Names) != IndexLedgerTier.None)
+                {
+                    anyPartial = true;
+                    continue;
+                }
+
+                var hasChildren = !ds.Held.ChildrenLeftOut
+                    && !lookup.NamesOnly(project)
+                    && lookup.LeasedColdTiers(ds.Held, IndexLedgerTier.Children) == IndexLedgerTier.None;
+                if (!hasChildren) anyPartial = true;
+
+                var qualifiedSchema = string.Concat(project, ".", datasetName);
+                foreach (var obj in lookup.Objects(ds))
+                {
+                    if ((tableCount & 255) == 0) token.ThrowIfCancellationRequested();
+                    if (obj.Kind is not ("bqTable" or "bqView" or "bqMaterializedView" or "bqExternalTable")) continue;
+                    if (tableCount >= MaxFormatCatalogTables)
+                    {
+                        anyPartial = true;
+                        break;
+                    }
+                    if (string.IsNullOrEmpty(obj.Name)) continue;
+
+                    var facts = lookup.FactsOf(obj);
+                    var objDetailed = hasChildren && facts?.Detailed != false && facts?.ColumnsCut != true;
+                    var cols = new List<string>();
+                    var isTruncatedTable = false;
+
+                    if (objDetailed)
+                    {
+                        foreach (var col in lookup.Columns(obj))
+                        {
+                            if (string.IsNullOrEmpty(col.Name) || col.Name.Contains('.', StringComparison.Ordinal)) continue;
+                            if (totalCols < MaxFormatCatalogColumns)
+                            {
+                                totalCols++;
+                                cols.Add(col.Name);
+                            }
+                            else
+                            {
+                                isTruncatedTable = true;
+                                anyPartial = true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        anyPartial = true;
+                    }
+
+                    var columnsComplete = objDetailed && !isTruncatedTable && cols.Count > 0;
+                    catalogTables.Add(new SqlFormatCatalogTable(qualifiedSchema, obj.Name, cols, columnsComplete));
+                    if (isBilling)
+                        catalogTables.Add(new SqlFormatCatalogTable(datasetName, obj.Name, cols, columnsComplete));
+                    tableCount++;
+                }
+            }
+        }
+
+        return new SqlFormatCatalogMetadata(
+            DefaultSchema: defaultDataset,
+            IsCaseSensitiveOrBinary: false,
+            Tables: catalogTables,
+            DatabaseName: billingProject,
+            IsPartialColumns: anyPartial);
     }
 
     private LanguageStatus GetLanguageStatus(JsonElement parameters, JsonSerializerOptions json)

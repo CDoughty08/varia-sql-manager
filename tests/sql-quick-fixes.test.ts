@@ -21,6 +21,8 @@ import {
   quickFixQualifyColumnsCommand,
   SqlQuickFixService
 } from '../src/renderer/src/editor/sql-quick-fixes'
+import { registerSqlModel, unregisterSqlModel } from '../src/renderer/src/explorer/peek-editor'
+import { listenIndexChanged } from '../src/renderer/src/search/index-changed'
 import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
 
 function makeAnswer(
@@ -448,6 +450,226 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     expect(expanded.status).toBe('ok')
     expect(expanded.replacement).toBe('ItemId, Sku')
   })
+
+  it('H1: refuses partial expansion when columnsCut, detailed=false, or truncated columns occur', async () => {
+    const { lookup } = makeTableLookup({
+      'AppData.dbo.CutTable': makeAnswer(['AppData', 'dbo', 'CutTable'], [sqlCol('Id'), sqlCol('Name')], {
+        object: { name: 'CutTable', kind: 'table', detailed: true, columnsCut: true }
+      }),
+      'AppData.dbo.UndetailedTable': makeAnswer(['AppData', 'dbo', 'UndetailedTable'], [sqlCol('Id')], {
+        object: { name: 'UndetailedTable', kind: 'table', detailed: false }
+      }),
+      'AppData.dbo.TruncatedCols': makeAnswer(['AppData', 'dbo', 'TruncatedCols'], [sqlCol('Id'), sqlCol('Name')], {
+        truncated: true
+      }),
+      'AppData.dbo.TruncatedKeys': makeAnswer(
+        ['AppData', 'dbo', 'TruncatedKeys'],
+        [sqlCol('Id'), sqlCol('Name'), { name: 'IX_1', kind: 'index' }],
+        { truncated: true }
+      ),
+      'my-proj.sales.bq_trunc': makeAnswer(['my-proj', 'sales', 'bq_trunc'], [bqCol('id'), bqCol('name')], {
+        truncated: true
+      })
+    })
+
+    const cut = await expandStarAtOffset('SELECT * FROM dbo.CutTable', 7, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(cut.status).toBe('unresolvedSource')
+    expect(cut.message).toMatch(/incomplete or truncated/i)
+
+    const undetailed = await expandStarAtOffset('SELECT * FROM dbo.UndetailedTable', 7, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(undetailed.status).toBe('indexUnavailable')
+
+    const truncCols = await expandStarAtOffset('SELECT * FROM dbo.TruncatedCols', 7, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(truncCols.status).toBe('unresolvedSource')
+    expect(truncCols.message).toMatch(/incomplete or truncated/i)
+
+    // SQL Server answer truncated after columns (on trailing keys/indexes) still has all columns and expands cleanly.
+    const truncKeys = await expandStarAtOffset('SELECT * FROM dbo.TruncatedKeys', 7, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(truncKeys.status).toBe('ok')
+    expect(truncKeys.replacement).toBe('Id, Name')
+
+    const bqTrunc = await expandStarAtOffset('SELECT * FROM sales.bq_trunc', 7, { dialect: 'bigquery', defaults: { project: 'my-proj', dataset: 'sales' }, lookup })
+    expect(bqTrunc.status).toBe('unresolvedSource')
+    expect(bqTrunc.message).toMatch(/incomplete or truncated/i)
+  })
+
+  it('H2: handles semicolon-less T-SQL scripts and BEGIN...END / IF...ELSE blocks with CASE...END inside', async () => {
+    const { lookup } = makeTableLookup({
+      'AppData.dbo.A': makeAnswer(['AppData', 'dbo', 'A'], [sqlCol('A1'), sqlCol('A2')]),
+      'AppData.dbo.B': makeAnswer(['AppData', 'dbo', 'B'], [sqlCol('B1'), sqlCol('B2')])
+    })
+
+    const noSemi = 'SELECT * FROM dbo.A\nSELECT * FROM dbo.B'
+    const stars = findStarsInQuery(noSemi, 'sqlserver')
+    expect(stars).toHaveLength(2)
+    const first = await expandStarAtOffset(noSemi, stars[0].span.start, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    const second = await expandStarAtOffset(noSemi, stars[1].span.start, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(first.replacement).toBe('A1, A2')
+    expect(second.replacement).toBe('B1, B2')
+
+    const ifElse = [
+      'IF @x = 1',
+      'BEGIN',
+      '  SELECT *, CASE WHEN A1 > 0 THEN 1 ELSE 0 END AS Flag FROM dbo.A',
+      'END',
+      'ELSE',
+      '  SELECT * FROM dbo.B'
+    ].join('\n')
+    const blockStars = findStarsInQuery(ifElse, 'sqlserver')
+    expect(blockStars).toHaveLength(2)
+    const s1 = await expandStarAtOffset(ifElse, blockStars[0].span.start, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    const s2 = await expandStarAtOffset(ifElse, blockStars[1].span.start, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(s1.replacement).toBe('A1, A2')
+    expect(s2.replacement).toBe('B1, B2')
+  })
+
+  it('H3: preserves JOIN sources after CASE WHEN...END in ON and FOR SYSTEM_TIME on both dialects', async () => {
+    const { lookup } = makeTableLookup({
+      'AppData.dbo.Orders': makeAnswer(['AppData', 'dbo', 'Orders'], [sqlCol('OrderId'), sqlCol('CustId')]),
+      'AppData.dbo.Customers': makeAnswer(['AppData', 'dbo', 'Customers'], [sqlCol('CustId'), sqlCol('Name')]),
+      'my-proj.sales.orders': makeAnswer(['my-proj', 'sales', 'orders'], [bqCol('id'), bqCol('cid')]),
+      'my-proj.sales.customers': makeAnswer(['my-proj', 'sales', 'customers'], [bqCol('cid'), bqCol('cname')])
+    })
+
+    const caseOn = 'SELECT * FROM dbo.Orders o JOIN dbo.Customers c ON o.CustId = CASE WHEN c.CustId > 0 THEN c.CustId ELSE 0 END JOIN dbo.Orders o2 ON o2.OrderId = o.OrderId'
+    const caseRes = await expandStarAtOffset(caseOn, caseOn.indexOf('*'), { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(caseRes.status).toBe('ok')
+    expect(caseRes.replacement).toBe('o.OrderId, o.CustId, c.CustId, c.Name, o2.OrderId, o2.CustId')
+
+    const tsqlTemporal = "SELECT * FROM dbo.Orders FOR SYSTEM_TIME AS OF '2026-01-01' o JOIN dbo.Customers FOR SYSTEM_TIME ALL c ON o.CustId = c.CustId"
+    const tsqlTempRes = await expandStarAtOffset(tsqlTemporal, tsqlTemporal.indexOf('*'), { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(tsqlTempRes.status).toBe('ok')
+    expect(tsqlTempRes.replacement).toBe('o.OrderId, o.CustId, c.CustId, c.Name')
+
+    const bqTemporal = "SELECT * FROM sales.orders FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR) AS o JOIN sales.customers AS c ON o.cid = c.cid"
+    const bqTempRes = await expandStarAtOffset(bqTemporal, bqTemporal.indexOf('*'), { dialect: 'bigquery', defaults: { project: 'my-proj', dataset: 'sales' }, lookup })
+    expect(bqTempRes.status).toBe('ok')
+    expect(bqTempRes.replacement).toBe('o.id, o.cid, c.cid, c.cname')
+  })
+
+  it('M1/M2/M3: handles BigQuery REPLACE comments, pipe syntax |>, and DDL-prefixed WITH CTEs', async () => {
+    const { lookup } = makeTableLookup({
+      'my-proj.sales.orders': makeAnswer(['my-proj', 'sales', 'orders'], [bqCol('id'), bqCol('name'), bqCol('amount')])
+    })
+
+    // M1: trailing `--` or `#` comment before `AS` in REPLACE must not comment out `AS alias`.
+    const replaceComment = "SELECT * REPLACE (UPPER(name) -- normalize\n AS name, amount * 2 # double\n AS amount) FROM sales.orders"
+    const repRes = await expandStarAtOffset(replaceComment, replaceComment.indexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'my-proj', dataset: 'sales' },
+      lookup
+    })
+    expect(repRes.status).toBe('ok')
+    expect(repRes.replacement).toBe('id, UPPER(name) AS name, amount * 2 AS amount')
+
+    // M2: BigQuery pipe syntax `FROM ... |> WHERE ... |> SELECT *` and `SELECT * FROM ... |> SELECT *`.
+    const pipe1 = "FROM sales.orders |> WHERE amount > 10 |> SELECT *"
+    const pipe1Res = await expandStarAtOffset(pipe1, pipe1.lastIndexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'my-proj', dataset: 'sales' },
+      lookup
+    })
+    expect(pipe1Res.status).toBe('ok')
+    expect(pipe1Res.replacement).toBe('id, name, amount')
+
+    const pipe2 = "SELECT * FROM sales.orders |> SELECT *"
+    const pipe2Stars = findStarsInQuery(pipe2, 'bigquery')
+    expect(pipe2Stars).toHaveLength(2)
+    const pipe2Res = await expandStarAtOffset(pipe2, pipe2Stars[1].span.start, {
+      dialect: 'bigquery',
+      defaults: { project: 'my-proj', dataset: 'sales' },
+      lookup
+    })
+    expect(pipe2Res.status).toBe('ok')
+    expect(pipe2Res.replacement).toBe('id, name, amount')
+
+    // M3: `CREATE OR REPLACE VIEW ... AS WITH cte AS (...) SELECT * FROM cte`
+    const viewWith = "CREATE OR REPLACE VIEW sales.v_orders AS WITH active AS (SELECT id, amount FROM sales.orders) SELECT * FROM active"
+    const viewRes = await expandStarAtOffset(viewWith, viewWith.lastIndexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'my-proj', dataset: 'sales' },
+      lookup
+    })
+    expect(viewRes.status).toBe('ok')
+    expect(viewRes.replacement).toBe('id, amount')
+  })
+
+  it('M4/L1/L2: validates segment lengths, refuses duplicate unaliased BigQuery tables, ignores STRUCT.*, handles (NOLOCK) and recursive CTEs', async () => {
+    const { lookup, requests } = makeTableLookup({
+      'my-proj.ds1.orders': makeAnswer(['my-proj', 'ds1', 'orders'], [bqCol('id'), bqCol('address', 'STRUCT<city STRING>'), bqCol('address.city', 'STRING')]),
+      'my-proj.ds2.orders': makeAnswer(['my-proj', 'ds2', 'orders'], [bqCol('id'), bqCol('total')]),
+      'AppData.dbo.Orders': makeAnswer(['AppData', 'dbo', 'Orders'], [sqlCol('OrderId'), sqlCol('Total')]),
+      'AppData.dbo.Nodes': makeAnswer(['AppData', 'dbo', 'Nodes'], [sqlCol('NodeId'), sqlCol('ParentId')])
+    })
+
+    // M4a: oversized >1024-char segment is dropped safely instead of poisoning batch lookup.
+    const hugeName = 'a'.repeat(1100)
+    const oversizedSql = `SELECT * FROM dbo.${hugeName} a JOIN dbo.Orders o ON a.Id = o.OrderId`
+    const oversizedRes = await expandStarAtOffset(oversizedSql, oversizedSql.indexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppData' },
+      lookup
+    })
+    expect(oversizedRes.status).toBe('unresolvedSource')
+    expect(requests.at(-1)?.every(r => r.path.every(seg => seg.length <= 1024))).toBe(true)
+
+    // M4b: BigQuery duplicate unaliased leaf table names refuse expansion with an alias advisory.
+    const dupBq = 'SELECT * FROM ds1.orders JOIN ds2.orders ON ds1.orders.id = ds2.orders.id'
+    const dupBqRes = await expandStarAtOffset(dupBq, dupBq.indexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'my-proj' },
+      lookup
+    })
+    expect(dupBqRes.status).toBe('unresolvedSource')
+    expect(dupBqRes.message).toMatch(/table aliases/i)
+
+    // L1: BigQuery `SELECT address.*` and `SELECT o.address.*` detect STRUCT wildcard cleanly.
+    const structSql = 'SELECT address.* FROM ds1.orders'
+    const structRes = await expandStarAtOffset(structSql, structSql.indexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'my-proj' },
+      lookup
+    })
+    expect(structRes.status).toBe('structWildcard')
+
+    const aliasedStructSql = 'SELECT o.address.* FROM ds1.orders AS o'
+    const aliasedStructRes = await expandStarAtOffset(aliasedStructSql, aliasedStructSql.indexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'my-proj' },
+      lookup
+    })
+    expect(aliasedStructRes.status).toBe('structWildcard')
+
+    // L2a: Legacy T-SQL `(NOLOCK)` table hint is not misclassified as a TVF.
+    const nolockSql = 'SELECT * FROM dbo.Orders (NOLOCK)'
+    const nolockRes = await expandStarAtOffset(nolockSql, nolockSql.indexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppData' },
+      lookup
+    })
+    expect(nolockRes.status).toBe('ok')
+    expect(nolockRes.replacement).toBe('OrderId, Total')
+
+    const aliasedNolock = 'SELECT * FROM dbo.Orders o (NOLOCK, READUNCOMMITTED)'
+    const aliasedNolockRes = await expandStarAtOffset(aliasedNolock, aliasedNolock.indexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppData' },
+      lookup
+    })
+    expect(aliasedNolockRes.status).toBe('ok')
+    expect(aliasedNolockRes.replacement).toBe('OrderId, Total')
+
+    // L2b: Recursive CTE resolves anchor shape for both recursive member and outer SELECT *.
+    const recSql = 'WITH r AS (SELECT NodeId, ParentId FROM dbo.Nodes WHERE ParentId IS NULL UNION ALL SELECT * FROM r) SELECT * FROM r'
+    const recStars = findStarsInQuery(recSql, 'sqlserver')
+    expect(recStars).toHaveLength(2)
+    const innerRec = await expandStarAtOffset(recSql, recStars[0].span.start, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    const outerRec = await expandStarAtOffset(recSql, recStars[1].span.start, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(innerRec.status).toBe('ok')
+    expect(innerRec.replacement).toBe('NodeId, ParentId')
+    expect(outerRec.status).toBe('ok')
+    expect(outerRec.replacement).toBe('NodeId, ParentId')
+  })
 })
 
 describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
@@ -667,25 +889,40 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     normal.service.dispose()
   })
 
-  it('surfaces advisory action when index is stale or disconnected and wires Refresh IntelliSense', async () => {
-    const stale = setupService({ indexStatus: { state: 'ready', stale: 2 } })
+  it('M7: allows fresh tables when unrelated units are stale and surfaces stale advisory on lookup miss or disconnect', async () => {
+    // Fresh indexed table still expands even when connection-wide status.stale > 0.
+    const staleFresh = setupService({ indexStatus: { state: 'ready', stale: 2 } })
     const { token } = makeToken()
-    const list = await stale.service.provideCodeActions(
-      stale.model as never,
+    const freshList = await staleFresh.service.provideCodeActions(
+      staleFresh.model as never,
       { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 },
       {} as never,
       token as never
     )
-    const expandAction = list.actions[0]
+    expect(freshList.actions[0].title).toBe('Expand SELECT *')
+    staleFresh.service.dispose()
+
+    // Missing table on a connection with stale units surfaces the stale advisory with Refresh IntelliSense.
+    const staleMiss = setupService({
+      text: 'SELECT * FROM dbo.NewTable',
+      indexStatus: { state: 'ready', stale: 2 }
+    })
+    const missList = await staleMiss.service.provideCodeActions(
+      staleMiss.model as never,
+      { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 },
+      {} as never,
+      token as never
+    )
+    const expandAction = missList.actions[0]
     expect(expandAction.title).toContain('index stale')
     expect(expandAction.command?.id).toBe(quickFixExpandStarAdvisoryCommand)
 
-    stale.service.runExpandStarAdvisory(expandAction.command!.arguments![0] as never)
-    expect(stale.notifications).toHaveLength(1)
-    expect(stale.notifications[0].actions?.[0].label).toBe('Refresh IntelliSense')
-    stale.notifications[0].actions?.[0].run()
-    expect(stale.refreshSpy).toHaveBeenCalledWith('doc-1')
-    stale.service.dispose()
+    staleMiss.service.runExpandStarAdvisory(expandAction.command!.arguments![0] as never)
+    expect(staleMiss.notifications).toHaveLength(1)
+    expect(staleMiss.notifications[0].actions?.[0].label).toBe('Refresh IntelliSense')
+    staleMiss.notifications[0].actions?.[0].run()
+    expect(staleMiss.refreshSpy).toHaveBeenCalledWith('doc-1')
+    staleMiss.service.dispose()
 
     const disconnected = setupService({ connected: false })
     const discList = await disconnected.service.provideCodeActions(
@@ -957,5 +1194,201 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     toastSetup.notifications[0].actions?.[0].run()
     expect(toastSetup.model.getValue()).toBe('SELECT C1, C2, C3, C4, C5, C6 FROM dbo.Orders')
     toastSetup.service.dispose()
+  })
+
+  it('C1/H4: gates Qualify/Normalize on target class edits, forwards database + preserve layout, and expands sub-statement selections', async () => {
+    const capturedParams: FormatSqlParams[] = []
+    const setup = setupService({
+      text: 'SELECT OrderId, Total FROM dbo.Orders o',
+      database: 'SalesDb',
+      resolveStatement: async () => ({
+        ok: true,
+        value: {
+          dialect: 'sqlserver',
+          found: true,
+          primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 40 },
+          preambleRanges: [],
+          effectiveSql: 'SELECT OrderId, Total FROM dbo.Orders o',
+          lineMap: [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 }],
+          summary: 'Lines 1–1',
+          notes: []
+        }
+      }),
+      formatSql: async params => {
+        capturedParams.push(params)
+        // Simulate a layout-only diff with 0 rewrite/normalize edits -> MUST NOT modify the editor!
+        return {
+          ok: true,
+          value: {
+            dialect: 'sqlserver',
+            formattedSql: 'SELECT\n    OrderId,\n    Total\nFROM dbo.Orders o',
+            changed: true,
+            wouldChange: true,
+            aborted: false,
+            report: {
+              verified: true, idempotent: true, changed: true, wouldChange: true, lintOnly: false, aborted: false,
+              linesOverWidth: 0, changedTokensByClass: { layout: 4, casing: 0, normalize: 0, rewrite: 0 },
+              inactiveRules: [{ rule: 'qualifyColumns', reason: 'requiresMetadata' }],
+              conflicts: [], skippedSpans: [], ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
+            }
+          }
+        }
+      }
+    })
+
+    // H4: selecting only `OrderId` (cols 8..15) expands to the full enclosing statement (1..40).
+    const subSelection = { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 15 }
+    const qualOutcome = await setup.service.runQualifyColumns({ uri: setup.model.uri.toString(), version: 1, range: subSelection })
+    expect(qualOutcome).toBe('unchanged')
+    expect(setup.model.getValue()).toBe('SELECT OrderId, Total FROM dbo.Orders o')
+    expect(setup.notifications.at(-1)?.message).toMatch(/indexed catalog/i)
+    expect(capturedParams[0]).toMatchObject({
+      database: 'SalesDb',
+      range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 40 },
+      options: { qualifyColumns: 'qualify', colLayout: 'preserve', clauseAlign: 'preserve', maxLineWidthMode: 'off' }
+    })
+
+    const normOutcome = await setup.service.runNormalizeAs({ uri: setup.model.uri.toString(), version: 1, range: subSelection })
+    expect(normOutcome).toBe('unchanged')
+    expect(setup.model.getValue()).toBe('SELECT OrderId, Total FROM dbo.Orders o')
+    expect(setup.notifications.at(-1)?.message).toMatch(/already normalized/i)
+    expect(capturedParams[1]).toMatchObject({
+      database: 'SalesDb',
+      range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 40 },
+      options: { tableAliasAs: 'always', colAliasAs: 'always', colLayout: 'preserve', clauseAlign: 'preserve' }
+    })
+    setup.service.dispose()
+  })
+
+  it('M5/M6/L1/L3/L4: cleans up modelDisposables, guards async context races & non-query models, omits STRUCT.* advisory, caches star scans, and clears cache on evicted', async () => {
+    // M6a: Standalone non-query model (no languageContext, no editable Peek) returns empty actions.
+    let langCtxValue: any = undefined
+    let connLive = true
+    let editorReadOnly = false
+    let resolveLookup!: (v: any) => void
+    const lookupPromise = new Promise<any>(resolve => { resolveLookup = resolve })
+    const standaloneModel = createFakeModel('SELECT * FROM dbo.Orders', 'sql', 'inmemory://standalone/1')
+    const editablePeekModel = createFakeModel('SELECT * FROM dbo.Orders', 'sql', 'varia-sql://peek/1')
+    registerSqlModel(editablePeekModel, { documentId: 'peek-1', connectionId: '11111111-1111-4111-8111-111111111111', database: 'AppData', editable: true })
+
+    const raceService = new SqlQuickFixService({
+      monaco: {
+        languages: { registerCodeActionProvider: () => ({ dispose: () => {} }) },
+        editor: {
+          EditorOption: { readOnly: 94 },
+          getEditors: () => [{
+            getModel: () => standaloneModel,
+            getOption: () => editorReadOnly
+          }] as never,
+          getModels: () => [standaloneModel, editablePeekModel] as never,
+          registerCommand: () => ({ dispose: () => {} })
+        }
+      } as never,
+      api: {
+        languageLookup: vi.fn(async () => lookupPromise),
+        formatSql: vi.fn()
+      } as never,
+      documents: {
+        get: () => undefined,
+        getModel: () => undefined,
+        languageContext: (m: any) => (m === standaloneModel ? langCtxValue : undefined)
+      },
+      connections: {
+        get: (id: string) => (connLive && id === '11111111-1111-4111-8111-111111111111'
+          ? { id, generation: 1, providerId: 'sqlserver', server: 'localhost', status: 'connected' } as never
+          : undefined),
+        isLive: () => connLive,
+        subscribe: () => () => {}
+      }
+    })
+
+    const { token } = makeToken()
+    // Standalone model with no langCtx -> empty!
+    const standaloneRes = await raceService.provideCodeActions(
+      standaloneModel as never,
+      { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 },
+      {} as never,
+      token as never
+    )
+    expect(standaloneRes.actions).toEqual([])
+
+    // M6b: Async context race: editor flips readOnly mid-lookup -> returns empty actions!
+    langCtxValue = { documentId: 'doc-1', provider: 'sqlserver', connectionId: '11111111-1111-4111-8111-111111111111', database: 'AppData', suspended: false }
+    const raceCall = raceService.provideCodeActions(
+      standaloneModel as never,
+      { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 },
+      {} as never,
+      token as never
+    )
+    editorReadOnly = true
+    resolveLookup({ ok: true, value: { index: 'ready', answers: [makeAnswer(['AppData', 'dbo', 'Orders'], [sqlCol('Id')])] } })
+    expect((await raceCall).actions).toEqual([])
+
+    // M6c: Editable Peek model works even without documents.languageContext!
+    editorReadOnly = false
+    const peekRes = await raceService.provideCodeActions(
+      editablePeekModel as never,
+      { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 },
+      {} as never,
+      token as never
+    )
+    expect(peekRes.actions[0]?.title).toBe('Expand SELECT *')
+
+    // M5: Disposing a tracked model releases its subscription immediately.
+    editablePeekModel.disposeForTest()
+    unregisterSqlModel(editablePeekModel)
+    raceService.dispose()
+
+    // L1: BigQuery STRUCT.* omits Expand quick fix instead of showing misleading "columns not indexed".
+    const structSetup = setupService({
+      text: 'SELECT address.* FROM sales.orders',
+      languageId: 'googlesql',
+      providerId: 'bigquery',
+      server: 'my-proj',
+      database: 'sales',
+      tables: {
+        'my-proj.sales.orders': makeAnswer(['my-proj', 'sales', 'orders'], [bqCol('id'), bqCol('address', 'STRUCT<city STRING>'), bqCol('address.city')])
+      }
+    })
+    const structList = await structSetup.service.provideCodeActions(
+      structSetup.model as never,
+      { startLineNumber: 1, startColumn: 10, endLineNumber: 1, endColumn: 10 },
+      {} as never,
+      token as never
+    )
+    expect(structList.actions.some(a => a.title.startsWith('Expand'))).toBe(false)
+    structSetup.service.dispose()
+
+    // L4a: Disposed service guard in over-cap toast callback does not throw or edit.
+    const cols = Array.from({ length: 6 }, (_, i) => sqlCol(`C${i + 1}`))
+    const dispSetup = setupService({
+      tables: { 'AppData.dbo.Orders': makeAnswer(['AppData', 'dbo', 'Orders'], cols) },
+      maxExpandColumns: 4
+    })
+    const dispList = await dispSetup.service.provideCodeActions(
+      dispSetup.model as never,
+      { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 },
+      {} as never,
+      token as never
+    )
+    await dispSetup.service.runExpandStarConfirm(dispList.actions[0].command!.arguments![0] as never)
+    dispSetup.service.dispose()
+    dispSetup.notifications[0].actions?.[0].run()
+    expect(dispSetup.model.getValue()).toBe('SELECT * FROM dbo.Orders')
+
+    // L4b: listenIndexChanged 'evicted' clears sqlQuickFixes cache.
+    let listener!: (event: any) => void
+    const clearSpy = vi.fn()
+    const sub = listenIndexChanged({
+      api: { onIndexChanged: cb => { listener = cb; return () => {} } },
+      connections: { get: () => ({ id: 'c1', generation: 2, status: 'connected' } as never) },
+      completion: { forgetHydrated: vi.fn(), indexInvalidated: vi.fn() },
+      sqlLanguage: { indexInvalidated: vi.fn() },
+      sqlQuickFixes: { clearConnectionCache: clearSpy },
+      search: { rebuildInvalidated: vi.fn(() => false) }
+    })
+    listener({ connectionId: 'c1', generation: 2, reason: 'evicted', truncated: true, targets: [] })
+    expect(clearSpy).toHaveBeenCalledWith('c1')
+    sub.dispose()
   })
 })

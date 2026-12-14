@@ -520,8 +520,8 @@ try {
   const lookups = await languageCalls('language.lookup')
   expect(lookups.filter(call => call.params.connectionId === bigQueryId).length).toBeGreaterThan(0)
   expect((await languageCalls('language.complete')).filter(call => call.params.context.connectionId === bigQueryId)).toEqual([])
-  // Lightbulb Quick Fix menu (Ctrl+. / ⌘.): shows Expand SELECT * + formatting quick fixes and expands columns from the cached index.
-  await setText(page, page, 'SELECT * FROM orders')
+  // Lightbulb Quick Fix menu (Ctrl+. / ⌘.): verifies Expand SELECT * edit + Qualify/Normalize/FormatStatement IPC wiring in real Electron.
+  await setText(page, page, 'SELECT * FROM orders o')
   await caretAt('SELECT '.length)
   await page.keyboard.press(`${mod}+Period`)
   const qf = quickFixMenu(page)
@@ -532,7 +532,24 @@ try {
   await expect(qf).toContainText('Format Statement at Caret')
   await page.keyboard.press('Enter')
   await expect(qf).toBeHidden()
-  await expect.poll(() => text(page)).toBe('SELECT id, customer, placed, address FROM orders')
+  await expect.poll(() => text(page)).toBe('SELECT id, customer, placed, address FROM orders o')
+  // Clicking Normalize AS Aliases, Qualify Unqualified Columns, and Format Statement at Caret dispatches validated IPC calls.
+  await caretAt('SELECT id'.length)
+  await page.keyboard.press(`${mod}+Period`)
+  await expect(qf).toBeVisible()
+  await qf.getByText('Normalize AS Aliases', { exact: true }).click()
+  await expect(qf).toBeHidden()
+  await expect.poll(async () => (await languageCalls('language.formatSql')).some(c => c.params?.options?.tableAliasAs === 'always' && c.params?.database === 'sales')).toBe(true)
+  await page.keyboard.press(`${mod}+Period`)
+  await expect(qf).toBeVisible()
+  await qf.getByText('Qualify Unqualified Columns', { exact: true }).click()
+  await expect(qf).toBeHidden()
+  await expect.poll(async () => (await languageCalls('language.formatSql')).some(c => c.params?.options?.qualifyColumns === 'qualify' && c.params?.database === 'sales')).toBe(true)
+  await page.keyboard.press(`${mod}+Period`)
+  await expect(qf).toBeVisible()
+  await qf.getByText('Format Statement at Caret', { exact: true }).click()
+  await expect(qf).toBeHidden()
+  await expect.poll(async () => (await languageCalls('language.resolveStatement')).length).toBeGreaterThan(0)
   // Ctrl+Shift+R refreshes BigQuery IntelliSense via scoped explorer.index without SQL Server's language.refresh or an error banner.
   const indexBefore = (await calls()).filter(call => call.method === 'explorer.index').length
   const refreshBefore = (await languageCalls('language.refresh')).length

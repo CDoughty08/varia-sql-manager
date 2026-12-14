@@ -2,6 +2,7 @@ using System.Text.Json;
 using Varia.Backend.BigQuery;
 using Varia.Backend.Language.Formatting;
 using Varia.Backend.Language.Formatting.BigQueryFormatterRules;
+using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
 
@@ -2730,6 +2731,58 @@ internal static class BigQueryFormatterChecks
                 && mirIfOff >= 0 && mirEndOff > mirIfOff
                 && advMirrorVerifyOff.FormattedSql[mirIfOff..mirEndOff].Contains("b,", StringComparison.Ordinal),
                 $"PR987-R4-Adv: Per-statement fallback preserves fmt:off/dbt/startsAfterCode context without false rollback and mirror trailing-comma Jinja stays inside if-block (fmtOff=\n{advFmtOffRes.FormattedSql}\n| dbt=\n{advDbtRes.FormattedSql}\n| afterCode=\n{advAfterCodeRes.FormattedSql}\n| mirror=\n{advMirrorVerifyOn.FormattedSql})");
+        }
+
+        // QOL-08 C1: BuildBigQueryFormatCatalog + BqRewriteRules catalog-backed qualification (multi-table + 3-part backticked + single-table + unindexed none)
+        {
+            var budget = new IndexBudget(1 << 20);
+            var noneLookup = new BigQueryLookup("my-proj", [], [], null, [], building: false, built: false, budget);
+            check(SqlService.BuildBigQueryFormatCatalog(noneLookup, "my-proj", "sales", CancellationToken.None) is null,
+                "QOL-08 C1: BuildBigQueryFormatCatalog returns null when BigQuery index is none");
+
+            var ordTbl = new IndexedObject("bqTable", "bqTables", "sales", "orders");
+            var ordId = new IndexedObject("bqColumn", "bqColumns", "sales", "order_id", ParentKind: "bqTable", ParentSchema: "sales", ParentName: "orders", ParentFolder: "bqTables");
+            var ordAmt = new IndexedObject("bqColumn", "bqColumns", "sales", "amount", ParentKind: "bqTable", ParentSchema: "sales", ParentName: "orders", ParentFolder: "bqTables");
+            var ordAddr = new IndexedObject("bqColumn", "bqColumns", "sales", "address", ParentKind: "bqTable", ParentSchema: "sales", ParentName: "orders", ParentFolder: "bqTables");
+            var ordAddrCity = new IndexedObject("bqColumn", "bqColumns", "sales", "address.city", ParentKind: "bqTable", ParentSchema: "sales", ParentName: "orders", ParentFolder: "bqTables");
+            var custTbl = new IndexedObject("bqTable", "bqTables", "sales", "customers");
+            var custName = new IndexedObject("bqColumn", "bqColumns", "sales", "customer_name", ParentKind: "bqTable", ParentSchema: "sales", ParentName: "customers", ParentFolder: "bqTables");
+            var custTier = new IndexedObject("bqColumn", "bqColumns", "sales", "tier", ParentKind: "bqTable", ParentSchema: "sales", ParentName: "customers", ParentFolder: "bqTables");
+            var dsIndex = new DatabaseIndex("my-proj", ObjectTable.Of([ordTbl, ordId, ordAmt, ordAddr, ordAddrCity, custTbl, custName, custTier]), 0, 0, 0)
+            {
+                Dataset = "sales"
+            };
+            var bqLookup = new BigQueryLookup("my-proj", [], [dsIndex], null, [], building: false, built: true, budget);
+            var bqCatalog = SqlService.BuildBigQueryFormatCatalog(bqLookup, "my-proj", "sales", CancellationToken.None);
+            check(bqCatalog is not null
+                && bqCatalog.DefaultSchema == "sales"
+                && bqCatalog.DatabaseName == "my-proj"
+                && bqCatalog.FindTable("sales", "orders") is { ColumnsComplete: true, Columns.Count: 3 }
+                && bqCatalog.FindTable("my-proj.sales", "customers") is { ColumnsComplete: true, Columns.Count: 2 },
+                "QOL-08 C1: BuildBigQueryFormatCatalog indexes top-level columns under both project.dataset and billing dataset");
+
+            var multiJoin = Fmt(
+                "SELECT order_id, customer_name FROM `my-proj.sales.orders` AS o JOIN sales.customers AS c ON o.order_id = c.tier;",
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "preserve", clauseAlign = "preserve", shortStatementInline = "preserve", nlAfterSelect = false },
+                enabledClasses: new { layout = true, casing = false, normalize = false, rewrite = true },
+                metadata: bqCatalog);
+            check(!multiJoin.Aborted && multiJoin.Report.Verified && multiJoin.Report.Idempotent
+                && multiJoin.Report.ChangedTokensByClass.Rewrite == 2
+                && multiJoin.FormattedSql.Contains("o.order_id", StringComparison.Ordinal)
+                && multiJoin.FormattedSql.Contains("c.customer_name", StringComparison.Ordinal)
+                && multiJoin.Report.AmbiguousColumns.Count == 0,
+                $"QOL-08 C1: BigQuery qualifyColumns resolves multi-table join columns from BigQuery catalog metadata (got:\n{multiJoin.FormattedSql})");
+
+            var singleUnaliased = Fmt(
+                "SELECT order_id, amount FROM orders;",
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "preserve", clauseAlign = "preserve", shortStatementInline = "preserve", nlAfterSelect = false },
+                enabledClasses: new { layout = true, casing = false, normalize = false, rewrite = true },
+                metadata: bqCatalog);
+            check(!singleUnaliased.Aborted && singleUnaliased.Report.Verified && singleUnaliased.Report.Idempotent
+                && singleUnaliased.Report.ChangedTokensByClass.Rewrite == 2
+                && singleUnaliased.FormattedSql.Contains("orders.order_id", StringComparison.Ordinal)
+                && singleUnaliased.FormattedSql.Contains("orders.amount", StringComparison.Ordinal),
+                $"QOL-08 C1: BigQuery qualifyColumns qualifies single-table 1-part default-dataset table cleanly (got:\n{singleUnaliased.FormattedSql})");
         }
 
         await Task.CompletedTask;

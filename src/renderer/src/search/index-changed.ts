@@ -47,6 +47,7 @@ export function listenIndexChanged(o: IndexChangedListeners): Disposable {
     switch (event.reason) {
       case 'evicted':
         o.completion.forgetHydrated(event.connectionId, event.generation, event.truncated ? 'all' : event.targets)
+        o.sqlQuickFixes?.clearConnectionCache(event.connectionId)
         return
       case 'invalidated':
         o.completion.indexInvalidated(event.connectionId, event.generation)

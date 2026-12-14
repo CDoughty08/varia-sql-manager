@@ -970,6 +970,7 @@ internal sealed record FormatSqlArgs(
     string Sql,
     string? Dialect = null,
     string? ConnectionId = null,
+    string? Database = null,
     FormatSqlRange? Range = null,
     JsonElement? EnabledClasses = null,
     JsonElement? Options = null,
