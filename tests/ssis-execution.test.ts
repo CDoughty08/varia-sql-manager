@@ -216,6 +216,10 @@ describe('SSIS run page helpers', () => {
     expect(ssisExecutionSchema.safeParse({ ...ok, summaryOnly: true }).success).toBe(true)
     expect(ssisExecutionSchema.safeParse({ ...ok, summaryOnly: false }).success).toBe(true)
     expect(ssisExecutionSchema.safeParse({ ...ok, summaryOnly: false, types: [120] }).success).toBe(true)
+    expect(ssisExecutionSchema.safeParse({ ...ok, verifyStart: true, summaryOnly: false }).success).toBe(true)
+    expect(ssisExecutionSchema.safeParse({ ...ok, verifyStart: false, summaryOnly: true }).success).toBe(true)
+    for (const extra of [{ summaryOnly: true }, { types: [120] }, { source: 'Load facts' }])
+      expect(ssisExecutionSchema.safeParse({ ...ok, verifyStart: true, ...extra }).success).toBe(false)
     for (const bad of [{ ...ok, executionId: 0 }, { ...ok, types: [] }, { ...ok, types: [120, 120] }, { ...ok, types: [555] }, { ...ok, source: '' }, { ...ok, source: 'x'.repeat(ssisLimits.executionMessageChars + 1) }, { ...ok, summaryOnly: true, types: [120] }, { ...ok, summaryOnly: true, source: 'Load facts' }, { ...ok, extra: 1 }])
       expect(ssisExecutionSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false)
     const runs = { connectionId: uuid, requestId: uuid, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' }

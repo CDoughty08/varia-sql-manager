@@ -263,6 +263,8 @@ internal sealed class SsisService : IDisposable
         if (!Guid.TryParse(args.RequestId, out _)) throw Invalid("requestId.");
         // Ids past 2^53 - 1 cannot cross JSON exactly (src/shared/ssis/schema.ts).
         if (args.ExecutionId < 1 || args.ExecutionId > 9_007_199_254_740_991) throw Invalid("executionId.");
+        if (args.VerifyStart && args.SummaryOnly == true) throw Invalid("verifyStart cannot be combined with summaryOnly.");
+        if (args.VerifyStart && (args.Types is not null || args.Source is not null)) throw Invalid("verifyStart does not accept message filters.");
         if (args.Types is { } types && (types.Count == 0 || types.Count != types.Distinct().Count() || types.Any(type => !catalog.MessageTypes.ContainsKey(type)))) throw Invalid("types.");
         if (args.Source is { } task && (task.Length == 0 || task.Length > catalog.Limit("executionMessageChars"))) throw Invalid("source.");
         if (args.SummaryOnly == true && (args.Types is not null || args.Source is not null)) throw Invalid("summaryOnly cannot be combined with types or source.");
@@ -298,7 +300,10 @@ internal sealed class SsisService : IDisposable
             source.CancelAfter(Options.Budget);
             var subject = "execution " + args.ExecutionId.ToString(CultureInfo.InvariantCulture);
             var (model, error) = await RunAsync(args.ConnectionId, subject, served, (connection, profile, ct) => ReadExecutionAsync(connection, profile, args, ct), source.Token);
-            return error is not null ? Failed(error) : new((SsisExecutionModel)model!, watch.ElapsedMilliseconds);
+            if (error is not null) return Failed(error);
+            return args.VerifyStart
+                ? new(null, watch.ElapsedMilliseconds, Verification: (SsisExecutionOverviewDto)model!)
+                : new((SsisExecutionModel)model!, watch.ElapsedMilliseconds);
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && source.IsCancellationRequested && !token.IsCancellationRequested)
         {
@@ -342,22 +347,32 @@ internal sealed class SsisService : IDisposable
         Parameter("@package", SqlDbType.NVarChar, (int)catalog.Limit("packageName"), args.Package)
     ];
 
+    internal string ExecutionBatch(bool rcsi, bool verifyStart, bool summaryOnly = false)
+    {
+        var delay = Options.TestDelay is { } wait ? "WAITFOR DELAY '" + wait.ToString(@"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture) + "';\n" : "";
+        // Proof of Start must never come from a dirty read, including when the catalog runs without RCSI.
+        if (verifyStart) return SsisSql.ReadPrologue(true) + delay + SsisSql.ExecutionOverview;
+        var statements = summaryOnly ? SsisSql.ExecutionSummary(catalog) : SsisSql.Execution(catalog);
+        return SsisSql.ReadPrologue(rcsi) + delay + string.Join("\n", statements.Select(statement => statement.Text));
+    }
+
     private async Task<(object? Model, SsisError? Error)> ReadExecutionAsync(SqlConnection connection, SsisProfile profile, SsisExecutionArgs args, CancellationToken token)
     {
         var summaryOnly = args.SummaryOnly == true;
         await using var command = connection.CreateCommand();
-        var delay = Options.TestDelay is { } wait ? "WAITFOR DELAY '" + wait.ToString(@"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture) + "';\n" : "";
-        var statements = summaryOnly ? SsisSql.ExecutionSummary(catalog) : SsisSql.Execution(catalog);
-        command.CommandText = SsisSql.ReadPrologue(profile.Rcsi) + delay + string.Join("\n", statements.Select(statement => statement.Text));
+        command.CommandText = ExecutionBatch(profile.Rcsi, args.VerifyStart, summaryOnly);
         command.CommandTimeout = 0;
         var rows = catalog.Limit("executionMessages");
-        List<int>? types = !summaryOnly && args.Types is { } asked ? [.. catalog.MessageTypes.Keys.Order().Where(asked.Contains)] : null;
-        command.Parameters.AddRange(summaryOnly ? BindExecutionSummary(args.ExecutionId) : BindExecution(args.ExecutionId, types, args.Source));
+        List<int>? types = args.Types is { } asked ? [.. catalog.MessageTypes.Keys.Order().Where(asked.Contains)] : null;
+        if (args.VerifyStart) command.Parameters.Add(Parameter("@execution_id", SqlDbType.BigInt, 0, args.ExecutionId));
+        else if (summaryOnly) command.Parameters.AddRange(BindExecutionSummary(args.ExecutionId));
+        else command.Parameters.AddRange(BindExecution(args.ExecutionId, types, args.Source));
         await using var reader = await command.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token)) { TryCancel(command); return (null, SsisErrors.Create(catalog, "NOT_FOUND", ExecutionGone(args.ExecutionId))); }
         var overview = new SsisExecutionOverviewDto(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), Text(reader, 4), Text(reader, 5), reader.GetString(6),
             reader.GetString(7), reader.GetBoolean(8), reader.GetInt32(9), Time(reader, 10), Time(reader, 11), Time(reader, 12), Text(reader, 13), Text(reader, 14), Text(reader, 15),
             Iso(reader.GetDateTimeOffset(16)));
+        if (args.VerifyStart) return (overview, null);
         await reader.NextResultAsync(token);
         var counts = new List<SsisMessageCountDto>();
         while (await reader.ReadAsync(token)) counts.Add(new(reader.GetInt16(0), reader.GetInt64(1)));

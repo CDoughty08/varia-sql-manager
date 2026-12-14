@@ -73,6 +73,17 @@ internal static class SsisExecutionChecks
             "the SSIS lint refuses an unbounded message list and a write in the execution batch, and each message type has its own bit parameter");
 
         using var service = new SsisService(new SsisChecks.FakeHost());
+        var verification = service.ExecutionBatch(rcsi: false, verifyStart: true);
+        check(verification == service.ExecutionBatch(rcsi: true, verifyStart: true)
+            && verification == SsisSql.ReadPrologue(true) + statements[1].Text
+            && verification.Contains("ISOLATION LEVEL READ COMMITTED; SET LOCK_TIMEOUT 5000;", StringComparison.Ordinal)
+            && SsisSql.Lint(verification, false).Count == 0,
+            "verification reads only the exact overview with bounded READ COMMITTED, even without RCSI");
+        check(service.ExecutionBatch(rcsi: false, verifyStart: false, summaryOnly: true)
+                == SsisSql.ReadPrologue(false) + string.Join("\n", summaryStatements.Select(statement => statement.Text))
+            && service.ExecutionBatch(rcsi: true, verifyStart: false)
+                == SsisSql.ReadPrologue(true) + string.Join("\n", statements.Select(statement => statement.Text)),
+            "summary and full execution reads keep their respective batches and the profile's isolation setting");
         string Code(SsisExecutionArgs args)
         {
             try { service.Validate(args); return "ok"; }
@@ -82,6 +93,10 @@ internal static class SsisExecutionChecks
         {
             (Args(1), "ok"), (Args(9_007_199_254_740_991), "ok"), (Args(48213, [120, 110]), "ok"), (Args(5, [-1]), "ok"), (Args(5, source: "Load facts"), "ok"),
             (Args(5, source: new string('s', 4000)), "ok"), (Args(5, summaryOnly: true), "ok"), (Args(5, summaryOnly: false), "ok"),
+            (Args(5) with { VerifyStart = true }, "ok"),
+            (Args(5, summaryOnly: false) with { VerifyStart = true }, "ok"),
+            (Args(5, summaryOnly: true) with { VerifyStart = true }, "INVALID_PARAMS"),
+            (Args(5, [120]) with { VerifyStart = true }, "INVALID_PARAMS"), (Args(5, source: "task") with { VerifyStart = true }, "INVALID_PARAMS"),
             (Args(5, [120], summaryOnly: true), "INVALID_PARAMS"), (Args(5, source: "Load facts", summaryOnly: true), "INVALID_PARAMS"),
             (Args(0), "INVALID_PARAMS"), (Args(-3), "INVALID_PARAMS"), (Args(9_007_199_254_740_992), "INVALID_PARAMS"), (Args(5, []), "INVALID_PARAMS"),
             (Args(5, [120, 120]), "INVALID_PARAMS"), (Args(5, [121]), "INVALID_PARAMS"), (Args(5, source: ""), "INVALID_PARAMS"), (Args(5, source: new string('s', 4001)), "INVALID_PARAMS"),

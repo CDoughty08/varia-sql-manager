@@ -852,11 +852,26 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const ssisWatched = new SsisWatchedService({ api, live, connections })
   const ssisExecute = new SsisExecutePackageService({
-    api, documents, files, connections, targetIdOf,
+    dismissNotice: key => notifications.dismissByKey(key),
+    api, documents, files, connections, targetIdOf, targets, workspace,
+    foreground: id => {
+      const root = findInWindows(`[data-ssis-execute="${CSS.escape(id)}"]`)
+      const doc = root?.ownerDocument
+      return !!doc?.hasFocus() && (doc !== document || workspace.active === 'sql')
+        && (doc.activeElement === doc.body || !!root?.contains(doc.activeElement))
+    },
     notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
-    onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
-    focus: id => focusLater(() => findInWindows(`[data-ssis-execute="${CSS.escape(id)}"] button, [data-ssis-execute="${CSS.escape(id)}"] input`)?.focus())
+    onOpenMonitor: (connectionId, executionId) => {
+      if (!workspace.switchTo('sql')) throw new Error('Switch to the SQL workspace to view this execution.')
+      operations.openExecution(connectionId, executionId)
+      documents.focusActive()
+    },
+    focus: id => focusLater(() => {
+      const root = findInWindows(`[data-ssis-execute="${CSS.escape(id)}"]`)
+      const focus = root?.querySelector<HTMLElement>('[data-launch-status]') ?? root?.querySelector<HTMLElement>('.ssis-exec-body')
+      focus?.focus()
+    })
   })
   const jobHistory = new JobHistoryService({
     output, notifications, results,
