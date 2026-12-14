@@ -747,4 +747,36 @@ describe('Job History documents', () => {
     emitResorted(10)
     expect(service.get(id)?.status).toMatchObject({ held: 10, open: 2 })
   })
+
+  it('enforces viewPlan rules and opens a BigQuery Query Plan tab from JobHistoryService.openPlan', async () => {
+    // Shared action rules for viewPlan
+    expect(jobHistoryActionState('viewPlan', row({ type: 'query', state: 'done', mine: true, hidden: false }), {})).toEqual({ enabled: true })
+    expect(jobHistoryActionState('viewPlan', row({ type: 'load', state: 'done' }), {})).toMatchObject({ enabled: false, reason: expect.stringContaining('query job') })
+    expect(jobHistoryActionState('viewPlan', row({ type: 'query', state: 'running' }), {})).toMatchObject({ enabled: false, reason: expect.stringContaining('Wait') })
+    expect(jobHistoryActionState('viewPlan', row({ type: 'query', state: 'failed' }), {})).toMatchObject({ enabled: false, reason: expect.stringContaining('completed') })
+    expect(jobHistoryActionState('viewPlan', row({ type: 'query', state: 'done', hidden: true }), {})).toMatchObject({ enabled: false, reason: expect.stringContaining('hides') })
+    expect(jobHistoryActionState('viewPlan', row({ type: 'query', state: 'done', mine: false }), { get: 'Denied' })).toEqual({ enabled: false, reason: 'Denied' })
+
+    // Service openPlan opens a bigQueryPlan tab for a completed query and shows a notice for a running job
+    const { service, grid, documents, bigQueryPlans } = history()
+    const id = service.open('bq1')
+    service.attachGrid(id, grid as unknown as LiveGrid)
+
+    grid.select(cells({ state: 'Running', jobId: 'job_running', job: 'job_running' }))
+    await settled()
+    await service.openPlan(id)
+    expect(service.get(id)?.notice?.text).toContain('Wait')
+
+    grid.select(cells({ state: 'Done', jobId: 'job_done_plan', job: 'job_done_plan', location: 'EU', mine: '0' }))
+    await settled()
+    await service.openPlan(id)
+    const active = documents.active!
+    expect(active.kind).toBe('bigQueryPlan')
+    expect(bigQueryPlans.get(active.id)).toMatchObject({
+      connectionId: 'bq1',
+      jobId: 'job_done_plan',
+      location: 'EU',
+      allUsers: true
+    })
+  })
 })

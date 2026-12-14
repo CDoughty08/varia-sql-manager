@@ -6,26 +6,44 @@ import {
   bigQueryJobPlanParamsSchema, bigQueryJobPlanResultSchema, stageBadges, stagePhaseShares,
   type BigQueryJobPlan, type BigQueryPlanStage
 } from '../src/shared/bigquery/plan'
-import { bigQueryCopyToTableParamsSchema } from '../src/shared/bigquery/copy'
-import { bigQueryWindowedProfileParamsSchema, isBigQueryComplexStatsType } from '../src/shared/bigquery/windowed-profile'
+import { bigQueryCopyToTableParamsSchema, writeDispositionLabels } from '../src/shared/bigquery/copy'
+import {
+  bigQueryWindowedProfileParamsSchema, computeApprovedMaxBytesBilled, isBigQueryComplexStatsType
+} from '../src/shared/bigquery/windowed-profile'
 import {
   buildTimeTravelCloneSql, buildTimeTravelQuerySql, validateCloneDestination, validateTimeTravelTimestamp
 } from '../src/shared/bigquery/time-travel'
+import { requestSchemas } from '../src/main/validation'
+import { baselineRequestFor, ownedBigQueryResultFor } from '../src/main/backend/results-port'
+import { cancellableRequests } from '../src/main/backend/renderer-requests'
 import { buildTimelineRing, layoutBigQueryPlan } from '../src/renderer/src/bigquery/BigQueryPlanLayout'
-import BigQueryPlanViewer from '../src/renderer/src/bigquery/BigQueryPlanViewer'
+import BigQueryPlanViewer, { clearBigQueryPlanCache } from '../src/renderer/src/bigquery/BigQueryPlanViewer'
+import { BigQueryPlanService } from '../src/renderer/src/bigquery/BigQueryPlanService'
+import { BigQuerySpendService } from '../src/renderer/src/bigquery/BigQuerySpendService'
 import { SaveToTableDialogContent, isProductionEnvironment } from '../src/renderer/src/bigquery/SaveToTableDialog'
+import { SaveToTableService } from '../src/renderer/src/bigquery/SaveToTableService'
 import { TimeTravelDialogContent } from '../src/renderer/src/bigquery/TimeTravelDialog'
-import WindowedProfileView from '../src/renderer/src/bigquery/WindowedProfileView'
+import WindowedProfileView, { clearWindowedProfileCache } from '../src/renderer/src/bigquery/WindowedProfileView'
 import { outputContribution } from '../src/renderer/src/contributions/output'
 import { explorerContribution } from '../src/renderer/src/contributions/explorer'
 import { CommandService } from '../src/renderer/src/core/commands'
+import { ChartView } from '../src/renderer/src/live/ChartView'
+import { chartLabel, formatElapsed } from '../src/renderer/src/live/chart-format'
 import ColumnProfilePanel from '../src/renderer/src/results/ColumnProfilePanel'
+import { availableViews, hasBigQueryPlan } from '../src/renderer/src/results/output-view'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { resolveBuiltin } from '../src/shared/theme/resolve'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
-afterEach(() => { cleanups.splice(0).reverse().forEach(fn => fn()); vi.restoreAllMocks() })
+afterEach(() => {
+  cleanups.splice(0).reverse().forEach(fn => fn())
+  clearWindowedProfileCache()
+  clearBigQueryPlanCache()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 async function mount(ui: ReactNode, overrides: Partial<Workbench> = {}) {
   const host = document.createElement('div')
@@ -40,7 +58,7 @@ async function mount(ui: ReactNode, overrides: Partial<Workbench> = {}) {
   await act(async () => {
     root.render(createElement(WorkbenchProvider, { workbench: wb, children: ui }))
   })
-  return { host, wb }
+  return { host, wb, root }
 }
 
 async function flush() {
@@ -113,17 +131,22 @@ const samplePlan: BigQueryJobPlan = {
   timeline: [
     { elapsedMs: 500, totalSlotMs: 3200, activeUnits: 16, pendingUnits: 4, completedUnits: 2 },
     { elapsedMs: 1500, totalSlotMs: 14_000, activeUnits: 24, pendingUnits: 1, completedUnits: 18 },
-    { elapsedMs: 2400, totalSlotMs: 22_700, activeUnits: 0, pendingUnits: 0, completedUnits: 48 }
+    { elapsedMs: 42_000, totalSlotMs: 22_700, activeUnits: 0, pendingUnits: 0, completedUnits: 48 }
   ]
 }
 
-describe('QOL-24 BigQuery Query Plan layout, badges & slot timeline', () => {
-  it('lays out stage DAG topologically left-to-right with directed edges', () => {
-    const layout = layoutBigQueryPlan(sampleStages)
+describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', () => {
+  it('lays out stage DAG topologically left-to-right with directed edges and deduplicates duplicate ids', () => {
+    const layout = layoutBigQueryPlan([
+      sampleStages[0],
+      { ...sampleStages[0], name: 'Duplicate S00' },
+      { ...sampleStages[1], inputStages: ['0', '0', '1'] }
+    ])
     expect(layout.nodes).toHaveLength(2)
     expect(layout.edges).toHaveLength(1)
     const s0 = layout.nodes.find(n => n.id === '0')!
     const s1 = layout.nodes.find(n => n.id === '1')!
+    expect(s0.stage.name).toBe('S00: Input')
     expect(s0.layer).toBe(0)
     expect(s1.layer).toBe(1)
     expect(s1.x).toBeGreaterThan(s0.x + s0.width)
@@ -131,7 +154,7 @@ describe('QOL-24 BigQuery Query Plan layout, badges & slot timeline', () => {
     expect(layout.edges[0].toId).toBe('1')
   })
 
-  it('computes Skew (>4x), Shuffle Spill (>0), Wait Contention badges and normalized phase shares', () => {
+  it('computes Skew (>4x), Shuffle Spill (>0), Wait Contention badges and consistent-unit phase shares', () => {
     expect(stageBadges(sampleStages[0])).toEqual([])
     const badges = stageBadges(sampleStages[1])
     expect(badges.map(b => b.kind)).toEqual(['skew', 'spill', 'wait'])
@@ -142,16 +165,90 @@ describe('QOL-24 BigQuery Query Plan layout, badges & slot timeline', () => {
     const shares = stagePhaseShares(sampleStages[0])
     expect(shares.hasData).toBe(true)
     expect(shares.wait + shares.read + shares.compute + shares.write).toBeCloseTo(1, 5)
+
+    // Never mix ratios with ms and ignore NaN
+    const mixedShares = stagePhaseShares({
+      id: '9', name: 'Mixed', inputStages: [], steps: [],
+      waitRatioAvg: 0.25, readMsAvg: 5000, computeRatioAvg: 0.75, writeRatioAvg: Number.NaN
+    })
+    expect(mixedShares.hasData).toBe(true)
+    expect(mixedShares.wait).toBeCloseTo(0.25, 5)
+    expect(mixedShares.read).toBe(0)
+    expect(mixedShares.compute).toBeCloseTo(0.75, 5)
+    expect(mixedShares.write).toBe(0)
   })
 
-  it('builds a MetricRing for ChartView Slot Timeline with peak metrics', () => {
+  it('builds a zero-anchored MetricRing and renders ChartView Slot Timeline with elapsed seconds (never wall-clock HH:MM:SS)', () => {
     const built = buildTimelineRing(samplePlan.timeline)
     expect(built.ring.length).toBe(4) // t=0 anchor + 3 samples
     expect(built.peakActive).toBe(24)
     expect(built.peakPending).toBe(4)
     expect(built.maxCompleted).toBe(48)
     expect(built.maxSlotMs).toBe(22_700)
-    expect(built.spanMs).toBe(2400)
+    expect(built.spanMs).toBe(42_000)
+    expect(built.endMs).toBe(42_000)
+
+    expect(formatElapsed(0)).toBe('0s')
+    expect(formatElapsed(42_000)).toBe('42s')
+    expect(formatElapsed(65_000)).toBe('1m 05s')
+    expect(chartLabel('BigQuery Slot Timeline', 'count', { elapsedMs: 42_000 }, [{ label: 'Active units', latest: 0, min: 0, max: 24 }]))
+      .toContain('over 42s elapsed')
+
+    const drawnText: string[] = []
+    const root = document.createElement('div')
+    const canvas = document.createElement('canvas')
+    Object.defineProperties(canvas, { clientWidth: { value: 480 }, clientHeight: { value: 120 } })
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 480, height: 120, right: 480, bottom: 120, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    const fakeCtx = {
+      save: vi.fn(), restore: vi.fn(), scale: vi.fn(), setTransform: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(), strokeRect: vi.fn(),
+      beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), arc: vi.fn(), closePath: vi.fn(), stroke: vi.fn(), fill: vi.fn(),
+      setLineDash: vi.fn(),
+      fillText: vi.fn((text: string) => { drawnText.push(text) }),
+      measureText: vi.fn((text: string) => ({ width: text.length * 6 })),
+      font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, textAlign: 'left', textBaseline: 'top', globalAlpha: 1
+    }
+    canvas.getContext = (() => fakeCtx) as unknown as typeof canvas.getContext
+    root.appendChild(canvas)
+    document.body.appendChild(root)
+    cleanups.push(() => root.remove())
+
+    let frameCb: (() => void) | undefined
+    const view = new ChartView({
+      canvas,
+      root,
+      ring: () => built.ring,
+      title: 'BigQuery Slot Timeline',
+      series: [{ index: 0, label: 'Active units', color: 'charts.blue', style: 'area' }],
+      scale: { unit: 'count', min: 0, max: 'auto' },
+      window: { spanMs: built.spanMs, end: built.endMs },
+      colors: resolveBuiltin('dark').colors,
+      current: false,
+      elapsed: true,
+      labels: 'axes',
+      env: {
+        requestFrame: cb => { frameCb = cb; return 1 },
+        cancelFrame: () => {},
+        observeVisibility: () => () => {},
+        observeSize: () => () => {},
+        forcedColors: () => false,
+        systemColors: () => ({ text: '#fff', canvas: '#000', gray: '#888' }),
+        observeForcedColors: () => () => {},
+        observeDevicePixelRatio: () => () => {},
+        devicePixelRatio: () => 1,
+        now: () => 0,
+        setTimeout: () => 1,
+        clearTimeout: () => {}
+      }
+    })
+    cleanups.push(() => view.dispose())
+    view.invalidate()
+    frameCb?.()
+
+    expect(drawnText).toContain('0s')
+    expect(drawnText).toContain('42s')
+    expect(drawnText.some(t => /\b\d{2}:\d{2}:\d{2}\b/.test(t))).toBe(false)
+    expect(view.ariaLabel).toContain('42s elapsed')
+    expect(view.ariaLabel).not.toMatch(/\b\d{2}:\d{2}:\d{2}\b/)
   })
 
   it('validates bigquery.jobs.plan schemas and renders SCRIPT child-job switcher', async () => {
@@ -184,24 +281,130 @@ describe('QOL-24 BigQuery Query Plan layout, badges & slot timeline', () => {
     expect(host.textContent).toContain('Multi-statement script (2 child jobs)')
 
     const childBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('sales.orders'))!
-    expect(childBtn).toBeTruthy()
     await act(async () => { childBtn.click() })
     await flush()
 
     expect(bigQueryJobPlan).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'child_2' }))
     expect(host.textContent).toContain('S00: Input')
     expect(host.textContent).toContain('FROM sales.orders')
+    // Polite live region announces selected stage
+    const liveRegion = host.querySelector('[data-testid="bq-plan-live-region"]')!
+    expect(liveRegion.getAttribute('role')).toBe('status')
+    expect(liveRegion.textContent).toContain('Selected stage S00: Input')
+  })
+
+  it('caches completed BigQuery plans across unmount/remount so switching panes does not refetch', async () => {
+    const bigQueryJobPlan = vi.fn(async () => ({ ok: true as const, value: samplePlan }))
+    const first = await mount(
+      createElement(BigQueryPlanViewer, { connectionId: '00000000-0000-4000-8000-000000000001', jobId: 'bq_job_1', location: 'US', api: { bigQueryJobPlan } })
+    )
+    await flush()
+    expect(bigQueryJobPlan).toHaveBeenCalledTimes(1)
+    expect(first.host.textContent).toContain('S00: Input')
+
+    // Unmount and remount (switching away from Execution plan and back)
+    cleanups.pop()!()
+    const second = await mount(
+      createElement(BigQueryPlanViewer, { connectionId: '00000000-0000-4000-8000-000000000001', jobId: 'bq_job_1', location: 'US', api: { bigQueryJobPlan } })
+    )
+    await flush()
+    expect(bigQueryJobPlan).toHaveBeenCalledTimes(1)
+    expect(second.host.textContent).toContain('S00: Input')
+  })
+
+  it('scopes toolbar metrics and zoom controls across 0-stage and pending script child jobs', async () => {
+    let resolveChild3!: (v: unknown) => void
+    const scriptRootPlan: BigQueryJobPlan = {
+      jobId: 'script_root_2', project: 'varia-alpha', location: 'US', state: 'done', statementType: 'SCRIPT', numChildJobs: 3,
+      stages: [], timeline: [],
+      childJobs: [
+        { jobId: 'child_1', location: 'US', state: 'done', statement: 'DECLARE', sql: 'DECLARE x INT64 DEFAULT 1' },
+        { jobId: 'child_2', location: 'US', state: 'done', statement: 'SELECT', slotMs: 22_700, sql: 'SELECT * FROM sales.orders' },
+        { jobId: 'child_3', location: 'US', state: 'done', statement: 'SELECT', slotMs: 9_000, sql: 'SELECT * FROM sales.customers' }
+      ]
+    }
+    const planApi = vi.fn((params: { jobId: string }) => {
+      if (params.jobId === 'child_1') {
+        return Promise.resolve({
+          ok: true as const,
+          value: { jobId: 'child_1', project: 'varia-alpha', location: 'US', state: 'done' as const, statementType: 'DECLARE', stages: [], timeline: [] }
+        })
+      }
+      if (params.jobId === 'child_2') {
+        return Promise.resolve({ ok: true as const, value: { ...samplePlan, jobId: 'child_2' } })
+      }
+      if (params.jobId === 'child_3') {
+        return new Promise(resolve => { resolveChild3 = resolve }) as never
+      }
+      return Promise.resolve({ ok: true as const, value: scriptRootPlan })
+    })
+    const { host: planHost } = await mount(
+      createElement(BigQueryPlanViewer, { connectionId: '00000000-0000-4000-8000-000000000001', jobId: 'script_root_2', location: 'US', api: { bigQueryJobPlan: planApi } })
+    )
+    await flush()
+    const child1Btn = [...planHost.querySelectorAll('button')].find(b => b.textContent?.includes('DECLARE x'))!
+    await act(async () => { child1Btn.click() })
+    await flush()
+    expect(planHost.textContent).toContain('No query execution stages available')
+    expect(planHost.textContent).not.toContain('Multi-statement script (3 child jobs)')
+    const picker = planHost.querySelector<HTMLSelectElement>('select[aria-label="Select script child statement"]')!
+    expect(picker).toBeTruthy()
+    const zoomInBtn = planHost.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!
+    expect(zoomInBtn.disabled).toBe(true)
+
+    await act(async () => { setInputValue(picker, 'child_2') })
+    await flush()
+    expect(planHost.textContent).toContain('22.7 s')
+    await act(async () => { setInputValue(picker, 'child_3') })
+    expect(planHost.textContent).not.toContain('22.7 s')
+    expect(zoomInBtn.disabled).toBe(true)
+    resolveChild3({ ok: false, error: 'Not found' })
+    await flush()
+    expect(planHost.textContent).not.toContain('22.7 s')
+    expect(zoomInBtn.disabled).toBe(true)
+  })
+
+  it('delegates BigQueryPlanService.focus to its focus handler and exposes availableViews / hasBigQueryPlan accurately', () => {
+    const focusSpy = vi.fn()
+    const service = new BigQueryPlanService({
+      openCustom: () => ({ id: 'doc_plan_1' }) as never,
+      registerProvider: () => ({ dispose: vi.fn() }),
+      activate: vi.fn()
+    }, { focus: focusSpy })
+    const docId = service.open({ connectionId: 'c1', jobId: 'job_1', location: 'US' })
+    service.focus(docId)
+    expect(focusSpy).toHaveBeenCalledWith(docId)
+    service.dispose()
+
+    const completedBq = { status: 'completed', sets: [], planSets: [], summary: { job: { jobId: 'bq_1' } } } as never
+    const runningBq = { status: 'running', sets: [], planSets: [], summary: { job: { jobId: 'bq_2' } } } as never
+    const completedSqlServer = { status: 'completed', sets: [], planSets: [], summary: {} } as never
+    expect(hasBigQueryPlan(completedBq)).toBe(true)
+    expect(availableViews(completedBq)).toContain('plan')
+    expect(hasBigQueryPlan(runningBq)).toBe(false)
+    expect(availableViews(runningBq)).not.toContain('plan')
+    expect(hasBigQueryPlan(completedSqlServer)).toBe(false)
+    expect(availableViews(completedSqlServer)).not.toContain('plan')
   })
 })
 
-describe('QOL-24 Save Results to BigQuery Table dialog & WRITE_TRUNCATE confirmation', () => {
-  it('validates copyToTable params and requires explicit confirmation for WRITE_TRUNCATE (extra typed table on Production)', async () => {
+describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards', () => {
+  it('validates copyToTable params (including generation >= 1) and WRITE_EMPTY label', () => {
+    expect(writeDispositionLabels.WRITE_EMPTY.label).toBe('Write only if the table is empty or missing')
     expect(bigQueryCopyToTableParamsSchema.safeParse({
       connectionId: '00000000-0000-4000-8000-000000000001',
       jobId: 'job_1',
       destination: { project: 'varia-alpha', dataset: 'analytics', table: 'orders_copy' },
-      writeDisposition: 'WRITE_TRUNCATE'
+      writeDisposition: 'WRITE_TRUNCATE',
+      readOnly: false
     }).success).toBe(true)
+    expect(bigQueryCopyToTableParamsSchema.safeParse({
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      resultId: 1,
+      generation: 0,
+      destination: { project: 'varia-alpha', dataset: 'analytics', table: 'orders_copy' },
+      writeDisposition: 'WRITE_EMPTY'
+    }).success).toBe(false)
     expect(bigQueryCopyToTableParamsSchema.safeParse({
       connectionId: '00000000-0000-4000-8000-000000000001',
       resultId: 1,
@@ -210,10 +413,46 @@ describe('QOL-24 Save Results to BigQuery Table dialog & WRITE_TRUNCATE confirma
       destination: { project: 'varia-alpha', dataset: 'analytics', table: 'orders_copy' },
       writeDisposition: 'WRITE_EMPTY'
     }).success).toBe(false)
-
     expect(isProductionEnvironment('Production')).toBe(true)
     expect(isProductionEnvironment('Staging')).toBe(false)
+    expect(isProductionEnvironment('prod-custom')).toBe(false)
+  })
 
+  it('binds non-Production overwrite confirmation strictly to the destination (changing table resets checkbox & disables OK)', async () => {
+    await mount(createElement(SaveToTableDialogContent, {
+      request: {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        defaultProject: 'varia-alpha',
+        defaultDataset: 'analytics',
+        sourceLabel: 'Q1 — Result 1',
+        environment: 'Development',
+        jobId: 'job_1',
+        location: 'US'
+      },
+      onClose: vi.fn(),
+      api: { bigQueryCopyToTable: vi.fn() }
+    }))
+    await flush()
+    const dialog = document.body.querySelector('.bq-save-table-dialog')!
+    const tblInput = dialog.querySelector<HTMLInputElement>('input[placeholder="saved_results_2026"]')!
+    const modeSelect = dialog.querySelector<HTMLSelectElement>('select')!
+    await act(async () => {
+      setInputValue(tblInput, 'orders_a')
+      setInputValue(modeSelect, 'WRITE_TRUNCATE')
+    })
+    const overwriteBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Overwrite Table') as HTMLButtonElement
+    const checkbox = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(overwriteBtn.disabled).toBe(true)
+    await act(async () => { checkbox.click() })
+    expect(overwriteBtn.disabled).toBe(false)
+
+    // Changing table after ticking checkbox immediately clears confirmation & disables OK
+    await act(async () => { setInputValue(tblInput, 'orders_b') })
+    expect(checkbox.checked).toBe(false)
+    expect(overwriteBtn.disabled).toBe(true)
+  })
+
+  it('requires qualified project.dataset.table on Production and resets confirmation when dataset or project changes', async () => {
     const bigQueryCopyToTable = vi.fn(async () => ({
       ok: true as const,
       value: {
@@ -227,25 +466,24 @@ describe('QOL-24 Save Results to BigQuery Table dialog & WRITE_TRUNCATE confirma
       }
     }))
     const onClose = vi.fn()
-
-    await mount(
-      createElement(SaveToTableDialogContent, {
-        request: {
-          connectionId: '00000000-0000-4000-8000-000000000001',
-          defaultProject: 'varia-alpha',
-          defaultDataset: 'analytics',
-          sourceLabel: 'Query1.sql — Result 1',
-          environment: 'Production',
-          jobId: 'job_1',
-          location: 'US'
-        },
-        onClose,
-        api: { bigQueryCopyToTable }
-      })
-    )
+    await mount(createElement(SaveToTableDialogContent, {
+      request: {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        defaultProject: 'varia-alpha',
+        defaultDataset: 'analytics',
+        sourceLabel: 'Query1.sql — Result 1',
+        environment: 'Production',
+        jobId: 'job_1',
+        location: 'US'
+      },
+      onClose,
+      api: { bigQueryCopyToTable }
+    }))
     await flush()
 
-    const dialog = document.body.querySelector('.bq-save-table-dialog') ?? document.body
+    const dialog = document.body.querySelector('.bq-save-table-dialog')!
+    const projInput = dialog.querySelector<HTMLInputElement>('input[maxlength="128"]')!
+    const dsInput = dialog.querySelector<HTMLInputElement>('input[placeholder="analytics"]')!
     const tableInput = dialog.querySelector<HTMLInputElement>('input[placeholder="saved_results_2026"]')!
     const select = dialog.querySelector<HTMLSelectElement>('select')!
     await act(async () => {
@@ -254,23 +492,43 @@ describe('QOL-24 Save Results to BigQuery Table dialog & WRITE_TRUNCATE confirma
     })
 
     const submitBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Overwrite Table') as HTMLButtonElement
-    expect(submitBtn).toBeTruthy()
-    expect(submitBtn.disabled).toBe(true)
-    expect(dialog.textContent).toContain('Production connection (Production): Destructive overwrite')
-
-    // Checkbox alone is not enough on Production
     const checkbox = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!
     await act(async () => { checkbox.click() })
     expect(submitBtn.disabled).toBe(true)
 
-    // Typing destination table name unlocks Overwrite Table
-    const prodInput = dialog.querySelector<HTMLInputElement>('input[placeholder="prod_orders"]')!
+    const prodInput = dialog.querySelector<HTMLInputElement>('input[placeholder="varia-alpha.analytics.prod_orders"]')!
+    expect(prodInput).toBeTruthy()
+    // Bare table name is NOT enough on Production
     await act(async () => { setInputValue(prodInput, 'prod_orders') })
+    expect(submitBtn.disabled).toBe(true)
+
+    // Qualified destination unlocks Overwrite Table
+    await act(async () => { setInputValue(prodInput, 'varia-alpha.analytics.prod_orders') })
+    expect(submitBtn.disabled).toBe(false)
+
+    // Changing dataset after typing immediately clears confirmation & disables OK
+    await act(async () => { setInputValue(dsInput, 'other_ds') })
+    expect(submitBtn.disabled).toBe(true)
+    expect(checkbox.checked).toBe(false)
+
+    // Restore dataset, confirm again, then change project -> clears & disables OK
+    await act(async () => { setInputValue(dsInput, 'analytics') })
+    await act(async () => { checkbox.click() })
+    const prodInputAgain = dialog.querySelector<HTMLInputElement>('input[placeholder="varia-alpha.analytics.prod_orders"]')!
+    await act(async () => { setInputValue(prodInputAgain, 'varia-alpha.analytics.prod_orders') })
+    expect(submitBtn.disabled).toBe(false)
+    await act(async () => { setInputValue(projInput, 'other-proj') })
+    expect(submitBtn.disabled).toBe(true)
+
+    // Restore project, re-confirm qualified destination, and submit
+    await act(async () => { setInputValue(projInput, 'varia-alpha') })
+    await act(async () => { checkbox.click() })
+    const prodInputFinal = dialog.querySelector<HTMLInputElement>('input[placeholder="varia-alpha.analytics.prod_orders"]')!
+    await act(async () => { setInputValue(prodInputFinal, 'varia-alpha.analytics.prod_orders') })
     expect(submitBtn.disabled).toBe(false)
 
     await act(async () => { submitBtn.click() })
     await flush()
-
     expect(bigQueryCopyToTable).toHaveBeenCalledWith({
       connectionId: '00000000-0000-4000-8000-000000000001',
       jobId: 'job_1',
@@ -280,201 +538,39 @@ describe('QOL-24 Save Results to BigQuery Table dialog & WRITE_TRUNCATE confirma
     })
     expect(onClose).toHaveBeenCalled()
   })
-})
 
-describe('QOL-24 Time Travel helper SQL generation & backtick escaping', () => {
-  it('validates timestamps within BigQuery time-travel window and rejects future or expired timestamps', () => {
-    const now = Date.UTC(2026, 11, 14, 12, 0, 0)
-    expect(validateTimeTravelTimestamp(now - 60 * 60 * 1000, now, 168).valid).toBe(true)
-    expect(validateTimeTravelTimestamp(now + 60_000, now, 168)).toMatchObject({ valid: false, error: expect.stringContaining('future') })
-    expect(validateTimeTravelTimestamp(now - 169 * 60 * 60 * 1000, now, 168)).toMatchObject({ valid: false, error: expect.stringContaining('7-day') })
-    expect(validateTimeTravelTimestamp('not-a-date', now, 168).valid).toBe(false)
-  })
-
-  it('escapes backticks and backslashes safely in generated SELECT and CLONE SQL', () => {
-    const src = { project: 'my-proj', dataset: 'sales_us', table: 'odd`table\\name' }
-    const dst = { project: 'my-proj', dataset: 'sales_us', table: 'restored`tbl' }
-    const ts = '2026-12-14T11:00:00.000Z'
-
-    const selectSql = buildTimeTravelQuerySql(src, ts)
-    expect(selectSql).toContain('FROM `my-proj`.`sales_us`.`odd\\`table\\\\name`')
-    expect(selectSql).toContain("FOR SYSTEM_TIME AS OF TIMESTAMP '2026-12-14T11:00:00.000Z'")
-
-    const cloneSql = buildTimeTravelCloneSql(src, dst, ts)
-    expect(cloneSql).toContain('CREATE TABLE `my-proj`.`sales_us`.`restored\\`tbl`')
-    expect(cloneSql).toContain('CLONE `my-proj`.`sales_us`.`odd\\`table\\\\name`')
-    expect(cloneSql).toContain("FOR SYSTEM_TIME AS OF TIMESTAMP '2026-12-14T11:00:00.000Z'")
-  })
-
-  it('opens generated SQL from TimeTravelDialogContent for Query mode', async () => {
-    const onOpenSql = vi.fn()
-    const onClose = vi.fn()
-    const now = Date.UTC(2026, 11, 14, 12, 0, 0)
-    await mount(
-      createElement(TimeTravelDialogContent, {
-        request: { connectionId: '00000000-0000-4000-8000-000000000001', project: 'varia-alpha', dataset: 'sales', table: 'orders', initialMode: 'query', maxTimeTravelHours: 168 },
-        nowMs: now,
-        onOpenSql,
-        onClose
-      })
-    )
-    const dialog = document.body.querySelector('.bq-time-travel-dialog') ?? document.body
-    const preset15 = [...dialog.querySelectorAll('button')].find(b => b.textContent === '15 min ago')!
-    await act(async () => { preset15.click() })
-    const okBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Open SQL in New Tab')!
-    await act(async () => { okBtn.click() })
-    expect(onOpenSql).toHaveBeenCalledTimes(1)
-    expect(onOpenSql.mock.calls[0][0]).toContain("FOR SYSTEM_TIME AS OF TIMESTAMP '2026-12-14T11:45:00.000Z'")
-    expect(onClose).toHaveBeenCalled()
-  })
-})
-
-describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
-  it('enforces maxColumns (32) in schema and identifies complex BigQuery types', () => {
-    expect(bigQueryWindowedProfileParamsSchema.safeParse({
-      connectionId: '00000000-0000-4000-8000-000000000001',
-      resultId: 1,
-      generation: 1,
-      columns: Array.from({ length: 33 }, (_, i) => i),
-      dryRun: true
-    }).success).toBe(false)
-    expect(isBigQueryComplexStatsType('ARRAY<STRING>')).toBe(true)
-    expect(isBigQueryComplexStatsType('STRUCT<a INT64>')).toBe(true)
-    expect(isBigQueryComplexStatsType('JSON')).toBe(true)
-    expect(isBigQueryComplexStatsType('GEOGRAPHY')).toBe(true)
-    expect(isBigQueryComplexStatsType('INT64')).toBe(false)
-  })
-
-  it('runs free dryRun estimate first, then executes push-down profile on explicit confirm with complex-type display', async () => {
-    const bigQueryWindowedProfile = vi.fn(async (params: { dryRun: boolean }) => ({
-      ok: true as const,
-      value: params.dryRun
-        ? {
-            dryRun: true,
-            bytesProcessed: 10_485_760,
-            totalRows: 5000,
-            profiledColumns: 2,
-            skippedColumns: 0,
-            skippedStatsColumns: ['payload_json']
-          }
-        : {
-            dryRun: false,
-            bytesProcessed: 10_485_760,
-            bytesBilled: 10_485_760,
-            totalRows: 5000,
-            profiledColumns: 2,
-            skippedColumns: 0,
-            skippedStatsColumns: ['payload_json'],
-            columns: [
-              { column: 0, name: 'order_id', type: 'INT64', nullCount: 0, nonNullCount: 5000, distinctApprox: 4990, min: '1', max: '5000' },
-              { column: 1, name: 'payload_json', type: 'JSON', nullCount: 25, nonNullCount: 4975, statsSkippedReason: 'Complex type (JSON): null count only' }
-            ]
-          }
-    }))
-
-    const { host } = await mount(
-      createElement(WindowedProfileView, {
-        connectionId: '00000000-0000-4000-8000-000000000001',
-        resultId: 1,
-        generation: 1,
-        columns: [0, 1],
-        prices: true,
-        onPickColumn: vi.fn(),
-        api: { bigQueryWindowedProfile }
-      })
-    )
-    await flush()
-
-    expect(bigQueryWindowedProfile).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true }))
-    expect(host.textContent).toContain('payload_json')
-    expect(host.textContent).toContain('NULL count only')
-
-    const runBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
-    await act(async () => { runBtn.click() })
-    await flush()
-
-    expect(bigQueryWindowedProfile).toHaveBeenCalledWith(expect.objectContaining({ dryRun: false }))
-    expect(host.textContent).toContain('order_id')
-    expect(host.textContent).toContain('Complex type (JSON): null count only')
-  })
-
-  it('covers Round 1 regressions: dedup layout, consistent phase shares, strict time-travel, destructive dialog, stale profile races, and read-only/diff guards', async () => {
-    // L-2: layoutBigQueryPlan deduplicates duplicate stage IDs and duplicate inputStages
-    const dupLayout = layoutBigQueryPlan([
-      sampleStages[0],
-      { ...sampleStages[0], name: 'Duplicate S00' },
-      { ...sampleStages[1], inputStages: ['0', '0', '1'] }
-    ])
-    expect(dupLayout.nodes).toHaveLength(2)
-    expect(dupLayout.nodes[0].stage.name).toBe('S00: Input')
-    expect(dupLayout.edges).toHaveLength(1)
-
-    // M-3: stagePhaseShares uses a single consistent unit (never mixing ratios with ms) and ignores NaN
-    const mixedShares = stagePhaseShares({
-      id: '9', name: 'Mixed', inputStages: [], steps: [],
-      waitRatioAvg: 0.25, readMsAvg: 5000, computeRatioAvg: 0.75, writeRatioAvg: Number.NaN
-    })
-    expect(mixedShares.hasData).toBe(true)
-    expect(mixedShares.wait).toBeCloseTo(0.25, 5)
-    expect(mixedShares.read).toBe(0)
-    expect(mixedShares.compute).toBeCloseTo(0.75, 5)
-    expect(mixedShares.write).toBe(0)
-
-    // L-3: RANGE, RANGE<...>, and INTERVAL are complex non-profileable stats types
-    expect(isBigQueryComplexStatsType('RANGE')).toBe(true)
-    expect(isBigQueryComplexStatsType('RANGE<DATE>')).toBe(true)
-    expect(isBigQueryComplexStatsType('INTERVAL')).toBe(true)
-
-    // M-4: strict UTC timestamp parsing, self-clone rejection, and strict SQL builder guards
-    const now = Date.UTC(2026, 11, 14, 12, 0, 0)
-    expect(validateTimeTravelTimestamp('2026-12-14 11:00:00 UTC', now, 168).valid).toBe(true)
-    expect(validateTimeTravelTimestamp('2026-12-14T13:00:00+02:00', now, 168).valid).toBe(true)
-    expect(validateTimeTravelTimestamp('Dec 14 2026 11:00', now, 168).valid).toBe(false)
-    expect(validateTimeTravelTimestamp('2026-02-31 11:00:00', now, 168).valid).toBe(false)
-    expect(validateTimeTravelTimestamp("2026-12-14 11:00:00'\n--", now, 168).valid).toBe(false)
-    expect(validateCloneDestination(
-      { project: 'varia-alpha', dataset: 'sales', table: 'orders' },
-      { project: 'varia-alpha', dataset: 'sales', table: 'orders' }
-    )).toContain('different')
-    expect(() => buildTimeTravelQuerySql(
-      { project: 'varia-alpha', dataset: 'sales', table: 'orders' },
-      "2026-12-14T11:00:00.000Z'; DROP TABLE x;--"
-    )).toThrow(RangeError)
-    expect(() => buildTimeTravelCloneSql(
-      { project: 'varia-alpha', dataset: 'sales', table: 'orders' },
-      { project: 'varia-alpha', dataset: 'sales', table: 'orders_copy' },
-      '2026-12-14T11:00:00.000Z\n--'
-    )).toThrow(RangeError)
-
-    // M-5 & L-4: SaveToTableDialog destructive styling, Enter-key block on WRITE_TRUNCATE, disabled fields while submitting,
-    // no onClose after unmount, and datasets datalist only for defaultProject
+  it('reports final copy outcome (including confirmed WRITE_TRUNCATE overwrite) via NotificationService even when closed mid-copy', async () => {
     let resolveCopy!: (v: unknown) => void
     const pendingCopy = new Promise(resolve => { resolveCopy = resolve })
     const bigQueryCopyToTable = vi.fn(() => pendingCopy as never)
+    const notify = vi.fn()
+    const service = new SaveToTableService({ api: { bigQueryCopyToTable }, notifications: { notify } })
     const onClose = vi.fn()
-    const mountedSave = await mount(createElement(SaveToTableDialogContent, {
-      request: {
-        connectionId: '00000000-0000-4000-8000-000000000001',
-        defaultProject: 'varia-alpha',
-        defaultDataset: 'analytics',
-        sourceLabel: 'Q1 — Result 1',
-        jobId: 'job_1',
-        location: 'US'
-      },
-      onClose,
+    const request = {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      defaultProject: 'varia-alpha',
+      defaultDataset: 'analytics',
+      sourceLabel: 'Q1 — Result 1',
+      fullTableNote: 'grid shows 50 of 500 total rows',
+      jobId: 'job_1',
+      location: 'US'
+    }
+    service.open(request)
+    await mount(createElement(SaveToTableDialogContent, {
+      request,
+      service,
+      onClose: () => { onClose(); service.close() },
       api: {
         bigQueryCopyToTable,
-        databases: async () => ({
-          ok: true as const,
-          value: [
-            { name: 'analytics', isSystem: false, isSnapshot: false },
-            { name: 'mart', isSystem: false, isSnapshot: false }
-          ]
-        })
+        databases: async () => ({ ok: true as const, value: [{ name: 'analytics', isSystem: false, isSnapshot: false }] })
       }
-    }))
+    }), { notifications: { notify } as never })
     await flush()
+
     const saveDialog = document.body.querySelector('.bq-save-table-dialog')!
+    expect(saveDialog.textContent).toContain('copies full query destination table')
+    expect(saveDialog.textContent).toContain('grid shows 50 of 500 total rows')
+
     const projInput = saveDialog.querySelector<HTMLInputElement>('input[maxlength="128"]')!
     const dsInput = saveDialog.querySelector<HTMLInputElement>('input[placeholder="analytics"]')!
     const tblInput = saveDialog.querySelector<HTMLInputElement>('input[placeholder="saved_results_2026"]')!
@@ -484,6 +580,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     expect(dsInput.getAttribute('list')).toBeNull()
     await act(async () => { setInputValue(projInput, 'varia-alpha') })
     expect(dsInput.getAttribute('list')).toBeTruthy()
+
     await act(async () => {
       setInputValue(tblInput, 't_out')
       setInputValue(modeSelect, 'WRITE_TRUNCATE')
@@ -495,124 +592,243 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     // Enter on input must NOT submit WRITE_TRUNCATE
     await act(async () => { tblInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
     expect(bigQueryCopyToTable).not.toHaveBeenCalled()
-    // Clicking the destructive button submits and disables all fields while submitting
+
     await act(async () => { overwriteBtn.click() })
     expect(bigQueryCopyToTable).toHaveBeenCalledTimes(1)
     expect(projInput.disabled).toBe(true)
     expect(dsInput.disabled).toBe(true)
     expect(tblInput.disabled).toBe(true)
     expect(modeSelect.disabled).toBe(true)
-    // Unmounting before resolve prevents stale onClose
-    cleanups.pop()!()
-    resolveCopy({ ok: true, value: { jobId: 'c1', destination: { project: 'varia-alpha', dataset: 'analytics', table: 't_out' }, writeDisposition: 'WRITE_TRUNCATE', elapsedMs: 10 } })
-    await flush()
-    expect(onClose).not.toHaveBeenCalled()
-    void mountedSave
 
-    // H-3: WindowedProfileView drops stale runProfile response when columns change mid-flight
-    let resolveRun!: (v: unknown) => void
-    let callIdx = 0
-    const raceApi = vi.fn((params: { dryRun: boolean; columns?: number[] }) => {
-      callIdx++
-      if (!params.dryRun) return new Promise(resolve => { resolveRun = resolve }) as never
-      return Promise.resolve({
-        ok: true as const,
-        value: {
-          dryRun: true,
-          bytesProcessed: (params.columns?.length ?? 1) * 1024,
-          totalRows: 100,
-          profiledColumns: params.columns?.length ?? 1,
-          skippedColumns: 0,
-          skippedStatsColumns: []
-        }
-      })
-    })
-    const raceHost = document.createElement('div')
-    document.body.appendChild(raceHost)
-    const raceRoot = createRoot(raceHost)
-    cleanups.push(() => { act(() => { raceRoot.unmount() }); raceHost.remove() })
-    const renderProfile = (cols: number[]) => createElement(WindowedProfileView, {
-      connectionId: '00000000-0000-4000-8000-000000000001',
-      resultId: 1, generation: 1, columns: cols, prices: false, onPickColumn: vi.fn(), api: { bigQueryWindowedProfile: raceApi }
-    })
-    await act(async () => { raceRoot.render(renderProfile([0])) })
-    await flush()
-    const runProfileBtn = [...raceHost.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
-    await act(async () => { runProfileBtn.click() })
-    // Switch columns while runProfile is still in flight
-    await act(async () => { raceRoot.render(renderProfile([0, 1])) })
-    await flush()
-    // Now resolve the stale runProfile from [0]; it MUST be ignored
-    resolveRun({
+    // User presses Cancel / Escape mid-copy -> dialog unmounts while copy is still in flight
+    const cancelBtn = [...saveDialog.querySelectorAll('button')].find(b => b.textContent === 'Cancel') as HTMLButtonElement
+    await act(async () => { cancelBtn.click() })
+    cleanups.pop()!()
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // Copy finishes after dialog closed -> NotificationService MUST STILL fire!
+    resolveCopy({
       ok: true,
       value: {
-        dryRun: false, bytesProcessed: 1024, totalRows: 100, profiledColumns: 1, skippedColumns: 0, skippedStatsColumns: [],
-        columns: [{ column: 0, name: 'stale_col', type: 'INT64', nullCount: 0, nonNullCount: 100 }]
+        jobId: 'c1',
+        destination: { project: 'varia-alpha', dataset: 'analytics', table: 't_out' },
+        writeDisposition: 'WRITE_TRUNCATE',
+        rowsCopied: 500,
+        elapsedMs: 10
       }
     })
     await flush()
-    expect(raceHost.textContent).not.toContain('stale_col')
-    expect(callIdx).toBeGreaterThanOrEqual(3)
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      severity: 'info',
+      message: expect.stringContaining('Overwrote BigQuery table varia-alpha.analytics.t_out')
+    }))
+  })
 
-    // C-1 & M-2: outputContribution blocks bigquery.saveResultsToTable for readOnlyLock, connection.readOnly, non-completed, and diff entries
-    const makeOutputCommands = (opts: { readOnlyLock?: boolean; connReadOnly?: boolean; status?: string; kind?: string; sample?: boolean; state?: string }) => {
+  it('keeps focus on Write mode select when toggling WRITE_TRUNCATE', async () => {
+    await mount(createElement(SaveToTableDialogContent, {
+      request: {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        defaultProject: 'varia-alpha',
+        defaultDataset: 'analytics',
+        sourceLabel: 'Q1 — Result 1',
+        jobId: 'job_1',
+        location: 'US'
+      },
+      onClose: vi.fn(),
+      api: { bigQueryCopyToTable: vi.fn() }
+    }))
+    await flush()
+    const focusDialog = document.body.querySelector('.bq-save-table-dialog')!
+    const writeModeSelect = focusDialog.querySelector<HTMLSelectElement>('select')!
+    await act(async () => { writeModeSelect.focus() })
+    expect(document.activeElement).toBe(writeModeSelect)
+    await act(async () => { setInputValue(writeModeSelect, 'WRITE_TRUNCATE') })
+    expect(document.activeElement).toBe(writeModeSelect)
+    await act(async () => { setInputValue(writeModeSelect, 'WRITE_EMPTY') })
+    expect(document.activeElement).toBe(writeModeSelect)
+  })
+
+  it('enforces readOnlyLock (not conn.readOnly), resolves multi-target connections, and saves in-memory SCRIPT child results', async () => {
+    const makeSaveCmd = (opts: {
+      readOnlyLock?: boolean
+      connReadOnly?: boolean
+      status?: string
+      kind?: string
+      sample?: boolean
+      state?: string
+      bare?: boolean
+      emptySets?: boolean
+      residence?: 'remote' | 'memory'
+      drawnResidence?: 'remote' | 'memory'
+      statementType?: string
+      childTables?: readonly { resultIndex: number; jobId: string; location?: string; destination: { project: string; dataset: string; table: string; temporary: boolean } }[]
+      resultConnectionId?: string
+      entryNumber?: number
+    }) => {
       const cmds = new CommandService()
       const openSpy = vi.fn()
+      const baseHandle = {
+        key: { resultId: 10, generation: 3 },
+        getSnapshot: () => ({ state: opts.state ?? 'complete', residence: opts.residence ?? 'memory', rowsAvailable: 50, rowsTotal: 500 })
+      }
+      const derivedHandle = opts.drawnResidence
+        ? { key: { resultId: 42, generation: 3 }, getSnapshot: () => ({ state: 'complete', residence: opts.drawnResidence, rowsAvailable: 20, rowsTotal: 20 }) }
+        : undefined
       const entry = {
-        key: 'e1', ordinal: 1,
+        key: 'e1', ordinal: 1, number: opts.entryNumber ?? 1,
         sample: opts.sample ?? false,
-        descriptor: { resultId: 1, generation: 1, kind: opts.kind ?? 'rows', columns: [] },
-        handle: { key: { resultId: 1, generation: 1 }, getSnapshot: () => ({ state: opts.state ?? 'complete', residence: 'remote' }) }
+        descriptor: { resultId: 10, generation: 3, kind: opts.kind ?? 'rows', columns: [] },
+        handle: baseHandle
       }
       const doc = { id: 't1', kind: 'sql', name: 'Q1.sql', connectionId: 'c1', database: 'sales', readOnlyLock: opts.readOnlyLock ?? false }
-      const tab = { queryId: 'q1', status: opts.status ?? 'completed', sets: [entry], summary: { job: { jobId: 'j1', location: 'US' } } }
+      const tab = {
+        queryId: 'q1',
+        bare: opts.bare ?? false,
+        status: opts.status ?? 'completed',
+        sets: opts.emptySets ? [] : [entry],
+        summary: { job: { jobId: 'j1', location: 'US', statementType: opts.statementType ?? 'SELECT', ...opts.childTables ? { childTables: opts.childTables } : {} } }
+      }
       outputContribution({
         commands: cmds,
         documents: { get: (id: string) => id === 't1' ? doc : undefined, getSnapshot: () => ({ activeId: 't1' }) } as never,
         connections: {
-          isLiveBigQuery: () => true,
-          get: () => ({ id: 'c1', server: 'proj', options: { provider: 'bigquery', project: 'proj', readOnly: opts.connReadOnly ?? false } })
+          isLiveBigQuery: (id: string) => id === 'c1' || id === 'c2',
+          get: (id: string) => id === 'c2'
+            ? { id: 'c2', server: 'proj-target-2', environment: 'Staging', options: { provider: 'bigquery', project: 'proj-target-2', readOnly: false } }
+            : { id: 'c1', server: 'proj', options: { provider: 'bigquery', project: 'proj', readOnly: opts.connReadOnly ?? false } }
         } as never,
-        results: { getSnapshot: () => ({ t1: tab }), focusedEntry: () => entry, context: { getSnapshot: () => ({}) } } as never,
+        results: {
+          getSnapshot: () => ({ t1: tab }),
+          focusedEntry: () => opts.emptySets ? undefined : entry,
+          drawnViewOf: () => derivedHandle,
+          connectionForResult: () => opts.resultConnectionId,
+          context: { getSnapshot: () => ({}) }
+        } as never,
         output: {} as never, queries: {} as never, settings: { get: () => ({}) } as never,
         resultsSearch: {} as never, menuTargets: {} as never,
         bigQuerySaveTable: { open: openSpy } as never
       } as never, { writeClipboardText: vi.fn() } as never)
       return { cmds, openSpy }
     }
-    const roLock = makeOutputCommands({ readOnlyLock: true })
-    expect(roLock.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
-    await roLock.cmds.execute('bigquery.saveResultsToTable', undefined, 'toolbar')
-    expect(roLock.openSpy).not.toHaveBeenCalled()
 
-    const roConn = makeOutputCommands({ connReadOnly: true })
-    expect(roConn.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    const runArgs = { state: { activeWorkspace: 'sql' as const, documentProvider: 'bigquery' as const, backendReady: true, hasResults: true } }
 
-    const failedTab = makeOutputCommands({ status: 'error' })
-    expect(failedTab.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    // Locked tab blocked; unlocked tab on default-Read-Only connection ALLOWED (Should Fix 5)
+    expect(makeSaveCmd({ readOnlyLock: true }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ readOnlyLock: false, connReadOnly: true }).cmds.canRun('bigquery.saveResultsToTable')).toBe(true)
 
-    const diffEntry = makeOutputCommands({ kind: 'diff' })
-    expect(diffEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    // Invalid states blocked
+    expect(makeSaveCmd({ status: 'error' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ kind: 'diff' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ kind: 'pivot' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ kind: 'combined' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ sample: true }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ state: 'released' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ state: 'lost' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ emptySets: true }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ bare: true }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    expect(makeSaveCmd({ residence: 'memory', drawnResidence: 'memory' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
 
-    const pivotEntry = makeOutputCommands({ kind: 'pivot' })
-    expect(pivotEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    // Derived remote view copies resultId 42
+    const derivedRemote = makeSaveCmd({ residence: 'remote', drawnResidence: 'remote' })
+    await derivedRemote.cmds.execute('bigquery.saveResultsToTable', runArgs, 'toolbar')
+    expect(derivedRemote.openSpy).toHaveBeenCalledWith(expect.objectContaining({ resultId: 42, generation: 3 }))
 
-    const combinedEntry = makeOutputCommands({ kind: 'combined' })
-    expect(combinedEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    // Multi-target tab uses results.connectionForResult (c2, proj-target-2) instead of tab's default c1 (Should Fix 3)
+    const multiTarget = makeSaveCmd({ residence: 'remote', resultConnectionId: 'c2' })
+    await multiTarget.cmds.execute('bigquery.saveResultsToTable', runArgs, 'toolbar')
+    expect(multiTarget.openSpy).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: 'c2',
+      defaultProject: 'proj-target-2',
+      fullTableNote: 'grid shows 50 of 500 total rows'
+    }))
 
-    const sampleEntry = makeOutputCommands({ sample: true })
-    expect(sampleEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    // In-memory SCRIPT without matching childTable is blocked; WITH childTables (DECLARE + SELECT) saves child jobId (Should Fix 4)
+    expect(makeSaveCmd({ residence: 'memory', statementType: 'SCRIPT' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    const scriptChild = makeSaveCmd({
+      residence: 'memory',
+      statementType: 'SCRIPT',
+      entryNumber: 1,
+      childTables: [{ resultIndex: 1, jobId: 'script_child_select_1', location: 'EU', destination: { project: 'proj', dataset: '_anon', table: 't1', temporary: true } }]
+    })
+    expect(scriptChild.cmds.canRun('bigquery.saveResultsToTable')).toBe(true)
+    await scriptChild.cmds.execute('bigquery.saveResultsToTable', runArgs, 'toolbar')
+    expect(scriptChild.openSpy).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'script_child_select_1', location: 'EU' }))
+  })
+})
 
-    const releasedEntry = makeOutputCommands({ state: 'released' })
-    expect(releasedEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+describe('QOL-24 Time Travel helper SQL generation, case sensitivity & live clock refresh', () => {
+  it('validates timestamps strictly, preserves dataset/table case-sensitivity on clone, and adds LIMIT cost comment', () => {
+    const now = Date.UTC(2026, 11, 14, 12, 0, 0)
+    expect(validateTimeTravelTimestamp(now - 60 * 60 * 1000, now, 168).valid).toBe(true)
+    expect(validateTimeTravelTimestamp('2026-12-14 11:00:00 UTC', now, 168).valid).toBe(true)
+    expect(validateTimeTravelTimestamp('2026-12-14T13:00:00+02:00', now, 168).valid).toBe(true)
+    expect(validateTimeTravelTimestamp(now + 60_000, now, 168)).toMatchObject({ valid: false, error: expect.stringContaining('future') })
+    expect(validateTimeTravelTimestamp(now - 169 * 60 * 60 * 1000, now, 168)).toMatchObject({ valid: false, error: expect.stringContaining('7-day') })
+    expect(validateTimeTravelTimestamp('Dec 14 2026 11:00', now, 168).valid).toBe(false)
+    expect(validateTimeTravelTimestamp('2026-02-31 11:00:00', now, 168).valid).toBe(false)
+    expect(validateTimeTravelTimestamp("2026-12-14 11:00:00'\n--", now, 168).valid).toBe(false)
 
-    const lostEntry = makeOutputCommands({ state: 'lost' })
-    expect(lostEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    // Nit 1: dataset & table preserve BigQuery case-sensitivity so orders -> Orders or sales -> Sales is allowed
+    expect(validateCloneDestination(
+      { project: 'varia-alpha', dataset: 'sales', table: 'orders' },
+      { project: 'varia-alpha', dataset: 'sales', table: 'orders' }
+    )).toContain('different')
+    expect(validateCloneDestination(
+      { project: 'varia-alpha', dataset: 'sales', table: 'Orders' },
+      { project: 'varia-alpha', dataset: 'sales', table: 'orders' }
+    )).toBeUndefined()
+    expect(validateCloneDestination(
+      { project: 'varia-alpha', dataset: 'Sales', table: 'orders' },
+      { project: 'varia-alpha', dataset: 'sales', table: 'orders' }
+    )).toBeUndefined()
 
-    const allowedTab = makeOutputCommands({})
-    expect(allowedTab.cmds.canRun('bigquery.saveResultsToTable')).toBe(true)
+    const src = { project: 'my-proj', dataset: 'sales_us', table: 'odd`table\\name' }
+    const dst = { project: 'my-proj', dataset: 'sales_us', table: 'restored`tbl' }
+    const ts = '2026-12-14T11:00:00.000Z'
 
-    // L-5: explorerContribution enables BigQuery time-travel commands without requiring `queries`
+    const selectSql = buildTimeTravelQuerySql(src, ts)
+    expect(selectSql).toContain('LIMIT does not reduce bytes billed')
+    expect(selectSql).toContain('FROM `my-proj`.`sales_us`.`odd\\`table\\\\name`')
+    expect(selectSql).toContain("FOR SYSTEM_TIME AS OF TIMESTAMP '2026-12-14T11:00:00.000Z'")
+
+    const cloneSql = buildTimeTravelCloneSql(src, dst, ts)
+    expect(cloneSql).toContain('CREATE TABLE `my-proj`.`sales_us`.`restored\\`tbl`')
+    expect(cloneSql).toContain('CLONE `my-proj`.`sales_us`.`odd\\`table\\\\name`')
+    expect(() => buildTimeTravelQuerySql(src, "2026-12-14T11:00:00.000Z'; DROP TABLE x;--")).toThrow(RangeError)
+    expect(() => buildTimeTravelCloneSql(src, dst, '2026-12-14T11:00:00.000Z\n--')).toThrow(RangeError)
+  })
+
+  it('refreshes current clock dynamically when the dialog stays open for 20 minutes (Should Fix 6)', async () => {
+    vi.useFakeTimers()
+    const openedAt = Date.UTC(2026, 11, 14, 12, 0, 0)
+    vi.setSystemTime(openedAt)
+
+    const onOpenSql = vi.fn()
+    const onClose = vi.fn()
+    await mount(
+      createElement(TimeTravelDialogContent, {
+        request: { connectionId: '00000000-0000-4000-8000-000000000001', project: 'varia-alpha', dataset: 'sales', table: 'orders', initialMode: 'query', maxTimeTravelHours: 168 },
+        onOpenSql,
+        onClose
+      })
+    )
+    const dialog = document.body.querySelector('.bq-time-travel-dialog')!
+    const preset15 = [...dialog.querySelectorAll('button')].find(b => b.textContent === '15 min ago')!
+    await act(async () => { preset15.click() })
+
+    // Advance the clock by 20 minutes before clicking Open SQL in New Tab
+    vi.setSystemTime(openedAt + 20 * 60 * 1000)
+
+    const okBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Open SQL in New Tab')!
+    await act(async () => { okBtn.click() })
+    expect(onOpenSql).toHaveBeenCalledTimes(1)
+    // 12:20:00 - 15 min = 12:05:00Z (NOT stale 11:45:00Z!)
+    expect(onOpenSql.mock.calls[0][0]).toContain("FOR SYSTEM_TIME AS OF TIMESTAMP '2026-12-14T12:05:00.000Z'")
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('enables BigQuery time-travel commands in explorerContribution without requiring queries', async () => {
     const expCmds = new CommandService()
     const openTt = vi.fn()
     const tableNode = {
@@ -642,9 +858,275 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     await expCmds.execute('explorer.bigQueryTimeTravelClone', explorerArgs, 'menu')
     expect(openTt).toHaveBeenCalledWith({ connectionId: 'c1', project: 'proj', dataset: 'sales', table: 'orders', initialMode: 'clone' })
   })
+})
 
-  it('covers Round 2 regressions: derived remote profile & save-to-table, 0-stage child plan & toolbar scoping, SubDialog focus stability, and WindowedProfileView cap/disconnect copy', async () => {
-    // H-1: ColumnProfilePanel profiles the active derived remote view handle (resultId 25), not unfiltered base (resultId 10)
+describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
+  it('validates schema bounds (maxColumns 32, generation >= 1, approvedMaxBytesBilled) and routes cancellableRequests', () => {
+    const uuid = '00000000-0000-4000-8000-000000000001'
+    const reqId = '00000000-0000-4000-8000-000000000002'
+    expect(bigQueryWindowedProfileParamsSchema.safeParse({
+      connectionId: uuid, requestId: reqId, resultId: 1, generation: 1,
+      columns: Array.from({ length: 33 }, (_, i) => i), dryRun: true
+    }).success).toBe(false)
+    expect(bigQueryWindowedProfileParamsSchema.safeParse({
+      connectionId: uuid, requestId: reqId, resultId: 1, generation: 0, dryRun: true
+    }).success).toBe(false)
+    expect(bigQueryWindowedProfileParamsSchema.safeParse({
+      connectionId: uuid, requestId: reqId, resultId: 1, generation: 1, dryRun: false
+    }).success).toBe(false)
+    expect(bigQueryWindowedProfileParamsSchema.safeParse({
+      connectionId: uuid, requestId: reqId, resultId: 1, generation: 1, dryRun: false, approvedMaxBytesBilled: 10_485_760, timeoutSeconds: 60
+    }).success).toBe(true)
+
+    expect(computeApprovedMaxBytesBilled(0)).toBe(10 * 1024 * 1024)
+    expect(computeApprovedMaxBytesBilled(100_000_000)).toBe(105_000_000)
+
+    expect(cancellableRequests('bigquery.windowedProfile', {
+      explorer: 'e', scripting: 's', actions: 'a', ssis: 'ss', activity: 'ac', connections: 'c', bigQueryProfile: 'bqp'
+    })).toBe('bqp')
+
+    for (const complex of ['ARRAY<STRING>', 'STRUCT<a INT64>', 'JSON', 'GEOGRAPHY', 'RANGE', 'RANGE<DATE>', 'INTERVAL']) {
+      expect(isBigQueryComplexStatsType(complex)).toBe(true)
+    }
+    expect(isBigQueryComplexStatsType('INT64')).toBe(false)
+  })
+
+  it('runs dryRun estimate, executes with pinned approvedMaxBytesBilled, records Today\'s Spend, and re-estimates on Re-run', async () => {
+    const spend = new BigQuerySpendService({ enableTimers: false })
+    const bigQueryWindowedProfile = vi.fn(async (params: { dryRun: boolean; approvedMaxBytesBilled?: number }) => ({
+      ok: true as const,
+      value: params.dryRun
+        ? {
+            dryRun: true,
+            bytesProcessed: 20_000_000,
+            totalRows: 5000,
+            profiledColumns: 2,
+            skippedColumns: 0,
+            skippedStatsColumns: ['payload_json']
+          }
+        : {
+            dryRun: false,
+            jobId: 'varia_prof_1',
+            location: 'US',
+            bytesProcessed: 20_000_000,
+            bytesBilled: 20_971_520,
+            totalRows: 5000,
+            profiledColumns: 2,
+            skippedColumns: 0,
+            skippedStatsColumns: ['payload_json'],
+            columns: [
+              { column: 0, name: 'order_id', type: 'INT64', nullCount: 0, nonNullCount: 5000, distinctApprox: 4990, min: '1', max: '5000' },
+              { column: 1, name: 'payload_json', type: 'JSON', nullCount: 25, nonNullCount: 4975, statsSkippedReason: 'Complex type (JSON): null count only' }
+            ]
+          }
+    }))
+
+    const { host } = await mount(
+      createElement(WindowedProfileView, {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        project: 'varia-alpha',
+        resultId: 1,
+        generation: 1,
+        columns: [0, 1],
+        totalRows: 5000,
+        keptRows: 100,
+        timeoutSeconds: 45,
+        prices: true,
+        dryRunDebounceMs: 0,
+        onPickColumn: vi.fn(),
+        api: { bigQueryWindowedProfile }
+      }),
+      { bigQuerySpend: spend }
+    )
+    await flush()
+
+    expect(bigQueryWindowedProfile).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true }))
+    expect(host.textContent).toContain('Profiles all 5,000 destination rows (grid displays 100)')
+    expect(host.textContent).toContain('payload_json')
+
+    const runBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    await act(async () => { runBtn.click() })
+    await flush()
+
+    expect(bigQueryWindowedProfile).toHaveBeenCalledWith(expect.objectContaining({
+      dryRun: false,
+      approvedMaxBytesBilled: computeApprovedMaxBytesBilled(20_000_000),
+      timeoutSeconds: 45
+    }))
+    expect(host.textContent).toContain('order_id')
+    expect(host.textContent).toContain('Complex type (JSON): null count only')
+    // Today's Spend incremented by billed profile job!
+    expect(spend.getSnapshot().totalBytesBilled).toBe(20_971_520)
+    expect(spend.getSnapshot().jobCount).toBe(1)
+
+    // Roving tab stop & arrow-key navigation on profile cards (Nit 8)
+    const cards = [...host.querySelectorAll<HTMLElement>('.profile-card')]
+    expect(cards.map(c => c.tabIndex)).toEqual([0, -1])
+    await act(async () => {
+      cards[0].focus()
+      cards[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    })
+    expect(cards.map(c => c.tabIndex)).toEqual([-1, 0])
+
+    // Re-run re-estimates first (dryRun: true) instead of running billed query unconfirmed (Should Fix 2)
+    const rerunBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Re-run')!
+    await act(async () => { rerunBtn.click() })
+    await flush()
+    expect(bigQueryWindowedProfile.mock.calls.filter(c => c[0].dryRun === false)).toHaveLength(1)
+    expect(bigQueryWindowedProfile.mock.calls.filter(c => c[0].dryRun === true)).toHaveLength(2)
+    spend.dispose()
+  })
+
+  it('sends cancelBigQueryWindowedProfile on unmount mid-run and keeps Run disabled until the prior run settles', async () => {
+    let resolveBilled!: (v: unknown) => void
+    const cancelSpy = vi.fn<(requestIds: readonly string[]) => Promise<{ ok: true; value: { cancelled: number } }>>(async () => ({ ok: true as const, value: { cancelled: 1 } }))
+    const api = {
+      bigQueryWindowedProfile: vi.fn((params: { dryRun: boolean }) => {
+        if (params.dryRun) {
+          return Promise.resolve({
+            ok: true as const,
+            value: { dryRun: true, bytesProcessed: 1024, totalRows: 100, profiledColumns: 1, skippedColumns: 0, skippedStatsColumns: [] }
+          })
+        }
+        return new Promise(resolve => { resolveBilled = resolve }) as never
+      }),
+      cancelBigQueryWindowedProfile: cancelSpy
+    }
+
+    const first = await mount(createElement(WindowedProfileView, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      resultId: 7, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(), api
+    }))
+    await flush()
+    const runBtn = [...first.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement
+    await act(async () => { runBtn.click() })
+    const stopBtn = [...first.host.querySelectorAll('button')].find(b => b.textContent === 'Stop') as HTMLButtonElement
+    expect(stopBtn).toBeTruthy()
+    expect(runBtn.disabled).toBe(true)
+
+    // Unmount mid-run -> cancels the in-flight requestId
+    cleanups.pop()!()
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(cancelSpy.mock.calls[0][0]).toHaveLength(1)
+
+    // Remounting while prior billed run has NOT settled yet keeps Run disabled!
+    const second = await mount(createElement(WindowedProfileView, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      resultId: 7, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(), api
+    }))
+    await flush()
+    const runBtn2 = [...second.host.querySelectorAll('button')].find(b => b.textContent?.includes('Push-Down Profile')) as HTMLButtonElement
+    expect(runBtn2.disabled).toBe(true)
+
+    // Once prior run settles (cancelled error), Run becomes enabled again
+    resolveBilled({ ok: false, error: 'The operation was cancelled.' })
+    await flush()
+    expect(runBtn2.disabled).toBe(false)
+  })
+
+  it('preserves paid profile cards across hide/re-show and narrowing column selections without running a second billed query', async () => {
+    const profileRpc = vi.fn(async (params: { dryRun: boolean; columns?: number[] }) => ({
+      ok: true as const,
+      value: params.dryRun
+        ? { dryRun: true, bytesProcessed: 4096, totalRows: 100, profiledColumns: params.columns?.length ?? 3, skippedColumns: 0, skippedStatsColumns: [] }
+        : {
+            dryRun: false, jobId: 'prof_cached_1', location: 'US', bytesProcessed: 4096, bytesBilled: 10_485_760,
+            totalRows: 100, profiledColumns: 3, skippedColumns: 0, skippedStatsColumns: [],
+            columns: [
+              { column: 0, name: 'id', type: 'INT64', nullCount: 0, nonNullCount: 100, distinctApprox: 100, min: '1', max: '100' },
+              { column: 1, name: 'region', type: 'STRING', nullCount: 1, nonNullCount: 99, distinctApprox: 4, min: 'APAC', max: 'US' },
+              { column: 2, name: 'amount', type: 'NUMERIC', nullCount: 0, nonNullCount: 100, distinctApprox: 80, min: '10', max: '999' }
+            ]
+          }
+    }))
+
+    const mounted = await mount(createElement(WindowedProfileView, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      resultId: 9, generation: 2, columns: [0, 1, 2], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+      api: { bigQueryWindowedProfile: profileRpc }
+    }))
+    await flush()
+    const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    await act(async () => { runBtn.click() })
+    await flush()
+    expect(mounted.host.textContent).toContain('region')
+    expect(mounted.host.textContent).toContain('amount')
+    expect(profileRpc).toHaveBeenCalledTimes(2)
+
+    // Narrow selection (Selected Columns Only / clicking a card -> [1]) filters client-side with ZERO new RPC calls
+    await act(async () => {
+      mounted.root.render(createElement(WorkbenchProvider, {
+        workbench: mounted.wb,
+        children: createElement(WindowedProfileView, {
+          connectionId: '00000000-0000-4000-8000-000000000001',
+          resultId: 9, generation: 2, columns: [1], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+          api: { bigQueryWindowedProfile: profileRpc }
+        })
+      }))
+    })
+    await flush()
+    expect(mounted.host.textContent).toContain('region')
+    expect(mounted.host.textContent).not.toContain('amount')
+    expect(profileRpc).toHaveBeenCalledTimes(2)
+
+    // Hide (unmount) and re-show (remount) -> cards persist, ZERO new dryRun or billed calls!
+    cleanups.pop()!()
+    const remounted = await mount(createElement(WindowedProfileView, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      resultId: 9, generation: 2, columns: [0, 1, 2], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+      api: { bigQueryWindowedProfile: profileRpc }
+    }))
+    await flush()
+    expect(remounted.host.textContent).toContain('id')
+    expect(remounted.host.textContent).toContain('region')
+    expect(remounted.host.textContent).toContain('amount')
+    expect(profileRpc).toHaveBeenCalledTimes(2)
+  })
+
+  it('debounces 20 rapid column selection moves into at most 1 in-flight dry run (Should Fix 7 / Perf 3)', async () => {
+    vi.useFakeTimers()
+    let inFlight = 0
+    let peakInFlight = 0
+    const profileRpc = vi.fn(async (params: { columns?: number[] }) => {
+      inFlight++
+      peakInFlight = Math.max(peakInFlight, inFlight)
+      return {
+        ok: true as const,
+        value: { dryRun: true, bytesProcessed: 1024, totalRows: 50, profiledColumns: params.columns?.length ?? 1, skippedColumns: 0, skippedStatsColumns: [] }
+      }
+    })
+    const cancelSpy = vi.fn<(requestIds: readonly string[]) => Promise<{ ok: true; value: { cancelled: number } }>>(async () => ({ ok: true as const, value: { cancelled: 1 } }))
+
+    const mounted = await mount(createElement(WindowedProfileView, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      resultId: 12, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 350, onPickColumn: vi.fn(),
+      api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
+    }))
+
+    // Rapidly move selection across 20 columns within 200 ms (< 350 ms debounce)
+    for (let i = 1; i <= 20; i++) {
+      await act(async () => {
+        vi.advanceTimersByTime(10)
+        mounted.root.render(createElement(WorkbenchProvider, {
+          workbench: mounted.wb,
+          children: createElement(WindowedProfileView, {
+            connectionId: '00000000-0000-4000-8000-000000000001',
+            resultId: 12, generation: 1, columns: [i], prices: false, dryRunDebounceMs: 350, onPickColumn: vi.fn(),
+            api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
+          })
+        }))
+      })
+    }
+    expect(profileRpc).toHaveBeenCalledTimes(0)
+
+    await act(async () => { vi.advanceTimersByTime(360) })
+    expect(profileRpc).toHaveBeenCalledTimes(1)
+    expect(peakInFlight).toBeLessThanOrEqual(1)
+    expect(profileRpc).toHaveBeenCalledWith(expect.objectContaining({ columns: [20], dryRun: true }))
+  })
+
+  it('resolves active derived view handle and multi-target connectionId inside ColumnProfilePanel (Should Fix 3)', async () => {
+    vi.useFakeTimers()
     const profileRpc = vi.fn(async () => ({
       ok: true as const,
       value: { dryRun: true, bytesProcessed: 4096, totalRows: 50, profiledColumns: 1, skippedColumns: 0, skippedStatsColumns: [] }
@@ -652,22 +1134,13 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     const prevVaria = (window as unknown as { varia?: unknown }).varia
     ;(window as unknown as { varia: unknown }).varia = { bigQueryWindowedProfile: profileRpc }
     try {
-      const baseSnap = { state: 'complete', residence: 'remote', rowsAvailable: 1000, revision: 1 }
-      const derivedSnap = { state: 'complete', residence: 'remote', rowsAvailable: 50, revision: 1 }
-      const baseHandle = {
-        key: { resultId: 10, generation: 2 },
-        subscribe: () => () => {},
-        getSnapshot: () => baseSnap
-      }
+      const baseSnap = { state: 'complete', residence: 'remote', rowsAvailable: 1000, rowsTotal: 5000, revision: 1 }
+      const derivedSnap = { state: 'complete', residence: 'remote', rowsAvailable: 50, rowsTotal: 500, revision: 1 }
+      const baseHandle = { key: { resultId: 10, generation: 2 }, subscribe: () => () => {}, getSnapshot: () => baseSnap }
       const derivedView = {
         key: { resultId: 25, generation: 2 },
-        viewId: 1,
-        base: baseHandle,
-        filters: [{ column: 0, op: 'in', nulls: false, rows: [1] }],
-        complete: true,
-        baseRows: 1000,
-        subscribe: () => () => {},
-        getSnapshot: () => derivedSnap
+        viewId: 1, base: baseHandle, filters: [{ column: 0, op: 'in', nulls: false, rows: [1] }], complete: true, baseRows: 1000,
+        subscribe: () => () => {}, getSnapshot: () => derivedSnap
       }
       const entry = {
         key: 'r1', ordinal: 1, number: 1,
@@ -681,11 +1154,13 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
           'queryResults.grid.columnProfilePosition': 'right',
           'queryResults.grid.columnProfileWidth': 300,
           'queryResults.grid.columnProfileSelectedOnly': false,
-          'queryExecution.bigQuery.showCost': 'both'
+          'queryExecution.bigQuery.showCost': 'both',
+          'queryExecution.executionTimeout': 120
         }
       }
       const compareSnap = { info: new Map() }
       const docRef = { id: 't1', connectionId: '00000000-0000-4000-8000-000000000001' }
+      const multiConnId = '00000000-0000-4000-8000-000000000099'
       const emptyStore = { subscribe: () => () => {}, getSnapshot: () => 0 }
       await mount(
         createElement(ColumnProfilePanel, { tabId: 't1', tab: tab as never, shown: 'r1', paneVisible: true }),
@@ -698,177 +1173,34 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
             focusedEntry: () => entry,
             gridState: () => undefined,
             sortOf: () => ({ view: derivedView }),
+            connectionForResult: (_tab: string, id: number) => id === 25 ? multiConnId : undefined,
             selection: () => undefined,
             columnLayout: () => undefined,
             selectColumn: vi.fn(),
             currentEntry: () => entry
           } as never,
           commands: { execute: vi.fn() } as never,
-          settings: {
-            subscribe: () => () => {},
-            getSnapshot: () => settingsSnap,
-            choose: vi.fn(async () => {})
-          } as never,
+          settings: { subscribe: () => () => {}, getSnapshot: () => settingsSnap, choose: vi.fn(async () => {}) } as never,
           profilePeek: { subscribe: () => () => {}, getSnapshot: () => undefined, pointer: vi.fn(), leave: vi.fn() } as never,
           menuTargets: { register: () => () => {} } as never,
           gestures: { subscribe: () => () => {}, getSnapshot: () => 0, phrase: () => 'off', matches: () => false } as never,
           compare: { subscribe: () => () => {}, getSnapshot: () => compareSnap } as never,
-          documents: {
-            subscribe: () => () => {},
-            get: (id: string) => id === 't1' ? docRef : undefined
-          } as never
+          documents: { subscribe: () => () => {}, get: (id: string) => id === 't1' ? docRef : undefined } as never
         }
       )
-      await flush()
-      expect(profileRpc).toHaveBeenCalledWith(expect.objectContaining({ resultId: 25, generation: 2, dryRun: true }))
+      await act(async () => { vi.advanceTimersByTime(400) })
+      expect(profileRpc).toHaveBeenCalledWith(expect.objectContaining({
+        connectionId: multiConnId,
+        resultId: 25,
+        generation: 2,
+        dryRun: true
+      }))
     } finally {
       ;(window as unknown as { varia?: unknown }).varia = prevVaria
     }
+  })
 
-    // H-2: outputContribution copies derived remote view and refuses 0-result DDL, bare tabs, filtered in-memory views, and in-memory SCRIPT jobs
-    const makeSaveCmd = (opts: {
-      bare?: boolean
-      emptySets?: boolean
-      residence?: 'remote' | 'memory'
-      drawnResidence?: 'remote' | 'memory'
-      statementType?: string
-    }) => {
-      const cmds = new CommandService()
-      const openSpy = vi.fn()
-      const baseHandle = {
-        key: { resultId: 10, generation: 3 },
-        getSnapshot: () => ({ state: 'complete', residence: opts.residence ?? 'memory' })
-      }
-      const derivedHandle = opts.drawnResidence
-        ? { key: { resultId: 42, generation: 3 }, getSnapshot: () => ({ state: 'complete', residence: opts.drawnResidence }) }
-        : undefined
-      const entry = {
-        key: 'e1', ordinal: 1,
-        descriptor: { resultId: 10, generation: 3, kind: 'rows', columns: [] },
-        handle: baseHandle
-      }
-      const doc = { id: 't1', kind: 'sql', name: 'Q1.sql', connectionId: 'c1', database: 'sales', readOnlyLock: false }
-      const tab = {
-        queryId: 'q1',
-        bare: opts.bare ?? false,
-        status: 'completed',
-        sets: opts.emptySets ? [] : [entry],
-        summary: { job: { jobId: 'j1', location: 'US', statementType: opts.statementType ?? 'SELECT' } }
-      }
-      outputContribution({
-        commands: cmds,
-        documents: { get: (id: string) => id === 't1' ? doc : undefined, getSnapshot: () => ({ activeId: 't1' }) } as never,
-        connections: {
-          isLiveBigQuery: () => true,
-          get: () => ({ id: 'c1', server: 'proj', options: { provider: 'bigquery', project: 'proj', readOnly: false } })
-        } as never,
-        results: {
-          getSnapshot: () => ({ t1: tab }),
-          focusedEntry: () => opts.emptySets ? undefined : entry,
-          drawnViewOf: () => derivedHandle,
-          context: { getSnapshot: () => ({}) }
-        } as never,
-        output: {} as never, queries: {} as never, settings: { get: () => ({}) } as never,
-        resultsSearch: {} as never, menuTargets: {} as never,
-        bigQuerySaveTable: { open: openSpy } as never
-      } as never, { writeClipboardText: vi.fn() } as never)
-      return { cmds, openSpy }
-    }
-
-    // Filtered remote view copies the derived remote view (resultId 42)
-    const derivedRemote = makeSaveCmd({ residence: 'remote', drawnResidence: 'remote' })
-    expect(derivedRemote.cmds.canRun('bigquery.saveResultsToTable')).toBe(true)
-    const runArgs = { state: { activeWorkspace: 'sql' as const, documentProvider: 'bigquery' as const, backendReady: true, hasResults: true } }
-    await derivedRemote.cmds.execute('bigquery.saveResultsToTable', runArgs, 'toolbar')
-    expect(derivedRemote.openSpy).toHaveBeenCalledWith(expect.objectContaining({ resultId: 42, generation: 3 }))
-
-    // 0-result DDL/DML, bare tab, filtered in-memory view, and in-memory SCRIPT must all be refused
-    expect(makeSaveCmd({ emptySets: true }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
-    expect(makeSaveCmd({ bare: true }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
-    expect(makeSaveCmd({ residence: 'memory', drawnResidence: 'memory' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
-    expect(makeSaveCmd({ residence: 'memory', statementType: 'SCRIPT' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
-    expect(makeSaveCmd({ residence: 'memory', statementType: 'SELECT' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(true)
-
-    // M-1 & M-2: 0-stage child job shows empty state (not script chooser) while keeping toolbar select;
-    // toolbar metrics clear while switching to another child and zoom buttons are disabled when !showCanvas
-    let resolveChild3!: (v: unknown) => void
-    const scriptRootPlan: BigQueryJobPlan = {
-      jobId: 'script_root', project: 'varia-alpha', location: 'US', state: 'done', statementType: 'SCRIPT', numChildJobs: 3,
-      stages: [], timeline: [],
-      childJobs: [
-        { jobId: 'child_1', location: 'US', state: 'done', statement: 'DECLARE', sql: 'DECLARE x INT64 DEFAULT 1' },
-        { jobId: 'child_2', location: 'US', state: 'done', statement: 'SELECT', slotMs: 22_700, sql: 'SELECT * FROM sales.orders' },
-        { jobId: 'child_3', location: 'US', state: 'done', statement: 'SELECT', slotMs: 9_000, sql: 'SELECT * FROM sales.customers' }
-      ]
-    }
-    const planApi = vi.fn((params: { jobId: string }) => {
-      if (params.jobId === 'child_1') {
-        return Promise.resolve({
-          ok: true as const,
-          value: { jobId: 'child_1', project: 'varia-alpha', location: 'US', state: 'done' as const, statementType: 'DECLARE', stages: [], timeline: [] }
-        })
-      }
-      if (params.jobId === 'child_2') {
-        return Promise.resolve({ ok: true as const, value: { ...samplePlan, jobId: 'child_2' } })
-      }
-      if (params.jobId === 'child_3') {
-        return new Promise(resolve => { resolveChild3 = resolve }) as never
-      }
-      return Promise.resolve({ ok: true as const, value: scriptRootPlan })
-    })
-    const { host: planHost } = await mount(
-      createElement(BigQueryPlanViewer, { connectionId: '00000000-0000-4000-8000-000000000001', jobId: 'script_root', location: 'US', api: { bigQueryJobPlan: planApi } })
-    )
-    await flush()
-    // Pick child_1 (0 stages) -> shows empty state, NOT script chooser, while toolbar <select> remains visible
-    const child1Btn = [...planHost.querySelectorAll('button')].find(b => b.textContent?.includes('DECLARE x'))!
-    await act(async () => { child1Btn.click() })
-    await flush()
-    expect(planHost.textContent).toContain('No query execution stages available')
-    expect(planHost.textContent).not.toContain('Multi-statement script (3 child jobs)')
-    const picker = planHost.querySelector<HTMLSelectElement>('select[aria-label="Select script child statement"]')!
-    expect(picker).toBeTruthy()
-    // Zoom buttons disabled when !showCanvas
-    const zoomInBtn = planHost.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!
-    expect(zoomInBtn.disabled).toBe(true)
-
-    // Switch to child_2 (has slot time 22.7 s), then switch to pending child_3 -> stale child_2 metrics cleared immediately!
-    await act(async () => { setInputValue(picker, 'child_2') })
-    await flush()
-    expect(planHost.textContent).toContain('22.7 s')
-    await act(async () => { setInputValue(picker, 'child_3') })
-    expect(planHost.textContent).not.toContain('22.7 s')
-    expect(zoomInBtn.disabled).toBe(true)
-    resolveChild3({ ok: false, error: 'Not found' })
-    await flush()
-    expect(planHost.textContent).not.toContain('22.7 s')
-    expect(zoomInBtn.disabled).toBe(true)
-
-    // M-3: Toggling Write mode to WRITE_TRUNCATE and back must NOT yank focus out of the <select>
-    await mount(createElement(SaveToTableDialogContent, {
-      request: {
-        connectionId: '00000000-0000-4000-8000-000000000001',
-        defaultProject: 'varia-alpha',
-        defaultDataset: 'analytics',
-        sourceLabel: 'Q1 — Result 1',
-        jobId: 'job_1',
-        location: 'US'
-      },
-      onClose: vi.fn(),
-      api: { bigQueryCopyToTable: vi.fn() }
-    }))
-    await flush()
-    const focusDialog = document.body.querySelector('.bq-save-table-dialog')!
-    const writeModeSelect = focusDialog.querySelector<HTMLSelectElement>('select')!
-    await act(async () => { writeModeSelect.focus() })
-    expect(document.activeElement).toBe(writeModeSelect)
-    await act(async () => { setInputValue(writeModeSelect, 'WRITE_TRUNCATE') })
-    expect(document.activeElement).toBe(writeModeSelect)
-    await act(async () => { setInputValue(writeModeSelect, 'WRITE_EMPTY') })
-    expect(document.activeElement).toBe(writeModeSelect)
-
-    // L-1: WindowedProfileView "beyond cap" copy uses omittedPastCap (columns.length - 32), not backend skippedColumns,
-    // and disables Re-run + shows reconnect hint when disconnected
+  it('uses omittedPastCap copy and disables Re-run when disconnected', async () => {
     const { host: capHost } = await mount(createElement(WindowedProfileView, {
       connectionId: '00000000-0000-4000-8000-000000000001',
       resultId: 1, generation: 1, columns: [0, 1], prices: false, onPickColumn: vi.fn(),
@@ -885,5 +1217,40 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     expect(overCapHost.textContent).toContain('Reconnect this tab to BigQuery')
     const rerunBtn = [...overCapHost.querySelectorAll('button')].find(b => b.textContent === 'Re-run') as HTMLButtonElement
     expect(rerunBtn.disabled).toBe(true)
+  })
+})
+
+describe('Main-side ownership invariant for (resultId, generation) schemas (Should Fix 10)', () => {
+  function objectKeysOf(schema: unknown): string[] {
+    if (!schema || typeof schema !== 'object') return []
+    const s = schema as { shape?: Record<string, unknown>; _def?: { innerType?: unknown; schema?: unknown; options?: unknown[] }; def?: { innerType?: unknown; schema?: unknown; options?: unknown[] } }
+    if (s.shape && typeof s.shape === 'object') return Object.keys(s.shape)
+    const def = s.def ?? s._def
+    if (def?.innerType) return objectKeysOf(def.innerType)
+    if (def?.schema) return objectKeysOf(def.schema)
+    if (Array.isArray(def?.options)) return [...new Set(def.options.flatMap(objectKeysOf))]
+    return []
+  }
+
+  it('ownership-checks EVERY IPC request schema carrying both resultId and generation', () => {
+    const sample = { resultId: 7, generation: 2 }
+    // Methods handled by remoteResultIds (results.remoteQuery / bigquery.dryRun), baselineRequestFor, or ownedBigQueryResultFor
+    const coveredByRemote = new Set(['results.remoteQuery', 'bigquery.dryRun'])
+    const carryingBoth: string[] = []
+    for (const [method, schema] of Object.entries(requestSchemas)) {
+      const keys = objectKeysOf(schema)
+      if (keys.includes('resultId') && keys.includes('generation')) {
+        carryingBoth.push(method)
+        const checked = coveredByRemote.has(method)
+          || baselineRequestFor(method, sample) !== undefined
+          || ownedBigQueryResultFor(method, sample) !== undefined
+        expect(checked, `${method} carries resultId + generation and must be ownership-checked in main`).toBe(true)
+      }
+    }
+    expect(carryingBoth).toContain('bigquery.windowedProfile')
+    expect(carryingBoth).toContain('bigquery.copyToTable')
+    expect(ownedBigQueryResultFor('bigquery.windowedProfile', sample)).toEqual({ generation: 2, resultId: 7 })
+    expect(ownedBigQueryResultFor('bigquery.copyToTable', sample)).toEqual({ generation: 2, resultId: 7 })
+    expect(ownedBigQueryResultFor('bigquery.copyToTable', { jobId: 'j1' })).toBeUndefined()
   })
 })

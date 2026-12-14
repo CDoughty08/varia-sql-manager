@@ -3,22 +3,28 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Google.Apis.Bigquery.v2.Data;
 using Varia.Backend.BigQuery;
+using Varia.Backend.Protocol;
 
 namespace Varia.Backend.Tests;
 
 /// <summary>
 /// Offline checks for bigquery.copyToTable (zero-requery Save Results to BigQuery Table) and bigquery.windowedProfile
-/// (opt-in push-down column profiling on windowed BigQuery results).
+/// (opt-in push-down column profiling on windowed BigQuery results), including SqlService.DispatchAsync integration.
 /// </summary>
 internal static class BigQueryCopyChecks
 {
     const string Base = "http://localhost:9050/bigquery/v2/projects/varia-emulator";
+    static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    };
 
     public static async Task RunAsync(Action<bool, string> check)
     {
         await CopyGuardsAndWirePayloadAsync(check);
         WindowedProfileSqlChecks(check);
         await WindowedProfileRpcFlowAsync(check);
+        await DispatchIntegrationChecksAsync(check);
     }
 
     static async Task CopyGuardsAndWirePayloadAsync(Action<bool, string> check)
@@ -26,6 +32,7 @@ internal static class BigQueryCopyChecks
         var fake = new BigQueryFake();
         var insertBodies = new ConcurrentQueue<JsonNode>();
         var copyPolls = 0;
+        var seenPollUrls = new ConcurrentQueue<string>();
 
         // Source jobs: normal SELECT with anonymous temp table, SCRIPT with no destination, expired temp table job
         fake.On("GET", Base + "/jobs/job_ok", _ => new(200, """
@@ -98,20 +105,21 @@ internal static class BigQueryCopyChecks
             "{\"tableReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"_anon123\",\"tableId\":\"anon_res_1\"},\"location\":\"US\",\"numRows\":\"4200\",\"numBytes\":\"524288\",\"expirationTime\":\"" + futureExpiry + "\"}"));
         fake.On("GET", Base + "/datasets/_anon123/tables/expired_tbl", _ => BigQueryFake.Fixture("error-not-found", 404));
 
-        // Destination datasets: US (matches), EU (mismatches), denied_ds (permission error at copy time)
-        fake.On("GET", Base + "/datasets/analytics_us", _ => new(200, "{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"analytics_us\"},\"location\":\"US\"}"));
-        fake.On("GET", Base + "/datasets/analytics_eu", _ => new(200, "{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"analytics_eu\"},\"location\":\"EU\"}"));
-        fake.On("GET", Base + "/datasets/denied_ds", _ => new(200, "{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"denied_ds\"},\"location\":\"US\"}"));
-        fake.On("GET", Base + "/datasets/vpc_ds", _ => new(200, "{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"vpc_ds\"},\"location\":\"US\"}"));
-        fake.On("GET", Base + "/datasets/cancel_ds", _ => new(200, "{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"cancel_ds\"},\"location\":\"US\"}"));
+        // Destination datasets: US (matches), EU (mismatches), denied_ds, vpc_ds, cancel_ds, slow_ds, flaky_ds
+        foreach (var (ds, loc) in new[] { ("analytics_us", "US"), ("analytics_eu", "EU"), ("denied_ds", "US"), ("vpc_ds", "US"), ("cancel_ds", "US"), ("slow_ds", "US"), ("flaky_ds", "US") })
+            fake.On("GET", Base + $"/datasets/{ds}", _ => new(200, $"{{\"datasetReference\":{{\"projectId\":\"varia-emulator\",\"datasetId\":\"{ds}\"}},\"location\":\"{loc}\"}}"));
 
+        var cancelUrls = new ConcurrentQueue<string>();
         var cancelSignal = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         fake.On("POST", Base + "/jobs/[^/]+/cancel", req =>
         {
+            cancelUrls.Enqueue(req.Url);
             cancelSignal.TrySetResult(req.Url);
             return new(200, "{\"kind\":\"bigquery#jobCancelResponse\"}");
         });
 
+        string? lastFlakyJobId = null;
+        string? lastSlowJobId = null;
         // Copy job insert + poll
         fake.On("POST", Base + "/jobs", req =>
         {
@@ -119,6 +127,12 @@ internal static class BigQueryCopyChecks
             insertBodies.Enqueue(body);
             var jobId = body["jobReference"]?["jobId"]?.GetValue<string>() ?? "copy_1";
             var destDs = body["configuration"]?["copy"]?["destinationTable"]?["datasetId"]?.GetValue<string>();
+            if (destDs == "flaky_ds")
+            {
+                lastFlakyJobId = jobId;
+                return new(500, "{\"error\":{\"code\":500,\"message\":\"Backend Error\",\"errors\":[{\"reason\":\"backendError\",\"message\":\"Backend Error\"}]}}");
+            }
+            if (destDs == "slow_ds") lastSlowJobId = jobId;
             if (destDs == "denied_ds")
             {
                 return new(200, new JsonObject
@@ -158,23 +172,29 @@ internal static class BigQueryCopyChecks
             }.ToJsonString());
         });
 
-        var holdCancelJob = false;
+        var holdRunning = false;
         var cancelPollStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         fake.On("GET", Base + "/jobs/varia_[^/]+", req =>
         {
+            var pathOnly = req.Url.Split('?')[0];
+            var id = pathOnly[(pathOnly.LastIndexOf('/') + 1)..];
+            if (id == lastFlakyJobId)
+                return new(403, "{\"error\":{\"code\":403,\"message\":\"Lookup denied\",\"errors\":[{\"reason\":\"accessDenied\",\"message\":\"Lookup denied\"}]}}");
             copyPolls++;
-            if (holdCancelJob) cancelPollStarted.TrySetResult(true);
-            var id = req.Url[(req.Url.LastIndexOf('/') + 1)..];
+            seenPollUrls.Enqueue(req.Uri.Query);
+            if (holdRunning) cancelPollStarted.TrySetResult(true);
             return new(200, new JsonObject
             {
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = id, ["location"] = "US" },
-                ["status"] = new JsonObject { ["state"] = holdCancelJob ? "RUNNING" : "DONE" }
+                ["status"] = new JsonObject { ["state"] = holdRunning || id == lastSlowJobId ? "RUNNING" : "DONE" }
             }.ToJsonString());
         });
 
         using var service = new BigQueryService(new(new Uri("http://localhost:9050/"), fake.Factory, new SubjectTokens([])))
         {
-            CopyPollDelay = TimeSpan.FromMilliseconds(5)
+            CopyPollDelay = TimeSpan.FromMilliseconds(5),
+            CopyPollMaxDelay = TimeSpan.FromMilliseconds(20),
+            RetryDelay = TimeSpan.FromMilliseconds(1)
         };
         var connInfo = await service.ConnectAsync(new("bigquery", "varia-emulator", "gcloud", Location: "US", Credential: new("anonymous")), CancellationToken.None);
         var conn = service.Find(connInfo.Id)!;
@@ -206,7 +226,7 @@ internal static class BigQueryCopyChecks
         catch (RequestException ex) when (ex.Code == "INVALID_PARAMS" && ex.Message.Contains("SCRIPT", StringComparison.OrdinalIgnoreCase)) { scriptRejected = true; }
         check(scriptRejected, "bigquery.copyToTable rejects SCRIPT jobs without a single destination table");
 
-        // 4. Successful WRITE_TRUNCATE copy job wire payload & poll completion
+        // 4. Successful WRITE_TRUNCATE copy job wire payload, poll fields mask, & completion
         var copied = await service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "analytics_us", "saved_orders"), "WRITE_TRUNCATE", JobId: "job_ok", Location: "US"), CancellationToken.None);
         var hasBody = insertBodies.TryDequeue(out var wireBody);
         var copyCfg = wireBody?["configuration"]?["copy"];
@@ -219,8 +239,9 @@ internal static class BigQueryCopyChecks
             && copyCfg?["createDisposition"]?.GetValue<string>() == "CREATE_IF_NEEDED"
             && wireBody?["configuration"]?["labels"]?["varia_client"]?.GetValue<string>() == "varia",
             "bigquery.copyToTable sends exact configuration.copy WRITE_TRUNCATE wire payload with varia_client label");
-        check(copied.RowsCopied == 4200 && copied.BytesCopied == 524288 && copied.WriteDisposition == "WRITE_TRUNCATE" && copyPolls >= 1,
-            "bigquery.copyToTable polls until DONE and returns copied rows/bytes metadata");
+        check(copied.RowsCopied == 4200 && copied.BytesCopied == 524288 && copied.WriteDisposition == "WRITE_TRUNCATE"
+            && copyPolls >= 1 && seenPollUrls.Any(u => u.Contains("fields=status%2CjobReference", StringComparison.OrdinalIgnoreCase) || u.Contains("fields=status,jobReference", StringComparison.OrdinalIgnoreCase)),
+            "bigquery.copyToTable polls with fields=status,jobReference until DONE and returns copied rows/bytes metadata");
 
         // 5. Permission error mapping (bigquery.tables.create / bigquery.tables.updateData)
         var denied = false;
@@ -236,20 +257,24 @@ internal static class BigQueryCopyChecks
         }
         check(denied, "bigquery.copyToTable maps BigQuery accessDenied errors to clear PERMISSION_DENIED naming bigquery.tables.create and bigquery.tables.updateData");
 
-        // 6. C-1: Read-Only connection blocks copyToTable with READ_ONLY_VIOLATION before any API call
+        // 6. Read-Only tab enforcement uses args.ReadOnly (not connection.Options.ReadOnly so unlocked tabs can save!)
         var roInfo = await service.ConnectAsync(new("bigquery", "varia-emulator", "gcloud", Location: "US", Credential: new("anonymous"), ReadOnly: true), CancellationToken.None);
         var roConn = service.Find(roInfo.Id)!;
         var callsBeforeRo = fake.Seen.Count;
         var roBlocked = false;
         try
         {
-            await service.CopyToTableAsync(roConn, null, "US", new(roInfo.Id, new("varia-emulator", "analytics_us", "blocked_ro"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"), CancellationToken.None);
+            await service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "analytics_us", "blocked_ro"), "WRITE_EMPTY", JobId: "job_ok", Location: "US", ReadOnly: true), CancellationToken.None);
         }
         catch (RequestException ex) when (ex.Code == "READ_ONLY_VIOLATION") { roBlocked = true; }
         check(roBlocked && fake.Seen.Count == callsBeforeRo,
-            "bigquery.copyToTable rejects Read-Only connections with READ_ONLY_VIOLATION before calling BigQuery");
+            "bigquery.copyToTable rejects ReadOnly=true tabs with READ_ONLY_VIOLATION before calling BigQuery");
 
-        // 7. M-2: Reject non-DONE, errored, and numChildJobs > 0 source jobs
+        var unlockedSaved = await service.CopyToTableAsync(roConn, null, "US", new(roInfo.Id, new("varia-emulator", "analytics_us", "unlocked_ok"), "WRITE_EMPTY", JobId: "job_ok", Location: "US", ReadOnly: false), CancellationToken.None);
+        check(unlockedSaved.Destination.Table == "unlocked_ok",
+            "bigquery.copyToTable allows an explicitly unlocked tab (ReadOnly=false) on a default-Read-Only connection");
+
+        // 7. Reject non-DONE, errored, and numChildJobs > 0 source jobs
         foreach (var (jid, label) in new[] { ("job_running", "RUNNING"), ("job_failed", "errored"), ("job_children", "numChildJobs > 0") })
         {
             var rejected = false;
@@ -261,7 +286,7 @@ internal static class BigQueryCopyChecks
             check(rejected, $"bigquery.copyToTable rejects {label} source job ({jid}) with INVALID_PARAMS");
         }
 
-        // 8. M-2: VPC Service Controls refusal must NOT add permission advice
+        // 8. VPC Service Controls refusal must NOT add permission advice
         var vpcPreserved = false;
         try
         {
@@ -275,8 +300,41 @@ internal static class BigQueryCopyChecks
         }
         check(vpcPreserved, "bigquery.copyToTable preserves VPC Service Controls refusal without adding permission advice");
 
-        // 9. H-2: Cancelling the copy token invokes jobs.cancel
-        holdCancelJob = true;
+        // 9. Must Fix 3a: Slow copy still RUNNING when poll budget expires -> TIMEOUT naming copyJobId and ZERO jobs.cancel!
+        service.CopyDeadlineMargin = TimeSpan.FromMilliseconds(10);
+        var cancelsBeforeSlow = cancelUrls.Count;
+        var slowTimedOutWithJobId = false;
+        try
+        {
+            await service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "slow_ds", "slow_tbl"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"),
+                CancellationToken.None, remaining: TimeSpan.FromMilliseconds(40), isDeadlineCancel: () => false);
+        }
+        catch (RequestException ex) when (ex.Code == "TIMEOUT"
+            && lastSlowJobId is not null
+            && ex.Message.Contains(lastSlowJobId, StringComparison.Ordinal)
+            && ex.Message.Contains("Job History", StringComparison.OrdinalIgnoreCase))
+        {
+            slowTimedOutWithJobId = true;
+        }
+        check(slowTimedOutWithJobId && cancelUrls.Count == cancelsBeforeSlow,
+            "bigquery.copyToTable returns TIMEOUT naming copyJobId when poll budget runs out and sends ZERO jobs.cancel");
+
+        // 10. Must Fix 3b: 5xx on insert (BigQueryJobMayExist) -> error message names copyJobId & warns to check Job History!
+        var ambiguousHasJobId = false;
+        try
+        {
+            await service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "flaky_ds", "flaky_tbl"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"), CancellationToken.None);
+        }
+        catch (RequestException ex) when (lastFlakyJobId is not null
+            && ex.Message.Contains(lastFlakyJobId, StringComparison.Ordinal)
+            && ex.Message.Contains("Job History", StringComparison.OrdinalIgnoreCase))
+        {
+            ambiguousHasJobId = true;
+        }
+        check(ambiguousHasJobId, "bigquery.copyToTable names copyJobId and warns to check Job History on ambiguous 5xx insert (BigQueryJobMayExist)");
+
+        // 11. Explicit user cancellation invokes jobs.cancel and throws OperationCanceledException
+        holdRunning = true;
         using var copyCts = new CancellationTokenSource();
         var copyTask = service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "cancel_ds", "cancelled_tbl"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"), copyCts.Token);
         var pollStarted = await Task.WhenAny(cancelPollStarted.Task, Task.Delay(5000)) == cancelPollStarted.Task;
@@ -288,7 +346,7 @@ internal static class BigQueryCopyChecks
         }
         catch (OperationCanceledException) { copyCancelled = true; }
         var cancelHit = await Task.WhenAny(cancelSignal.Task, Task.Delay(5000)) == cancelSignal.Task;
-        check(pollStarted && copyCancelled && cancelHit, "bigquery.copyToTable cancels the BigQuery copy job via jobs.cancel when its token is cancelled");
+        check(pollStarted && copyCancelled && cancelHit, "bigquery.copyToTable cancels the BigQuery copy job via jobs.cancel on explicit cancellation");
     }
 
     static void WindowedProfileSqlChecks(Action<bool, string> check)
@@ -350,13 +408,18 @@ internal static class BigQueryCopyChecks
     {
         var fake = new BigQueryFake();
         var executedJobs = 0;
+        var tablesGetCalls = 0;
         long? seenMaxBytesBilled = null;
         var failWithCostCap = false;
         var holdProfilePoll = false;
         var profileCancelSignal = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var futureExpiry = (DateTimeOffset.UtcNow.AddHours(6).ToUnixTimeMilliseconds()).ToString();
-        fake.On("GET", Base + "/datasets/_anon123/tables/prof_tbl", _ => new(200,
-            "{\"tableReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"_anon123\",\"tableId\":\"prof_tbl\"},\"location\":\"US\",\"expirationTime\":\"" + futureExpiry + "\"}"));
+        fake.On("GET", Base + "/datasets/_anon123/tables/prof_tbl", _ =>
+        {
+            tablesGetCalls++;
+            return new(200,
+                "{\"tableReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"_anon123\",\"tableId\":\"prof_tbl\"},\"location\":\"US\",\"expirationTime\":\"" + futureExpiry + "\"}");
+        });
 
         fake.On("POST", Base + "/jobs/[^/]+/cancel", req =>
         {
@@ -398,7 +461,7 @@ internal static class BigQueryCopyChecks
                 ["statistics"] = new JsonObject
                 {
                     ["totalBytesProcessed"] = "2097152",
-                    ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "2097152", ["totalBytesBilled"] = "10485760" }
+                    ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "2097152", ["totalBytesBilled"] = "10485760", ["cacheHit"] = false }
                 }
             }.ToJsonString());
         });
@@ -420,7 +483,8 @@ internal static class BigQueryCopyChecks
 
         fake.On("GET", Base + "/jobs/[^/]+", req =>
         {
-            var id = req.Url[(req.Url.LastIndexOf('/') + 1)..];
+            var id = req.Url.Split('?')[0];
+            id = id[(id.LastIndexOf('/') + 1)..];
             return new(200, new JsonObject
             {
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = id, ["location"] = "US" },
@@ -428,7 +492,7 @@ internal static class BigQueryCopyChecks
                 ["statistics"] = new JsonObject
                 {
                     ["totalBytesProcessed"] = "2097152",
-                    ["query"] = new JsonObject { ["totalBytesProcessed"] = "2097152", ["totalBytesBilled"] = "10485760" }
+                    ["query"] = new JsonObject { ["totalBytesProcessed"] = "2097152", ["totalBytesBilled"] = "10485760", ["cacheHit"] = false }
                 }
             }.ToJsonString());
         });
@@ -443,41 +507,277 @@ internal static class BigQueryCopyChecks
             new() { Name = "meta", Kind = BigQueryKind.Json }
         };
 
-        // Step 1: dryRun = true (free estimate, 0 real query jobs executed)
+        // Step 1: dryRun = true skips tables.get (Should Fix 7) and runs 0 real query jobs
         var est = await service.WindowedProfileAsync(conn, table, "US", fields, 1000, new(connInfo.Id, 1, 1, DryRun: true), CancellationToken.None);
-        check(est.DryRun && est.ProfiledColumns == 2 && est.SkippedColumns == 0 && est.SkippedStatsColumns.SequenceEqual(["meta"]) && est.Columns is null && executedJobs == 0,
-            "windowedProfile dryRun returns estimate, skippedStatsColumns, and runs zero real query jobs");
+        check(est.DryRun && est.ProfiledColumns == 2 && est.SkippedColumns == 0 && est.SkippedStatsColumns.SequenceEqual(["meta"])
+            && est.Columns is null && executedJobs == 0 && tablesGetCalls == 0,
+            "windowedProfile dryRun skips tables.get, returns estimate + skippedStatsColumns, and runs zero real query jobs");
 
-        // Step 2: dryRun = false (executes push-down aggregate query, forwards queryMaxBytesBilled, and parses 1-row stats)
-        var res = await service.WindowedProfileAsync(conn, table, "US", fields, 1000, new(connInfo.Id, 1, 1, DryRun: false), CancellationToken.None, queryMaxBytesBilled: 50_000_000, prices: false);
-        check(!res.DryRun && executedJobs == 1 && seenMaxBytesBilled == 50_000_000 && res.TotalRows == 1000 && res.BytesProcessed == 2_097_152 && res.BytesBilled == 10_485_760
+        // Step 1b: dryRun = false without ApprovedMaxBytesBilled is rejected (Must Fix 4)
+        var missingApprovalRejected = false;
+        try { await service.WindowedProfileAsync(conn, table, "US", fields, 1000, new(connInfo.Id, 1, 1, DryRun: false), CancellationToken.None); }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { missingApprovalRejected = true; }
+        check(missingApprovalRejected, "windowedProfile refuses billed run without approvedMaxBytesBilled");
+
+        // Step 2: dryRun = false pins MaximumBytesBilled to min(policyCap, approvedCap) and returns jobId + location + bytesBilled
+        var res = await service.WindowedProfileAsync(conn, table, "US", fields, 1000,
+            new(connInfo.Id, 1, 1, DryRun: false, ApprovedMaxBytesBilled: 20_000_000), CancellationToken.None, queryMaxBytesBilled: 50_000_000, prices: false);
+        check(!res.DryRun && executedJobs == 1 && seenMaxBytesBilled == 20_000_000 && res.TotalRows == 1000 && res.BytesProcessed == 2_097_152 && res.BytesBilled == 10_485_760
+            && !string.IsNullOrEmpty(res.JobId) && res.Location == "US"
             && res.Columns is { Count: 2 }
             && res.Columns[0] is { Name: "id", NullCount: 12, NonNullCount: 988, DistinctApprox: 850, Min: "1", Max: "9999", StatsSkippedReason: null }
             && res.Columns[1] is { Name: "meta", NullCount: 5, NonNullCount: 995, DistinctApprox: null, Min: null, Max: null }
             && res.Columns[1].StatsSkippedReason!.Contains("JSON"),
-            "windowedProfile forwards queryMaxBytesBilled and returns scalar stats + complex-column null-only stats");
+            "windowedProfile pins MaximumBytesBilled to approvedMaxBytesBilled (<= policyCap) and returns jobId, location, bytesBilled, and column stats");
 
-        // Step 3: H-2 BigQueryJobException maps via BigQueryErrors.Job to COST_CAP respecting prices flag
+        // Step 2b: approvedMaxBytesBilled larger than policyCap is still clamped to policyCap!
+        var resClamped = await service.WindowedProfileAsync(conn, table, "US", fields, 1000,
+            new(connInfo.Id, 1, 1, DryRun: false, ApprovedMaxBytesBilled: 90_000_000), CancellationToken.None, queryMaxBytesBilled: 50_000_000, prices: false);
+        check(seenMaxBytesBilled == 50_000_000 && !string.IsNullOrEmpty(resClamped.JobId),
+            "windowedProfile never exceeds connection/query MaximumBytesBilled even if approvedMaxBytesBilled is larger");
+
+        // Step 3: BigQueryJobException maps via BigQueryErrors.Job to COST_CAP respecting prices flag
         failWithCostCap = true;
         var costCapMapped = false;
         try
         {
-            await service.WindowedProfileAsync(conn, table, "US", fields, 1000, new(connInfo.Id, 1, 1, DryRun: false), CancellationToken.None, queryMaxBytesBilled: 50_000_000, prices: false);
+            await service.WindowedProfileAsync(conn, table, "US", fields, 1000,
+                new(connInfo.Id, 1, 1, DryRun: false, ApprovedMaxBytesBilled: 50_000_000), CancellationToken.None, queryMaxBytesBilled: 50_000_000, prices: false);
         }
         catch (RequestException ex) when (ex.Code == "COST_CAP" && !ex.Message.Contains('$')) { costCapMapped = true; }
         check(costCapMapped, "windowedProfile maps BigQueryJobException via BigQueryErrors.Job to COST_CAP respecting prices=false");
         failWithCostCap = false;
 
-        // Step 4: H-2 Cancelling the profile token triggers jobs.cancel
+        // Step 4: Cancelling the profile token triggers jobs.cancel
         holdProfilePoll = true;
         using var profCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
         var profCancelled = false;
         try
         {
-            await service.WindowedProfileAsync(conn, table, "US", fields, 1000, new(connInfo.Id, 1, 1, DryRun: false), profCts.Token);
+            await service.WindowedProfileAsync(conn, table, "US", fields, 1000,
+                new(connInfo.Id, 1, 1, DryRun: false, ApprovedMaxBytesBilled: 50_000_000), profCts.Token);
         }
         catch (OperationCanceledException) { profCancelled = true; }
         var profCancelHit = await Task.WhenAny(profileCancelSignal.Task, Task.Delay(2000)) == profileCancelSignal.Task;
         check(profCancelled && profCancelHit, "windowedProfile cancels the inserted BigQuery job via jobs.cancel when its token is cancelled");
+    }
+
+    /// <summary>Should Fix 1: SqlService.DispatchAsync checks for BigQueryCopyToTableAsync and BigQueryWindowedProfileAsync
+    /// covering store.Find, non-windowed refusal, other-connection refusal, window location precedence, MaxRows &lt; TotalRows,
+    /// MaximumBytesBilled forwarding, and query lane routing.</summary>
+    static async Task DispatchIntegrationChecksAsync(Action<bool, string> check)
+    {
+        var fake = new BigQueryFake();
+        long? seenProfileCap = null;
+        string? seenCopySourceLocation = null;
+        var futureExpiry = (DateTimeOffset.UtcNow.AddHours(6).ToUnixTimeMilliseconds()).ToString();
+
+        fake.On("GET", Base + "/datasets", _ => new(200, "{\"datasets\":[{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"ds_eu\"}}]}"));
+        fake.On("GET", Base + "/datasets/ds_eu", _ => new(200, "{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"ds_eu\"},\"location\":\"EU\"}"));
+        fake.On("GET", Base + "/datasets/ds_us", _ => new(200, "{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"ds_us\"},\"location\":\"US\"}"));
+        fake.On("GET", Base + "/datasets/_anon_eu/tables/win_tbl", _ => new(200,
+            "{\"tableReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"_anon_eu\",\"tableId\":\"win_tbl\"},\"location\":\"EU\",\"numRows\":\"500\",\"numBytes\":\"4096\",\"expirationTime\":\"" + futureExpiry + "\"}"));
+
+        fake.On("POST", Base + "/jobs", req =>
+        {
+            var body = JsonNode.Parse(req.Body)!;
+            var id = body["jobReference"]?["jobId"]?.GetValue<string>() ?? "disp_job";
+            if (body["configuration"]?["copy"] is not null)
+            {
+                seenCopySourceLocation = body["jobReference"]?["location"]?.GetValue<string>();
+                return new(200, new JsonObject
+                {
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = id, ["location"] = seenCopySourceLocation ?? "EU" },
+                    ["status"] = new JsonObject { ["state"] = "DONE" }
+                }.ToJsonString());
+            }
+            if (body["configuration"]?["query"] is { } q && body["configuration"]?["dryRun"]?.GetValue<bool>() != true)
+            {
+                var sql = q["query"]?.GetValue<string>() ?? "";
+                if (sql.Contains("COUNTIF(", StringComparison.Ordinal))
+                {
+                    var capNode = q["maximumBytesBilled"];
+                    seenProfileCap = capNode is null ? null : long.Parse(capNode.ToString());
+                }
+            }
+            return new(200, new JsonObject
+            {
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = id, ["location"] = "EU" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["configuration"] = new JsonObject
+                {
+                    ["jobType"] = "QUERY",
+                    ["query"] = new JsonObject
+                    {
+                        ["destinationTable"] = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_anon_eu", ["tableId"] = "win_tbl" }
+                    }
+                },
+                ["statistics"] = new JsonObject
+                {
+                    ["totalBytesProcessed"] = "1024",
+                    ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "1024", ["totalBytesBilled"] = "10485760" }
+                }
+            }.ToJsonString());
+        });
+
+        fake.On("GET", Base + "/queries/[^/]+", req =>
+        {
+            if (req.Uri.Query.Contains("maxResults=1&", StringComparison.Ordinal) || req.Uri.Query.EndsWith("maxResults=1", StringComparison.Ordinal))
+            {
+                // Push-down windowedProfile 1-row aggregate result
+                return new(200, """
+                {
+                  "jobComplete": true,
+                  "totalRows": "1",
+                  "rows": [ { "f": [ { "v": "500" }, { "v": "2" }, { "v": "490" }, { "v": "1" }, { "v": "500" } ] } ]
+                }
+                """);
+            }
+            // Query execution: return pageToken so residence="windowed" keeps the result windowed!
+            return new(200, """
+            {
+              "jobComplete": true,
+              "totalRows": "500",
+              "pageToken": "next_page",
+              "schema": { "fields": [ { "name": "n", "type": "INT64", "mode": "NULLABLE" } ] },
+              "rows": [ { "f": [ { "v": "1" } ] } ]
+            }
+            """);
+        });
+
+        fake.On("GET", Base + "/jobs/[^/]+", req =>
+        {
+            var id = req.Url.Split('?')[0];
+            id = id[(id.LastIndexOf('/') + 1)..];
+            return new(200, new JsonObject
+            {
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = id, ["location"] = "EU" },
+                ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["configuration"] = new JsonObject
+                {
+                    ["jobType"] = "QUERY",
+                    ["query"] = new JsonObject
+                    {
+                        ["destinationTable"] = new JsonObject { ["projectId"] = "varia-emulator", ["datasetId"] = "_anon_eu", ["tableId"] = "win_tbl" }
+                    }
+                },
+                ["statistics"] = new JsonObject
+                {
+                    ["totalBytesProcessed"] = "1024",
+                    ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "1024", ["totalBytesBilled"] = "10485760" }
+                }
+            }.ToJsonString());
+        });
+
+        using var sql = new SqlService(CheckStores.Unprobed(), bigQuery: new BigQueryEnvironment(new Uri("http://localhost:9050/"), fake.Factory, new SubjectTokens([])));
+        sql.BigQuery.RetryDelay = TimeSpan.FromMilliseconds(1);
+        check(sql.LaneOf("bigquery.windowedProfile") == RequestLane.Query, "bigquery.windowedProfile routes onto RequestLane.Query");
+
+        async Task<(string Code, object? Value, string Message)> Dispatch(string method, JsonNode args)
+        {
+            using var doc = JsonDocument.Parse(args.ToJsonString());
+            try { return ("ok", await sql.DispatchAsync(method, doc.RootElement.Clone(), Wire), ""); }
+            catch (RequestException ex) { return (ex.Code, null, ex.Message); }
+        }
+
+        // Connect two distinct BigQuery handles
+        var conn1 = (ConnectionInfo)(await Dispatch("connections.connect", new JsonObject
+        {
+            ["provider"] = "bigquery", ["project"] = "varia-emulator", ["authentication"] = "gcloud", ["location"] = "EU",
+            ["credential"] = new JsonObject { ["source"] = "anonymous" }
+        })).Value!;
+        var conn2 = (ConnectionInfo)(await Dispatch("connections.connect", new JsonObject
+        {
+            ["provider"] = "bigquery", ["project"] = "varia-emulator", ["authentication"] = "gcloud", ["location"] = "EU",
+            ["credential"] = new JsonObject { ["source"] = "anonymous" }
+        })).Value!;
+
+        // 1. Run a windowed query with MaxRows=50 < TotalRows=500 and MaximumBytesBilled=30_000_000
+        var winRes = (QueryResult)(await Dispatch("query.execute", new JsonObject
+        {
+            ["connectionId"] = conn1.Id,
+            ["sessionId"] = Guid.NewGuid().ToString(),
+            ["queryId"] = Guid.NewGuid().ToString(),
+            ["database"] = "",
+            ["sql"] = "SELECT n FROM ds_eu.t",
+            ["maxRows"] = 50,
+            ["timeoutSeconds"] = 30,
+            ["residence"] = "windowed",
+            ["maximumBytesBilled"] = 30_000_000
+        })).Value!;
+        var winSet = winRes.ResultSets[0];
+        check(winSet.Residence == "remote", "DispatchIntegration fixture created a genuinely windowed BigQuery result");
+
+        // 2. Run an in-memory query so we can verify non-windowed refusal by resultId
+        var memRes = (QueryResult)(await Dispatch("query.execute", new JsonObject
+        {
+            ["connectionId"] = conn1.Id,
+            ["sessionId"] = Guid.NewGuid().ToString(),
+            ["queryId"] = Guid.NewGuid().ToString(),
+            ["database"] = "",
+            ["sql"] = "SELECT 1 AS n",
+            ["maxRows"] = 1,
+            ["timeoutSeconds"] = 30,
+            ["residence"] = "memory"
+        })).Value!;
+        var memSet = memRes.ResultSets[0];
+        check(memSet.Residence != "remote", "DispatchIntegration fixture created a genuinely in-memory BigQuery result");
+
+        // Non-windowed result refused for both copyToTable (by resultId) and windowedProfile
+        var nonWinCopy = await Dispatch("bigquery.copyToTable", new JsonObject
+        {
+            ["connectionId"] = conn1.Id, ["resultId"] = memSet.ResultId, ["generation"] = 1,
+            ["destination"] = new JsonObject { ["project"] = "varia-emulator", ["dataset"] = "ds_eu", ["table"] = "out1" },
+            ["writeDisposition"] = "WRITE_EMPTY"
+        });
+        var nonWinProf = await Dispatch("bigquery.windowedProfile", new JsonObject
+        {
+            ["connectionId"] = conn1.Id, ["requestId"] = Guid.NewGuid().ToString(), ["resultId"] = memSet.ResultId, ["generation"] = 1, ["dryRun"] = true
+        });
+        check(nonWinCopy.Code == "INVALID_PARAMS" && nonWinProf.Code == "INVALID_PARAMS",
+            "SqlService refuses non-windowed results for copyToTable(resultId) and windowedProfile");
+
+        // Other-connection refusal for both methods
+        var otherCopy = await Dispatch("bigquery.copyToTable", new JsonObject
+        {
+            ["connectionId"] = conn2.Id, ["resultId"] = winSet.ResultId, ["generation"] = 1,
+            ["destination"] = new JsonObject { ["project"] = "varia-emulator", ["dataset"] = "ds_eu", ["table"] = "out2" },
+            ["writeDisposition"] = "WRITE_EMPTY"
+        });
+        var otherProf = await Dispatch("bigquery.windowedProfile", new JsonObject
+        {
+            ["connectionId"] = conn2.Id, ["requestId"] = Guid.NewGuid().ToString(), ["resultId"] = winSet.ResultId, ["generation"] = 1, ["dryRun"] = true
+        });
+        check(otherCopy.Code == "INVALID_PARAMS" && otherProf.Code == "INVALID_PARAMS",
+            "SqlService refuses another connection's windowed result for copyToTable and windowedProfile");
+
+        // Window location precedence: even when args.location says US, window.Location ("EU") wins and rejects US dataset!
+        var locPrecedence = await Dispatch("bigquery.copyToTable", new JsonObject
+        {
+            ["connectionId"] = conn1.Id, ["resultId"] = winSet.ResultId, ["generation"] = 1, ["location"] = "US",
+            ["destination"] = new JsonObject { ["project"] = "varia-emulator", ["dataset"] = "ds_us", ["table"] = "out_us" },
+            ["writeDisposition"] = "WRITE_EMPTY"
+        });
+        check(locPrecedence.Code == "LOCATION_MISMATCH",
+            $"SqlService copyToTable prioritizes window.Location (EU) over caller args.location (US) [got {locPrecedence.Code}: {locPrecedence.Message}]");
+
+        // Window copy succeeds to matching EU dataset (operating on full 500-row table even though MaxRows=50)
+        var winCopy = await Dispatch("bigquery.copyToTable", new JsonObject
+        {
+            ["connectionId"] = conn1.Id, ["resultId"] = winSet.ResultId, ["generation"] = 1,
+            ["destination"] = new JsonObject { ["project"] = "varia-emulator", ["dataset"] = "ds_eu", ["table"] = "out_eu" },
+            ["writeDisposition"] = "WRITE_EMPTY"
+        });
+        check(winCopy.Code == "ok" && seenCopySourceLocation == "EU" && ((BigQueryCopyToTableResult)winCopy.Value!).RowsCopied == 500,
+            "SqlService copyToTable copies windowed result using window.Location (EU) and full destination table (500 rows > MaxRows=50)");
+
+        // Windowed profile executes via DispatchAsync and clamps approvedMaxBytesBilled (60M) down to window.Args.MaximumBytesBilled (30M)
+        var winProf = await Dispatch("bigquery.windowedProfile", new JsonObject
+        {
+            ["connectionId"] = conn1.Id, ["requestId"] = Guid.NewGuid().ToString(), ["resultId"] = winSet.ResultId, ["generation"] = 1,
+            ["dryRun"] = false, ["approvedMaxBytesBilled"] = 60_000_000, ["timeoutSeconds"] = 30
+        });
+        check(winProf.Code == "ok" && seenProfileCap == 30_000_000 && ((BigQueryWindowedProfileResult)winProf.Value!).TotalRows == 500,
+            "SqlService windowedProfile forwards window.Args.MaximumBytesBilled (30M) cap and profiles full destination table (500 rows > MaxRows=50)");
     }
 }

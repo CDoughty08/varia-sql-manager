@@ -10,7 +10,7 @@ docs/language-services.md its [completion](language-services.md#completion-from-
 Varia runs GoogleSQL only; legacy SQL is refused (`LEGACY_SQL`). SQL Server-only features are hidden for a BigQuery
 connection rather than half-working, through the catalogues' `providers` and the method gate (docs/architecture.md,
 Provider gating): Activity Monitor, Integration Services, SQL Server Agent, Table Designer, object actions other than
-Properties, execution plans, client statistics and Toggle Brackets. Object Explorer's live status chips
+Properties, SQL Server execution plans (Estimated, Actual and Live), client statistics and Toggle Brackets. Object Explorer's live status chips
 have a BigQuery chip of their own ([Object Explorer](#object-explorer), Running jobs). A BigQuery connection's icon is Varia's own (a magnifier over bars), not Google's logo.
 [docs/mockups/bigquery-ui.html](mockups/bigquery-ui.html) mocks the BigQuery screens on Varia's own renderer; where it and
 this page differ, this page describes what ships.
@@ -564,8 +564,8 @@ BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is
   as BigQuery says, and session settings (`@@dataset_id`) and an open transaction's changes do not carry over: its rows
   may differ, and when the job ran in a session Messages says so. A cache hit's destination table is an older one, which may expire sooner, so a
   windowed cache hit's caption adds "cached result: may expire early".
-- **What waits.** Search, profiles, pivots, row identities and comparisons of a windowed result (its sorts, filters and
-  value lists run in BigQuery, below) answer "This result is windowed in BigQuery" (`REMOTE_RESULT`) for now; a request whose result switches to
+- **What waits.** Search, in-memory `results.profile`, pivots, row identities and comparisons of a windowed result (its sorts, filters,
+  value lists and opt-in push-down column profiling run in BigQuery, below) answer "This result is windowed in BigQuery" (`REMOTE_RESULT`) for now; a request whose result switches to
   windowed while it runs gets the same answer, and a grid's sort and filters are removed when its result switches (the
   screen reader hears so). The grid does not offer them where it can tell first: a transposed grid's strip does not
   suggest filtering, the Pivot builder says the result cannot be pivoted yet, the Compare popover leaves it out, Search
@@ -1045,19 +1045,19 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 
 ## Save Results to BigQuery Table (Zero-Requery Copy)
 
-- **`bigquery.copyToTable` (metadata lane, free copy job):** Materializes an unexpired BigQuery query result directly into a permanent table using `jobs.insert` (`configuration.copy`) without re-running the query or billing query bytes. The renderer passes only an owned windowed result (`resultId` + `generation`, verified by main) or a completed `jobId` (resolved authoritatively via `jobs.get`); arbitrary raw source table paths are never accepted.
-- **Hard guards:** Verifies the anonymous destination table has not expired (`REMOTE_EXPIRED`), rejects multi-statement `SCRIPT` jobs lacking a single destination table, and verifies via `datasets.get` that the destination dataset's location matches the source result's location (`LOCATION_MISMATCH`) before inserting the copy job. Maps permission errors clearly to `bigquery.tables.create` and `bigquery.tables.updateData`.
-- **Overwrite confirmation:** Choosing `WRITE_TRUNCATE` requires explicit destructive-overwrite confirmation, with an extra Production banner and destination table name confirmation on `Production`-tagged connections.
+- **`bigquery.copyToTable` (metadata lane, free copy job):** Materializes an unexpired BigQuery query result directly into a permanent table using `jobs.insert` (`configuration.copy`) without re-running the query or billing query bytes. The renderer passes only an owned windowed result (`resultId` + `generation`, verified by main) or a completed `jobId` (including in-memory `SCRIPT` child results resolved from `childTables`, resolved authoritatively via `jobs.get`); arbitrary raw source table paths are never accepted. When the grid only kept a subset of rows (`MaxRows < TotalRows`), the dialog notes that the copy operates on the full query destination table.
+- **Hard guards & polling:** Enforces the tab's Read-Only lock (`readOnly` → `READ_ONLY_VIOLATION`, so an explicitly unlocked tab on a default-Read-Only connection can still save), verifies the anonymous destination table has not expired (`REMOTE_EXPIRED`), rejects top-level multi-statement `SCRIPT` jobs lacking a single destination table, and verifies via `datasets.get` that the destination dataset's location matches the source result's location (`LOCATION_MISMATCH`) before inserting the copy job. Polls `jobs.get` with `fields=status,jobReference` and exponential backoff (`250 ms` up to `3 s`), stopping inside the request deadline margin without cancelling a slow copy job (returning `TIMEOUT` naming the copy `jobId` so the user can check Job History; ambiguous insert failures likewise name `jobId`). Maps permission errors clearly to `bigquery.tables.create` and `bigquery.tables.updateData`.
+- **Overwrite confirmation & notifications:** Choosing `WRITE_TRUNCATE` requires explicit destructive-overwrite confirmation bound to the exact destination (resetting if project, dataset, or table changes), with an extra Production banner requiring the qualified destination `project.dataset.table` on `Production`-tagged connections. Copy execution lives in `SaveToTableService`, so closing the dialog mid-copy with Cancel or Escape still delivers the final completion or error notification.
 
 ## Time Travel Helper (`FOR SYSTEM_TIME AS OF`)
 
-- Right-click any BigQuery table in Object Explorer for **Query at Point in Time…** (`15 min ago`, `1 hr ago`, `24 hr ago`, or a custom UTC timestamp validated against BigQuery's time-travel window up to 7 days / dataset `max_time_travel_hours`) or **Restore / Clone at Time…** (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). All identifiers are individually backtick-quoted via `quoteBigQuery`, and the generated SQL opens in a new BigQuery query tab connected to that project and dataset.
+- Right-click any BigQuery table in Object Explorer for **Query at Point in Time…** (`15 min ago`, `1 hr ago`, `24 hr ago`, or a custom UTC timestamp validated against BigQuery's time-travel window up to 7 days / dataset `max_time_travel_hours`, refreshing the current clock dynamically) or **Restore / Clone at Time…** (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). All identifiers are individually backtick-quoted via `quoteBigQuery`, generated `SELECT * ... LIMIT 1000` queries include a comment noting that `LIMIT` does not reduce bytes billed in BigQuery, and the SQL opens in a new BigQuery query tab connected to that project and dataset.
 
 ## Windowed Push-Down Quick Profiling
 
-- **`bigquery.windowedProfile` (metadata lane):** Opening **Column profile** on a windowed BigQuery result (`residence === 'remote'`) replaces the in-memory profile scan with a two-step opt-in push-down flow:
-  1. **Free `dryRun` estimate (`dryRun: true`):** Reports estimated bytes processed (and cost when pricing is enabled), the column count (strictly capped at `limits.profile.maxColumns = 32`), and any complex columns whose stats are skipped.
-  2. **Explicit execution (`dryRun: false`):** Runs on click of **Run Push-Down Profile** against the unexpired destination table, quoting all identifiers via `BqNames` and running `COUNTIF(col IS NULL)` only (skipping `MIN`, `MAX`, and `APPROX_COUNT_DISTINCT`) on non-orderable / non-hashable BigQuery types (`ARRAY`, `STRUCT`, `RECORD`, `JSON`, `GEOGRAPHY`).
+- **`bigquery.windowedProfile` (query lane, cancellable via `varia:bigquery-profile-cancel`):** Opening **Column profile** on a windowed BigQuery result (`residence === 'remote'`) replaces the in-memory `results.profile` scan with a two-step opt-in push-down flow over the full unexpired query destination table (disclosed when `MaxRows < TotalRows`):
+  1. **Free `dryRun` estimate (`dryRun: true`, 30 s deadline):** Debounced by 350 ms and skips `tables.get` (missing/expired tables still map to `REMOTE_EXPIRED`). Reports estimated bytes processed (and cost when pricing is enabled), the column count (strictly capped at `limits.profile.maxColumns = 32`), and any complex columns whose stats are skipped.
+  2. **Explicit billed execution (`dryRun: false`, no metadata deadline; honors `timeoutSeconds`):** Runs only after the user explicitly clicks **Run Push-Down Profile** (the visible byte/cost estimate and explicit button act as opt-in cost approval; **Re-run** re-estimates first). The billed query is pinned to `approvedMaxBytesBilled` (dry-run estimate + 5%, minimum 10 MiB) and capped by the connection or query `MaximumBytesBilled` limit (`min(policyCap, approvedMaxBytesBilled)`). Quotes all identifiers via `BqNames`, runs `COUNTIF(col IS NULL)` only (skipping `MIN`, `MAX`, and `APPROX_COUNT_DISTINCT`) on non-orderable / non-hashable BigQuery types (`ARRAY`, `STRUCT`, `RECORD`, `JSON`, `GEOGRAPHY`), supports **Stop** and cancel-on-unmount, caches the paid result across pane switches and narrowing column selections, and records the completed job in **Today's Spend**.
 
 ## Errors
 
@@ -1077,11 +1077,12 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 | `CONNECTION_LOST` | Google cannot be reached | Check the network connection and proxy settings |
 | `TIMEOUT` | Connect's or a pre-connect method's budget passed, or a job BigQuery stopped at its timeout | Try again |
 | `SQL_ERROR` | `invalidQuery`, or a job error with no other row | BigQuery's text, with its line and column |
-| `LOCATION_MISMATCH` | A query's dataset is in another location (`notFound`, then `datasets.get` says where) | Names both locations |
+| `LOCATION_MISMATCH` | A query's dataset or a `bigquery.copyToTable` destination dataset is in another location | Names both locations |
+| `READ_ONLY_VIOLATION` | A write statement on a Read-Only tab, or `bigquery.copyToTable` invoked from a Read-Only locked query tab | Unlock Read-Only on the query tab to execute or save |
 | `RESULT_TOO_LARGE` | `responseTooLarge` | Over BigQuery's 10 GB result limit: filter or aggregate |
 | `COST_CAP` | `bytesBilledLimitExceeded` | Names the cap the job carried (the connection's own, else Options') and Google's figure, in bytes alone under Bytes only; raise the cap or read less |
 | `CANCELLED` | `stopped` | The job was cancelled |
-| `REMOTE_RESULT` | Sort, filter, search, profiles, distinct values, pivots, row identities or comparisons of a windowed result | "This result is windowed in BigQuery: its rows are not in memory, so this is not available for it yet." |
+| `REMOTE_RESULT` | In-memory `results.profile`, search, pivots, row identities or comparisons of a windowed result (Column Profile instead offers opt-in push-down quick profiling via `bigquery.windowedProfile`) | "This result is windowed in BigQuery: its rows are not in memory, so this is not available for it yet." |
 | `REMOTE_EXPIRED` | Rows of a windowed result not cached, a load into memory or a sample, once BigQuery's temporary result table expired (about 24 hours) | "BigQuery no longer has this result…": run the query again |
 | `BUSY` | A load, sample or re-run (`results.remoteQuery`) while the query that made the result still runs, or while another result of that query loads | Refused until that query or load has finished |
 | `ROW_ACCESS` | Preview Rows on a table with row access policies | Use Script As › SELECT to query it (billed) |
@@ -1108,20 +1109,18 @@ and TIME columns, writes BYTES base64-encoded twice and exits on ARRAY columns; 
 
 - Browser sign-in (OAuth) through a Varia-owned Google client, which needs Google's verification, with refresh tokens
   kept in `safeStorage`; and the external-account `executable` credential source behind an explicit opt-in.
-- Results past BigQuery's 10 GB limit on anonymous result tables: Save to a BigQuery table and a per-query destination
-  table setting.
-- Pivot, Compare and column profiles on a windowed result (or its sorted or filtered view) without loading it first,
-  pushed down to BigQuery as `GROUP BY` and `APPROX_*` queries, and Search and row identities on it (What waits, above); and an instant first page for an ordered result read
+- Results past BigQuery's 10 GB limit on anonymous result tables: a per-query destination table setting.
+- Pivot and Compare on a windowed result (or its sorted or filtered view) without loading it first,
+  pushed down to BigQuery as `GROUP BY` queries, and Search and row identities on it (What waits, above); and an instant first page for an ordered result read
   through Storage Read (keep the REST first page and read the rest from its end).
-- BigQuery's query plan stages and timeline in the plan canvas; Job History details for load, extract and copy jobs
+- Job History details for load, extract and copy jobs
   beyond their statistics, editing job labels, and opening another user's named destination table.
-- A prompt for undeclared `@name` parameters (scripts declare theirs with `DECLARE` and `SET`), batch query priority,
-  TIMESTAMP in local time, and a custom API endpoint in the UI.
+- Batch query priority, TIMESTAMP in local time, and a custom API endpoint in the UI.
 - Table actions (delete, copy, expiration, labels), dataset creation and dataset actions (properties, default
   expiration, labels, description), and a BigQuery Table Designer (columns, types, modes, partitioning, clustering).
 - Not yet scoped: a permissions page for datasets, tables and views from the IAM policy, with grant and revoke; an
   authorized views manager, shown from both sides; row access policies (list, script, drop, and saying when they
-  filtered a result); time travel (`FOR SYSTEM_TIME AS OF`, restore and undelete); loading a local CSV or JSON file into
+  filtered a result); `UNDROP` / undelete of dropped tables and datasets; loading a local CSV or JSON file into
   a table, and exporting a table to Cloud Storage.
 - Deleting the 0.9.0 profile files the startup migration leaves as a frozen snapshot (docs/architecture.md, Profile
   files and the 0.9.0 migration).

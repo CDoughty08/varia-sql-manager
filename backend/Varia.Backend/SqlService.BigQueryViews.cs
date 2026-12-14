@@ -603,12 +603,12 @@ internal sealed partial class SqlService
 
     /// <summary>bigquery.copyToTable (docs/bigquery.md): copies an unexpired query result destination table to a named
     /// BigQuery table via a free copy job. Resolves windowed results from store.Find without reading stored pages.</summary>
-    private Task<BigQueryCopyToTableResult> BigQueryCopyToTableAsync(BigQueryCopyToTableArgs args, CancellationToken token)
+    private Task<BigQueryCopyToTableResult> BigQueryCopyToTableAsync(BigQueryCopyToTableArgs args, RequestContext? context)
     {
         BigQueryService.CheckCopyArgs(args);
+        if (args.ReadOnly == true)
+            throw new RequestException("READ_ONLY_VIOLATION", "This query tab is locked Read-Only. Unlock Read-Only to copy query results to a table.");
         var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
-        if (connection.Options.ReadOnly == true)
-            throw new RequestException("READ_ONLY_VIOLATION", "This BigQuery connection is in Read-Only mode. Disable Read-Only to copy query results to a table.");
         TableReference? sourceTable = null;
         string? sourceLocation = args.Location;
         if (args.ResultId is { } copyResultId)
@@ -621,7 +621,14 @@ internal sealed partial class SqlService
             sourceTable = window.Table;
             sourceLocation = window.Location;
         }
-        return bigQuery.CopyToTableAsync(connection, sourceTable, sourceLocation, args, token);
+        return bigQuery.CopyToTableAsync(
+            connection,
+            sourceTable,
+            sourceLocation,
+            args,
+            Token(context),
+            remaining: context?.Remaining,
+            isDeadlineCancel: context is null ? null : () => context.Reason is CancelReason.Deadline or CancelReason.Expired);
     }
 
     /// <summary>bigquery.windowedProfile (docs/bigquery.md): opt-in push-down column profiling (free dryRun estimate or

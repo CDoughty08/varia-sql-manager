@@ -124,6 +124,7 @@ export class BigQueryPlanCanvas {
   private readonly badgeStyle = new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.xs.size, fontWeight: '700' })
   private readonly styleCache = new Map<string, TextStyle>()
   private readonly fittedLabels = new Map<string, string>()
+  private readonly measuredWidths = new Map<string, number>()
 
   private index: SpatialIndex<BigQueryPlanLayoutNode>
   private edgeIndex: SpatialIndex<BigQueryPlanLayoutEdge>
@@ -187,12 +188,13 @@ export class BigQueryPlanCanvas {
     this.byId = new Map(layout.nodes.map(n => [n.id, n]))
     if (selectedId !== undefined) this.selectedId = selectedId
     this.fittedLabels.clear()
+    this.measuredWidths.clear()
     this.fit()
   }
 
   setColors(colors: BigQueryPlanCanvasColors): void {
     this.options.colors = colors
-    if (this.host.app) this.host.app.renderer.background.color = colors.background
+    if (this.host.app?.renderer) this.host.app.renderer.background.color = colors.background
     this.styleCache.clear()
     this.host.invalidate()
   }
@@ -263,18 +265,29 @@ export class BigQueryPlanCanvas {
     return style
   }
 
+  private measureWidth(text: string, style: TextStyle): number {
+    if (!text) return 0
+    const key = `${style.fontFamily}|${style.fontSize}|${style.fontWeight}|${text}`
+    const cached = this.measuredWidths.get(key)
+    if (cached !== undefined) return cached
+    const width = CanvasTextMetrics.measureText(text, style).width
+    if (this.measuredWidths.size >= 4096) this.measuredWidths.clear()
+    this.measuredWidths.set(key, width)
+    return width
+  }
+
   private fitText(text: string, maxWidth: number, style: TextStyle): string {
     if (maxWidth <= 8 || !text) return ''
     const key = `${style.fontSize}|${style.fontWeight}|${Math.round(maxWidth)}|${text}`
     const cached = this.fittedLabels.get(key)
     if (cached !== undefined) return cached
-    const measured = CanvasTextMetrics.measureText(text, style).width
+    const measured = this.measureWidth(text, style)
     let out = text
     if (measured > maxWidth) {
       let lo = 0, hi = text.length
       while (lo < hi) {
         const mid = Math.ceil((lo + hi) / 2)
-        if (CanvasTextMetrics.measureText(text.slice(0, mid) + '…', style).width <= maxWidth) lo = mid
+        if (this.measureWidth(text.slice(0, mid) + '…', style) <= maxWidth) lo = mid
         else hi = mid - 1
       }
       out = lo > 0 ? text.slice(0, lo) + '…' : ''
@@ -387,7 +400,7 @@ export class BigQueryPlanCanvas {
       if (showText) {
         const rawSlotText = stage.slotMs !== undefined ? formatSlotTime(stage.slotMs) : ''
         const slotText = rawSlotText ? this.fitText(rawSlotText, 68, slotStyle) : ''
-        const slotW = slotText ? Math.min(72, CanvasTextMetrics.measureText(slotText, slotStyle).width + 6) : 0
+        const slotW = slotText ? Math.min(72, this.measureWidth(slotText, slotStyle) + 6) : 0
         const nameText = this.fitText(stage.name, w - 20 - slotW, titleStyle)
         this.placeLabel(`${node.id}:name`, nameText, x + 10, y + 7, titleStyle, textResolution)
         if (slotText) {
@@ -414,7 +427,7 @@ export class BigQueryPlanCanvas {
           const bg = badge.kind === 'spill' ? c.badgeSpillBg : badge.kind === 'skew' ? c.badgeSkewBg : c.badgeWaitBg
           const fg = badge.kind === 'spill' ? c.badgeSpillFg : badge.kind === 'skew' ? c.badgeSkewFg : c.badgeWaitFg
           const style = this.styleFor(this.badgeStyle, fg)
-          const tw = CanvasTextMetrics.measureText(badge.label, style).width
+          const tw = this.measureWidth(badge.label, style)
           const pw = tw + 12
           if (bx + pw > x + w - 8) break
           this.cardsGfx.roundRect(bx, by, pw, 18, 9)

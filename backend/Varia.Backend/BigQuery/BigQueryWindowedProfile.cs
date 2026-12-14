@@ -13,7 +13,10 @@ internal sealed record BigQueryWindowedProfileArgs(
     uint ResultId,
     int Generation,
     bool DryRun,
-    int[]? Columns = null);
+    int[]? Columns = null,
+    string? RequestId = null,
+    long? ApprovedMaxBytesBilled = null,
+    int? TimeoutSeconds = null);
 
 internal sealed record BigQueryWindowedColumnProfile(
     int Column,
@@ -35,7 +38,10 @@ internal sealed record BigQueryWindowedProfileResult(
     int ProfiledColumns,
     long SkippedColumns,
     List<string> SkippedStatsColumns,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<BigQueryWindowedColumnProfile>? Columns = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<BigQueryWindowedColumnProfile>? Columns = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? JobId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Location = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? CacheHit = null);
 
 internal static class BigQueryWindowedProfileSql
 {
@@ -112,8 +118,10 @@ internal static class BigQueryWindowedProfileSql
 internal sealed partial class BigQueryService
 {
     /// <summary>Opt-in push-down quick profiling over an unexpired windowed BigQuery result table.
-    /// Step 1 (DryRun = true): free dryRun estimate returning bytesProcessed, profiledColumns, and skippedStatsColumns.
-    /// Step 2 (DryRun = false): executes the push-down aggregate query and returns per-column statistics.</summary>
+    /// Step 1 (DryRun = true): free dryRun estimate returning bytesProcessed, profiledColumns, and skippedStatsColumns
+    /// (skips tables.get because dryRun already reports expired/missing destination tables).
+    /// Step 2 (DryRun = false): executes the push-down aggregate query pinned to approvedMaxBytesBilled (capped by
+    /// connection/query MaximumBytesBilled), honoring timeoutSeconds, and returns per-column statistics + job spend metadata.</summary>
     internal async Task<BigQueryWindowedProfileResult> WindowedProfileAsync(
         BigQueryConnection connection,
         TableReference table,
@@ -129,6 +137,12 @@ internal sealed partial class BigQueryService
             throw new RequestException("INVALID_PARAMS", "Invalid connection id.");
         if (args.ResultId == 0)
             throw new RequestException("INVALID_PARAMS", "Invalid result id.");
+        if (args.Generation < 1)
+            throw new RequestException("INVALID_PARAMS", "Invalid result generation.");
+        if (args.TimeoutSeconds is < 0 or > 86_400)
+            throw new RequestException("INVALID_PARAMS", "Invalid profile timeout.");
+        if (!args.DryRun && args.ApprovedMaxBytesBilled is not >= 1)
+            throw new RequestException("INVALID_PARAMS", "Billed windowed profile runs require approvedMaxBytesBilled from the dry-run estimate.");
 
         List<int> selected;
         if (args.Columns is { Length: > 0 } requested)
@@ -155,7 +169,31 @@ internal sealed partial class BigQueryService
 
         using var lease = connection.Lease() ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
 
-        // Check expiry before estimating or running the push-down query.
+        // Step 1: Dry run skips tables.get (dryRun against an expired table already fails with notFound).
+        if (args.DryRun)
+        {
+            try
+            {
+                var estimate = await EstimateAsync(connection, sql, token, location: location);
+                return new BigQueryWindowedProfileResult(
+                    DryRun: true,
+                    BytesProcessed: estimate.BytesProcessed,
+                    BytesBilled: null,
+                    Faked: estimate.Faked ? true : null,
+                    TotalRows: knownTotalRows >= 0 ? knownTotalRows : null,
+                    ProfiledColumns: selected.Count,
+                    SkippedColumns: skippedColumns,
+                    SkippedStatsColumns: skippedStats,
+                    Columns: null);
+            }
+            catch (RequestException ex) when (ex.Code == "NOT_FOUND"
+                || (ex.Code == "SQL_ERROR" && ex.Message.Contains("Not found: Table", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new RequestException("REMOTE_EXPIRED", "BigQuery no longer has this windowed result table. Re-run the query to profile it.");
+            }
+        }
+
+        // Check expiry before running the billed push-down query.
         try
         {
             var meta = await MetadataAsync(connection, BqMethod.TablesGet,
@@ -173,23 +211,11 @@ internal sealed partial class BigQueryService
             throw BigQueryErrors.Map(error, table.ProjectId, "bigquery.tables.get", token: token);
         }
 
-        if (args.DryRun)
-        {
-            var estimate = await EstimateAsync(connection, sql, token, location: location);
-            return new BigQueryWindowedProfileResult(
-                DryRun: true,
-                BytesProcessed: estimate.BytesProcessed,
-                BytesBilled: null,
-                Faked: estimate.Faked ? true : null,
-                TotalRows: knownTotalRows >= 0 ? knownTotalRows : null,
-                ProfiledColumns: selected.Count,
-                SkippedColumns: skippedColumns,
-                SkippedStatsColumns: skippedStats,
-                Columns: null);
-        }
-
         var billingProject = connection.Options.Project;
-        var cap = connection.Options.MaximumBytesBilled ?? queryMaxBytesBilled;
+        var policyCap = connection.Options.MaximumBytesBilled ?? queryMaxBytesBilled;
+        var approvedCap = args.ApprovedMaxBytesBilled!.Value;
+        var cap = policyCap is { } p ? Math.Min(p, approvedCap) : approvedCap;
+
         var jobId = NewJobId();
         var jobLocationInit = location ?? connection.Location;
         var job = new Job
@@ -207,12 +233,16 @@ internal sealed partial class BigQueryService
             }
         };
 
+        using var timeoutCts = args.TimeoutSeconds is > 0 ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+        if (args.TimeoutSeconds is > 0) timeoutCts!.CancelAfter(TimeSpan.FromSeconds(args.TimeoutSeconds.Value));
+        var runToken = timeoutCts?.Token ?? token;
+
         string? activeLocation = jobLocationInit;
         var insertedOk = false;
-        using var cancelReg = token.Register(() => CancelJob(connection, billingProject, jobId, Volatile.Read(ref activeLocation), maybeUnborn: !Volatile.Read(ref insertedOk)));
+        using var cancelReg = runToken.Register(() => CancelJob(connection, billingProject, jobId, Volatile.Read(ref activeLocation), maybeUnborn: !Volatile.Read(ref insertedOk)));
         try
         {
-            var inserted = await InsertJobAsync(connection, job, dataset: null, token);
+            var inserted = await InsertJobAsync(connection, job, dataset: null, runToken);
             var jobLocation = inserted.JobReference?.Location ?? jobLocationInit;
             Volatile.Write(ref activeLocation, jobLocation);
             Volatile.Write(ref insertedOk, true);
@@ -224,15 +254,16 @@ internal sealed partial class BigQueryService
                 while (true)
                 {
                     page?.Dispose();
-                    page = await QueryResultsAsync(connection, billingProject, jobId, jobLocation, null, 1, 10_000, token);
+                    page = await QueryResultsAsync(connection, billingProject, jobId, jobLocation, null, 1, 10_000, runToken);
                     if (page.JobComplete) break;
                 }
 
-                var done = await GetJobAsync(connection, billingProject, jobId, jobLocation, token);
+                var done = await GetJobAsync(connection, billingProject, jobId, jobLocation, runToken);
                 if (BigQueryJobException.Of(done) is { } failed) throw failed;
                 var stats = done.Statistics?.Query;
                 var bytesProcessed = Math.Max(0, done.Statistics?.TotalBytesProcessed ?? stats?.TotalBytesProcessed ?? 0);
                 var bytesBilled = stats?.TotalBytesBilled is { } billed and >= 0 ? billed : (long?)null;
+                var cacheHit = stats?.CacheHit == true ? true : (bool?)null;
                 var (totalRows, profiles) = ParseProfileRow(page.Root, fields, selected);
 
                 return new BigQueryWindowedProfileResult(
@@ -244,12 +275,23 @@ internal sealed partial class BigQueryService
                     ProfiledColumns: selected.Count,
                     SkippedColumns: skippedColumns,
                     SkippedStatsColumns: skippedStats,
-                    Columns: profiles);
+                    Columns: profiles,
+                    JobId: done.JobReference?.JobId ?? jobId,
+                    Location: done.JobReference?.Location ?? jobLocation,
+                    CacheHit: cacheHit);
             }
             finally
             {
                 page?.Dispose();
             }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (timeoutCts is { IsCancellationRequested: true })
+        {
+            throw new RequestException("TIMEOUT", $"The push-down profile query exceeded its time limit of {args.TimeoutSeconds} seconds.");
         }
         catch (BigQueryJobException jobEx)
         {
@@ -257,7 +299,11 @@ internal sealed partial class BigQueryService
         }
         catch (Exception error) when (error is not RequestException)
         {
-            throw BigQueryErrors.Map(error, billingProject, cap: cap, token: token, prices: prices);
+            if (token.IsCancellationRequested && HasNestedCancellation(error))
+                throw new OperationCanceledException("The push-down profile query was cancelled.", error, token);
+            if (timeoutCts is { IsCancellationRequested: true } && HasNestedCancellation(error))
+                throw new RequestException("TIMEOUT", $"The push-down profile query exceeded its time limit of {args.TimeoutSeconds} seconds.");
+            throw BigQueryErrors.Map(error, billingProject, cap: cap, token: runToken, prices: prices);
         }
     }
 

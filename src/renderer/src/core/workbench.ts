@@ -892,8 +892,12 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
     focus: id => focusLater(() => findInWindows(`[data-ssis-execute="${CSS.escape(id)}"] button, [data-ssis-execute="${CSS.escape(id)}"] input`)?.focus())
   })
-  const bigQueryPlans = new BigQueryPlanService(documents)
-  const bigQuerySaveTable = new SaveToTableService()
+  const bigQueryPlans = new BigQueryPlanService(documents, {
+    focus: id => focusLater(() => findInWindows(
+      `[data-bq-plan-tab="${CSS.escape(id)}"] .bq-plan-canvas-host, [data-bq-plan-tab="${CSS.escape(id)}"] .bq-plan-script-chooser button, [data-bq-plan-tab="${CSS.escape(id)}"] .bq-plan-fallback-card`
+    )?.focus())
+  })
+  const bigQuerySaveTable = new SaveToTableService({ api, notifications })
   const bigQueryTimeTravel = new TimeTravelService()
   const jobHistory = new JobHistoryService({
     output, notifications, results,

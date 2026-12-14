@@ -475,10 +475,13 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     {!held ? <div className="profile-note">{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</div>
       : isRemoteBigQuery && entry && handle ? (paneVisible ? <WindowedProfileView
           key={`${handle.key.generation}:${handle.key.resultId}`}
-          connectionId={tabConnectionId}
+          connectionId={results.connectionForResult?.(tabId, handle.key.resultId) ?? tabConnectionId}
           resultId={handle.key.resultId}
           generation={handle.key.generation}
           columns={list.columns.length > 0 ? list.columns : columns}
+          totalRows={snapshot?.rowsTotal}
+          keptRows={snapshot?.rowsAvailable}
+          timeoutSeconds={preferences['queryExecution.executionTimeout']}
           prices={preferences['queryExecution.bigQuery.showCost'] !== 'bytes'}
           onPickColumn={pick}
         /> : null)

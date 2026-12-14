@@ -122,8 +122,16 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'bigquery.jobs.plan': { ...metadata, deadlineMs: 30_000, providers: ['bigquery'] },
   // Free BigQuery copy job from an unexpired query destination table to a user-chosen destination table.
   'bigquery.copyToTable': { ...metadata, deadlineMs: 120_000, providers: ['bigquery'] },
-  // Opt-in push-down column profiling (free dryRun estimate or execution) on a windowed BigQuery result.
-  'bigquery.windowedProfile': { ...metadata, deadlineMs: 120_000, providers: ['bigquery'] },
+  // Opt-in push-down column profiling (free dryRun estimate or billed execution) on a windowed BigQuery result.
+  // Runs on the query lane so billed runs never consume metadata slots or get cut off by a 120 s metadata deadline;
+  // dryRun keeps a 30 s deadline, while billed runs honor timeoutSeconds and cancel via varia:bigquery-profile-cancel.
+  'bigquery.windowedProfile': {
+    kind: 'unary',
+    lane: 'query',
+    deadlineMs: params => params.dryRun ? 30_000 : 0,
+    backstopMs: params => params.dryRun ? 35_000 : !params.timeoutSeconds ? 0 : Math.min((params.timeoutSeconds + 30) * 1000, maxTimerMs),
+    providers: ['bigquery']
+  },
   // Reset in the query bar: up to two SET jobs and a read of the defaults in the tab's session (docs/bigquery.md, Session defaults).
   'bigquery.resetSessionDefaults': { ...metadata, deadlineMs: 60_000, providers: ['bigquery'] },
   // The bulk index path's estimate: datasets.list per project and a dry run of each location's queries, all free (docs/object-search.md).

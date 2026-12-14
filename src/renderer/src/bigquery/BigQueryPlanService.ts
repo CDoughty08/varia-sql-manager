@@ -21,8 +21,14 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
   readonly inSaveAll = false
   private readonly registration: Disposable
 
-  constructor(private readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'activate'>) {
+  private readonly focusTab?: (id: string) => void
+
+  constructor(
+    private readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'activate'>,
+    options?: { readonly focus?: (id: string) => void }
+  ) {
     super({ tabs: {} })
+    this.focusTab = options?.focus
     this.registration = documents.registerProvider(this)
   }
 
@@ -54,7 +60,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
   async save(): Promise<boolean> { return false }
   canClose(): string | undefined { return undefined }
   revision(): number { return 0 }
-  focus(): void {}
+  focus(id: string): void { this.focusTab?.(id) }
   follows(): boolean { return false }
 
   closed(id: string): void {

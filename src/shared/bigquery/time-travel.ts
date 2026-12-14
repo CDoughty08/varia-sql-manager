@@ -126,8 +126,8 @@ export function validateCloneDestination(dest: BigQueryTableRef, source?: BigQue
   if (
     source
     && proj.toLowerCase() === source.project.trim().toLowerCase()
-    && ds.toLowerCase() === source.dataset.trim().toLowerCase()
-    && tbl.toLowerCase() === source.table.trim().toLowerCase()
+    && ds === source.dataset.trim()
+    && tbl === source.table.trim()
   ) {
     return 'Destination table must be different from the source table.'
   }
@@ -139,6 +139,7 @@ export function buildTimeTravelQuerySql(source: BigQueryTableRef, timestampIso: 
   const safeLimit = Math.max(1, Math.min(1_000_000, Math.floor(limit)))
   const safeTs = assertStrictIsoUtc(timestampIso)
   return [
+    '-- Note: LIMIT does not reduce bytes billed in BigQuery; select specific columns to reduce scan cost.',
     'SELECT *',
     `FROM ${quoteBigQueryTablePath(source)}`,
     `  FOR SYSTEM_TIME AS OF TIMESTAMP '${safeTs}'`,

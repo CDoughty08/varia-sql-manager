@@ -24,12 +24,30 @@ const jobs = new Map([
 ])
 const children = [
   { id: 'script_1_a', created: 598, statement: 'DECLARE', sql: 'DECLARE x INT64 DEFAULT 1' },
-  { id: 'script_1_b', created: 597, statement: 'SELECT', sql: 'SELECT x' }
+  {
+    id: 'script_1_b', created: 597, statement: 'SELECT', sql: 'SELECT x',
+    queryPlan: [
+      {
+        id: '0', name: 'S00: Input', status: 'COMPLETE', slotMs: '1200',
+        waitMsAvg: '10', waitMsMax: '20', waitRatioAvg: 0.05, waitRatioMax: 0.1,
+        readMsAvg: '80', readMsMax: '120', readRatioAvg: 0.4, readRatioMax: 0.5,
+        computeMsAvg: '100', computeMsMax: '150', computeRatioAvg: 0.45, computeRatioMax: 0.6,
+        writeMsAvg: '20', writeMsMax: '30', writeRatioAvg: 0.1, writeRatioMax: 0.15,
+        recordsRead: '100', recordsWritten: '1', shuffleOutputBytes: '1024', shuffleOutputBytesSpilled: '0',
+        parallelInputs: '1', completedParallelInputs: '1', inputStages: [],
+        steps: [{ kind: 'READ', substeps: ['$1:x', 'FROM __script__'] }]
+      }
+    ],
+    timeline: [
+      { elapsedMs: '100', totalSlotMs: '400', activeUnits: '1', pendingUnits: '0', completedUnits: '0' },
+      { elapsedMs: '500', totalSlotMs: '1200', activeUnits: '0', pendingUnits: '0', completedUnits: '1' }
+    ]
+  }
 ]
 const resource = (id, job, parent) => ({
   kind: 'bigquery#job', id: `${project}:US.${id}`, jobReference: { projectId: project, jobId: id, location: 'US' }, state: job.state ?? 'DONE', user_email: 'smoke@example.com',
   statistics: { creationTime: at(job.created), startTime: at(job.created - 1), ...job.state === 'RUNNING' ? {} : { endTime: at(job.created - 5) }, ...parent ? { parentJobId: parent } : {},
-    ...job.children ? { numChildJobs: String(job.children) } : {}, query: { statementType: job.statement, ...job.billed ? { totalBytesBilled: job.billed } : {} } },
+    ...job.children ? { numChildJobs: String(job.children) } : {}, query: { statementType: job.statement, ...job.billed ? { totalBytesBilled: job.billed } : {}, ...job.queryPlan ? { queryPlan: job.queryPlan, totalSlotMs: '1200', totalBytesProcessed: '1024' } : {}, ...job.timeline ? { timeline: job.timeline } : {} } },
   configuration: { jobType: 'QUERY', ...job.labels ? { labels: job.labels } : {}, query: { query: job.sql } },
   status: { state: job.state ?? 'DONE', ...job.error ? { errorResult: job.error } : {} }
 })
@@ -57,15 +75,19 @@ const server = createServer((request, response) => {
     return send(200, { kind: 'bigquery#jobList', jobs: [...jobs].map(([id, job]) => listed(url, resource(id, job))) })
   }
   const job = /^\/bigquery\/v2\/projects\/[^/]+\/jobs\/([\w-]+)(\/cancel)?$/.exec(url.pathname)
-  if (job && jobs.has(job[1])) {
+  if (job) {
     const held = jobs.get(job[1])
-    if (request.method === 'POST' && job[2]) {
-      // BigQuery answers at once with the job as it was, and ends it shortly after: later reads see it cancelled.
-      const answer = resource(job[1], held)
-      Object.assign(held, { state: 'DONE', error: { reason: 'stopped', message: 'Job execution was cancelled: User requested cancellation' } })
-      return send(200, { kind: 'bigquery#jobCancelResponse', job: answer })
+    if (held) {
+      if (request.method === 'POST' && job[2]) {
+        // BigQuery answers at once with the job as it was, and ends it shortly after: later reads see it cancelled.
+        const answer = resource(job[1], held)
+        Object.assign(held, { state: 'DONE', error: { reason: 'stopped', message: 'Job execution was cancelled: User requested cancellation' } })
+        return send(200, { kind: 'bigquery#jobCancelResponse', job: answer })
+      }
+      if (request.method === 'GET' && !job[2]) return send(200, resource(job[1], held))
     }
-    if (request.method === 'GET' && !job[2]) return send(200, resource(job[1], held))
+    const child = children.find(c => c.id === job[1])
+    if (child && request.method === 'GET' && !job[2]) return send(200, resource(child.id, child, 'script_1'))
   }
   if (request.method === 'GET' && url.pathname === `${base}/datasets`) return send(200, { kind: 'bigquery#datasetList', datasets: [] })
   send(404, { error: { code: 404, message: 'Not found.', errors: [{ message: 'Not found.', domain: 'global', reason: 'notFound' }], status: 'NOT_FOUND' } })
@@ -193,6 +215,30 @@ try {
   await expect(frame().getByRole('status').filter({ hasText: /^4 jobs/ })).toBeVisible({ timeout: 20000 })
   await expect.poll(async () => (await rows()).map(row => row.job)).toEqual(['varia_running', '▸ script_1', 'failed_1', 'cancelled_1'])
   console.log('Range passed: Last 14 days lists only the 13 older days, keeping the rows held.')
+
+  step = 'view plan'
+  // View Query Plan from the Job History context menu opens the standalone Query Plan tab (script_1 -> child statement script_1_b stage DAG & inspector).
+  await jobCell('script_1').click()
+  await expect(async () => {
+    if (await menu.isVisible()) await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await jobCell('script_1').click({ button: 'right' })
+    await expect(menu.getByRole('menuitem', { name: 'View Query Plan', exact: true })).toBeEnabled({ timeout: 1000 })
+  }).toPass({ timeout: 15000 })
+  await menu.getByRole('menuitem', { name: 'View Query Plan', exact: true }).click()
+  const planTabName = 'Query Plan - script_1'
+  await expect(documentTab(page, planTabName)).toHaveAttribute('aria-selected', 'true', { timeout: 15000 })
+  const planToolbar = page.getByRole('toolbar', { name: 'BigQuery query plan toolbar', exact: true })
+  await expect(planToolbar).toBeVisible({ timeout: 15000 })
+  const childSelectBtn = page.getByRole('button', { name: /SELECT\s+SELECT x/ })
+  await expect(childSelectBtn).toBeVisible({ timeout: 15000 })
+  await childSelectBtn.click()
+  const inspector = page.getByRole('complementary', { name: 'Stage inspector', exact: true })
+  await expect(inspector).toContainText('S00: Input', { timeout: 15000 })
+  await expect(inspector).toContainText('FROM __script__')
+  await page.getByRole('button', { name: `Close ${planTabName}`, exact: true }).click()
+  await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true', { timeout: 15000 })
+  console.log('View Query Plan passed: opened standalone plan tab, picked child statement, and rendered stage inspector.')
 
   step = 'close'
   await page.getByRole('button', { name: `Close ${tabName}`, exact: true }).click()

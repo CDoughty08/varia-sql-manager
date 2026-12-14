@@ -28,7 +28,7 @@ import { QueryHistoryStore } from './query-history-store'
 import { rendererUrlVerifier } from './trusted-renderer'
 import { appIndexUrl, appProtocolHandler, appScheme, appSchemePrivileges } from './app-protocol'
 import { installTestHooks, type BackendTestHooks, type RendererLossSource } from './backend/test-hooks'
-import { baselineRequestFor, checkBaselineOwnership, ResultsPortHost, settleBaselineOwnership, supervisorResults } from './backend/results-port'
+import { baselineRequestFor, checkBaselineOwnership, ownedBigQueryResultFor, ResultsPortHost, settleBaselineOwnership, supervisorResults } from './backend/results-port'
 import { ExplorerRequests } from './backend/explorer-requests'
 import { ResultsJobHost, saveHeaders, supervisorJobs } from './results-jobs'
 import { ScriptingRequests } from './backend/scripting-requests'
@@ -119,6 +119,7 @@ import { actionCancelSchema } from '../shared/actions/schema.ts'
 import { ssisCancelSchema } from '../shared/ssis/schema.ts'
 import { activityCancelSchema } from '../shared/activity/schema.ts'
 import { queryStoreCancelSchema } from '../shared/query-store/schema.ts'
+import { bigQueryWindowedProfileCancelSchema } from '../shared/bigquery/windowed-profile'
 import { languageCancelSchema } from '../shared/language-service'
 import type { CommandId } from '../shared/commands/catalog'
 import { sanitizeLabel } from '../shared/theme/format'
@@ -1341,6 +1342,7 @@ app.whenReady().then(async () => {
   const ssisRequests = new SsisRequests(backend)
   const activityRequests = new ActivityRequests(backend)
   const queryStoreRequests = new RendererRequests(backend, { tombstones: 128, tombstoneMs: 60_000, running: 32, cancelBatch: 16 }, 'Query Store')
+  const bigQueryProfileRequests = new RendererRequests(backend, { tombstones: 128, tombstoneMs: 60_000, running: 32, cancelBatch: 16 }, 'BigQuery profile')
   const languageRequests = new LanguageRequests(backend)
   // The Connect dialog's connect and Load databases, which its Stop cancels (a Microsoft Entra sign-in waits for the browser).
   const connectionRequests = new RendererRequests(backend, connectionRequestLimits, 'connection')
@@ -2198,9 +2200,7 @@ app.whenReady().then(async () => {
       // its filters name (the generation goes with it, so a restart refuses it). A remote estimate is checked the same way.
       const remote = method === 'results.remoteQuery' ? validated as RpcMethods['results.remoteQuery']['params'] : undefined
       const remoteEstimate = method === 'bigquery.dryRun' && 'remote' in (validated as object) ? (validated as { remote: RemoteDryRun }).remote : undefined
-      const ownedBigQueryResult = (method === 'bigquery.windowedProfile' || (method === 'bigquery.copyToTable' && typeof (validated as { resultId?: unknown }).resultId === 'number'))
-        ? validated as { resultId: number; generation: number }
-        : undefined
+      const ownedBigQueryResult = ownedBigQueryResultFor(method, validated)
       const named = remote ?? remoteEstimate
       if (named && !remoteResultIds(named).every(id => results.owns(named.generation, id))) return failure(new BackendError('RESULT_UNAVAILABLE', sentences.resultUnavailable), 'Backend request failed.')
       if (ownedBigQueryResult && !results.owns(ownedBigQueryResult.generation, ownedBigQueryResult.resultId)) return failure(new BackendError('RESULT_UNAVAILABLE', sentences.resultUnavailable), 'Backend request failed.')
@@ -2218,8 +2218,8 @@ app.whenReady().then(async () => {
       // language lookup/completion/hover with a requestId, or a connect with a requestId is registered before it is sent, so its cancel
       // channel can always find it.
       const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' ? (validated as { requestId?: string }).requestId : undefined
-      const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests, queryStore: queryStoreRequests }, prepared.context?.requestId, languageRequestId)
-      const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details' | 'activity.sessionPlan' | 'activity.bufferPoolSnapshot' | 'deadlocks.list' | 'deadlocks.get' | 'queryStore.query']['params']).requestId)
+      const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests, queryStore: queryStoreRequests, bigQueryProfile: bigQueryProfileRequests }, prepared.context?.requestId, languageRequestId)
+      const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details' | 'activity.sessionPlan' | 'activity.bufferPoolSnapshot' | 'deadlocks.list' | 'deadlocks.get' | 'queryStore.query' | 'bigquery.windowedProfile']['params']).requestId)
       // A long action's STATS progress goes back only to the window that sent it (varia:actions-progress).
       const progress = method === 'actions.execute' ? actionProgressRelay((validated as RpcMethods['actions.execute']['params']).requestId, event.sender) : undefined
       // An object index build's progress goes back only to the window that started it (varia:explorer-index-progress).
@@ -2285,6 +2285,7 @@ app.whenReady().then(async () => {
   // Closing an Activity Monitor session's Details: its read stops in SQL Server (an attention) and answers CANCELLED.
   handle('varia:activity-cancel', value => ({ cancelled: activityRequests.cancel(activityCancelSchema.parse(value).requestIds) }))
   handle('varia:query-store-cancel', value => ({ cancelled: queryStoreRequests.cancel(queryStoreCancelSchema.parse(value).requestIds) }))
+  handle('varia:bigquery-profile-cancel', value => ({ cancelled: bigQueryProfileRequests.cancel(bigQueryWindowedProfileCancelSchema.parse(value).requestIds) }))
   // Cancelling a waiting language completion, hover or lookup stops its backend wait at once while any cold load in flight continues.
   handle('varia:language-cancel', value => ({ cancelled: languageRequests.cancel(languageCancelSchema.parse(value).requestIds) }))
   // The Connect dialog's Stop: a connect waiting for SQL Server or for a Microsoft Entra sign-in in the browser ends at once.

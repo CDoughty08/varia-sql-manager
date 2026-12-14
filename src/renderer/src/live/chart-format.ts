@@ -55,6 +55,17 @@ export function formatClock(time: number): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
+/** An elapsed duration from job start: "0s", "42s", "1m 05s", "1h 02m". Never formatted as wall-clock HH:MM:SS. */
+export function formatElapsed(ms: number): string {
+  const totalSec = Math.round(Math.max(0, ms) / 1000)
+  if (totalSec < 60) return `${totalSec}s`
+  const hours = Math.floor(totalSec / 3600)
+  const minutes = Math.floor(totalSec / 60) % 60
+  const seconds = totalSec % 60
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+  return seconds > 0 ? `${minutes}m ${String(seconds).padStart(2, '0')}s` : `${minutes}m`
+}
+
 /** A window's length in words: "45 seconds", "1 minute", "15 minutes", "1 hour", "1.5 hours". */
 export function formatSpan(ms: number): string {
   const unit = (value: number, noun: string) => `${formatNumber(value)} ${noun}${value === 1 ? '' : 's'}`
@@ -74,10 +85,14 @@ export interface SeriesSummary { readonly label: string; readonly latest: number
 /** The chart's accessible name: "SQL Server CPU: 12 %, 3 % to 40 % over the last 5 minutes", one clause per series. A
  *  window that does not end now (a fixed one, or a live one whose newest sample is stale) is named by its clock times:
  *  "… from 13:05:00 to 13:10:00". */
-export function chartLabel(title: string, unit: LiveUnit, window: { readonly spanMs: number } | { readonly from: number; readonly to: number }, series: readonly SeriesSummary[]): string {
+export function chartLabel(title: string, unit: LiveUnit, window: { readonly spanMs: number } | { readonly elapsedMs: number } | { readonly from: number; readonly to: number }, series: readonly SeriesSummary[]): string {
   const known = series.filter(entry => Number.isFinite(entry.min))
   if (!known.length) return `${title}: no data yet`
-  const over = 'spanMs' in window ? ` over the last ${formatSpan(window.spanMs)}` : ` from ${formatClock(window.from)} to ${formatClock(window.to)}`
+  const over = 'elapsedMs' in window
+    ? ` over ${formatElapsed(window.elapsedMs)} elapsed`
+    : 'spanMs' in window
+      ? ` over the last ${formatSpan(window.spanMs)}`
+      : ` from ${formatClock(window.from)} to ${formatClock(window.to)}`
   const clause = (entry: SeriesSummary) => {
     const now = Number.isFinite(entry.latest) ? formatChartValue(entry.latest, unit) : 'no current value'
     const range = entry.min === entry.max ? `steady at ${formatChartValue(entry.min, unit)}` : `${formatChartValue(entry.min, unit)} to ${formatChartValue(entry.max, unit)}`

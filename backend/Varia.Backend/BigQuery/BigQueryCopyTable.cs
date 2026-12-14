@@ -14,7 +14,8 @@ internal sealed record BigQueryCopyToTableArgs(
     uint? ResultId = null,
     int? Generation = null,
     string? JobId = null,
-    string? Location = null);
+    string? Location = null,
+    bool? ReadOnly = null);
 
 internal sealed record BigQueryCopyToTableResult(
     string JobId,
@@ -29,6 +30,9 @@ internal sealed partial class BigQueryService
 {
     private static readonly string[] AllowedWriteDispositions = ["WRITE_EMPTY", "WRITE_APPEND", "WRITE_TRUNCATE"];
     internal TimeSpan CopyPollDelay { get; set; } = TimeSpan.FromMilliseconds(250);
+    internal TimeSpan CopyPollMaxDelay { get; set; } = TimeSpan.FromSeconds(3);
+    internal TimeSpan CopyDeadlineMargin { get; set; } = TimeSpan.FromSeconds(5);
+    internal TimeSpan CopyDefaultPollBudget { get; set; } = TimeSpan.FromSeconds(115);
     internal int CopyMaxPolls { get; set; } = 480;
 
     /// <summary>Validates bigquery.copyToTable inputs strictly on the backend.</summary>
@@ -36,7 +40,7 @@ internal sealed partial class BigQueryService
     {
         if (args.ConnectionId is not { Length: 36 } || !Guid.TryParseExact(args.ConnectionId, "D", out _))
             throw new RequestException("INVALID_PARAMS", "Invalid connection id.");
-        var hasResult = args.ResultId is > 0 && args.Generation is >= 0;
+        var hasResult = args.ResultId is > 0 && args.Generation is >= 1;
         var hasJob = args.JobId is not null;
         if (hasResult == hasJob || (args.ResultId is not null && !hasResult))
             throw new RequestException("INVALID_PARAMS", "Specify either an owned result or a completed jobId.");
@@ -53,6 +57,24 @@ internal sealed partial class BigQueryService
             throw new RequestException("INVALID_PARAMS", "Write disposition must be WRITE_EMPTY, WRITE_APPEND, or WRITE_TRUNCATE.");
     }
 
+    static bool HasNestedCancellation(Exception error)
+    {
+        for (var cur = error; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is OperationCanceledException) return true;
+            if (cur is AggregateException agg && agg.InnerExceptions.Any(HasNestedCancellation)) return true;
+        }
+        return false;
+    }
+
+    Task<Job> GetCopyJobStatusAsync(BigQueryConnection connection, string project, string jobId, string? location, CancellationToken token) =>
+        ReadAsync(t =>
+        {
+            var req = GetJobRequest(connection, project, jobId, location);
+            req.Fields = "status,jobReference";
+            return req.ExecuteAsync(t);
+        }, token);
+
     /// <summary>Zero-requery copy of an unexpired anonymous (or named) query result table via a free BigQuery copy job
     /// (jobs.insert configuration.copy). Enforces expiry check, SCRIPT/no-destination rejection, and dataset location match.</summary>
     internal async Task<BigQueryCopyToTableResult> CopyToTableAsync(
@@ -60,13 +82,18 @@ internal sealed partial class BigQueryService
         TableReference? resolvedSourceTable,
         string? resolvedSourceLocation,
         BigQueryCopyToTableArgs args,
-        CancellationToken token)
+        CancellationToken token,
+        TimeSpan? remaining = null,
+        Func<bool>? isDeadlineCancel = null)
     {
         CheckCopyArgs(args);
-        if (connection.Options.ReadOnly == true)
-            throw new RequestException("READ_ONLY_VIOLATION", "This BigQuery connection is in Read-Only mode. Disable Read-Only to copy query results to a table.");
+        if (args.ReadOnly == true)
+            throw new RequestException("READ_ONLY_VIOLATION", "This query tab is locked Read-Only. Unlock Read-Only to copy query results to a table.");
         using var lease = connection.Lease() ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         var watch = Stopwatch.StartNew();
+        var pollBudget = remaining is { } rem
+            ? TimeSpan.FromTicks(Math.Max(0, (rem - CopyDeadlineMargin).Ticks))
+            : CopyDefaultPollBudget;
         var billingProject = connection.Options.Project;
         var sourceTable = resolvedSourceTable;
         var sourceLocation = resolvedSourceLocation;
@@ -178,7 +205,13 @@ internal sealed partial class BigQueryService
         Job settled;
         string? activeLocation = copyLocation;
         var insertedOk = false;
-        using var cancelReg = token.Register(() => CancelJob(connection, billingProject, copyJobId, Volatile.Read(ref activeLocation), maybeUnborn: !Volatile.Read(ref insertedOk)));
+        // Cancel the copy job ONLY on explicit user/disconnect cancellation — never on a deadline timeout, because BigQuery
+        // copy jobs are free and atomic and may finish cleanly in Job History.
+        using var cancelReg = token.Register(() =>
+        {
+            if (isDeadlineCancel?.Invoke() == true) return;
+            CancelJob(connection, billingProject, copyJobId, Volatile.Read(ref activeLocation), maybeUnborn: !Volatile.Read(ref insertedOk));
+        });
         try
         {
             settled = await InsertJobAsync(connection, copyJob, dataset: null, token);
@@ -186,17 +219,28 @@ internal sealed partial class BigQueryService
             Volatile.Write(ref insertedOk, true);
             for (var poll = 0; !string.Equals(settled.Status?.State, "DONE", StringComparison.Ordinal) && poll < CopyMaxPolls; poll++)
             {
-                await Task.Delay(CopyPollDelay, token);
-                settled = await GetJobAsync(connection, billingProject, copyJobId, Volatile.Read(ref activeLocation), token);
+                var left = pollBudget - watch.Elapsed;
+                if (left <= TimeSpan.Zero) break;
+                var backoffMs = Math.Min(
+                    CopyPollMaxDelay.TotalMilliseconds,
+                    CopyPollDelay.TotalMilliseconds * (1 << Math.Min(poll, 4)));
+                var wait = TimeSpan.FromMilliseconds(Math.Max(1, Math.Min(backoffMs, left.TotalMilliseconds)));
+                await Task.Delay(wait, token);
+                settled = await GetCopyJobStatusAsync(connection, billingProject, copyJobId, Volatile.Read(ref activeLocation), token);
             }
             if (!string.Equals(settled.Status?.State, "DONE", StringComparison.Ordinal))
-                throw new RequestException("TIMEOUT", "The BigQuery copy job did not finish before the deadline. Check Job History for its status.");
+            {
+                throw new RequestException("TIMEOUT",
+                    $"BigQuery copy job {copyJobId} did not finish before the wait budget elapsed. The copy job is still running and may complete in BigQuery — check Job History for job {copyJobId} before retrying.");
+            }
             if (BigQueryJobException.Of(settled) is { } failed)
                 throw failed;
         }
-        catch (Exception error) when (error is not RequestException && !(error is OperationCanceledException && token.IsCancellationRequested))
+        catch (Exception error) when (error is not RequestException)
         {
-            throw MapCopyError(error, args.Destination, billingProject, token);
+            if (token.IsCancellationRequested && HasNestedCancellation(error))
+                throw new OperationCanceledException("The BigQuery copy job was cancelled.", error, token);
+            throw MapCopyError(error, args.Destination, billingProject, copyJobId, Volatile.Read(ref insertedOk), token);
         }
 
         long? rowsCopied = sourceMeta.NumRows is { } r && r <= (ulong)BigQueryLimits.MaxSafeInteger ? (long)r : null;
@@ -212,7 +256,13 @@ internal sealed partial class BigQueryService
             Math.Max(0, watch.ElapsedMilliseconds));
     }
 
-    static RequestException MapCopyError(Exception error, BigQueryCopyDestination dest, string billingProject, CancellationToken token)
+    static Exception MapCopyError(
+        Exception error,
+        BigQueryCopyDestination dest,
+        string billingProject,
+        string copyJobId,
+        bool insertedOk,
+        CancellationToken token)
     {
         if (error is BigQueryJobException jobEx)
         {
@@ -242,8 +292,19 @@ internal sealed partial class BigQueryService
             }
             return jobMapped;
         }
+
         var mapped = BigQueryErrors.Map(error, billingProject, "bigquery.tables.create / bigquery.tables.updateData", token: token);
-        if (mapped is RequestException req) return req;
+        if (mapped is OperationCanceledException) return mapped;
+
+        if (error is BigQueryJobMayExist || insertedOk)
+        {
+            var code = mapped is RequestException req && !string.IsNullOrEmpty(req.Code) ? req.Code : "BACKEND_ERROR";
+            var detail = mapped is RequestException reqMsg ? reqMsg.Message : "The connection to BigQuery failed.";
+            return new RequestException(code,
+                $"BigQuery copy job {copyJobId} encountered an ambiguous failure and may still have completed in BigQuery. Check Job History for job {copyJobId} before retrying. ({detail})");
+        }
+
+        if (mapped is RequestException mappedReq) return mappedReq;
         return new RequestException("BACKEND_ERROR", "The BigQuery copy job failed.");
     }
 }

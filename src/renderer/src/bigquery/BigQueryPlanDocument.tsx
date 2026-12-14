@@ -7,5 +7,7 @@ export default function BigQueryPlanDocument({ documentId }: { readonly document
   const { bigQueryPlans } = useWorkbench()
   const entry = useServiceSelector(bigQueryPlans, snapshot => snapshot.tabs[documentId])
   if (!entry) return <EmptyState icon="execution-plan" title="Query plan closed" detail="This BigQuery query plan tab is no longer open." />
-  return <BigQueryPlanViewer connectionId={entry.connectionId} jobId={entry.jobId} location={entry.location} allUsers={entry.allUsers} />
+  return <div className="bq-plan-doc-host" data-bq-plan-tab={documentId} style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}>
+    <BigQueryPlanViewer connectionId={entry.connectionId} jobId={entry.jobId} location={entry.location} allUsers={entry.allUsers} />
+  </div>
 }

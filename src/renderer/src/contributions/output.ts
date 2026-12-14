@@ -720,36 +720,62 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         const tabId = args?.tabId ?? documents.getSnapshot().activeId
         const doc = tabId ? documents.get(tabId) : undefined
         const tab = tabId ? results.getSnapshot()[tabId] : undefined
-        if (!doc?.connectionId || !tab || tab.bare || tab.status !== 'completed') return undefined
+        if (!doc || !tab || tab.bare || tab.status !== 'completed') return undefined
         if (doc.readOnlyLock) return undefined
-        const conn = connections.get(doc.connectionId)
-        if (!conn || !connections.isLiveBigQuery(doc.connectionId)) return undefined
-        if (conn.options.provider === 'bigquery' && conn.options.readOnly) return undefined
         const entry = tab.sets.find(s => s.key === args?.outputEntry?.key) ?? results.focusedEntry(tabId) ?? tab.sets[0]
         if (!entry || entry.descriptor.kind !== 'rows' || entry.sample) return undefined
         const activeHandle = results.drawnViewOf?.(tabId, entry.key) ?? entry.handle
         const snap = activeHandle.getSnapshot()
         if (snap.state === 'released' || snap.state === 'lost') return undefined
+        const connId = results.connectionForResult?.(tabId, activeHandle.key.resultId) ?? doc.connectionId
+        if (!connId) return undefined
+        const conn = connections.get(connId)
+        if (!conn || !connections.isLiveBigQuery(connId)) return undefined
         const isRemote = snap.residence === 'remote'
-        const job = tab.summary?.job
-        if (!isRemote && (!job?.jobId || job.statementType === 'SCRIPT' || activeHandle !== entry.handle)) return undefined
-        return { doc, conn, entry, activeHandle, isRemote, job }
+        const targetSummary = entry.descriptor.targetKey
+          ? tab.multiSummary?.targets.find(t => t.targetKey === entry.descriptor.targetKey)
+          : undefined
+        const job = targetSummary?.job ?? tab.summary?.job
+        let resolvedJobId: string | undefined
+        let resolvedLocation: string | undefined
+        if (!isRemote) {
+          if (!job?.jobId || activeHandle !== entry.handle) return undefined
+          if (job.statementType === 'SCRIPT') {
+            const child = job.childTables?.find(c => c.resultIndex === entry.number)
+            if (!child?.jobId) return undefined
+            resolvedJobId = child.jobId
+            resolvedLocation = child.location ?? job.location
+          } else {
+            resolvedJobId = job.jobId
+            resolvedLocation = job.location
+          }
+        }
+        return { doc, conn, entry, activeHandle, snap, isRemote, resolvedJobId, resolvedLocation }
       }
       return {
         when: (args?: CommandArgs) => !!targetOf(args),
         run: (args?: CommandArgs) => {
           const target = targetOf(args)
           if (!target || !bigQuerySaveTable) return
-          const { doc, conn, entry, activeHandle, isRemote, job } = target
+          const { doc, conn, entry, activeHandle, snap, isRemote, resolvedJobId, resolvedLocation } = target
+          const totalRows = snap.rowsTotal
+          const keptRows = snap.rowsAvailable
+          const fullTableNote = totalRows !== undefined && keptRows < totalRows
+            ? `grid shows ${keptRows.toLocaleString('en-US')} of ${totalRows.toLocaleString('en-US')} total rows`
+            : snap.truncated
+              ? `grid was capped at ${keptRows.toLocaleString('en-US')} rows`
+              : undefined
           bigQuerySaveTable.open({
             connectionId: conn.id,
             defaultProject: conn.options.provider === 'bigquery' ? conn.options.project : conn.server,
             defaultDataset: doc.database || (conn.options.provider === 'bigquery' ? conn.options.dataset : undefined),
             sourceLabel: entry.label ? `${doc.name} — ${entry.label}` : doc.name,
+            ...fullTableNote ? { fullTableNote } : {},
             environment: conn.environment,
+            readOnly: Boolean(doc.readOnlyLock),
             ...isRemote
               ? { resultId: activeHandle.key.resultId, generation: activeHandle.key.generation }
-              : { jobId: job!.jobId, ...job!.location ? { location: job!.location } : {} }
+              : { jobId: resolvedJobId, ...resolvedLocation ? { location: resolvedLocation } : {} }
           })
         }
       }

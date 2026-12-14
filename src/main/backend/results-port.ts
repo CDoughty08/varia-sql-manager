@@ -1116,6 +1116,19 @@ export interface BaselineOwnershipRequest {
   readonly resultId: number
 }
 
+/** Extracts the ownership-checked `(generation, resultId)` for BigQuery result-backed IPC methods, or undefined otherwise. */
+export function ownedBigQueryResultFor(method: string, validated: unknown): { readonly generation: number; readonly resultId: number } | undefined {
+  if (method === 'bigquery.windowedProfile') {
+    const req = validated as { generation: number; resultId: number }
+    return { generation: req.generation, resultId: req.resultId }
+  }
+  if (method === 'bigquery.copyToTable' && typeof (validated as { resultId?: unknown }).resultId === 'number') {
+    const req = validated as { generation: number; resultId: number }
+    return { generation: req.generation, resultId: req.resultId }
+  }
+  return undefined
+}
+
 /** Extracts the ownership-checked `(generation, resultId)` for baseline IPC methods, or undefined for other methods. */
 export function baselineRequestFor(method: string, validated: unknown): BaselineOwnershipRequest | undefined {
   if (method !== 'results.pinBaseline' && method !== 'results.unpinBaseline' && method !== 'results.renameBaseline') return undefined

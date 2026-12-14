@@ -31,6 +31,36 @@ export interface BigQueryPlanViewerProps {
 const fallbackColors: BigQueryPlanCanvasColors = bigQueryPlanCanvasColors(resolveBuiltin('dark').colors)
 const fallbackPalette = resolveBuiltin('dark').colors
 
+const MAX_PLAN_CACHE = 24
+const completedPlanCache = new Map<string, BigQueryJobPlan>()
+
+function planCacheKey(connectionId: string, jobId: string, location?: string, allUsers?: boolean): string {
+  return `${connectionId}|${jobId}|${location ?? ''}|${allUsers ? '1' : '0'}`
+}
+
+function readPlanCache(key: string): BigQueryJobPlan | undefined {
+  const hit = completedPlanCache.get(key)
+  if (!hit) return undefined
+  completedPlanCache.delete(key)
+  completedPlanCache.set(key, hit)
+  return hit
+}
+
+function writePlanCache(key: string, plan: BigQueryJobPlan): void {
+  if (plan.state && plan.state.toLowerCase() !== 'done') return
+  completedPlanCache.delete(key)
+  completedPlanCache.set(key, plan)
+  while (completedPlanCache.size > MAX_PLAN_CACHE) {
+    const oldest = completedPlanCache.keys().next().value
+    if (oldest !== undefined) completedPlanCache.delete(oldest)
+  }
+}
+
+/** Clears cached completed BigQuery query plans (used by tests). */
+export function clearBigQueryPlanCache(): void {
+  completedPlanCache.clear()
+}
+
 class ZoomStore {
   private scale = 1
   private readonly listeners = new Set<() => void>()
@@ -92,6 +122,7 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
       window: { spanMs: built.spanMs, end: built.endMs },
       colors: palette,
       current: false,
+      elapsed: true,
       labels: 'axes',
       surface: 'panel.background'
     })
@@ -233,11 +264,12 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   const rootKey = `${jobId}|${location ?? ''}`
   const [selectedChild, setSelectedChild] = useState<{ readonly rootKey: string; readonly jobId: string; readonly location?: string } | undefined>(undefined)
   const [parentScript, setParentScript] = useState<{ readonly rootKey: string; readonly plan: BigQueryJobPlan } | undefined>(undefined)
-  const [plan, setPlan] = useState<BigQueryJobPlan | undefined>(initialPlan)
-  const [loading, setLoading] = useState(!initialPlan)
+  const initialCached = !initialPlan && connectionId ? readPlanCache(planCacheKey(connectionId, jobId, location, allUsers)) : undefined
+  const [plan, setPlan] = useState<BigQueryJobPlan | undefined>(initialPlan ?? initialCached)
+  const [loading, setLoading] = useState(!initialPlan && !initialCached)
   const [error, setError] = useState<string | undefined>(undefined)
   const [reloadSeq, setReloadSeq] = useState(0)
-  const [selectedStageId, setSelectedStageId] = useState<string>(() => initialPlan?.stages[0]?.id ?? '')
+  const [selectedStageId, setSelectedStageId] = useState<string>(() => (initialPlan ?? initialCached)?.stages[0]?.id ?? '')
   const [webglFailed, setWebglFailed] = useState(false)
   const requestTokenRef = useRef(0)
 
@@ -265,6 +297,20 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       setError('Connect to BigQuery to load this job\'s execution plan.')
       return
     }
+    const cacheKey = planCacheKey(connectionId, activeJob.jobId, activeJob.location, allUsers)
+    if (reloadSeq === 0) {
+      const cached = readPlanCache(cacheKey)
+      if (cached) {
+        setPlan(cached)
+        setLoading(false)
+        setError(undefined)
+        if (activeJob.jobId === jobId && cached.childJobs && cached.childJobs.length > 0) {
+          setParentScript({ rootKey, plan: cached })
+        }
+        setSelectedStageId(current => cached.stages.some(s => s.id === current) ? current : (cached.stages[0]?.id ?? ''))
+        return
+      }
+    }
     setPlan(current => current?.jobId === activeJob.jobId ? current : undefined)
     setLoading(true)
     setError(undefined)
@@ -280,6 +326,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
         setError(res.error)
         return
       }
+      writePlanCache(cacheKey, res.value)
       setPlan(res.value)
       if (activeJob.jobId === jobId && res.value.childJobs && res.value.childJobs.length > 0) {
         setParentScript({ rootKey, plan: res.value })
@@ -461,6 +508,14 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
           ) : (
             <div className="bq-plan-canvas-host" ref={canvasHostRef} role="region" aria-label="BigQuery query plan stage DAG" tabIndex={0} onKeyDown={e => canvasRef.current?.handleKeyDown(e)} />
           )}
+          <div className="visually-hidden" role="status" aria-live="polite" data-testid="bq-plan-live-region">
+            {selectedStage ? (() => {
+              const badges = stageBadges(selectedStage)
+              const slot = selectedStage.slotMs !== undefined ? `, ${formatSlotTime(selectedStage.slotMs)} slot time` : ''
+              const warn = badges.length > 0 ? `, ${badges.map(b => b.label).join(', ')}` : ''
+              return `Selected stage ${selectedStage.name}${slot}${warn}`
+            })() : ''}
+          </div>
           <SlotTimelineDock timeline={activePlan?.timeline ?? []} totalSlotMs={activePlan?.totalSlotMs} />
         </div>
         <StageInspector stage={selectedStage} stageMap={stageMap} onJumpStage={jumpToStage} />

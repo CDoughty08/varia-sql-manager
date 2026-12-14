@@ -1673,6 +1673,8 @@ export interface VariaApi {
   bigQueryCopyToTable(params: BigQueryCopyToTableParams): Promise<ApiResult<BigQueryCopyToTableResult>>
   /** Opt-in push-down quick profile (dryRun estimate or execute) for a windowed BigQuery result. */
   bigQueryWindowedProfile(params: BigQueryWindowedProfileParams): Promise<ApiResult<BigQueryWindowedProfileResult>>
+  /** Cancels in-flight BigQuery windowed profile requests (dryRun or billed execute) by their `requestId`s (1–16). */
+  cancelBigQueryWindowedProfile(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   bigQueryResetSessionDefaults(params: { connectionId: string; sessionId: string }): Promise<ApiResult<BigQuerySessionInfo>>
   /** The billed bulk index path's estimate: free dry runs of each location's INFORMATION_SCHEMA queries (docs/object-search.md, Bulk index). */
   bigQueryIndexEstimate(params: BigQueryIndexEstimateRequest): Promise<ApiResult<BigQueryIndexEstimateResult>>

@@ -100,6 +100,7 @@ const api: VariaApi = {
   bigQueryJobPlan: params => request('bigquery.jobs.plan', params),
   bigQueryCopyToTable: params => request('bigquery.copyToTable', params),
   bigQueryWindowedProfile: params => request('bigquery.windowedProfile', params),
+  cancelBigQueryWindowedProfile: requestIds => ipcRenderer.invoke('varia:bigquery-profile-cancel', { requestIds }),
   bigQueryResetSessionDefaults: params => request('bigquery.resetSessionDefaults', params),
   bigQueryIndexEstimate: params => request('bigquery.indexEstimate', params),
   databases: connectionId => request('databases.list', { connectionId }),

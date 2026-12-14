@@ -1,23 +1,21 @@
 // Zero-requery "Save Results to BigQuery Table…" dialog (docs/bigquery.md): copies an unexpired query result
 // destination table via a free BigQuery copy job (bigquery.copyToTable). Includes explicit destructive overwrite
-// confirmation for WRITE_TRUNCATE, with extra Production environment safeguard.
+// confirmation bound to the exact destination, with extra Production qualified-name confirmation.
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { VariaApi } from '../../../shared/contracts'
-import { formatBytes } from '../../../shared/bigquery/cost'
 import {
   bigQueryWriteDispositions, writeDispositionLabels,
   type BigQueryCopyToTableResult, type BigQueryWriteDisposition
 } from '../../../shared/bigquery/copy'
 import { isBigQueryName } from '../../../shared/bigquery/names'
+import { environmentPreset } from '../../../shared/environments'
 import { useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
-import type { SaveToTableRequest } from './SaveToTableService'
+import { formatCopySuccessMessage, SaveToTableService, type SaveToTableRequest } from './SaveToTableService'
 
 export function isProductionEnvironment(environment?: string): boolean {
-  if (!environment) return false
-  const lower = environment.trim().toLowerCase()
-  return lower === 'production' || lower === 'prod' || lower.startsWith('prod-') || lower.includes('production')
+  return environmentPreset(environment) === 'Production'
 }
 
 export interface SaveToTableDialogContentProps {
@@ -25,12 +23,14 @@ export interface SaveToTableDialogContentProps {
   readonly onClose: () => void
   readonly onSuccess?: (result: BigQueryCopyToTableResult) => void
   readonly api?: Partial<Pick<VariaApi, 'bigQueryCopyToTable' | 'bigQueryConnectionProjects' | 'databases'>>
+  readonly service?: SaveToTableService
 }
 
-export function SaveToTableDialogContent({ request, onClose, onSuccess, api: apiOverride }: SaveToTableDialogContentProps) {
+export function SaveToTableDialogContent({ request, onClose, onSuccess, api: apiOverride, service: serviceOverride }: SaveToTableDialogContentProps) {
   const workbench = useOptionalWorkbench()
   const api = apiOverride ?? (typeof window !== 'undefined' ? window.varia : undefined)
   const notifications = workbench?.notifications
+  const service = serviceOverride ?? workbench?.bigQuerySaveTable
 
   const projectId = useId(), datasetId = useId(), tableId = useId(), dispositionId = useId(), confirmId = useId(), prodTypeId = useId()
   const projectsListId = useId(), datasetsListId = useId()
@@ -40,7 +40,7 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
   const [table, setTable] = useState('')
   const [disposition, setDisposition] = useState<BigQueryWriteDisposition>('WRITE_EMPTY')
   const [confirmOverwrite, setConfirmOverwrite] = useState(false)
-  const [prodTypedTable, setProdTypedTable] = useState('')
+  const [prodTypedDestination, setProdTypedDestination] = useState('')
   const [projects, setProjects] = useState<readonly string[]>([request.defaultProject])
   const [datasets, setDatasets] = useState<readonly string[]>([])
   const [submitting, setSubmitting] = useState(false)
@@ -52,10 +52,17 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
     return () => { mountedRef.current = false }
   }, [])
 
+  const trimmedProject = project.trim()
+  const trimmedDataset = dataset.trim()
+  const trimmedTable = table.trim()
+  const qualifiedDestination = `${trimmedProject}.${trimmedDataset}.${trimmedTable}`
+
+  // Bind overwrite confirmation strictly to the current destination & disposition: changing project, dataset, or table
+  // immediately clears both the checkbox and typed qualified destination confirmation.
   useEffect(() => {
     setConfirmOverwrite(false)
-    setProdTypedTable('')
-  }, [disposition])
+    setProdTypedDestination('')
+  }, [disposition, trimmedProject, trimmedDataset, trimmedTable])
 
   // Load accessible projects and datasets for autocomplete (free metadata calls).
   useEffect(() => {
@@ -77,56 +84,74 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
     return () => { cancelled = true }
   }, [api, request.connectionId, request.defaultProject])
 
-  const trimmedProject = project.trim()
-  const trimmedDataset = dataset.trim()
-  const trimmedTable = table.trim()
   const validProject = isBigQueryName('project', trimmedProject)
   const validDataset = isBigQueryName('dataset', trimmedDataset)
   const validTable = isBigQueryName('table', trimmedTable)
 
   const isTruncate = disposition === 'WRITE_TRUNCATE'
   const isProd = isProductionEnvironment(request.environment)
-  const truncateConfirmed = !isTruncate || (confirmOverwrite && (!isProd || prodTypedTable.trim() === trimmedTable))
+  const truncateConfirmed = !isTruncate || (confirmOverwrite && (!isProd || prodTypedDestination.trim() === qualifiedDestination))
   const canSubmit = !submitting && validProject && validDataset && validTable && truncateConfirmed
 
   const submit = async () => {
     if (!canSubmit || !api?.bigQueryCopyToTable) return
     setSubmitting(true)
     setError(undefined)
+    const destination = { project: trimmedProject, dataset: trimmedDataset, table: trimmedTable }
+    if (service) {
+      const res = await service.executeCopy(request, destination, disposition, {
+        api,
+        notifications,
+        isDialogOpen: () => mountedRef.current
+      })
+      if (!res.ok) {
+        if (mountedRef.current) {
+          setError(res.error)
+          setSubmitting(false)
+        }
+        return
+      }
+      onSuccess?.(res.value)
+      if (mountedRef.current) onClose()
+      return
+    }
+    // Fallback when rendered standalone without SaveToTableService: still report outcome unconditionally to notifications
+    // even if the user closed the dialog mid-copy with Cancel or Escape.
     try {
       const res = await api.bigQueryCopyToTable({
         connectionId: request.connectionId,
         ...request.resultId !== undefined && request.generation !== undefined
           ? { resultId: request.resultId, generation: request.generation }
           : { jobId: request.jobId, ...request.location ? { location: request.location } : {} },
-        destination: { project: trimmedProject, dataset: trimmedDataset, table: trimmedTable },
-        writeDisposition: disposition
+        destination,
+        writeDisposition: disposition,
+        ...request.readOnly !== undefined ? { readOnly: request.readOnly } : {}
       })
-      if (!mountedRef.current) return
       if (!res.ok) {
-        setError(res.error)
-        setSubmitting(false)
+        if (mountedRef.current) {
+          setError(res.error)
+          setSubmitting(false)
+        } else {
+          notifications?.notify({ severity: 'error', message: `Save to BigQuery table failed: ${res.error}` })
+        }
         return
       }
-      const saved = res.value
-      const destPath = `${saved.destination.project}.${saved.destination.dataset}.${saved.destination.table}`
-      const detailParts: string[] = []
-      if (saved.rowsCopied !== undefined) detailParts.push(`${saved.rowsCopied.toLocaleString('en-US')} rows`)
-      if (saved.bytesCopied !== undefined) detailParts.push(formatBytes(saved.bytesCopied))
-      notifications?.notify({
-        severity: 'info',
-        message: `Saved results to BigQuery table ${destPath}${detailParts.length ? ` (${detailParts.join(', ')})` : ''} with a free copy job.`
-      })
-      onSuccess?.(saved)
-      onClose()
+      notifications?.notify({ severity: 'info', message: formatCopySuccessMessage(res.value) })
+      onSuccess?.(res.value)
+      if (mountedRef.current) onClose()
     } catch (err) {
-      if (!mountedRef.current) return
-      setError(err instanceof Error ? err.message : 'BigQuery copy job failed.')
-      setSubmitting(false)
+      const message = err instanceof Error ? err.message : 'BigQuery copy job failed.'
+      if (mountedRef.current) {
+        setError(message)
+        setSubmitting(false)
+      } else {
+        notifications?.notify({ severity: 'error', message: `Save to BigQuery table failed: ${message}` })
+      }
     }
   }
 
   const sameAsDefaultProject = trimmedProject === request.defaultProject
+  const displayDest = `${trimmedProject || '<project>'}.${trimmedDataset || '<dataset>'}.${trimmedTable || '<table>'}`
 
   return <SubDialog
     title="Save Results to BigQuery Table"
@@ -136,11 +161,15 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
     onOk={() => void submit()}
     onCancel={onClose}
     className="bq-save-table-dialog"
-    status={submitting ? 'Running free BigQuery copy job…' : 'Zero-requery copy job (no query bytes billed)'}>
+    status={submitting ? 'Running free BigQuery copy job… (closing reports completion in notifications)' : 'Zero-requery copy job over the full query destination table (no query bytes billed)'}>
     <div className="property-grid">
       <div className="property-row">
         <span className="load-sample-label">Source</span>
-        <span className="load-sample-source">{request.sourceLabel}</span>
+        <span className="load-sample-source">
+          {request.sourceLabel}
+          {' — copies full query destination table'}
+          {request.fullTableNote ? ` (${request.fullTableNote})` : ''}
+        </span>
       </div>
       <div className="property-row">
         <label htmlFor={projectId}>Project</label>
@@ -175,8 +204,8 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
           </div>
           <p>
             {isProd
-              ? `You are about to permanently replace all rows and schema in ${trimmedProject || '<project>'}.${trimmedDataset || '<dataset>'}.${trimmedTable || '<table>'} on a Production-tagged connection.`
-              : `Existing rows and schema in ${trimmedProject || '<project>'}.${trimmedDataset || '<dataset>'}.${trimmedTable || '<table>'} will be permanently replaced.`}
+              ? `You are about to permanently replace all rows and schema in ${displayDest} on a Production-tagged connection.`
+              : `Existing rows and schema in ${displayDest} will be permanently replaced.`}
           </p>
           <label className="checkbox-label" htmlFor={confirmId}>
             <input id={confirmId} type="checkbox" disabled={submitting} checked={confirmOverwrite} onChange={e => setConfirmOverwrite(e.target.checked)} />
@@ -184,9 +213,9 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
           </label>
           {isProd && (
             <div className="bq-truncate-prod-confirm">
-              <label htmlFor={prodTypeId}>Type the destination table name <code>{trimmedTable || '<table>'}</code> to confirm:</label>
+              <label htmlFor={prodTypeId}>Type the qualified destination <code>{displayDest}</code> to confirm:</label>
               <input id={prodTypeId} className="ui-field" type="text" spellCheck={false} autoComplete="off" disabled={submitting}
-                placeholder={trimmedTable || 'Destination table name'} value={prodTypedTable} onChange={e => setProdTypedTable(e.target.value)} />
+                placeholder={displayDest} value={prodTypedDestination} onChange={e => setProdTypedDestination(e.target.value)} />
             </div>
           )}
         </div>
@@ -212,6 +241,7 @@ export default function SaveToTableDialog() {
   return <SaveToTableDialogContent
     key={`${request.connectionId}|${request.resultId ?? request.jobId ?? ''}`}
     request={request}
+    service={bigQuerySaveTable}
     onClose={() => bigQuerySaveTable.close()}
   />
 }

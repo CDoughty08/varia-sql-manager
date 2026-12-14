@@ -163,8 +163,8 @@ export function buildTimelineRing(timeline: readonly BigQueryTimelineSample[]): 
   let maxCompleted = 0
   let maxSlotMs = 0
 
-  // Anchor at t=0 when the first sample starts later so the chart spans from job start.
-  const baseTime = 1_700_000_000_000
+  // Anchor at t=0 (elapsed ms from job start) so ChartView's elapsed axis labels read 0s … Ns.
+  const baseTime = 0
   if (sorted.length > 0 && sorted[0].elapsedMs > 0) {
     ring.push(baseTime, [0, 0, 0])
   }
