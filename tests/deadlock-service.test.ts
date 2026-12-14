@@ -1,0 +1,577 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, expect, it, vi } from 'vitest'
+import { openDialogOptions, openFileKindSchema } from '../src/main/sql-files'
+import { NotificationService } from '../src/renderer/src/core/notifications'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import DeadlockDocument from '../src/renderer/src/deadlocks/DeadlockDocument'
+import { DeadlockService } from '../src/renderer/src/deadlocks/DeadlockService'
+import RecentDeadlocksDocument from '../src/renderer/src/deadlocks/RecentDeadlocksDocument'
+import { deadlocksGetResultSchema, type DeadlocksGetResult, type DeadlocksListResult } from '../src/shared/deadlocks/schema'
+import { liveErrorCodes } from '../src/shared/live/schema'
+import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+
+const sampleDeadlockXml = `<deadlock-list>
+  <deadlock victim="p1">
+    <victim-list><victimProcess id="p1" /></victim-list>
+    <process-list>
+      <process id="p1" spid="54" loginname="app_orders" clientapp="OrderService" currentdbname="SalesDb">
+        <inputbuf>UPDATE dbo.Orders SET Status = 1;</inputbuf>
+      </process>
+      <process id="p2" spid="61" loginname="svc_batch" clientapp="BatchJob" currentdbname="SalesDb">
+        <inputbuf>UPDATE dbo.Inventory SET Qty = 0;</inputbuf>
+      </process>
+    </process-list>
+    <resource-list>
+      <keylock dbid="7" objectname="SalesDb.dbo.Orders" indexname="PK_Orders" mode="X">
+        <owner-list><owner id="p2" mode="X" /></owner-list>
+        <waiter-list><waiter id="p1" mode="U" /></waiter-list>
+      </keylock>
+    </resource-list>
+  </deadlock>
+</deadlock-list>`
+
+const sampleEntry = {
+  id: 'rb:1111222233334444',
+  timestampUtc: '2026-12-13T10:15:01.000Z',
+  source: 'ring_buffer' as const,
+  victimSpid: 54,
+  victimLogin: 'app_orders',
+  victimApp: 'OrderService',
+  database: 'SalesDb',
+  processCount: 2,
+  resourceCount: 1,
+  summary: 'SPID 54 (victim) vs SPID 61 · SalesDb.dbo.Orders (PK_Orders)'
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+}
+
+describe('File Open dialog preferred kind for deadlocks', () => {
+  it('puts Deadlock graphs (*.xdl) first under a deadlock title when preferredKind is xdl', () => {
+    const xdl = openDialogOptions('xdl')
+    expect(xdl.title).toBe('Open Deadlock Graph')
+    expect(xdl.filters[0]).toEqual({ name: 'Deadlock graphs', extensions: ['xdl'] })
+    expect(xdl.filters[1]).toEqual({ name: 'XML files', extensions: ['xml'] })
+    expect(xdl.properties).toEqual(['openFile', 'multiSelections'])
+
+    const sql = openDialogOptions()
+    expect(sql.title).toBe('Open SQL query')
+    expect(sql.filters[0]).toEqual({ name: 'SQL files', extensions: ['sql'] })
+    expect(sql.filters.some(f => f.extensions.includes('xdl'))).toBe(true)
+
+    expect(openFileKindSchema.safeParse(undefined).success).toBe(true)
+    expect(openFileKindSchema.safeParse('sql').success).toBe(true)
+    expect(openFileKindSchema.safeParse('xdl').success).toBe(true)
+    expect(openFileKindSchema.safeParse('exe').success).toBe(false)
+  })
+
+  it('deadlocks.openFile command passes preferredKind=xdl to openSqlFiles', async () => {
+    const fixture = workbenchFixture()
+    const openSpy = vi.spyOn(fixture.api, 'openSqlFiles').mockResolvedValue({ ok: true, value: { files: [], errors: [] } })
+    await fixture.commands.execute('deadlocks.openFile', undefined, 'palette')
+    expect(openSpy).toHaveBeenCalledWith('xdl')
+    fixture.dispose()
+  })
+})
+
+describe('DeadlockService and RecentDeadlocksDocument', () => {
+  it('keeps the last good list and toasts the error on failed Refresh (BUSY and TIMEOUT), showing InlineError only when no list has loaded', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const fixture = workbenchFixture()
+    const connId = '11111111-1111-4111-8111-111111111111'
+    fixture.connect(connectionInfo(connId))
+
+    let listCall = 0
+    const listMock = vi.spyOn(fixture.api, 'deadlocksList').mockImplementation(async () => {
+      listCall++
+      if (listCall === 1) {
+        return { ok: true, value: { state: 'ok', entries: [sampleEntry], sourceUsed: 'ring_buffer', elapsedMs: 12 } }
+      }
+      if (listCall === 2) {
+        return { ok: false, error: 'The connection is busy (BUSY).' }
+      }
+      return {
+        ok: true,
+        value: {
+          state: 'error',
+          entries: [],
+          elapsedMs: 15000,
+          error: { code: 'TIMEOUT', message: 'Reading system_health deadlocks timed out after 15 s.', retryable: true }
+        }
+      }
+    })
+    // Backend returns XML only (no duplicated graph DTO); renderer parses XML on demand.
+    vi.spyOn(fixture.api, 'deadlocksGet').mockResolvedValue({
+      ok: true,
+      value: {
+        state: 'present',
+        deadlockId: sampleEntry.id,
+        timestampUtc: sampleEntry.timestampUtc,
+        source: 'ring_buffer',
+        xml: sampleDeadlockXml,
+        xmlBytes: sampleDeadlockXml.length,
+        elapsedMs: 2
+      }
+    })
+
+    const tabId = fixture.deadlocks.open(connId)
+    await flushMicrotasks()
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(RecentDeadlocksDocument, { documentId: tabId })
+      }))
+    })
+
+    expect(fixture.deadlocks.get(tabId)?.listResult?.entries).toHaveLength(1)
+    expect(container.querySelector('[role="listbox"][aria-label="Deadlock events"]')).not.toBeNull()
+    expect(container.querySelector('.deadlock-inspector')?.textContent).toContain('OrderService')
+    expect(container.querySelector('.deadlock-parse-error')).toBeNull()
+
+    // Failed Refresh #1: envelope error (!response.ok, BUSY) -> keeps list + graph, emits error toast, no InlineError.
+    await act(async () => {
+      await fixture.deadlocks.refresh(tabId)
+    })
+    expect(fixture.deadlocks.get(tabId)?.listResult?.entries).toHaveLength(1)
+    expect(fixture.deadlocks.get(tabId)?.error).toBeUndefined()
+    expect(container.querySelector('[role="listbox"][aria-label="Deadlock events"]')).not.toBeNull()
+    expect(container.querySelector('.deadlock-parse-error')).toBeNull()
+    expect(fixture.notifications.getSnapshot().visible.some(t => t.severity === 'error' && t.message.includes('BUSY'))).toBe(true)
+
+    // Failed Refresh #2: listResult with state='error' (TIMEOUT) -> still keeps last good list + toasts error, no InlineError.
+    await act(async () => {
+      await fixture.deadlocks.refresh(tabId)
+    })
+    expect(listMock).toHaveBeenCalledTimes(3)
+    expect(fixture.deadlocks.get(tabId)?.listResult?.entries).toHaveLength(1)
+    expect(fixture.deadlocks.get(tabId)?.listResult?.state).toBe('ok')
+    expect(container.querySelector('[role="listbox"][aria-label="Deadlock events"]')).not.toBeNull()
+    expect(container.querySelector('.deadlock-parse-error')).toBeNull()
+    expect(fixture.notifications.getSnapshot().visible.some(t => t.severity === 'error' && t.message.includes('timed out'))).toBe(true)
+
+    await act(async () => { root.unmount() })
+    container.remove()
+    fixture.dispose()
+  })
+
+  it('shows InlineError when the initial load fails before any list has loaded', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const fixture = workbenchFixture()
+    const connId = '22222222-2222-4222-8222-222222222222'
+    fixture.connect(connectionInfo(connId))
+    vi.spyOn(fixture.api, 'deadlocksList').mockResolvedValue({ ok: false, error: 'The connection is busy (BUSY).' })
+
+    const tabId = fixture.deadlocks.open(connId)
+    await flushMicrotasks()
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(RecentDeadlocksDocument, { documentId: tabId })
+      }))
+    })
+
+    expect(container.querySelector('.deadlock-parse-error')?.textContent).toContain('BUSY')
+    await act(async () => { root.unmount() })
+    container.remove()
+    fixture.dispose()
+  })
+
+  it('clears in-flight detail.loading when Refresh cancels deadlocks.get and then fails with BUSY', async () => {
+    const fixture = workbenchFixture()
+    const connId = '44444444-4444-4444-8444-444444444444'
+    fixture.connect(connectionInfo(connId))
+
+    let listCall = 0
+    vi.spyOn(fixture.api, 'deadlocksList').mockImplementation(async () => {
+      listCall++
+      if (listCall === 1) {
+        return { ok: true, value: { state: 'ok', entries: [sampleEntry], sourceUsed: 'ring_buffer', elapsedMs: 5 } }
+      }
+      return { ok: false, error: 'The connection is busy (BUSY).' }
+    })
+    let resolveGet: ((value: { ok: true; value: DeadlocksGetResult }) => void) | undefined
+    vi.spyOn(fixture.api, 'deadlocksGet').mockImplementation(() => new Promise(resolve => { resolveGet = resolve }))
+
+    const tabId = fixture.deadlocks.open(connId)
+    await flushMicrotasks()
+    expect(fixture.deadlocks.get(tabId)?.detail?.loading).toBe(true)
+
+    // Refresh cancels the in-flight deadlocks.get and then fails with BUSY.
+    await fixture.deadlocks.refresh(tabId)
+    const after = fixture.deadlocks.get(tabId)
+    expect(after?.loading).toBe(false)
+    expect(after?.listResult?.entries).toHaveLength(1)
+    expect(after?.detail?.loading).toBe(false)
+    expect(after?.detail?.error).toContain('BUSY')
+    expect(fixture.notifications.getSnapshot().visible.some(t => t.severity === 'error' && t.message.includes('BUSY'))).toBe(true)
+
+    resolveGet?.({ ok: true, value: { state: 'notFound', deadlockId: sampleEntry.id, elapsedMs: 1 } })
+    fixture.dispose()
+  })
+
+  it('uses accurate empty-state wording naming ring buffer + current rollover file and passes preferredKind=xdl from every Open .xdl button', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const fixture = workbenchFixture()
+    const connId = '33333333-3333-4333-8333-333333333333'
+    fixture.connect(connectionInfo(connId))
+    const openSpy = vi.spyOn(fixture.api, 'openSqlFiles').mockResolvedValue({ ok: true, value: { files: [], errors: [] } })
+
+    const states: DeadlocksListResult[] = [
+      { state: 'empty', entries: [], sourceUsed: 'both', elapsedMs: 5 },
+      { state: 'unsupported', entries: [], note: 'Azure SQL Database note.', elapsedMs: 1 },
+      { state: 'unavailable', entries: [], note: 'system_health not active.', elapsedMs: 1 }
+    ]
+    let idx = 0
+    vi.spyOn(fixture.api, 'deadlocksList').mockImplementation(async () => ({ ok: true, value: states[idx++] }))
+
+    const tabId = fixture.deadlocks.open(connId)
+    await flushMicrotasks()
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(RecentDeadlocksDocument, { documentId: tabId })
+      }))
+    })
+
+    // Empty state accurately states what was searched (ring buffer + current rollover .xel) and mentions older system_health*.xel files.
+    expect(container.textContent).toContain('ring buffer')
+    expect(container.textContent).toContain('current system_health rollover .xel file')
+    expect(container.textContent).toContain('system_health*.xel')
+
+    // Click header Open .xdl… and empty-state Open .xdl file…
+    const emptyButtons = [...container.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent?.includes('Open .xdl'))
+    expect(emptyButtons.length).toBe(2)
+    for (const btn of emptyButtons) {
+      await act(async () => { btn.click() })
+    }
+
+    // Unsupported state Open .xdl file…
+    await act(async () => { await fixture.deadlocks.refresh(tabId) })
+    const unsupBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Open .xdl file…')!
+    await act(async () => { unsupBtn.click() })
+
+    // Unavailable state Open .xdl file…
+    await act(async () => { await fixture.deadlocks.refresh(tabId) })
+    const unavailBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Open .xdl file…')!
+    await act(async () => { unavailBtn.click() })
+
+    expect(openSpy).toHaveBeenCalledTimes(4)
+    for (const call of openSpy.mock.calls) {
+      expect(call).toEqual(['xdl'])
+    }
+
+    await act(async () => { root.unmount() })
+    container.remove()
+    fixture.dispose()
+  })
+
+  it('caches only XML counted by UTF-16 memory against the 8 MiB per-tab budget', async () => {
+    const notifications = new NotificationService()
+    const bigXml = (tag: string) => `<deadlock><victim-list><victimProcess id="p"/></victim-list><process-list><process id="p" spid="1"><inputbuf>${tag}${'x'.repeat(2_500_000)}</inputbuf></process></process-list><resource-list/></deadlock>`
+    const xmlA = bigXml('A') // ~5 MiB UTF-16
+    const xmlB = bigXml('B') // ~5 MiB UTF-16 => A+B = ~10 MiB UTF-16 > 8 MiB budget => evicts A
+    const fakeConnections = { getSnapshot: () => [{ id: 'c1', server: 'SQL1' }] } as never
+    const fakeDocs = { registerProvider: () => ({ dispose: () => {} }), openCustom: () => ({ id: 't1' }), activate: () => {} } as never
+    const deadlocksGet = vi.fn(async (req: { deadlockId: string }) => ({
+      ok: true as const,
+      value: {
+        state: 'present' as const,
+        deadlockId: req.deadlockId,
+        xml: req.deadlockId === 'rb:a' ? xmlA : xmlB,
+        xmlBytes: (req.deadlockId === 'rb:a' ? xmlA : xmlB).length,
+        elapsedMs: 1
+      } satisfies DeadlocksGetResult
+    }))
+    const fakeApi = {
+      deadlocksList: vi.fn(async () => ({
+        ok: true as const,
+        value: { state: 'ok' as const, entries: [{ ...sampleEntry, id: 'rb:a' }, { ...sampleEntry, id: 'rb:b' }], elapsedMs: 1 }
+      })),
+      deadlocksGet,
+      cancelActivity: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } }))
+    }
+
+    const service = new DeadlockService(fakeDocs, fakeConnections, fakeApi as never, notifications)
+    const tabId = service.open('c1')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(deadlocksGet).toHaveBeenCalledTimes(1) // rb:a fetched
+
+    await service.select(tabId, 'rb:b')
+    expect(deadlocksGet).toHaveBeenCalledTimes(2) // rb:b fetched; ~10 MiB UTF-16 > 8 MiB evicts rb:a
+
+    await service.select(tabId, 'rb:a')
+    expect(deadlocksGet).toHaveBeenCalledTimes(3) // rb:a had been evicted so it re-fetches
+
+    service.dispose()
+    notifications.dispose()
+  })
+
+  it('DeadlockDocument renders a selector for multi-deadlock <deadlock-list> files and switches graphs', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const fixture = workbenchFixture()
+    const multiXml = `<deadlock-list>
+      <deadlock><victim-list><victimProcess id="p1"/></victim-list><process-list><process id="p1" spid="51" clientapp="FirstApp"/></process-list><resource-list/></deadlock>
+      <deadlock><victim-list><victimProcess id="p2"/></victim-list><process-list><process id="p2" spid="77" clientapp="SecondApp"/></process-list><resource-list/></deadlock>
+    </deadlock-list>`
+    const doc = fixture.documents.openText({ name: 'multi.xdl', text: multiXml, kind: 'xdl' })
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(DeadlockDocument, { documentId: doc.id, source: false, onSource: () => {} })
+      }))
+    })
+
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="Select deadlock graph"]')
+    expect(select).not.toBeNull()
+    expect(select!.options).toHaveLength(2)
+    expect(container.textContent).toContain('FirstApp')
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
+      setter.call(select, '1')
+      select!.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('SecondApp')
+
+    // Switching to XML source and back to Graph preserves the selected deadlock index (2 of 2).
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(DeadlockDocument, { documentId: doc.id, source: true, onSource: () => {} })
+      }))
+    })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(DeadlockDocument, { documentId: doc.id, source: false, onSource: () => {} })
+      }))
+    })
+    const selectAfter = container.querySelector<HTMLSelectElement>('select[aria-label="Select deadlock graph"]')
+    expect(selectAfter?.value).toBe('1')
+    expect(container.textContent).toContain('SecondApp')
+
+    await act(async () => { root.unmount() })
+    container.remove()
+    fixture.dispose()
+  })
+
+  it('uses info tone when a filled ring_buffer is cleanly supplemented by .xel (even with >limit pagination) and warning tone only when coverage is lost', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const fixture = workbenchFixture()
+    const connId = '55555555-5555-4555-8555-555555555555'
+    fixture.connect(connectionInfo(connId))
+
+    const responses: DeadlocksListResult[] = [
+      // 1. Busy server: ring_buffer truncated="1" cleanly supplemented from .xel with >limit pagination (truncated: true, coverageLost: false) -> info tone ("Ring Buffer Supplemented")
+      {
+        state: 'ok',
+        entries: [sampleEntry],
+        sourceUsed: 'both',
+        ringBufferTruncated: true,
+        truncated: true,
+        coverageLost: false,
+        note: 'The system_health ring_buffer hit SQL Server\'s output cap (truncated="1"), omitting its newest events; results were supplemented from the latest .xel rollover file.',
+        elapsedMs: 12
+      },
+      // 2. ring_buffer truncated="1" with .xel unavailable/timed out (ring_buffer only, coverageLost: true) -> warning tone ("Ring Buffer Truncated")
+      {
+        state: 'ok',
+        entries: [sampleEntry],
+        sourceUsed: 'ring_buffer',
+        ringBufferTruncated: true,
+        truncated: true,
+        coverageLost: true,
+        note: 'The system_health ring_buffer hit SQL Server\'s output cap (truncated="1"), so the newest ring_buffer events were left out. The system_health event_file target could not be read within the time budget; showing ring_buffer results.',
+        elapsedMs: 13000
+      },
+      // 3. Healthy non-truncated ring_buffer only with informational note (coverageLost: false) -> info tone ("Note"), never a false warning
+      {
+        state: 'ok',
+        entries: [sampleEntry],
+        sourceUsed: 'ring_buffer',
+        ringBufferTruncated: false,
+        truncated: false,
+        coverageLost: false,
+        note: 'Informational collection note.',
+        elapsedMs: 8
+      },
+      // 4. Non-truncated ring_buffer (or supplemented), but read/cache budget cap hit (coverageLost: true) -> warning tone ("Partial Results")
+      {
+        state: 'ok',
+        entries: [sampleEntry],
+        sourceUsed: 'both',
+        ringBufferTruncated: false,
+        truncated: true,
+        coverageLost: true,
+        note: 'Stopped reading additional deadlock events after reaching the 16 Mi-character per-refresh read budget.',
+        elapsedMs: 25
+      }
+    ]
+    let idx = 0
+    vi.spyOn(fixture.api, 'deadlocksList').mockImplementation(async () => ({ ok: true, value: responses[idx++] }))
+    vi.spyOn(fixture.api, 'deadlocksGet').mockResolvedValue({
+      ok: true,
+      value: {
+        state: 'present',
+        deadlockId: sampleEntry.id,
+        timestampUtc: sampleEntry.timestampUtc,
+        source: 'ring_buffer',
+        xml: sampleDeadlockXml,
+        xmlBytes: sampleDeadlockXml.length,
+        elapsedMs: 1
+      }
+    })
+
+    const tabId = fixture.deadlocks.open(connId)
+    await flushMicrotasks()
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(RecentDeadlocksDocument, { documentId: tabId })
+      }))
+    })
+
+    const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label="Deadlock collection note"]')!
+    expect(chip().dataset.tone).toBe('info')
+    expect(chip().textContent).toContain('Ring Buffer Supplemented')
+
+    await act(async () => { await fixture.deadlocks.refresh(tabId) })
+    expect(chip().dataset.tone).toBe('warning')
+    expect(chip().textContent).toContain('Ring Buffer Truncated')
+
+    await act(async () => { await fixture.deadlocks.refresh(tabId) })
+    expect(chip().dataset.tone).toBe('info')
+    expect(chip().textContent).toContain('Note')
+
+    await act(async () => { await fixture.deadlocks.refresh(tabId) })
+    expect(chip().dataset.tone).toBe('warning')
+    expect(chip().textContent).toContain('Partial Results')
+
+    await act(async () => { root.unmount() })
+    container.remove()
+    fixture.dispose()
+  })
+})
+
+describe('DeadlockReader error codes align with liveErrorCodes', () => {
+  it('only emits error codes declared in liveErrorCodes and deadlocksGetResultSchema accepts them', () => {
+    const source = readFileSync('backend/Varia.Backend/Activity/DeadlockReader.cs', 'utf8')
+    const emittedCodes = [...source.matchAll(/ActivityErrors\.Create\(\s*"([A-Z0-9_]+)"/g)].map(m => m[1])
+    expect(emittedCodes.length).toBeGreaterThan(0)
+    for (const code of emittedCodes) {
+      expect(liveErrorCodes, `DeadlockReader.cs emitted unknown ActivityError code ${code}`).toContain(code)
+      const parsed = deadlocksGetResultSchema.safeParse({
+        state: 'error',
+        deadlockId: 'xel:1:abcd',
+        elapsedMs: 1,
+        error: { code, message: 'Sample error', retryable: true }
+      })
+      expect(parsed.success, `deadlocksGetResultSchema rejected ${code}`).toBe(true)
+    }
+    // Regression guard: QUERY_FAILED is NOT in liveErrorCodes and must remain rejected by schema.
+    expect(deadlocksGetResultSchema.safeParse({
+      state: 'error',
+      deadlockId: 'xel:1:abcd',
+      elapsedMs: 1,
+      error: { code: 'QUERY_FAILED', message: 'Bad code', retryable: true }
+    }).success).toBe(false)
+  })
+})
+
+describe('deadlocks.recent command contribution targeting', () => {
+  it('never falls back to another live server when an explicit connectionId is lost or closed', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend(1))
+    const connA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const connB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const connC = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    // Connect only B (A is closed/missing)
+    fixture.connect({ ...connectionInfo(connB, 1), server: 'SERVER-B' })
+
+    const openSpy = vi.spyOn(fixture.deadlocks, 'open')
+    const errorSpy = vi.spyOn(fixture.commands, 'reportError')
+    const pickerSpy = vi.spyOn(fixture.quickInput, 'show')
+
+    await fixture.commands.execute('deadlocks.recent', { connectionId: connA }, 'toolbar')
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(pickerSpy).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringMatching(/Reconnect to .* to view its recent deadlocks/i))
+
+    // Also when multiple servers (B and C) are live and A is explicitly requested: still error, never open picker or B/C.
+    fixture.connect({ ...connectionInfo(connC, 1), server: 'SERVER-C' })
+    errorSpy.mockClear()
+    await fixture.commands.execute('deadlocks.recent', { connectionId: connA }, 'toolbar')
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(pickerSpy).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringMatching(/Reconnect to .* to view its recent deadlocks/i))
+
+    // When A is present in connections but marked lost, reports A's server name and still does not open B.
+    const connB2 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    fixture.connect({ ...connectionInfo(connA, 1), server: 'SERVER-A' })
+    fixture.api.push(readyBackend(2))
+    fixture.connect({ ...connectionInfo(connB2, 2), server: 'SERVER-B' })
+    errorSpy.mockClear()
+    await fixture.commands.execute('deadlocks.recent', { connectionId: connA }, 'toolbar')
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith('Reconnect to SERVER-A to view its recent deadlocks.')
+
+    // Explicit live connectionId B2 still opens B2 directly.
+    vi.spyOn(fixture.api, 'deadlocksList').mockResolvedValue({ ok: true, value: { state: 'empty', entries: [], elapsedMs: 1 } })
+    await fixture.commands.execute('deadlocks.recent', { connectionId: connB2 }, 'toolbar')
+    expect(openSpy).toHaveBeenCalledWith(connB2)
+
+    // Both live and lost BigQuery connections report the SQL Server-only error (never "Reconnect to …").
+    const bqLive = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    const bqLost = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+    fixture.connections.add(
+      { ...connectionInfo(bqLost, 2), server: 'BQ-PROJECT-LOST', providerId: 'bigquery' },
+      { provider: 'bigquery', project: 'bq-project-lost', authentication: 'gcloud' }
+    )
+    fixture.api.push(readyBackend(3))
+    fixture.connections.add(
+      { ...connectionInfo(bqLive, 3), server: 'BQ-PROJECT-LIVE', providerId: 'bigquery' },
+      { provider: 'bigquery', project: 'bq-project-live', authentication: 'gcloud' }
+    )
+
+    openSpy.mockClear()
+    errorSpy.mockClear()
+    await fixture.commands.execute('deadlocks.recent', { connectionId: bqLive }, 'toolbar')
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith('Recent deadlocks are only available on SQL Server connections.')
+
+    errorSpy.mockClear()
+    await fixture.commands.execute('deadlocks.recent', { connectionId: bqLost }, 'toolbar')
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith('Recent deadlocks are only available on SQL Server connections.')
+
+    fixture.dispose()
+  })
+})
