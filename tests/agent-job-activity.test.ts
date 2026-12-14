@@ -130,6 +130,7 @@ describe("agent.jobs' shared rules", () => {
     step = watchedPhase(step.job, { status: 1, step: 2, steps: 3, started: 20261115140000, lastOutcome: 1, lastRun: 20261115023000 }, 'running')
     expect(step.phase).toEqual({ phase: 'running', step: 2, steps: 3, retrying: false })
     expect(watchedText('Nightly', step.phase)).toBe('Nightly: running step 2 of 3')
+    expect(watchedText('Nightly', { phase: 'unknown', reason: 'unreadable' })).toBe('Nightly: job progress unavailable')
     step = watchedPhase(step.job, { ...idle, lastOutcome: 0, lastRun: 20261115140000 }, 'running')
     expect(step.phase).toEqual({ phase: 'ended', outcome: 0, lastRun: 20261115140000 })
     expect(watchedText('Nightly', step.phase, 20261115)).toBe('Nightly: Failed (started 14:00:00, server time)')
@@ -438,7 +439,7 @@ describe("The status bar's running job", () => {
     expect(handles().length).toBe(views + 1)
     expect(handles().at(-1)!.disposed).toBe(true)
     agentJobs.dismiss(key)
-    expect(agentJobs.getSnapshot()).toEqual({ jobs: [], agent: {} })
+    expect(agentJobs.getSnapshot()).toEqual({ jobs: [], agent: {}, overflow: [] })
   })
   it("dates the Start by the first sample's server clock, so a run that ended just before it is not taken for its outcome", () => {
     // The hand-over and the first sample at the same client time: the Start is the clock less a second for rounding.

@@ -833,7 +833,12 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const ssisPlaces = new SsisPlacesService({ api })
   const operations = new SsisOperationsService({
     api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
-    focus: id => focusLater(() => findInWindows(`[data-ssis-operations="${CSS.escape(id)}"] [role="grid"]`)?.focus())
+    notify: toast => { notifications.notify(toast) },
+    focus: id => focusLater(() => {
+      const grid = findInWindows(`[data-ssis-operations="${CSS.escape(id)}"] [role="grid"]`)
+      if (grid?.getClientRects().length) grid.focus()
+      else findInWindows(`.ssis-monitor:has([data-ssis-operations="${CSS.escape(id)}"]) .ssis-preview-picker`)?.focus()
+    })
   })
   const ssisWatched = new SsisWatchedService({ api, live, connections })
   const ssisExecute = new SsisExecutePackageService({
@@ -846,9 +851,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     },
     notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
-    onOpenMonitor: (connectionId, executionId) => {
+    onOpenMonitor: (connectionId, executionId, fromNotification) => {
       if (!workspace.switchTo('sql')) throw new Error('Switch to the SQL workspace to view this execution.')
-      operations.openExecution(connectionId, executionId)
+      if (fromNotification) operations.openRunTab(connectionId, executionId)
+      else operations.openLaunched(connectionId, executionId)
       documents.focusActive()
     },
     focus: id => focusLater(() => {

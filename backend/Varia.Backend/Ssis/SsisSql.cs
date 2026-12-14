@@ -35,6 +35,11 @@ internal static partial class SsisSql
     public static readonly string OperationPreflight = "SET LOCK_TIMEOUT " + SsisCatalog.Current.Limit("preflightLockTimeoutMs") + ";\n"
         + "SELECT o.operation_type, o.status FROM [catalog].[operations] AS o WHERE o.operation_id = @operation_id;";
 
+    // Compare the returned names ordinally in the sidecar, independently of the catalog's collation.
+    public static readonly string StopExecutionPreflight = "SET LOCK_TIMEOUT " + SsisCatalog.Current.Limit("preflightLockTimeoutMs") + ";\n"
+        + "SELECT o.operation_type, o.status, e.folder_name, e.project_name, e.package_name FROM [catalog].[operations] AS o "
+        + "JOIN [catalog].[executions] AS e ON e.execution_id = o.operation_id WHERE o.operation_id = @operation_id;";
+
     /// <summary>Execute Package preflight: verifies the package exists in the folder/project and, when @reference_id is given,
     /// that the environment reference belongs to the project.</summary>
     public static readonly string PackageExecutePreflight = "SET LOCK_TIMEOUT " + SsisCatalog.Current.Limit("preflightLockTimeoutMs") + ";\n"
@@ -375,6 +380,7 @@ internal static partial class SsisSql
         yield return ("profile", ProfilePrologue + Profile, false);
         yield return ("catalogState", CatalogState, false);
         yield return ("operationPreflight", OperationPreflight, false);
+        yield return ("stopExecutionPreflight", StopExecutionPreflight, false);
         yield return ("packageExecutePreflight", PackageExecutePreflight, false);
         yield return ("catalogPropertiesPreflight", CatalogPropertiesPreflight, true);
         yield return ("referencePreflight", ReferencePreflight, false);

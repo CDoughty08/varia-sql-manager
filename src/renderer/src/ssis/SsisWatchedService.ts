@@ -1,6 +1,6 @@
 // Status bar watcher for SSIS package executions started from Varia: mirrors AgentJobStatusService using the
 // `ssis.watched` live source (`whileHidden: 'statusOnly'`). Follows up to 3 active executions per connection until they
-// reach a final catalog status, supporting one-click Stop, Dismiss, and opening the live Run Page.
+// reach a final catalog status, with details and guarded Stop available on the run tab.
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import { liveProbes } from '../../../shared/live/catalog'
 import { ssisLimits } from '../../../shared/ssis/catalog'
@@ -11,6 +11,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveHandle, LiveService } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
+import { watchIdentity, watchOverflowLimit, type WatchIdentity } from '../services/watch-overflow'
 import type { StartedExecution } from './SsisExecutePackageService'
 
 export const ssisWatchedSource = 'ssis.watched' as const
@@ -22,6 +23,7 @@ export interface WatchedSsisEntry {
   readonly key: string
   readonly connectionId: string
   readonly targetId?: string
+  readonly generation?: number
   readonly server: string
   readonly label: string
   readonly executionId: number
@@ -42,6 +44,7 @@ export interface WatchedSsisEntry {
 export interface SsisWatchedSnapshot {
   /** Newest first. */
   readonly runs: readonly WatchedSsisEntry[]
+  readonly overflow: readonly (WatchIdentity & Pick<WatchedSsisEntry, 'label' | 'executionId' | 'folder' | 'project' | 'package'>)[]
 }
 
 export interface SsisWatchedServiceOptions {
@@ -64,13 +67,14 @@ export function watchedSsisText(entry: WatchedSsisEntry): string {
 
 export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> implements Disposable {
   private readonly newId: () => string
-  private readonly views = new Map<string, { readonly handle: LiveHandle; readonly slots: readonly string[]; readonly stop: () => void }>()
-  private readonly interruptedKeys = new Set<string>()
+  private readonly views = new Map<string, { readonly handle: LiveHandle; readonly slots: readonly string[]; readonly generation?: number; readonly stop: () => void }>()
+  /** A failed stream retries only on a new binding. An observed disconnect can resume in place. */
+  private readonly interruptedKeys = new Map<string, 'stream' | 'connection'>()
   private readonly stopConnections: () => void
   private disposed = false
 
   constructor(private readonly options: SsisWatchedServiceOptions) {
-    super({ runs: [] })
+    super({ runs: [], overflow: [] })
     this.newId = options.newId ?? (() => crypto.randomUUID())
     this.stopConnections = options.connections.subscribe(() => {
       try { this.connectionsChanged() } catch (error) { onUnexpectedError(error) }
@@ -82,14 +86,18 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
     if (this.disposed) return
     const conn = this.options.connections.getSnapshot().find(c => c.id === started.connectionId)
     const targetId = conn?.targetId
-    const others = this.getSnapshot().runs.filter(entry => !(
+    const keep = (entry: Pick<WatchedSsisEntry, 'executionId' | 'connectionId' | 'targetId'>) => !(
       entry.executionId === started.executionId
       && (entry.connectionId === started.connectionId || (!!targetId && entry.targetId === targetId))
-    ))
+    )
+    const snapshot = this.getSnapshot()
+    const others = snapshot.runs.filter(keep)
+    for (const item of snapshot.runs) if (!keep(item)) this.interruptedKeys.delete(item.key)
     const live = this.isLive(started.connectionId)
     const entry: WatchedSsisEntry = {
       key: this.newId(),
       connectionId: started.connectionId,
+      generation: conn?.generation,
       ...(targetId ? { targetId } : {}),
       server: started.server,
       label: started.label,
@@ -105,28 +113,48 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
       tasksDone: 0,
       tasksTotal: 0
     }
-    if (!live) this.interruptedKeys.add(entry.key)
-    const active = others.filter(item => item.connectionId === started.connectionId && isActive(item))
+    if (!live) this.interruptedKeys.set(entry.key, 'connection')
     const ended = others.filter(item => item.connectionId === started.connectionId && !isActive(item))
-    const dropped = new Set([...active.slice(ssisLimits.watchedExecutions - 1), ...ended.slice(ssisLimits.watchedExecutions)].map(item => item.key))
+    const dropped = new Set(ended.slice(ssisLimits.watchedExecutions).map(item => item.key))
     for (const key of dropped) this.interruptedKeys.delete(key)
-    this.publish({ runs: [entry, ...others.filter(item => !dropped.has(item.key))] })
+    this.publishRuns([entry, ...others.filter(item => !dropped.has(item.key))], snapshot.overflow.filter(keep))
+    for (const old of snapshot.runs) if (!keep(old) && old.connectionId !== started.connectionId) this.follow(old.connectionId)
     if (live) this.follow(started.connectionId)
+  }
+
+  /** A reconnect can also bring several formerly separate watches to one connection. */
+  private publishRuns(runs: readonly WatchedSsisEntry[], overflow = this.getSnapshot().overflow): void {
+    const counts = new Map<string, number>()
+    const displaced: SsisWatchedSnapshot['overflow'][number][] = []
+    const kept = runs.filter(entry => {
+      if (!isActive(entry)) return true
+      const count = (counts.get(entry.connectionId) ?? 0) + 1
+      counts.set(entry.connectionId, count)
+      if (count <= ssisLimits.watchedExecutions) return true
+      this.interruptedKeys.delete(entry.key)
+      displaced.push({ ...watchIdentity(entry), label: entry.label, executionId: entry.executionId, folder: entry.folder, project: entry.project, package: entry.package })
+      return false
+    })
+    this.publish({ runs: kept, overflow: [...displaced, ...overflow].slice(0, watchOverflowLimit) })
   }
 
   dismiss(key: string): void {
     if (this.disposed) return
     const entry = this.getSnapshot().runs.find(item => item.key === key)
-    if (!entry) return
+    const snapshot = this.getSnapshot()
+    if (!entry) {
+      if (snapshot.overflow.some(item => item.key === key)) this.publish({ ...snapshot, overflow: snapshot.overflow.filter(item => item.key !== key) })
+      return
+    }
     this.interruptedKeys.delete(key)
-    this.publish({ runs: this.getSnapshot().runs.filter(item => item.key !== key) })
+    this.publish({ ...snapshot, runs: snapshot.runs.filter(item => item.key !== key) })
     this.follow(entry.connectionId)
   }
 
   async stop(key: string): Promise<void> {
     if (this.disposed) return
     const entry = this.getSnapshot().runs.find(item => item.key === key)
-    if (!entry || entry.stopping || !isActive(entry)) return
+    if (!entry || entry.stopping || !isActive(entry) || !this.bound(entry)) return
     this.update(key, { stopping: true, error: undefined })
     let result: ApiResult<SsisExecuteResult> | undefined
     let failure: string | undefined
@@ -134,7 +162,7 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
       result = await this.options.api.executeSsis({
         connectionId: entry.connectionId,
         requestId: this.newId(),
-        action: { verb: 'stopOperation', operationId: entry.executionId }
+        action: { verb: 'stopOperation', operationId: entry.executionId, expectedExecution: { folder: entry.folder, project: entry.project, package: entry.package } }
       })
     } catch (thrown) {
       failure = thrown instanceof Error ? thrown.message : String(thrown)
@@ -152,11 +180,12 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
   private follow(connectionId: string): void {
     if (this.disposed) return
     const slots = this.getSnapshot().runs
-      .filter(entry => entry.connectionId === connectionId && isActive(entry))
+      .filter(entry => entry.connectionId === connectionId && isActive(entry) && this.bound(entry))
       .slice(0, ssisLimits.watchedExecutions)
       .map(entry => entry.key)
     const current = this.views.get(connectionId)
-    if (current && current.slots.length === slots.length && current.slots.every((key, i) => key === slots[i])) return
+    const generation = this.options.connections.getSnapshot().find(item => item.id === connectionId)?.generation
+    if (current && current.generation === generation && current.slots.length === slots.length && current.slots.every((key, i) => key === slots[i])) return
     current?.stop()
     this.views.delete(connectionId)
     if (!slots.length || !this.isLive(connectionId)) return
@@ -180,15 +209,20 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
       handle.dispose()
       const runs = this.getSnapshot().runs.map(entry => {
         if (entry.connectionId === connectionId && isActive(entry)) {
-          this.interruptedKeys.add(entry.key)
+          this.interruptedKeys.set(entry.key, 'stream')
           return { ...entry, phase: 'unknown' as const }
         }
         return entry
       })
-      this.publish({ runs })
+      this.publish({ ...this.getSnapshot(), runs })
       return
     }
     const ticks = handle.onTick(({ tick }) => {
+      if (ended || this.disposed || this.views.get(connectionId)?.handle !== handle) return
+      if (tick.errors?.some(error => error.probe === ssisWatchedProbe && error.terminal)) {
+        queueMicrotask(() => this.viewEnded(connectionId, handle))
+        return
+      }
       const sample = tick.samples.find(item => item.probe === ssisWatchedProbe && item.metrics)
       if (!sample?.metrics) return
       let runs = this.getSnapshot().runs
@@ -196,7 +230,7 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
       let anyEnded = false
       slots.forEach((key, slot) => {
         const entry = runs.find(item => item.key === key)
-        if (!entry || !isActive(entry)) return
+        if (!entry || !isActive(entry) || entry.connectionId !== connectionId || !this.bound(entry)) return
         const base = slot * metricsPerSlot
         const status = sample.metrics![base] ?? 0
         const elapsedSec = sample.metrics![base + 1] ?? entry.elapsedSec
@@ -212,30 +246,43 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
         changed = true
       })
       if (!changed) return
-      this.publish({ runs })
+      this.publish({ ...this.getSnapshot(), runs })
       if (anyEnded) queueMicrotask(() => { if (!this.disposed) this.follow(connectionId) })
     })
-    const stopStatus = handle.subscribe(() => {
-      if (ended || this.disposed || handle.getSnapshot().status !== 'ended') return
-      queueMicrotask(() => {
-        if (this.disposed || this.views.get(connectionId)?.handle !== handle) return
-        this.views.get(connectionId)?.stop()
-        this.views.delete(connectionId)
-        const runs = this.getSnapshot().runs.map(entry => {
-          if (entry.connectionId === connectionId && isActive(entry)) {
-            this.interruptedKeys.add(entry.key)
-            return { ...entry, phase: 'unknown' as const }
-          }
-          return entry
-        })
-        this.publish({ runs })
-      })
-    })
+    const checkStatus = () => {
+      const snapshot = handle.getSnapshot(), probe = snapshot.probes?.[ssisWatchedProbe]
+      if (ended || this.disposed || snapshot.status === 'connecting') return
+      if (snapshot.status === 'ended' || snapshot.status === 'lost' || snapshot.status === 'dormant' || snapshot.status === 'paused'
+        || probe?.state === 'unavailable' || probe?.state === 'paused' || probe?.error?.terminal) {
+        queueMicrotask(() => this.viewEnded(connectionId, handle))
+      }
+    }
+    const stopStatus = handle.subscribe(checkStatus)
     this.views.set(connectionId, {
       handle,
       slots,
+      generation,
       stop: () => { ended = true; stopStatus(); ticks.dispose(); handle.dispose() }
     })
+    checkStatus()
+  }
+
+  private viewEnded(connectionId: string, handle: LiveHandle): void {
+    const view = this.views.get(connectionId)
+    if (this.disposed || view?.handle !== handle) return
+    view.stop()
+    this.views.delete(connectionId)
+    const runs = this.getSnapshot().runs.map(entry => {
+      if (entry.connectionId !== connectionId || !view.slots.includes(entry.key) || !isActive(entry)) return entry
+      this.interruptedKeys.set(entry.key, 'stream')
+      return { ...entry, phase: 'unknown' as const }
+    })
+    this.publish({ ...this.getSnapshot(), runs })
+  }
+
+  private bound(entry: WatchIdentity): boolean {
+    return this.options.connections.getSnapshot().some(c => c.id === entry.connectionId && !c.lost && (!c.lifecycle || c.lifecycle.state === 'connected')
+      && c.generation === entry.generation && c.targetId === entry.targetId)
   }
 
   private connectionsChanged(): void {
@@ -250,8 +297,8 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
     let changed = false
     const toFollow = new Set<string>()
     const next = runs.map(entry => {
-      if (this.isLive(entry.connectionId)) {
-        if (entry.phase === 'unknown' && this.interruptedKeys.has(entry.key)) {
+      if (this.bound(entry)) {
+        if (entry.phase === 'unknown' && this.interruptedKeys.get(entry.key) === 'connection') {
           this.interruptedKeys.delete(entry.key)
           toFollow.add(entry.connectionId)
           changed = true
@@ -270,22 +317,29 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
         return {
           ...entry,
           connectionId: rebound.id,
+          generation: rebound.generation,
           server: rebound.server,
           label: rebound.displayName || rebound.server,
           ...(shouldResume ? { phase: 'running' as const } : {})
         }
       }
+      if (this.interruptedKeys.has(entry.key)) this.interruptedKeys.set(entry.key, 'connection')
       if (isActive(entry)) {
-        this.interruptedKeys.add(entry.key)
+        this.interruptedKeys.set(entry.key, 'connection')
         changed = true
         return { ...entry, phase: 'unknown' as const }
       }
       return entry
     })
-    if (changed) this.publish({ runs: next })
-    for (const connectionId of [...this.views.keys()]) {
-      if (!this.isLive(connectionId)) this.follow(connectionId)
-    }
+    const overflow = this.getSnapshot().overflow.map(entry => {
+      if (!entry.targetId || this.bound(entry)) return entry
+      const restored = liveByTarget.get(entry.targetId)
+      if (!restored) return entry
+      changed = true
+      return { ...entry, connectionId: restored.id, generation: restored.generation, server: restored.server, label: restored.displayName || restored.server }
+    })
+    if (changed) this.publishRuns(next, overflow)
+    for (const connectionId of this.views.keys()) toFollow.add(connectionId)
     for (const connectionId of toFollow) this.follow(connectionId)
   }
 
@@ -300,7 +354,7 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
       for (const field of Object.keys(patch)) if (next[field] === undefined) delete next[field]
       return next as WatchedSsisEntry
     })
-    this.publish({ runs })
+    this.publish({ ...this.getSnapshot(), runs })
   }
 
   dispose(): void {

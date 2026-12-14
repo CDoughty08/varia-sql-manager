@@ -151,16 +151,21 @@ try {
   expect(starts.map(call => ({ name: call.target.name, kind: call.target.kind, jobId: call.agentIdentity.jobId }))).toEqual([
     { name: 'Nightly', kind: 'agentJob', jobId: 'a1b2c3d4-0000-4000-8000-000000000001' }, { name: 'Backup', kind: 'agentJob', jobId: 'a1b2c3d4-0000-4000-8000-000000000002' }
   ])
-  // The status bar follows the newest started job (one more behind it) until it ends; the list shows both running meanwhile or after.
-  const item = statusBar(page).getByRole('status').filter({ has: page.getByRole('button', { name: 'Dismiss Backup', exact: true }) })
-  await expect(item).toBeVisible()
-  await expect(item).toContainText('+1')
+  // Both watches stay addressable while their phases change, including jobs that already finished.
+  const watching = statusBar(page).getByRole('button', { name: /^Watching [0-2]$/ })
+  await watching.click()
+  const item = page.getByRole('dialog', { name: 'Watched runs', exact: true })
+  await expect(item.getByRole('button', { name: /^View job activity for Backup on / })).toBeVisible()
+  await expect(item.getByRole('button', { name: /^View job activity for Nightly on / })).toBeVisible()
   await page.screenshot({ path: 'artifacts/agent-jobs-started.png' })
   await expect(item).toContainText('Backup: Succeeded', { timeout: 45000 })
   expect((await calls('live.subscribe')).some(call => call.source === 'agent.jobs' && call.args?.watch?.length === 2 && call.probes.some(probe => probe.probe === 'agent.jobs.watched'))).toBe(true)
   await expect.poll(async () => (await rows()).find(row => row.name === 'Nightly')?.outcome, { timeout: 30000 }).toBe('Succeeded')
-  await item.getByRole('button', { name: 'Dismiss Backup', exact: true }).click()
-  await expect(statusBar(page).getByRole('button', { name: 'Dismiss Backup', exact: true })).toHaveCount(0)
+  await item.getByRole('button', { name: /^Dismiss Backup on / }).click()
+  await expect(item.getByRole('button', { name: /^Dismiss Backup on / })).toHaveCount(0)
+  await expect(item.getByRole('button', { name: /^Dismiss Nightly on / })).toBeVisible()
+  await watching.click()
+  await expect(item).toHaveCount(0)
   await frame().getByRole('region', { name: 'Start Jobs', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
   await expect(results).toHaveCount(0)
   console.log('Start passed: Start sends one request per selected job, lists each result, and the status bar follows the job to its outcome.')

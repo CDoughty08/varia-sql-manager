@@ -13,6 +13,20 @@ Execute… on a package's runs page, or Re-run… on a past run page); **Stop Op
 Operations' list and directly on a running execution's run page; Project Properties' **References** section (Project
 references, below), which adds and removes a project's environment references; and **Catalog Properties** (below).
 
+## Monitoring several executions
+
+In **All Executions**, select a row to inspect its run alongside the list. The preview keeps the execution ID
+when the list changes. In a narrow group, use **Choose another execution** to return to the list. Press Enter
+or choose **Open** for the full page. **Open in tab** and **Open beside** keep an execution available while
+you continue working. When a run already has its own tab, **Focus run** returns there.
+
+A foreground start with monitoring enabled uses an untouched All Executions preview. If you have selected
+another run, adjusted the view or paused it, the new run opens in a separate tab. The status bar's **Watching**
+menu shows starts followed by this window, grouped by connection and workload. It tracks up to three active
+SSIS executions and three Agent jobs per connection. After a newer start takes a slot, the older link stays
+available for manual inspection. Dismiss removes the watch. Closing a view or dismissing a watch leaves the
+execution running.
+
 ## Execute Package
 
 Right-click a package in Object Explorer and choose **Execute…** (or click **Execute…** on the package's runs page, or
@@ -77,8 +91,14 @@ under Configure Catalog in the reference below.
 
 ## The Integration Services document
 
-Each connection has one Integration Services document, "Operations - server-a", that drills down in place rather than opening
-a tab per report: the catalog's operations, then a package's runs, then one run. A history bar above it has Back and Forward
+Each connection has one **Operations** document. Select an execution and choose **Open in tab** to keep that run open
+while investigating others. **Open beside** puts it next to the source. If that would hide an investigation in another
+group, Varia asks before moving the tab. Each execution has its own filters, task selection and live updates. A second
+open of the same execution on the same connection focuses its tab. Closing the tab leaves the package running.
+
+**Open** drills down in Operations. If you return to a history entry whose execution is already open separately,
+choose **Focus run** to see its tab. After closing the separate tab, Operations can follow the run again.
+The history bar has Back and Forward
 (Alt+Left and Alt+Right, or Cmd+[ and Cmd+] on macOS, and the mouse's back and forward buttons), where the document is
 (server › SSISDB › folder › project › package › Execution 48213; each step before the shown one goes there) and the step's
 place in the history ("3 of 4"). Back and Forward show a step as it was left, with its filters and scroll, without reading it again;

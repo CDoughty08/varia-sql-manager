@@ -650,7 +650,10 @@ executionId?, startDisposition?, error? }`. Sensitive (request wire frames are z
 - SSIS write gates (1 per connection, 2 in all; 64 registered); own unpooled, unretried connection, no command timeout,
   program name + " - Integration Services Actions". Preflight READ COMMITTED, `LOCK_TIMEOUT 10000` (`BLOCKED`), 25 s
   (`TIMEOUT`); steps are constant `SsisSql` templates, `LOCK_TIMEOUT -1`, no outer transaction.
-- Stop Operation: no row `NOT_FOUND`; type not 200, 300 or 301 `NOT_SUPPORTED`; ended or stopping `ALREADY_FINAL`
+- Stop Operation accepts `operationId` and optional `expectedExecution: { folder, project, package }`. An execution
+  stop supplies the full path. Preflight requires a readable execution of type 200 at that ID with an exact path
+  match. A missing or mismatched row returns `NOT_FOUND`. Only running and pending operations can be stopped.
+  Unsupported operation types return `NOT_SUPPORTED`. Ended or stopping operations return `ALREADY_FINAL`
   (information); a created execution nobody started (it never runs) `NOT_STARTED` (not retryable). On 27124 or 27126 it re-reads: `ALREADY_FINAL`, `NOT_RUNNING` (retryable)
   if pending, else the refusal. Permission errors `PERMISSION_DENIED`; a lost connection `CONNECTION_LOST` (before the
   step: nothing changed; during: unknown).

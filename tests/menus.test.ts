@@ -396,7 +396,7 @@ describe('menu state', () => {
       'activity.togglePause', 'activity.refresh', 'activity.setInterval', 'activity.setChartWindow', 'activity.toggleSplit', 'activity.nextPane', 'activity.previousPane', 'activity.sessionDetails', 'activity.killProcess', 'activity.openJob', 'activity.stopJob', 'activity.viewLivePlan', 'activity.viewCachedPlan', 'activity.close',
       // The SSISDB node's Active Operations and reports, a package's Executions and Last Execution, the Integration Services document's
       // list menu, header and history (Back, Forward); View has All Operations.
-      'ssis.activeOperations', 'ssis.allExecutions', 'ssis.allValidations', 'ssis.stopOperation', 'ssis.refreshOperations', 'ssis.pauseOperations', 'ssis.copyOperations', 'ssis.copyOperationsWithHeaders', 'ssis.openExecution', 'ssis.goBack', 'ssis.goForward', 'ssis.executePackage', 'ssis.runExecutePackage', 'ssis.stopExecutePackage', 'ssis.refreshExecutePackage', 'ssis.packageExecutions', 'ssis.lastRun', 'ssis.currentExecution',
+      'ssis.activeOperations', 'ssis.allExecutions', 'ssis.allValidations', 'ssis.stopOperation', 'ssis.refreshOperations', 'ssis.pauseOperations', 'ssis.copyOperations', 'ssis.copyOperationsWithHeaders', 'ssis.openExecution', 'ssis.openRunTab', 'ssis.openRunBeside', 'ssis.goBack', 'ssis.goForward', 'ssis.executePackage', 'ssis.runExecutePackage', 'ssis.stopExecutePackage', 'ssis.refreshExecutePackage', 'ssis.packageExecutions', 'ssis.lastRun', 'ssis.currentExecution',
       // Search Objects' header and status bar verbs; Search Objects… itself is in View.
       'explorer.rebuildIndex', 'explorer.stopIndexing', 'explorer.clearSavedIndexes',
       // Object Explorer's Group by Schema: its toolbar button and the palette.

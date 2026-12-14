@@ -36,6 +36,13 @@ const ssisdb = (connectionId: string, lost = false): ExplorerMenuNode => ({
 class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   copy = vi.fn(async (_headers: boolean) => ({ ok: true as const, value: { rows: 1, bytes: 1, truncatedCells: 0, partial: false } }))
   cells: string[] = []
+  setKey(activeKey?: string) { this.publish({ ...this.getSnapshot(), activeKey }) }
+  snapshot(key: string, left?: string) {
+    const cells = [key, 'Create and start execution', 'Running', 'F', 'P', 'Load.dtsx', '']
+    const table = { mode: 'snapshot', handle: { getWindow: async () => ({ count: 1, text: cells }) },
+      ...left ? { tracked: { keys: [left], rows: [-1] } } : {} }
+    this.publish({ activeKey: key, selection: { active: { row: 1 } }, table } as unknown as LiveGridSnapshot)
+  }
   /** With `read`, the cells arrive only when the test resolves it, as a worker round trip would. */
   select(key: string | undefined, cells: string[] = [], read?: Promise<void>) {
     this.cells = cells
@@ -159,18 +166,63 @@ describe('Integration Services Operations documents', () => {
       expect(emptyDetail({ ...withText(base, field, 'Slow'), prefix: true })).toBe(operationsText.permissions)
     }
   })
+  it('waits for a late key on the same revision, and cancels a preview still queued when closing', async () => {
+    const { operations: service, panes } = operations()
+    panes.set({ ...panes.getSnapshot(), editor: true })
+    const id = service.open('c1', 'executions')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.snapshot('42')
+    service.choosePreview(id)
+    grid.setKey()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    grid.setKey('42')
+    await vi.waitFor(() => expect(service.get(id)?.preview?.executionId).toBe(42))
+    grid.snapshot('43')
+    service.choosePreview(id)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    service.closePreview(id)
+    await new Promise(resolve => setTimeout(resolve, 120))
+    expect(service.get(id)?.preview).toBeUndefined()
+  })
+
+  it('never promotes a displaced row to preview or Stop while the selected execution leaves the grid', async () => {
+    const { operations: service, api, panes } = operations({ 'integrationServices.confirmStop': false })
+    panes.set({ ...panes.getSnapshot(), editor: true })
+    // Hold the detail read. The row can leave the list before the catalog returns a run.
+    api.executionSsis.mockImplementation(() => new Promise(() => {}))
+    const id = service.open('c1', 'executions')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.snapshot('42')
+    await settled()
+    service.preview(id, 42)
+    service.choosePreview(id)
+    grid.snapshot('43', '42')
+    grid.snapshot('43')
+    await new Promise(resolve => setTimeout(resolve, 120))
+    expect(service.get(id)?.selected).toBeUndefined()
+    expect(service.previewNote(id)).toBe('Not in current results')
+    expect(service.detailPlace(id)).toMatchObject({ executionId: 42 })
+    await service.requestStop(id)
+    expect(api.executeSsis).not.toHaveBeenCalled()
+    service.choosePreview(id)
+    await vi.waitFor(() => expect(service.get(id)?.selected?.id).toBe(43))
+  })
+
   it('reads the selected operation from the grid and stops it after asking, saying what the catalog answered', async () => {
-    const { operations: service, handle, api, context, commands } = operations()
+    const { operations: service, handle, api, context, commands, notifications } = operations()
     const id = service.open('c1', 'active')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
     grid.select('42', ['42', 'Create and start execution', 'Running', 'Finance', 'Loads', 'Daily.dtsx', ''])
     await settled()
-    expect(service.get(id)?.selected).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx' })
+    const expectedExecution = { folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' }
+    expect(service.get(id)?.selected).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx', expectedExecution })
     expect(context.getState().ssisOperationStoppable).toBe(true)
     expect(evaluateWhen(compileWhen(commandDescriptor('ssis.stopOperation').precondition!), context.getState())).toBe(true)
     await commands.execute('ssis.stopOperation', undefined, 'api')
-    expect(service.get(id)?.confirm).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx' })
+    expect(service.get(id)?.confirm).toMatchObject({ id: 42, type: 200, status: 2, name: 'Daily.dtsx', expectedExecution, connectionId: 'c1' })
     expect(operationsText.stopQuestion('Daily.dtsx')).toBe('Stop Daily.dtsx? It stops after its current work.')
     // Keep running: nothing is sent.
     service.answerStop(id, false)
@@ -180,8 +232,9 @@ describe('Integration Services Operations documents', () => {
     expect(service.get(id)?.stopping).toEqual([42])
     expect(context.getState().ssisOperationStoppable).toBe(false)
     await settled()
-    expect(api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'c1', action: { verb: 'stopOperation', operationId: 42 } }))
-    expect(service.get(id)).toMatchObject({ stopping: [], notice: { tone: 'info', text: operationsText.stopSent(42) } })
+    expect(api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'c1', action: { verb: 'stopOperation', operationId: 42, expectedExecution } }))
+    expect(service.get(id)?.stopping).toEqual([])
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain(operationsText.stopSent(42))
     // The row turns Stopping on the next sample; reading at once shows it sooner.
     expect(handle().refreshes).toBe(1)
     // A created, a stopping or a finished operation is not offered.
@@ -196,7 +249,7 @@ describe('Integration Services Operations documents', () => {
     expect(service.get(id)?.selected).toBeUndefined()
   })
   it('treats nothing left to stop as information and a refusal as an error, and stops at once when Options says not to ask', async () => {
-    const { operations: service, api } = operations({ 'integrationServices.confirmStop': false })
+    const { operations: service, api, notifications } = operations({ 'integrationServices.confirmStop': false })
     const id = service.open('c1', 'active')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
@@ -206,7 +259,7 @@ describe('Integration Services Operations documents', () => {
     await service.requestStop(id)
     expect(service.get(id)?.confirm).toBeUndefined()
     await settled()
-    expect(service.get(id)?.notice).toEqual({ tone: 'info', text: 'Operation 7 has already ended.', code: 'ALREADY_FINAL' })
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain('Operation 7 has already ended.')
     const operation = { id: 7, name: 'Loads' }
     expect(stopNotice(operation, { ok: true, value: { steps: [], elapsedMs: 1, error: { code: 'NOT_STARTED', message: 'Never started.', retryable: false } } })).toMatchObject({ tone: 'info', code: 'NOT_STARTED' })
     expect(stopNotice(operation, { ok: true, value: { steps: [], elapsedMs: 1, error: { code: 'WINDOWS_AUTH_REQUIRED', message: 'Use Windows authentication.', retryable: false } } }))
@@ -297,7 +350,7 @@ describe('Integration Services Operations documents', () => {
     await settled()
     expect(service.get(id)?.stopping).toEqual([])
     expect(service.canCancelStop(id, 42)).toBe(false)
-    expect(service.get(id)?.notice).toEqual({ tone: 'info', text: cancelMessage, code: 'CANCELLED' })
+    expect(fixture.notifications.getSnapshot().visible.at(-1)?.message).toContain(cancelMessage)
     expect(stopNotice({ id: 42, name: 'Daily.dtsx' }, { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' }))
       .toEqual({ tone: 'info', text: 'The operation was cancelled.', code: 'CANCELLED' })
   })

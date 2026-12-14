@@ -288,13 +288,15 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
     commands.register('ssis.stopOperation', on(id => operations.requestStop(id), id => operations.stoppable(id))),
     commands.register('ssis.refreshOperations', on(id => operations.refreshPlace(id), id => operations.placeRefreshable(id))),
     commands.register('ssis.pauseOperations', on(id => operations.togglePause(id), id => operations.pausable(id))),
-    commands.register('ssis.copyOperations', on(id => operations.copy(id, settings.getSnapshot().values['queryResults.grid.copyColumnHeaders']))),
-    commands.register('ssis.copyOperationsWithHeaders', on(id => operations.copy(id, true))),
+    commands.register('ssis.copyOperations', on(id => operations.copy(id, settings.getSnapshot().values['queryResults.grid.copyColumnHeaders']), id => operations.listFocused(id))),
+    commands.register('ssis.copyOperationsWithHeaders', on(id => operations.copy(id, true), id => operations.listFocused(id))),
     // Open on an execution's row drills to its run page in place; Back and Forward walk the document's places.
     commands.register('ssis.openExecution', on(async id => {
       const execution = await operations.selectedExecution(id)
       if (execution) operations.go(id, { kind: 'execution', executionId: execution.executionId })
     }, id => operations.executionSelected(id))),
+    commands.register('ssis.openRunTab', on(id => operations.openSelectedTab(id), id => operations.canOpenTab(id))),
+    commands.register('ssis.openRunBeside', on(id => operations.openSelectedTab(id, true), id => operations.canOpenTab(id))),
     commands.register('ssis.goBack', on(id => operations.step(id, -1), id => operations.canGoBack(id))),
     commands.register('ssis.goForward', on(id => operations.step(id, 1), id => operations.canGoForward(id))),
     commands.register('ssis.executePackage', {

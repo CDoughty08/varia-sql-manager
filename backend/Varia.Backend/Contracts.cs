@@ -1465,6 +1465,7 @@ internal sealed record SsisCloneVariableDto(string Name, string DataType, bool S
         return true;
     }
 }
+internal sealed record SsisExpectedExecution(string Folder, string Project, string Package);
 /// <summary>ssis.execute's action (src/shared/ssis/schema.ts SsisAction): the verb and its own members, null for other verbs'.
 /// SsisActionService.Validate refuses a member its verb does not take.
 /// Sensitive fields (Password, Value, PropertyValue, Parameters, PropertyOverrides, Variables) are never printed.</summary>
@@ -1475,7 +1476,8 @@ internal sealed record SsisActionDto(string Verb, long? OperationId = null, stri
     List<SsisExecuteParameterDto>? Parameters = null, List<SsisPropertyOverrideDto>? PropertyOverrides = null,
     string? Description = null, string? VariableName = null, string? DataType = null, bool? Sensitive = null, string? Value = null,
     string? PropertyName = null, string? PropertyValue = null, string? TargetFolder = null, string? TargetEnvironment = null,
-    List<SsisCloneVariableDto>? Variables = null, int? ObjectType = null, string? ParameterName = null, string? ValueType = null)
+    List<SsisCloneVariableDto>? Variables = null, int? ObjectType = null, string? ParameterName = null, string? ValueType = null,
+    SsisExpectedExecution? ExpectedExecution = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {

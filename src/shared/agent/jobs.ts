@@ -257,7 +257,7 @@ export function watchedText(name: string, phase: WatchedPhase, today?: number): 
     }
     case 'unknown': return phase.reason === 'agentStopped' ? `${name}: Agent stopped, job outcome unknown`
       : phase.reason === 'xpsOff' ? `${name}: Agent XPs off, job progress unavailable`
-      : phase.reason === 'unreadable' ? `${name}: Agent stopped or Agent XPs off, job progress unavailable`
+      : phase.reason === 'unreadable' ? `${name}: job progress unavailable`
       : `${name}: job outcome unknown`
   }
 }

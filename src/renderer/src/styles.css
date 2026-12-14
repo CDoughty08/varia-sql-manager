@@ -5410,6 +5410,27 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @media (forced-colors: active) { .activity-details-fields .activity-job-link { color: LinkText; } }
 /* The Integration Services document: the history bar over the shown place's frame. */
 .ssis-document { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.ssis-monitor { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container: ssis-monitor / inline-size; }
+.ssis-monitor-body { flex: 1; min-height: 0; display: flex; }
+.ssis-monitor-list, .ssis-monitor-detail { min-height: 0; min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.ssis-monitor-detail { border-inline-start: 1px solid var(--varia-panel-border); flex: 1.3; }
+.ssis-preview-actions { display: flex; gap: var(--varia-space-2); align-items: center; padding: var(--varia-space-2); flex-wrap: wrap; border-bottom: 1px solid var(--varia-panel-border); }
+.ssis-preview-actions strong { white-space: nowrap; }
+.ssis-monitor .ssis-preview-picker { display: flex; align-self: flex-start; margin: var(--varia-space-1) var(--varia-space-3); }
+.ssis-preview-heading { display: flex; flex-direction: column; justify-content: center; min-inline-size: 22ch; min-block-size: 36px; margin-inline-end: auto; }
+.ssis-monitor[data-preview="true"][data-compact="false"] .ssis-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.ssis-monitor[data-preview="true"][data-compact="false"] .ssis-tile .tile { padding: var(--varia-space-2); min-width: 0; }
+.ssis-monitor .document-header { flex-wrap: wrap; }
+.ssis-monitor .document-actions { flex-wrap: wrap; }
+.ssis-monitor-detail .ssis-run-messages { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(130px, 1fr) minmax(96px, .7fr); min-height: 240px; }
+.ssis-monitor[data-compact="true"][data-preview="true"][data-picker="false"] .ssis-monitor-list,
+.ssis-monitor[data-compact="true"][data-picker="true"] .ssis-monitor-detail { display: none; }
+.ssis-document .ssis-confirm, .ssis-document .ssis-notice { flex-wrap: wrap; overflow-wrap: anywhere; }
+.ssis-document .ssis-confirm > p { flex: 1 1 15rem; unicode-bidi: isolate; }
+@container (max-width: 1000px) {
+  .document-frame[data-ssis-operations] .document-header { flex-wrap: wrap; }
+  .document-frame[data-ssis-operations] .document-actions { flex: 1 1 100%; margin-left: 0; }
+}
 .ssis-navbar { flex: none; display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-nav-button { display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; border: none; background: none; color: var(--varia-foreground); }
 .ssis-nav-button:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); }
@@ -5640,14 +5661,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-env-radios { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .ssis-folder-actions { margin-top: var(--varia-space-3); }
 
-/* Status bar watched SSIS execution pill */
-.ssis-watched-status { display: flex; align-items: center; gap: var(--varia-space-1); margin-left: var(--varia-space-2); white-space: nowrap; min-width: 0; }
-.ssis-watched-status::before { content: ''; width: 1px; height: 12px; margin-right: var(--varia-space-1); background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
-.ssis-watched-status .codicon, .ssis-watched-status .icon { font-size: var(--varia-glyph-sm); }
-.ssis-watched-status button { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; }
-.ssis-watched-status button:focus-visible { outline-offset: -2px; transition: none; }
-.ssis-watched-text { min-width: 0; max-width: 48ch; overflow: hidden; text-overflow: ellipsis; }
-.ssis-watched-more { color: inherit; opacity: 0.8; flex-shrink: 0; }
 @media (forced-colors: active) {
   .ssis-history-plot > .ssis-history-bar[data-outcome], .ssis-track > i { background: Highlight; forced-color-adjust: none; }
   .ssis-history-plot > .ssis-history-bar[data-outcome="failed"], .ssis-timeline-row[data-failed] .ssis-track > i { background: Mark; }

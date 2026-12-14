@@ -68,6 +68,13 @@ internal sealed class SsisActionService : IDisposable
         {
             case "stopOperation":
                 if (action.OperationId is not (>= 1 and <= MaxSafeInteger)) throw Invalid("operationId.");
+                if (action.ExpectedExecution is { } expected)
+                {
+                    WellFormedName(expected.Folder, "expectedExecution.folder");
+                    WellFormedName(expected.Project, "expectedExecution.project");
+                    if (string.IsNullOrEmpty(expected.Package) || expected.Package.Length > catalog.Limit("packageName")
+                        || expected.Package.Contains('\0') || !SsisCreate.WellFormed(expected.Package)) throw Invalid("expectedExecution.package.");
+                }
                 RejectUnexpectedFields(action, "Stop Operation", operationId: true);
                 break;
             case "addReference":
@@ -201,7 +208,7 @@ internal sealed class SsisActionService : IDisposable
         bool valueType = false)
     {
         var unexpected =
-            (!operationId && action.OperationId is not null)
+            (!operationId && (action.OperationId is not null || action.ExpectedExecution is not null))
             || (!password && action.Password is not null)
             || (!enableClr && action.EnableClr is not null)
             || (!startupProcedure && action.StartupProcedure is not null)
@@ -520,7 +527,7 @@ internal sealed class SsisActionService : IDisposable
                         await RunAsync(connection, SsisSql.ActionPrologue, token);
                         return args.Action.Verb switch
                         {
-                            "stopOperation" => await StopOperationAsync(connection, args.Action.OperationId!.Value, spec, token),
+                            "stopOperation" => await StopOperationAsync(connection, args.Action, spec, token),
                             "createCatalog" => await CreateCatalogAsync(connection, args.ConnectionId, args.Action, spec, progress, token),
                             "configureCatalog" => await ConfigureCatalogAsync(connection, args.Action.Properties!, args.Revision!, spec, token),
                             "addReference" or "removeReference" => await ReferenceAsync(connection, args.Action, spec, token),
@@ -850,16 +857,22 @@ internal sealed class SsisActionService : IDisposable
     private static string Subject(long operationId) => "Operation " + operationId.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>The operation's type and status in this connection, or null when it does not exist or the login may not read it.</summary>
-    private static async Task<(int Type, int Status)?> OperationAsync(SqlConnection connection, long operationId, CancellationToken token)
+    private static async Task<(int Type, int Status)?> OperationAsync(SqlConnection connection, SsisActionDto action, CancellationToken token)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = SsisSql.OperationPreflight;
+        command.CommandText = action.ExpectedExecution is null ? SsisSql.OperationPreflight : SsisSql.StopExecutionPreflight;
         command.CommandTimeout = 0;
-        command.Parameters.Add(new SqlParameter("@operation_id", SqlDbType.BigInt) { Value = operationId });
+        command.Parameters.Add(new SqlParameter("@operation_id", SqlDbType.BigInt) { Value = action.OperationId!.Value });
         await using var reader = await command.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token)) return null;
-        return (Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture));
+        var type = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
+        if (action.ExpectedExecution is { } expected && (reader.IsDBNull(2) || reader.IsDBNull(3) || reader.IsDBNull(4)
+            || !MatchesExecution(expected, type, reader.GetString(2), reader.GetString(3), reader.GetString(4)))) return null;
+        return (type, Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture));
     }
+
+    internal static bool MatchesExecution(SsisExpectedExecution expected, int type, string folder, string project, string package) =>
+        type == 200 && expected.Folder == folder && expected.Project == project && expected.Package == package;
 
     /// <summary>Why an operation cannot be stopped as it stands, or null when the catalog should be asked. A created execution
     /// that nobody started (a failed start, a script, another tool) never runs, so there is nothing to stop and no retry helps;
@@ -873,6 +886,7 @@ internal sealed class SsisActionService : IDisposable
         if (catalog.FinalStatuses.Contains(found.Status)) return Error("ALREADY_FINAL", subject + " has already ended (" + Label(found.Status) + ").");
         if (found.Status == 8) return Error("ALREADY_FINAL", subject + " is already stopping.");
         if (found.Status == 1) return Error("NOT_STARTED", subject + " was created but has not been started, so there is nothing to stop.");
+        if (found.Status is not (2 or 5)) return Error("NOT_SUPPORTED", subject + " has an unrecognized status. Refresh and check the operation.");
         return null;
     }
 
@@ -883,13 +897,14 @@ internal sealed class SsisActionService : IDisposable
 
     private string Label(int status) => catalog.OperationStatuses.GetValueOrDefault(status, "status " + status);
 
-    private async Task<SsisExecuteResult> StopOperationAsync(SqlConnection connection, long operationId, SsisActionSpec spec, CancellationToken token)
+    private async Task<SsisExecuteResult> StopOperationAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
     {
+        var operationId = action.OperationId!.Value;
         using (var preflight = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
             preflight.CancelAfter(Options.PreflightBudget);
             (int Type, int Status)? row;
-            try { row = await OperationAsync(connection, operationId, preflight.Token); }
+            try { row = await OperationAsync(connection, action, preflight.Token); }
             catch (Exception error) when (error is OperationCanceledException or SqlException && preflight.IsCancellationRequested && !token.IsCancellationRequested)
             {
                 return new([], 0, Error("TIMEOUT", "Checking " + Subject(operationId).ToLowerInvariant() + " took longer than " + (int)Options.PreflightBudget.TotalSeconds + " seconds. Try again."));
@@ -913,7 +928,7 @@ internal sealed class SsisActionService : IDisposable
             try
             {
                 if (Options.BeforeReread is { } hook) await hook(token);
-                now = await OperationAsync(connection, operationId, token);
+                now = await OperationAsync(connection, action, token);
             }
             // The catalog's refusal stands when the second look fails (a lock, a lost connection, Stop): the step still failed.
             catch (Exception failure) when (failure is SqlException or OperationCanceledException) { return null; }

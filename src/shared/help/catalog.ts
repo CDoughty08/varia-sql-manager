@@ -200,7 +200,9 @@ export const guideCatalog = {
       { id: 'ssis.newEnvironment', context: 'workbench' },
       { id: 'ssis.cloneEnvironment', context: 'workbench' },
       { id: 'ssis.editParameterBinding', context: 'workbench' },
-      { id: 'ssis.executePackage', context: 'workbench' }
+      { id: 'ssis.executePackage', context: 'workbench' },
+      { id: 'ssis.openRunTab', context: 'workbench' },
+      { id: 'ssis.openRunBeside', context: 'workbench' }
     ],
     settings: ['ssisStudio.enabled'],
     gestures: ['ssisLibrary.insertCopy'],

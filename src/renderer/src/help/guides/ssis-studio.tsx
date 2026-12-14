@@ -62,8 +62,11 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <ul className="help-ssis-action-list">
         <li><strong>Folders, Environments &amp; Variables:</strong> Right-click <code>SSISDB</code> or a folder in Object Explorer—or run <CommandRef id="ssis.newFolder" context="workbench" />, <CommandRef id="ssis.newEnvironment" context="workbench" />, or <CommandRef id="ssis.cloneEnvironment" context="workbench" />—to create folders, edit environment variables inline, or clone an environment step by step with explicit sensitive-variable handling and live T-SQL scripting.</li>
         <li><strong>Parameter Bindings:</strong> Run <CommandRef id="ssis.editParameterBinding" context="workbench" /> on a project or package to switch parameters between Design Default, Literal value, and Referenced environment variable.</li>
+        <li>In <strong>All Executions</strong>, select a row to preview its tasks and messages alongside the list. Press Enter for the full page. If you are inspecting another run, a new monitored start opens in its own tab.</li>
         <li>Open <CommandRef id="ssis.executePackage" context="workbench" /> and use <strong>Presets</strong> beside the environment picker to save and reload named parameter configurations. Varia omits sensitive values and asks for them on load.</li>
         <li>Once the package starts, the form closes. Choose <strong>View run</strong> if you stayed in another tab. If you see <strong>Start unconfirmed</strong>, check the execution or Operations before trying again. Cancelling the start request can still leave a running package.</li>
+        <li>Select a run in Operations and choose <CommandRef id="ssis.openRunTab" context="workbench" /> to keep it open. Use <CommandRef id="ssis.openRunBeside" context="workbench" /> to compare runs across two editor groups. Closing a tab leaves the server execution running.</li>
+        <li>Open <strong>Watching</strong> in the status bar to find a recently started SSIS execution or Agent job. Dismissing a watch leaves the work running.</li>
       </ul>
     </>,
     'ssdt-compat': <>

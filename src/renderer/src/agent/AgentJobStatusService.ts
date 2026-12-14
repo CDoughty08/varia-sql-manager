@@ -16,11 +16,14 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveHandle, LiveService } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
+import { watchIdentity, watchOverflowLimit, type WatchIdentity } from '../services/watch-overflow'
 
 /** A job the status bar follows or shows the end of. */
 export interface WatchedEntry {
   readonly key: string
   readonly connectionId: string
+  readonly generation?: number
+  readonly targetId?: string
   readonly server: string
   readonly id: string
   readonly name: string
@@ -35,6 +38,7 @@ export interface WatchedEntry {
 export interface AgentJobStatusSnapshot {
   /** Newest first. */
   readonly jobs: readonly WatchedEntry[]
+  readonly overflow: readonly (WatchIdentity & Pick<WatchedEntry, 'id' | 'name'>)[]
   /** Agent's state on each connection a view follows jobs on (the service probe's last sample). */
   readonly agent: Readonly<Record<string, AgentAvailability>>
 }
@@ -66,7 +70,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
   private disposed = false
 
   constructor(private readonly options: AgentJobStatusServiceOptions) {
-    super({ jobs: [], agent: {} })
+    super({ jobs: [], agent: {}, overflow: [] })
     this.newId = options.newId ?? (() => crypto.randomUUID())
     // Monotonic: a client clock step between the Start and the first sample must not move the Start's server time.
     this.now = options.now ?? (() => performance.now())
@@ -82,24 +86,34 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
     const id = job.id.toLowerCase()
     const others = this.getSnapshot().jobs.filter(entry => !(entry.connectionId === connectionId && entry.id === id))
     const entry: WatchedEntry = {
-      key: this.newId(), connectionId, server: connection.displayName || connection.server, id, name: job.name,
+      key: this.newId(), connectionId, generation: connection.generation, targetId: connection.targetId, server: connection.displayName || connection.server, id, name: job.name,
       job: { before: stampOf(job.lastRun), idleSamples: 0, seenRunning: false }, phase: { phase: 'starting' }, watchedAt: sentAt ?? this.now()
     }
     // At most agentLimits.watchedJobs followed per connection: the oldest still followed gives its slot up.
     const followed = others.filter(item => item.connectionId === connectionId && active(item))
-    // As many ended items are kept, so the list and its +N tooltip stay bounded: the oldest ended goes.
+    // Keep completions separately from the identities that lost a watch slot.
     const ended = others.filter(item => item.connectionId === connectionId && !active(item))
-    const dropped = new Set([...followed.slice(agentLimits.watchedJobs - 1), ...ended.slice(agentLimits.watchedJobs)].map(item => item.key))
     // Lost while the Start was answered: nothing can follow it, so its outcome is unknown from the start.
     const live = this.isLive(connectionId)
-    this.publish({ ...this.getSnapshot(), jobs: [live ? entry : { ...entry, phase: { phase: 'unknown', reason: 'gone' } }, ...others.filter(item => !dropped.has(item.key))] })
+    const displaced = followed.slice(agentLimits.watchedJobs - Number(live))
+    const dropped = new Set([...displaced, ...ended.slice(agentLimits.watchedJobs)].map(item => item.key))
+    const overflow = [
+      ...displaced.map(item => ({ ...watchIdentity(item), id: item.id, name: item.name })),
+      ...this.getSnapshot().overflow.filter(item => item.connectionId !== connectionId || item.id !== id)
+    ].slice(0, watchOverflowLimit)
+    this.publish({ ...this.getSnapshot(), overflow, jobs: [live ? entry : { ...entry, phase: { phase: 'unknown', reason: 'gone' } }, ...others.filter(item => !dropped.has(item.key))] })
     if (live) this.follow(connectionId)
   }
 
   /** Dismiss: the item goes; a job still running keeps running, unfollowed. */
   dismiss(key: string): void {
+    if (this.disposed) return
     const entry = this.getSnapshot().jobs.find(item => item.key === key)
-    if (!entry) return
+    if (!entry) {
+      const snapshot = this.getSnapshot()
+      if (snapshot.overflow.some(item => item.key === key)) this.publish({ ...snapshot, overflow: snapshot.overflow.filter(item => item.key !== key) })
+      return
+    }
     this.publish({ ...this.getSnapshot(), jobs: this.getSnapshot().jobs.filter(item => item.key !== key) })
     this.follow(entry.connectionId)
   }
@@ -129,6 +143,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
    * stop ended still shows, the service probe alone until Agent reads usable again, so "Agent stopped" never outlives it.
    */
   private follow(connectionId: string): void {
+    if (this.disposed) return
     const slots = this.getSnapshot().jobs.filter(entry => entry.connectionId === connectionId && active(entry)).slice(0, agentLimits.watchedJobs).map(entry => entry.key)
     const last = this.lastKnown.get(connectionId)
     const waiting = !slots.length && this.isLive(connectionId) && this.agentEnded(connectionId) && (last === 'stopped' || last === 'xpsOff')
@@ -155,6 +170,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
       ? { connectionId, source: agentJobsSource, args: {}, whileHidden: 'statusOnly', probes: [serviceProbe] }
       : { connectionId, source: agentJobsSource, args: { watch: ids }, whileHidden: 'statusOnly', probes: [{ probe: agentWatchedProbe, intervalMs: liveProbes[agentWatchedProbe].intervalMs.default }, serviceProbe] }, owner)
     const ticks = handle.onTick(({ tick }) => {
+      if (ended) return
       const service = tick.samples.find(sample => sample.probe === agentServiceProbe && sample.status)
       if (service?.status) {
         const value = (id: string) => { const entry = service.status!.find(item => item.id === id); return typeof entry?.value === 'number' ? entry.value : undefined }
@@ -164,12 +180,13 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
       }
       // Agent usable again: the service-only view has done its work.
       if (waiting) { if (agentAvailability(this.services.get(connectionId)) === 'running') queueMicrotask(() => this.follow(connectionId)); return }
-      const watched = tick.samples.find(sample => sample.probe === agentWatchedProbe && sample.metrics)
-      if (!watched && !service) return
+      const watched = tick.samples.find(sample => sample.probe === agentWatchedProbe)
+      const error = tick.errors?.find(item => item.probe === agentWatchedProbe)
+      if (!watched && !service && !error) return
       const availability = agentAvailability(this.services.get(connectionId))
       // Until the service probe has read Agent's state, a watched sample alone decides (Agent is usable when it reads).
-      const effective = availability === 'pending' ? 'running' : availability
-      if (!watched && effective === 'running') return
+      const effective = error?.terminal ? 'unknown' : availability === 'pending' ? 'running' : availability
+      if (!watched && !error && effective === 'running') return
       let jobs = this.getSnapshot().jobs, changed = false
       const serverNow = watched ? watchedServerNow(watched.metrics) : undefined
       slots.forEach((key, slot) => {
@@ -178,8 +195,8 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
         // The first clock dates the Start in server time: now less the time since the hand-over, and a second for rounding.
         const job = entry.job.requested === undefined && serverNow !== undefined
           ? { ...entry.job, requested: stampMinus(serverNow, Math.ceil((this.now() - entry.watchedAt) / 1000) + 1) } : entry.job
-        const next = watchedPhase(job, watched ? watchedSlot(watched.metrics!, slot) : undefined, effective)
-        if (!watched && next.phase.phase !== 'unknown') return
+        const next = watchedPhase(job, watched?.metrics ? watchedSlot(watched.metrics, slot) : undefined, effective)
+        if (!watched && !error && next.phase.phase !== 'unknown') return
         if (JSON.stringify(next.phase) === JSON.stringify(entry.phase) && JSON.stringify(next.job) === JSON.stringify(entry.job)) return
         jobs = jobs.map(item => item.key === key ? { ...item, phase: next.phase, job: next.job } : item)
         changed = true
@@ -190,11 +207,20 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
       if (slots.some(key => { const entry = jobs.find(item => item.key === key); return !entry || !active(entry) })) queueMicrotask(() => this.follow(connectionId))
     })
     // A view that ends on its own (refused, BUSY at the server's view limit) samples no more: its jobs' outcomes are unknown.
-    const stopStatus = handle.subscribe(() => {
-      if (ended || handle.getSnapshot().status !== 'ended') return
+    const checkStatus = () => {
+      const snapshot = handle.getSnapshot(), watched = snapshot.probes[agentWatchedProbe]
+      // LiveService builds its first snapshot before the stream exists. All probes say paused until the next
+      // frame publishes the connecting stream, even when Agent is healthy and ticks are already arriving.
+      if (snapshot.status === 'connecting') return
+      const stopped = snapshot.status === 'ended' || snapshot.status === 'lost'
+      const noWatch = !waiting && (snapshot.status === 'dormant' || snapshot.status === 'paused'
+        || watched?.state === 'unavailable' || watched?.state === 'paused' || watched?.error?.terminal)
+      if (ended || (!stopped && !noWatch)) return
       queueMicrotask(() => this.viewEnded(connectionId, handle))
-    })
+    }
+    const stopStatus = handle.subscribe(checkStatus)
     this.views.set(connectionId, { handle, slots, waiting, stop: () => { ended = true; stopStatus(); ticks.dispose(); handle.dispose() } })
+    checkStatus()
   }
 
   private viewEnded(connectionId: string, handle: LiveHandle): void {
@@ -211,12 +237,13 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
   private connectionsChanged(): void {
     let jobs = this.getSnapshot().jobs, changed = false
     for (const entry of jobs) {
-      if (!active(entry) || this.isLive(entry.connectionId)) continue
+      if (!active(entry) || (this.isLive(entry.connectionId) && this.options.connections.getSnapshot().some(item =>
+        item.id === entry.connectionId && item.generation === entry.generation && item.targetId === entry.targetId))) continue
       jobs = jobs.map(item => item.key === entry.key ? { ...item, phase: { phase: 'unknown', reason: 'gone' } } : item)
       changed = true
     }
     if (changed) this.publish({ ...this.getSnapshot(), jobs })
-    for (const connectionId of [...this.views.keys()]) if (!this.isLive(connectionId)) this.follow(connectionId)
+    for (const connectionId of [...this.views.keys()]) if (changed || !this.isLive(connectionId)) this.follow(connectionId)
   }
 
   private isLive(connectionId: string): boolean {

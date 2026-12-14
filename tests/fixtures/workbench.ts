@@ -549,7 +549,10 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const page = { hidden: () => false, workspaceHidden: workspace.sqlHidden.hidden, subscribe: workspace.sqlHidden.subscribe }
   const live = { ...fakeLive(), page, pageHidden: page.hidden, workspaceHidden: page.workspaceHidden }
   const ssisPlaces = new SsisPlacesService({ api })
-  const operations = new SsisOperationsService({ api, documents, panes, live, places: ssisPlaces, connections, settings, targetIdOf })
+  const operations = new SsisOperationsService({
+    api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
+    notify: toast => { notifications.notify(toast) }
+  })
   const agentJobs = new AgentJobStatusService({ api, live, connections })
   const suspendSnapshots = new SuspendSnapshotService(api)
   const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt), categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
@@ -580,7 +583,11 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     api, documents, files, connections, targetIdOf, targets,
     notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
-    onOpenMonitor: (connectionId, executionId) => { workspace.switchTo('sql'); operations.openExecution(connectionId, executionId) }
+    onOpenMonitor: (connectionId, executionId, fromNotification) => {
+      workspace.switchTo('sql')
+      if (fromNotification) operations.openRunTab(connectionId, executionId)
+      else operations.openLaunched(connectionId, executionId)
+    }
   })
   const objectSearch = new ObjectSearchService({ api, documents, connections, settings, targetIdOf })
   const inputMode = new InputModeService(fakeInputMode())
