@@ -454,9 +454,11 @@ describe("the History section's service on its own", () => {
   })
   it.each(['reconnected', 'new generation'])('keeps cached rows unverified until a fresh step sample arrives (%s)', async change => {
     const completed = vi.fn()
-    const { history, connect, deliver } = service(completed)
+    const { history, connect, deliver, live } = service(completed)
     connect('c1')
     history.attach('d1', job)
+    const owner = live.handles[0]!.owner
+    expect(owner.connectionGeneration?.()).toBe(1)
     const runs = table(0, Array.from({ length: 51 }, (_, index) => runRow(100 - index, { runDate: '2026-11-20 02:30:00' })))
     const steps = table(1, [stepRow(100, 0), stepRow(99, 1, { stepTone: 'error', stepMessage: 'Short failure.' })])
     await deliver({ 0: runs, 1: table(1, []), 3: table(3, []) })
@@ -467,8 +469,10 @@ describe("the History section's service on its own", () => {
     const pending = deliver({ 0: runs, 1: steps })
     if (change === 'reconnected') {
       connect(undefined)
+      expect(owner.connectionGeneration?.()).toBeUndefined()
       connect('c1')
     } else connect('c1', 2)
+    expect(owner.connectionGeneration?.()).toBe(change === 'reconnected' ? 1 : 2)
     await pending
     expect(completed).not.toHaveBeenCalled()
     history.setWindow('d1', 'all')
@@ -476,6 +480,7 @@ describe("the History section's service on its own", () => {
     expect(history.hasCurrentRows('d1')).toBe(false)
     await deliver({ 0: runs })
     await deliver({})
+    await deliver({ 1: steps }, true)
     expect(history.hasCurrentRows('d1')).toBe(false)
     expect(history.messageText('d1')).toBe('Short failure.')
     await deliver({ 0: runs, 1: steps, 3: table(3, []) })

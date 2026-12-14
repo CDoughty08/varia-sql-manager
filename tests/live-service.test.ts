@@ -1184,6 +1184,41 @@ describe('LiveService', () => {
     expect(handle.getSnapshot().probes['debug.synthetic.status'].state).toBe('paused')
   })
 
+  it.each(['generation change', 'loss and reattachment'])('restarts a generation-aware owner on the same connection ID after %s', async change => {
+    makeService()
+    const view = owner({ connectionId })
+    let generation = 1
+    const handle = service.open(spec(['debug.synthetic.table']), { ...view.value, connectionGeneration: () => generation })
+    const original = client.last
+    deliver(original, opened(original))
+    const ticked = vi.fn()
+    handle.onTick(ticked)
+    const filters = { view: 'running', filter: { text: 'nightly' }, sort: [{ column: 'value', descending: true }] }
+    handle.setProbe('debug.synthetic.table', filters)
+    handle.setArgs({ scope: 'mine' })
+    handle.setUserPaused(true)
+    await settle()
+    client.holdCancel = true
+    if (change === 'generation change') generation++
+    else view.move(undefined)
+    view.move(connectionId)
+    expect(original.cancelled).toBe(true)
+    expect(client.streams).toHaveLength(1)
+    original.end({ ok: true, value: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
+    await settle()
+    view.move(connectionId)
+    expect(client.streams).toHaveLength(2)
+    const replacement = client.last
+    expect(replacement.params).toMatchObject({ connectionId, args: { scope: 'mine' }, probes: [{ ...filters, paused: true }] })
+    deliver(replacement, opened(replacement))
+    handle.setUserPaused(false)
+    await settle()
+    deliver(original, tick(original, { table: descriptor() }))
+    expect(ticked).not.toHaveBeenCalled()
+    deliver(replacement, tick(replacement, { table: descriptor() }))
+    expect(ticked).toHaveBeenCalledOnce()
+  })
+
   it('reports a lost backend, keeps history, and follows a Reconnect to the new connection', async () => {
     makeService()
     const view = owner({ connectionId })

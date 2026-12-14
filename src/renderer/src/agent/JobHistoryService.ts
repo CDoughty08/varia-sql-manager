@@ -154,6 +154,10 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     let ended = false
     const owner: LiveOwner = {
       key: 'agent-job-history:' + id, visible: () => this.options.visible(id), connectionId: () => this.options.connectionOf(id), closed: () => ended,
+      connectionGeneration: () => {
+        const current = this.options.connectionOf(id)
+        return current ? this.options.generationOf?.(current) : undefined
+      },
       subscribe: listener => this.options.subscribe(listener)
     }
     this.put(id, fresh(job))
@@ -161,6 +165,10 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const ticks = handle.onTick(({ tick }) => {
       const sample = tick.samples.find(item => item.probe === agentHistoryProbe)
       if (!sample) return
+      // The live handle retains tables across restarts. Only a fresh step sample can verify the old message.
+      if (this.get(id)?.loaded && !this.lastReads.has(id)
+        && (sample.resorted || !sample.tables?.some(table => table.table === 1)
+          || tick.errors?.some(error => error.probe === agentHistoryProbe && (!error.tables || error.tables.includes(1))))) return
       void this.read(id, sample.tables?.map(entry => entry.table), freshStartEvidence(tick, sample)).catch(onUnexpectedError)
     })
     this.views.set(id, { jobId: job, handle, stop: () => { ended = true; ticks.dispose(); handle.dispose() } })
@@ -366,8 +374,6 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const settlingBefore = this.settling.get(id)
     const changedTables = changedTableIndices?.length ? new Set(changedTableIndices) : undefined
     const stepsSource = this.source(id)
-    // A live handle retains its tables through restart. A tick without new steps cannot verify the old message.
-    if (stepsSource && before.loaded && !last && !changedTables?.has(1)) return
 
     const needRuns = !last || !before.loaded || runLimit > last.runLimit || !!changedTables?.has(0) || runTable !== last.runTable || runTable?.revision !== last.runRevision || dirty?.reason === 'filter' || settlingBefore !== undefined
     const needSteps = !last || !before.loaded || !!changedTables?.has(1) || stepTable !== last.stepTable || stepTable?.revision !== last.stepRevision || dirty !== undefined
