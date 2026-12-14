@@ -248,6 +248,15 @@ from start to exit:
   5,000 synthetic messages of 250 characters. A Windows run on 2026-12-13 made ten reads in twenty visits,
   with median times of 14.8 ms for a new selection and 9.7 ms for a revisit. These include building the grid table
   and cloning the log on a cache miss. They exclude the selection delay, SQL Server, IPC transfer and decoding, and painting.
+- **Agent history benchmark.** `npm run bench -- tests/bench/agent-history.bench.ts` measures the production reader
+  with 500 synthetic jobs and 10,000 history rows. It times discovery and a fixed running attempt separately.
+  The live check below covers SQL costs and concurrent subscriptions.
+- **Agent history load check.** With `VARIA_TEST_SQL_AGENT=1`, set `VARIA_TEST_AGENT_HISTORY_JOBS` to one to four
+  comma-separated job GUIDs on a test server. Each job needs at least 10,000 existing history rows and a running
+  attempt with a recorded step. Keep the jobs running for the check. It opens one fixed history subscription per
+  job at 15 seconds, reports sample cost and effective interval per drawer and counts distinct SQL sessions seen in
+  each of three rounds. This measures those subscriptions, not total server pool usage. The check writes no history
+  and starts no jobs. Leave scratch mode off for a read-only run.
 - **Scratch.** `VARIA_TEST_SQL_SCRATCH=1` (set by CI and the session hook) adds the Object Explorer, Script As and object
   action scratch-database checks (actions in their own `VariaScratch_…_act`), the script goldens in
   `tests/fixtures/scripting/`, and lets live vitest files create and drop a uniquely named, marked `varia_scratch_…`

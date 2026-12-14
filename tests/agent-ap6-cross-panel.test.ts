@@ -438,6 +438,7 @@ describe('AP-6 8-rail ResizableSplit persistence & remount restoration', () => {
     {
       id: 'agent.jam.lastRunMessage', label: 'Resize last run message', defaultWidth: 440, customWidth: 500, key: 'ArrowLeft', expectedAfterKey: 512,
       mountComponent: async fixture => {
+        fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
         const id = fixture.jobActivity.open('c1')
         const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.probes.some(probe => probe.probe === 'agent.jobs.list'))!
         handle.tables.set('agent.jobs.list:1', liveTable(
@@ -447,7 +448,7 @@ describe('AP-6 8-rail ResizableSplit persistence & remount restoration', () => {
         const host = await mount(asWorkbench(fixture), createElement(JobActivityMonitor, { documentId: id }))
         await act(async () => {
           fixture.jobActivity.toggleExpanded(id, { id: nightly, name: 'Nightly' })
-          handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
+          handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0], tables: [{ table: 1, revision: 1 }] }] } as never)
           await settled()
         })
         return host

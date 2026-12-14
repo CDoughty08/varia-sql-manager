@@ -13,6 +13,7 @@ import { liveArgsSchemas } from '../src/shared/live/schema'
 import { liveProbes } from '../src/shared/live/catalog'
 import { limits } from '../src/shared/ipc/wire/protocol'
 import JobActivityMonitor from '../src/renderer/src/agent/JobActivityMonitor'
+import { AgentBulkResults } from '../src/renderer/src/agent/AgentBulkResults'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -37,10 +38,12 @@ const row = (id: string, name: string, status = 'Idle', lastRun = '2026-11-15 02
 /** A LiveGrid stand-in whose selection is rows of jobs. */
 class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   clear() { this.publish({ newRows: 0, following: true, lost: false } as LiveGridSnapshot) }
-  select(rows: string[][], blocks: { top: number; bottom: number }[] = [{ top: 0, bottom: rows.length - 1 }]) {
+  select(rows: string[][], blocks: { top: number; bottom: number }[] = [{ top: 0, bottom: rows.length - 1 }], failure?: 'error' | 'missing') {
     const columns = 13
     const handle = {
       getWindow: async (first: number, count: number) => {
+        if (failure === 'error') throw new DOMException('The table went away.', 'AbortError')
+        if (failure === 'missing' && first) return { first, count: 0, colStart: 0, colEnd: columns, text: [], flags: new Uint8Array() }
         const slice = rows.slice(first, first + count)
         return { first, count: slice.length, colStart: 0, colEnd: columns, text: slice.flatMap(row => row.slice(0, columns)), flags: new Uint8Array(slice.length * columns) }
       }
@@ -98,6 +101,7 @@ describe("agent.jobs' shared rules", () => {
       // The backend's column filter rules: something named, and an excluding filter only with values and without (Non-blanks).
       { filters: [{ column: 'status' }] }, { filters: [{ column: 'status', exclude: true, blanks: true }] }, { filters: [{ column: 'status', values: ['Idle'], exclude: true, nonBlanks: true }] }]) expect(schema.safeParse(refused).success, JSON.stringify(refused)).toBe(false)
     expect(jobActivityArgs({ columnFilters: [] })).toEqual({})
+    expect(jobActivityArgs({ expanded: { id: nightly, name: 'Nightly', current: true }, columnFilters: [] })).toEqual({})
     expect(jobActivityArgs({ expanded: { id: nightly, name: 'Nightly' }, columnFilters: [{ column: 'category', values: ['ETL'] }, { column: 'status' }] }))
       .toEqual({ expand: nightly, filters: [{ column: 'category', values: ['ETL'] }] })
     expect(jobActivityArgs({ columnFilters: [{ column: 'status', exclude: true, blanks: true }, { column: 'category', values: ['ETL'], exclude: true, blanks: true }] }))
@@ -153,11 +157,12 @@ describe("agent.jobs' shared rules", () => {
     expect(late.phase).toEqual({ phase: 'running', retrying: false })
     expect(watchedPhase(late.job, { status: 4, steps: 3, lastOutcome: 1, lastRun: 20261115140000 }, 'running').phase).toEqual({ phase: 'ended', outcome: 1, lastRun: 20261115140000 })
     // Completing (7), msdb already holds this run as the last run: it is no baseline, so the idle sample after ends the run.
-    const completing = watchedPhase(start, { status: 7, steps: 3, started: 20261115140000, lastOutcome: 1, lastRun: 20261115140000 }, 'running')
+    const active = watchedPhase(start, { status: 1, steps: 3, started: 20261115140000, lastOutcome: 1, lastRun: start.before }, 'running')
+    const completing = watchedPhase(active.job, { status: 7, steps: 3, started: 20261115140000, lastOutcome: 1, lastRun: 20261115140000 }, 'running')
     expect(completing.job.before).toBe(start.before)
     expect(watchedPhase(completing.job, { status: 4, steps: 3, lastOutcome: 1, lastRun: 20261115140000 }, 'running').phase).toEqual({ phase: 'ended', outcome: 1, lastRun: 20261115140000 })
-    // With no start read, nothing raises the baseline either.
-    expect(watchedPhase(start, { status: 1, steps: 3, lastOutcome: 1, lastRun: 20261115140000 }, 'running').job.before).toBe(start.before)
+    // With no start read the visible outcome may be old, so retain it as the minimum baseline.
+    expect(watchedPhase(start, { status: 1, steps: 3, lastOutcome: 1, lastRun: 20261115140000 }, 'running').job.before).toBe(20261115140000)
     expect(watchedPhase(start, idle, 'stopped').phase).toEqual({ phase: 'unknown', reason: 'agentStopped' })
     // A job msdb no longer has ends at once; a slot not read keeps the phase but counts, so Starting… never waits forever.
     expect(watchedPhase(ran.job, { status: watchedGoneStatus }, 'running').phase).toEqual({ phase: 'unknown', reason: 'gone' })
@@ -235,6 +240,8 @@ describe('Job Activity Monitor', () => {
     handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 0, effectiveIntervalMs: 5000, resorted: true, tables: [] }] })
     expect(jobActivity.get(id)?.lastRunPending).toBe(true)
     handle().deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] })
+    expect(jobActivity.get(id)?.lastRunPending).toBe(true)
+    handle().deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, tables: [{ table: 1, descriptor: {} as never, revision: 1 }] }] })
     expect(jobActivity.get(id)?.lastRunPending).toBe(false)
     // The list failing whole (Agent XPs off) reads no last run: no longer reading.
     jobActivity.toggleExpanded(id, { id: backup, name: 'Backup' })
@@ -333,13 +340,135 @@ describe('Job Activity Monitor', () => {
     ])
     expect(api.executeObjectAction.mock.calls[0][0]).not.toHaveProperty('stepName')
     expect(jobActivity.get(id)?.bulk).toEqual({ verb: 'startJob', running: false, stopping: false, lines: [
-      { id: nightly, name: 'Nightly', state: 'done', message: 'Start requested' },
-      { id: backup, name: 'Backup', state: 'failed', message: 'Backup is already running.' }
+      { id: nightly, name: 'Nightly', state: 'done', message: 'Start requested', activity: { label: 'View activity', run: expect.any(Function) } },
+      { id: backup, name: 'Backup', state: 'alreadyRunning', message: 'Already running', activity: { label: 'View current run', run: expect.any(Function) } }
     ] })
     expect(handle().refreshes).toBe(1)
     expect(agentJobs.getSnapshot().jobs).toMatchObject([{ id: nightly, name: 'Nightly', job: { before: 20261115023000 }, phase: { phase: 'starting' } }])
     jobActivity.closeBulk(id)
     expect(jobActivity.get(id)?.bulk).toBeUndefined()
+  })
+  it('allows five successful starts again after a fresh list and clock, including the two displaced watches', async () => {
+    const { jobActivity, api, handle, handles, starts, agentJobs } = monitor()
+    const id = jobActivity.open('c1')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    const jobs = Array.from({ length: 5 }, (_, index) => ({ id: crypto.randomUUID(), name: `Job ${index}` }))
+    grid.select(jobs.map(job => row(job.id, job.name)))
+    api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    await jobActivity.runBulk(id, 'startJob')
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(5)
+    const watcher = handles().filter(item => item.spec.probes.some(probe => probe.probe === 'agent.jobs.watched')).at(-1)!
+    const metrics = Array.from({ length: 3 }, () => [1, 1, 2, 20261115140000, 1, 20261115023000]).flat()
+    watcher.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [
+      { probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 5000, metrics }
+    ] })
+    expect(agentJobs.getSnapshot().jobs.map(entry => entry.phase.phase)).toEqual(['running', 'running', 'running'])
+    expect(starts.unresolvedCount).toBe(0)
+    grid.select(jobs.slice(0, 2).map(job => row(job.id, job.name)))
+    await jobActivity.runBulk(id, 'startJob')
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(5)
+    expect(jobActivity.get(id)?.bulk?.lines.map(line => [line.state, line.activity?.label])).toEqual([
+      ['skipped', 'View activity'], ['skipped', 'View activity']
+    ])
+    const finished = jobs.map(job => row(job.id, job.name, 'Idle', '2026-11-15 14:00:00'))
+    let sample = jobs.map(job => row(job.id, job.name, 'Executing', ''))
+    const getWindow = vi.fn(async (first: number, count: number, { colStart, colEnd }: { colStart: number; colEnd: number }) => ({
+      count, text: sample.slice(first, first + count).flatMap(cells => cells.slice(colStart, colEnd))
+    }))
+    handle().tables.set('agent.jobs.list:0', { descriptor: { rowsAvailable: 5 }, handle: { getWindow } } as never)
+    const list = (seq: number, resorted: boolean) => handle().deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [
+      { probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, tables: [{ table: 0, descriptor: {} as never, revision: seq }], ...resorted ? { resorted: true } : {} }
+    ] })
+    handle().deliver({ type: 'live.tick', seq: 0, sampledAt: 0, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000 }] })
+    list(1, true)
+    expect(getWindow).not.toHaveBeenCalled()
+    list(2, false)
+    await settled()
+    expect(getWindow.mock.calls.map(([, , options]) => [options.colStart, options.colEnd])).toEqual([[2, 3], [5, 6], [12, 13]])
+    list(2, false)
+    await settled()
+    expect(getWindow).toHaveBeenCalledTimes(3)
+    sample = jobs.map(job => row(job.id, job.name, 'Completing', '2026-11-15 14:00:00'))
+    list(3, false)
+    await settled()
+    sample = finished
+    list(4, false)
+    await settled()
+    expect(starts.unresolvedCount).toBe(0)
+    watcher.deliver({
+      type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 5000,
+        metrics: [...metrics, 20261115140000] }]
+    })
+    expect(starts.unresolvedCount).toBe(0)
+    grid.select(finished)
+    await jobActivity.runBulk(id, 'startJob')
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(10)
+    expect(jobActivity.get(id)?.bulk?.lines.every(line => line.state === 'done')).toBe(true)
+  })
+  it('serializes completion reads and uses only the latest queued list, without mixing revisions', async () => {
+    const { jobActivity, starts, api, handle } = monitor()
+    jobActivity.open('c1')
+    api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    await starts.batch([{ connectionId: 'c1', id: nightly, name: 'Nightly' }]).send(0, crypto.randomUUID())
+    starts.serverClock('c1', 20261115140000)
+    const list = (seq: number, getWindow: unknown, revision = seq) => {
+      handle().tables.set('agent.jobs.list:0', { descriptor: { rowsAvailable: 1 }, handle: { getWindow } } as never)
+      handle().deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [
+        { probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, tables: [{ table: 0, descriptor: {} as never, revision }] }
+      ] })
+    }
+    let finish!: () => void
+    const first = vi.fn(() => new Promise(resolve => { finish = () => resolve({ count: 1, text: ['Idle'] }) }))
+    const skipped = vi.fn()
+    const newest = vi.fn(async (_first: number, _count: number, { colStart }: { colStart: number }) =>
+      ({ count: 1, text: [row(nightly, 'Nightly', 'Idle', '2026-11-15 14:00:00')[colStart]] }))
+    list(1, first)
+    list(2, skipped)
+    list(3, newest)
+    list(4, skipped, 3)
+    expect(first).toHaveBeenCalledOnce()
+    expect(newest).not.toHaveBeenCalled()
+    finish()
+    await settled()
+    expect(first).toHaveBeenCalledOnce()
+    expect(skipped).not.toHaveBeenCalled()
+    expect(newest).toHaveBeenCalledTimes(3)
+    expect(starts.completions('c1')).toBeUndefined()
+  })
+  it.each(['error', 'missing'] as const)('refuses stale or incomplete selections when a replacement table read returns %s', async failure => {
+    const { jobActivity, api } = monitor()
+    const id = jobActivity.open('c1')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select([row(nightly, 'Nightly')])
+    await settled()
+    grid.select([row(backup, 'Backup'), row(nightly, 'Ignore'), row(nightly, 'Nightly')], [{ top: 0, bottom: 0 }, { top: 2, bottom: 2 }], failure)
+    await jobActivity.runBulk(id, 'startJob')
+    expect(jobActivity.get(id)?.selected).toEqual([])
+    expect(api.executeObjectAction).not.toHaveBeenCalled()
+  })
+  it('invalidates a start queue immediately on monitor close and keeps its late reply out of the new monitor', async () => {
+    const { jobActivity, api } = monitor()
+    const id = jobActivity.open('c1')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')])
+    let reply!: () => void
+    const success = { ok: true as const, value: { steps: [], messages: [], elapsedMs: 1 } }
+    api.executeObjectAction.mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve(success) })).mockResolvedValueOnce(success)
+    const run = jobActivity.runBulk(id, 'startJob')
+    await settled()
+    jobActivity.closed(id)
+    const reopened = jobActivity.open('c1')
+    jobActivity.attachGrid(reopened, grid as unknown as LiveGrid)
+    grid.select([row(backup, 'Backup')])
+    await jobActivity.runBulk(reopened, 'startJob')
+    expect(jobActivity.get(reopened)?.bulk?.lines[0]).toMatchObject({ state: 'done', id: backup })
+    reply()
+    await run
+    expect(jobActivity.get(reopened)?.bulk?.lines).toHaveLength(1)
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(2)
   })
   it('Stop sends no more after the job on its way; more than the cap selected offers no verb', async () => {
     const { jobActivity, api } = monitor()
@@ -625,8 +754,32 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
 })
 
 describe('JobActivityMonitor UI (AP-3)', () => {
+  it('renders the five start outcomes once and routes activity links to the reviewed Fleet job', async () => {
+    const host = document.createElement('div'), root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()) })
+    const activity = vi.fn(), current = vi.fn(), review = vi.fn()
+    const results = [
+      { state: 'done', activity: { label: 'View activity', run: activity } },
+      { state: 'alreadyRunning', message: 'Already running', activity: { label: 'View current run', run: current } },
+      { state: 'failed', message: 'Permission denied.' },
+      { state: 'unconfirmed', message: 'Start unconfirmed.', activity: { label: 'Check activity', run: review } },
+      { state: 'skipped', message: 'Canceled.' }
+    ] as const
+    const lines = results.map((result, i) => ({ ...result, rowKey: String(i), jobId: String(i), connectionId: `c${i}`, serverLabel: `SQL${i}`, name: 'Nightly' }))
+    await act(async () => {
+      root.render(createElement(AgentBulkResults, { bulk: { verb: 'startJob', running: false, stopping: false, lines }, onStop: vi.fn(), onClose: vi.fn() }))
+    })
+    expect(host.querySelector('.agent-bulk-head span')?.textContent).toBe('1 requested, 1 already running, 1 unconfirmed, 1 failed, 1 not sent')
+    expect(Array.from(host.querySelectorAll('.agent-bulk-state'), node => node.textContent)).toEqual(['Start requested', 'Already running', 'Failed', 'Unconfirmed', 'Not sent'])
+    expect(host.textContent).not.toContain('Start unconfirmed.')
+    const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('.agent-bulk-lines button'))
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['View activity for Nightly on SQL0', 'View current run for Nightly on SQL1', 'Check activity for Nightly on SQL3'])
+    buttons.forEach(button => button.click())
+    for (const handler of [activity, current, review]) expect(handler).toHaveBeenCalledTimes(1)
+  })
   it('renders 4 KPI tiles without duplicate View chips, a single grouped toolbar with portal menus, and a split Last Run drawer', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))
@@ -684,7 +837,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     // and Open Job / Log File Viewer open directly on state.expanded.
     await act(async () => { grid.select([row(nightly, 'Nightly')]); await settled() })
     const cutMessage = 'X'.repeat(agentLimits.gridMessageChars - 1) + '…'
-    const fullMessage = 'Full untruncated SQL Agent step failure message.'
+    const fullMessage = cutMessage.slice(0, -1) + 'Full untruncated SQL Agent step failure message.'
     fixture.api.agentHistoryMessage.mockResolvedValue({ ok: true, value: { message: fullMessage, elapsedMs: 1 } })
     const lastRunTable = {
       handle: {
@@ -707,7 +860,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     handle.tables.set('agent.jobs.list:1', lastRunTable as never)
     await act(async () => {
       lastRunTrigger.click()
-      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 1, 0, 0, 0] }] } as never)
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 1, 0, 0, 0], tables: [{ table: 1, revision: 1 }] }] } as never)
       await settled()
     })
     const lastRunSection = host.querySelector('section.agent-last-run')!
@@ -725,12 +878,12 @@ describe('JobActivityMonitor UI (AP-3)', () => {
 
     // Direct Open Job and Log File Viewer buttons still work even if Jobs grid selection is cleared.
     await act(async () => { grid.clear(); await settled() })
-    const openJobSpy = vi.spyOn(fixture.jobDocuments, 'openJob')
+    const openJobSpy = vi.spyOn(fixture.jobDocuments, 'viewJob')
     const logViewerSpy = vi.spyOn(fixture.logViewer, 'open')
     const openJobBtn = Array.from(lastRunSection.querySelectorAll<HTMLButtonElement>('.agent-last-run-actions button')).find(b => b.textContent?.includes('Open Job'))!
     const logViewerBtn = Array.from(lastRunSection.querySelectorAll<HTMLButtonElement>('.agent-last-run-actions button')).find(b => b.textContent?.includes('Log File Viewer'))!
     await act(async () => { openJobBtn.click(); logViewerBtn.click() })
-    expect(openJobSpy).toHaveBeenCalledWith('c1', 'Nightly')
+    expect(openJobSpy).toHaveBeenCalledWith('c1', { id: nightly, name: 'Nightly' }, false)
     expect(logViewerSpy).toHaveBeenCalledWith('c1', { jobs: [nightly] })
   })
 
@@ -773,6 +926,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
 
   it('clears LastRunDrawer rows and preview on a direct expanded job switch while lastRunPending is true', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))
@@ -802,7 +956,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     })) as never)
     await act(async () => {
       fixture.jobActivity.toggleExpanded(id, { id: nightly, name: 'Nightly' })
-      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0], tables: [{ table: 1, revision: 1 }] }] } as never)
       await settled()
     })
     expect(host.querySelector('[role="region"][aria-label="Step message preview"]')!.textContent).toContain('Nightly step 1 message.')
@@ -812,14 +966,17 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     const backupWindowPromise = new Promise(resolve => { resolveBackupWindow = resolve })
     await act(async () => {
       fixture.jobActivity.toggleExpanded(id, { id: backup, name: 'Backup' })
+      // A metrics-only update leaves Nightly's cached table in the handle.
+      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
       await settled()
     })
     expect(fixture.jobActivity.get(id)?.lastRunPending).toBe(true)
+    expect(host.querySelector('section.agent-last-run')!.textContent).not.toContain('Nightly step 1 message.')
     expect(host.querySelector('section.agent-last-run')!.textContent).toContain('Reading the last run…')
 
     handle.tables.set('agent.jobs.list:1', makeLastRunTable(2, () => backupWindowPromise) as never)
     await act(async () => {
-      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
+      handle.deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0], tables: [{ table: 1, revision: 2 }] }] } as never)
       await settled()
     })
     const previewBeforeResolve = host.querySelector('[role="region"][aria-label="Step message preview"]')!

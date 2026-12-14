@@ -158,10 +158,12 @@ import { SsisExecutePackageService } from '../ssis/SsisExecutePackageService'
 import { SsisExplorerStatusService } from '../ssis/SsisExplorerStatusService'
 import { SsisWatchedService } from '../ssis/SsisWatchedService'
 import { JobActivityService } from '../agent/JobActivityService'
+import { AgentRunService } from '../agent/AgentRunService'
 import { FleetJobActivityService } from '../agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
 import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
+import { createAgentJobStarts, type AgentJobStarts } from '../agent/AgentJobStarts'
 import { JobDocumentService } from '../agent/JobDocumentService'
 import { stepMenuProviders } from '../agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../agent/job-categories'
@@ -395,6 +397,7 @@ export interface Workbench extends Disposable {
   readonly jobHistory: JobHistoryService
   /** SQL Server Agent's Job Activity Monitors (AG-3): one per connection, each a live view of its jobs. */
   readonly jobActivity: JobActivityService
+  readonly agentRuns: AgentRunService
   /** Multi-Server / Fleet SQL Server Agent Job Activity Monitor (QOL-19). */
   readonly fleetJobActivity: FleetJobActivityService
   /** Persisted Maintenance "Suspend & Restore" Snapshots for SQL Server Agent jobs (QOL-19). */
@@ -404,6 +407,7 @@ export interface Workbench extends Disposable {
   readonly agentOverview: AgentOverviewService
   /** The status bar's running Agent jobs this window started, followed while hidden (AG-3). */
   readonly agentJobs: AgentJobStatusService
+  readonly starts: AgentJobStarts
   readonly jobDocuments: JobDocumentService
   /** Cross-server SQL Server Agent Job Compare (QOL-20). */
   readonly jobDiff: JobDiffService
@@ -755,8 +759,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const startup = bindStartupReconnect({ api, connections, documents, targets, backend, settings, ready: connectionReady })
   const connectionPruning = bindConnectionPruning({ registry: connectionTargets, documents, api, ready: connectionReady })
+  const agentJobs = new AgentJobStatusService({ api, live, connections, notify: toast => { notifications.notify(toast) } })
+  const starts = createAgentJobStarts({ api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
+  const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
   const dialogs = new ObjectDialogService({
-    api, connections, explorer, documents, files, serverFiles, longRuns, focusEditor: () => focusLater(() => documents.focusActive()),
+    api, starts, connections, explorer, documents, files, serverFiles, longRuns, focusEditor: () => focusLater(() => documents.focusActive()),
     // Database Properties documents of a database a dialog took offline or brought online follow it.
     databaseState: (connectionId, database, offline) => properties.databaseStateChanged(connectionId, database, offline),
     databaseGone: gone => databaseGone(gone), tabNames: ids => queries.tabNames(ids),
@@ -884,10 +891,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, panes, groups: editorGroups, live, connections, settings, queries, targetIdOf,
     focus: id => focusLater(() => findInWindows(`[data-bq-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
-  const agentJobs = new AgentJobStatusService({ api, live, connections, notify: toast => { notifications.notify(toast) } })
   // The SQL Server Agent job document (AG-6a): its first section's item in the list once loaded, or New Job's start panel.
   const jobDocuments = new JobDocumentService({
-    api, documents, files, connections, live, targetIdOf,
+    api, starts, documents, files, connections, live, targetIdOf,
     openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) },
     openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
     focus: id => focusLater(() => {
@@ -921,13 +927,19 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const deadlocks = new DeadlockService(documents, connections, api, notifications)
   const jobActivity = new JobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
-    started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
+    starts,
     focus: id => focusLater(() => findInWindows(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
   })
+  const agentRuns = new AgentRunService({
+    api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
+    focus: id => focusLater(() => findInWindows(`[data-agent-run="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
+    notify: toast => { notifications.notify(toast) },
+    viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
+  })
   const fleetJobActivity = new FleetJobActivityService({
-    api, documents, panes, groups: editorGroups, live, connections, settings, suspendSnapshots,
-    started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
+    api, documents, panes, groups: editorGroups, live, connections, settings, suspendSnapshots, notifications,
+    starts,
     focus: id => focusLater(() => findInWindows(`[data-agent-fleet="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
   const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
@@ -1338,11 +1350,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisWatched,
     jobHistory,
     jobActivity,
+    agentRuns,
     fleetJobActivity,
     suspendSnapshots,
     logViewer,
     agentOverview,
     agentJobs,
+    starts,
     jobDocuments,
     jobDiff,
     alertDocuments,
@@ -1432,11 +1446,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       ssisDbBridge.dispose()
       ssisWatched.dispose()
       jobHistory.dispose()
+      agentRuns.dispose()
       jobActivity.dispose()
       fleetJobActivity.dispose()
       suspendSnapshots.dispose()
       logViewer.dispose()
       agentOverview.dispose()
+      stopStartMigration()
+      starts.dispose()
       agentJobs.dispose()
       jobDocuments.dispose()
       jobDiff.dispose()

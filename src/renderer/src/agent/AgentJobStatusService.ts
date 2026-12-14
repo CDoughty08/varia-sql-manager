@@ -74,6 +74,8 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
   /** Agent's last read state per connection, kept across views (services is cleared when a view reopens). */
   private readonly lastKnown = new Map<string, AgentAvailability>()
   private readonly stopConnections: () => void
+  private readonly clocks = new Set<(connectionId: string, stamp: number) => void>()
+  private readonly displacements = new Set<(key: string) => void>()
   private disposed = false
 
   constructor(private readonly options: AgentJobStatusServiceOptions) {
@@ -85,8 +87,20 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
     this.stopConnections = options.connections.subscribe(() => { try { this.connectionsChanged() } catch (failure) { onUnexpectedError(failure) } })
   }
 
+  /** The server clock in a watched sample also dates starts that lost their slot before the first tick. */
+  onClock(listener: (connectionId: string, stamp: number) => void): () => void {
+    this.clocks.add(listener)
+    return () => { this.clocks.delete(listener) }
+  }
+
+  /** An accepted job giving up its slot is distinct from a dismissed or failed watch. */
+  onDisplaced(listener: (key: string) => void): () => void {
+    this.displacements.add(listener)
+    return () => { this.displacements.delete(listener) }
+  }
+
   /** A job Job Activity Monitor started: followed from its last run before the start (a run counts only above it). */
-  watch(connectionId: string, job: { readonly id: string; readonly name: string; readonly lastRun: string }, sentAt?: number): void {
+  watch(connectionId: string, job: { readonly id: string; readonly name: string; readonly lastRun: string }, sentAt?: number): string | undefined {
     if (this.disposed) return
     const connection = this.options.connections.getSnapshot().find(item => item.id === connectionId)
     if (!connection) return
@@ -108,6 +122,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
       ...others.filter(item => !dropped.has(item.key))], snapshot.overflow.filter(keep))
     for (const old of snapshot.jobs) if (!keep(old) && old.connectionId !== connectionId) this.follow(old.connectionId)
     if (live) this.follow(connectionId)
+    return entry.key
   }
 
   /** Reconnect can merge previously independent sets of slots. Keep the newest watches and link the rest. */
@@ -122,6 +137,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
       displaced.push({ ...watchIdentity(item), id: item.id, name: item.name })
       return false
     })
+    for (const item of displaced) for (const listener of this.displacements) listener(item.key)
     this.publish({ ...this.getSnapshot(), jobs: kept, overflow: [...displaced, ...overflow].slice(0, watchOverflowLimit) })
   }
 
@@ -257,8 +273,10 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
         } : item)
         changed = true
       })
+      // Update the baseline from any active sample before comparing earlier list reads with this clock.
+      if (changed) this.publish({ ...this.getSnapshot(), jobs })
+      if (serverNow !== undefined) for (const listener of this.clocks) listener(connectionId, serverNow)
       if (!changed) return
-      this.publish({ ...this.getSnapshot(), jobs })
       // A job that ended frees its slot.
       if (slots.some(key => { const entry = jobs.find(item => item.key === key); return !entry || !active(entry) })) queueMicrotask(() => this.follow(connectionId))
     })
@@ -271,6 +289,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
       if (snapshot.status === 'paused' || snapshot.status === 'dormant' || watched?.state === 'paused') suspendStop()
       if (snapshot.status === 'connecting') return
       const stopped = snapshot.status === 'ended' || snapshot.status === 'lost'
+      // A hidden window or a view waiting for a slot resumes automatically, including a dormant handle.
       const noWatch = !waiting && (watched?.state === 'unavailable' || watched?.error?.terminal)
       if (!stopped && !noWatch) return
       suspendStop()
@@ -351,6 +370,8 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
     for (const view of this.views.values()) view.stop()
     this.views.clear()
     this.stopConnections()
+    this.clocks.clear()
+    this.displacements.clear()
     this.clearListeners()
   }
 }

@@ -117,10 +117,7 @@ export default function WatchingStatus() {
       displaced: !('phase' in entry),
       ...'phase' in entry && entry.stopReady ? { stop: () => agentJobs.stop(entry.key, entry), stopping: entry.stopping } : {},
       status: 'phase' in entry ? `${displayText(watchedText(entry.name, entry.phase))}${entry.error ? ` · ${entry.error}` : ''}` : 'No longer followed',
-      open: () => {
-        const id = jobActivity.open(entry.connectionId)
-        if (jobActivity.get(id)?.expanded?.id !== entry.id) jobActivity.toggleExpanded(id, entry)
-      },
+      open: () => jobActivity.viewRunActivity(entry.connectionId, entry.id, entry.name),
       dismiss: () => agentJobs.dismiss(entry.key)
     })
   }

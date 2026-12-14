@@ -48,11 +48,13 @@ export interface LiveOwner {
   visible(): boolean
   /** Its content is in a popout window: the main window being minimized or hidden does not pause it. */
   popout?(): boolean
-  /** Called whenever visible(), connectionId() or closed() may have changed. */
+  /** Called whenever visibility, the connection ID or generation, or closed() may have changed. */
   subscribe(listener: () => void): () => void
   /** The connection the owner now follows: a Reconnect moves a tab to the new connection, and the view follows it.
    *  Undefined: the owner lost its connection, and the view ends. */
   connectionId?(): string | undefined
+  /** Opt in to restarting on a reused ID after a backend change or an intervening loss. */
+  connectionGeneration?(): number | undefined
   /** The owner is gone (its tab closed): the view ends and its handle is disposed. */
   closed?(): boolean
 }
@@ -589,6 +591,7 @@ class Handle implements LiveHandle {
   private pauseArmedAt: number | undefined
   private dormantArmedAt: number | undefined
   private ownerConnection: string | undefined
+  private ownerGeneration: number | undefined
   /** The owner had a connection and no longer has one: the view never subscribes again until it has one. */
   private ownerLost = false
   private readonly stopOwner: () => void
@@ -622,6 +625,7 @@ class Handle implements LiveHandle {
       return
     }
     this.ownerConnection = owner.connectionId?.()
+    this.ownerGeneration = owner.connectionGeneration?.()
     this.stopOwner = owner.subscribe(() => this.ownerChanged())
     this.hidden = this.computeHidden()
     this.workspaceThrottled = this.computeWorkspaceThrottled()
@@ -922,10 +926,13 @@ class Handle implements LiveHandle {
     if (this.disposed) return
     if (this.owner.closed?.()) { this.dispose(); return }
     const connection = this.owner.connectionId?.()
-    if (connection !== this.ownerConnection) {
+    const generation = this.owner.connectionGeneration?.()
+    if (connection !== this.ownerConnection || generation !== this.ownerGeneration) {
+      const reattached = !!this.owner.connectionGeneration && (this.ownerLost || generation !== this.ownerGeneration)
       this.ownerConnection = connection
+      this.ownerGeneration = generation
       this.ownerLost = connection === undefined
-      if (connection !== undefined && connection !== this.connectionId) {
+      if (connection !== undefined && (connection !== this.connectionId || reattached)) {
         this.connectionId = connection
         this.stop()
         if (this.status !== 'dormant') this.restart()

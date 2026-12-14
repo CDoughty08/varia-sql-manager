@@ -3760,6 +3760,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-job-status button:focus-visible, .agent-stopped-status button:focus-visible { outline-offset: -2px; transition: none; }
 .agent-job-status-text { min-width: 0; max-width: 48ch; overflow: hidden; text-overflow: ellipsis; }
 .agent-job-status-more { color: inherit; opacity: 0.8; flex-shrink: 0; }
+.state-chip-popover.agent-start-reviews { width: min(380px, calc(100vw - 16px)); white-space: normal; overflow-wrap: anywhere; }
+.agent-start-reviews p, .agent-start-reviews ul { margin: var(--varia-space-2) 0; }
+.agent-start-reviews select { display: block; width: 100%; }
+.agent-start-reviews ul { list-style: none; max-height: 40vh; overflow: auto; padding: 0; }
+.agent-start-reviews li { padding: var(--varia-space-2) 0; border-top: 1px solid var(--varia-widget-border); }
+.agent-start-reviews button { margin: var(--varia-space-1) var(--varia-space-2) 0 0; }
 .agent-job-start { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 560px; padding: var(--varia-space-4); }
 .agent-job-start-choice { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-3); text-align: left; white-space: normal; border-color: var(--varia-widget-border); }
 .agent-job-start-choice > span { display: flex; flex-direction: column; gap: var(--varia-space-0); }
@@ -5130,6 +5136,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-job-history-steps tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); }
 .agent-job-history .link-button { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 0; border: 0; background: none; color: var(--varia-list-highlightForeground); font: inherit; text-decoration: underline; cursor: pointer; }
 .agent-job-history-message-head { display: flex; align-items: center; gap: var(--varia-space-2); }
+.agent-run-detail { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; overflow: auto; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); }
+.agent-run-grid { display: flex; flex-direction: column; flex: 1 1 0; min-height: 9rem; min-width: 0; position: relative; }
+.agent-run-grid > .local-grid { flex: 1; min-height: 0; }
+.agent-run-message { flex: none; min-width: 0; }
+.agent-run-tools { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .agent-job-history-message-head > button { margin-left: auto; }
 .agent-job-history-message-text { max-height: 240px; margin: 0; padding: var(--varia-space-2); overflow: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); white-space: pre-wrap; word-break: break-word; }
 .agent-job-history-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); margin: 0; }
@@ -6446,13 +6457,19 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-jobs-menu-item:focus-visible { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; transition: none; }
 .agent-jobs-menu-item:disabled { color: var(--varia-disabledForeground); opacity: 0.6; cursor: default; }
 .agent-jobs-menu-sep { height: 1px; background: var(--varia-menu-separatorBackground); margin: var(--varia-space-1) var(--varia-space-0); }
-.agent-jobs .agent-last-run { flex: none; height: 184px; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); overflow: hidden; }
-.agent-jobs .agent-last-run-head { flex: none; padding: var(--varia-space-1) var(--varia-space-2); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); }
-.agent-jobs .agent-last-run-head > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-last-run-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin-left: auto; }
+.agent-jobs .agent-last-run { flex: none; height: 216px; display: flex; flex-direction: column; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); overflow: hidden; }
+.agent-jobs .agent-last-run-head { flex: 0 0 42px; box-sizing: border-box; white-space: nowrap; overflow-x: auto; padding: var(--varia-space-1) var(--varia-space-2); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); }
+.agent-last-run-status { display: flex; align-items: center; gap: var(--varia-space-2); flex: 0 0 26px; padding: 0 var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); white-space: nowrap; }
+.agent-last-run-status > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.agent-jobs .agent-last-run-head > strong { flex-basis: 8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-run-switch, .agent-last-run-actions { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-1); }
+.agent-run-switch .activity-tool { font-size: var(--varia-size-xs); }
+.agent-run-switch .activity-tool[aria-pressed="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-chip-activeBorder); font-weight: 600; }
+.agent-last-run-actions { margin-left: auto; }
 .agent-last-run-actions > button { border-color: var(--varia-button-border); font-size: var(--varia-size-xs); }
 .agent-last-run-split { flex: 1; min-height: 0; }
 .agent-last-run-grid { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.agent-last-run-grid > .local-grid { flex: 1; min-height: 0; }
 .agent-last-run-preview { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--varia-input-background); }
 .agent-last-run-preview-head { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .agent-last-run-preview-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--varia-foreground); }
