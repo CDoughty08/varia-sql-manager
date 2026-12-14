@@ -1,4 +1,4 @@
-import { useState, type PointerEvent } from 'react'
+import { useEffect, useState, type PointerEvent } from 'react'
 import { gibibytes, incompleteText, pricedBytes } from '../../shared/bigquery/dry-run'
 import type { CostHygieneHint } from '../../shared/googlesql/cost-hygiene'
 import type { IconId } from '../../shared/icons'
@@ -63,6 +63,10 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
   const hygieneMap = useServiceSnapshot(bigQueryCostHygiene ?? EMPTY_HYGIENE_STORE)
   const values = useServiceSnapshot(settings).values
   const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    setOpen(false)
+  }, [tabId])
 
   const state = tabId ? estimates.get(tabId) : undefined
   const hints: readonly CostHygieneHint[] = tabId && values['textEditor.googleSql.costHygieneHints'] !== false
@@ -152,7 +156,7 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
                   type="button"
                   className="ui-button primary"
                   onClick={() => {
-                    if (tabId) void bigQueryCostHygiene.expandStarHint(tabId, hint).then(() => setOpen(false))
+                    if (tabId) void bigQueryCostHygiene.expandStarHint(tabId, hint).then(ok => { if (ok) setOpen(false) })
                   }}
                 >
                   Expand SELECT *

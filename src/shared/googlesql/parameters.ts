@@ -45,6 +45,16 @@ interface SignificantToken {
   readonly upper: string
 }
 
+const STATEMENT_START_WORDS = new Set(['BEGIN', 'THEN', 'ELSE', 'DO', 'LOOP', 'REPEAT'])
+
+function isStatementStart(sig: readonly SignificantToken[], index: number): boolean {
+  if (index === 0) return true
+  const prev = sig[index - 1]
+  if (prev.token.kind === 'punctuation' && prev.text === ';') return true
+  if (prev.token.kind === 'word' && STATEMENT_START_WORDS.has(prev.upper)) return true
+  return false
+}
+
 /**
  * Extracts undeclared BigQuery query parameters from GoogleSQL text using `scanGoogleSql`:
  * - Detects `@named_param` (case-insensitively deduplicated, preserving first-occurrence order)
@@ -66,13 +76,12 @@ export function extractGoogleSqlParameters(sql: string): ExtractedGoogleSqlParam
     sig.push({ token, rawIndex: i, text, upper: token.kind === 'word' ? text.toUpperCase() : '' })
   }
 
-  // Pass 1: Collect script variables declared via `DECLARE var1 [, var2, ...] [type] [DEFAULT expr]`.
+  // Pass 1: Collect script variables declared via statement-initial `DECLARE var1 [, var2, ...] [type] [DEFAULT expr]`.
   const declared = new Set<string>()
   for (let i = 0; i < sig.length; i++) {
     const cur = sig[i]
     if (cur.token.kind !== 'word' || cur.upper !== 'DECLARE') continue
-    // Ignore qualified member access like `t.declare`.
-    if (i > 0 && sig[i - 1].token.kind === 'punctuation' && sig[i - 1].text === '.') continue
+    if (!isStatementStart(sig, i)) continue
     let j = i + 1
     while (j < sig.length) {
       const nameTok = sig[j]

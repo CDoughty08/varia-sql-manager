@@ -40,6 +40,7 @@ export interface BigQuerySpendSnapshot {
 }
 
 const MAX_RECENT_JOBS = 25
+const MAX_SEEN_KEYS = 10_000
 
 /** Local calendar day key (`YYYY-MM-DD`) for `ms`. */
 export function localDayKey(ms: number): string {
@@ -48,6 +49,22 @@ export function localDayKey(ms: number): string {
   const m = (d.getMonth() + 1).toString().padStart(2, '0')
   const day = d.getDate().toString().padStart(2, '0')
   return `${y}-${m}-${day}`
+}
+
+/** Milliseconds until the next local calendar midnight (+250 ms buffer), capped for `setTimeout`. */
+function msUntilNextLocalMidnight(nowMs: number): number {
+  const d = new Date(nowMs)
+  const nextMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 250).getTime()
+  return Math.max(1_000, Math.min(2_147_483_647, nextMidnight - nowMs))
+}
+
+function addBounded(set: Set<string>, key: string, max: number): void {
+  if (set.has(key)) return
+  set.add(key)
+  if (set.size > max) {
+    const oldest = set.values().next().value
+    if (oldest !== undefined) set.delete(oldest)
+  }
 }
 
 /** Formats the status-bar spend chip label (`Today: 24.6 GiB · ~$0.15`, honoring `Bytes only` mode). */
@@ -63,22 +80,30 @@ export function formatTodaySpendLabel(totalBytesBilled: number, prices: boolean)
 /**
  * Tracks local-day completed BigQuery spend across the workbench session.
  * Invariants:
- * 1. Accumulates ONLY top-level jobs where `parentJobId == null` (never double-counting multi-statement `SCRIPT` children).
- * 2. Deduplicates strictly by `(connectionId, jobId)`.
- * 3. Automatically rolls over when the local calendar day changes.
+ * 1. Accumulates ONLY terminal top-level jobs where `parentJobId == null` (never double-counting multi-statement `SCRIPT` children, and ignoring non-terminal `detached`/`superseded` summaries).
+ * 2. Deduplicates strictly by `(connectionId, jobId)` with bounded memory (`MAX_SEEN_KEYS`).
+ * 3. Uses billed bytes strictly (`cacheHit ? 0 : bytesBilled ?? 0`), never inflating spend from `bytesProcessed`.
+ * 4. Automatically rolls over at local midnight and on window focus / visibility changes.
  */
 export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> implements Disposable {
   private dayKey: string
-  private readonly jobs = new Map<string, SpendJobEntry>()
+  private totalBytesBilled = 0
+  private jobCount = 0
+  private recentJobs: SpendJobEntry[] = []
+  private readonly seenKeys = new Set<string>()
   private readonly resetDismissed = new Set<string>()
   private readonly now: () => number
   private readonly stopEvents?: Disposable
+  private midnightTimer?: ReturnType<typeof setTimeout>
+  private readonly onFocus?: () => void
+  private readonly onVisibility?: () => void
   private disposed = false
 
   constructor(deps?: {
     readonly events?: Pick<EventBus, 'subscribe'>
     readonly connectionForTab?: (tabId: string) => string | undefined
     readonly now?: () => number
+    readonly enableTimers?: boolean
   }) {
     const nowFn = deps?.now ?? (() => Date.now())
     const initialDay = localDayKey(nowFn())
@@ -89,8 +114,14 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
     if (deps?.events) {
       this.stopEvents = deps.events.subscribe(event => {
         if (event.type !== 'query.finished') return
-        const job = event.summary?.job
+        const summary = event.summary
+        if (!summary) return
+        // Non-terminal outcomes (detached/superseded) have not finished billing; wait for terminal completion or re-attach.
+        if (summary.status === 'detached' || summary.status === 'superseded') return
+        const job = summary.job
         if (!job) return
+        // Require terminal completion/billing metadata so an incomplete stub never poisons dedup with 0 B.
+        if (job.endedAt === undefined && job.bytesBilled === undefined && job.cacheHit === undefined) return
         const connectionId = deps.connectionForTab?.(event.tabId) ?? job.project
         this.recordJob({
           connectionId,
@@ -106,13 +137,47 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
         })
       })
     }
+
+    if (deps?.enableTimers !== false) {
+      this.scheduleMidnightRollover()
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        this.onFocus = () => { this.refreshDay() }
+        window.addEventListener('focus', this.onFocus)
+      }
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        this.onVisibility = () => { if (!document.hidden) this.refreshDay() }
+        document.addEventListener('visibilitychange', this.onVisibility)
+      }
+    }
+  }
+
+  private scheduleMidnightRollover(): void {
+    if (this.disposed) return
+    if (this.midnightTimer !== undefined) {
+      clearTimeout(this.midnightTimer)
+      this.midnightTimer = undefined
+    }
+    const delay = msUntilNextLocalMidnight(this.now())
+    const timer = setTimeout(() => {
+      if (this.midnightTimer !== timer || this.disposed) return
+      this.midnightTimer = undefined
+      this.refreshDay()
+      this.scheduleMidnightRollover()
+    }, delay)
+    if (typeof (timer as { unref?: () => void }).unref === 'function') {
+      (timer as { unref: () => void }).unref()
+    }
+    this.midnightTimer = timer
   }
 
   private ensureCurrentDay(referenceMs = this.now()): boolean {
     const today = localDayKey(referenceMs)
     if (today === this.dayKey) return false
     this.dayKey = today
-    this.jobs.clear()
+    this.totalBytesBilled = 0
+    this.jobCount = 0
+    this.recentJobs = []
+    this.seenKeys.clear()
     this.resetDismissed.clear()
     return true
   }
@@ -138,24 +203,19 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
     }
 
     const key = `${input.connectionId}:${input.jobId}`
-    if (this.resetDismissed.has(key)) {
+    if (this.resetDismissed.has(key) || this.seenKeys.has(key)) {
       if (rolled) this.publishSnapshot()
       return false
     }
 
-    const billed = input.bytesBilled !== undefined
-      ? Math.max(0, Math.trunc(input.bytesBilled))
-      : input.cacheHit
-        ? 0
-        : Math.max(0, Math.trunc(input.bytesProcessed ?? 0))
+    // Strictly use billed bytes (cache hits bill 0; never fall back to bytesProcessed, which inflates failed/unbilled jobs).
+    const billed = input.cacheHit ? 0 : Math.max(0, Math.trunc(input.bytesBilled ?? 0))
 
-    // Deduplicate strictly by `(connectionId, jobId)`: if already recorded, ignore duplicate delivery.
-    if (this.jobs.has(key)) {
-      if (rolled) this.publishSnapshot()
-      return false
-    }
+    addBounded(this.seenKeys, key, MAX_SEEN_KEYS)
+    this.totalBytesBilled += billed
+    this.jobCount += 1
 
-    this.jobs.set(key, {
+    const entry: SpendJobEntry = {
       key,
       connectionId: input.connectionId,
       project: input.project,
@@ -165,7 +225,21 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
       bytesBilled: billed,
       cacheHit: Boolean(input.cacheHit),
       completedAt
-    })
+    }
+    // Insert into fixed-size newest-first recent list in O(MAX_RECENT_JOBS).
+    let insertAt = this.recentJobs.length
+    for (let i = 0; i < this.recentJobs.length; i++) {
+      const cur = this.recentJobs[i]
+      if (entry.completedAt > cur.completedAt || (entry.completedAt === cur.completedAt && entry.jobId.localeCompare(cur.jobId) > 0)) {
+        insertAt = i
+        break
+      }
+    }
+    if (insertAt < MAX_RECENT_JOBS) {
+      this.recentJobs.splice(insertAt, 0, entry)
+      if (this.recentJobs.length > MAX_RECENT_JOBS) this.recentJobs.length = MAX_RECENT_JOBS
+    }
+
     this.publishSnapshot()
     return true
   }
@@ -174,8 +248,11 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
   resetToday(): void {
     if (this.disposed) return
     this.ensureCurrentDay()
-    for (const key of this.jobs.keys()) this.resetDismissed.add(key)
-    this.jobs.clear()
+    for (const key of this.seenKeys) addBounded(this.resetDismissed, key, MAX_SEEN_KEYS)
+    this.seenKeys.clear()
+    this.totalBytesBilled = 0
+    this.jobCount = 0
+    this.recentJobs = []
     this.publishSnapshot()
   }
 
@@ -186,25 +263,33 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
   }
 
   private publishSnapshot(): void {
-    let totalBytesBilled = 0
-    for (const entry of this.jobs.values()) totalBytesBilled += entry.bytesBilled
-    const recentJobs = [...this.jobs.values()]
-      .sort((a, b) => b.completedAt - a.completedAt || b.jobId.localeCompare(a.jobId))
-      .slice(0, MAX_RECENT_JOBS)
     this.publish({
       dayKey: this.dayKey,
-      totalBytesBilled,
-      jobCount: this.jobs.size,
-      recentJobs
+      totalBytesBilled: this.totalBytesBilled,
+      jobCount: this.jobCount,
+      recentJobs: [...this.recentJobs]
     })
   }
 
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    if (this.midnightTimer !== undefined) {
+      clearTimeout(this.midnightTimer)
+      this.midnightTimer = undefined
+    }
+    if (this.onFocus && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('focus', this.onFocus)
+    }
+    if (this.onVisibility && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this.onVisibility)
+    }
     this.stopEvents?.dispose()
-    this.jobs.clear()
+    this.seenKeys.clear()
     this.resetDismissed.clear()
+    this.recentJobs = []
+    this.totalBytesBilled = 0
+    this.jobCount = 0
     this.clearListeners()
   }
 }

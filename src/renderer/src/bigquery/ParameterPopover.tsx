@@ -25,7 +25,13 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
   const state = useServiceSelector(bigQueryParameters ?? EMPTY_PARAMS_STORE, snapshot => (tabId ? snapshot.get(tabId) : undefined))
   const [open, setOpen] = useState(false)
   const [draftArrayItem, setDraftArrayItem] = useState<Record<string, string>>({})
-  const lastOpenReq = useRef(0)
+  const lastOpenReq = useRef(state?.openRequestSeq ?? 0)
+
+  useEffect(() => {
+    setOpen(false)
+    setDraftArrayItem({})
+    lastOpenReq.current = bigQueryParameters?.stateFor(tabId)?.openRequestSeq ?? 0
+  }, [tabId, bigQueryParameters])
 
   useEffect(() => {
     if (!state) {

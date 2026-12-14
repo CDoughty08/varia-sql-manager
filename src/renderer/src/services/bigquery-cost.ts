@@ -13,7 +13,7 @@ import type { DocumentService } from './documents'
 import type { ConnectionService, LiveConnection } from './connections'
 import { isBigQueryConnection } from './connection-availability'
 import { disableIncompleteWarning, isIncompleteWarningEnabled } from './bigquery-cost-prompt'
-import type { BigQueryParameterService } from '../bigquery/BigQueryParameterService'
+import type { BigQueryParameterService, BigQueryParameterSliceContext } from '../bigquery/BigQueryParameterService'
 
 export const dryRunMarkerOwner = 'varia.googlesql.dryRun'
 /** The editing pause before a diagnostics dry run (docs/bigquery.md, Cost). */
@@ -519,7 +519,8 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   private async dryRun(entry: Entry, sql: string, origin: { readonly line: number; readonly column: number }, lineMap?: readonly LineMapSegment[]): Promise<BigQueryDryRunResult | undefined> {
     const connection = this.connection(entry.id)
     if (!connection) return undefined
-    const builtParams = this.deps.parameters?.buildForSql(entry.id, sql)
+    const slice: BigQueryParameterSliceContext = { startLine: origin.line, startColumn: origin.column, ...lineMap?.length ? { lineMap } : {} }
+    const builtParams = this.deps.parameters?.buildForSql(entry.id, sql, slice)
     if (builtParams && !builtParams.ok) {
       this.clearMarkers(entry)
       this.putDocumentState(entry, { phase: 'refused', message: builtParams.error })
@@ -598,10 +599,19 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
    * dataset, else a new dry run, which goes first: a pending diagnostics run is dropped), then the prompts. Resolves
    * whether to run.
    */
-  /** The bytes of the last dry run of exactly `sql` on the tab's dataset, if it is the one held. */
-  estimateFor(tabId: string, sql: string): number | undefined {
+  private paramSig(tabId: string, sql: string, slice?: BigQueryParameterSliceContext): string | undefined {
+    if (!this.deps.parameters) return ''
+    const built = this.deps.parameters.buildForSql(tabId, sql, slice)
+    return built.ok ? built.signature : undefined
+  }
+
+  /** The bytes of the last dry run of exactly `sql` (with the same dataset and parameters), if it is the one held. */
+  estimateFor(tabId: string, sql: string, slice?: BigQueryParameterSliceContext): number | undefined {
     const estimated = this.entries.get(tabId)?.estimated
-    return estimated && estimated.sql === sql && estimated.dataset === this.dataset(tabId) ? estimated.result.bytesProcessed : undefined
+    if (!estimated || estimated.sql !== sql || estimated.dataset !== this.dataset(tabId)) return undefined
+    const sig = this.paramSig(tabId, sql, slice)
+    if (sig === undefined || (estimated.paramSig ?? '') !== sig) return undefined
+    return estimated.result.bytesProcessed
   }
 
   async beforeExecute(tabId: string, sql: string, origin: { readonly line: number; readonly column: number } = { line: 1, column: 1 }, signal?: AbortSignal, rerunOf?: string, lineMap?: readonly LineMapSegment[]): Promise<boolean> {
@@ -614,7 +624,8 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     entry.previewActive = false
     entry.previewPrior = undefined
     const dataset = this.dataset(tabId)
-    const builtParams = this.deps.parameters?.buildForSql(tabId, sql)
+    const slice: BigQueryParameterSliceContext = { startLine: origin.line, startColumn: origin.column, ...lineMap?.length ? { lineMap } : {} }
+    const builtParams = this.deps.parameters?.buildForSql(tabId, sql, slice)
     if (builtParams && !builtParams.ok) {
       this.clearMarkers(entry)
       this.putDocumentState(entry, { phase: 'refused', message: builtParams.error })
@@ -648,12 +659,17 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   }
 
   /** Free dry-run estimate for a resolved statement-at-caret slice while holding Ctrl+Shift (restored on release). */
-  previewStatement(tabId: string, sql: string, lineMap?: readonly LineMapSegment[], startColumn?: number): void {
+  previewStatement(tabId: string, sql: string, lineMap?: readonly LineMapSegment[], startColumn?: number, startLine?: number): void {
     if (this.disposed || !sql.trim() || sql.length > dryRunLimits.characters) return
     const connection = this.connection(tabId), entry = this.entries.get(tabId)
     if (!connection || !entry || !this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) return
     const dataset = this.dataset(tabId)
-    const builtParams = this.deps.parameters?.buildForSql(tabId, sql)
+    const slice: BigQueryParameterSliceContext = {
+      ...startLine !== undefined ? { startLine } : {},
+      ...startColumn !== undefined ? { startColumn } : {},
+      ...lineMap?.length ? { lineMap } : {}
+    }
+    const builtParams = this.deps.parameters?.buildForSql(tabId, sql, slice)
     if (builtParams && !builtParams.ok) return
     const paramSig = builtParams?.ok ? builtParams.signature : ''
     const parameters = builtParams?.ok ? builtParams.parameters : undefined

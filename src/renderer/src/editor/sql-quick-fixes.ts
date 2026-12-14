@@ -77,7 +77,7 @@ interface PlainRange {
   readonly endColumn: number
 }
 
-interface ExpandStarConfirmArgs {
+export interface ExpandStarConfirmArgs {
   readonly uri: string
   readonly version: number
   readonly range: PlainRange
@@ -432,7 +432,7 @@ export class SqlQuickFixService implements Disposable {
       }
 
       const starDiagnostics = context?.markers?.filter(m =>
-        m.code === 'select-star-wide' || m.source === 'BigQuery cost hygiene'
+        m.code === 'select-star-wide' || (typeof m.code === 'object' && m.code !== null && m.code.value === 'select-star-wide')
       )
 
       if (expanded.status === 'ok' && expanded.replacement) {

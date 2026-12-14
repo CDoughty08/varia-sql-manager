@@ -666,8 +666,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     parameters: bigQueryParameters
   })
   costChoiceChanged = () => bigQueryCost.optOutChanged()
-  queries.estimateOf = (id, sql) => bigQueryCost.estimateFor(id, sql)
-  queries.bigQueryParametersForSql = (tabId, sql) => bigQueryParameters.buildForSql(tabId, sql)
+  queries.estimateOf = (id, sql, slice) => bigQueryCost.estimateFor(id, sql, slice)
+  queries.bigQueryParametersForSql = (tabId, sql, slice) => bigQueryParameters.buildForSql(tabId, sql, slice)
   queries.onBigQueryParametersBlocked = (tabId, error) => {
     bigQueryParameters.requestOpen(tabId)
     notifications.notify({ severity: 'error', key: 'bigquery.parameters.invalid', message: error })
@@ -998,7 +998,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     connections,
     settings,
     monaco,
-    indexState: objectSearch
+    indexState: objectSearch,
+    confirmExpandStar: args => sqlQuickFixes.runExpandStarConfirm(args),
+    notify: (message, severity = 'warning') => notifications.notify({ severity, key: 'bigquery.costHygiene.expandStar', message })
   })
   // explorer.index.changed: evictions un-record hydrate targets; attaches clear lookup caches & re-run cold SQL diagnostics; invalidations clear and rebuild.
   const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, sqlQuickFixes, bigQueryCostHygiene, search: objectSearch })
@@ -1175,7 +1177,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     queryBarHasFocus: () => context.getState().queryBarFocus,
     onPreviewChange: (tabId, resolved) => {
       if (resolved && resolved.found && !resolved.fallbackToBatch && resolved.effectiveSql.trim() && resolved.dialect === 'bigquery') {
-        bigQueryCost.previewStatement(tabId, resolved.effectiveSql, resolved.lineMap, resolved.primaryRange?.startColumn)
+        bigQueryCost.previewStatement(tabId, resolved.effectiveSql, resolved.lineMap, resolved.primaryRange?.startColumn, resolved.primaryRange?.startLine)
       } else {
         bigQueryCost.clearStatementPreview(tabId)
       }

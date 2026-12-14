@@ -32,6 +32,7 @@ internal sealed partial class SqlService
     private sealed record RemotePlan(ResultSetBuffer Set, BigQueryWindow Window, string Sql, List<QueryParameter> Parameters, bool Fallback, int? Column, bool Lists)
     {
         public string Kind { get; init; } = "view";
+        public string ParameterMode { get; init; } = "NAMED";
         public int SampleRows { get; init; }
         public bool FirstRows { get; init; }
         public bool FromJob { get; init; }
@@ -39,10 +40,10 @@ internal sealed partial class SqlService
     }
 
     /// <summary>Whether a windowed result's original query may run again in place of its expired result table: one query the
-    /// scanner finds deterministic, not a script's child, run outside a session. Every tab job runs in the tab's session
+    /// scanner finds deterministic, not a script's child, not parameterized, run outside a session. Every tab job runs in the tab's session
     /// except in emulator mode, which has none, so only there.</summary>
     private bool CanFallBack(BigQueryWindow window) =>
-        bigQuery.Environment.Emulator && !window.Child && GoogleSqlScanner.IsDeterministicQuery(window.Args.Sql);
+        bigQuery.Environment.Emulator && !window.Child && window.Args.Parameters is not { Count: > 0 } && GoogleSqlScanner.IsDeterministicQuery(window.Args.Sql);
 
     private static RequestException NotWindowed() => new("INVALID_PARAMS", "Only a windowed BigQuery result is sorted or filtered in BigQuery.");
 
@@ -175,7 +176,7 @@ internal sealed partial class SqlService
     private async Task<BigQueryDryRunResult> RemoteDryRunAsync(BigQueryDryRunArgs args, CancellationToken token)
     {
         var remote = args.Remote!;
-        if (args.Sql is not null || args.Dataset is not null || args.NoDefaultDataset || args.SessionId is not null) throw new RequestException("INVALID_PARAMS", "A dry run takes query text or a remote query, not both.");
+        if (args.Sql is not null || args.Dataset is not null || args.NoDefaultDataset || args.SessionId is not null || args.Parameters is not null) throw new RequestException("INVALID_PARAMS", "A dry run takes query text or a remote query, not both.");
         var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         var set = store.Find(remote.ResultId) ?? throw Unavailable(remote.ResultId);
         if (set.Remote is not { Source: BigQueryWindow window }) throw NotWindowed();
@@ -200,7 +201,7 @@ internal sealed partial class SqlService
             dataset = window.Args.NoDefaultDataset ? null : window.Args.Dataset ?? connection.Options.Dataset;
         }
         BigQueryEstimate estimate;
-        try { estimate = await bigQuery.EstimateAsync(connection, sql, token, dataset, plan.Parameters, window.Location); }
+        try { estimate = await bigQuery.EstimateAsync(connection, sql, token, dataset, plan.Parameters, window.Location, parameterMode: plan.Parameters.Count > 0 ? plan.ParameterMode : null); }
         catch (RequestException error) when (plan.Kind == "rerun" && ShouldAddDeclareRerunHint(error, window, plan.Kind))
         {
             throw WithDeclareRerunHint(error, window, plan.Kind);
@@ -336,7 +337,7 @@ internal sealed partial class SqlService
                         JobTimeoutMs = timeout > 0 ? timeout * 1000L : null,
                         Query = new JobConfigurationQuery
                         {
-                            Query = queryArgs.Sql, UseLegacySql = false, QueryParameters = plan.Parameters, ParameterMode = "NAMED",
+                            Query = queryArgs.Sql, UseLegacySql = false, QueryParameters = plan.Parameters, ParameterMode = plan.ParameterMode,
                             DefaultDataset = dataset is null ? null : new DatasetReference { ProjectId = project, DatasetId = dataset },
                             MaximumBytesBilled = cap
                         }

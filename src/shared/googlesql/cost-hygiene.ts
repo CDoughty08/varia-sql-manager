@@ -41,7 +41,7 @@ interface BlockTableSource {
 }
 
 interface PredicateRef {
-  readonly qualifier?: string
+  readonly qualifierParts?: readonly string[]
   readonly column: string
   readonly span: TextSpan
 }
@@ -212,7 +212,7 @@ function skipModifiers(toks: readonly Tok[], at: number, end: number, match: Int
   return i
 }
 
-/** Collects column references inside a predicate token range (WHERE / ON / HAVING / QUALIFY), without descending into subqueries. */
+/** Collects column references inside a pruning predicate token range (WHERE / ON / USING), without descending into subqueries. */
 function collectPredicateRefs(
   toks: readonly Tok[],
   match: Int32Array,
@@ -245,29 +245,37 @@ function collectPredicateRefs(
         i++
         continue
       }
-      // Qualified `a.b` or `a.b.c`
-      if (isPunct(next, '.') && i + 2 < end && isName(toks[i + 2])) {
-        const qual = partsOf(tok).at(-1)!
-        const colTok = toks[i + 2]
-        // Skip namespaced function calls like `NET.HOST(...)` or `SAFE.DATE(...)`.
-        if (colTok.kind === 'word' && isPunct(toks[i + 3], '(')) {
-          i += 3
+      // Qualified `a.b`, `ds.tbl.col`, `proj.ds.tbl.col`, or struct access `a.col.field`
+      if (isPunct(next, '.') && i + 2 < end && (isName(toks[i + 2]) || toks[i + 2].kind === 'number')) {
+        const read = readTableName(toks, i, end)
+        if (read && read.parts.length >= 2) {
+          // Skip namespaced function calls like `NET.HOST(...)`, `SAFE.DATE(...)`, or `proj.ds.fn(...)`.
+          if (read.next < end && isPunct(toks[read.next], '(')) {
+            i = read.next
+            continue
+          }
+          const parts = read.parts
+          const span = read.span
+          // Full path qualifier (covers `alias.col`, `table.col`, `dataset.table.col`, `project.dataset.table.col`).
+          out.push({ qualifierParts: parts.slice(0, -1), column: parts[parts.length - 1], span })
+          // For 3+ segments, also emit 1-part qualifier (`alias.struct_col.leaf`) in case it's a nested struct field on an alias.
+          if (parts.length >= 3) {
+            out.push({ qualifierParts: [parts[0]], column: parts[1], span })
+          }
+          i = read.next
           continue
         }
-        const col = partsOf(colTok)[0]
-        if (col) out.push({ qualifier: qual, column: col, span: { start: tok.start, end: colTok.end } })
-        i += 3
-        // Skip any deeper struct field `.sub`
-        while (i + 1 < end && isPunct(toks[i], '.') && isName(toks[i + 1])) i += 2
-        continue
       }
       if (tok.kind === 'word' && NON_COLUMN_WORDS.has(tok.upper)) {
         i++
         continue
       }
       const parts = partsOf(tok)
-      const col = parts[parts.length - 1]
-      if (col) out.push({ column: col, span: { start: tok.start, end: tok.end } })
+      if (parts.length >= 2) {
+        out.push({ qualifierParts: parts.slice(0, -1), column: parts[parts.length - 1], span: { start: tok.start, end: tok.end } })
+      } else if (parts[0]) {
+        out.push({ column: parts[0], span: { start: tok.start, end: tok.end } })
+      }
     }
     i++
   }
@@ -397,9 +405,17 @@ function analyzeSingleBlock(
         if (isWord(cur, 'ON')) {
           const onStart = i + 1
           let onEnd = onStart
+          let caseDepth = 0
           while (onEnd < end) {
-            if (isPunct(toks[onEnd], '(')) { onEnd = match[onEnd] >= 0 && match[onEnd] < end ? match[onEnd] + 1 : end; continue }
-            if (isPunct(toks[onEnd], ',') || (toks[onEnd].kind === 'word' && (JOIN_WORDS.has(toks[onEnd].upper) || FROM_END.has(toks[onEnd].upper) || toks[onEnd].upper === 'FROM'))) break
+            const t = toks[onEnd]
+            if (isPunct(t, '(')) { onEnd = match[onEnd] >= 0 && match[onEnd] < end ? match[onEnd] + 1 : end; continue }
+            if (t.kind === 'word') {
+              if (t.upper === 'CASE') { caseDepth++; onEnd++; continue }
+              if (t.upper === 'END') { if (caseDepth > 0) caseDepth--; onEnd++; continue }
+              if (t.upper === 'WHEN' && caseDepth > 0) { onEnd++; continue }
+              if (JOIN_WORDS.has(t.upper) || FROM_END.has(t.upper) || t.upper === 'FROM') break
+            }
+            if (isPunct(t, ',')) break
             onEnd++
           }
           collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, blocks, ctes)
@@ -443,15 +459,24 @@ function analyzeSingleBlock(
       continue
     }
 
-    if (isWord(tok, 'WHERE', 'HAVING', 'QUALIFY')) {
+    // Only WHERE (and JOIN ON / USING above) prune partitions/clustering in BigQuery; HAVING and QUALIFY evaluate
+    // post-aggregation / post-window and do NOT satisfy `requirePartitionFilter` or partition/cluster pruning.
+    if (isWord(tok, 'WHERE')) {
       const clauseStart = i + 1
       let clauseEnd = clauseStart
+      let caseDepth = 0
       while (clauseEnd < end) {
-        if (isPunct(toks[clauseEnd], '(')) {
+        const t = toks[clauseEnd]
+        if (isPunct(t, '(')) {
           clauseEnd = match[clauseEnd] >= 0 && match[clauseEnd] < end ? match[clauseEnd] + 1 : end
           continue
         }
-        if (toks[clauseEnd].kind === 'word' && (PREDICATE_END.has(toks[clauseEnd].upper) || isWord(toks[clauseEnd], 'WHERE', 'HAVING', 'QUALIFY'))) break
+        if (t.kind === 'word') {
+          if (t.upper === 'CASE') { caseDepth++; clauseEnd++; continue }
+          if (t.upper === 'END') { if (caseDepth > 0) caseDepth--; clauseEnd++; continue }
+          if (t.upper === 'WHEN' && caseDepth > 0) { clauseEnd++; continue }
+          if (PREDICATE_END.has(t.upper) || isWord(t, 'WHERE', 'HAVING', 'QUALIFY')) break
+        }
         clauseEnd++
       }
       collectPredicateRefs(toks, match, clauseStart, clauseEnd, predicateRefs, blocks, ctes)
@@ -520,14 +545,28 @@ function isStructWildcardStar(star: StarTarget, metaByKey: ReadonlyMap<string, R
   return true
 }
 
-function matchesSourceFilter(source: BlockTableSource, refs: readonly PredicateRef[], colLower: string): PredicateRef | undefined {
+function matchesSourceFilter(
+  source: BlockTableSource,
+  resolvedPath: readonly [string, string, string],
+  refs: readonly PredicateRef[],
+  colLower: string
+): PredicateRef | undefined {
   const aliasLower = source.alias?.toLowerCase()
-  const tableLower = source.parts[source.parts.length - 1]?.toLowerCase()
+  const projectLower = resolvedPath[0].toLowerCase()
+  const datasetLower = resolvedPath[1].toLowerCase()
+  const tableLower = resolvedPath[2].toLowerCase()
   for (const ref of refs) {
     if (ref.column.toLowerCase() !== colLower) continue
-    if (!ref.qualifier) return ref
-    const q = ref.qualifier.toLowerCase()
-    if ((aliasLower && q === aliasLower) || (!aliasLower && tableLower && q === tableLower)) return ref
+    const qParts = ref.qualifierParts
+    if (!qParts || qParts.length === 0) return ref
+    if (qParts.length === 1) {
+      const q = qParts[0].toLowerCase()
+      if ((aliasLower && q === aliasLower) || (!aliasLower && q === tableLower)) return ref
+    } else if (!aliasLower && qParts.length === 2) {
+      if (qParts[0].toLowerCase() === datasetLower && qParts[1].toLowerCase() === tableLower) return ref
+    } else if (!aliasLower && qParts.length === 3) {
+      if (qParts[0].toLowerCase() === projectLower && qParts[1].toLowerCase() === datasetLower && qParts[2].toLowerCase() === tableLower) return ref
+    }
   }
   return undefined
 }
@@ -653,7 +692,7 @@ export async function analyzeBigQueryCostHygiene(
 
         let hasFilter = false
         for (const col of acceptedCols) {
-          if (matchesSourceFilter(source, block.predicateRefs, col)) { hasFilter = true; break }
+          if (matchesSourceFilter(source, path, block.predicateRefs, col)) { hasFilter = true; break }
         }
         if (!hasFilter) {
           const targetCol = partCol ?? '_PARTITIONDATE'
@@ -680,11 +719,11 @@ export async function analyzeBigQueryCostHygiene(
       const clusterCols = parseClusteringColumns(obj.clustering)
       if (clusterCols.length >= 2) {
         const leading = clusterCols[0]
-        const leadFiltered = !!matchesSourceFilter(source, block.predicateRefs, leading.toLowerCase())
+        const leadFiltered = !!matchesSourceFilter(source, path, block.predicateRefs, leading.toLowerCase())
         if (!leadFiltered) {
           for (let c = 1; c < clusterCols.length; c++) {
             const nonLeading = clusterCols[c]
-            const ref = matchesSourceFilter(source, block.predicateRefs, nonLeading.toLowerCase())
+            const ref = matchesSourceFilter(source, path, block.predicateRefs, nonLeading.toLowerCase())
             if (ref) {
               pushHint({
                 code: 'clustering-prefix',

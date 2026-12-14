@@ -10,7 +10,7 @@ import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { documentProvider, isQueryDocument } from '../documents'
-import { applySingleUndoEdit, type QuickFixMonaco } from '../editor/sql-quick-fixes'
+import { applySingleUndoEdit, type ExpandStarConfirmArgs, type QuickFixMonaco } from '../editor/sql-quick-fixes'
 import type { IndexStateStore } from '../languages/IndexCompletionService'
 import type { ConnectionService, LiveConnection } from '../services/connections'
 import { isBigQueryConnection, isLiveConnection } from '../services/connection-availability'
@@ -33,6 +33,8 @@ export interface BigQueryCostHygieneDeps {
   readonly settings: Settings
   readonly monaco: HygieneMonaco
   readonly indexState?: IndexStateStore
+  readonly confirmExpandStar?: (args: ExpandStarConfirmArgs) => Promise<unknown> | void
+  readonly notify?: (message: string, severity?: 'info' | 'warning' | 'error') => void
   readonly schedule?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
 }
 
@@ -264,33 +266,75 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     this.deps.documents.revealLine(tabId, pos.lineNumber, this.deps.documents.revision(tabId), 'bigquery')
   }
 
-  /** One-click `Expand SELECT *` for a `select-star-wide` hint, reusing `src/shared/completion/expand-star.ts`. */
+  /** One-click `Expand SELECT *` for a `select-star-wide` hint, reusing `src/shared/completion/expand-star.ts`.
+   *  Routes `capExceeded` (>200 columns) through confirmation rather than blindly splicing, and notifies on any failure. */
   async expandStarHint(tabId: string, hint: CostHygieneHint): Promise<boolean> {
     const entry = this.entries.get(tabId)
     const target = this.target(tabId)
-    if (!entry || !target || entry.model.isDisposed()) return false
+    if (!entry || !target || entry.model.isDisposed()) {
+      this.deps.notify?.('Cannot expand SELECT *: the BigQuery tab is not connected.', 'warning')
+      return false
+    }
     const model = entry.model
     const version = model.getVersionId()
     const sql = model.getValue()
     const stars = findStarsInQuery(sql, 'bigquery')
     const star = stars.find(s => s.span.start === hint.span.start && s.span.end === hint.span.end)
       ?? stars.find(s => s.span.start <= hint.span.start && s.span.end >= hint.span.end)
-    if (!star) return false
+    if (!star) {
+      this.deps.notify?.('Could not locate SELECT * in the query because the text changed.', 'info')
+      return false
+    }
     const expanded = await expandStarTarget(star, {
       dialect: 'bigquery',
       defaults: { project: target.project, dataset: target.dataset },
       lookup: this.lookupFor(target.connection),
       maxColumns: DEFAULT_EXPAND_STAR_CAP
     })
-    if (this.disposed || model.isDisposed() || model.getVersionId() !== version) return false
-    if ((expanded.status !== 'ok' && expanded.status !== 'capExceeded') || !expanded.replacement) return false
+    if (this.disposed || model.isDisposed()) return false
+    if (model.getVersionId() !== version) {
+      this.deps.notify?.('Skipped Expand SELECT * because the query changed.', 'info')
+      return false
+    }
     const start = model.getPositionAt(star.span.start)
     const end = model.getPositionAt(star.span.end)
+    const starRange = {
+      startLineNumber: start.lineNumber,
+      startColumn: start.column,
+      endLineNumber: end.lineNumber,
+      endColumn: end.column
+    }
+    if (expanded.status === 'capExceeded' && expanded.replacement) {
+      const label = star.qualifier ? star.label : 'SELECT *'
+      const confirmArgs: ExpandStarConfirmArgs = {
+        uri: model.uri.toString(),
+        version,
+        range: starRange,
+        replacement: expanded.replacement,
+        label,
+        columnCount: expanded.columnCount,
+        maxColumns: expanded.maxColumns
+      }
+      if (this.deps.confirmExpandStar) {
+        const result = await this.deps.confirmExpandStar(confirmArgs)
+        return result === 'applied' || result === true
+      }
+      this.deps.notify?.(`Expanding ${label} would insert ${expanded.columnCount} columns (above the ${expanded.maxColumns}-column limit). Use the editor Quick Fix (Ctrl+.) to confirm.`, 'warning')
+      return false
+    }
+    if (expanded.status !== 'ok' || !expanded.replacement) {
+      this.deps.notify?.(expanded.message ?? 'Could not expand SELECT * right now.', 'warning')
+      return false
+    }
     const outcome = applySingleUndoEdit(this.deps.monaco, model, version, {
-      range: { startLineNumber: start.lineNumber, startColumn: start.column, endLineNumber: end.lineNumber, endColumn: end.column },
+      range: starRange,
       text: expanded.replacement
     })
-    return outcome === 'applied'
+    if (outcome === 'applied') return true
+    if (outcome === 'readonly') this.deps.notify?.('Skipped Expand SELECT * because the editor is read-only.', 'info')
+    else if (outcome === 'stale') this.deps.notify?.('Skipped Expand SELECT * because the query changed.', 'info')
+    else this.deps.notify?.('Could not expand SELECT * right now.', 'warning')
+    return false
   }
 
   private clearTab(id: string, model?: Monaco.editor.ITextModel): void {

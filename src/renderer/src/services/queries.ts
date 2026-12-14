@@ -298,9 +298,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   /** Shows that BigQuery jobs were left running, with their ids to copy (no tab follows them any more). Set by the workbench. */
   notifyJobs?: (text: string, jobIds: readonly string[]) => void
   /** BigQuery: the dry-run estimate in bytes of exactly `sql` (BigQueryCostService), kept with a run for the job prompt. */
-  estimateOf?: (tabId: string, sql: string) => number | undefined
+  estimateOf?: (tabId: string, sql: string, slice?: import('../bigquery/BigQueryParameterService').BigQueryParameterSliceContext) => number | undefined
   /** BigQuery: builds session-only query parameter payloads (never persisted); returns an error when mixed-mode or invalid. */
-  bigQueryParametersForSql?: (tabId: string, sql: string) => { readonly ok: true; readonly parameters?: import('../../../shared/bigquery/parameters').BigQueryQueryParameter[] } | { readonly ok: false; readonly error: string }
+  bigQueryParametersForSql?: (tabId: string, sql: string, slice?: import('../bigquery/BigQueryParameterService').BigQueryParameterSliceContext) => { readonly ok: true; readonly parameters?: import('../../../shared/bigquery/parameters').BigQueryQueryParameter[] } | { readonly ok: false; readonly error: string }
   /** BigQuery: invoked when Execute is blocked due to mixed-mode or invalid parameter values (opens the ParameterPopover). */
   onBigQueryParametersBlocked?: (tabId: string, error: string) => void
   /** Optional hook called after each completed/failed/cancelled SQL execution to record local query history. */
@@ -1519,9 +1519,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (!attach && !sql.trim()) return
     const bigQuery = connection.providerId === 'bigquery'
     // Validate session-only BigQuery query parameters before opening a run, dry-run, or job (blocks mixed NAMED + POSITIONAL mode).
+    const paramSlice = { startLine, startColumn, ...lineMap?.length ? { lineMap } : {} }
     let queryParameters: import('../../../shared/bigquery/parameters').BigQueryQueryParameter[] | undefined
     if (bigQuery && !attach && !preview && this.bigQueryParametersForSql) {
-      const built = this.bigQueryParametersForSql(tabId, sql)
+      const built = this.bigQueryParametersForSql(tabId, sql, paramSlice)
       if (!built.ok) {
         this.onBigQueryParametersBlocked?.(tabId, built.error)
         return
@@ -1596,7 +1597,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // earlier text's.
     // The mode as it is now: the user may have switched it while the cost prompt waited (the switch ended the session then).
     const fresh = bigQuery && !attach && runsFresh(this.documents.get(tabId), this.settings()['queryExecution.bigQuery.queryMode'])
-    const estimateBytes = bigQuery && !attach && !preview ? this.estimateOf?.(tabId, sql) : undefined
+    const estimateBytes = bigQuery && !attach && !preview ? this.estimateOf?.(tabId, sql, paramSlice) : undefined
     if (estimateBytes !== undefined || this.getSnapshot()[tabId]?.estimated) {
       const current = this.getSnapshot()[tabId]
       if (current?.running?.queryId === queryId)

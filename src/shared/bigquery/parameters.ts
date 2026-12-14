@@ -114,7 +114,9 @@ const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=
 
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
   if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return false
-  const d = new Date(Date.UTC(year, month - 1, day))
+  const d = new Date(0)
+  d.setUTCFullYear(year, month - 1, day)
+  d.setUTCHours(0, 0, 0, 0)
   return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day
 }
 
@@ -146,6 +148,7 @@ export function validateBigQueryScalarValue(type: BigQueryParameterScalarType, r
       if (!trimmed) return 'Enter a valid FLOAT64 number.'
       const lower = trimmed.toLowerCase()
       if (lower === 'nan' || lower === 'infinity' || lower === '+infinity' || lower === '-infinity') return undefined
+      if (!DECIMAL_RE.test(trimmed)) return 'Enter a valid FLOAT64 number (e.g. 3.14).'
       const num = Number(trimmed)
       if (!Number.isFinite(num)) return 'Enter a valid FLOAT64 number (e.g. 3.14).'
       return undefined

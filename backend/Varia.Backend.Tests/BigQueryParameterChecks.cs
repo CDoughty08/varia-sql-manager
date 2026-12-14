@@ -160,15 +160,18 @@ internal static class BigQueryParameterChecks
             };
             return new BigQueryFake.Reply(200, reply.ToJsonString());
         });
-        fake.On("GET", Base + "/queries/[^/]+", _ =>
+        var windowedPageMode = false;
+        fake.On("GET", Base + "/queries/[^/]+", request =>
         {
+            var hasToken = request.Uri.Query.Contains("pageToken=", StringComparison.Ordinal);
             var reply = new JsonObject
             {
                 ["jobComplete"] = true,
-                ["totalRows"] = "1",
+                ["totalRows"] = windowedPageMode ? "2" : "1",
                 ["schema"] = new JsonObject { ["fields"] = new JsonArray { new JsonObject { ["name"] = "x", ["type"] = "INT64" } } },
-                ["rows"] = new JsonArray { new JsonObject { ["f"] = new JsonArray { new JsonObject { ["v"] = "42" } } } }
+                ["rows"] = new JsonArray { new JsonObject { ["f"] = new JsonArray { new JsonObject { ["v"] = hasToken ? "43" : "42" } } } }
             };
+            if (windowedPageMode && !hasToken) reply["pageToken"] = "page-1";
             return new BigQueryFake.Reply(200, reply.ToJsonString());
         });
         fake.On("GET", Base + "/jobs/[^/]+", request =>
@@ -178,6 +181,16 @@ internal static class BigQueryParameterChecks
             {
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
                 ["status"] = new JsonObject { ["state"] = "DONE" },
+                ["configuration"] = new JsonObject
+                {
+                    ["jobType"] = "QUERY",
+                    ["query"] = new JsonObject
+                    {
+                        ["query"] = "SELECT @x",
+                        ["useLegacySql"] = false,
+                        ["destinationTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_anon_fake", ["tableId"] = "res_1" }
+                    }
+                },
                 ["statistics"] = new JsonObject
                 {
                     ["totalBytesProcessed"] = "1048576",
@@ -186,6 +199,10 @@ internal static class BigQueryParameterChecks
             };
             return new BigQueryFake.Reply(200, reply.ToJsonString());
         });
+        fake.On("GET", Base + "/datasets/_anon_fake/tables/res_1", _ =>
+            new BigQueryFake.Reply(200, "{\"kind\":\"bigquery#table\",\"tableReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"_anon_fake\",\"tableId\":\"res_1\"},\"numRows\":\"2\",\"numBytes\":\"32\"}"));
+        fake.On("GET", Base + "/datasets/_anon_fake/tables/res_1/data", _ =>
+            new BigQueryFake.Reply(200, "{\"kind\":\"bigquery#tableDataList\",\"totalRows\":\"2\",\"rows\":[{\"f\":[{\"v\":\"42\"}]},{\"f\":[{\"v\":\"43\"}]}]}"));
 
         var env = new BigQueryEnvironment(null, fake.Factory, new SubjectTokens([]));
         using var service = new SqlService(store: CheckStores.Unprobed(), bigQuery: env);
@@ -272,6 +289,63 @@ internal static class BigQueryParameterChecks
             }
         });
         check(sqlCode == "UNSUPPORTED_PROVIDER", $"SQL Server ExecuteAsync rejects BigQuery Parameters with UNSUPPORTED_PROVIDER (got '{sqlCode}')");
+
+        // 5. L2: RemoteDryRunAsync rejects `remote` + `parameters` together, and windowed `rerun` dryRun & execute forward window.Args.Parameters.
+        var (badRemoteCode, _, _) = await Dispatch("bigquery.dryRun", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["remote"] = new JsonObject { ["resultId"] = 1, ["kind"] = "rerun" },
+            ["parameters"] = new JsonArray { new JsonObject { ["name"] = "x", ["type"] = "INT64", ["value"] = "42" } }
+        });
+        check(badRemoteCode == "INVALID_PARAMS", $"bigquery.dryRun rejects combining remote and parameters ({badRemoteCode})");
+
+        windowedPageMode = true;
+        var (winCode, winObj, winMsg) = await Dispatch("query.execute", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = Guid.NewGuid().ToString("D"),
+            ["sql"] = "SELECT @x",
+            ["maxRows"] = 0,
+            ["timeoutSeconds"] = 30,
+            ["noSession"] = true,
+            ["residence"] = "windowed",
+            ["parameters"] = new JsonArray
+            {
+                new JsonObject { ["name"] = "x", ["type"] = "INT64", ["value"] = "42" }
+            }
+        });
+        var winResult = winObj as QueryResult;
+        var winResultId = winResult?.ResultSets.FirstOrDefault()?.ResultId ?? 0;
+        check(winCode == "ok" && winResultId > 0, $"windowed parameterized query executes cleanly ({winCode}: {winMsg})");
+
+        if (winResultId > 0)
+        {
+            var (rerunDryCode, _, rerunDryMsg) = await Dispatch("bigquery.dryRun", new JsonObject
+            {
+                ["connectionId"] = connId,
+                ["remote"] = new JsonObject { ["resultId"] = winResultId, ["kind"] = "rerun" }
+            });
+            var rerunDryQuery = seenBodies[^1]["configuration"]?["query"];
+            check(rerunDryCode == "ok"
+                && rerunDryQuery?["parameterMode"]?.GetValue<string>() == "NAMED"
+                && rerunDryQuery?["queryParameters"]?[0]?["name"]?.GetValue<string>() == "x"
+                && rerunDryQuery?["queryParameters"]?[0]?["parameterValue"]?["value"]?.GetValue<string>() == "42",
+                $"windowed rerun dryRun forwards window.Args.Parameters ({rerunDryCode}: {rerunDryMsg})");
+
+            var (rerunExecCode, _, rerunExecMsg) = await Dispatch("results.remoteQuery", new JsonObject
+            {
+                ["resultId"] = winResultId,
+                ["kind"] = "rerun",
+                ["queryId"] = Guid.NewGuid().ToString("D")
+            });
+            var rerunExecQuery = seenBodies[^1]["configuration"]?["query"];
+            check(rerunExecCode == "ok"
+                && rerunExecQuery?["parameterMode"]?.GetValue<string>() == "NAMED"
+                && rerunExecQuery?["queryParameters"]?[0]?["name"]?.GetValue<string>() == "x"
+                && rerunExecQuery?["queryParameters"]?[0]?["parameterValue"]?["value"]?.GetValue<string>() == "42",
+                $"windowed rerun execute forwards window.Args.Parameters ({rerunExecCode}: {rerunExecMsg})");
+        }
     }
 
     private static void FactSlotSizeAndCodec(Action<bool, string> check)

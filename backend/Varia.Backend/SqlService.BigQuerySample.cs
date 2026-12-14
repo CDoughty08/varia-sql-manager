@@ -41,9 +41,13 @@ internal sealed partial class SqlService
             throw new RequestException("INVALID_PARAMS", "Only a query's own result runs again in place. Run the query again for a sorted or filtered view, a value list or a sample.");
         // The text kept here may be a whole script's (a script child's, or a script whose children were not listed) or none (a
         // re-attached job's): the statement is always read from the job, which also says whether it was one SELECT.
-        return new RemotePlan(set, window, "", [], false, null, false)
+        var (rerunMode, rerunParams) = BigQueryParameters.Build(window.Args.Parameters);
+        return new RemotePlan(set, window, "", rerunParams is null ? [] : [.. rerunParams], false, null, false)
         {
-            Kind = kind, FromJob = true, Dataset = window.Args.NoDefaultDataset ? null : window.Args.Dataset ?? window.Connection.Options.Dataset
+            Kind = kind,
+            ParameterMode = rerunMode ?? "NAMED",
+            FromJob = true,
+            Dataset = window.Args.NoDefaultDataset ? null : window.Args.Dataset ?? window.Connection.Options.Dataset
         };
     }
 
