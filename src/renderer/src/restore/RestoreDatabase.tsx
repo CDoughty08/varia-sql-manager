@@ -107,7 +107,7 @@ function GeneralSection({ state, draft, facts, service, problems }: SectionProps
       </div>}
     {facts.setsTruncated && <p className="field-note">Only the newest {restoreLimits.historySets} backup sets are listed.</p>}
     <div className="restore-plan-row">
-      <label className="checkbox-label"><input type="checkbox" checked={!!draft.manual} disabled={sets.length === 0} aria-describedby={planId} onChange={event => update(setManual(draft, facts, event.target.checked))} />Manual Selection</label>
+      <label className="checkbox-label"><input type="checkbox" checked={!!draft.manual} disabled={sets.length === 0} aria-describedby={planId} onChange={event => update(setManual(draft, facts, event.target.checked))} /><span>Manual Selection</span></label>
       <span className="field-note" id={planId}>{plan.manual ? 'The checked backup sets restore in order.' : 'The plan restores to the point chosen in Restore to; check Manual Selection to choose the sets.'}</span>
       <button type="button" disabled title={restoreMessages.notYetAvailable}>Verify Backup Media</button>
     </div>
@@ -121,7 +121,7 @@ function FilesSection({ state, draft, facts, service, problems, browse }: Sectio
   const rows = fileRows(draft, facts), gridId = fieldId(state.id, 'files')
   return <div className="restore-files">
     <Problems problems={problems} />
-    <label className="checkbox-label"><input type="checkbox" checked={draft.relocate} onChange={event => update({ relocate: event.target.checked })} />Relocate all files to folder</label>
+    <label className="checkbox-label"><input type="checkbox" checked={draft.relocate} onChange={event => update({ relocate: event.target.checked })} /><span>Relocate all files to folder</span></label>
     <div className="properties-fields">
       <PathField id={fieldId(state.id, 'dataFolder')} label="Data file folder:" value={draft.dataFolder} disabled={!draft.relocate} purpose="folder" browse={browse} onChange={dataFolder => update({ dataFolder })} />
       <PathField id={fieldId(state.id, 'logFolder')} label="Log file folder:" value={draft.logFolder} disabled={!draft.relocate} purpose="folder" browse={browse} onChange={logFolder => update({ logFolder })} />
@@ -148,7 +148,7 @@ function OptionsSection({ state, draft, facts, service, problems, browse }: Sect
   const tail = tailLogPossible(draft, facts), recoveryId = fieldId(state.id, 'recovery')
   const destination = destinationOf(facts, draft.destination), online = destination?.state === 'ONLINE'
   const check = (label: string, checked: boolean, change: (value: boolean) => void, disabled = false, title?: string) =>
-    <label className="checkbox-label" title={title}><input type="checkbox" checked={checked} disabled={disabled} onChange={event => change(event.target.checked)} />{label}</label>
+    <label className="checkbox-label" title={title}><input type="checkbox" checked={checked} disabled={disabled} onChange={event => change(event.target.checked)} /><span>{label}</span></label>
   return <div className="restore-options object-dialog-options">
     <Problems problems={problems} />
     <h3 className="properties-group-title">Restore options</h3>

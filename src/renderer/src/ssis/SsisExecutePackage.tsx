@@ -254,11 +254,11 @@ function AdvancedTab({ state, model, service }: {
       <h3 className="properties-group-title">Memory dumps</h3>
       <label className="checkbox-label">
         <input type="checkbox" disabled={state.executing} checked={draft.dumpOnError} onChange={event => update({ dumpOnError: event.target.checked })} />
-        Dump on errors
+        <span>Dump on errors</span>
       </label>
       <label className="checkbox-label">
         <input type="checkbox" disabled={state.executing} checked={draft.dumpOnEvent} onChange={event => update({ dumpOnEvent: event.target.checked })} />
-        Dump on events
+        <span>Dump on events</span>
       </label>
       {draft.dumpOnEvent && <div className="properties-fields">
         <PropertyField id={dumpCodeId} label="Event code:" error={dumpCodeInvalid ? 'Enter one or more hex (0x…) or integer event codes separated by semicolons.' : undefined}>
@@ -273,7 +273,7 @@ function AdvancedTab({ state, model, service }: {
       <label className="checkbox-label" title={model.scaleOutSupported ? undefined : 'Scale Out is not configured on this SQL Server instance.'}>
         <input type="checkbox" disabled={state.executing || !model.scaleOutSupported} checked={draft.runInScaleOut}
           onChange={event => update({ runInScaleOut: event.target.checked })} />
-        Run in Scale Out
+        <span>Run in Scale Out</span>
       </label>
       {model.scaleOutSupported
         ? <p className="field-note">{onlineWorkers === undefined ? 'Scale Out is available on this server.' : `${onlineWorkers} Scale Out ${onlineWorkers === 1 ? 'worker' : 'workers'} online.`}</p>
@@ -560,7 +560,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
         <label className="checkbox-label">
           <input type="checkbox" disabled={state.executing || (!state.draft.useEnvironment && model.references.length === 0)} checked={state.draft.useEnvironment}
             onChange={event => service.updateDraft(documentId, { useEnvironment: event.target.checked })} />
-          Environment
+          <span>Environment</span>
         </label>
         <select id={envId} className="property-input ssis-exec-env" aria-label="Environment reference"
           disabled={state.executing || !state.draft.useEnvironment || model.references.length === 0}
@@ -677,12 +677,12 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
         <label className="checkbox-label">
           <input type="checkbox" disabled={state.executing} checked={state.draft.use32bit}
             onChange={event => service.updateDraft(documentId, { use32bit: event.target.checked })} />
-          32-bit runtime
+          <span>32-bit runtime</span>
         </label>
         <label className="checkbox-label">
           <input type="checkbox" disabled={state.executing} checked={state.draft.openLiveMonitor}
             onChange={event => service.updateDraft(documentId, { openLiveMonitor: event.target.checked })} />
-          Open live run monitor after starting
+          <span>Open live run monitor after starting</span>
         </label>
       </div>
 

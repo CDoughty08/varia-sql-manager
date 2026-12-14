@@ -2173,6 +2173,7 @@ try {
   await expect(startJobDialog().getByRole('radio')).toHaveCount(2)
   await expect(startJobDialog().getByRole('radio', { name: '1. Extract', exact: true })).toBeChecked()
   await startJobDialog().getByRole('radio', { name: '2. Load', exact: true }).check()
+  await expectChoiceAlignment(startJobDialog().getByRole('radio', { name: '1. Extract', exact: true }))
   await expectChoiceAlignment(startJobDialog().getByRole('radio', { name: '2. Load', exact: true }))
   await page.screenshot({ path: resolve('artifacts', 'object-actions-start-job-dark.png') })
   await startJobDialog().getByRole('button', { name: 'Start', exact: true }).click()

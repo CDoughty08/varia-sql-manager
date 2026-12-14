@@ -108,8 +108,8 @@ export default function BackupTimeline({ state, draft, facts, service }: Pick<Se
     status={specific && !allowed ? manual ? 'The checked backup sets do not stop at this point in time.' : 'No backup reaches this point in time.' : undefined}>
     <fieldset className="restore-timeline-mode">
       <legend>Restore to:</legend>
-      <label className="checkbox-label"><input type="radio" name={id('mode')} checked={!specific} onChange={() => setSpecific(false)} />{skippedCopyOnly ? `Latest supported recovery point (${lastBackup!.replace('T', ' ')}; skips later copy-only log)` : `Last backup taken${lastBackup ? ` (${lastBackup.replace('T', ' ')})` : ''}`}</label>
-      <label className="checkbox-label"><input type="radio" name={id('mode')} checked={specific} onChange={() => setSpecific(true)} />Specific date and time</label>
+      <label className="checkbox-label"><input type="radio" name={id('mode')} checked={!specific} onChange={() => setSpecific(false)} /><span>{skippedCopyOnly ? `Latest supported recovery point (${lastBackup!.replace('T', ' ')}; skips later copy-only log)` : `Last backup taken${lastBackup ? ` (${lastBackup.replace('T', ' ')})` : ''}`}</span></label>
+      <label className="checkbox-label"><input type="radio" name={id('mode')} checked={specific} onChange={() => setSpecific(true)} /><span>Specific date and time</span></label>
     </fieldset>
     <div className="property-row"><label htmlFor={id('date')}>Date:</label><DraftInput id={id('date')} type="date" value={point} disabled={!specific}
       format={ms => timeText(ms).slice(0, 10)} parse={date => Number(date.slice(0, 4)) >= firstYear ? timeMs(`${date}T${text.slice(11)}`) : undefined} onCommit={move} /></div>

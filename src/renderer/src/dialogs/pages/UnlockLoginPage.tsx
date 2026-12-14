@@ -51,10 +51,10 @@ export default function UnlockLoginPage({ open, editable }: PageProps) {
     <fieldset className="object-dialog-options" role="radiogroup" aria-labelledby="unlock-login-how" disabled={!editable || !!reason}>
       <legend className="object-dialog-caption" id="unlock-login-how">{unlockPageText.how}</legend>
       <label className="checkbox-label"><input type="radio" name="unlock-mode" value="setPassword" checked={draft.mode === 'setPassword'} aria-describedby="unlock-login-set-help"
-        onChange={() => dialogs.updateDraft({ mode: 'setPassword' })} />{unlockPageText.setPassword}</label>
+        onChange={() => dialogs.updateDraft({ mode: 'setPassword' })} /><span>{unlockPageText.setPassword}</span></label>
       <p className="field-note" id="unlock-login-set-help">{unlockPageText.setPasswordHelp}</p>
       <label className="checkbox-label"><input type="radio" name="unlock-mode" value="keepPassword" checked={draft.mode === 'keepPassword'} disabled={!!keepReason}
-        aria-describedby="unlock-login-keep-help" onChange={() => dialogs.updateDraft({ mode: 'keepPassword' })} />{unlockPageText.keepPassword}</label>
+        aria-describedby="unlock-login-keep-help" onChange={() => dialogs.updateDraft({ mode: 'keepPassword' })} /><span>{unlockPageText.keepPassword}</span></label>
       <p className="field-note" id="unlock-login-keep-help">{keepReason || unlockPageText.keepPasswordHelp}</p>
       {!reason && !draft.mode && <p className="field-note">{unlockChooseMode}</p>}
     </fieldset>

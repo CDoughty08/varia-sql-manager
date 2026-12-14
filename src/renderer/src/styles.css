@@ -2906,6 +2906,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .dialog-heading h2 { font-weight: 600; font-size: var(--varia-size-lg); margin: 0 0 22px; }
 .checkbox-label { display: inline-flex; align-items: center; gap: var(--varia-space-2); }
 .checkbox-label input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--varia-button-background); }
+/* Center capitals and digits against the control. Restore the line height with equal space above and below. */
+.checkbox-label > :is(span, bdi) { text-box: trim-both cap alphabetic; padding-block: calc((1lh - 1cap) / 2); }
 .field-note { font-size: var(--varia-size-xs); line-height: 1.6; color: var(--varia-descriptionForeground); margin: 0; }
 .connect-error { font-size: var(--varia-size-sm); line-height: 1.6; color: var(--varia-inputValidation-errorForeground); background: var(--varia-inputValidation-errorBackground); padding: 10px; border-radius: var(--varia-radius-sm); overflow-wrap: anywhere; }
 /* A failed connect: the error with its fix and Copy details, then SQL Server's facts; next to Connect, at the form's end. */

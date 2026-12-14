@@ -72,9 +72,9 @@ function CreateCatalogForm({ open, close }: { open: OpenCreateCatalog; close(): 
           <legend>Options</legend>
           <p className="field-note">To create and use the catalog, CLR integration must be enabled on the current SQL Server instance.</p>
           <label className="checkbox-label"><input type="checkbox" checked={open.enableClr} disabled={open.setup.clrEnabled}
-            onChange={event => ssisCatalog.setEnableClr(event.target.checked)} />Enable CLR Integration</label>
+            onChange={event => ssisCatalog.setEnableClr(event.target.checked)} /><span>Enable CLR Integration</span></label>
           <label className="checkbox-label"><input type="checkbox" checked={open.startupProcedure} disabled={!fields}
-            onChange={event => ssisCatalog.setStartupProcedure(event.target.checked)} />Enable automatic execution of Integration Services stored procedure at SQL Server startup</label>
+            onChange={event => ssisCatalog.setStartupProcedure(event.target.checked)} /><span>Enable automatic execution of Integration Services stored procedure at SQL Server startup</span></label>
         </fieldset>
         <fieldset className="property-section property-grid" disabled={!fields}>
           <legend>Catalog</legend>
