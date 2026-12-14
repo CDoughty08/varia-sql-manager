@@ -1509,8 +1509,11 @@ internal sealed record SsisCatalogSetupArgs(string ConnectionId, string RequestI
 /// <summary>What Create Catalog will do on the server: SsisCatalogSetup in src/shared/ssis/schema.ts.</summary>
 internal sealed record SsisCatalogSetupDto(string Catalog, bool ClrEnabled, bool StartupDefault, string BackupFile, string DataFile, string LogFile);
 internal sealed record SsisCatalogSetupResult(SsisCatalogSetupDto? Setup, long ElapsedMs, SsisError? Error = null);
-/// <summary>ssis.execution (src/shared/ssis/schema.ts SsisExecutionRequest): one execution's run page; Types null keeps every type, Source null every task.</summary>
-internal sealed record SsisExecutionArgs(string ConnectionId, string RequestId, long ExecutionId, List<int>? Types = null, string? Source = null, bool VerifyStart = false);
+/// <summary>ssis.execution (src/shared/ssis/schema.ts SsisExecutionRequest) reads a run page with optional message filters.
+/// SummaryOnly omits messages, run history and usual-duration medians for compare and Studio. VerifyStart reads only the committed overview.
+/// These two modes are mutually exclusive and neither accepts message filters.</summary>
+internal sealed record SsisExecutionArgs(string ConnectionId, string RequestId, long ExecutionId, List<int>? Types = null, string? Source = null,
+    bool? SummaryOnly = null, bool VerifyStart = false);
 /// <summary>SsisExecutionOverview in src/shared/ssis/schema.ts.</summary>
 internal sealed record SsisExecutionOverviewDto(long Id, string Folder, string Project, string Package, string? EnvironmentFolder, string? Environment, string ExecutedAs, string Caller,
     bool Use32bit, int Status, string? Created, string? Started, string? Ended, string? StoppedBy, string? Server, string? Machine, string Now);
@@ -1518,7 +1521,7 @@ internal sealed record SsisExecutionOverviewDto(long Id, string Folder, string P
 internal sealed record SsisExecutionMessageDto(long? Id, string Time, int Type, int? SourceType, string? Source, string? Package, string? Event, string? Path, int? Code, string Message);
 internal sealed record SsisMessageCountDto(int Type, long Count);
 /// <summary>SsisExecutionTask in src/shared/ssis/schema.ts.</summary>
-internal sealed record SsisExecutionTaskDto(string Path, string Name, string? Started, string? Ended, long? DurationMs, long Runs, bool Failed, long? UsualMs, bool? Running = null, int? PercentComplete = null);
+internal sealed record SsisExecutionTaskDto(string Path, string Name, string? Started, string? Ended, long? DurationMs, long Runs, bool Failed, long? UsualMs, bool? Running = null, int? PercentComplete = null, string? ExecutableGuid = null);
 /// <summary>SsisExecutionDataFlow in src/shared/ssis/schema.ts.</summary>
 internal sealed record SsisExecutionDataFlowDto(string Task, string Path, string SourceComponent, string DestinationComponent, long RowsSent, long Buffers);
 /// <summary>SsisExecutionParameter in src/shared/ssis/schema.ts; Value is null for a sensitive parameter.</summary>

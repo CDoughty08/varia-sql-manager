@@ -110,12 +110,12 @@ export const messageColumns: readonly { readonly title: string; readonly value: 
   { title: 'Package', value: message => message.package ?? '' }
 ]
 
-export type ExecutionCommandId = 'ssis.openExecution' | 'ssis.openRunTab' | 'ssis.openRunBeside' | 'ssis.goBack' | 'ssis.goForward' | 'ssis.executePackage' | 'ssis.runExecutePackage' | 'ssis.stopExecutePackage' | 'ssis.refreshExecutePackage' | 'ssis.packageExecutions' | 'ssis.lastRun' | 'ssis.currentExecution'
+export type ExecutionCommandId = 'ssis.openExecution' | 'ssis.openRunTab' | 'ssis.openRunBeside' | 'ssis.compareExecutions' | 'ssis.goBack' | 'ssis.goForward' | 'ssis.executePackage' | 'ssis.runExecutePackage' | 'ssis.stopExecutePackage' | 'ssis.refreshExecutePackage' | 'ssis.packageExecutions' | 'ssis.lastRun' | 'ssis.currentExecution'
 /** A command catalogue entry, in the shape of `CommandDescriptor`. */
 export interface ExecutionCommandEntry {
   readonly title: string
   readonly category: 'Integration Services'
-  readonly icon: 'output' | 'arrow-left' | 'arrow-right' | 'history' | 'go-to-file' | 'play' | 'pulse' | 'refresh' | 'debug-stop' | 'split-horizontal'
+  readonly icon: 'output' | 'arrow-left' | 'arrow-right' | 'history' | 'go-to-file' | 'play' | 'pulse' | 'refresh' | 'debug-stop' | 'split-horizontal' | 'git-compare'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -148,6 +148,11 @@ export function executionCommandEntries(): { readonly [K in ExecutionCommandId]:
       title: 'Open Execution Beside', category: 'Integration Services', icon: 'split-horizontal', keywords: ['ssis', 'run', 'monitor', 'compare'],
       precondition: 'backendReady && activeDocumentIsSsisOperations', unavailableHint: 'Select an execution in Operations.',
       menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 4, title: 'Open beside', mnemonic: 'b' }]
+    },
+    'ssis.compareExecutions': {
+      title: 'Compare Executions…', category: 'Integration Services', icon: 'git-compare', keywords: ['ssis', 'ssisdb', 'compare', 'diff', 'executions', 'runs', 'regression', 'delta'],
+      precondition: 'backendReady && hasConnection', unavailableHint: 'Connect to a server with an SSIS Catalog first.',
+      menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 3, title: 'Compare With…', mnemonic: 'm' }]
     },
     'ssis.goBack': {
       title: 'Go Back', category: 'Integration Services', icon: 'arrow-left', keywords: ['ssis', 'back', 'previous', 'history', 'navigate'],

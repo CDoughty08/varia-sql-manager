@@ -8,7 +8,7 @@
 // tooltip and the crosshair's announcement are Text nodes.
 import type { LiveProbeId, LiveUnit } from '../../../shared/live/catalog'
 import type { LocalTableData } from '../../../shared/results/local-table'
-import { chartCategorical, type ChartSeriesColor, type ChartSurface } from '../../../shared/theme/charts'
+import { chartCategorical, type ChartSeriesColor, type ChartStatusColor, type ChartSurface } from '../../../shared/theme/charts'
 import { typeScale } from '../../../shared/theme/metrics'
 import type { ColorKey } from '../../../shared/theme/registry'
 import type { Disposable } from '../core/types'
@@ -60,6 +60,22 @@ export interface ChartEnvironment {
   clearTimeout(handle: unknown): void
 }
 
+/** Configuration for `variant: 'bars'` (categorical/outcome-colored vertical duration bars with median & IQR overlays). */
+export interface ChartBarsConfig {
+  readonly band?: readonly [number, number]
+  readonly median?: number
+  readonly medianLabel?: string
+  readonly selectedIndex?: number
+  readonly activeIndex?: number
+  readonly xLabels?: readonly { readonly index: number; readonly text: string }[]
+  readonly colorAt: (index: number) => ChartSeriesColor | ChartStatusColor
+  readonly priorityAt?: (index: number) => number
+  readonly stripedAt?: (index: number) => boolean
+  /** Visual pattern for high-contrast forced-colors mode so outcomes stay distinguishable without hue. */
+  readonly patternAt?: (index: number) => 'solid' | 'hatched' | 'hollow'
+  readonly revision: string
+}
+
 export interface ChartViewOptions {
   readonly canvas: HTMLCanvasElement
   /** A positioned element around the canvas: it gets the tooltip and the crosshair's announcement. */
@@ -75,7 +91,8 @@ export interface ChartViewOptions {
    *  and "ago"; otherwise (paused, stale, failing, lost) they read as clock times. LiveChart follows the probe's state in
    *  the view's snapshot (`bindChart`); true by default. */
   readonly current?: boolean
-  readonly variant?: 'chart' | 'sparkline'
+  readonly variant?: 'chart' | 'sparkline' | 'bars'
+  readonly bars?: ChartBarsConfig
   readonly labels?: ChartLabels
   /** What the chart sits on; 'panel.background' (a card) by default. */
   readonly surface?: ChartSurface
@@ -223,6 +240,7 @@ export class ChartView implements Disposable {
   private window: ChartWindow
   private colors: ChartColors
   private current: boolean
+  private bars?: ChartBarsConfig
   /** The system colors of the last draw under forced colors. */
   private palette?: SystemColors
   private focused = false
@@ -231,6 +249,7 @@ export class ChartView implements Disposable {
   private disposed = false
   private configRevision = 0
   private colorsRevision = 0
+  private barsRevision = 0
   private crosshair?: Crosshair
   /** Where the pointer is over the canvas (CSS px from its left), while it is. */
   private pointerX?: number
@@ -257,6 +276,7 @@ export class ChartView implements Disposable {
     this.window = o.window
     this.colors = o.colors
     this.current = o.current ?? true
+    this.bars = o.bars
     const document = o.root.ownerDocument
     // The tooltip repeats what the crosshair's announcement says, so screen readers hear it once.
     this.tip = document.createElement('div')
@@ -276,12 +296,16 @@ export class ChartView implements Disposable {
     this.system.hidden = true
     o.root.append(this.tip, this.status, this.system)
     this.canvas.setAttribute('role', 'img')
-    if (this.variant === 'chart') {
+    if (this.variant === 'chart' || this.variant === 'bars') {
       // A screen reader in browse mode keeps the arrow keys for itself on an image, so the canvas says it takes them.
       this.keys = document.createElement('div')
       this.keys.className = 'visually-hidden'
       this.keys.setAttribute('id', `live-chart-keys-${++chartIds}`)
-      this.keys.append(document.createTextNode('Left and Right step through the samples, Home and End go to the first and last, Escape hides the crosshair.'))
+      this.keys.append(document.createTextNode(
+        this.variant === 'bars'
+          ? 'Left and Right step through runs, Home and End go to the first and last, Enter inspects the run, Escape hides the details.'
+          : 'Left and Right step through the samples, Home and End go to the first and last, Escape hides the crosshair.'
+      ))
       o.root.append(this.keys)
       this.canvas.setAttribute('aria-roledescription', 'chart')
       this.canvas.setAttribute('aria-describedby', this.keys.getAttribute('id')!)
@@ -316,10 +340,16 @@ export class ChartView implements Disposable {
     this.invalidate()
   }
 
-  get variant(): 'chart' | 'sparkline' { return this.o.variant ?? 'chart' }
-  private get labels(): ChartLabels { return this.o.labels ?? (this.variant === 'sparkline' ? 'none' : 'max') }
+  get variant(): 'chart' | 'sparkline' | 'bars' { return this.o.variant ?? 'chart' }
+  private get labels(): ChartLabels { return this.o.labels ?? (this.variant === 'sparkline' ? 'none' : this.variant === 'bars' ? 'axes' : 'max') }
   /** The canvas's accessible name as it stands (it changes at most every 5 s). */
   get ariaLabel(): string { return this.label }
+  /** The id of the visually-hidden keyboard instructions element (for combining with external tooltips in `aria-describedby`). */
+  get keysId(): string | undefined { return this.keys?.getAttribute('id') ?? undefined }
+  /** Announces a status message through the chart's single `role="status"` live region (Text node only). */
+  announce(text: string): void {
+    if (!this.disposed) this.statusText.nodeValue = text
+  }
 
   /** Calls back when what the window lists changed without a tick (its times started or stopped reading as "now" and
    *  "ago", or the ring was resized), so a table of the window lists it again. */
@@ -376,6 +406,40 @@ export class ChartView implements Disposable {
     this.title = title
     this.configRevision++
     this.invalidate()
+  }
+  /** Updates bar-chart overlays, selection, and active index; skips redraws when nothing changed. */
+  setBars(bars: ChartBarsConfig | undefined): void {
+    const prev = this.bars
+    if (prev === bars) return
+    if (prev && bars && prev.revision === bars.revision && prev.selectedIndex === bars.selectedIndex && prev.activeIndex === bars.activeIndex) return
+    this.bars = bars
+    this.barsRevision++
+    this.invalidate()
+  }
+  /** Maps a pointer `clientX` on a `variant: 'bars'` canvas to the bar index and slot center in CSS px. */
+  barAtClientX(clientX: number): { readonly index: number; readonly x: number; readonly width: number } | undefined {
+    const layout = this.layout
+    if (!layout || layout.count <= 0) return undefined
+    const rect = this.canvas.getBoundingClientRect()
+    const width = rect.width || this.canvas.clientWidth
+    const localX = clientX - rect.left
+    if (localX < layout.left || localX > layout.right) return undefined
+    const plotW = Math.max(1, layout.right - layout.left)
+    const index = Math.min(layout.count - 1, Math.max(0, Math.floor((localX - layout.left) / plotW * layout.count)))
+    const slotW = plotW / layout.count
+    return { index, x: layout.left + (index + 0.5) * slotW, width }
+  }
+  /** Returns the slot center in CSS px for bar `index` on a `variant: 'bars'` canvas. */
+  barCenter(index: number): { readonly x: number; readonly width: number } | undefined {
+    const layout = this.layout
+    const width = this.canvas.clientWidth
+    if (!layout || layout.count <= 0) {
+      return width > 0 ? { x: width / 2, width } : undefined
+    }
+    const clamped = Math.min(layout.count - 1, Math.max(0, index))
+    const plotW = Math.max(1, layout.right - layout.left)
+    const slotW = plotW / layout.count
+    return { x: layout.left + (clamped + 0.5) * slotW, width }
   }
 
   /** Another chart of the link moved its crosshair to `time` (undefined: it went away). */
@@ -483,7 +547,7 @@ export class ChartView implements Disposable {
     // What the window's samples reduce to (the layout, the columns, the bands) depends on this much; a crosshair or a
     // color alone repaints from what the last reduction kept, without reading the window again.
     const data = [ring ? ring.revision : -1, ring ? ring.capacity : 0, width, height, ratio, this.configRevision, this.current ? 1 : 0].join(' ')
-    const key = [data, palette, this.colorsRevision, this.crosshair?.time ?? '', this.crosshair?.from ?? ''].join(' ')
+    const key = [data, palette, this.colorsRevision, this.barsRevision, this.crosshair?.time ?? '', this.crosshair?.from ?? ''].join(' ')
     if (key === this.drawn && ring === this.lastRing) return
     const reduce = data !== this.reduced || ring !== this.lastRing
     this.drawn = key
@@ -592,6 +656,16 @@ export class ChartView implements Disposable {
     const y = (value: number) => layout.bottom - (Math.min(layout.max, Math.max(layout.min, value)) - layout.min) / (layout.max - layout.min) * (layout.bottom - layout.top)
     const snap = (value: number) => (Math.round(value * ratio) + 0.5) / ratio
     const surface = this.color(this.o.surface ?? 'panel.background', 'canvas', forced)
+    if (this.variant === 'bars') {
+      this.drawGrid(context, layout, y, snap, forced)
+      if (ring && layout.count > 0 && this.bars) {
+        this.drawBars(context, ring, layout, y, snap, surface, forced)
+      }
+      this.drawBarLabels(context, layout, y, forced)
+      this.hideTip()
+      if (reduce) this.setLabel(this.title)
+      return
+    }
     if (this.variant === 'chart') this.drawGrid(context, layout, y, snap, forced)
     const columns = Math.max(1, Math.floor((layout.right - layout.left) * ratio))
     const x = (column: number) => layout.left + (column + 0.5) / ratio
@@ -648,6 +722,199 @@ export class ChartView implements Disposable {
     context.fillText(layout.relative ? `${formatSpanShort(layout.span)} ago` : formatClock(layout.start), layout.left, below)
     context.textAlign = 'right'
     context.fillText(layout.relative ? 'now' : formatClock(layout.start + layout.span), layout.right, below)
+  }
+
+  /** Outcome-colored duration bars with optional IQR band, dashed median reference line, and dense-column reduction. */
+  private drawBars(context: CanvasRenderingContext2D, ring: RingReader, layout: Layout, y: (value: number) => number, snap: (value: number) => number, surface: string, forced: boolean): void {
+    const cfg = this.bars!
+    const series = this.series[0]
+    if (!series) return
+    const plotW = Math.max(1, layout.right - layout.left)
+    const count = layout.count
+
+    // Shaded IQR band (P25–P75) behind bars.
+    if (cfg.band) {
+      const topY = y(cfg.band[1]), bottomY = y(cfg.band[0])
+      const bandH = Math.max(0, bottomY - topY)
+      if (bandH > 0) {
+        if (!forced) {
+          context.fillStyle = this.color('charts.blue', 'gray', forced)
+          context.globalAlpha = 0.16
+          context.fillRect(layout.left, topY, plotW, bandH)
+          context.globalAlpha = 1
+        } else {
+          context.strokeStyle = this.color('charts.lines', 'gray', forced)
+          context.lineWidth = 1
+          context.setLineDash([2, 2])
+          context.strokeRect(layout.left, snap(topY), plotW, bandH)
+          context.setLineDash([])
+        }
+      }
+    }
+
+    const cols = Math.max(1, Math.floor(plotW))
+    if (count <= cols) {
+      const slotW = plotW / count
+      const gap = count > 120 ? 0 : Math.min(2, slotW * 0.22)
+      const barW = Math.max(1, slotW - gap)
+      for (let i = 0; i < count; i++) {
+        const val = this.read(ring, layout.first + i, series)
+        const safe = Number.isFinite(val) ? val : 0
+        const barTop = Math.min(layout.bottom - 3, y(safe))
+        const barH = Math.max(3, layout.bottom - barTop)
+        const bx = layout.left + i * slotW + gap * 0.5
+        const fill = this.color(cfg.colorAt(i), 'text', forced)
+        const striped = cfg.stripedAt?.(i) ?? false
+        if (forced) {
+          const pattern = cfg.patternAt?.(i) ?? (striped ? 'hollow' : 'solid')
+          if (pattern === 'hollow') {
+            context.fillStyle = surface
+            context.fillRect(bx, barTop, barW, barH)
+            context.strokeStyle = fill
+            context.lineWidth = 1
+            if (striped) context.setLineDash([2, 2])
+            context.strokeRect(bx + 0.5, barTop + 0.5, Math.max(0.5, barW - 1), Math.max(0.5, barH - 1))
+            if (striped) context.setLineDash([])
+          } else if (pattern === 'hatched') {
+            context.fillStyle = surface
+            context.fillRect(bx, barTop, barW, barH)
+            context.strokeStyle = fill
+            context.lineWidth = 1
+            context.strokeRect(bx + 0.5, barTop + 0.5, Math.max(0.5, barW - 1), Math.max(0.5, barH - 1))
+            context.beginPath()
+            const step = 4
+            for (let d = step; d < barW + barH; d += step) {
+              const x0 = bx + Math.max(0, d - barH), y0 = barTop + Math.min(barH, d)
+              const x1 = bx + Math.min(barW, d), y1 = barTop + Math.max(0, d - barW)
+              context.moveTo(x0, y0)
+              context.lineTo(x1, y1)
+            }
+            context.stroke()
+          } else {
+            context.fillStyle = fill
+            context.fillRect(bx, barTop, barW, barH)
+          }
+        } else if (striped) {
+          context.fillStyle = fill
+          context.globalAlpha = 0.32
+          context.fillRect(bx, barTop, barW, barH)
+          context.globalAlpha = 1
+          context.strokeStyle = fill
+          context.lineWidth = 1
+          context.strokeRect(bx + 0.5, barTop + 0.5, Math.max(0.5, barW - 1), Math.max(0.5, barH - 1))
+        } else {
+          context.fillStyle = fill
+          context.fillRect(bx, barTop, barW, barH)
+        }
+        if (i === cfg.selectedIndex || i === cfg.activeIndex) {
+          const ringWidth = i === cfg.selectedIndex ? 1.5 : 1
+          if (forced) {
+            context.strokeStyle = surface
+            context.lineWidth = ringWidth + 2
+            context.strokeRect(bx - 0.5, barTop - 0.5, barW + 1, barH + 1)
+          }
+          context.strokeStyle = this.color('charts.foreground', 'text', forced)
+          context.lineWidth = ringWidth
+          context.strokeRect(bx - 0.5, barTop - 0.5, barW + 1, barH + 1)
+        }
+      }
+    } else {
+      // Dense reduction: at most one fillRect per pixel column, preserving the tallest bar & highest-severity outcome color.
+      for (let col = 0; col < cols; col++) {
+        const from = Math.floor(col * count / cols)
+        const to = Math.max(from + 1, Math.floor((col + 1) * count / cols))
+        let maxVal = 0
+        let bestIdx = from
+        let bestPri = -1
+        let hasSelected = false
+        let hasActive = false
+        for (let i = from; i < to; i++) {
+          const val = this.read(ring, layout.first + i, series)
+          if (Number.isFinite(val) && val > maxVal) maxVal = val
+          const pri = cfg.priorityAt?.(i) ?? 0
+          if (pri > bestPri) { bestPri = pri; bestIdx = i }
+          if (i === cfg.selectedIndex) hasSelected = true
+          if (i === cfg.activeIndex) hasActive = true
+        }
+        const barTop = Math.min(layout.bottom - 3, y(maxVal))
+        const barH = Math.max(3, layout.bottom - barTop)
+        const bx = layout.left + col * (plotW / cols)
+        const bw = Math.max(1, plotW / cols)
+        context.fillStyle = this.color(cfg.colorAt(bestIdx), 'text', forced)
+        context.fillRect(bx, barTop, bw, barH)
+        if (hasSelected || hasActive) {
+          const lineW = hasSelected ? 1.5 : 1
+          if (forced) {
+            context.strokeStyle = surface
+            context.lineWidth = lineW + 2
+            context.beginPath()
+            context.moveTo(snap(bx + bw * 0.5), layout.top)
+            context.lineTo(snap(bx + bw * 0.5), layout.bottom)
+            context.stroke()
+          }
+          context.strokeStyle = this.color('charts.foreground', 'text', forced)
+          context.lineWidth = lineW
+          context.beginPath()
+          context.moveTo(snap(bx + bw * 0.5), layout.top)
+          context.lineTo(snap(bx + bw * 0.5), layout.bottom)
+          context.stroke()
+        }
+      }
+    }
+
+    // Dashed Median reference line over the bars (with surface backdrop halo under forced colors for legibility over CanvasText bars).
+    if (cfg.median !== undefined && Number.isFinite(cfg.median)) {
+      const my = snap(y(cfg.median))
+      if (forced) {
+        context.strokeStyle = surface
+        context.lineWidth = 3
+        context.setLineDash([])
+        context.beginPath()
+        context.moveTo(layout.left, my)
+        context.lineTo(layout.right, my)
+        context.stroke()
+      }
+      context.strokeStyle = this.color('charts.foreground', 'text', forced)
+      context.lineWidth = 1
+      context.setLineDash([4, 3])
+      context.beginPath()
+      context.moveTo(layout.left, my)
+      context.lineTo(layout.right, my)
+      context.stroke()
+      context.setLineDash([])
+      if (cfg.medianLabel) {
+        context.font = `${typeScale.xs.size}px ${uiFontFamily}`
+        const textW = context.measureText(cfg.medianLabel).width
+        const tx = Math.max(layout.left + 4, layout.right - textW - 4)
+        const ty = Math.max(layout.top + typeScale.xs.size, my - 3)
+        context.fillStyle = surface
+        context.fillRect(tx - 2, ty - typeScale.xs.size, textW + 4, typeScale.xs.size + 2)
+        context.fillStyle = this.color('charts.foreground', 'text', forced)
+        context.textAlign = 'left'
+        context.textBaseline = 'alphabetic'
+        context.fillText(cfg.medianLabel, tx, ty)
+      }
+    }
+  }
+
+  private drawBarLabels(context: CanvasRenderingContext2D, layout: Layout, y: (value: number) => number, forced: boolean): void {
+    context.fillStyle = this.color('charts.foreground', 'text', forced)
+    const value = (amount: number) => formatChartValue(amount, this.scale.unit)
+    context.textAlign = 'right'
+    context.textBaseline = 'middle'
+    for (const amount of [layout.max, (layout.min + layout.max) / 2, layout.min]) context.fillText(value(amount), layout.left - 6, y(amount))
+    const xLabels = this.bars?.xLabels
+    if (!xLabels?.length || layout.count <= 0) return
+    const plotW = Math.max(1, layout.right - layout.left)
+    const slotW = plotW / layout.count
+    context.textBaseline = 'top'
+    const below = layout.bottom + 3
+    for (const item of xLabels) {
+      const cx = layout.left + (item.index + 0.5) * slotW
+      context.textAlign = item.index === 0 ? 'left' : item.index === layout.count - 1 ? 'right' : 'center'
+      const drawX = item.index === 0 ? Math.max(layout.left, cx - slotW * 0.5) : item.index === layout.count - 1 ? Math.min(layout.right, cx + slotW * 0.5) : cx
+      context.fillText(item.text, drawX, below)
+    }
   }
 
   /** Fills the buckets of the line and area series: min, max, first and last value per column, and the line's breaks. */

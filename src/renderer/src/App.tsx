@@ -16,6 +16,7 @@ import DependenciesDialog from './explorer/DependenciesDialog'
 import OptionsDialog from './settings/OptionsDialog'
 import ObjectDialog from './dialogs/ObjectDialog'
 import CreateCatalogDialog from './ssis/CreateCatalogDialog'
+import SsisStudioLinkDialog from './ssis-studio/SsisStudioLinkDialog'
 import ServerFilePicker from './server-files/ServerFilePicker'
 import BigQueryCostPrompt from './BigQueryCostPrompt'
 import MultiExecuteDialog from './dialogs/MultiExecuteDialog'
@@ -790,6 +791,7 @@ export default function App() {
     <AppServiceDialogs />
     <ObjectDialog />
     <CreateCatalogDialog />
+    <SsisStudioLinkDialog />
     <DependenciesDialog />
     <ServerFilePicker />
     <LoadSampleDialog />

@@ -34,8 +34,8 @@ internal static class SsisExecutionLiveChecks
             options.CatalogDatabase = db;
             options.IgnoreLinuxHost = true;
             service.Ssis.Forget(info.Id);
-            Task<SsisExecutionResult> Read(long id, List<int>? types = null, string? connectionId = null, string? source = null, bool verifyStart = false) =>
-                service.Ssis.ExecutionAsync(new(connectionId ?? info.Id, Guid.NewGuid().ToString(), id, types, source, verifyStart), CancellationToken.None);
+            Task<SsisExecutionResult> Read(long id, List<int>? types = null, string? connectionId = null, string? source = null, bool? summaryOnly = null, bool verifyStart = false) =>
+                service.Ssis.ExecutionAsync(new(connectionId ?? info.Id, Guid.NewGuid().ToString(), id, types, source, SummaryOnly: summaryOnly, VerifyStart: verifyStart), CancellationToken.None);
 
             await Exec("EXEC [catalog].[varia_fake_seed] " + Literal(Folder) + ", N'Loads', N'Daily.dtsx';");
             async Task<long> Create(bool start)
@@ -60,9 +60,14 @@ internal static class SsisExecutionLiveChecks
                 && running.Verification.Id == id && created is { Model: null, Error: null, Verification: { Status: 1, Started: null } }
                 && created.Verification.Id == later, "verifying the exact execution distinguishes Running from a second, unstarted run of the same package");
             // This run's executables: the package, Load facts twice in a loop (one failed), and Notify, which never ran.
+            const string dailyGuid = "{11111111-1111-1111-1111-111111111111}";
+            const string loadFactsGuid = "{22222222-2222-2222-2222-222222222222}";
+            const string notifyGuid = "{33333333-3333-3333-3333-333333333333}";
             await Exec("DECLARE @t datetimeoffset(7) = DATEADD(minute, -10, SYSDATETIMEOFFSET());\n"
-                + "INSERT [catalog].[executables] (execution_id, executable_name, package_name, package_path) VALUES (" + id + ", N'Daily', N'Daily.dtsx', N'\\Daily'), "
-                + "(" + id + ", N'Load facts', N'Daily.dtsx', N'\\Daily\\Load facts'), (" + id + ", N'Notify', N'Daily.dtsx', N'\\Daily\\Notify');\n"
+                + "INSERT [catalog].[executables] (execution_id, executable_name, executable_guid, package_name, package_path) VALUES "
+                + "(" + id + ", N'Daily', N'" + dailyGuid + "', N'Daily.dtsx', N'\\Daily'), "
+                + "(" + id + ", N'Load facts', N'" + loadFactsGuid + "', N'Daily.dtsx', N'\\Daily\\Load facts'), "
+                + "(" + id + ", N'Notify', N'" + notifyGuid + "', N'Daily.dtsx', N'\\Daily\\Notify');\n"
                 + "INSERT [catalog].[executable_statistics] (execution_id, executable_id, execution_path, start_time, end_time, execution_duration, execution_result) "
                 + "SELECT " + id + ", x.executable_id, x.package_path, @t, DATEADD(second, 5, @t), 5000, 1 FROM [catalog].[executables] AS x WHERE x.execution_id = " + id + " AND x.executable_name = N'Daily' UNION ALL "
                 + "SELECT " + id + ", x.executable_id, x.package_path, DATEADD(second, 1, @t), DATEADD(second, 2, @t), 500, 0 FROM [catalog].[executables] AS x WHERE x.execution_id = " + id + " AND x.executable_name = N'Load facts' UNION ALL "
@@ -102,9 +107,10 @@ internal static class SsisExecutionLiveChecks
 
             var tasks = model!.Tasks;
             check(tasks.Select(item => item.Name).SequenceEqual(["Daily", "Load facts", "Notify"]) && !model.TasksTruncated
-                && tasks[1] is { Path: "\\Daily\\Load facts", Runs: 2, DurationMs: 3500, Failed: true, UsualMs: 1000 } && tasks[1].Started is not null && tasks[1].Ended is not null
-                && tasks[2] is { Started: null, Ended: null, DurationMs: null, Runs: 0, Failed: false, UsualMs: null } && tasks[0] is { DurationMs: 5000, Failed: true },
-                "the task timeline lists the executables in the order they started (one that never ran last), each with its statistics summed and its usual duration: " + Dump(tasks));
+                && tasks[1] is { Path: "\\Daily\\Load facts", Runs: 2, DurationMs: 3500, Failed: true, UsualMs: 1000, ExecutableGuid: loadFactsGuid } && tasks[1].Started is not null && tasks[1].Ended is not null
+                && tasks[2] is { Started: null, Ended: null, DurationMs: null, Runs: 0, Failed: false, UsualMs: null, ExecutableGuid: notifyGuid }
+                && tasks[0] is { DurationMs: 5000, Failed: true, ExecutableGuid: dailyGuid },
+                "the task timeline lists the executables in the order they started (one that never ran last), each with its statistics summed, executableGuid and usual duration: " + Dump(tasks));
             var batch = model.Parameters.SingleOrDefault(item => item.Name == "BatchSize");
             var secret = model.Parameters.SingleOrDefault(item => item.Name == "VariaSecret");
             check(batch is { ObjectType: 30, DataType: "Int32", Value: "5000", Sensitive: false, ValueSet: true, RuntimeOverride: true }
@@ -120,14 +126,62 @@ internal static class SsisExecutionLiveChecks
                 && none.Model is { Runs.Count: 0 } && none.Error is null,
                 "the package step lists the package's runs newest first with their error and warning counts, and a package without runs is an empty list: " + Dump(packageRuns.Error) + Dump(packageRuns.Model?.Runs));
 
-            // Past the bound: the newest 5,000 of 5,004 messages, truncated, the oldest left out.
+            // Seed Data Flow statistics and a live PreExecute (type 30) on Notify, then verify SummaryOnly = true matches the full read.
+            await Exec("DECLARE @t datetimeoffset(7) = DATEADD(minute, -9, SYSDATETIMEOFFSET());\n"
+                + "INSERT [catalog].[execution_data_statistics] (execution_id, package_name, task_name, dataflow_path_name, source_component_name, destination_component_name, rows_sent, created_time) VALUES "
+                + "(" + id + ", N'Daily.dtsx', N'Load facts', N'OLE DB Source -> FactSales', N'OLE DB Source', N'FactSales', 10000, @t), "
+                + "(" + id + ", N'Daily.dtsx', N'Load facts', N'OLE DB Source -> FactSales', N'OLE DB Source', N'FactSales', 25000, DATEADD(second, 1, @t));\n"
+                + "INSERT [catalog].[operation_messages] (operation_id, message_time, message_type, message_source_type, message) VALUES "
+                + "(" + id + ", DATEADD(second, 5, @t), 30, 40, N'PreExecute Notify');\n"
+                + "INSERT [catalog].[varia_event_messages] (event_message_id, operation_id, package_name, event_name, message_source_name, package_path, execution_path) "
+                + "SELECT operation_message_id, operation_id, N'Daily.dtsx', N'OnPreExecute', N'Notify', N'\\Daily\\Notify', N'\\Daily\\Notify' FROM [catalog].[operation_messages] WHERE operation_id = " + id + " AND message_type = 30;");
+            var fullForSummary = await Read(id);
+            var summary = await Read(id, summaryOnly: true);
+            var fullModel = fullForSummary.Model;
+            var summaryModel = summary.Model;
+            var summaryTasksMatch = fullModel is not null && summaryModel is not null
+                && summaryModel.Tasks.Count == fullModel.Tasks.Count
+                && summaryModel.Tasks.Zip(fullModel.Tasks).All(pair =>
+                    pair.First.Path == pair.Second.Path
+                    && pair.First.Name == pair.Second.Name
+                    && pair.First.Started == pair.Second.Started
+                    && pair.First.Ended == pair.Second.Ended
+                    && pair.First.DurationMs == pair.Second.DurationMs
+                    && pair.First.Runs == pair.Second.Runs
+                    && pair.First.Failed == pair.Second.Failed
+                    && pair.First.Running == pair.Second.Running
+                    && pair.First.ExecutableGuid == pair.Second.ExecutableGuid
+                    && pair.First.UsualMs is null);
+            var notifyRunning = summaryModel?.Tasks.SingleOrDefault(t => t.Name == "Notify")?.Running == true;
+            var summaryFlowsMatch = fullModel?.DataFlows is not null && summaryModel?.DataFlows is not null
+                && summaryModel.DataFlows.SequenceEqual(fullModel.DataFlows)
+                && summaryModel.DataFlows is [{ Task: "Load facts", SourceComponent: "OLE DB Source", DestinationComponent: "FactSales", RowsSent: 35000, Buffers: 2 }];
+            check(summary.Error is null && summaryModel is { Truncated: false, Messages.Count: 0, Runs.Count: 0, Newer: null, Types: null, Source: null }
+                && fullModel is not null
+                && (summaryModel.Overview with { Now = "" }) == (fullModel.Overview with { Now = "" })
+                && summaryModel.Counts.SequenceEqual(fullModel.Counts)
+                && summaryTasksMatch && notifyRunning
+                && summaryModel.Parameters.SequenceEqual(fullModel.Parameters)
+                && !Dump(summaryModel).Contains("hunter2", StringComparison.Ordinal)
+                && summaryModel.FirstError == fullModel.FirstError
+                && summaryModel.FirstError is { Event: "OnError", Source: "Load facts" }
+                && summaryFlowsMatch,
+                "a summaryOnly read matches the full read's tasks, executableGuid, running state, parameters, firstError and dataFlows while omitting messages, runs, newer and usualMs: " + Dump(summary.Error) + " " + Dump(summaryModel));
+
+            // Past the bound: the newest 5,000 of 5,005 messages, truncated, the oldest left out; also time summaryOnly on that Verbose run.
             await Exec("INSERT [catalog].[operation_messages] (operation_id, message_time, message_type, message_source_type, message) "
                 + "SELECT TOP (5000) " + id + ", SYSDATETIMEOFFSET(), 70, 40, N'bulk' FROM sys.all_columns AS a CROSS JOIN sys.all_columns AS b;");
             var many = await Read(id);
+            var summaryVerbose = await Read(id, summaryOnly: true);
             var after = await Read(id, [110]);
+            Console.WriteLine("SSIS execution summaryOnly vs full (5,005 messages): summaryOnly=" + summaryVerbose.ElapsedMs + "ms, full=" + many.ElapsedMs + "ms");
             check(many.Model is { Truncated: true } && many.Model.Messages.Count == 5000 && many.Model.Messages.All(message => message.Message == "bulk")
-                && many.Model.Counts.Sum(item => item.Count) == 5004 && after.Model is { Truncated: false } && after.Model.Messages.Count == 1,
-                "a read holds the newest 5,000 messages and says it is truncated, and the next read on the pool works");
+                && many.Model.Counts.Sum(item => item.Count) == 5005 && after.Model is { Truncated: false } && after.Model.Messages.Count == 1
+                && summaryVerbose.Error is null && summaryVerbose.Model is { Truncated: false, Messages.Count: 0, Runs.Count: 0, Newer: null }
+                && summaryVerbose.Model.Counts.Sum(item => item.Count) == 5005
+                && summaryVerbose.Model.Tasks.Count == many.Model.Tasks.Count
+                && summaryVerbose.Model.FirstError == many.Model.FirstError,
+                "a read holds the newest 5,000 messages and says it is truncated, summaryOnly omits bulk messages on a Verbose run, and the next read on the pool works");
 
             // Purged by the retention cleanup (or never there): NOT_FOUND as a value.
             await Exec("DELETE FROM [catalog].[varia_event_messages] WHERE operation_id = " + id + ";\n"

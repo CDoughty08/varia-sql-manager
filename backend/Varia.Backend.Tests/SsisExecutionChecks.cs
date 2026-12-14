@@ -18,7 +18,7 @@ internal static class SsisExecutionChecks
         UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
     };
 
-    private static SsisExecutionArgs Args(long id, List<int>? types = null, string? source = null) => new(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), id, types, source);
+    private static SsisExecutionArgs Args(long id, List<int>? types = null, string? source = null, bool? summaryOnly = null) => new(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), id, types, source, summaryOnly);
     private static SsisPackageRunsArgs Runs(string folder = "Finance", string project = "Loads", string package = "Daily.dtsx") => new(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), folder, project, package);
 
     public static async Task RunAsync(Action<bool, string> check)
@@ -31,9 +31,12 @@ internal static class SsisExecutionChecks
             "the embedded catalogue names SSIS's message types (PreValidate through NonDiagnostic, and Unknown), the run counts' error and warning types, and the reads' bounds");
 
         var statements = SsisSql.Execution(catalog);
+        var summaryStatements = SsisSql.ExecutionSummary(catalog);
         var runs = SsisSql.PackageRuns(catalog);
-        var problems = statements.Concat(runs).SelectMany((statement, index) => SsisSql.Lint(statement.Text, statement.List).Select(problem => "#" + index + ": " + problem)).ToList();
-        check(statements.Length == 12 && statements.Select(statement => statement.List).SequenceEqual([false, false, true, true, true, true, true, false, true, false, true, true]) && problems.Count == 0
+        var problems = statements.Concat(summaryStatements).Concat(runs).SelectMany((statement, index) => SsisSql.Lint(statement.Text, statement.List).Select(problem => "#" + index + ": " + problem)).ToList();
+        check(statements.Length == 12 && statements.Select(statement => statement.List).SequenceEqual([false, false, true, true, true, true, true, false, true, false, true, true])
+            && summaryStatements.Length == 7 && summaryStatements.Select(statement => statement.List).SequenceEqual([false, true, true, true, false, true, true])
+            && problems.Count == 0
             && statements[0].Text.Contains("SELECT @folder = e.folder_name, @project = e.project_name, @package = e.package_name FROM [catalog].[executions] AS e WHERE e.execution_id = @execution_id;", StringComparison.Ordinal)
             && statements[1].Text.Contains("FROM [catalog].[executions] AS e WHERE e.execution_id = @execution_id;", StringComparison.Ordinal)
             && statements[2].Text.Contains("COUNT_BIG(*) FROM [catalog].[event_messages] AS m WHERE m.operation_id = @execution_id GROUP BY m.message_type", StringComparison.Ordinal)
@@ -41,6 +44,8 @@ internal static class SsisExecutionChecks
             && statements[3].Text.Contains("(@source IS NULL OR m.message_source_name = @source)", StringComparison.Ordinal)
             && statements[3].Text.Contains("LEFT(m.message, @chars + 1)", StringComparison.Ordinal) && statements[3].Text.EndsWith("ORDER BY m.message_time DESC, m.event_message_id DESC;", StringComparison.Ordinal)
             && statements[4].Text.Contains("FROM [catalog].[executables] AS x OUTER APPLY", StringComparison.Ordinal) && statements[4].Text.Contains("SUM(CAST(s.execution_duration AS bigint))", StringComparison.Ordinal)
+            && statements[4].Text.Contains("LEFT(x.executable_guid, 38)", StringComparison.Ordinal)
+            && summaryStatements[2].Text.Contains("LEFT(x.executable_guid, 38)", StringComparison.Ordinal)
             && statements[5].Text.Contains("CASE WHEN p.sensitive = 1 THEN NULL ELSE LEFT(CONVERT(nvarchar(4000), p.parameter_value), @chars + 1) END", StringComparison.Ordinal)
             && statements[6].Text.Contains("(SELECT TOP (@runs) e.execution_id", StringComparison.Ordinal) && statements[6].Text.Contains("e.execution_id <= @execution_id", StringComparison.Ordinal)
             && statements[6].Text.StartsWith("SELECT TOP (@take) r.execution_id, r.status, r.start_time, r.end_time, r.caller_name, c.errors, c.warnings FROM", StringComparison.Ordinal)
@@ -57,6 +62,7 @@ internal static class SsisExecutionChecks
             && runs.Length == 1 && runs[0].List && runs[0].Text.Contains("m.message_type IN (120)", StringComparison.Ordinal) && runs[0].Text.Contains("m.message_type IN (110)", StringComparison.Ordinal)
             && runs[0].Text.EndsWith("e.package_name = @package ORDER BY e.execution_id DESC;", StringComparison.Ordinal)
             && SsisSql.All(catalog.Views).Count(item => item.Id.StartsWith("execution #", StringComparison.Ordinal)) == 12
+            && SsisSql.All(catalog.Views).Count(item => item.Id.StartsWith("executionSummary #", StringComparison.Ordinal)) == 7
             && SsisSql.All(catalog.Views).Count(item => item.Id.StartsWith("packageRuns #", StringComparison.Ordinal)) == 1,
             "the run page's batch looks up the package, reads the execution, counts its messages by type, lists the newest messages of the types whose bit is on and of @source's task, "
             + "the executables with their statistics summed, the parameters (a sensitive value never read), the package's runs up to this one and the next, and the usual durations' history; "
@@ -73,6 +79,11 @@ internal static class SsisExecutionChecks
             && verification.Contains("ISOLATION LEVEL READ COMMITTED; SET LOCK_TIMEOUT 5000;", StringComparison.Ordinal)
             && SsisSql.Lint(verification, false).Count == 0,
             "verification reads only the exact overview with bounded READ COMMITTED, even without RCSI");
+        check(service.ExecutionBatch(rcsi: false, verifyStart: false, summaryOnly: true)
+                == SsisSql.ReadPrologue(false) + string.Join("\n", summaryStatements.Select(statement => statement.Text))
+            && service.ExecutionBatch(rcsi: true, verifyStart: false)
+                == SsisSql.ReadPrologue(true) + string.Join("\n", statements.Select(statement => statement.Text)),
+            "summary and full execution reads keep their respective batches and the profile's isolation setting");
         string Code(SsisExecutionArgs args)
         {
             try { service.Validate(args); return "ok"; }
@@ -81,9 +92,12 @@ internal static class SsisExecutionChecks
         var cases = new (SsisExecutionArgs Args, string Expected)[]
         {
             (Args(1), "ok"), (Args(9_007_199_254_740_991), "ok"), (Args(48213, [120, 110]), "ok"), (Args(5, [-1]), "ok"), (Args(5, source: "Load facts"), "ok"),
-            (Args(5, source: new string('s', 4000)), "ok"),
+            (Args(5, source: new string('s', 4000)), "ok"), (Args(5, summaryOnly: true), "ok"), (Args(5, summaryOnly: false), "ok"),
             (Args(5) with { VerifyStart = true }, "ok"),
+            (Args(5, summaryOnly: false) with { VerifyStart = true }, "ok"),
+            (Args(5, summaryOnly: true) with { VerifyStart = true }, "INVALID_PARAMS"),
             (Args(5, [120]) with { VerifyStart = true }, "INVALID_PARAMS"), (Args(5, source: "task") with { VerifyStart = true }, "INVALID_PARAMS"),
+            (Args(5, [120], summaryOnly: true), "INVALID_PARAMS"), (Args(5, source: "Load facts", summaryOnly: true), "INVALID_PARAMS"),
             (Args(0), "INVALID_PARAMS"), (Args(-3), "INVALID_PARAMS"), (Args(9_007_199_254_740_992), "INVALID_PARAMS"), (Args(5, []), "INVALID_PARAMS"),
             (Args(5, [120, 120]), "INVALID_PARAMS"), (Args(5, [121]), "INVALID_PARAMS"), (Args(5, source: ""), "INVALID_PARAMS"), (Args(5, source: new string('s', 4001)), "INVALID_PARAMS"),
             (Args(5) with { ConnectionId = "x" }, "INVALID_PARAMS"), (Args(5) with { RequestId = "y" }, "INVALID_PARAMS")
@@ -106,11 +120,14 @@ internal static class SsisExecutionChecks
         static object? Value(SqlParameter[] parameters, string name) => parameters.Single(parameter => parameter.ParameterName == name).Value;
         var bound = service.BindExecution(48213, [120, -1], "Load facts");
         var every = service.BindExecution(48213, null, null);
+        var summaryBound = service.BindExecutionSummary(48213);
         check(bound.Take(6).Select(parameter => parameter.ParameterName).SequenceEqual(["@execution_id", "@take", "@chars", "@runs", "@succeeded", "@source"]) && bound.Length == 6 + 17
             && Value(bound, "@execution_id") is 48213L && Value(bound, "@take") is 5001 && Value(bound, "@chars") is 4000 && Value(bound, "@runs") is 30 && Value(bound, "@succeeded") is 7
             && Value(bound, "@source") is "Load facts" && Value(bound, "@t120") is true && Value(bound, "@tunknown") is true && Value(bound, "@t110") is false && Value(bound, "@t10") is false
-            && Value(every, "@source") == DBNull.Value && every.Skip(6).All(parameter => parameter.Value is true),
-            "an execution read binds its id, one row past its bound, the characters, the runs, the succeeded status, its task or NULL, and one bit per message type (every bit without a filter)");
+            && Value(every, "@source") == DBNull.Value && every.Skip(6).All(parameter => parameter.Value is true)
+            && summaryBound.Select(parameter => parameter.ParameterName).SequenceEqual(["@execution_id", "@take", "@chars"])
+            && Value(summaryBound, "@execution_id") is 48213L && Value(summaryBound, "@take") is 1001 && Value(summaryBound, "@chars") is 4000,
+            "an execution read binds its id, one row past its bound, the characters, the runs, the succeeded status, its task or NULL, and one bit per message type (every bit without a filter), and summaryOnly binds only id and summary bounds");
         var runsBound = service.BindPackageRuns(Runs());
         check(runsBound.Select(parameter => parameter.ParameterName).SequenceEqual(["@take", "@folder", "@project", "@package"]) && Value(runsBound, "@take") is 1001
             && Value(runsBound, "@package") is "Daily.dtsx" && runsBound[3].Size == 260,

@@ -68,6 +68,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
         <li>Open <CommandRef id="ssis.executePackage" context="workbench" /> and use <strong>Presets</strong> beside the environment picker to save and reload named parameter configurations. Varia omits sensitive values and asks for them on load.</li>
         <li>Once the package starts, the form closes. Choose <strong>View run</strong> if you stayed in another tab. If you see <strong>Start unconfirmed</strong>, check the execution or Operations before trying again. Cancelling the start request can still leave a running package.</li>
         <li>Open <strong>Watching</strong> in the status bar and choose the package or job name to see its activity. <strong>Stop</strong> requests that it stop. <strong>Dismiss</strong> removes the watch and leaves the work running. Older links stay available when newer runs take the live slots.</li>
+        <li>Use <CommandRef id="ssis.compareExecutions" context="workbench" /> or choose two runs in Run History to compare durations, parameter sources and Data Flow row counts. On a run page, choose <strong>Compare with Previous Succeeded</strong> to find the last successful run. Choose <strong>Open in SSIS Studio</strong> from a task or comparison row to inspect the task in the heat map and Gantt timeline.</li>
       </ul>
     </>,
     'ssdt-compat': <>

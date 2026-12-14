@@ -9,6 +9,7 @@ import AlertDocument from '../agent/AlertDocument'
 import CredentialDocument from '../agent/CredentialDocument'
 import FleetJobActivity from '../agent/FleetJobActivity'
 import JobActivityMonitor from '../agent/JobActivityMonitor'
+import JobDiffDocument from '../agent/JobDiffDocument'
 import JobDocument from '../agent/JobDocument'
 import LogFileViewer from '../agent/LogFileViewer'
 import OperatorDocument from '../agent/OperatorDocument'
@@ -141,6 +142,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     {kind === 'agentJobActivity' && <JobActivityMonitor documentId={id} />}
     {kind === 'agentFleetJobActivity' && <FleetJobActivity documentId={id} />}
     {kind === 'agentJob' && <JobDocument documentId={id} />}
+    {kind === 'agentJobDiff' && <JobDiffDocument documentId={id} />}
     {kind === 'agentAlert' && <AlertDocument documentId={id} />}
     {kind === 'agentOperator' && <OperatorDocument documentId={id} />}
     {kind === 'agentOperators' && <OperatorsDocument documentId={id} />}
