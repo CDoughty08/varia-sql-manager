@@ -3255,6 +3255,9 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   detail requests at posting. Both rounds verify that hiding all outputs releases every grid and resizing
   the window twice adds no reads. Recovery figures measure collected heap growth and both caches with
   one remaining grid. `grid.output.longTasks` covers remounts and split workloads separately.
+  After those measurements, `grid.output.foldedJumpP95Ms` reports the p95 of 40 jumps in a single
+  W1 grid with output docked right below 440 px. Column Profile and Pivot stay enabled and folded
+  into buttons. The benchmark checks that the grid has at least 160 px and both overlays stay closed.
   Use `npm run bench:grid -- --stress` to exercise 16 visible queries before cleanup on a larger
   emulated desktop. The JSON and summary identify stress runs. Compare recovery figures only within
   the same mode.

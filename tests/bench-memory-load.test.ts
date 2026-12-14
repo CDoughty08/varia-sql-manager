@@ -28,7 +28,8 @@ it('stops pivot-bench and grid-bench --live on a low-memory refusal instead of t
   expect(pivot).toMatch(/if \(marks\.refused\) throw new Error\(lowMemoryText\.test\(marks\.refused\) \? lowMemoryStop\(step\)/)
   // The page-side watcher stops on any refusal the panel states, whatever its words, so no refusal waits for the watchdog:
   // the panel's error is a status holding only its sentence, the waiting note a status holding a note.
-  expect(pivot).toContain(`[...panel.querySelectorAll('[role="status"]')].filter(node => node.childElementCount === 0)`)
+  const watcher = readFileSync(join(root, 'scripts', 'fixtures', 'pivot-bench.mjs'), 'utf8')
+  expect(watcher).toContain(`[...panel.querySelectorAll('[role="status"]')].filter(node => node.childElementCount === 0)`)
   const panel = readFileSync(join(root, 'src', 'renderer', 'src', 'results', 'PivotPanel.tsx'), 'utf8')
   expect(panel).toMatch(/\{state\.error && <div [^>]*role="status">\{state\.error\}<\/div>\}/)
   expect(panel).toMatch(/<div role="status">\{waiting && <div [^>]*>\{waiting\}<\/div>\}<\/div>/)

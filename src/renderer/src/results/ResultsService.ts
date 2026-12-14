@@ -1,7 +1,7 @@
 import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protocol'
 import { cycleSortKeys, sortKeysBy, type SortDirection } from '../grid/sort-keys'
-import { multiQueryTargetStatuses, type CopyFormat, type DiffKindName, type MessageEntry, type QueryEvent, type QueryMultiResult, type QueryMultiStatus, type QueryResult, type QueryStatus, type ResolvedGroupsFilter, type ResolvedViewFilter, type ResultColumn, type ResultDescriptor, type ResultsJobProgress, type ResultsRemoteQueryParams, type SqlDialect, type VariaApi, type ViewFilter, type ViewSortKey, type ViewSortMode } from '../../../shared/contracts'
-import type { EventBus } from '../core/events'
+import { multiQueryTargetStatuses, type ColumnProfile, type ProfileLengths, type CopyFormat, type DiffKindName, type MessageEntry, type QueryEvent, type QueryMultiResult, type QueryMultiStatus, type QueryResult, type QueryStatus, type ResolvedGroupsFilter, type ResolvedViewFilter, type ResultColumn, type ResultDescriptor, type ResultsJobProgress, type ResultsRemoteQueryParams, type SqlDialect, type VariaApi, type ViewFilter, type ViewSortKey, type ViewSortMode } from '../../../shared/contracts'
+import { Emitter, type EventBus } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore, SavedResultSource } from '../core/types'
@@ -426,6 +426,14 @@ export interface TabViewState {
   grids: Map<EntryKey, GridViewState>; collapsed: ReadonlySet<EntryKey>
   /** The grid last focused in this query, even when a toolbar or a caption now has focus. */
   profiled?: { readonly entry: EntryKey; readonly ordinal?: number }
+  /** One completed scan per query. Replace the map on success so neither a discarded result nor the
+   *  views used to read it are kept alive by a folded panel. */
+  lastProfile?: WeakMap<ResultHandle, {
+    readonly of: { readonly filters: string; readonly settled: string }
+    readonly rows: number
+    readonly rowBytes?: ProfileLengths
+    readonly columns: ReadonlyMap<number, { readonly profile: ColumnProfile; readonly rows: number }>
+  }>
 }
 /** How a view is drawn, read from its grid state: transposed or as a table, and, transposed, the column that heads its
  *  drawn columns (Using Column as Headers). */
@@ -660,7 +668,15 @@ export function fitsFreeMemory(projected: number | undefined, memory: Pick<Memor
   return projected <= Math.max(0, memory.globalBytes - memory.usedBytes)
 }
 
+export interface PanelRequest {
+  readonly tabId: string
+  readonly queryId: string
+  readonly panel: 'profile' | 'preview' | 'pivot'
+}
+
 export class ResultsService extends SnapshotStore<Readonly<Record<string, TabResults>>> implements Disposable, MultiResultsSink {
+  /** Explicit opens belong to one run even though the drawer preferences are shared. */
+  readonly panelRequests = new Emitter<PanelRequest>()
   private readonly client: Pick<ResultClient, 'open' | 'onQueryEvent' | 'applySummary' | 'release' | 'onGeneration'> & Partial<Pick<ResultClient, 'combine'>>
   private readonly events: EventBus
   private readonly api: Pick<VariaApi, 'copyResults' | 'saveResults' | 'cancelResultsJob' | 'onResultsJob'> & Partial<Pick<VariaApi, 'remoteQuery' | 'cancel'>>
@@ -2890,6 +2906,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.panelRequests.dispose()
     for (const unsubscribe of this.subscriptions) unsubscribe()
     this.resetPreviews()
     for (const tabId of [...this.runs.keys()]) this.disposeRun(tabId)

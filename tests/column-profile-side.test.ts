@@ -23,6 +23,10 @@ describe('column profile side', () => {
     expect(profileWidthIn(600, 2000)).toBe(600)
     expect(profileWidthIn(600, 800)).toBe(400)
     expect(profileWidthIn(600, 800, 280)).toBe(260)
+    // Profile and Preview leave 160 px for the grid, even beside Pivot at its minimum.
+    expect(profileWidthIn(600, 600, 0, true)).toBe(220)
+    expect(profileWidthIn(600, 860, 280, true)).toBe(200)
+    expect(profileWidthIn(600, 1600, 280, true)).toBe(600)
     expect(profileWidthIn(600, 300)).toBe(200)
     expect(profileWidthIn(900, undefined)).toBe(800)
     expect(profileWidthIn(Number.NaN, undefined)).toBe(300)
