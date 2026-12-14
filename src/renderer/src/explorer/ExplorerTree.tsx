@@ -299,6 +299,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
     // Error log archive nodes open the unified Log File Viewer on that archive (AG-5b, QOL-15).
     if (node?.kind === 'agentErrorLog') { run('agent.viewAgentLog', rowId); return }
     if (node?.kind === 'serverErrorLog') { run('server.viewErrorLog', rowId); return }
+    if (node?.kind === 'queryStoreView') { run('queryStore.open', rowId); return }
     const verb = ssisDefaultVerb(node?.kind)
     if (verb) run(ssisVerbSpecs[verb].command, rowId)
   }, [explorer, run])

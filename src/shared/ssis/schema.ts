@@ -420,14 +420,21 @@ export interface SsisExecutionRequest {
   readonly executionId: number
   readonly types?: readonly number[]
   readonly source?: string
+  /** Lean read mode: omits event_messages, 30-run history and usual-duration medians (for Execution Compare & SSIS Studio deep links). */
+  readonly summaryOnly?: boolean
 }
 const messageTypeCodes = messageTypes.map(type => type.code) as [number, ...number[]]
 export const ssisExecutionSchema = z.object({
   connectionId: z.uuid(), requestId: z.uuid(), executionId: operationId,
   types: z.array(z.number().int().refine(code => messageTypeCodes.includes(code), 'Unknown message type.')).min(1).max(messageTypeCodes.length)
     .refine(distinct, 'Each type may be named once.').optional(),
-  source: z.string().min(1).max(ssisLimits.executionMessageChars).optional()
-}).strict() satisfies z.ZodType<SsisExecutionRequest>
+  source: z.string().min(1).max(ssisLimits.executionMessageChars).optional(),
+  summaryOnly: z.boolean().optional()
+}).strict().superRefine((request, ctx) => {
+  if (request.summaryOnly && (request.types !== undefined || request.source !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['summaryOnly'], message: 'summaryOnly cannot be combined with types or source.' })
+  }
+}) satisfies z.ZodType<SsisExecutionRequest>
 
 /** Args for the `ssis.execution` live source: follows one running execution's overview, live tasks, data flows and messages. */
 export interface SsisExecutionLiveArgs {
@@ -672,6 +679,8 @@ export interface SsisExecutionTask {
   /** Latest progress percentage (0-100) reported by Progress events, if any. */
   readonly percentComplete?: number
   readonly usualMs?: number
+  /** Stable DTSID / executable GUID from `catalog.executables.executable_guid` (nvarchar(38)). */
+  readonly executableGuid?: string
 }
 /** Aggregated row count per data flow path (`catalog.execution_data_statistics`). */
 export interface SsisExecutionDataFlow {

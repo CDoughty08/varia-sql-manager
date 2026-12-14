@@ -21,8 +21,9 @@ database management tools in one app, with SSMS's features and keys and a modern
   Client Statistics.
 - **Object Explorer**: browse servers and databases, Search Objects, View Dependencies, Script As, Table Designer,
   object properties and actions, Restore Database.
-- **Monitoring**: Activity Monitor (sessions, blocking, expensive queries, waits, file I/O) and the Integration Services
-  Catalog, with live data that refreshes on its own.
+- **Monitoring**: Activity Monitor (sessions, blocking, expensive queries, waits, file I/O), the
+  [Deadlock Graph Viewer](docs/deadlock-viewer.md) (`.xdl` files and live `system_health` deadlocks), and the Integration
+  Services Catalog, with live data that refreshes on its own.
 - **SSIS Studio**: dedicated workspace beside SQL Workbench (lossless switcher, Ctrl+Shift+W) for opening and creating
   multi-project `.sln`/`.slnx`/`.dtproj`/`.dtsx` solutions with Clean Git `.varia.json` layouts, PixiJS Control Flow / Data
   Flow / Column Lineage designers, native Calm Pro editors in maximizable OS windows, live SSIS Expression Editor,
@@ -146,7 +147,7 @@ through a small preload API that main verifies, and query results stay in backen
 | Editor | [Language services](docs/language-services.md), [commands](docs/commands.md), [gestures](docs/gestures.md), [editor groups](docs/editor-groups.md), [query history](docs/query-history.md), [hot exit](docs/hot-exit.md), [popout windows](docs/popout-windows.md), [multi-server and Cross-Engine queries](docs/multi-server-query.md), [BigQuery](docs/bigquery.md) |
 | Results | [Result grid tools](docs/results-tools.md), [named results](docs/named-result-sets-scope.md), [execution plans](docs/execution-plans.md) |
 | Objects | [Object Explorer](docs/object-explorer.md), [connections](docs/connections-explorer.md), [object actions](docs/object-actions.md), [Search Objects](docs/object-search.md), [scripting](docs/scripting.md), [Table Designer](docs/table-designer.md) |
-| Monitoring | [Activity Monitor](docs/activity-monitor.md), [live data](docs/live.md), [Integration Services](docs/integration-services.md), [SSIS Studio](docs/ssis-studio.md), [SQL Server Agent](docs/sql-server-agent.md) |
+| Monitoring | [Activity Monitor](docs/activity-monitor.md), [Deadlock Graph Viewer](docs/deadlock-viewer.md), [Query Store](docs/query-store.md), [live data](docs/live.md), [Integration Services](docs/integration-services.md), [SSIS Studio](docs/ssis-studio.md), [SQL Server Agent](docs/sql-server-agent.md) |
 | App | [Settings](docs/settings.md), [themes](docs/themes/README.md), [updates](docs/updates.md), [About](docs/about.md), [Getting Started](docs/getting-started.md), [release notes](docs/release-notes.md) |
 
 ## License

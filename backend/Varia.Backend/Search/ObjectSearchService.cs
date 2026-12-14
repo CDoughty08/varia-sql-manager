@@ -68,7 +68,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     public const int MaxKinds = 64;
     public static readonly string[] Kinds = ["table", "view", "procedure", "function", "synonym", "sequence", "trigger", "type", "tableType", "databaseTrigger", "login", "serverRole", "credential", "cryptographicProvider", "audit", "serverAuditSpecification", "backupDevice", "linkedServer", "serverTrigger", "database", "user", "databaseRole", "applicationRole", "schema", "assembly", "asymmetricKey", "certificate", "symmetricKey", "columnMasterKey", "columnEncryptionKey", "databaseAuditSpecification", "externalDataSource", "externalFileFormat", "fullTextCatalog", "fullTextStoplist", "partitionScheme", "partitionFunction", "searchPropertyList", "planGuide", "xmlSchemaCollection", "rule", "default", "securityPolicy", "column", "key", "constraint", "index", "statistic", "parameter", "agentJob", "agentJobStep", "agentSchedule", "agentAlert", "agentOperator", "agentProxy", "agentCategory", "ssisFolder", "ssisProject", "ssisPackage", "ssisEnvironment", "ssisParameter", "ssisEnvironmentVariable"];
     /// <summary>The kinds Object Explorer lists that the index leaves out (ObjectSearchSql.AgentBatch says why).</summary>
-    public static readonly string[] Unindexed = ["agentProxySubsystem", "agentErrorLog", "serverErrorLog"];
+    public static readonly string[] Unindexed = ["agentProxySubsystem", "agentErrorLog", "serverErrorLog", "queryStoreView"];
 
     /// <summary>The database a skipped resource read is reported as.</summary>
     public const string ResourceDatabase = "mssqlsystemresource";

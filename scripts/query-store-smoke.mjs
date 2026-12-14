@@ -1,0 +1,131 @@
+// Query Store Dashboard Electron smoke suite (QOL-18):
+// Connects in workbench fake-backend mode, expands Databases -> AppData -> Query Store in Object Explorer,
+// verifies its status badge and 5 sub-items, opens the dashboard from Object Explorer, verifies toolbar/grid/plan actions,
+// confirms changing the time window sends 1 ranked + 1 detail call (no duplicate detail request), previews T-SQL in the
+// Script drawer, opens Compare Plans… end-to-end and verifies both sides prepare cleanly before closing, closes the
+// dashboard tab, and reopens it from the Command Palette (F1).
+import { electron, expect } from './fixtures/smoke.mjs'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { parseCalls } from './fixtures/call-log.mjs'
+import { expandExplorerPath, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
+import { backendReady, closeDocumentButton, connectDialogWindow, documentTabs, planCanvas, quickInputBox, quickInputRows, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+
+await mkdir('artifacts', { recursive: true })
+const profile = await mkdtemp(resolve('artifacts', 'query-store-profile-'))
+const control = await mkdtemp(resolve('artifacts', 'query-store-control-'))
+const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile, VARIA_TEST_BACKEND: 'workbench', VARIA_TEST_NODE: process.execPath, VARIA_TEST_BACKEND_DIR: control }
+delete env.ELECTRON_RUN_AS_NODE
+const launchOptions = { args: ['.'], env, chromiumSandbox: process.getuid?.() !== 0 }
+let app
+let page
+const failures = []
+const watchdog = setTimeout(() => { console.error('Query Store smoke suite exceeded its time limit.'); app?.process()?.kill(); process.exit(1) }, 180_000)
+
+const calls = async method => parseCalls(await readFile(join(control, 'calls.jsonl'), 'utf8').catch(() => '')).filter(call => call.method === method)
+
+async function connect(server) {
+  await toolbarButton(page, 'Connect').click()
+  const { window: connectWin, dialog: connectDialog } = await connectDialogWindow(app)
+  await connectDialog.getByLabel('Server Name', { exact: true }).fill(server)
+  await connectDialog.getByLabel('Authentication', { exact: true }).selectOption('sql')
+  await connectDialog.getByLabel('Login', { exact: true }).fill('reader')
+  await connectDialog.getByLabel('Password', { exact: true }).fill('qs-smoke-password')
+  await connectDialog.getByLabel('Trust server certificate', { exact: true }).check()
+  await submitConnect(connectWin, connectDialog, { timeout: 30000 })
+}
+
+try {
+  app = await electron.launch(launchOptions)
+  page = await app.firstWindow()
+  page.setDefaultTimeout(15000)
+  page.on('pageerror', error => failures.push(error.message))
+  await expect(backendReady(page, 'fake')).toBeVisible({ timeout: 30000 })
+
+  await connect('qs-smoke-sql')
+  await expandExplorerPath(page, 'qs-smoke-sql', 'Databases', 'AppData', 'Query Store')
+  await expect(explorerTree(page)).toHaveAttribute('aria-busy', 'false')
+
+  // 1. Verify Query Store folder status badge and all 5 sub-items in Object Explorer.
+  const qsFolder = await revealExplorerRow(page, 'qs-smoke-sql', 'Databases', 'AppData', 'Query Store')
+  await expect(qsFolder).toHaveAccessibleName(/Query Store.*Enabled/)
+  for (const label of [
+    'Regressed Queries',
+    'Top Resource Consuming Queries',
+    'Tracked Queries',
+    'Queries With Forced Plans',
+    'Query Store Overview'
+  ]) {
+    await expect(await revealExplorerRow(page, 'qs-smoke-sql', 'Databases', 'AppData', 'Query Store', label)).toBeVisible()
+  }
+
+  // 2. Open Query Store Dashboard by double-clicking Regressed Queries.
+  const regressedNode = await revealExplorerRow(page, 'qs-smoke-sql', 'Databases', 'AppData', 'Query Store', 'Regressed Queries')
+  await regressedNode.dblclick()
+
+  const qsTab = documentTabs(page).getByRole('tab', { name: 'Query Store · AppData', exact: true })
+  await expect(qsTab).toBeVisible()
+  await expect(qsTab).toHaveAttribute('aria-selected', 'true')
+
+  const controls = page.getByRole('toolbar', { name: 'Query Store controls', exact: true })
+  await expect(controls).toBeVisible()
+  await expect(controls.getByLabel('Query Store view', { exact: true })).toHaveValue('regressed')
+  await expect(page.getByRole('region', { name: 'Ranked queries', exact: true })).toBeVisible()
+  await expect(page.getByRole('grid', { name: /^Query Store ranked queries/ })).toBeVisible()
+
+  const planActions = page.getByRole('toolbar', { name: 'Plan actions', exact: true })
+  await expect(planActions.getByRole('button', { name: 'Compare Plans…', exact: true })).toBeEnabled()
+  await expect(planActions.getByRole('button', { name: 'Open SQL', exact: true })).toBeEnabled()
+
+  // Wait for the initial overview -> ranked -> detail -> planXml load to settle before measuring window change calls (M1).
+  await expect.poll(async () => (await calls('queryStore.query')).map(c => c.params.operation)).toEqual(['overview', 'ranked', 'detail', 'planXml'])
+
+  // 3. Changing Time window sends exactly 1 ranked + 1 detail call (no duplicate detail request).
+  const beforeCalls = (await calls('queryStore.query')).length
+  await controls.getByLabel('Time window', { exact: true }).selectOption('24h')
+  await expect.poll(async () => (await calls('queryStore.query')).slice(beforeCalls).map(c => c.params.operation)).toEqual(['ranked', 'detail'])
+
+  // 4. Script button previews the ActionService T-SQL in the docked Script drawer.
+  await planActions.getByRole('button', { name: 'Script', exact: true }).click()
+  await expect.poll(async () => (await calls('actions.script')).length).toBeGreaterThanOrEqual(1)
+
+  // 5. Compare Plans… opens native Pixi Plan Comparison tab, prepares both sides without "Input unavailable", and closes cleanly.
+  await planActions.getByRole('button', { name: 'Compare Plans…', exact: true }).click()
+  const cmpTab = documentTabs(page).getByRole('tab', { name: 'Compare Plans · #107 vs #112', exact: true })
+  await expect(cmpTab).toBeVisible()
+  await expect(cmpTab).toHaveAttribute('aria-selected', 'true')
+  const comparison = page.getByRole('region', { name: 'Plan comparison', exact: true })
+  await expect(comparison).toBeVisible()
+  await expect(comparison.getByRole('combobox', { name: 'Left comparison input', exact: true })).toHaveValue('initial:0')
+  await expect(comparison.getByRole('combobox', { name: 'Right comparison input', exact: true })).toHaveValue('initial:1')
+  await expect(comparison).not.toContainText('Input unavailable')
+  await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
+  const leftView = comparison.getByRole('region', { name: 'Left plan view', exact: true })
+  const rightView = comparison.getByRole('region', { name: 'Right plan view', exact: true })
+  await expect(leftView).toBeVisible()
+  await expect(rightView).toBeVisible()
+  await expect(planCanvas(leftView).locator('canvas')).toHaveCount(1)
+  await expect(planCanvas(rightView).locator('canvas')).toHaveCount(1)
+  await expect(comparison.getByRole('alert')).toHaveCount(0)
+  await closeDocumentButton(page, 'Compare Plans · #107 vs #112').click()
+  await expect(cmpTab).toHaveCount(0)
+  await expect(qsTab).toHaveAttribute('aria-selected', 'true')
+
+  // 6. Close tab and reopen Query Store Dashboard from the Command Palette (F1).
+  await closeDocumentButton(page, 'Query Store · AppData').click()
+  await expect(qsTab).toHaveCount(0)
+
+  await page.keyboard.press('F1')
+  await expect(quickInputBox(page)).toHaveValue('>')
+  await page.keyboard.type('Query Store')
+  await quickInputRows(page).filter({ hasText: /Query Store/ }).first().click()
+  await expect(documentTabs(page).getByRole('tab', { name: /^Query Store · /, exact: false })).toBeVisible()
+
+  expect(failures).toEqual([])
+  console.log('Query Store smoke checks passed.')
+} finally {
+  clearTimeout(watchdog)
+  if (app) await app.close().catch(() => app.process()?.kill())
+  await rm(profile, { recursive: true, force: true }).catch(() => {})
+  await rm(control, { recursive: true, force: true }).catch(() => {})
+}

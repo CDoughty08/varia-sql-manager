@@ -91,12 +91,14 @@ export const guideCatalog = {
   },
   'activity-monitor': {
     title: 'Watch live workload in Activity Monitor',
-    summary: 'Inspect active sessions, blocking, resource waits, file I/O, live and cached execution plans, TempDB space, memory clerks and manual buffer pool snapshots.',
-    keywords: ['Activity Monitor', 'processes', 'sessions', 'blocking', 'waits', 'file I/O', 'expensive queries', 'live plan', 'cached plan', 'TempDB', 'memory clerks', 'buffer pool', 'TF 7412', 'MAXDOP 1'],
+    summary: 'Inspect active sessions, blocking, resource waits, file I/O, live and cached execution plans, TempDB space, memory clerks, manual buffer pool snapshots, Query Store regressions and recent deadlock graphs.',
+    keywords: ['Activity Monitor', 'processes', 'sessions', 'blocking', 'waits', 'file I/O', 'expensive queries', 'live plan', 'cached plan', 'TempDB', 'memory clerks', 'buffer pool', 'TF 7412', 'MAXDOP 1', 'Query Store', 'regressed queries', 'forced plan', 'plan comparison', 'deadlock', 'deadlocks', 'xdl', 'system_health', 'victim'],
     sections: [
       { id: 'open', title: 'Open and control Activity Monitor' },
       { id: 'plans', title: 'Inspect live and cached execution plans' },
-      { id: 'tempdb', title: 'Watch TempDB, memory clerks and buffer pool' }
+      { id: 'tempdb', title: 'Watch TempDB, memory clerks and buffer pool' },
+      { id: 'query-store', title: 'Inspect Query Store regressions and forced plans' },
+      { id: 'deadlocks', title: 'Investigate deadlocks from system_health or .xdl files' }
     ],
     related: ['connect', 'run-query', 'sql-server-agent'],
     commands: [
@@ -105,11 +107,14 @@ export const guideCatalog = {
       { id: 'activity.refresh', context: 'workbench' },
       { id: 'activity.sessionDetails', context: 'workbench' },
       { id: 'activity.viewLivePlan', context: 'workbench' },
-      { id: 'activity.viewCachedPlan', context: 'workbench' }
+      { id: 'activity.viewCachedPlan', context: 'workbench' },
+      { id: 'queryStore.open', context: 'workbench' },
+      { id: 'deadlocks.recent', context: 'workbench' },
+      { id: 'deadlocks.openFile', context: 'workbench' }
     ],
     settings: ['activityMonitor.refreshIntervalSeconds', 'activityMonitor.primaryPane', 'activityMonitor.secondaryPane'],
     gestures: [],
-    sourceAreas: ['src/shared/activity/', 'src/renderer/src/activity/', 'src/renderer/src/contributions/activity.ts', 'backend/Varia.Backend/Activity/', 'docs/activity-monitor.md']
+    sourceAreas: ['src/shared/activity/', 'src/renderer/src/activity/', 'src/renderer/src/contributions/activity.ts', 'backend/Varia.Backend/Activity/', 'src/shared/query-store/', 'src/renderer/src/query-store/', 'src/renderer/src/contributions/query-store.ts', 'backend/Varia.Backend/QueryStore/', 'backend/Varia.Backend/Actions/QueryStoreActions.cs', 'src/shared/deadlocks/', 'src/renderer/src/deadlocks/', 'src/renderer/src/contributions/deadlocks.ts', 'docs/activity-monitor.md', 'docs/query-store.md', 'docs/deadlock-viewer.md']
   },
   'multi-server-query': {
     title: 'Run queries across multiple servers',
@@ -200,7 +205,8 @@ export const guideCatalog = {
       { id: 'ssis.newEnvironment', context: 'workbench' },
       { id: 'ssis.cloneEnvironment', context: 'workbench' },
       { id: 'ssis.editParameterBinding', context: 'workbench' },
-      { id: 'ssis.executePackage', context: 'workbench' }
+      { id: 'ssis.executePackage', context: 'workbench' },
+      { id: 'ssis.compareExecutions', context: 'workbench' }
     ],
     settings: ['ssisStudio.enabled'],
     gestures: ['ssisLibrary.insertCopy'],
@@ -217,7 +223,9 @@ export const guideCatalog = {
       'src/renderer/src/ssis/SsisEnvironmentEditor.tsx',
       'src/renderer/src/ssis/SsisExecutePackage.tsx',
       'src/renderer/src/ssis/SsisExecutePackageService.ts',
+      'src/renderer/src/ssis/SsisExecutionCompare.tsx',
       'src/renderer/src/ssis/SsisPropertiesService.ts',
+      'src/shared/ssis/execution-compare.ts',
       'src/shared/ssis/presets.ts',
       'src/main/ssis-presets-store.ts',
       'src/renderer/src/help/SsisGuideVisuals.tsx',

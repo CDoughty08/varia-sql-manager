@@ -24,10 +24,11 @@ using Varia.Backend.Search;
 using Varia.Backend.Scripting;
 using Varia.Backend.Ssis;
 using Varia.Backend.SsisStudio;
+using Varia.Backend.QueryStore;
 
 namespace Varia.Backend;
 
-internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IScriptingHost, IActionHost, ISsisHost, ILiveHost, IActivityHost, IObjectSearchHost
+internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IScriptingHost, IActionHost, ISsisHost, ILiveHost, IActivityHost, IObjectSearchHost, IQueryStoreHost
 {
     /// <summary>Announced in HELLO; main refuses a backend that lacks any method it may call (a stale build).</summary>
     public static readonly string[] MethodNames =
@@ -40,7 +41,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "results.visibility", "results.read", "results.close", "results.pinBaseline", "results.unpinBaseline", "results.renameBaseline", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.selectionStats", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
         "results.setMemoryLimit", "results.distinct", "results.distinctRead", "results.distinctTick", "results.distinctClose",
         "scripting.script", "actions.describe", "actions.script", "actions.execute",
-        "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill", "activity.sessionPlan", "activity.bufferPoolSnapshot",
+        "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill", "activity.sessionPlan", "activity.bufferPoolSnapshot", "queryStore.query", "deadlocks.list", "deadlocks.get",
         "ssis.describe", "ssis.execute", "ssis.catalogSetup", "ssis.execution", "ssis.packageRuns",
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
         "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
@@ -163,6 +164,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private readonly SsisStudioDispatcher ssisStudio;
     private readonly LiveService live;
     private readonly SessionActions sessionActions;
+    private readonly QueryStoreService queryStore;
+    internal QueryStoreService QueryStore => queryStore;
+    private readonly DeadlockReader deadlocks;
     private readonly EntraService entra;
     private readonly LanguageServiceBroker language;
     private readonly BigQueryService bigQuery;
@@ -404,6 +408,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             ssisService: ssis);
         live = new LiveService(this);
         sessionActions = new SessionActions(this, live);
+        queryStore = new QueryStoreService(this);
+        deadlocks = new DeadlockReader(this, live);
         var readOnlyValidator = new ReadOnlySqlValidator();
         var crossEngineRunner = new CrossEngineRunner(this, readOnlyValidator);
         var combiner = new ResultCombiner();
@@ -462,6 +468,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     internal LiveService Live => live;
     /// <summary>Activity Monitor's Details and Kill (the checks shorten their budgets).</summary>
     internal SessionActions SessionActions => sessionActions;
+    internal DeadlockReader Deadlocks => deadlocks;
     bool ILiveHost.TestHooks => hooks;
     BigQueryService? ILiveHost.BigQuery => bigQuery;
     bool ILiveHost.IsConnected(string connectionId) => connections.ContainsKey(connectionId);
@@ -649,7 +656,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.perf.listRuns" or "ssisStudio.perf.loadRun"
             or "ssisStudio.portability.analyze" or "ssisStudio.portability.applyTierBMigration"
             or "ssisStudio.plugins.list" or "ssisStudio.plugins.install" or "ssisStudio.plugins.remove" or "ssisStudio.plugins.pin" or "ssisStudio.plugins.probeTools" => RequestLane.SsisStudio,
-        "live.subscribe" or "activity.details" or "activity.sessionPlan" or "activity.bufferPoolSnapshot" => RequestLane.Live,
+        "live.subscribe" or "activity.details" or "activity.sessionPlan" or "activity.bufferPoolSnapshot" or "deadlocks.list" or "deadlocks.get" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
         // Editor lookups, completion and hover run slotless under the search service's own waiter caps so cold-part waits never consume metadata slots.
@@ -841,6 +848,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "activity.kill" => await sessionActions.KillAsync(Read<ActivityKillArgs>(parameters, json), Token(context)),
         "activity.sessionPlan" => await sessionActions.SessionPlanAsync(Read<ActivitySessionPlanArgs>(parameters, json), Token(context)),
         "activity.bufferPoolSnapshot" => await sessionActions.BufferPoolSnapshotAsync(Read<ActivityBufferPoolSnapshotArgs>(parameters, json), Token(context)),
+        "queryStore.query" => await queryStore.QueryAsync(Read<QueryStoreQueryArgs>(parameters, json), Token(context)),
+        "deadlocks.list" => await deadlocks.ListAsync(Read<DeadlocksListArgs>(parameters, json), Token(context)),
+        "deadlocks.get" => await deadlocks.GetAsync(Read<DeadlocksGetArgs>(parameters, json), Token(context)),
         "agent.profile" => await explorer.AgentProfileAsync(Read<AgentProfileArgs>(parameters, json), Token(context)),
         "agent.historyMessage" => await actions.HistoryMessageAsync(Read<AgentHistoryMessageArgs>(parameters, json), Token(context)),
         "agent.errorLogs" => await actions.ErrorLogsAsync(Read<AgentErrorLogsArgs>(parameters, json), Token(context)),
@@ -1312,6 +1322,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         ssisActions.Forget(args.ConnectionId);
         live.Forget(args.ConnectionId);
         sessionActions.Forget(args.ConnectionId);
+        queryStore.Forget(args.ConnectionId);
+        deadlocks.Forget(args.ConnectionId);
         foreach (var query in queries.Values.Where(query => query.ConnectionIds.Contains(args.ConnectionId))) query.Cancel();
         // Session() checks the target and stores a new session under sessionGate, so one it was creating as the target went
         // is either found here or refused NOT_CONNECTED, never left behind. Closing waits on the network, so it is outside.
@@ -1367,6 +1379,18 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         builder.ApplicationName = Program(builder.ApplicationName, ActionsProgram);
         return Owned(new SqlConnection(builder.ConnectionString), connectionId);
     }
+
+    SqlConnection IActionHost.DatabaseConnection(string connectionId, string database)
+    {
+        if (!connections.TryGetValue(connectionId, out var connectionString)) throw new RequestException("NOT_CONNECTED", "Connect to a SQL Server first.");
+        var builder = new SqlConnectionStringBuilder(connectionString) { Pooling = false, ConnectRetryCount = 0, CommandTimeout = 0, InitialCatalog = Name(database) };
+        builder.ApplicationName = Program(builder.ApplicationName, ActionsProgram);
+        return Owned(new SqlConnection(builder.ConnectionString), connectionId);
+    }
+
+    ServerProfile IQueryStoreHost.Profile(string connectionId) => Profile(connectionId);
+    SqlConnection IQueryStoreHost.Connection(string connectionId, string database) => PoolConnection(connectionId, Name(database), QueryStorePool);
+    Task IQueryStoreHost.OpenAsync(SqlConnection connection, CancellationToken token) => Open(connection, token);
 
     Task IActionHost.OpenAsync(SqlConnection connection, CancellationToken token) => Open(connection, token);
 
@@ -1531,7 +1555,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// READ UNCOMMITTED and LOCK_TIMEOUT never reach query tabs, SMO or databases.list. It keeps the login's initial
     /// catalog (contained-database users), and is cleared with the connection's other pools on disconnect.</summary>
     SqlConnection IExplorerHost.Connection(string connectionId, string? database) => PoolConnection(connectionId, database, ExplorerPool);
-    private const string ExplorerPool = " - Object Explorer", ScriptingPool = " - Scripting", SearchPool = " - Object Search";
+    private const string ExplorerPool = " - Object Explorer", ScriptingPool = " - Scripting", SearchPool = " - Object Search", QueryStorePool = " - Query Store";
     /// <summary>The object index's pooled sessions' lifetime (Load Balance Timeout): a session that comes back to the pool older is
     /// closed rather than kept.</summary>
     internal const int SearchPoolLifetimeSeconds = 900;
@@ -1592,7 +1616,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private const string ActionsProgram = " - Object Actions", SsisActionsProgram = " - Integration Services Actions";
     /// <summary>Every program-name suffix Varia's own connections open under; the Activity Monitor's catalogue must name each one
     /// (the checks hold it), or its sessions show as a user's and only the ledger refuses Kill.</summary>
-    internal static readonly string[] OwnSuffixes = [ExplorerPool, ScriptingPool, SearchPool, SsisPool, ActionsProgram, SsisActionsProgram, LiveConnections.ServerSuffix, LiveConnections.SsisSuffix];
+    internal static readonly string[] OwnSuffixes = [ExplorerPool, ScriptingPool, SearchPool, QueryStorePool, SsisPool, ActionsProgram, SsisActionsProgram, LiveConnections.ServerSuffix, LiveConnections.SsisSuffix];
 
     /// <summary>A write's own connection (D-ssis 4.4), as object actions have: unpooled, so its settings and session end with the
     /// request, and never retried, so a write is never sent twice.</summary>
@@ -4459,6 +4483,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         search.Dispose();
         scripting.Dispose();
         actions.Dispose();
+        queryStore.Dispose();
         ssis.Dispose();
         ssisActions.Dispose();
         ssisStudio.Dispose();

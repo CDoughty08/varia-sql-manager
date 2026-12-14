@@ -3,7 +3,7 @@ import { explorerLimits, folderSpecs, kindSpecs, systemFolderIds, type FolderId 
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { environmentTag } from '../../../shared/environments'
 import EnvironmentTag from '../EnvironmentTag'
-import { liveJobStatus, loginChips, type StatusChip } from '../../../shared/explorer/status.ts'
+import { liveJobStatus, loginChips, queryStoreChips, type StatusChip } from '../../../shared/explorer/status.ts'
 import type { ProviderId } from '../../../shared/providers.ts'
 import { codiconClass } from '../../../shared/icons'
 import { isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
@@ -121,8 +121,11 @@ const statusSentences = {
   noAccess: 'The current login cannot open this database.',
   readOnly: ''
 } as const
-/** A row's static chips, from its listing rather than a probe: a login's Disabled and Connect denied (D4a). */
-const listedChips = (node: Pick<TreeNode, 'kind' | 'status' | 'connectDenied'>): StatusChip[] => node.kind === 'login' ? loginChips(node.status, node.connectDenied) : []
+/** A row's static chips, from its listing rather than a probe: a login's Disabled and Connect denied (D4a), or Query Store's mode badge. */
+const listedChips = (node: Pick<TreeNode, 'kind' | 'folder' | 'sublabel' | 'status' | 'connectDenied'>): StatusChip[] =>
+  node.kind === 'login' ? loginChips(node.status, node.connectDenied)
+    : node.kind === 'folder' && node.folder === 'queryStore' ? queryStoreChips(node.sublabel)
+      : []
 /** A database whose live state is not the one Databases listed it with (its chevron and folders are the list's). */
 export const changedSentence = 'Its state changed since Databases loaded. Refresh Databases to update it.'
 const clip = (text: string) => text.length > explorerLimits.detail ? text.slice(0, explorerLimits.detail - 1) + '…' : text
@@ -203,8 +206,10 @@ function StatusChips({ chips, waiting }: { chips: readonly StatusChip[]; waiting
 }
 /** The row's accessible name: the label and sublabel as shown, then its state (a static chip's words, as a server's chips say theirs). */
 export function rowName(node: TreeNode): string {
-  const sublabel = serverConnectionStatus(node) ? shownSublabel(node) : node.sublabel
   const listed = listedChips(node)
+  // Query Store folder carries its state in a static chip ("Query Store Read Write"); suppress the duplicate sublabel text.
+  const suppressSublabel = node.kind === 'folder' && node.folder === 'queryStore' && listed.length > 0
+  const sublabel = suppressSublabel ? undefined : serverConnectionStatus(node) ? shownSublabel(node) : node.sublabel
   const state = node.load === 'error' || node.more === 'error' || node.connectionError ? ', could not load'
     : listed.length ? listed.map(chip => ', ' + chip.words).join('') : node.status ? statusWords[node.status] : ''
   const note = !node.lost && node.note ? ' ' + displayText(node.note.label) : ''
@@ -538,12 +543,13 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
   const isPinnedFolder = node.syntheticKind === 'pinnedFolder', isConnectionFolder = node.syntheticKind === 'connectionFolder'
   const toggle = (event: MouseEvent) => { event.stopPropagation(); if (expandable) actions.toggle(rowId) }
   const dimmed = node.status === 'disabled' || node.status === 'unavailable' || node.status === 'noAccess' || node.lost
-  const sublabel = shownSublabel(node)
+  const sublabel = node.kind === 'folder' && node.folder === 'queryStore' && queryStoreChips(node.sublabel).length > 0 ? undefined : shownSublabel(node)
   const tag = isServer ? environmentTag(environment) : undefined
   // A server's chips (running jobs, availability groups) sit on line 2 beside its host/version. Server, database and
-  // SQL Server Agent rows show live chips (group names are the server's text); a login shows its listing's static chips.
+  // SQL Server Agent rows show live chips (group names are the server's text); a login or Query Store folder shows static chips.
   const agent = node.kind === 'agent', agentJob = node.kind === 'agentJob'
-  const staticChips = live || isServer || node.kind !== 'login' ? undefined : listedChips(node)
+  const staticList = live || isServer ? [] : listedChips(node)
+  const staticChips = staticList.length > 0 ? staticList : undefined
   const chips = staticChips ?? (live || isServer || agent || agentJob ? status?.chips : undefined)
   const waitingWords = agentJob && status?.words ? waitingNote(status.waiting) : undefined
   const serverWords = (isServer || agent || agentJob) && status?.words ? displayText(status.words) + (waitingWords ? ` (${waitingWords})` : '') : undefined

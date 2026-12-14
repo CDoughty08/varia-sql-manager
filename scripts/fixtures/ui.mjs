@@ -1425,3 +1425,9 @@ export const objectDiffDocument = page => page.locator('[data-object-diff]')
 export const objectDiffToolbar = page => page.getByRole('toolbar', { name: 'Object diff actions', exact: true })
 export const objectDiffSide = (page, side) => objectDiffDocument(page).locator(`[data-diff-side="${side}"]`)
 export const objectDiffEditor = page => objectDiffDocument(page).locator('.monaco-diff-editor')
+
+// Deadlock Graph Viewer (QOL-17).
+export const deadlockToolbar = page => page.getByRole('toolbar', { name: 'Deadlock graph controls', exact: true })
+export const deadlockNodes = page => page.getByRole('listbox', { name: 'Deadlock graph nodes', exact: true })
+export const deadlockInspector = page => page.getByRole('complementary', { name: 'Deadlock inspector', exact: true })
+export const deadlockEvents = page => page.getByRole('listbox', { name: 'Deadlock events', exact: true })
