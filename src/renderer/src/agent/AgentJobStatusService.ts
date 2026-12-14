@@ -12,6 +12,7 @@ import {
 } from '../../../shared/agent/jobs'
 import { liveProbes } from '../../../shared/live/catalog'
 import { onUnexpectedError } from '../core/errors'
+import type { ToastInput } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveHandle, LiveService } from '../live/LiveService'
@@ -52,6 +53,7 @@ export interface AgentJobStatusSnapshot {
 
 export interface AgentJobStatusServiceOptions {
   readonly launchCapacity?: LaunchCapacity
+  readonly notify?: (toast: ToastInput) => void
   readonly api: Pick<VariaApi, 'executeObjectAction'>
   readonly live: Pick<LiveService, 'open'>
   readonly connections: ExternalStore<readonly LiveConnection[]>
@@ -166,10 +168,16 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
     try {
       result = await this.options.api.executeObjectAction({ action: 'stopJob', connectionId: entry.connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: entry.name }, agentIdentity: { jobId: entry.id } })
     } catch (thrown) { failure = thrown instanceof Error ? thrown.message : String(thrown) }
-    if (this.disposed || !this.getSnapshot().jobs.some(item => item.key === key)) return
-    if (!this.bound(entry)) { this.update(key, { stopping: undefined }); return }
+    if (this.disposed) return
     if (!failure && result && !result.ok) failure = result.error
     if (!failure && result?.ok && result.value.error) failure = result.value.error.message
+    const current = this.getSnapshot().jobs.find(item => item.key === key)
+    // A reconnect can preserve the watch key. Report the old request against the server that received it.
+    if (!current || !this.bound(entry) || current.connectionId !== entry.connectionId || current.generation !== entry.generation) {
+      if (current) this.update(key, { stopping: undefined })
+      if (failure) this.options.notify?.({ severity: 'error', message: `${entry.server} · ${entry.name} · Stop Job failed: ${failure}` })
+      return
+    }
     this.update(key, { stopping: undefined, ...failure ? { error: `Stop Job failed: ${failure}` } : {} })
     if (!failure) this.views.get(entry.connectionId)?.handle.refresh()
   }

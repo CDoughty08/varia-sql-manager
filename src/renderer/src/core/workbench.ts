@@ -748,7 +748,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const startup = bindStartupReconnect({ api, connections, documents, targets, backend, settings, ready: connectionReady })
   const connectionPruning = bindConnectionPruning({ registry: connectionTargets, documents, api, ready: connectionReady })
   const launchCapacity = new LaunchCapacity()
-  const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections })
+  const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections, notify: toast => { notifications.notify(toast) } })
   const starts = new AgentJobStarts({ launchCapacity,
     api, status: agentJobs, connections, notifications, workspace,
     view: (connectionId, job) => jobActivity.viewRunActivity(connectionId, job.id, job.name) === documents.active?.id

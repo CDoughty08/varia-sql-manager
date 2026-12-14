@@ -558,8 +558,8 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     notify: toast => { notifications.notify(toast) }
   })
   const launchCapacity = options.launchCapacity ?? new LaunchCapacity()
-  const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections })
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
+  const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections, notify: toast => { notifications.notify(toast) } })
   const starts = new AgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace,
     view: (connectionId, job) => jobActivity.viewRunActivity(connectionId, job.id, job.name) === documents.active?.id })
   const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
