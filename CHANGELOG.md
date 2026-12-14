@@ -68,6 +68,10 @@
 
 ### Fixes
 
+#### Workbench
+
+- Checkboxes and radio buttons now line up with their labels in Execute Package, SSIS parameter bindings and Start Job at Step. The Watching menu separates each run’s status from its actions.
+
 #### SSIS Studio
 
 - **Saved layouts.** Loading a window with Variables selected keeps that tab in front when Search shares the window.

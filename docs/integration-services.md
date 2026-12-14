@@ -27,8 +27,9 @@ control when updates pause and resume. Switching tabs does not reload the full m
 
 A foreground start with monitoring enabled uses an untouched All Executions preview. If you have selected
 another run, adjusted the view or paused it, the new run opens in a separate tab. The status bar's **Watching**
-menu shows starts followed by this window, grouped by connection and workload. It tracks up to three active
-SSIS executions and three Agent jobs per connection. After a newer start takes a slot, the older link stays
+menu groups starts by connection and workload. The count includes only active watches. An execution with
+**Status unknown** stays available to inspect. Each connection follows up to three active SSIS executions
+and three Agent jobs. After a newer start takes a slot, the older link stays
 available for manual inspection. Choose the package name to open the exact execution or **Stop** to request
 that it stop. **Watching** and **Operations** both honor **Ask before Stop Operation** and share any
 pending stop request for that execution. Closing a view or choosing **Dismiss** leaves the execution running. Watches paused while

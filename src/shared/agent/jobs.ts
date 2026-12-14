@@ -256,17 +256,21 @@ export function stampText(stamp: number, today?: number): string {
 
 /** The status bar item's words for a watched job ("Index maintenance: running step 2 of 4"). */
 export function watchedText(name: string, phase: WatchedPhase, today?: number): string {
+  return `${name}: ${watchedStatusText(phase, today)}`
+}
+
+export function watchedStatusText(phase: WatchedPhase, today?: number): string {
   switch (phase.phase) {
-    case 'starting': return `${name}: Starting…`
-    case 'running': return `${name}: ${phase.retrying ? 'between retries' : 'running'}${phase.step ? ` step ${phase.step}${phase.steps ? ` of ${phase.steps}` : ''}` : ''}`
+    case 'starting': return 'Starting…'
+    case 'running': return `${phase.retrying ? 'between retries' : 'running'}${phase.step ? ` step ${phase.step}${phase.steps ? ` of ${phase.steps}` : ''}` : ''}`
     case 'ended': {
       const outcome = lastRunOutcomes.find(item => item.code === phase.outcome)?.label ?? 'Unknown'
-      return `${name}: ${outcome} (started ${stampText(phase.lastRun, today)}, server time)`
+      return `${outcome} (started ${stampText(phase.lastRun, today)}, server time)`
     }
-    case 'unknown': return phase.reason === 'agentStopped' ? `${name}: Agent stopped, job outcome unknown`
-      : phase.reason === 'xpsOff' ? `${name}: Agent XPs off, job progress unavailable`
-      : phase.reason === 'unreadable' ? `${name}: job progress unavailable`
-      : `${name}: job outcome unknown`
+    case 'unknown': return phase.reason === 'agentStopped' ? 'Agent stopped, job outcome unknown'
+      : phase.reason === 'xpsOff' ? 'Agent XPs off, job progress unavailable'
+      : phase.reason === 'unreadable' ? 'job progress unavailable'
+      : 'job outcome unknown'
   }
 }
 

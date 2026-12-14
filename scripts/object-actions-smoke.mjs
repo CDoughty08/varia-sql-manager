@@ -9,7 +9,7 @@ import {
   activeDocument, activeDocumentName, addObjectDialogSteps, attachFileNameShown, backendReady, closeDocumentButton, connectDialogWindow, documentBanner, documentCrumbs, documentFrame, documentState, documentSubtitle, documentTab, documentVerb, editorText, editorTextbox, openDocument, openDocuments, selectOpenDocument,
   errorBanner, explorerLabel, fieldHint, frameSection, gridCell, gridPart, inputShowsEnd, inspectorPanel, inspectorTab, inspectorTabLabels, localGrid, localGridFrame, objectDialogConnection, objectDialogMappedUsers, objectDialogPage, objectDialogProgress, objectDialogSessions, objectDialogSessionsToggle, objectDialogStepItems, objectDialogTabs, objectDialogWarningIcons, objectDialogWarnings, openMenus as openMenusOf, part,
   passwordField, propertyFact, propertyRow, queryDatabase, quickInput, quickInputActive, quickInputMessage, renameBox, scriptActions, scriptDrawer, scriptNotice, scriptText as drawerText, scriptToggle, sectionList as sectionListOf, statusSegment, submitConnect, toastMessage, toasts, toolbarButton, unsavedMark,
-  warningBanner as warningBannerOf, outputPane
+  warningBanner as warningBannerOf, outputPane, expectChoiceAlignment
 } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -2173,6 +2173,7 @@ try {
   await expect(startJobDialog().getByRole('radio')).toHaveCount(2)
   await expect(startJobDialog().getByRole('radio', { name: '1. Extract', exact: true })).toBeChecked()
   await startJobDialog().getByRole('radio', { name: '2. Load', exact: true }).check()
+  await expectChoiceAlignment(startJobDialog().getByRole('radio', { name: '2. Load', exact: true }))
   await page.screenshot({ path: resolve('artifacts', 'object-actions-start-job-dark.png') })
   await startJobDialog().getByRole('button', { name: 'Start', exact: true }).click()
   await expect(startJobDialog()).toHaveCount(0)

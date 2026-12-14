@@ -428,6 +428,10 @@ describe('Execute Package single-use launch', () => {
     expect(fixture.workspace.active).toBe('sql')
     expect(fixture.documents.active?.id).toBe(id)
     expect(service.get(id)?.unconfirmed?.executionId).toBe(42)
+    const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    expect(renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench, children: createElement(SsisExecutePackageView, { documentId: id })
+    }))).toContain(uncertain.value.error.message)
     service.prepareAnother(id, service.get(id)!.unconfirmed!.requestId)
     expect(fixture.notifications.getSnapshot().visible).not.toContainEqual(notice)
     fixture.dispose()
@@ -596,6 +600,12 @@ describe('Execute Package single-use launch', () => {
     api.executeSsis.mockResolvedValue({ ok: true, value: { steps: [], executionId: 42, elapsedMs: 1 } })
     service.updateDraft(original, { openLiveMonitor: false })
     await service.execute(original)
+    const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    const receipt = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench, children: createElement(SsisExecutePackageView, { documentId: original })
+    }))
+    expect(receipt).toContain('The package may have started.')
+    expect(receipt).not.toContain(service.get(original)!.executeError!.message)
     await fixture.files.close(original)
     const id = service.open(target)
     const record = {

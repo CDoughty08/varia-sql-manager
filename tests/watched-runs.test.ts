@@ -44,6 +44,27 @@ const button = (pattern: RegExp) => [...document.querySelectorAll('button')].fin
 const click = async (pattern: RegExp) => { await act(async () => { button(pattern).click() }) }
 
 describe('The shared Watching chooser', () => {
+  it('names the outcome in the chip and describes each run link with just its own status', async () => {
+    const { f, run, job, render } = setup()
+    run(21)
+    f.live.handles.at(-1)!.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [
+      { probe: ssisWatchedProbe, costMs: 1, effectiveIntervalMs: 1000, metrics: [0, 0, 0, 0, 0, 0] }
+    ] })
+    job(7)
+    f.live.handles.at(-1)!.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [
+      { probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 5000, metrics: [1, 1, 2, 20261115120000, null, null] }
+    ] })
+    await render()
+    await click(/^Watching 1 · SSIS: Load · Status unknown #21$/)
+    const description = (link: HTMLButtonElement) => document.getElementById(link.getAttribute('aria-describedby')!)?.textContent
+    expect(description(button(/^Open execution .*#21 on east/))).toBe('Status unknown')
+    expect(description(button(/^View job activity for Job 7 on east/))).toBe('running step 1 of 2')
+    expect(dialog().textContent).not.toContain('Watching 0')
+    expect(dialog().textContent).toContain('SQL Server Agent · Watching 1')
+    await click(/^Dismiss Job 7 on east/)
+    expect(dialog().querySelector('h2')?.textContent).toBe('Watched runs')
+  })
+
   it('groups both workloads by connection, exposes displaced watches and opens the exact SSIS run from Studio', async () => {
     const { f, run, job, render } = setup()
     for (let i = 1; i <= 4; i++) { run(i); job(i) }
@@ -96,6 +117,7 @@ describe('The shared Watching chooser', () => {
     await click(/^Stop .*#21 on east/)
     expect(f.api.executeSsis).not.toHaveBeenCalled()
     await click(/^Cancel$/)
+    expect(document.activeElement).toBe(button(/^Stop .*#21 on east/))
     expect(f.api.executeSsis).not.toHaveBeenCalled()
     await click(/^Stop .*#21 on east/)
     await click(/^Confirm stop .*#21 on east/)

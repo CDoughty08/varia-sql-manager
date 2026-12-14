@@ -1158,6 +1158,21 @@ export const objectDialogTabs = dialog => dialog.getByRole('tablist', { name: 'S
 export const objectDialogPage = dialog => dialog.locator(part.objectDialogPage)
 /** A masked password input by its label (New Login's Password and Confirm password): password inputs have no textbox role. */
 export const passwordField = (scope, label) => scope.locator('input[type="password"]').and(scope.getByLabel(label, { exact: true }))
+
+// Measure the caption itself. A full-width label can hide a missing gap or baseline-aligned native input.
+export async function expectChoiceAlignment(choice) {
+  const { gap, offset } = await choice.evaluate(input => {
+    const label = input.labels[0]
+    const range = input.ownerDocument.createRange()
+    range.selectNodeContents(label)
+    range.setStartAfter(input)
+    const text = range.getBoundingClientRect()
+    const box = input.getBoundingClientRect()
+    return { gap: text.left - box.right, offset: Math.abs(text.top + text.height / 2 - box.top - box.height / 2) }
+  })
+  expect(gap, 'space between the control and its caption').toBeGreaterThanOrEqual(4)
+  expect(offset, 'control and caption share a vertical center').toBeLessThanOrEqual(2)
+}
 /**
  * For layout checks: puts a Steps panel of `count` done steps, marked up as StepsPanel draws one, above the dialog's page
  * (no modal dialog has steps yet), and returns a function that removes it. Remove it before the dialog renders again.

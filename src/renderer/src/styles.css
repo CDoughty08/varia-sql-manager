@@ -2904,7 +2904,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-unit-label { flex: 0 0 84px; width: 84px; color: var(--varia-descriptionForeground); }
 .bq-source-path { font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); overflow-wrap: anywhere; }
 .dialog-heading h2 { font-weight: 600; font-size: var(--varia-size-lg); margin: 0 0 22px; }
-.checkbox-label input { width: 16px; height: 16px; margin: 0; accent-color: var(--varia-button-background); }
+.checkbox-label { display: inline-flex; align-items: center; gap: var(--varia-space-2); }
+.checkbox-label input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--varia-button-background); }
 .field-note { font-size: var(--varia-size-xs); line-height: 1.6; color: var(--varia-descriptionForeground); margin: 0; }
 .connect-error { font-size: var(--varia-size-sm); line-height: 1.6; color: var(--varia-inputValidation-errorForeground); background: var(--varia-inputValidation-errorBackground); padding: 10px; border-radius: var(--varia-radius-sm); overflow-wrap: anywhere; }
 /* A failed connect: the error with its fix and Copy details, then SQL Server's facts; next to Connect, at the form's end. */
@@ -5727,8 +5728,20 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-studio-link-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); margin-top: var(--varia-space-3); }
 
 /* Execute Package document tab */
+.ssis-exec-launch { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--varia-space-1) var(--varia-space-2); width: fit-content; margin: var(--varia-space-2); padding: var(--varia-space-2); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
+.ssis-exec-launch > [data-icon] { align-self: center; color: var(--varia-focusBorder); }
+.ssis-exec-launch > [data-icon="warning"], .ssis-exec-launch > [role="alert"] { color: var(--varia-warningForeground); }
+.ssis-exec-launch > [data-icon="pass"] { color: var(--varia-successForeground); }
+.ssis-exec-launch > [data-launch-status] { font-weight: 600; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
+/* While the inert title holds keyboard focus, frame the whole message instead of boxing in the words. */
+.ssis-exec-launch > [data-launch-status]:focus-visible { outline: none; }
+.ssis-exec-launch:has(> [data-launch-status]:focus-visible) { outline: 1px solid var(--varia-focusBorder); }
+.ssis-exec-launch > p { grid-column: 2; margin: 0; max-width: 76ch; user-select: text; }
+.ssis-exec-launch-detail { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-exec-launch-actions { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--varia-space-2); margin-top: var(--varia-space-2); }
+.ssis-exec-launch-actions > button { white-space: normal; overflow-wrap: anywhere; }
 .ssis-exec-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); overflow: hidden; }
-.ssis-exec-quickbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-3); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-sm); }
+.ssis-exec-quickbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-4); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-sm); }
 .ssis-exec-env { min-width: 200px; max-width: 340px; }
 .ssis-exec-tabs { align-self: flex-start; }
 .ssis-exec-tab-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
@@ -5777,6 +5790,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-env-step-status { color: var(--varia-descriptionForeground); }
 .ssis-env-step-msg { color: var(--varia-errorForeground); }
 .ssis-env-radios { display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.ssis-env-radios > .checkbox-label { min-height: var(--varia-row); overflow-wrap: anywhere; }
 .ssis-folder-actions { margin-top: var(--varia-space-3); }
 
 @media (forced-colors: active) {
@@ -6808,7 +6822,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-retention-table td[data-tone="warning"] { color: var(--varia-warningForeground); }
 .agent-retention-table td[data-tone="success"] { color: var(--varia-successForeground); }
 .agent-properties .ratio-bar { margin: 0; }
+.agent-start-job { padding-top: var(--varia-space-2); }
 .agent-start-steps { display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.agent-start-steps > .checkbox-label { min-height: var(--varia-row); overflow-wrap: anywhere; }
 
 @media (forced-colors: active) {
   .agent-operators-head[aria-pressed="true"], .agent-operators-cell[data-set], .agent-alert-method[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }

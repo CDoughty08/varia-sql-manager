@@ -70,10 +70,14 @@ const metricsPerSlot = 6
 
 export function watchedSsisText(entry: WatchedSsisEntry): string {
   const pkg = entry.package.replace(/\.dtsx$/i, '')
+  return `SSIS: ${pkg} · ${watchedSsisStatusText(entry)}`
+}
+
+export function watchedSsisStatusText(entry: WatchedSsisEntry): string {
   const state = entry.phase === 'unknown' ? 'Status unknown' : statusLabel(entry.status || 2)
   const progress = entry.tasksTotal > 0 && entry.phase === 'running' ? ` (${entry.tasksDone}/${entry.tasksTotal})` : ''
   const elapsed = entry.elapsedSec > 0 ? ` · ${durationText(entry.elapsedSec)}` : ''
-  return `SSIS: ${pkg} · ${state}${progress}${elapsed}`
+  return `${state}${progress}${elapsed}`
 }
 
 export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> implements Disposable {

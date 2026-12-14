@@ -630,7 +630,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   Each result stays in the original monitor independently of the live watch limit. The monitors distinguish requested,
   already running, failed, unconfirmed and unsent starts. Closing the monitor cancels the remainder. Replacing a
   connection skips that server’s remaining jobs while other servers continue. A request already sent to Agent may still run.
-- **Status bar.** Open **Watching** for jobs and SSIS executions grouped by connection. Choose a job name to
+- **Status bar.** Open **Watching** for jobs and SSIS executions grouped by connection. The count shows
+  active watches. Completed jobs can still appear with their outcome below the job name. Choose a job name to
   open **Current run** in Job Activity Monitor. **Stop** is available only when a fresh sample shows the same
   job still running with the same start time. Agent stops the current job. **Dismiss** removes the watch and
   leaves the job running. It does not acknowledge an unresolved start.
