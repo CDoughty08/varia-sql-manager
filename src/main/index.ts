@@ -256,6 +256,7 @@ let closeApproved = false
 const closeBlockedMethods = new Set([
   'connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute',
   'ssis.execute', 'activity.kill', 'bigquery.account', 'bigquery.projects',
+  'bigquery.copyToTable', 'bigquery.windowedProfile',
   'query.execute', 'query.executeMulti', 'query.attach', 'results.remoteQuery'
 ])
 function assertOpenForMethod(method: string): void {

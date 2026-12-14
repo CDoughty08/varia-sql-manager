@@ -88,8 +88,16 @@ internal static class BigQueryWindowedProfileSql
             if (SupportsStats(field))
             {
                 sb.Append(", APPROX_COUNT_DISTINCT(").Append(quoted).Append(") AS d_").Append(i);
-                sb.Append(", CAST(MIN(").Append(quoted).Append(") AS STRING) AS lo_").Append(i);
-                sb.Append(", CAST(MAX(").Append(quoted).Append(") AS STRING) AS hi_").Append(i);
+                if (field.Kind == BigQueryKind.Bytes)
+                {
+                    sb.Append(", TO_HEX(MIN(").Append(quoted).Append(")) AS lo_").Append(i);
+                    sb.Append(", TO_HEX(MAX(").Append(quoted).Append(")) AS hi_").Append(i);
+                }
+                else
+                {
+                    sb.Append(", CAST(MIN(").Append(quoted).Append(") AS STRING) AS lo_").Append(i);
+                    sb.Append(", CAST(MAX(").Append(quoted).Append(") AS STRING) AS hi_").Append(i);
+                }
             }
             else
             {
@@ -113,7 +121,9 @@ internal sealed partial class BigQueryService
         IReadOnlyList<BigQueryField> fields,
         long knownTotalRows,
         BigQueryWindowedProfileArgs args,
-        CancellationToken token)
+        CancellationToken token,
+        long? queryMaxBytesBilled = null,
+        bool prices = true)
     {
         if (args.ConnectionId is not { Length: 36 } || !Guid.TryParseExact(args.ConnectionId, "D", out _))
             throw new RequestException("INVALID_PARAMS", "Invalid connection id.");
@@ -179,10 +189,12 @@ internal sealed partial class BigQueryService
         }
 
         var billingProject = connection.Options.Project;
+        var cap = connection.Options.MaximumBytesBilled ?? queryMaxBytesBilled;
         var jobId = NewJobId();
+        var jobLocationInit = location ?? connection.Location;
         var job = new Job
         {
-            JobReference = new JobReference { ProjectId = billingProject, JobId = jobId, Location = location ?? connection.Location },
+            JobReference = new JobReference { ProjectId = billingProject, JobId = jobId, Location = jobLocationInit },
             Configuration = new JobConfiguration
             {
                 Labels = new Dictionary<string, string>(Labels),
@@ -190,15 +202,20 @@ internal sealed partial class BigQueryService
                 {
                     Query = sql,
                     UseLegacySql = false,
-                    MaximumBytesBilled = connection.Options.MaximumBytesBilled
+                    MaximumBytesBilled = cap
                 }
             }
         };
 
+        string? activeLocation = jobLocationInit;
+        var insertedOk = false;
+        using var cancelReg = token.Register(() => CancelJob(connection, billingProject, jobId, Volatile.Read(ref activeLocation), maybeUnborn: !Volatile.Read(ref insertedOk)));
         try
         {
             var inserted = await InsertJobAsync(connection, job, dataset: null, token);
-            var jobLocation = inserted.JobReference?.Location ?? location ?? connection.Location;
+            var jobLocation = inserted.JobReference?.Location ?? jobLocationInit;
+            Volatile.Write(ref activeLocation, jobLocation);
+            Volatile.Write(ref insertedOk, true);
             if (BigQueryJobException.Of(inserted) is { } failedAtInsert) throw failedAtInsert;
 
             BigQueryPage? page = null;
@@ -234,9 +251,13 @@ internal sealed partial class BigQueryService
                 page?.Dispose();
             }
         }
+        catch (BigQueryJobException jobEx)
+        {
+            throw BigQueryErrors.Job(jobEx.Result, jobEx.Errors, billingProject, cap, prices);
+        }
         catch (Exception error) when (error is not RequestException)
         {
-            throw BigQueryErrors.Map(error, billingProject, token: token);
+            throw BigQueryErrors.Map(error, billingProject, cap: cap, token: token, prices: prices);
         }
     }
 

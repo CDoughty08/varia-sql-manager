@@ -586,6 +586,8 @@ internal sealed partial class SqlService
     {
         BigQueryService.CheckCopyArgs(args);
         var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        if (connection.Options.ReadOnly == true)
+            throw new RequestException("READ_ONLY_VIOLATION", "This BigQuery connection is in Read-Only mode. Disable Read-Only to copy query results to a table.");
         TableReference? sourceTable = null;
         string? sourceLocation = args.Location;
         if (args.ResultId is { } copyResultId)
@@ -611,6 +613,15 @@ internal sealed partial class SqlService
             throw new RequestException("INVALID_PARAMS", "Push-down column profiling is only available for windowed BigQuery results.");
         if (window.Connection != connection)
             throw new RequestException("INVALID_PARAMS", "The result is not this connection's.");
-        return bigQuery.WindowedProfileAsync(connection, window.Table, window.Location, window.Plan.Fields, window.TotalRows, args, token);
+        return bigQuery.WindowedProfileAsync(
+            connection,
+            window.Table,
+            window.Location,
+            window.Plan.Fields,
+            window.TotalRows,
+            args,
+            token,
+            queryMaxBytesBilled: window.Args.MaximumBytesBilled,
+            prices: window.Args.Prices != false);
     }
 }

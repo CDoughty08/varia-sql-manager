@@ -9,13 +9,16 @@ import {
 import { bigQueryCopyToTableParamsSchema } from '../src/shared/bigquery/copy'
 import { bigQueryWindowedProfileParamsSchema, isBigQueryComplexStatsType } from '../src/shared/bigquery/windowed-profile'
 import {
-  buildTimeTravelCloneSql, buildTimeTravelQuerySql, validateTimeTravelTimestamp
+  buildTimeTravelCloneSql, buildTimeTravelQuerySql, validateCloneDestination, validateTimeTravelTimestamp
 } from '../src/shared/bigquery/time-travel'
 import { buildTimelineRing, layoutBigQueryPlan } from '../src/renderer/src/bigquery/BigQueryPlanLayout'
 import BigQueryPlanViewer from '../src/renderer/src/bigquery/BigQueryPlanViewer'
 import { SaveToTableDialogContent, isProductionEnvironment } from '../src/renderer/src/bigquery/SaveToTableDialog'
 import { TimeTravelDialogContent } from '../src/renderer/src/bigquery/TimeTravelDialog'
 import WindowedProfileView from '../src/renderer/src/bigquery/WindowedProfileView'
+import { outputContribution } from '../src/renderer/src/contributions/output'
+import { explorerContribution } from '../src/renderer/src/contributions/explorer'
+import { CommandService } from '../src/renderer/src/core/commands'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 
@@ -392,5 +395,234 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     expect(bigQueryWindowedProfile).toHaveBeenCalledWith(expect.objectContaining({ dryRun: false }))
     expect(host.textContent).toContain('order_id')
     expect(host.textContent).toContain('Complex type (JSON): null count only')
+  })
+
+  it('covers Round 1 regressions: dedup layout, consistent phase shares, strict time-travel, destructive dialog, stale profile races, and read-only/diff guards', async () => {
+    // L-2: layoutBigQueryPlan deduplicates duplicate stage IDs and duplicate inputStages
+    const dupLayout = layoutBigQueryPlan([
+      sampleStages[0],
+      { ...sampleStages[0], name: 'Duplicate S00' },
+      { ...sampleStages[1], inputStages: ['0', '0', '1'] }
+    ])
+    expect(dupLayout.nodes).toHaveLength(2)
+    expect(dupLayout.nodes[0].stage.name).toBe('S00: Input')
+    expect(dupLayout.edges).toHaveLength(1)
+
+    // M-3: stagePhaseShares uses a single consistent unit (never mixing ratios with ms) and ignores NaN
+    const mixedShares = stagePhaseShares({
+      id: '9', name: 'Mixed', inputStages: [], steps: [],
+      waitRatioAvg: 0.25, readMsAvg: 5000, computeRatioAvg: 0.75, writeRatioAvg: Number.NaN
+    })
+    expect(mixedShares.hasData).toBe(true)
+    expect(mixedShares.wait).toBeCloseTo(0.25, 5)
+    expect(mixedShares.read).toBe(0)
+    expect(mixedShares.compute).toBeCloseTo(0.75, 5)
+    expect(mixedShares.write).toBe(0)
+
+    // L-3: RANGE, RANGE<...>, and INTERVAL are complex non-profileable stats types
+    expect(isBigQueryComplexStatsType('RANGE')).toBe(true)
+    expect(isBigQueryComplexStatsType('RANGE<DATE>')).toBe(true)
+    expect(isBigQueryComplexStatsType('INTERVAL')).toBe(true)
+
+    // M-4: strict UTC timestamp parsing, self-clone rejection, and strict SQL builder guards
+    const now = Date.UTC(2026, 11, 14, 12, 0, 0)
+    expect(validateTimeTravelTimestamp('2026-12-14 11:00:00 UTC', now, 168).valid).toBe(true)
+    expect(validateTimeTravelTimestamp('2026-12-14T13:00:00+02:00', now, 168).valid).toBe(true)
+    expect(validateTimeTravelTimestamp('Dec 14 2026 11:00', now, 168).valid).toBe(false)
+    expect(validateTimeTravelTimestamp('2026-02-31 11:00:00', now, 168).valid).toBe(false)
+    expect(validateTimeTravelTimestamp("2026-12-14 11:00:00'\n--", now, 168).valid).toBe(false)
+    expect(validateCloneDestination(
+      { project: 'varia-alpha', dataset: 'sales', table: 'orders' },
+      { project: 'varia-alpha', dataset: 'sales', table: 'orders' }
+    )).toContain('different')
+    expect(() => buildTimeTravelQuerySql(
+      { project: 'varia-alpha', dataset: 'sales', table: 'orders' },
+      "2026-12-14T11:00:00.000Z'; DROP TABLE x;--"
+    )).toThrow(RangeError)
+    expect(() => buildTimeTravelCloneSql(
+      { project: 'varia-alpha', dataset: 'sales', table: 'orders' },
+      { project: 'varia-alpha', dataset: 'sales', table: 'orders_copy' },
+      '2026-12-14T11:00:00.000Z\n--'
+    )).toThrow(RangeError)
+
+    // M-5 & L-4: SaveToTableDialog destructive styling, Enter-key block on WRITE_TRUNCATE, disabled fields while submitting,
+    // no onClose after unmount, and datasets datalist only for defaultProject
+    let resolveCopy!: (v: unknown) => void
+    const pendingCopy = new Promise(resolve => { resolveCopy = resolve })
+    const bigQueryCopyToTable = vi.fn(() => pendingCopy as never)
+    const onClose = vi.fn()
+    const mountedSave = await mount(createElement(SaveToTableDialogContent, {
+      request: {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        defaultProject: 'varia-alpha',
+        defaultDataset: 'analytics',
+        sourceLabel: 'Q1 — Result 1',
+        jobId: 'job_1',
+        location: 'US'
+      },
+      onClose,
+      api: {
+        bigQueryCopyToTable,
+        databases: async () => ({
+          ok: true as const,
+          value: [
+            { name: 'analytics', isSystem: false, isSnapshot: false },
+            { name: 'mart', isSystem: false, isSnapshot: false }
+          ]
+        })
+      }
+    }))
+    await flush()
+    const saveDialog = document.body.querySelector('.bq-save-table-dialog')!
+    const projInput = saveDialog.querySelector<HTMLInputElement>('input[maxlength="128"]')!
+    const dsInput = saveDialog.querySelector<HTMLInputElement>('input[placeholder="analytics"]')!
+    const tblInput = saveDialog.querySelector<HTMLInputElement>('input[placeholder="saved_results_2026"]')!
+    const modeSelect = saveDialog.querySelector<HTMLSelectElement>('select')!
+    expect(dsInput.getAttribute('list')).toBeTruthy()
+    await act(async () => { setInputValue(projInput, 'other-project') })
+    expect(dsInput.getAttribute('list')).toBeNull()
+    await act(async () => { setInputValue(projInput, 'varia-alpha') })
+    expect(dsInput.getAttribute('list')).toBeTruthy()
+    await act(async () => {
+      setInputValue(tblInput, 't_out')
+      setInputValue(modeSelect, 'WRITE_TRUNCATE')
+    })
+    const overwriteBtn = [...saveDialog.querySelectorAll('button')].find(b => b.textContent === 'Overwrite Table') as HTMLButtonElement
+    expect(overwriteBtn.className).toContain('danger')
+    const confirmBox = saveDialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    await act(async () => { confirmBox.click() })
+    // Enter on input must NOT submit WRITE_TRUNCATE
+    await act(async () => { tblInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect(bigQueryCopyToTable).not.toHaveBeenCalled()
+    // Clicking the destructive button submits and disables all fields while submitting
+    await act(async () => { overwriteBtn.click() })
+    expect(bigQueryCopyToTable).toHaveBeenCalledTimes(1)
+    expect(projInput.disabled).toBe(true)
+    expect(dsInput.disabled).toBe(true)
+    expect(tblInput.disabled).toBe(true)
+    expect(modeSelect.disabled).toBe(true)
+    // Unmounting before resolve prevents stale onClose
+    cleanups.pop()!()
+    resolveCopy({ ok: true, value: { jobId: 'c1', destination: { project: 'varia-alpha', dataset: 'analytics', table: 't_out' }, writeDisposition: 'WRITE_TRUNCATE', elapsedMs: 10 } })
+    await flush()
+    expect(onClose).not.toHaveBeenCalled()
+    void mountedSave
+
+    // H-3: WindowedProfileView drops stale runProfile response when columns change mid-flight
+    let resolveRun!: (v: unknown) => void
+    let callIdx = 0
+    const raceApi = vi.fn((params: { dryRun: boolean; columns?: number[] }) => {
+      callIdx++
+      if (!params.dryRun) return new Promise(resolve => { resolveRun = resolve }) as never
+      return Promise.resolve({
+        ok: true as const,
+        value: {
+          dryRun: true,
+          bytesProcessed: (params.columns?.length ?? 1) * 1024,
+          totalRows: 100,
+          profiledColumns: params.columns?.length ?? 1,
+          skippedColumns: 0,
+          skippedStatsColumns: []
+        }
+      })
+    })
+    const raceHost = document.createElement('div')
+    document.body.appendChild(raceHost)
+    const raceRoot = createRoot(raceHost)
+    cleanups.push(() => { act(() => { raceRoot.unmount() }); raceHost.remove() })
+    const renderProfile = (cols: number[]) => createElement(WindowedProfileView, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      resultId: 1, generation: 1, columns: cols, prices: false, onPickColumn: vi.fn(), api: { bigQueryWindowedProfile: raceApi }
+    })
+    await act(async () => { raceRoot.render(renderProfile([0])) })
+    await flush()
+    const runProfileBtn = [...raceHost.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    await act(async () => { runProfileBtn.click() })
+    // Switch columns while runProfile is still in flight
+    await act(async () => { raceRoot.render(renderProfile([0, 1])) })
+    await flush()
+    // Now resolve the stale runProfile from [0]; it MUST be ignored
+    resolveRun({
+      ok: true,
+      value: {
+        dryRun: false, bytesProcessed: 1024, totalRows: 100, profiledColumns: 1, skippedColumns: 0, skippedStatsColumns: [],
+        columns: [{ column: 0, name: 'stale_col', type: 'INT64', nullCount: 0, nonNullCount: 100 }]
+      }
+    })
+    await flush()
+    expect(raceHost.textContent).not.toContain('stale_col')
+    expect(callIdx).toBeGreaterThanOrEqual(3)
+
+    // C-1 & M-2: outputContribution blocks bigquery.saveResultsToTable for readOnlyLock, connection.readOnly, non-completed, and diff entries
+    const makeOutputCommands = (opts: { readOnlyLock?: boolean; connReadOnly?: boolean; status?: string; kind?: string }) => {
+      const cmds = new CommandService()
+      const openSpy = vi.fn()
+      const entry = {
+        key: 'e1', ordinal: 1,
+        descriptor: { resultId: 1, generation: 1, kind: opts.kind ?? 'query', columns: [] },
+        handle: { getSnapshot: () => ({ residence: 'remote' }) }
+      }
+      const doc = { id: 't1', kind: 'sql', name: 'Q1.sql', connectionId: 'c1', database: 'sales', readOnlyLock: opts.readOnlyLock ?? false }
+      const tab = { queryId: 'q1', status: opts.status ?? 'completed', sets: [entry], summary: { job: { jobId: 'j1', location: 'US' } } }
+      outputContribution({
+        commands: cmds,
+        documents: { get: (id: string) => id === 't1' ? doc : undefined, getSnapshot: () => ({ activeId: 't1' }) } as never,
+        connections: {
+          isLiveBigQuery: () => true,
+          get: () => ({ id: 'c1', server: 'proj', options: { provider: 'bigquery', project: 'proj', readOnly: opts.connReadOnly ?? false } })
+        } as never,
+        results: { getSnapshot: () => ({ t1: tab }), focusedEntry: () => entry, context: { getSnapshot: () => ({}) } } as never,
+        output: {} as never, queries: {} as never, settings: { get: () => ({}) } as never,
+        resultsSearch: {} as never, menuTargets: {} as never,
+        bigQuerySaveTable: { open: openSpy } as never
+      } as never, { writeClipboardText: vi.fn() } as never)
+      return { cmds, openSpy }
+    }
+    const roLock = makeOutputCommands({ readOnlyLock: true })
+    expect(roLock.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+    await roLock.cmds.execute('bigquery.saveResultsToTable', undefined, 'toolbar')
+    expect(roLock.openSpy).not.toHaveBeenCalled()
+
+    const roConn = makeOutputCommands({ connReadOnly: true })
+    expect(roConn.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+
+    const failedTab = makeOutputCommands({ status: 'error' })
+    expect(failedTab.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+
+    const diffEntry = makeOutputCommands({ kind: 'diff' })
+    expect(diffEntry.cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+
+    const allowedTab = makeOutputCommands({})
+    expect(allowedTab.cmds.canRun('bigquery.saveResultsToTable')).toBe(true)
+
+    // L-5: explorerContribution enables BigQuery time-travel commands without requiring `queries`
+    const expCmds = new CommandService()
+    const openTt = vi.fn()
+    const tableNode = {
+      id: 'n1', connectionId: 'c1', kind: 'table', lost: false, provider: 'bigquery' as const,
+      ref: { type: 'object', object: { kind: 'bqTable', project: 'proj', dataset: 'sales', name: 'orders' } }
+    }
+    explorerContribution({
+      commands: expCmds,
+      documents: {} as never,
+      connections: { isLive: () => true, get: () => ({ id: 'c1' }) } as never,
+      explorer: { getSnapshot: () => ({ selected: 'n1' }), menuNode: () => tableNode } as never,
+      windows: {} as never,
+      bigQueryTimeTravel: { open: openTt }
+    } as never, { writeClipboardText: vi.fn() })
+    const explorerArgs = {
+      target: { kind: 'explorer' as const, node: tableNode as never },
+      state: {
+        backendReady: true,
+        documentBusy: false,
+        explorerSelectionKind: 'bqTable' as const,
+        explorerSelectionProvider: 'bigquery' as const,
+        activeWorkspace: 'sql' as const
+      }
+    }
+    expect(expCmds.canRun('explorer.bigQueryTimeTravelQuery', explorerArgs)).toBe(true)
+    expect(expCmds.canRun('explorer.bigQueryTimeTravelClone', explorerArgs)).toBe(true)
+    await expCmds.execute('explorer.bigQueryTimeTravelClone', explorerArgs, 'menu')
+    expect(openTt).toHaveBeenCalledWith({ connectionId: 'c1', project: 'proj', dataset: 'sales', table: 'orders', initialMode: 'clone' })
   })
 })

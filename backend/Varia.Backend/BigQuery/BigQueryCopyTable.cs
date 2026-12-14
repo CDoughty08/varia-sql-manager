@@ -63,6 +63,8 @@ internal sealed partial class BigQueryService
         CancellationToken token)
     {
         CheckCopyArgs(args);
+        if (connection.Options.ReadOnly == true)
+            throw new RequestException("READ_ONLY_VIOLATION", "This BigQuery connection is in Read-Only mode. Disable Read-Only to copy query results to a table.");
         using var lease = connection.Lease() ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         var watch = Stopwatch.StartNew();
         var billingProject = connection.Options.Project;
@@ -83,7 +85,12 @@ internal sealed partial class BigQueryService
                 throw BigQueryErrors.Map(error, billingProject, "bigquery.jobs.get", token: token);
             }
 
-            if (string.Equals(sourceJob.Statistics?.Query?.StatementType, "SCRIPT", StringComparison.Ordinal))
+            if (!string.Equals(sourceJob.Status?.State, "DONE", StringComparison.Ordinal))
+                throw new RequestException("INVALID_PARAMS", "Only completed BigQuery jobs can be copied to a table.");
+            if (sourceJob.Status?.ErrorResult is not null)
+                throw new RequestException("INVALID_PARAMS", "Failed or cancelled BigQuery jobs cannot be copied to a table.");
+            if (sourceJob.Statistics?.NumChildJobs is > 0
+                || string.Equals(sourceJob.Statistics?.Query?.StatementType, "SCRIPT", StringComparison.Ordinal))
                 throw new RequestException("INVALID_PARAMS", "Multi-statement SCRIPT jobs do not have a single destination table. Select an individual query result set instead.");
 
             sourceTable = sourceJob.Configuration?.Query?.DestinationTable;
@@ -169,20 +176,25 @@ internal sealed partial class BigQueryService
         };
 
         Job settled;
+        string? activeLocation = copyLocation;
+        var insertedOk = false;
+        using var cancelReg = token.Register(() => CancelJob(connection, billingProject, copyJobId, Volatile.Read(ref activeLocation), maybeUnborn: !Volatile.Read(ref insertedOk)));
         try
         {
             settled = await InsertJobAsync(connection, copyJob, dataset: null, token);
+            Volatile.Write(ref activeLocation, settled.JobReference?.Location ?? copyLocation);
+            Volatile.Write(ref insertedOk, true);
             for (var poll = 0; !string.Equals(settled.Status?.State, "DONE", StringComparison.Ordinal) && poll < CopyMaxPolls; poll++)
             {
                 await Task.Delay(CopyPollDelay, token);
-                settled = await GetJobAsync(connection, billingProject, copyJobId, copyLocation, token);
+                settled = await GetJobAsync(connection, billingProject, copyJobId, Volatile.Read(ref activeLocation), token);
             }
             if (!string.Equals(settled.Status?.State, "DONE", StringComparison.Ordinal))
                 throw new RequestException("TIMEOUT", "The BigQuery copy job did not finish before the deadline. Check Job History for its status.");
             if (BigQueryJobException.Of(settled) is { } failed)
                 throw failed;
         }
-        catch (Exception error) when (error is not RequestException)
+        catch (Exception error) when (error is not RequestException && !(error is OperationCanceledException && token.IsCancellationRequested))
         {
             throw MapCopyError(error, args.Destination, billingProject, token);
         }
@@ -204,9 +216,13 @@ internal sealed partial class BigQueryService
     {
         if (error is BigQueryJobException jobEx)
         {
+            var jobMapped = BigQueryErrors.Job(jobEx.Result, jobEx.Errors, billingProject, cap: null, prices: true);
+            if (BigQueryErrors.IsPerimeter(jobMapped)) return jobMapped;
+
             var reason = jobEx.Result.Reason ?? "";
             var rawMsg = BigQueryErrors.Sanitize(jobEx.Result.Message);
-            if (string.Equals(reason, "accessDenied", StringComparison.OrdinalIgnoreCase)
+            if (jobMapped.Code == "PERMISSION_DENIED"
+                || string.Equals(reason, "accessDenied", StringComparison.OrdinalIgnoreCase)
                 || rawMsg.Contains("bigquery.tables.create", StringComparison.OrdinalIgnoreCase)
                 || rawMsg.Contains("bigquery.tables.updateData", StringComparison.OrdinalIgnoreCase))
             {
@@ -224,7 +240,7 @@ internal sealed partial class BigQueryService
                 return new RequestException("REMOTE_EXPIRED",
                     $"The source query result table or destination dataset was not found: {rawMsg}");
             }
-            return new RequestException("SQL_ERROR", string.IsNullOrWhiteSpace(rawMsg) ? "The BigQuery copy job failed." : rawMsg);
+            return jobMapped;
         }
         var mapped = BigQueryErrors.Map(error, billingProject, "bigquery.tables.create / bigquery.tables.updateData", token: token);
         if (mapped is RequestException req) return req;

@@ -230,36 +230,41 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   const api = apiOverride ?? (typeof window !== 'undefined' ? window.varia : undefined)
   const themeService = workbench?.theme
 
-  const [activeJob, setActiveJob] = useState<{ readonly jobId: string; readonly location?: string }>({ jobId, location })
-  const [parentScriptPlan, setParentScriptPlan] = useState<BigQueryJobPlan | undefined>(undefined)
+  const rootKey = `${jobId}|${location ?? ''}`
+  const [selectedChild, setSelectedChild] = useState<{ readonly rootKey: string; readonly jobId: string; readonly location?: string } | undefined>(undefined)
+  const [parentScript, setParentScript] = useState<{ readonly rootKey: string; readonly plan: BigQueryJobPlan } | undefined>(undefined)
   const [plan, setPlan] = useState<BigQueryJobPlan | undefined>(initialPlan)
   const [loading, setLoading] = useState(!initialPlan)
   const [error, setError] = useState<string | undefined>(undefined)
   const [reloadSeq, setReloadSeq] = useState(0)
   const [selectedStageId, setSelectedStageId] = useState<string>(() => initialPlan?.stages[0]?.id ?? '')
   const [webglFailed, setWebglFailed] = useState(false)
+  const requestTokenRef = useRef(0)
 
-  // Reset active job when root jobId prop changes.
+  const activeJob = selectedChild && selectedChild.rootKey === rootKey
+    ? { jobId: selectedChild.jobId, location: selectedChild.location }
+    : { jobId, location }
+  const parentScriptPlan = parentScript?.rootKey === rootKey ? parentScript.plan : undefined
+
+  // Fetch on-demand query plan via bigquery.jobs.plan with a monotone request token.
   useEffect(() => {
-    setActiveJob({ jobId, location })
-    setParentScriptPlan(undefined)
-    if (initialPlan) {
+    const token = ++requestTokenRef.current
+    if (initialPlan && activeJob.jobId === jobId && reloadSeq === 0) {
       setPlan(initialPlan)
       setLoading(false)
       setError(undefined)
-      setSelectedStageId(initialPlan.stages[0]?.id ?? '')
+      setSelectedStageId(current => initialPlan.stages.some(s => s.id === current) ? current : (initialPlan.stages[0]?.id ?? ''))
+      if (initialPlan.childJobs && initialPlan.childJobs.length > 0) {
+        setParentScript({ rootKey, plan: initialPlan })
+      }
+      return
     }
-  }, [jobId, location, initialPlan])
-
-  // Fetch on-demand query plan via bigquery.jobs.plan.
-  useEffect(() => {
-    if (initialPlan && activeJob.jobId === jobId && reloadSeq === 0) return
     if (!connectionId || !api?.bigQueryJobPlan) {
+      setPlan(undefined)
       setLoading(false)
       setError('Connect to BigQuery to load this job\'s execution plan.')
       return
     }
-    let cancelled = false
     setLoading(true)
     setError(undefined)
     void api.bigQueryJobPlan({
@@ -268,7 +273,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       ...activeJob.location ? { location: activeJob.location } : {},
       ...allUsers ? { allUsers: true } : {}
     }).then(res => {
-      if (cancelled) return
+      if (token !== requestTokenRef.current) return
       setLoading(false)
       if (!res.ok) {
         setError(res.error)
@@ -276,16 +281,16 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       }
       setPlan(res.value)
       if (activeJob.jobId === jobId && res.value.childJobs && res.value.childJobs.length > 0) {
-        setParentScriptPlan(res.value)
+        setParentScript({ rootKey, plan: res.value })
       }
       setSelectedStageId(current => res.value.stages.some(s => s.id === current) ? current : (res.value.stages[0]?.id ?? ''))
     }, (err: unknown) => {
-      if (cancelled) return
+      if (token !== requestTokenRef.current) return
       setLoading(false)
       setError(err instanceof Error ? err.message : 'Failed to load BigQuery query plan.')
     })
-    return () => { cancelled = true }
-  }, [api, connectionId, activeJob.jobId, activeJob.location, allUsers, initialPlan, jobId, reloadSeq])
+    return () => { requestTokenRef.current++ }
+  }, [api, connectionId, activeJob.jobId, activeJob.location, allUsers, initialPlan, jobId, rootKey, reloadSeq])
 
   const [canvasColors, setCanvasColors] = useState<BigQueryPlanCanvasColors>(() =>
     themeService?.getSnapshot ? bigQueryPlanCanvasColors(themeService.getSnapshot().active.colors) : fallbackColors
@@ -315,9 +320,11 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   colorsRef.current = canvasColors
   selectedRef.current = selectedStageId
 
+  const showCanvas = !loading && !error && !webglFailed && stages.length > 0
+
   useEffect(() => {
     const root = canvasHostRef.current
-    if (!root || webglFailed || stages.length === 0) return
+    if (!showCanvas || !root) return
     const canvas = new BigQueryPlanCanvas({
       root,
       layout: layoutRef.current,
@@ -332,7 +339,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       canvas.dispose()
       if (canvasRef.current === canvas) canvasRef.current = null
     }
-  }, [webglFailed, stages.length === 0, zoomStore])
+  }, [showCanvas, zoomStore])
 
   useEffect(() => {
     canvasRef.current?.setLayout(layout, selectedRef.current)
@@ -371,10 +378,10 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
           onChange={event => {
             const nextId = event.target.value
             if (nextId === jobId) {
-              setActiveJob({ jobId, location })
+              setSelectedChild(undefined)
             } else {
               const found = childJobs.find(c => c.jobId === nextId)
-              if (found) setActiveJob({ jobId: found.jobId, location: found.location ?? location })
+              if (found) setSelectedChild({ rootKey, jobId: found.jobId, location: found.location ?? location })
             }
           }}>
           <option value={jobId}>Script overview ({childJobs.length} statements)</option>
@@ -414,7 +421,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
           <ol className="bq-plan-child-list">
             {childJobs.map((child, idx) => (
               <li key={child.jobId}>
-                <button type="button" className="bq-plan-child-btn" onClick={() => setActiveJob({ jobId: child.jobId, location: child.location ?? location })}>
+                <button type="button" className="bq-plan-child-btn" onClick={() => setSelectedChild({ rootKey, jobId: child.jobId, location: child.location ?? location })}>
                   <span className="bq-plan-child-num">{idx + 1}</span>
                   <span className="bq-plan-child-stmt">{child.statement ?? 'STATEMENT'}</span>
                   <span className="bq-plan-child-sql">{child.sql ?? child.jobId}</span>

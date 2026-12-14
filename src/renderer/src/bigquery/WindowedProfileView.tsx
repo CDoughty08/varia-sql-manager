@@ -2,7 +2,7 @@
 // Step 1 runs a free dryRun estimate (`bigquery.windowedProfile`, dryRun: true) showing bytes processed, estimated cost,
 // the 32-column cap, and any complex columns (ARRAY/STRUCT/JSON/GEOGRAPHY) restricted to NULL counts.
 // Step 2 executes the push-down aggregate query only after explicit user confirmation ("Run Push-Down Profile").
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { VariaApi } from '../../../shared/contracts'
 import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
 import {
@@ -45,18 +45,28 @@ export default function WindowedProfileView({
   const [result, setResult] = useState<BigQueryWindowedProfileResult | undefined>(initialResult)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const requestSeqRef = useRef(0)
 
   // Step 1: Free dryRun estimate on mount / when result or column selection changes.
   useEffect(() => {
-    if (initialEstimate || initialResult) return
+    const seq = ++requestSeqRef.current
+    if (initialEstimate || initialResult) {
+      setEstimate(initialEstimate)
+      setResult(initialResult)
+      setEstimating(false)
+      setRunning(false)
+      setError(undefined)
+      return
+    }
+    setEstimate(undefined)
+    setResult(undefined)
+    setRunning(false)
+    setError(undefined)
     if (!connectionId || !api?.bigQueryWindowedProfile || cappedColumns.length === 0) {
       setEstimating(false)
       return
     }
-    let cancelled = false
     setEstimating(true)
-    setError(undefined)
-    setResult(undefined)
     void api.bigQueryWindowedProfile({
       connectionId,
       resultId,
@@ -64,7 +74,7 @@ export default function WindowedProfileView({
       columns: cappedColumns,
       dryRun: true
     }).then(res => {
-      if (cancelled) return
+      if (seq !== requestSeqRef.current) return
       setEstimating(false)
       if (!res.ok) {
         setError(res.error)
@@ -72,16 +82,17 @@ export default function WindowedProfileView({
       }
       setEstimate(res.value)
     }, (err: unknown) => {
-      if (cancelled) return
+      if (seq !== requestSeqRef.current) return
       setEstimating(false)
       setError(err instanceof Error ? err.message : 'Failed to estimate push-down profile cost.')
     })
-    return () => { cancelled = true }
+    return () => { requestSeqRef.current++ }
   }, [api, connectionId, resultId, generation, cappedKey, initialEstimate, initialResult])
 
   // Step 2: Explicit opt-in execution.
   const runProfile = useCallback(async () => {
     if (!connectionId || !api?.bigQueryWindowedProfile || cappedColumns.length === 0 || running) return
+    const seq = ++requestSeqRef.current
     setRunning(true)
     setError(undefined)
     try {
@@ -92,6 +103,7 @@ export default function WindowedProfileView({
         columns: cappedColumns,
         dryRun: false
       })
+      if (seq !== requestSeqRef.current) return
       if (!res.ok) {
         setError(res.error)
         setRunning(false)
@@ -100,6 +112,7 @@ export default function WindowedProfileView({
       setResult(res.value)
       setRunning(false)
     } catch (err) {
+      if (seq !== requestSeqRef.current) return
       setError(err instanceof Error ? err.message : 'Push-down profile failed.')
       setRunning(false)
     }

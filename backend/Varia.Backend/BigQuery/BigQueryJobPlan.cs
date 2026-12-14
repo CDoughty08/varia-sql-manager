@@ -144,13 +144,14 @@ internal static class BigQueryJobPlanParser
         var cacheHit = Bool(query, "cacheHit");
 
         var stages = new List<BigQueryPlanStage>();
+        var seenStageIds = new HashSet<string>(StringComparer.Ordinal);
         var stagesTruncated = false;
         if (query is { } q && q.TryGetProperty("queryPlan", out var planEl) && planEl.ValueKind == JsonValueKind.Array)
         {
             foreach (var stageEl in planEl.EnumerateArray())
             {
                 if (stages.Count >= BigQueryJobPlanLimits.MaxStages) { stagesTruncated = true; break; }
-                if (ParseStage(stageEl) is { } stage) stages.Add(stage);
+                if (ParseStage(stageEl) is { } stage && seenStageIds.Add(stage.Id)) stages.Add(stage);
             }
         }
 
@@ -192,6 +193,7 @@ internal static class BigQueryJobPlanParser
         var status = BigQueryJobHistory.Clip(BigQueryJobHistory.Text(stageEl, "status"), BigQueryJobPlanLimits.StatusChars);
 
         var inputStages = new List<string>();
+        var seenInputs = new HashSet<string>(StringComparer.Ordinal);
         if (stageEl.TryGetProperty("inputStages", out var inputsEl) && inputsEl.ValueKind == JsonValueKind.Array)
         {
             foreach (var inputEl in inputsEl.EnumerateArray())
@@ -200,7 +202,7 @@ internal static class BigQueryJobPlanParser
                 var inputId = inputEl.ValueKind == JsonValueKind.String ? inputEl.GetString()
                     : inputEl.ValueKind == JsonValueKind.Number && inputEl.TryGetInt64(out var n) ? n.ToString(CultureInfo.InvariantCulture) : null;
                 var bounded = ClipId(inputId, BigQueryJobPlanLimits.StageIdChars);
-                if (!string.IsNullOrEmpty(bounded)) inputStages.Add(bounded);
+                if (!string.IsNullOrEmpty(bounded) && seenInputs.Add(bounded)) inputStages.Add(bounded);
             }
         }
 

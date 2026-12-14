@@ -74,7 +74,7 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
     () => ({ project: destProject.trim(), dataset: destDataset.trim(), table: destTable.trim() }),
     [destProject, destDataset, destTable]
   )
-  const destError = mode === 'clone' ? validateCloneDestination(destRef) : undefined
+  const destError = mode === 'clone' ? validateCloneDestination(destRef, request) : undefined
 
   const sql = useMemo(() => {
     if (!tsValidation.valid || !tsValidation.timestampIso) return ''

@@ -14,12 +14,14 @@ export const bigQueryWindowedProfileLimits = {
 } as const
 
 /** Non-orderable / non-hashable BigQuery types where MIN, MAX, and APPROX_COUNT_DISTINCT are skipped. */
-export const bigQueryNonProfileableStatsTypes: ReadonlySet<string> = new Set(['ARRAY', 'STRUCT', 'RECORD', 'JSON', 'GEOGRAPHY'])
+export const bigQueryNonProfileableStatsTypes: ReadonlySet<string> = new Set([
+  'ARRAY', 'STRUCT', 'RECORD', 'JSON', 'GEOGRAPHY', 'RANGE', 'INTERVAL'
+])
 
 export function isBigQueryComplexStatsType(typeName: string): boolean {
   const upper = typeName.trim().toUpperCase()
   if (bigQueryNonProfileableStatsTypes.has(upper)) return true
-  return upper.startsWith('ARRAY<') || upper.startsWith('STRUCT<')
+  return upper.startsWith('ARRAY<') || upper.startsWith('STRUCT<') || upper.startsWith('RANGE<')
 }
 
 export const bigQueryWindowedProfileParamsSchema = z.object({

@@ -56,12 +56,12 @@ export function explorerContribution({ commands, documents, connections, explore
     if (node.kind === 'server') return connections.get(node.connectionId)?.server
     return node.kind === 'folder' ? explorer.insertText(node.id) : insertTextFor(node.ref)
   }
-  // A BigQuery table (or snapshot, or clone): the rows tabledata.list can list.
-  // A Search Objects result's menu previews its table too.
-  const previewNode = (args?: CommandArgs) => {
+  // A BigQuery table (or snapshot, or clone), including Search Objects results.
+  const bigQueryTableNode = (args?: CommandArgs) => {
     const node = args?.target?.kind === 'searchHit' ? objectNodeOf(args) : nodeOf(args)
-    return node && !node.lost && connections.isLive(node.connectionId) && node.ref.type === 'object' && node.ref.object.kind === 'bqTable' && !!queries ? node : undefined
+    return node && !node.lost && connections.isLive(node.connectionId) && node.ref.type === 'object' && node.ref.object.kind === 'bqTable' ? node : undefined
   }
+  const previewNode = (args?: CommandArgs) => queries ? bigQueryTableNode(args) : undefined
   const filterNode = (args?: CommandArgs) => { const node = nodeOf(args); return live(node) && filterable(node) ? node : undefined }
   let disposed = false
   const folderConnectRuns = new Map<string, { readonly controller: AbortController; readonly inFlight: Set<string> }>()
@@ -378,9 +378,9 @@ export function explorerContribution({ commands, documents, connections, explore
       }
     }),
     commands.register('explorer.bigQueryTimeTravelQuery', {
-      when: args => !!previewNode(args) && !!bigQueryTimeTravel,
+      when: args => !!bigQueryTableNode(args) && !!bigQueryTimeTravel,
       run: args => {
-        const node = previewNode(args)
+        const node = bigQueryTableNode(args)
         if (!node || node.ref.type !== 'object' || !bigQueryTimeTravel) return
         const { project, dataset, name } = node.ref.object
         if (!project || !dataset || !name) return
@@ -388,9 +388,9 @@ export function explorerContribution({ commands, documents, connections, explore
       }
     }),
     commands.register('explorer.bigQueryTimeTravelClone', {
-      when: args => !!previewNode(args) && !!bigQueryTimeTravel,
+      when: args => !!bigQueryTableNode(args) && !!bigQueryTimeTravel,
       run: args => {
-        const node = previewNode(args)
+        const node = bigQueryTableNode(args)
         if (!node || node.ref.type !== 'object' || !bigQueryTimeTravel) return
         const { project, dataset, name } = node.ref.object
         if (!project || !dataset || !name) return

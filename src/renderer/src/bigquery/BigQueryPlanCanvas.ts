@@ -130,6 +130,7 @@ export class BigQueryPlanCanvas {
   private byId: Map<string, BigQueryPlanLayoutNode>
   private camera: Camera = { x: 0, y: 0, scale: 1 }
   private selectedId: string
+  private hoveredId = ''
   private pointers = new Map<number, { downX: number; downY: number; lastX: number; lastY: number }>()
   private dragMoved = false
   private disposed = false
@@ -145,7 +146,10 @@ export class BigQueryPlanCanvas {
     options.root.addEventListener('pointermove', this.onPointerMove)
     options.root.addEventListener('pointerup', this.onPointerUp)
     options.root.addEventListener('pointercancel', this.onCancelDrag)
+    options.root.addEventListener('lostpointercapture', this.onCancelDrag)
+    options.root.addEventListener('pointerleave', this.onPointerLeave)
     options.root.addEventListener('dblclick', this.onDoubleClick)
+    options.root.addEventListener('keydown', this.onKeyDown)
 
     this.host = new PixiCanvasHost({
       root: options.root,
@@ -242,7 +246,11 @@ export class BigQueryPlanCanvas {
     root.removeEventListener('pointermove', this.onPointerMove)
     root.removeEventListener('pointerup', this.onPointerUp)
     root.removeEventListener('pointercancel', this.onCancelDrag)
+    root.removeEventListener('lostpointercapture', this.onCancelDrag)
+    root.removeEventListener('pointerleave', this.onPointerLeave)
     root.removeEventListener('dblclick', this.onDoubleClick)
+    root.removeEventListener('keydown', this.onKeyDown)
+    root.style.cursor = ''
     this.host.dispose()
   }
 
@@ -334,6 +342,7 @@ export class BigQueryPlanCanvas {
     for (const node of visibleNodes) {
       if (!intersects(node, view)) continue
       const selected = node.id === this.selectedId
+      const hovered = node.id === this.hoveredId && !selected
       const { x, y, width: w, height: h, stage } = node
       const r = radii.lg.px
 
@@ -345,9 +354,9 @@ export class BigQueryPlanCanvas {
       this.cardsGfx.rect(x, y + 20, w, 8)
       this.cardsGfx.fill(c.headerBg)
 
-      // Border / selection ring
+      // Border / selection / hover ring
       this.cardsGfx.roundRect(x, y, w, h, r)
-      this.cardsGfx.stroke({ color: selected ? c.accent : c.border, width: selected ? 2.2 : 1 })
+      this.cardsGfx.stroke({ color: selected ? c.accent : hovered ? c.edgeActive : c.border, width: selected ? 2.2 : hovered ? 1.5 : 1 })
 
       // Stacked Wait / Read / Compute / Write phase bar
       const barX = x + 10
@@ -368,7 +377,9 @@ export class BigQueryPlanCanvas {
         let cx = barX
         for (const [share, color] of segs) {
           if (share <= 0) continue
-          const sw = Math.max(2, Math.min(barX + barW - cx, barW * share))
+          const rem = barX + barW - cx
+          if (rem <= 0) break
+          const sw = Math.min(rem, Math.max(2, barW * share))
           this.cardsGfx.rect(cx, barY, sw, barH)
           this.cardsGfx.fill(color)
           cx += sw
@@ -461,13 +472,23 @@ export class BigQueryPlanCanvas {
 
   private readonly onPointerMove = (event: PointerEvent): void => {
     const state = this.pointers.get(event.pointerId)
-    if (!state) return
+    if (!state) {
+      const hit = this.hitStage(event.clientX, event.clientY)
+      const nextHover = hit?.id ?? ''
+      this.options.root.style.cursor = nextHover ? 'pointer' : ''
+      if (nextHover !== this.hoveredId) {
+        this.hoveredId = nextHover
+        this.host.invalidate()
+      }
+      return
+    }
     const dx = event.clientX - state.lastX
     const dy = event.clientY - state.lastY
     if (Math.hypot(event.clientX - state.downX, event.clientY - state.downY) > 4) this.dragMoved = true
     state.lastX = event.clientX
     state.lastY = event.clientY
     if (this.dragMoved) {
+      this.options.root.style.cursor = 'grabbing'
       this.camera = { ...this.camera, x: this.camera.x + dx, y: this.camera.y + dy }
       this.options.cameraChanged(this.camera)
       this.host.invalidate()
@@ -477,21 +498,69 @@ export class BigQueryPlanCanvas {
   private readonly onPointerUp = (event: PointerEvent): void => {
     const had = this.pointers.delete(event.pointerId)
     if (!had) return
-    if (!this.dragMoved) {
-      const hit = this.hitStage(event.clientX, event.clientY)
-      if (hit) {
-        this.selectedId = hit.id
-        this.options.select(hit.id)
-        this.host.invalidate()
-      }
+    const hit = this.hitStage(event.clientX, event.clientY)
+    this.options.root.style.cursor = hit ? 'pointer' : ''
+    if (!this.dragMoved && hit) {
+      this.selectedId = hit.id
+      this.options.select(hit.id)
+      this.host.invalidate()
     }
   }
 
   private readonly onCancelDrag = (event: PointerEvent): void => {
     this.pointers.delete(event.pointerId)
+    this.dragMoved = false
+    this.options.root.style.cursor = ''
+  }
+
+  private readonly onPointerLeave = (): void => {
+    if (this.pointers.size === 0) this.options.root.style.cursor = ''
+    if (this.hoveredId) {
+      this.hoveredId = ''
+      this.host.invalidate()
+    }
   }
 
   private readonly onDoubleClick = (): void => {
     this.fit()
+  }
+
+  private readonly onKeyDown = (event: KeyboardEvent): void => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return
+    const nodes = this.options.layout.nodes
+    if (event.key === '+' || event.key === '=') {
+      event.preventDefault()
+      this.zoom(1.2)
+      return
+    }
+    if (event.key === '-' || event.key === '_') {
+      event.preventDefault()
+      this.zoom(1 / 1.2)
+      return
+    }
+    if (event.key === '0') {
+      event.preventDefault()
+      this.actualSize()
+      return
+    }
+    if (event.key === 'f' || event.key === 'F') {
+      event.preventDefault()
+      this.fit()
+      return
+    }
+    if (!nodes.length) return
+    const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1
+      : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1
+        : 0
+    if (step !== 0) {
+      event.preventDefault()
+      const idx = nodes.findIndex(n => n.id === this.selectedId)
+      const nextIdx = idx < 0 ? 0 : (idx + step + nodes.length) % nodes.length
+      const next = nodes[nextIdx]
+      if (next) {
+        this.select(next.id, true)
+        this.options.select(next.id)
+      }
+    }
   }
 }

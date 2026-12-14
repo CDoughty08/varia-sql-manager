@@ -191,14 +191,25 @@ export interface StagePhaseShares {
   readonly hasData: boolean
 }
 
+const positiveFinite = (value: number | undefined): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+
 export function stagePhaseShares(stage: BigQueryPlanStage): StagePhaseShares {
-  const w = stage.waitRatioAvg ?? stage.waitMsAvg ?? 0
-  const r = stage.readRatioAvg ?? stage.readMsAvg ?? 0
-  const c = stage.computeRatioAvg ?? stage.computeMsAvg ?? 0
-  const wr = stage.writeRatioAvg ?? stage.writeMsAvg ?? 0
-  const total = w + r + c + wr
-  if (total <= 0) return { wait: 0, read: 0, compute: 0, write: 0, hasData: false }
-  return { wait: w / total, read: r / total, compute: c / total, write: wr / total, hasData: true }
+  const rw = positiveFinite(stage.waitRatioAvg)
+  const rr = positiveFinite(stage.readRatioAvg)
+  const rc = positiveFinite(stage.computeRatioAvg)
+  const rwr = positiveFinite(stage.writeRatioAvg)
+  const ratioTotal = rw + rr + rc + rwr
+  if (ratioTotal > 0) {
+    return { wait: rw / ratioTotal, read: rr / ratioTotal, compute: rc / ratioTotal, write: rwr / ratioTotal, hasData: true }
+  }
+  const mw = positiveFinite(stage.waitMsAvg)
+  const mr = positiveFinite(stage.readMsAvg)
+  const mc = positiveFinite(stage.computeMsAvg)
+  const mwr = positiveFinite(stage.writeMsAvg)
+  const msTotal = mw + mr + mc + mwr
+  if (msTotal <= 0) return { wait: 0, read: 0, compute: 0, write: 0, hasData: false }
+  return { wait: mw / msTotal, read: mr / msTotal, compute: mc / msTotal, write: mwr / msTotal, hasData: true }
 }
 
 /** Human-readable compact record/row count for plan stage cards (e.g. "1.2M", "42.5K", "850"). */

@@ -714,43 +714,43 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.toggleRowSize', { run: () => settings.toggle('queryResults.grid.rowSize') }),
-    commands.register('bigquery.saveResultsToTable', {
-      when: args => {
-        if (!bigQuerySaveTable || !connections) return false
+    commands.register('bigquery.saveResultsToTable', (() => {
+      const targetOf = (args?: CommandArgs) => {
+        if (!bigQuerySaveTable || !connections) return undefined
         const tabId = args?.tabId ?? documents.getSnapshot().activeId
         const doc = tabId ? documents.get(tabId) : undefined
         const tab = tabId ? results.getSnapshot()[tabId] : undefined
-        if (!doc?.connectionId || !tab || tab.status === 'running' || tab.status === 'closed') return false
-        if (!connections.isLiveBigQuery(doc.connectionId)) return false
-        const entry = tab.sets.find(s => s.key === args?.outputEntry?.key) ?? results.focusedEntry(tabId) ?? tab.sets[0]
-        const isRemote = entry?.handle.getSnapshot().residence === 'remote'
-        return isRemote || !!tab.summary?.job?.jobId
-      },
-      run: args => {
-        if (!bigQuerySaveTable || !connections) return
-        const tabId = args?.tabId ?? documents.getSnapshot().activeId
-        const doc = tabId ? documents.get(tabId) : undefined
-        const tab = tabId ? results.getSnapshot()[tabId] : undefined
-        if (!doc?.connectionId || !tab) return
+        if (!doc?.connectionId || !tab || tab.status !== 'completed') return undefined
+        if (doc.readOnlyLock) return undefined
         const conn = connections.get(doc.connectionId)
-        if (!conn || !connections.isLiveBigQuery(doc.connectionId)) return
+        if (!conn || !connections.isLiveBigQuery(doc.connectionId)) return undefined
+        if (conn.options.provider === 'bigquery' && conn.options.readOnly) return undefined
         const entry = tab.sets.find(s => s.key === args?.outputEntry?.key) ?? results.focusedEntry(tabId) ?? tab.sets[0]
-        const snap = entry?.handle.getSnapshot()
-        const isRemote = snap?.residence === 'remote'
+        if (entry?.descriptor.kind === 'diff') return undefined
+        const isRemote = entry?.handle.getSnapshot().residence === 'remote'
         const job = tab.summary?.job
-        if (!isRemote && !job?.jobId) return
-        bigQuerySaveTable.open({
-          connectionId: conn.id,
-          defaultProject: conn.options.provider === 'bigquery' ? conn.options.project : conn.server,
-          defaultDataset: doc.database || (conn.options.provider === 'bigquery' ? conn.options.dataset : undefined),
-          sourceLabel: entry ? `${doc.name} — Result ${entry.ordinal}` : doc.name,
-          environment: conn.environment,
-          ...isRemote && entry
-            ? { resultId: entry.descriptor.resultId, generation: entry.descriptor.generation }
-            : { jobId: job!.jobId, ...job!.location ? { location: job!.location } : {} }
-        })
+        if (!isRemote && !job?.jobId) return undefined
+        return { doc, conn, entry, isRemote, job }
       }
-    })
+      return {
+        when: (args?: CommandArgs) => !!targetOf(args),
+        run: (args?: CommandArgs) => {
+          const target = targetOf(args)
+          if (!target || !bigQuerySaveTable) return
+          const { doc, conn, entry, isRemote, job } = target
+          bigQuerySaveTable.open({
+            connectionId: conn.id,
+            defaultProject: conn.options.provider === 'bigquery' ? conn.options.project : conn.server,
+            defaultDataset: doc.database || (conn.options.provider === 'bigquery' ? conn.options.dataset : undefined),
+            sourceLabel: entry ? `${doc.name} — Result ${entry.ordinal}` : doc.name,
+            environment: conn.environment,
+            ...isRemote && entry
+              ? { resultId: entry.descriptor.resultId, generation: entry.descriptor.generation }
+              : { jobId: job!.jobId, ...job!.location ? { location: job!.location } : {} }
+          })
+        }
+      }
+    })())
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }
 }

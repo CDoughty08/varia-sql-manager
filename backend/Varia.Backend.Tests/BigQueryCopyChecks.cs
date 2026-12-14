@@ -65,6 +65,33 @@ internal static class BigQueryCopyChecks
         }
         """));
 
+        fake.On("GET", Base + "/jobs/job_running", _ => new(200, """
+        {
+          "jobReference": { "projectId": "varia-emulator", "jobId": "job_running", "location": "US" },
+          "status": { "state": "RUNNING" },
+          "statistics": { "query": { "statementType": "SELECT" } },
+          "configuration": { "jobType": "QUERY", "query": { "destinationTable": { "projectId": "varia-emulator", "datasetId": "_anon123", "tableId": "anon_res_1" } } }
+        }
+        """));
+
+        fake.On("GET", Base + "/jobs/job_failed", _ => new(200, """
+        {
+          "jobReference": { "projectId": "varia-emulator", "jobId": "job_failed", "location": "US" },
+          "status": { "state": "DONE", "errorResult": { "reason": "invalidQuery", "message": "Syntax error" } },
+          "statistics": { "query": { "statementType": "SELECT" } },
+          "configuration": { "jobType": "QUERY", "query": { "destinationTable": { "projectId": "varia-emulator", "datasetId": "_anon123", "tableId": "anon_res_1" } } }
+        }
+        """));
+
+        fake.On("GET", Base + "/jobs/job_children", _ => new(200, """
+        {
+          "jobReference": { "projectId": "varia-emulator", "jobId": "job_children", "location": "US" },
+          "status": { "state": "DONE" },
+          "statistics": { "numChildJobs": "3", "query": {} },
+          "configuration": { "jobType": "QUERY", "query": { "destinationTable": { "projectId": "varia-emulator", "datasetId": "_anon123", "tableId": "anon_res_1" } } }
+        }
+        """));
+
         // Source table metadata: active vs expired (404)
         var futureExpiry = (DateTimeOffset.UtcNow.AddHours(12).ToUnixTimeMilliseconds()).ToString();
         fake.On("GET", Base + "/datasets/_anon123/tables/anon_res_1", _ => new(200,
@@ -75,6 +102,15 @@ internal static class BigQueryCopyChecks
         fake.On("GET", Base + "/datasets/analytics_us", _ => new(200, "{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"analytics_us\"},\"location\":\"US\"}"));
         fake.On("GET", Base + "/datasets/analytics_eu", _ => new(200, "{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"analytics_eu\"},\"location\":\"EU\"}"));
         fake.On("GET", Base + "/datasets/denied_ds", _ => new(200, "{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"denied_ds\"},\"location\":\"US\"}"));
+        fake.On("GET", Base + "/datasets/vpc_ds", _ => new(200, "{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"vpc_ds\"},\"location\":\"US\"}"));
+        fake.On("GET", Base + "/datasets/cancel_ds", _ => new(200, "{\"datasetReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"cancel_ds\"},\"location\":\"US\"}"));
+
+        var cancelSignal = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.On("POST", Base + "/jobs/[^/]+/cancel", req =>
+        {
+            cancelSignal.TrySetResult(req.Url);
+            return new(200, "{\"kind\":\"bigquery#jobCancelResponse\"}");
+        });
 
         // Copy job insert + poll
         fake.On("POST", Base + "/jobs", req =>
@@ -99,6 +135,22 @@ internal static class BigQueryCopyChecks
                     }
                 }.ToJsonString());
             }
+            if (destDs == "vpc_ds")
+            {
+                return new(200, new JsonObject
+                {
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = jobId, ["location"] = "US" },
+                    ["status"] = new JsonObject
+                    {
+                        ["state"] = "DONE",
+                        ["errorResult"] = new JsonObject
+                        {
+                            ["reason"] = "accessDenied",
+                            ["message"] = "VPC Service Controls: Request is prohibited by organization's policy. vpcServiceControlsUniqueIdentifier: vpc-copy-42"
+                        }
+                    }
+                }.ToJsonString());
+            }
             return new(200, new JsonObject
             {
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = jobId, ["location"] = "US" },
@@ -106,6 +158,7 @@ internal static class BigQueryCopyChecks
             }.ToJsonString());
         });
 
+        var holdCancelJob = false;
         fake.On("GET", Base + "/jobs/varia_[^/]+", req =>
         {
             copyPolls++;
@@ -113,7 +166,7 @@ internal static class BigQueryCopyChecks
             return new(200, new JsonObject
             {
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = id, ["location"] = "US" },
-                ["status"] = new JsonObject { ["state"] = "DONE" }
+                ["status"] = new JsonObject { ["state"] = holdCancelJob ? "RUNNING" : "DONE" }
             }.ToJsonString());
         });
 
@@ -180,6 +233,57 @@ internal static class BigQueryCopyChecks
             denied = true;
         }
         check(denied, "bigquery.copyToTable maps BigQuery accessDenied errors to clear PERMISSION_DENIED naming bigquery.tables.create and bigquery.tables.updateData");
+
+        // 6. C-1: Read-Only connection blocks copyToTable with READ_ONLY_VIOLATION before any API call
+        var roInfo = await service.ConnectAsync(new("bigquery", "varia-emulator", "gcloud", Location: "US", Credential: new("anonymous"), ReadOnly: true), CancellationToken.None);
+        var roConn = service.Find(roInfo.Id)!;
+        var callsBeforeRo = fake.Seen.Count;
+        var roBlocked = false;
+        try
+        {
+            await service.CopyToTableAsync(roConn, null, "US", new(roInfo.Id, new("varia-emulator", "analytics_us", "blocked_ro"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"), CancellationToken.None);
+        }
+        catch (RequestException ex) when (ex.Code == "READ_ONLY_VIOLATION") { roBlocked = true; }
+        check(roBlocked && fake.Seen.Count == callsBeforeRo,
+            "bigquery.copyToTable rejects Read-Only connections with READ_ONLY_VIOLATION before calling BigQuery");
+
+        // 7. M-2: Reject non-DONE, errored, and numChildJobs > 0 source jobs
+        foreach (var (jid, label) in new[] { ("job_running", "RUNNING"), ("job_failed", "errored"), ("job_children", "numChildJobs > 0") })
+        {
+            var rejected = false;
+            try
+            {
+                await service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "analytics_us", "out_tbl"), "WRITE_EMPTY", JobId: jid, Location: "US"), CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { rejected = true; }
+            check(rejected, $"bigquery.copyToTable rejects {label} source job ({jid}) with INVALID_PARAMS");
+        }
+
+        // 8. M-2: VPC Service Controls refusal must NOT add permission advice
+        var vpcPreserved = false;
+        try
+        {
+            await service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "vpc_ds", "blocked_vpc"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"), CancellationToken.None);
+        }
+        catch (RequestException ex) when (BigQueryErrors.IsPerimeter(ex)
+            && ex.Message.Contains("vpc-copy-42", StringComparison.Ordinal)
+            && !ex.Message.Contains("bigquery.tables.create", StringComparison.OrdinalIgnoreCase))
+        {
+            vpcPreserved = true;
+        }
+        check(vpcPreserved, "bigquery.copyToTable preserves VPC Service Controls refusal without adding permission advice");
+
+        // 9. H-2: Cancelling the copy token invokes jobs.cancel
+        holdCancelJob = true;
+        using var copyCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
+        var copyCancelled = false;
+        try
+        {
+            await service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "cancel_ds", "cancelled_tbl"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"), copyCts.Token);
+        }
+        catch (OperationCanceledException) { copyCancelled = true; }
+        var cancelHit = await Task.WhenAny(cancelSignal.Task, Task.Delay(2000)) == cancelSignal.Task;
+        check(copyCancelled && cancelHit, "bigquery.copyToTable cancels the BigQuery copy job via jobs.cancel when its token is cancelled");
     }
 
     static void WindowedProfileSqlChecks(Action<bool, string> check)
@@ -192,10 +296,11 @@ internal static class BigQueryCopyChecks
             new() { Name = "payload", Kind = BigQueryKind.Struct },             // STRUCT
             new() { Name = "meta_json", Kind = BigQueryKind.Json },             // JSON
             new() { Name = "region_geo", Kind = BigQueryKind.Geography },       // GEOGRAPHY
-            new() { Name = "customer name", Kind = BigQueryKind.String }        // flexible name
+            new() { Name = "customer name", Kind = BigQueryKind.String },       // flexible name
+            new() { Name = "raw_bytes", Kind = BigQueryKind.Bytes }             // BYTES -> TO_HEX
         };
 
-        var sql = BigQueryWindowedProfileSql.Build(table, fields, [0, 1, 2, 3, 4, 5], out var skipped);
+        var sql = BigQueryWindowedProfileSql.Build(table, fields, [0, 1, 2, 3, 4, 5, 6], out var skipped);
         check(skipped.SequenceEqual(["tags", "payload", "meta_json", "region_geo"]),
             "windowedProfile identifies ARRAY, STRUCT, JSON, and GEOGRAPHY in skippedStatsColumns: " + string.Join(", ", skipped));
         check(sql.Contains("COUNTIF(`order_id` IS NULL) AS n_0", StringComparison.Ordinal)
@@ -203,8 +308,11 @@ internal static class BigQueryCopyChecks
             && sql.Contains("CAST(MIN(`order_id`) AS STRING) AS lo_0", StringComparison.Ordinal)
             && sql.Contains("CAST(MAX(`order_id`) AS STRING) AS hi_0", StringComparison.Ordinal)
             && sql.Contains("COUNTIF(`customer name` IS NULL) AS n_5", StringComparison.Ordinal)
+            && sql.Contains("TO_HEX(MIN(`raw_bytes`)) AS lo_6", StringComparison.Ordinal)
+            && sql.Contains("TO_HEX(MAX(`raw_bytes`)) AS hi_6", StringComparison.Ordinal)
+            && !sql.Contains("CAST(MIN(`raw_bytes`) AS STRING)", StringComparison.Ordinal)
             && sql.Contains("FROM `varia-emulator`.`_anon123`.`anon_res_1`", StringComparison.Ordinal),
-            "windowedProfile quotes all identifiers via BqNames and generates MIN/MAX/APPROX_COUNT_DISTINCT for orderable columns");
+            "windowedProfile quotes all identifiers via BqNames, uses TO_HEX for BYTES, and generates MIN/MAX/APPROX_COUNT_DISTINCT for orderable columns");
         check(sql.Contains("COUNTIF(`tags` IS NULL) AS n_1", StringComparison.Ordinal)
             && sql.Contains("COUNTIF(`payload` IS NULL) AS n_2", StringComparison.Ordinal)
             && sql.Contains("COUNTIF(`meta_json` IS NULL) AS n_3", StringComparison.Ordinal)
@@ -237,16 +345,47 @@ internal static class BigQueryCopyChecks
     {
         var fake = new BigQueryFake();
         var executedJobs = 0;
+        long? seenMaxBytesBilled = null;
+        var failWithCostCap = false;
+        var holdProfilePoll = false;
+        var profileCancelSignal = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var futureExpiry = (DateTimeOffset.UtcNow.AddHours(6).ToUnixTimeMilliseconds()).ToString();
         fake.On("GET", Base + "/datasets/_anon123/tables/prof_tbl", _ => new(200,
             "{\"tableReference\":{\"projectId\":\"varia-emulator\",\"datasetId\":\"_anon123\",\"tableId\":\"prof_tbl\"},\"location\":\"US\",\"expirationTime\":\"" + futureExpiry + "\"}"));
+
+        fake.On("POST", Base + "/jobs/[^/]+/cancel", req =>
+        {
+            profileCancelSignal.TrySetResult(req.Url);
+            return new(200, "{\"kind\":\"bigquery#jobCancelResponse\"}");
+        });
 
         fake.On("POST", Base + "/jobs", req =>
         {
             var body = JsonNode.Parse(req.Body)!;
             var isDryRun = body["configuration"]?["dryRun"]?.GetValue<bool>() == true;
-            if (!isDryRun) executedJobs++;
+            if (!isDryRun)
+            {
+                executedJobs++;
+                var capNode = body["configuration"]?["query"]?["maximumBytesBilled"];
+                seenMaxBytesBilled = capNode is null ? null : long.Parse(capNode.ToString());
+            }
             var id = body["jobReference"]?["jobId"]?.GetValue<string>() ?? "prof_job_1";
+            if (!isDryRun && failWithCostCap)
+            {
+                return new(200, new JsonObject
+                {
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = id, ["location"] = "US" },
+                    ["status"] = new JsonObject
+                    {
+                        ["state"] = "DONE",
+                        ["errorResult"] = new JsonObject
+                        {
+                            ["reason"] = "bytesBilledLimitExceeded",
+                            ["message"] = "Query exceeded limit for bytes billed: 50000000."
+                        }
+                    }
+                }.ToJsonString());
+            }
             return new(200, new JsonObject
             {
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = id, ["location"] = "US" },
@@ -259,15 +398,20 @@ internal static class BigQueryCopyChecks
             }.ToJsonString());
         });
 
-        fake.On("GET", Base + "/queries/[^/]+", _ => new(200, """
+        fake.On("GET", Base + "/queries/[^/]+", _ =>
         {
-          "jobComplete": true,
-          "totalRows": "1",
-          "rows": [
-            { "f": [ { "v": "1000" }, { "v": "12" }, { "v": "850" }, { "v": "1" }, { "v": "9999" }, { "v": "5" } ] }
-          ]
-        }
-        """));
+            if (holdProfilePoll)
+                return new(200, "{\"jobComplete\":false}");
+            return new(200, """
+            {
+              "jobComplete": true,
+              "totalRows": "1",
+              "rows": [
+                { "f": [ { "v": "1000" }, { "v": "12" }, { "v": "850" }, { "v": "1" }, { "v": "9999" }, { "v": "5" } ] }
+              ]
+            }
+            """);
+        });
 
         fake.On("GET", Base + "/jobs/[^/]+", req =>
         {
@@ -299,13 +443,36 @@ internal static class BigQueryCopyChecks
         check(est.DryRun && est.ProfiledColumns == 2 && est.SkippedColumns == 0 && est.SkippedStatsColumns.SequenceEqual(["meta"]) && est.Columns is null && executedJobs == 0,
             "windowedProfile dryRun returns estimate, skippedStatsColumns, and runs zero real query jobs");
 
-        // Step 2: dryRun = false (executes push-down aggregate query and parses 1-row stats)
-        var res = await service.WindowedProfileAsync(conn, table, "US", fields, 1000, new(connInfo.Id, 1, 1, DryRun: false), CancellationToken.None);
-        check(!res.DryRun && executedJobs == 1 && res.TotalRows == 1000 && res.BytesProcessed == 2_097_152 && res.BytesBilled == 10_485_760
+        // Step 2: dryRun = false (executes push-down aggregate query, forwards queryMaxBytesBilled, and parses 1-row stats)
+        var res = await service.WindowedProfileAsync(conn, table, "US", fields, 1000, new(connInfo.Id, 1, 1, DryRun: false), CancellationToken.None, queryMaxBytesBilled: 50_000_000, prices: false);
+        check(!res.DryRun && executedJobs == 1 && seenMaxBytesBilled == 50_000_000 && res.TotalRows == 1000 && res.BytesProcessed == 2_097_152 && res.BytesBilled == 10_485_760
             && res.Columns is { Count: 2 }
             && res.Columns[0] is { Name: "id", NullCount: 12, NonNullCount: 988, DistinctApprox: 850, Min: "1", Max: "9999", StatsSkippedReason: null }
             && res.Columns[1] is { Name: "meta", NullCount: 5, NonNullCount: 995, DistinctApprox: null, Min: null, Max: null }
             && res.Columns[1].StatsSkippedReason!.Contains("JSON"),
-            "windowedProfile executes push-down query and returns scalar stats + complex-column null-only stats");
+            "windowedProfile forwards queryMaxBytesBilled and returns scalar stats + complex-column null-only stats");
+
+        // Step 3: H-2 BigQueryJobException maps via BigQueryErrors.Job to COST_CAP respecting prices flag
+        failWithCostCap = true;
+        var costCapMapped = false;
+        try
+        {
+            await service.WindowedProfileAsync(conn, table, "US", fields, 1000, new(connInfo.Id, 1, 1, DryRun: false), CancellationToken.None, queryMaxBytesBilled: 50_000_000, prices: false);
+        }
+        catch (RequestException ex) when (ex.Code == "COST_CAP" && !ex.Message.Contains('$')) { costCapMapped = true; }
+        check(costCapMapped, "windowedProfile maps BigQueryJobException via BigQueryErrors.Job to COST_CAP respecting prices=false");
+        failWithCostCap = false;
+
+        // Step 4: H-2 Cancelling the profile token triggers jobs.cancel
+        holdProfilePoll = true;
+        using var profCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
+        var profCancelled = false;
+        try
+        {
+            await service.WindowedProfileAsync(conn, table, "US", fields, 1000, new(connInfo.Id, 1, 1, DryRun: false), profCts.Token);
+        }
+        catch (OperationCanceledException) { profCancelled = true; }
+        var profCancelHit = await Task.WhenAny(profileCancelSignal.Task, Task.Delay(2000)) == profileCancelSignal.Task;
+        check(profCancelled && profCancelHit, "windowedProfile cancels the inserted BigQuery job via jobs.cancel when its token is cancelled");
     }
 }

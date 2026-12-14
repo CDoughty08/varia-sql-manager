@@ -122,6 +122,30 @@ internal static class BigQueryPlanChecks
             && s0.ShuffleOutputBytes == 10_485_760 && s0.ShuffleOutputBytesSpilled == 2_097_152
             && s0.ComputeMsAvg == 100 && s0.ComputeMsMax == 650 && s0.WaitRatioAvg == 0.42 && s0.WaitRatioMax == 0.85,
             "stage metrics preserve skew (max/avg), shuffle spill, wait contention ratios, and row counts");
+
+        // L-2: Deduplicate duplicate stage IDs and duplicate inputStages entries
+        using var dupDoc = JsonDocument.Parse("""
+        {
+          "jobReference": { "projectId": "varia-emulator", "jobId": "plan_dup_1", "location": "US" },
+          "status": { "state": "DONE" },
+          "statistics": {
+            "query": {
+              "statementType": "SELECT",
+              "queryPlan": [
+                { "id": "0", "name": "S00: First", "inputStages": [], "steps": [] },
+                { "id": "0", "name": "S00: Duplicate", "inputStages": [], "steps": [] },
+                { "id": "1", "name": "S01: Join", "inputStages": ["0", "0", "0"], "steps": [] }
+              ],
+              "timeline": []
+            }
+          }
+        }
+        """);
+        var deduped = BigQueryJobPlanParser.Parse(dupDoc.RootElement, "varia-emulator", "plan_dup_1", "US");
+        check(deduped.Stages.Count == 2
+            && deduped.Stages[0].Name == "S00: First"
+            && deduped.Stages[1].InputStages.SequenceEqual(["0"]),
+            "plan parser deduplicates duplicate stage.id and stage.inputStages entries");
     }
 
     static async Task LiveRpcFlowAsync(Action<bool, string> check)

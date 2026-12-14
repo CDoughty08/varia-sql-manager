@@ -227,7 +227,11 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   const handle = view ?? base
   const snapshot = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noSnapshot)
   const isRemoteBigQuery = snapshot?.residence === 'remote' && !!entry
-  const tabConnectionId = documents.get(tabId)?.connectionId
+  const tabConnectionId = useSyncExternalStore(
+    documents.subscribe,
+    () => documents.get(tabId)?.connectionId,
+    () => documents.get(tabId)?.connectionId
+  )
   const [profiles, setProfiles] = useState<Profiles | undefined>(undefined)
   // The latest profiles, read when a new request starts: asking again for the same rows keeps the cards shown until each
   // chunk's new figures arrive, rather than going back to "Profiling…".
@@ -469,7 +473,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     </div>}
     {sizes && needProfile && <div className="profile-note">{sizes}</div>}
     {!held ? <div className="profile-note">{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</div>
-      : isRemoteBigQuery && entry ? <WindowedProfileView
+      : isRemoteBigQuery && entry ? (paneVisible ? <WindowedProfileView
           key={`${entry.descriptor.generation}:${entry.descriptor.resultId}`}
           connectionId={tabConnectionId}
           resultId={entry.descriptor.resultId}
@@ -477,7 +481,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
           columns={list.columns.length > 0 ? list.columns : columns}
           prices={preferences['queryExecution.bigQuery.showCost'] !== 'bytes'}
           onPickColumn={pick}
-        />
+        /> : null)
       : needProfile && shown?.error ? <div className="profile-note error" role="status">The profile could not be computed: {shown.error}</div>
       : list.only && list.columns.length === 0 ? <div className="profile-note">Select cells or columns in the grid to see their profiles here.</div> : null}
     {!isRemoteBigQuery && <div className="profile-cards" ref={scroller} onKeyDown={cardKeys}

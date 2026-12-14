@@ -1,7 +1,7 @@
 // Zero-requery "Save Results to BigQuery Table…" dialog (docs/bigquery.md): copies an unexpired query result
 // destination table via a free BigQuery copy job (bigquery.copyToTable). Includes explicit destructive overwrite
 // confirmation for WRITE_TRUNCATE, with extra Production environment safeguard.
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { VariaApi } from '../../../shared/contracts'
 import { formatBytes } from '../../../shared/bigquery/cost'
 import {
@@ -45,6 +45,12 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
   const [datasets, setDatasets] = useState<readonly string[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   useEffect(() => {
     setConfirmOverwrite(false)
@@ -96,6 +102,7 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
         destination: { project: trimmedProject, dataset: trimmedDataset, table: trimmedTable },
         writeDisposition: disposition
       })
+      if (!mountedRef.current) return
       if (!res.ok) {
         setError(res.error)
         setSubmitting(false)
@@ -113,15 +120,19 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
       onSuccess?.(saved)
       onClose()
     } catch (err) {
+      if (!mountedRef.current) return
       setError(err instanceof Error ? err.message : 'BigQuery copy job failed.')
       setSubmitting(false)
     }
   }
 
+  const sameAsDefaultProject = trimmedProject === request.defaultProject
+
   return <SubDialog
     title="Save Results to BigQuery Table"
     okLabel={submitting ? 'Copying…' : isTruncate ? 'Overwrite Table' : 'Save to Table'}
     okDisabled={!canSubmit}
+    destructive={isTruncate}
     onOk={() => void submit()}
     onCancel={onClose}
     className="bq-save-table-dialog"
@@ -133,24 +144,24 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
       </div>
       <div className="property-row">
         <label htmlFor={projectId}>Project</label>
-        <input id={projectId} list={projectsListId} className="ui-field" type="text" spellCheck={false} maxLength={128}
+        <input id={projectId} list={projectsListId} className="ui-field" type="text" spellCheck={false} maxLength={128} disabled={submitting}
           value={project} onChange={e => setProject(e.target.value)} aria-invalid={project.length > 0 && !validProject || undefined} />
         <datalist id={projectsListId}>{projects.map(p => <option key={p} value={p} />)}</datalist>
       </div>
       <div className="property-row">
         <label htmlFor={datasetId}>Dataset</label>
-        <input id={datasetId} list={datasetsListId} className="ui-field" type="text" spellCheck={false} maxLength={1024}
+        <input id={datasetId} list={sameAsDefaultProject ? datasetsListId : undefined} className="ui-field" type="text" spellCheck={false} maxLength={1024} disabled={submitting}
           placeholder="analytics" value={dataset} onChange={e => setDataset(e.target.value)} aria-invalid={dataset.length > 0 && !validDataset || undefined} />
-        <datalist id={datasetsListId}>{datasets.map(d => <option key={d} value={d} />)}</datalist>
+        {sameAsDefaultProject && <datalist id={datasetsListId}>{datasets.map(d => <option key={d} value={d} />)}</datalist>}
       </div>
       <div className="property-row">
         <label htmlFor={tableId}>Table</label>
-        <input id={tableId} className="ui-field" type="text" spellCheck={false} maxLength={1024}
+        <input id={tableId} className="ui-field" type="text" spellCheck={false} maxLength={1024} disabled={submitting}
           placeholder="saved_results_2026" value={table} onChange={e => setTable(e.target.value)} aria-invalid={table.length > 0 && !validTable || undefined} />
       </div>
       <div className="property-row">
         <label htmlFor={dispositionId}>Write mode</label>
-        <select id={dispositionId} className="ui-field" value={disposition} onChange={e => setDisposition(e.target.value as BigQueryWriteDisposition)}>
+        <select id={dispositionId} className="ui-field" disabled={submitting} value={disposition} onChange={e => setDisposition(e.target.value as BigQueryWriteDisposition)}>
           {bigQueryWriteDispositions.map(mode => <option key={mode} value={mode}>{writeDispositionLabels[mode].label}</option>)}
         </select>
       </div>
@@ -168,13 +179,13 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
               : `Existing rows and schema in ${trimmedProject || '<project>'}.${trimmedDataset || '<dataset>'}.${trimmedTable || '<table>'} will be permanently replaced.`}
           </p>
           <label className="checkbox-label" htmlFor={confirmId}>
-            <input id={confirmId} type="checkbox" checked={confirmOverwrite} onChange={e => setConfirmOverwrite(e.target.checked)} />
+            <input id={confirmId} type="checkbox" disabled={submitting} checked={confirmOverwrite} onChange={e => setConfirmOverwrite(e.target.checked)} />
             I understand that existing table data will be permanently overwritten.
           </label>
           {isProd && (
             <div className="bq-truncate-prod-confirm">
               <label htmlFor={prodTypeId}>Type the destination table name <code>{trimmedTable || '<table>'}</code> to confirm:</label>
-              <input id={prodTypeId} className="ui-field" type="text" spellCheck={false} autoComplete="off"
+              <input id={prodTypeId} className="ui-field" type="text" spellCheck={false} autoComplete="off" disabled={submitting}
                 placeholder={trimmedTable || 'Destination table name'} value={prodTypedTable} onChange={e => setProdTypedTable(e.target.value)} />
             </div>
           )}

@@ -35,8 +35,25 @@ export const bqStageCard = {
 export function layoutBigQueryPlan(stages: readonly BigQueryPlanStage[]): BigQueryPlanLayout {
   if (!stages.length) return { nodes: [], edges: [], bounds: { x: 0, y: 0, width: 1, height: 1 } }
 
+  const uniqueStages: BigQueryPlanStage[] = []
   const byId = new Map<string, BigQueryPlanStage>()
-  for (const stage of stages) byId.set(stage.id, stage)
+  for (const stage of stages) {
+    if (byId.has(stage.id)) continue
+    byId.set(stage.id, stage)
+    uniqueStages.push(stage)
+  }
+
+  const uniqueInputs = new Map<string, readonly string[]>()
+  for (const stage of uniqueStages) {
+    const seen = new Set<string>()
+    const deduped: string[] = []
+    for (const inputId of stage.inputStages) {
+      if (inputId === stage.id || !byId.has(inputId) || seen.has(inputId)) continue
+      seen.add(inputId)
+      deduped.push(inputId)
+    }
+    uniqueInputs.set(stage.id, deduped)
+  }
 
   const depthCache = new Map<string, number>()
   const visiting = new Set<string>()
@@ -45,14 +62,9 @@ export function layoutBigQueryPlan(stages: readonly BigQueryPlanStage[]): BigQue
     if (cached !== undefined) return cached
     if (visiting.has(id)) return 0
     visiting.add(id)
-    const stage = byId.get(id)
     let depth = 0
-    if (stage) {
-      for (const inputId of stage.inputStages) {
-        if (byId.has(inputId) && inputId !== id) {
-          depth = Math.max(depth, depthOf(inputId) + 1)
-        }
-      }
+    for (const inputId of uniqueInputs.get(id) ?? []) {
+      depth = Math.max(depth, depthOf(inputId) + 1)
     }
     visiting.delete(id)
     depthCache.set(id, depth)
@@ -61,7 +73,7 @@ export function layoutBigQueryPlan(stages: readonly BigQueryPlanStage[]): BigQue
 
   const layers = new Map<number, BigQueryPlanStage[]>()
   let maxLayer = 0
-  for (const stage of stages) {
+  for (const stage of uniqueStages) {
     const layer = depthOf(stage.id)
     maxLayer = Math.max(maxLayer, layer)
     const list = layers.get(layer) ?? []
@@ -88,10 +100,10 @@ export function layoutBigQueryPlan(stages: readonly BigQueryPlanStage[]): BigQue
   }
 
   const edges: BigQueryPlanLayoutEdge[] = []
-  for (const stage of stages) {
+  for (const stage of uniqueStages) {
     const target = placed.get(stage.id)
     if (!target) continue
-    for (const inputId of stage.inputStages) {
+    for (const inputId of uniqueInputs.get(stage.id) ?? []) {
       const source = placed.get(inputId)
       if (!source || source.id === target.id) continue
       const sx = source.x + source.width

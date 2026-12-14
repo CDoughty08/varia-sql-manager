@@ -40,6 +40,50 @@ export interface TimeTravelValidation {
   readonly error?: string
 }
 
+const STRICT_UTC_INPUT_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?)?(?:(?: ?(?:Z|z|UTC))|([+-])(\d{2}):?(\d{2}))?$/
+const STRICT_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/
+
+function parseStrictUtcTimestamp(raw: string): number {
+  if (/[\r\n'"\\]/.test(raw)) return Number.NaN
+  const match = STRICT_UTC_INPUT_RE.exec(raw)
+  if (!match) return Number.NaN
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = match[4] !== undefined ? Number(match[4]) : 0
+  const minute = match[5] !== undefined ? Number(match[5]) : 0
+  const second = match[6] !== undefined ? Number(match[6]) : 0
+  const fracRaw = match[7] ?? ''
+  const millis = fracRaw ? Number(fracRaw.slice(0, 3).padEnd(3, '0')) : 0
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return Number.NaN
+  // Reject calendar rollovers such as 2026-02-31.
+  const utcCheck = new Date(Date.UTC(year, month - 1, day, hour, minute, second, millis))
+  if (
+    utcCheck.getUTCFullYear() !== year
+    || utcCheck.getUTCMonth() !== month - 1
+    || utcCheck.getUTCDate() !== day
+  ) {
+    return Number.NaN
+  }
+  let offsetMs = 0
+  if (match[8] !== undefined) {
+    const sign = match[8] === '+' ? 1 : -1
+    const offH = Number(match[9])
+    const offM = Number(match[10])
+    if (offH > 14 || offM > 59) return Number.NaN
+    offsetMs = sign * (offH * 60 + offM) * 60 * 1000
+  }
+  return utcCheck.getTime() - offsetMs
+}
+
+function assertStrictIsoUtc(timestampIso: string): string {
+  if (/[\r\n'"\\]/.test(timestampIso) || !STRICT_ISO_UTC_RE.test(timestampIso) || !Number.isFinite(parseStrictUtcTimestamp(timestampIso))) {
+    throw new RangeError('Time travel SQL requires a valid ISO-8601 UTC timestamp.')
+  }
+  return timestampIso
+}
+
 /** Validates a UTC timestamp string or epoch ms against BigQuery's time-travel window [now - windowHours, now]. */
 export function validateTimeTravelTimestamp(
   input: string | number,
@@ -51,11 +95,10 @@ export function validateTimeTravelTimestamp(
   if (typeof input === 'number') {
     ms = input
   } else {
+    if (/[\r\n]/.test(input)) return { valid: false, error: 'Enter a valid UTC date and time (YYYY-MM-DD HH:MM:SS UTC).' }
     const trimmed = input.trim()
     if (!trimmed) return { valid: false, error: 'Enter a UTC timestamp.' }
-    // Accept ISO strings or 'YYYY-MM-DD HH:mm:ss' treated as UTC when no offset is given.
-    const normalized = /[zZ]|[+-]\d{2}:?\d{2}$/.test(trimmed) ? trimmed : `${trimmed.replace(' ', 'T')}Z`
-    ms = Date.parse(normalized)
+    ms = parseStrictUtcTimestamp(trimmed)
   }
   if (!Number.isFinite(ms)) return { valid: false, error: 'Enter a valid UTC date and time (YYYY-MM-DD HH:MM:SS UTC).' }
   if (ms > nowMs) return { valid: false, error: 'Timestamp cannot be in the future.' }
@@ -72,18 +115,29 @@ export function quoteBigQueryTablePath(ref: BigQueryTableRef): string {
   return `${quoteBigQuery(ref.project)}.${quoteBigQuery(ref.dataset)}.${quoteBigQuery(ref.table)}`
 }
 
-/** Validates destination project/dataset/table names for Restore / Clone. */
-export function validateCloneDestination(dest: BigQueryTableRef): string | undefined {
-  if (!isBigQueryName('project', dest.project.trim())) return 'Enter a valid destination Google Cloud project ID.'
-  if (!isBigQueryName('dataset', dest.dataset.trim())) return 'Enter a valid destination dataset name (letters, numbers, and underscores).'
-  if (!isBigQueryName('table', dest.table.trim())) return 'Enter a valid destination table name.'
+/** Validates destination project/dataset/table names for Restore / Clone, rejecting self-clones when source is provided. */
+export function validateCloneDestination(dest: BigQueryTableRef, source?: BigQueryTableRef): string | undefined {
+  const proj = dest.project.trim()
+  const ds = dest.dataset.trim()
+  const tbl = dest.table.trim()
+  if (!isBigQueryName('project', proj)) return 'Enter a valid destination Google Cloud project ID.'
+  if (!isBigQueryName('dataset', ds)) return 'Enter a valid destination dataset name (letters, numbers, and underscores).'
+  if (!isBigQueryName('table', tbl)) return 'Enter a valid destination table name.'
+  if (
+    source
+    && proj.toLowerCase() === source.project.trim().toLowerCase()
+    && ds.toLowerCase() === source.dataset.trim().toLowerCase()
+    && tbl.toLowerCase() === source.table.trim().toLowerCase()
+  ) {
+    return 'Destination table must be different from the source table.'
+  }
   return undefined
 }
 
 /** Builds a safe GoogleSQL Time Travel SELECT query. */
 export function buildTimeTravelQuerySql(source: BigQueryTableRef, timestampIso: string, limit = 1000): string {
   const safeLimit = Math.max(1, Math.min(1_000_000, Math.floor(limit)))
-  const safeTs = timestampIso.replace(/['\\]/g, '')
+  const safeTs = assertStrictIsoUtc(timestampIso)
   return [
     'SELECT *',
     `FROM ${quoteBigQueryTablePath(source)}`,
@@ -94,7 +148,7 @@ export function buildTimeTravelQuerySql(source: BigQueryTableRef, timestampIso: 
 
 /** Builds a safe GoogleSQL Time Travel CREATE TABLE ... CLONE statement. */
 export function buildTimeTravelCloneSql(source: BigQueryTableRef, destination: BigQueryTableRef, timestampIso: string): string {
-  const safeTs = timestampIso.replace(/['\\]/g, '')
+  const safeTs = assertStrictIsoUtc(timestampIso)
   return [
     `CREATE TABLE ${quoteBigQueryTablePath(destination)}`,
     `CLONE ${quoteBigQueryTablePath(source)}`,

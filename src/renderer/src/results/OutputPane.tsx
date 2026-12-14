@@ -514,7 +514,12 @@ function OutputPane(props: Props) {
       {pane === 'plan' && paneVisible && (estimated
         ? <EstimatedPlans state={estimated} tabId={tabId} visible />
         : hasBigQueryPlan(tab) && plans.length === 0
-          ? <BigQueryPlanViewer connectionId={target?.connectionId} jobId={tab!.summary!.job!.jobId} location={tab!.summary!.job!.location} />
+          ? <BigQueryPlanViewer
+              key={`${tab!.summary!.job!.jobId}|${tab!.summary!.job!.location ?? ''}`}
+              connectionId={target?.connectionId}
+              jobId={tab!.summary!.job!.jobId}
+              location={tab!.summary!.job!.location}
+            />
           : tab && <ResultPlans tabId={tabId} queryId={tab.queryId} plans={plans} visible order={tab.summary?.planOrder} live={livePlan} />)}
       {pane === 'statistics' && <ClientStatisticsPane tabId={tabId} />}
       {pane === 'messages' && tab && <MessagesView tabId={tabId} tab={tab} visible={paneVisible} name={name} />}
