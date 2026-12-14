@@ -783,7 +783,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var blockKindStack = new List<DepthBlockKind>(16);
         // Authoritative per-block ELSE IF counter; PopCfFrame never decrements this so mid-statement
         // keywords cannot reset the ELSE IF budget. Released only when the block closes or a genuine
-        // unnested sibling control-flow/block statement begins.
+        // unnested sibling control-flow statement (`IF`/`WHILE`) begins.
         var elseIfChainByBlock = new int[MaxParseBlockDepth + 2];
         var activeElseIfDepth = 0;
         var opChainByParen = new int[MaxParseParenDepth + 2];
@@ -1424,9 +1424,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         && (pw.Text.Equals("UNION", StringComparison.OrdinalIgnoreCase)
                             || pw.Text.Equals("ALL", StringComparison.OrdinalIgnoreCase)
                             || pw.Text.Equals("EXCEPT", StringComparison.OrdinalIgnoreCase)
-                            || pw.Text.Equals("INTERSECT", StringComparison.OrdinalIgnoreCase)
-                            || pw.Text.Equals("AS", StringComparison.OrdinalIgnoreCase)
-                            || pw.Text.Equals("FOR", StringComparison.OrdinalIgnoreCase));
+                            || pw.Text.Equals("INTERSECT", StringComparison.OrdinalIgnoreCase));
 
                     // Also keep multi-keyword single statements intact inside IF/WHILE bodies:
                     // `UPDATE ... SET`, `INSERT ... SELECT/EXEC`, `MERGE ... UPDATE/DELETE/INSERT/SET`,
