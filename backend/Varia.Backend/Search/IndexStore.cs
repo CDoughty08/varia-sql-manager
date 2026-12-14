@@ -166,6 +166,14 @@ internal sealed partial class IndexStore : IDisposable
         public int VersionAt;
         /// <summary>The mark the row held when the slot was seeded (a carried mark the row already holds is not written again).</summary>
         public long SeededMark;
+        /// <summary>Unlike DroppedAt, this records only real source deletions, including a queued deletion at damage.</summary>
+        public long SourceDroppedAt;
+        /// <summary>Only a carried mark written first in an empty slot can receive its matching saved copy.</summary>
+        public long CarriedHint;
+        /// <summary>A mark-only version has no saved copy to restore if the file changes again.</summary>
+        public int LastMarkVersion = -1;
+        public bool CanFillCarriedHint => Row && Generation is null && CarriedHint > 0 && LastMark == CarriedHint
+            && Listing > LastMark && Listing > SourceDroppedAt && Version == VersionAt + 1;
         /// <summary>The unit's scope id, once a mark has named it (a carried mark's hint row needs it).</summary>
         public byte[]? ScopeId;
         /// <summary>When this unit was last re-offered (ticks from <see cref="Clock"/>; 0: never re-offered in this epoch).</summary>
@@ -766,6 +774,7 @@ internal sealed partial class IndexStore : IDisposable
         {
             (slot.Row, slot.Generation, slot.HasBlocks, slot.StoredBytes, slot.LastBytes, slot.TooLarge, slot.NamesTooLarge, slot.TurnHeld, slot.PinCount, slot.Seeded, slot.VersionAt) =
                 (false, null, false, 0, 0, false, false, false, 0, false, slot.Version);
+            slot.CarriedHint = 0;
             (slot.LastReofferTicks, slot.SavedByReoffer, slot.PushedOutAfterReoffer) = (0, false, false);
         }
         flagged.Clear();
@@ -1130,12 +1139,14 @@ internal sealed partial class IndexStore : IDisposable
     /// <summary>Queues <paramref name="read"/>'s save as a unit of <paramref name="scope"/>, in place of any save or deletion
     /// queued for the same unit. A read whose own sync state is past <see cref="IndexStoreLimits.SyncBytes"/> is not saved.
     /// <paramref name="onComplete"/> (if given) fires once when the write finishes, is refused, skipped, replaced, or dropped.</summary>
-    public void Save(IndexStoreScope scope, IndexUnitKind kind, DatabaseIndex read, Action? onComplete = null, bool readAlone = false, bool reoffer = false, bool announced = false)
+    public void Save(IndexStoreScope scope, IndexUnitKind kind, DatabaseIndex read, Action? onComplete = null, bool readAlone = false, bool reoffer = false, bool announced = false,
+        TaskCompletionSource<ApplySaveOutcome>? outcome = null)
     {
         if (kind == IndexUnitKind.Resource || read.Sync.Length > IndexStoreLimits.SyncBytes || Active() is not { } at
             || read.Database.Length > IndexFileLimits.NameChars || read.Dataset is { Length: > IndexFileLimits.NameChars }
             || IsCopyMarked(read))
         {
+            outcome?.TrySetResult(IsCopyMarked(read) ? ApplySaveOutcome.Marked : ApplySaveOutcome.Skipped);
             onComplete?.Invoke();
             return;
         }
@@ -1148,7 +1159,7 @@ internal sealed partial class IndexStore : IDisposable
         var tracker = queueBytes > 0 || onComplete is not null ? new SaveTracker(this, queueBytes, onComplete) : null;
         if (queueBytes > 0) Interlocked.Add(ref queuedWriteBytes, queueBytes);
         Queue(at, name, new SaveWork(at.Epoch, name, kind, read, null, unitId, scopeId, IndexStoreNames.Sync(read.Database, read.Dataset, read.Sync.Span), read.Extra, scope,
-            number, read.BuiltOnVersion, Tracker: tracker, ForceSave: read.ForceSave, Reoffer: reoffer, Announced: announced));
+            number, read.BuiltOnVersion, Tracker: tracker, ForceSave: read.ForceSave, Reoffer: reoffer, Announced: announced, Outcome: outcome));
     }
 
     /// <summary>Queues a batch of BigQuery pass-1 datasets (up to 100) to flush with shared block and swap transactions (D14).
@@ -1500,6 +1511,11 @@ internal sealed partial class IndexStore : IDisposable
             if (disposed) return;
             if (CurrentLocked()?.At is not { } at)
             {
+                // A whole-store mark on overflow visits only existing rows. A replacement can
+                // still be empty when that happens, before the carried hint reaches the writer.
+                if (open is { Saves: true } opening
+                    && slots.TryGetValue(NameOf(Ids(opening, scope, kind, database, dataset).UnitId), out var carried))
+                    carried.SourceDroppedAt = Math.Max(carried.SourceDroppedAt, number);
                 Remember(new(scope, kind, database, dataset, Project: false, 0));
                 return;
             }
@@ -1554,6 +1570,33 @@ internal sealed partial class IndexStore : IDisposable
         dropped?.Complete();
     }
 
+    private bool PreferQueuedSave(SaveWork queued, SaveWork announcement)
+    {
+        if (!queued.Announced) return true;
+        var listing = Begun(queued.Number, 0);
+        var incoming = Begun(announcement.Number, 0);
+        if (listing != incoming) return listing > incoming;
+        if (listing == 0 || queued.Kind != IndexUnitKind.Dataset || queued.Read is not { } held
+            || announcement.Read is not { } next || IsSaveLost(held) || IsCopyMarked(held)) return false;
+
+        if (IsSaveLost(next)) return true;
+        var heldVersion = held.Version;
+        var nextVersion = next.Version;
+        if (heldVersion >= 0 && CopyKeyGen(held) != CurrentKeyGen()) return false;
+        if (nextVersion >= 0 && CopyKeyGen(next) != CurrentKeyGen()) return true;
+        if (heldVersion >= 0 && nextVersion >= 0) return heldVersion > nextVersion;
+        if (heldVersion < 0 && nextVersion < 0) return false;
+
+        // Only a saved version can fill a carried hint. Otherwise an unsaved second pass wins over
+        // its base, but loses to a later saved version. Connections can have distinct version cells.
+        if (Counted(listing) == 0 && slots.TryGetValue(queued.Name, out var slot) && slot.LastMark > 0)
+            return heldVersion >= 0;
+        var child = heldVersion < 0 ? held : next;
+        var basis = child.BuiltOn is { Value: >= 0 and var version } ? version : child.BuiltOnVersion;
+        if (basis < 0) return false;
+        return heldVersion >= 0 ? heldVersion > basis : basis >= nextVersion;
+    }
+
     private SaveTracker? QueueLocked(Open at, string name, Work work)
     {
         if (disposed || open is null || open.Epoch != at.Epoch)
@@ -1598,11 +1641,10 @@ internal sealed partial class IndexStore : IDisposable
                 return null;
             }
         }
-        // An announced save never displaces a live save (or an announced save with a newer number) already queued for the unit.
+        // An announcement never displaces a queued live save or a newer held copy.
         // Propagate NotifySaved onto a queued live save so secondary copies whose announce was coalesced behind it still receive
         // IndexUnitSavedNotice when that live save commits (or loses Accept to an existing live generation).
-        if (work is SaveWork { Announced: true } ann && earlier is SaveWork existing
-            && (!existing.Announced || Begun(existing.Number, 0) > Begun(ann.Number, 0)))
+        if (work is SaveWork { Announced: true } ann && earlier is SaveWork existing && PreferQueuedSave(existing, ann))
         {
             if (!existing.Announced && !existing.NotifySaved) pending[name] = existing with { NotifySaved = true };
             Interlocked.Increment(ref skipped);
@@ -1632,12 +1674,19 @@ internal sealed partial class IndexStore : IDisposable
             }
             else
             {
+                // An announcement can still fail the version check. Keep the carried mark ahead of it
+                // so even a rejected copy leaves the replacement file with its DDL fence.
+                if (earlier is MarkWork { Carried: true } carried && work is SaveWork { Announced: true }) Control(carried);
                 replaced = Unqueue(name, earlier!, work is MarkWork ? ApplySaveOutcome.Marked : ApplySaveOutcome.VersionMoved);
             }
         }
         else order.Enqueue(name);
         if (work is DeleteWork or MarkWork or DamageWork) deletions.Enqueue(name);
-        if (work is DeleteWork) uses.Remove(name);
+        if (work is DeleteWork drop)
+        {
+            uses.Remove(name);
+            if (slots.TryGetValue(name, out var slot)) slot.SourceDroppedAt = Math.Max(slot.SourceDroppedAt, drop.Number);
+        }
         pending[name] = work;
         if (work is SaveWork save && (save.Read ?? (object?)save.Set) is { } holder) queuedSaves[holder] = name;
         // The unit being written is no longer the one to keep: stop it, and this entry takes its place
@@ -1896,7 +1945,7 @@ internal sealed partial class IndexStore : IDisposable
     /// only while something holds the unit or a read or write of it is in flight. A slot seeded from the current file's row loses
     /// nothing the row does not hold, but for its version and, once its row was deleted, its droppedAt, which fold into floors
     /// (<see cref="versionFloor"/>, <see cref="droppedFloor"/>). Kept: <paramref name="keep"/>, the unit being written, a unit with
-    /// work queued, and every slot not seeded from the current file (a mark's placeholder, a slot carried across a new file).
+    /// work queued, every slot not yet seeded, and each carried hint that can still receive its saved version.
     /// </summary>
     private void TrimSlotsLocked(string? keep = null)
     {
@@ -1906,7 +1955,7 @@ internal sealed partial class IndexStore : IDisposable
         foreach (var (name, slot) in slots.ToList())
         {
             if (slots.Count <= target) break;
-            if (!slot.Seeded || slot.PinCount > 0 || slot.TurnHeld || name == keep || name == currentName || pending.ContainsKey(name) || busy.Contains(name)
+            if (!slot.Seeded || slot.CanFillCarriedHint || slot.PinCount > 0 || slot.TurnHeld || name == keep || name == currentName || pending.ContainsKey(name) || busy.Contains(name)
                 || queuedBatchNames.ContainsKey(name) || (currentBatchNames is not null && currentBatchNames.Contains(name))) continue;
             versionFloor = Math.Max(versionFloor, slot.Version + 1);
             if (!slot.Row && slot.DroppedAt > 0) Interlocked.Exchange(ref droppedFloor, Math.Max(droppedFloor, slot.DroppedAt));
@@ -1952,6 +2001,7 @@ internal sealed partial class IndexStore : IDisposable
             slot.LastMark = Math.Max(slot.LastMark, row.LastMark);
             slot.DroppedAt = Math.Max(slot.DroppedAt, row.DroppedAt);
             slot.SeededMark = row.LastMark;
+            slot.CarriedHint = 0;
             slot.ScopeId ??= scopeId;
             slot.Seeded = true;
             return slot;
@@ -1991,13 +2041,16 @@ internal sealed partial class IndexStore : IDisposable
     // numbers, so all three are compared with the read's number as taken (Begun), not as counted: across a new file every earlier
     // read counts as 0, and a number carried from the old file would otherwise refuse each of them, never only those begun before
     // the mark or drop (an unknown number counts as begun before).
-    private (bool Accept, bool InsertOnly) Accept(Slot slot, long number, long raw, int builtOn, bool bigQuery)
+    private (bool Accept, bool InsertOnly) Accept(Slot slot, long number, long raw, int builtOn, bool bigQuery, bool fillHint = false)
     {
         var floor = Interlocked.Read(ref droppedFloor);
         var begun = Begun(raw, number);
-        // When slot.Row is true, slot.DroppedAt holds BigQuery dropped-details metadata (never a source deletion fence).
+        // The carried hint is empty only for first-write admission. It is still a real row whose
+        // DroppedAt describes evicted details. CanFillCarriedHint checks source deletions separately.
+        var row = slot.Row && !fillHint;
         var dropped = slot.Row ? 0 : (floor == 0 || begun > floor ? slot.DroppedAt : Math.Max(slot.DroppedAt, floor));
-        return Accept(slot.Row, slot.Listing, slot.Applied, slot.LastMark, dropped, slot.Version, number, builtOn, bigQuery, slot.Version - slot.VersionAt, begun);
+        var result = Accept(row, slot.Listing, slot.Applied, slot.LastMark, dropped, slot.Version, number, builtOn, bigQuery, fillHint ? 0 : slot.Version - slot.VersionAt, begun);
+        return (result.Accept, result.InsertOnly && !fillHint);
     }
 
     // ---- Writing ----
@@ -2787,6 +2840,11 @@ internal sealed partial class IndexStore : IDisposable
                 EnqueueNotice(new IndexBelowAppliedNotice(bqScope, bqRead, slot.Applied));
             return false;
         }
+            // Persisting the old mark can finish before the service re-announces the held dataset.
+            // Only the exact version saved after that mark can fill this otherwise empty slot.
+            var fillHint = work.Kind == IndexUnitKind.Dataset && number == 0 && slot.CanFillCarriedHint
+                && work.Number == slot.Listing
+                && work.Read is { Version: >= 0 } copy && copy.Version == slot.VersionAt && CopyKeyGen(copy) == CurrentKeyGen() && !IsSaveLost(copy);
             if (work.Announced)
             {
                 IndexUnitSavedNotice? existingNotice = null;
@@ -2830,7 +2888,7 @@ internal sealed partial class IndexStore : IDisposable
                     work.Outcome?.TrySetResult(ApplySaveOutcome.Skipped);
                     return false;
                 }
-                if (work.Read is { } ann && (IsSaveLost(ann) || ann.Version >= 0 && CopyKeyGen(ann) == CurrentKeyGen() && ann.Version != slot.Version))
+                if (work.Read is { } ann && (IsSaveLost(ann) || !fillHint && ann.Version >= 0 && CopyKeyGen(ann) == CurrentKeyGen() && ann.Version != slot.Version))
                 {
                     Interlocked.Increment(ref skipped);
                     work.Outcome?.TrySetResult(ApplySaveOutcome.VersionMoved);
@@ -2898,7 +2956,7 @@ internal sealed partial class IndexStore : IDisposable
             {
                 // Read now, on the writer, after any save of the base read before it: the base's version is set by then.
                 var builtOn = work.Read?.BuiltOn is { Value: >= 0 and var based } ? based : work.BuiltOn;
-                (accept, insertOnly) = Accept(slot, number, work.Number, builtOn, work.Kind == IndexUnitKind.Dataset);
+                (accept, insertOnly) = Accept(slot, number, work.Number, builtOn, work.Kind == IndexUnitKind.Dataset, fillHint);
             }
             if (!accept)
             {
@@ -3063,7 +3121,9 @@ internal sealed partial class IndexStore : IDisposable
                         // Marks are recorded under the gate, so one that lands after this check is written by its own item,
                         // which follows on this thread and replaces the generation this swap makes.
                         if (disposed || open?.Epoch != at.Epoch || epochDb is null) throw new OperationCanceledException();
-                        if (slot.LastMark > 0 && Begun(work.Number, number) <= slot.LastMark || work is { Read: { } held, Scope: { } of } && Stale(of, held)) return (-1L, 0L, 0L);
+                        var begun = Begun(work.Number, number);
+                        if (slot.LastMark > 0 && begun <= slot.LastMark || work is { Read: { } held, Scope: { } of } && Stale(of, held)) return (-1L, 0L, 0L);
+                        if (slot.SourceDroppedAt > 0 && begun <= slot.SourceDroppedAt) return (0L, 0L, 0L);
                         mark = slot.LastMark;
                     }
                     using var command = writer.Command(insertOnly ? IndexDbSql.InsertFirst : IndexDbSql.Swap);
@@ -3110,8 +3170,7 @@ internal sealed partial class IndexStore : IDisposable
         }
         if (changed != 1)
         {
-            // The belt: the row no longer held what the slot expected (or a row came first for a number-0 save). The new blocks
-            // go, and the slot is seeded again from the row.
+            // A source drop or a changed row invalidated the swap. Discard its blocks and seed the slot again.
             Settle(at, stored, new Pending(work.UnitId, generation, sink.Bytes));
             if (!work.Announced && !work.Reoffer && work.Read is { } lost) MarkSaveLost(lost);
             lock (gate) slot.Seeded = false;
@@ -3892,7 +3951,14 @@ internal sealed partial class IndexStore : IDisposable
             return;
         }
         lock (gate)
-            if (rows == 1 && open?.Epoch == at.Epoch) slot.Version++;
+        {
+            if (rows == 1 && open?.Epoch == at.Epoch)
+            {
+                slot.CarriedHint = carried && !slot.Row && slot.Version == slot.VersionAt && slot.LastMark == mark
+                    && slot.Version != slot.LastMarkVersion ? mark : 0;
+                slot.LastMarkVersion = ++slot.Version;
+            }
+        }
         ToHint(at, slot, unitId, rows == 1);
         // The row held another generation than the slot expected (seeded again now): the mark is written again.
         if (rows != 1) Again(at, db, new MarkWork(at.Epoch, name, unitId, scopeId, mark, attempt + 1, carried), attempt + 1);

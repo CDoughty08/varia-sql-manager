@@ -174,7 +174,7 @@ export const submenus: Readonly<Record<SubmenuId, SubmenuDescriptor>> = {
   // The results grid's Filter submenu (results PR 4): filters by the selected cells' values, NULL and duplicates (results.view).
   'output.filter': { providers: bothProviders, title: 'Filter', nativeId: 'output.filter', placements: [{ menu: 'output.context', group: '2_sort', order: 6, mnemonic: 'e', when: "outputView == 'grid' || outputLiveFilterable" }] },
   // The results grid's Transpose submenu: the grid drawn with its columns as rows (a toggle), of the selected rows only, and the column that heads the drawn columns.
-  'output.transposeMenu': { providers: bothProviders, title: 'Transpose', nativeId: 'output.transposeMenu', placements: [{ menu: 'output.context', group: '2_sort', order: 12, mnemonic: 'n', when: 'outputGridTransposable' }] },
+  'output.transposeMenu': { providers: bothProviders, title: 'Transpose', nativeId: 'output.transposeMenu', placements: [{ menu: 'output.context', group: '2_sort', order: 13, mnemonic: 'n', when: 'outputGridTransposable' }] },
   // The results grid's Columns submenu: pin/unpin columns on the left, hide/show columns, or open the Column Visibility & Jump Picker.
   'output.columnsMenu': { providers: bothProviders, title: 'Columns', nativeId: 'output.columnsMenu', placements: [{ menu: 'output.context', group: '2_width', order: 2, when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }] },
   // A Search Objects hit's names, from src/shared/explorer/search.ts' `searchHitNames`.

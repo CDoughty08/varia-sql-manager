@@ -28,7 +28,7 @@ import { QueryHistoryStore } from './query-history-store'
 import { rendererUrlVerifier } from './trusted-renderer'
 import { appIndexUrl, appProtocolHandler, appScheme, appSchemePrivileges } from './app-protocol'
 import { installTestHooks, type BackendTestHooks, type RendererLossSource } from './backend/test-hooks'
-import { ResultsPortHost, supervisorResults } from './backend/results-port'
+import { baselineRequestFor, checkBaselineOwnership, ResultsPortHost, settleBaselineOwnership, supervisorResults } from './backend/results-port'
 import { ExplorerRequests } from './backend/explorer-requests'
 import { ResultsJobHost, saveHeaders, supervisorJobs } from './results-jobs'
 import { ScriptingRequests } from './backend/scripting-requests'
@@ -2194,6 +2194,8 @@ app.whenReady().then(async () => {
       const remoteEstimate = method === 'bigquery.dryRun' && 'remote' in (validated as object) ? (validated as { remote: RemoteDryRun }).remote : undefined
       const named = remote ?? remoteEstimate
       if (named && !remoteResultIds(named).every(id => results.owns(named.generation, id))) return failure(new BackendError('RESULT_UNAVAILABLE', sentences.resultUnavailable), 'Backend request failed.')
+      const baselineReq = baselineRequestFor(method, validated)
+      if (baselineReq && !checkBaselineOwnership(results, baselineReq)) return failure(new BackendError('RESULT_UNAVAILABLE', sentences.resultUnavailable), 'Backend request failed.')
       // A re-attached BigQuery job (query.attach) is a query too: its events and summary go the same way.
       const queryId = method === 'query.execute' || method === 'query.attach' ? (validated as RpcMethods['query.execute' | 'query.attach']['params']).queryId : remote?.queryId
       const effectiveQueryId = queryId ?? (method === 'query.executeMulti' ? (validated as RpcMethods['query.executeMulti']['params']).queryId : undefined)
@@ -2220,7 +2222,7 @@ app.whenReady().then(async () => {
           if (method === 'actions.execute') bindingMutation = connectionOpen?.beginBindingMutation(validated as RpcMethods['actions.execute']['params'])
           const mutationGeneration = bindingMutation ? backend.readyGeneration : undefined
           result = await backend.request(method as RpcMethod, prepared.params as never, { ...effectiveQueryId !== undefined ? { onEvent: (queryEvent: import('../shared/contracts').QueryEvent) => { jobs?.event(queryEvent); results.queryEvent(effectiveQueryId, queryEvent) } }
-            : load ? { onSent: load.sent, ...progress ? { onActionProgress: progress.event } : {}, ...indexing ? { onIndexProgress: indexing.event } : {} } : {}, ...bindingMutation ? { generation: mutationGeneration } : named ? { generation: named.generation } : {} }).catch(error => {
+            : load ? { onSent: load.sent, ...progress ? { onActionProgress: progress.event } : {}, ...indexing ? { onIndexProgress: indexing.event } : {} } : {}, ...bindingMutation ? { generation: mutationGeneration } : named ? { generation: named.generation } : baselineReq ? { generation: baselineReq.generation } : {} }).catch(error => {
             if (bindingMutation && error instanceof BackendError && error.code === 'RESULT_UNAVAILABLE') throw new BackendError('BACKEND_UNAVAILABLE', 'The SQL backend is not running.')
             throw error
           })
@@ -2249,6 +2251,7 @@ app.whenReady().then(async () => {
         if (method === 'query.executeMulti') (jobs as ReturnType<typeof multiJobRecorder> | undefined)?.summary(result as QueryMultiResult)
         else (jobs as ReturnType<typeof jobRecorder> | undefined)?.summary(result as QueryResult)
       }
+      if (baselineReq) result = settleBaselineOwnership(results, baselineReq, result)
       if (method === 'query.cancel' && (validated as RpcMethods['query.cancel']['params']).detach && (result as { cancelled: boolean }).cancelled) {
         const request = requestJobKeys.get((validated as RpcMethods['query.cancel']['params']).queryId)
         if (request !== undefined) jobRecords.markDetached(request.jobKey, request.seen)

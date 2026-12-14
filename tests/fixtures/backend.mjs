@@ -625,6 +625,11 @@ const globalBytes = 256 * 1024 * 1024
 const heldBytes = new Map()
 /** Results a directive's `packed=` reports as compressed: their ratio, and whether one is unpacking. */
 const packedResults = new Map()
+/** Pinned baselines held independently of query sessions (max 8, capped at 25% of globalBytes). */
+const pinnedBaselines = new Map()
+const maxPinnedBaselines = 8
+const baselineLimitBytes = () => Math.floor(globalBytes * 0.25)
+const baselineUsedBytes = () => { let sum = 0; for (const item of pinnedBaselines.values()) sum += item.storedBytes; return sum }
 const sessionResults = new Map()
 const usedBytes = () => { let used = 0; for (const bytes of heldBytes.values()) used += bytes; return used }
 /** A new script on a session releases that session's earlier results. */
@@ -654,7 +659,7 @@ function memoryDetail(used) {
     const logicalBytes = packed ? Math.round(bytes * packed.ratio) : bytes
     logical += logicalBytes
     if (packed) { compressed += bytes; packedLogical += logicalBytes }
-    return { resultId, logicalBytes, storedBytes: bytes, state: packed ? (packed.unpacking ? 'unpacking' : 'packed') : 'raw', ...packed?.unpacking ? { progress: 62 } : {} }
+    return { resultId, logicalBytes, storedBytes: bytes, state: packed ? (packed.unpacking ? 'unpacking' : 'packed') : 'raw', ...packed?.unpacking ? { progress: 62 } : {}, ...pinnedBaselines.has(resultId) ? { baseline: true } : {} }
   })
   const cache = Math.round(compressed * 0.07)
   const largest = entries.sort((a, b) => b.logicalBytes - a.logicalBytes).slice(0, 8)
@@ -662,7 +667,12 @@ function memoryDetail(used) {
   const codec = on
     ? { name: 'zstd', level: 2, pagesPacked: 15420, pagesUnpacked: 4210, packInputBytes: 342 * 1048576, packMicroseconds: 1_000_000, unpackOutputBytes: 1638 * 1048576, unpackMicroseconds: 1_000_000, cacheHits: 968, cacheLookups: 1000, lastUnpackMicroseconds: 380_000 }
     : { pagesPacked: 0, pagesUnpacked: 0, packInputBytes: 0, packMicroseconds: 0, unpackOutputBytes: 0, unpackMicroseconds: 0, cacheHits: 0, cacheLookups: 0, lastUnpackMicroseconds: 0 }
-  return { logicalBytes: logical, storedBytes: used - cache, compressedBytes: compressed - cache, packedLogicalBytes: packedLogical, cacheBytes: cache, largest, codec, heap: { committedBytes: 64 * 1024 * 1024, freeBytes: 8 * 1024 * 1024 } }
+  const baselines = [...pinnedBaselines.values()].map(b => ({ resultId: b.resultId, label: b.label, rows: b.rows, logicalBytes: b.logicalBytes, storedBytes: b.storedBytes, state: b.state, createdAt: b.createdAt }))
+  return {
+    logicalBytes: logical, storedBytes: used - cache, compressedBytes: compressed - cache, packedLogicalBytes: packedLogical, cacheBytes: cache, largest, codec,
+    heap: { committedBytes: 64 * 1024 * 1024, freeBytes: 8 * 1024 * 1024 },
+    ...baselines.length > 0 ? { baselines, baselineUsedBytes: baselineUsedBytes(), baselineLimitBytes: baselineLimitBytes() } : {}
+  }
 }
 const indexedConnections = new Set()
 let lastIndexBytes = -1
@@ -3347,6 +3357,56 @@ async function workbench(id, method, params, credit) {
       result.diffIndex = diff.index
       const { set: _set, index: _index, ...counts } = diff
       return respond(id, { descriptor: describe(result), ...counts, approximate: false })
+    }
+    case 'results.pinBaseline': {
+      const source = stored.get(params.resultId)
+      if (!source) return missing(id, params.resultId)
+      if (source.kind !== 'rows') return fail(id, 'INVALID_PARAMS', 'Only a query result table can be pinned as a baseline.')
+      if (!source.complete) return fail(id, 'RESULT_OPEN', 'Pin a result after it finishes loading.')
+      if (source.residence === 'remote') return fail(id, 'REMOTE_RESULT', 'Load this BigQuery result into memory before pinning it as a baseline.')
+      if (pinnedBaselines.size >= maxPinnedBaselines) return fail(id, 'TOO_LARGE', `Maximum of ${maxPinnedBaselines} pinned baselines reached. Unpin one to pin another.`)
+      const sourceBytes = heldBytes.get(source.resultId) ?? Math.max(4096, source.read * 256)
+      const limit = baselineLimitBytes()
+      if (baselineUsedBytes() + sourceBytes > limit) return fail(id, 'TOO_LARGE', 'Baseline memory limit reached. Unpin an existing baseline to make room.')
+      const label = (params.label?.trim() || source.name || `Result ${source.index + 1}`).slice(0, 128)
+      const cloned = storeResult({
+        kind: 'rows', columns: source.columns, rowAt: source.rowAt, pageRows: source.pageRows,
+        read: source.read, complete: true, name: label
+      }, 0)
+      heldBytes.set(cloned.resultId, sourceBytes)
+      const createdAt = Date.now()
+      pinnedBaselines.set(cloned.resultId, {
+        resultId: cloned.resultId, label, rows: cloned.read, logicalBytes: sourceBytes, storedBytes: sourceBytes, state: 'raw', createdAt
+      })
+      detailPending = true
+      reportMemory()
+      return respond(id, {
+        descriptor: { ...describe(cloned), bytesStored: sourceBytes },
+        label, createdAt, sourceResultId: source.resultId,
+        baselineUsedBytes: baselineUsedBytes(), baselineLimitBytes: limit
+      })
+    }
+    case 'results.unpinBaseline': {
+      const removed = pinnedBaselines.delete(params.resultId)
+      if (removed) {
+        stored.delete(params.resultId)
+        heldBytes.delete(params.resultId)
+        packedResults.delete(params.resultId)
+        detailPending = true
+        reportMemory()
+      }
+      return respond(id, { unpinned: removed, usedBytes: usedBytes(), baselineUsedBytes: baselineUsedBytes(), baselineLimitBytes: baselineLimitBytes() })
+    }
+    case 'results.renameBaseline': {
+      const item = pinnedBaselines.get(params.resultId)
+      if (!item) return missing(id, params.resultId)
+      const next = params.label.trim().slice(0, 128)
+      item.label = next
+      const entry = stored.get(params.resultId)
+      if (entry) entry.name = next
+      detailPending = true
+      reportMemory()
+      return respond(id, { resultId: params.resultId, label: next })
     }
     case 'results.diffSeek': {
       // DiffSeekAsync: the next or previous change unit from a position, wrapping round, or a look-alike row's partner.

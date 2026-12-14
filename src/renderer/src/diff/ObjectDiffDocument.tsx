@@ -10,6 +10,7 @@ import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import StatusPill from '../kit/StatusPill'
 import { settingsDocumentOptions } from '../services/documents'
+import { ownDiffEditor } from './own-diff-editor'
 import type { DiffSideState, ObjectDiffView } from './ObjectDiffService'
 
 interface DiffSummary {
@@ -127,7 +128,8 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
 
   useLayoutEffect(() => {
     const slot = slotRef.current
-    if (!slot || !workbench.monaco) return
+    const monaco = workbench.monaco
+    if (!slot || !monaco) return
     let disposed = false
     const host = slot.ownerDocument.createElement('div')
     host.className = 'object-diff-monaco-host'
@@ -135,7 +137,9 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
 
     const snapshot = latestRef.current
     const initialOptions = workbench.editorOptions.monacoOptions()
-    const diffEditor = workbench.monaco.editor.createDiffEditor(host, {
+    const modelOptions = settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions()
+    const stamp = crypto.randomUUID()
+    const diffEditor = monaco.editor.createDiffEditor(host, {
       ...initialOptions,
       theme: 'varia',
       fontFamily: editorFontFamily,
@@ -152,12 +156,32 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
       enableSplitViewResizing: true,
       ariaLabel: snapshot.ariaLabel
     })
+    let models: ReturnType<typeof ownDiffEditor>
+    try {
+      models = ownDiffEditor(
+        diffEditor,
+        () => monaco.editor.createModel(snapshot.leftText, snapshot.leftLang, monaco.Uri.parse(`varia-diff://left/${stamp}`)),
+        () => monaco.editor.createModel(snapshot.rightText, snapshot.rightLang, monaco.Uri.parse(`varia-diff://right/${stamp}`)),
+        modelOptions
+      )
+    } catch (error) {
+      host.remove()
+      onUnexpectedError(error)
+      return
+    }
+    modelsRef.current = models
+    langsRef.current = { left: snapshot.leftLang, right: snapshot.rightLang }
     diffRef.current = diffEditor
 
-    const diffListener = diffEditor.onDidUpdateDiff?.(() => {
+    const updateSummary = () => {
       if (disposed) return
-      onDiffSummaryRef.current(summarizeLineChanges(diffEditor.getLineChanges?.() ?? null))
-    })
+      try {
+        onDiffSummaryRef.current(summarizeLineChanges(diffEditor.getLineChanges?.() ?? null))
+      } catch (error) {
+        onUnexpectedError(error)
+      }
+    }
+    const diffListener = diffEditor.onDidUpdateDiff?.(updateSummary)
 
     const unsubOptions = workbench.editorOptions.subscribe(() => {
       if (disposed) return
@@ -173,47 +197,16 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
       })
     })
 
-    const modelOptions = settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions()
-    const stamp = crypto.randomUUID()
-    let original: editor.ITextModel | undefined
-    let modified: editor.ITextModel | undefined
-    let attached = false
-    try {
-      original = workbench.monaco.editor.createModel(snapshot.leftText, snapshot.leftLang, workbench.monaco.Uri.parse(`varia-diff://left/${stamp}`))
-      modified = workbench.monaco.editor.createModel(snapshot.rightText, snapshot.rightLang, workbench.monaco.Uri.parse(`varia-diff://right/${stamp}`))
-      original.updateOptions(modelOptions)
-      modified.updateOptions(modelOptions)
-      diffEditor.setModel({ original, modified })
-      modelsRef.current = { original, modified }
-      langsRef.current = { left: snapshot.leftLang, right: snapshot.rightLang }
-      attached = true
-      const changes = diffEditor.getLineChanges?.() ?? null
-      if (changes) onDiffSummaryRef.current(summarizeLineChanges(changes))
-    } catch (error) {
-      if (!attached) {
-        try { original?.dispose() } catch { /* ignore cleanup error */ }
-        try { modified?.dispose() } catch { /* ignore cleanup error */ }
-      }
-      onUnexpectedError(error)
-    }
+    updateSummary()
 
     return () => {
       disposed = true
       diffListener?.dispose()
       unsubOptions()
-      const current = modelsRef.current
       modelsRef.current = undefined
       langsRef.current = undefined
       diffRef.current = undefined
-      // Detach and dispose the diff editor BEFORE disposing its text models: Monaco defers
-      // releasing the previous DiffEditorViewModel on setModel(null) until setTimeout(0), while
-      // diffEditor.dispose() cancels in-flight worker diff computations synchronously.
-      try { diffEditor.setModel(null) } catch (error) { onUnexpectedError(error) }
-      try { diffEditor.dispose() } catch (error) { onUnexpectedError(error) }
-      if (current) {
-        try { if (!current.original.isDisposed()) current.original.dispose() } catch (error) { onUnexpectedError(error) }
-        try { if (!current.modified.isDisposed()) current.modified.dispose() } catch (error) { onUnexpectedError(error) }
-      }
+      models.dispose()
       host.remove()
     }
   }, [workbench])

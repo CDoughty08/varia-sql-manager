@@ -1513,7 +1513,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .results-toolbar[data-fold~="tight"] > .results-segments button, .results-toolbar[data-fold~="tight"] > .results-segments button.results-icon-toggle, .results-toolbar[data-fold~="tight"] .results-choice-trigger { padding: 0 3px; }
 .results-toolbar[data-fold~="tight"] .results-divider { margin: 0 1px; }
 .results-toolbar[data-fold~="tight"] .results-search { padding-left: 4px; }
-.results-toolbar[data-fold~="view"] .results-transpose, .results-toolbar[data-fold~="view"] .results-compare, .results-toolbar[data-fold~="view"] .results-columns,
+.results-toolbar[data-fold~="view"] .results-transpose, .results-toolbar[data-fold~="view"] .results-compare, .results-toolbar[data-fold~="view"] .results-pin-baseline, .results-toolbar[data-fold~="view"] .results-columns,
 .results-toolbar[data-fold~="sort"] .results-sort, .results-toolbar[data-fold~="space"] .results-space, .results-toolbar[data-fold~="show"] .results-show { display: none; }
 .job-strip, .op-strip { display: flex; min-width: 0; align-items: center; gap: 6px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
 /* Strips give way to a narrow window: a long file name is cut short, while Cancel and the status line keep their room. */
@@ -2189,6 +2189,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .rg-compare-sides { flex-shrink: 1; min-width: 48px; overflow: hidden; display: inline-flex; align-items: center; gap: 2px; }
 .rg-compare-side { min-width: 0; max-width: 220px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 0 4px; border: 0; background: none; color: var(--varia-resultsGrid-linkForeground); font: inherit; text-decoration: underline; cursor: pointer; }
 .rg-compare-side.is-closed { color: var(--varia-panelTitle-inactiveForeground); text-decoration: none; cursor: default; }
+.rg-compare-side.is-baseline { display: inline-flex; align-items: center; gap: 3px; color: var(--varia-panelTitle-activeForeground); text-decoration: none; cursor: default; font-weight: 600; }
+.rg-compare-side.is-baseline.is-closed { color: var(--varia-panelTitle-inactiveForeground); font-weight: 400; }
 .rg-compare-swap, .rg-compare-exact { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 4px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: none; color: var(--varia-panelTitle-inactiveForeground); font: inherit; }
 .rg-compare-exact { border-color: var(--varia-panel-border); padding: 0 6px; }
 .rg-compare-swap:hover:not([aria-disabled="true"]), .rg-compare-exact:hover:not([aria-disabled="true"]) { background: var(--varia-toolbar-hoverBackground); }
@@ -2629,6 +2631,23 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .memory-biggest-close:disabled { opacity: 0.35; cursor: default; }
 .memory-biggest-close:focus-visible { outline-offset: -1px; }
 .memory-biggest-close-spacer { width: 20px; height: 20px; }
+/* Dedicated Pinned Baselines section inside the Memory popover (always shows every pinned baseline independently of Largest). */
+.memory-baselines-group { padding-top: var(--varia-space-2); border-top: 1px solid var(--varia-menu-separatorBackground); }
+.memory-baselines-title { display: inline-flex; align-items: center; gap: 4px; }
+.memory-baselines { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.memory-baseline-row { display: flex; align-items: center; gap: var(--varia-space-2); min-height: 28px; padding: var(--varia-space-0) var(--varia-space-1); margin: 0 calc(-1 * var(--varia-space-1)); border-radius: var(--varia-radius-sm); }
+.memory-baseline-row:hover, .memory-baseline-row:focus-within { background: var(--varia-toolbar-hoverBackground); }
+.memory-baseline-info { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; gap: 1px; }
+.memory-baseline-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.memory-baseline-meta { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.memory-baseline-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.memory-baseline-action { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); cursor: pointer; }
+.memory-baseline-action:hover { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); }
+.memory-baseline-action:focus-visible { outline-offset: -1px; }
+.memory-baseline-edit { display: flex; flex: 1 1 auto; align-items: center; gap: 4px; min-width: 0; }
+.memory-baseline-input { flex: 1 1 auto; min-width: 0; height: 22px; padding: 0 6px; border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font: inherit; font-size: var(--varia-size-xs); }
+.memory-baseline-note { margin: var(--varia-space-1) 0 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.memory-baseline-error { margin: var(--varia-space-1) 0 0; color: var(--varia-errorForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 /* The Search Indexer's part follows the results' under its own rule, in the same tiles, bars and counters. */
 .memory-index { display: grid; gap: var(--varia-space-3); padding-top: var(--varia-space-3); border-top: 1px solid var(--varia-menu-separatorBackground); }
 .memory-index > h4 { display: flex; justify-content: space-between; margin: 0; font-size: var(--varia-size-xs); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
@@ -4761,12 +4780,33 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .compare-head { display: flex; flex-shrink: 0; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1) var(--varia-space-1) 0 var(--varia-space-3); }
 .compare-head h2 { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; }
 .compare-head h2 span { color: var(--varia-descriptionForeground); font-weight: 400; }
+.compare-head-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .compare-body { display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--varia-space-2); min-height: 0; overflow: auto; padding: var(--varia-space-1) var(--varia-space-3) var(--varia-space-3); }
 .compare-targets { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.compare-group { display: flex; flex-direction: column; gap: 1px; }
+.compare-group + .compare-group { margin-top: var(--varia-space-1); padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-panel-border); }
+.compare-group-head { display: flex; align-items: center; gap: 4px; padding: 2px var(--varia-space-2); font-size: var(--varia-size-xs); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--varia-descriptionForeground); }
 .compare-target { display: flex; align-items: center; gap: var(--varia-space-2); min-height: var(--varia-row); padding: var(--varia-space-0) var(--varia-space-2); border-radius: var(--varia-radius-sm); }
 .compare-target:hover { background: var(--varia-list-hoverBackground); }
 .compare-target.picked { background: var(--varia-list-inactiveSelectionBackground); }
 .compare-target input { margin: 0; flex: none; }
+.compare-target-baseline { padding-right: var(--varia-space-1); }
+.compare-target-radio { display: flex; flex: 1 1 auto; align-items: center; gap: var(--varia-space-2); min-width: 0; cursor: pointer; }
+.compare-target-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; opacity: 0.65; }
+.compare-target-baseline:hover .compare-target-actions, .compare-target-baseline:focus-within .compare-target-actions { opacity: 1; }
+.compare-target-actions .icon-button { width: 22px; height: 22px; padding: 3px; }
+.compare-baseline-rename { width: 100%; height: 22px; padding: 0 6px; border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font: inherit; font-size: var(--varia-size-xs); }
+.compare-target-remote { opacity: 0.85; cursor: default; }
+.compare-target-remote:hover { background: transparent; }
+.compare-load-remote { margin-left: auto; padding: 1px 6px; border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font: inherit; font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; }
+.compare-load-remote:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.compare-load-remote:disabled { opacity: 0.6; cursor: default; }
+.state-chip-popover.pin-baseline-popover { width: min(340px, calc(100vw - 16px)); max-width: min(340px, calc(100vw - 16px)); padding: 0; gap: 0; }
+.pin-baseline-body { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3) var(--varia-space-3); }
+.pin-baseline-field { display: flex; flex-direction: column; gap: var(--varia-space-1); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
+.pin-baseline-input { box-sizing: border-box; width: 100%; height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); }
+.pin-baseline-input:focus-visible { outline: none; border-color: var(--varia-focusBorder); box-shadow: 0 0 0 1px var(--varia-focusBorder); }
+.pin-baseline-meta, .pin-baseline-hint { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .compare-target-body { display: flex; flex-direction: column; align-items: stretch; gap: 1px; flex: 1 1 auto; min-width: 0; }
 .compare-target-name { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .compare-target-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); min-width: 0; }

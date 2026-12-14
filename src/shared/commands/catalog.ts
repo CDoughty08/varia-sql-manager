@@ -1548,7 +1548,7 @@ export const commandCatalog = {
     title: 'Choose Columns…', category: 'Query', icon: 'search-columns', keywords: ['columns', 'column', 'picker', 'visibility', 'hide', 'show', 'pin', 'freeze', 'reorder', 'jump', 'grid'], providers: both,
     menus: [
       { menu: 'output.columnsMenu', group: '3_picker', order: 1, title: 'Choose Columns…', mnemonic: 'c', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" },
-      { menu: 'output.tools', group: '2_view', order: 7, title: 'Columns…' }
+      { menu: 'output.tools', group: '2_view', order: 8, title: 'Columns…' }
     ]
   },
   'output.pinColumn': {
@@ -1688,14 +1688,20 @@ export const commandCatalog = {
   // a comparison. Tables only: never a Pivot, a comparison, a plan set or a Peek grid. Every letter of "Compare…" had an access
   // key in the grid menu, so Copy Column Name takes y and Transpose n, leaving p for it.
   'output.compare': {
-    title: 'Compare Results…', category: 'Query', icon: 'git-compare', keywords: ['diff', 'compare', 'difference', 'changes', 'grid', 'result', 'table', 'pick', 'swap'], providers: both, methods: ['results.diff'],
+    title: 'Compare Results…', category: 'Query', icon: 'git-compare', keywords: ['diff', 'compare', 'difference', 'changes', 'grid', 'result', 'table', 'pick', 'swap', 'baseline', 'crosstab'], providers: both, methods: ['results.diff'],
     menus: [{ menu: 'output.context', group: '2_sort', order: 9, title: 'Compare…', mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '2_view', order: 2, title: 'Compare…', mnemonic: 'c' }]
+  },
+  // Pins a complete in-memory result Table as an immutable baseline under the backend's bounded BaselineBudget (max 8, 25% of result memory)
+  // so it survives tab re-execution and can be compared from any query tab. Disabled on windowed BigQuery results (REMOTE_RESULT).
+  'output.pinBaseline': {
+    title: 'Pin as Baseline…', category: 'Query', icon: 'pin', keywords: ['pin', 'baseline', 'snapshot', 'compare', 'diff', 'crosstab', 'grid', 'result', 'table'], providers: both, methods: ['results.pinBaseline'],
+    menus: [{ menu: 'output.context', group: '2_sort', order: 10, title: 'Pin as Baseline…', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '2_view', order: 3, title: 'Pin as Baseline…' }]
   },
   // Opens the pivot builder on the grid's group (PivotService); Build Pivot there shows the pivot (results.pivot) under
   // the group's Table, in place of the Pivot it had. Offered for a Table or its Pivot, never for a Peek grid.
   'output.pivot': {
     title: 'Pivot Results…', category: 'Query', icon: 'pivot', keywords: ['pivot', 'group', 'aggregate', 'summarize', 'crosstab', 'count', 'sum', 'average', 'grid', 'result'], providers: both, methods: ['results.pivot'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 10, when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '2_view', order: 1, title: 'Pivot…', mnemonic: 'p' }]
+    menus: [{ menu: 'output.context', group: '2_sort', order: 11, when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '2_view', order: 1, title: 'Pivot…', mnemonic: 'p' }]
   },
   // A group's Pivot is out of date once its Table's filters differ from those its last build read; Update builds it again
   // from its own recipe over the Table as filtered now, replacing it atomically (the old one stays until the new one is
@@ -1704,7 +1710,7 @@ export const commandCatalog = {
   // (arrow keys and type-ahead still reach it); every other item keeps the key it had.
   'output.updatePivot': {
     title: 'Update Pivot', category: 'Query', icon: 'refresh', keywords: ['pivot', 'update', 'rebuild', 'refresh', 'outdated', 'stale', 'filters', 'grid', 'result'], providers: both, methods: ['results.pivot'],
-    menus: [{ menu: 'output.context', group: '2_sort', order: 11, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare" }]
+    menus: [{ menu: 'output.context', group: '2_sort', order: 12, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare" }]
   },
   // Transposed is a way a grid is drawn, kept with the view and stored nowhere (ResultsService.setOrientation): the result's
   // columns as rows and its first limits.transpose.maxRows rows as columns, following its sort and filters. Transpose
@@ -1713,20 +1719,20 @@ export const commandCatalog = {
   // Choose Headers picks that column, or row numbers again, from a list.
   'output.transpose': {
     title: 'Transpose Results', category: 'Query', icon: 'transpose', keywords: ['transpose', 'transposed', 'rotate', 'swap', 'flip', 'columns', 'rows', 'record', 'grid', 'result', 'orientation'], toggled: 'resultsGridTransposed', providers: both,
-    menus: [{ menu: 'output.transposeMenu', group: '1_rows', order: 1, title: 'Transposed', mnemonic: 't', when: 'outputGridTransposable' }, { menu: 'output.tools', group: '2_view', order: 3, title: 'Transposed', mnemonic: 't' }]
+    menus: [{ menu: 'output.transposeMenu', group: '1_rows', order: 1, title: 'Transposed', mnemonic: 't', when: 'outputGridTransposable' }, { menu: 'output.tools', group: '2_view', order: 4, title: 'Transposed', mnemonic: 't' }]
   },
   // A windowed BigQuery result of a finished run read into result memory (results.remoteQuery `load`), in place: its grid's
   // strip offers it too, and Stop while it runs.
   'output.loadIntoMemory': {
     title: 'Load Result into Memory', category: 'Query', icon: 'cloud-download', keywords: ['bigquery', 'windowed', 'load', 'memory', 'remote', 'rows', 'grid', 'result'], providers: ['bigquery'], methods: ['results.remoteQuery'],
-    menus: [{ menu: 'output.tools', group: '2_view', order: 5, title: 'Load into Memory', mnemonic: 'i' }]
+    menus: [{ menu: 'output.tools', group: '2_view', order: 6, title: 'Load into Memory', mnemonic: 'i' }]
   },
   // Some rows of a windowed BigQuery result read into a new result in memory (results.remoteQuery `sample`): its first rows,
   // free, or a random sample, billed after its estimate. The dialog asks how many and how. A comparison is never windowed,
   // so its menu leaves it out (and Match Rows By keeps its M).
   'output.loadSample': {
     title: 'Load Sample…', category: 'Query', icon: 'beaker', keywords: ['bigquery', 'windowed', 'sample', 'tablesample', 'random', 'first', 'rows', 'memory', 'remote', 'grid', 'result'], providers: ['bigquery'], methods: ['results.remoteQuery'],
-    menus: [{ menu: 'output.tools', group: '2_view', order: 6, title: 'Load Sample…', mnemonic: 'm', when: '!resultsGridComparison' }]
+    menus: [{ menu: 'output.tools', group: '2_view', order: 7, title: 'Load Sample…', mnemonic: 'm', when: '!resultsGridComparison' }]
   },
   'output.transposeSelectedRows': {
     title: 'Transpose Selected Rows', category: 'Query', icon: 'transpose', keywords: ['transpose', 'rotate', 'record', 'selected', 'rows', 'details', 'keep', 'grid'], providers: both,
@@ -1738,7 +1744,7 @@ export const commandCatalog = {
   },
   'output.transposeChooseHeaders': {
     title: 'Choose Headers for Transposed Results…', category: 'Query', icon: 'transpose', keywords: ['transpose', 'transposed', 'headers', 'names', 'column', 'row', 'number', 'grid'], providers: both,
-    menus: [{ menu: 'output.transposeMenu', group: '2_headers', order: 2, title: 'Choose Headers…', mnemonic: 'c', when: 'outputGridTransposable' }, { menu: 'output.tools', group: '2_view', order: 4, title: 'Choose Headers…', mnemonic: 'h', when: 'resultsGridTransposed' }]
+    menus: [{ menu: 'output.transposeMenu', group: '2_headers', order: 2, title: 'Choose Headers…', mnemonic: 'c', when: 'outputGridTransposable' }, { menu: 'output.tools', group: '2_view', order: 5, title: 'Choose Headers…', mnemonic: 'h', when: 'resultsGridTransposed' }]
   },
   'output.compareWithPreviousExact': {
     title: 'Compare with Previous Result (Exact Text)', category: 'Query', icon: 'git-compare', keywords: ['diff', 'compare', 'difference', 'case', 'collation', 'exact', 'grid'], providers: both, methods: ['results.diff']

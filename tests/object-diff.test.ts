@@ -1224,11 +1224,14 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     }> = []
     const teardownOrder: string[] = []
     const setModelCalls: unknown[] = []
+    const viewModel = { dispose: vi.fn(() => { teardownOrder.push('view.cancelDiff') }) }
+    const createViewModel = vi.fn((_models: { original: unknown; modified: unknown }) => viewModel)
     const updateOptions = vi.fn()
     const disposeDiffEditor = vi.fn(() => { teardownOrder.push('diff.dispose') })
     let diffUpdateCb: (() => void) | undefined
     const getLineChanges = vi.fn(() => [{ originalStartLineNumber: 1, originalEndLineNumber: 1, modifiedStartLineNumber: 1, modifiedEndLineNumber: 2 }])
     const createDiffEditor = vi.fn(() => ({
+      createViewModel,
       setModel: vi.fn((model: unknown) => {
         setModelCalls.push(model)
         if (model === null) teardownOrder.push('diff.setModel(null)')
@@ -1304,6 +1307,17 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     expect(container.textContent).toContain('+2 −1')
     expect(container.querySelector('button[aria-label="Swap Sides"]')).not.toBeNull()
 
+    // A failed summary read must not break subsequent updates or prevent cleanup.
+    const failure = new Error('summary unavailable')
+    getLineChanges.mockImplementationOnce(() => { throw failure })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await act(async () => { diffUpdateCb?.() })
+      expect(log).toHaveBeenCalledWith('Unexpected workbench error', failure)
+    } finally {
+      log.mockRestore()
+    }
+
     // Trigger onDidUpdateDiff with empty line changes -> Identical pill.
     getLineChanges.mockReturnValueOnce([])
     await act(async () => { diffUpdateCb?.() })
@@ -1321,18 +1335,25 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
       ariaLabel: 'Schema diff: dbo.T_stage vs dbo.T'
     }))
 
-    // Unmount detaches models via setModel(null), disposes the diff editor synchronously (cancelling
-    // in-flight worker diffs), and only then disposes the text models.
+    expect(createViewModel).toHaveBeenCalledTimes(1)
+    expect(createViewModel.mock.calls[0]![0].original).toBe(createdModels[0])
+    expect(createViewModel.mock.calls[0]![0].modified).toBe(createdModels[1])
+    expect(setModelCalls).toHaveLength(1)
+    expect(setModelCalls[0]).toBe(viewModel)
+    expect(viewModel.dispose).not.toHaveBeenCalled()
+
+    // Monaco cancels the pending diff when its view model is disposed. Both text models must still be live.
     await act(async () => {
       root?.unmount()
     })
     container.remove()
 
-    expect(setModelCalls.at(-1)).toBeNull()
+    expect(setModelCalls).toHaveLength(2)
+    expect(setModelCalls[1]).toBeNull()
     expect(createdModels[0]!.disposed).toBe(true)
     expect(createdModels[1]!.disposed).toBe(true)
     expect(disposeDiffEditor).toHaveBeenCalledTimes(1)
-    expect(teardownOrder).toEqual(['diff.setModel(null)', 'diff.dispose', 'model.dispose', 'model.dispose'])
+    expect(teardownOrder).toEqual(['diff.setModel(null)', 'diff.dispose', 'view.cancelDiff', 'model.dispose', 'model.dispose'])
   })
 
   it('renders scripting warnings, stale pill, and disables Copy Diff when a side is in error', async () => {
@@ -1377,6 +1398,7 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
         editor: {
           ...fixture.monaco.editor,
           createDiffEditor: vi.fn(() => ({
+            createViewModel: vi.fn(() => ({ dispose: vi.fn() })),
             setModel: vi.fn(),
             updateOptions: vi.fn(),
             getLineChanges: vi.fn(() => []),

@@ -1,4 +1,4 @@
-import type { BackendState, BackendStatus, QueryEvent, QueryMultiResult, QueryResult, ResultDescriptor, ResultsCloseResult, ResultsCombineParams, ResultsCombineResult, ResultsDiffParams, ResultsDiffResult, ResultsDiffSeekParams, ResultsDiffSeekResult, ResultsDistinctCloseParams, ResultsDistinctCloseResult, ResultsDistinctParams, ResultsDistinctReadParams, ResultsDistinctReadResult, ResultsDistinctResult, ResultsDistinctTickParams, ResultsDistinctTickResult, ResultsFindRowsParams, ResultsFindRowsResult, ResultsIdentifyParams, ResultsIdentifyResult, ResultsPivotParams, ResultsPivotResult, ResultsProfileParams, ResultsProfileResult, ResultsReadParams, ResultsReadResult, ResultsRowBytesParams, ResultsRowBytesResult, ResultsRowIdsParams, ResultsRowIdsResult, ResultsSearchParams, ResultsSearchResult, ResultsSelectionStatsParams, ResultsSelectionStatsResult, ResultsViewCloseParams, ResultsViewCloseResult, ResultsViewParams, ResultsViewResult, ViewCells, ViewFilter } from '../../shared/contracts'
+import type { BackendState, BackendStatus, QueryEvent, QueryMultiResult, QueryResult, ResultDescriptor, ResultsCloseResult, ResultsCombineParams, ResultsCombineResult, ResultsDiffParams, ResultsDiffResult, ResultsDiffSeekParams, ResultsDiffSeekResult, ResultsDistinctCloseParams, ResultsDistinctCloseResult, ResultsDistinctParams, ResultsDistinctReadParams, ResultsDistinctReadResult, ResultsDistinctResult, ResultsDistinctTickParams, ResultsDistinctTickResult, ResultsFindRowsParams, ResultsFindRowsResult, ResultsIdentifyParams, ResultsIdentifyResult, ResultsPivotParams, ResultsPivotResult, ResultsProfileParams, ResultsProfileResult, ResultsReadParams, ResultsReadResult, ResultsRowBytesParams, ResultsRowBytesResult, ResultsRowIdsParams, ResultsRowIdsResult, ResultsSearchParams, ResultsSearchResult, ResultsSelectionStatsParams, ResultsSelectionStatsResult, ResultsViewCloseParams, ResultsViewCloseResult, ResultsViewParams, ResultsViewResult, RpcMethods, ViewCells, ViewFilter } from '../../shared/contracts'
 import { type OperationProgressEvent, combineResultSchema, diffResultSchema, diffSeekResultSchema, distinctCloseResultSchema, distinctReadResultSchema, distinctResultSchema, distinctTickResultSchema, findRowsResultSchema, identifyResultSchema, type MemoryFeature, type MemoryReport, pivotResultSchema, type PortEndResult, type PortMessage, type PortRequest, portRequestSchema, profileResultSchema, rowBytesResultSchema, rowIdsResultSchema, searchResultSchema, selectionStatsResultSchema, testPortRequestSchema, viewCloseResultSchema, viewResultSchema } from '../../shared/ipc/port-messages'
 import { liveDescriptors, liveRetired, type LiveEnd, type LiveEvent, type LiveSubscribeParams, type LiveUpdateParams, type LiveUpdateResult } from '../../shared/live/schema'
 import { cancelReasons, limits as wire, type CancelReason, type ErrorCode } from '../../shared/ipc/wire/protocol'
@@ -219,6 +219,11 @@ export class ResultsPortHost {
 
   /** Whether this renderer may use the result: the current generation holds it for this renderer (copy and save). */
   owns(generation: number, resultId: number): boolean { return generation === this.generation && this.owned.has(resultId) }
+
+  /** Drops ownership of a single result id in `generation` (e.g., after `results.unpinBaseline`). */
+  disownResult(generation: number, resultId: number): void {
+    if (generation === this.generation) this.owned.delete(resultId)
+  }
 
   /**
    * For a live snapshot table's revision this renderer owns: a function that names the table's newest revision it owns
@@ -817,6 +822,7 @@ export class ResultsPortHost {
     const params: ResultsDiffParams = { left: request.resultId, right: request.right, exact: request.exact, context: request.context, ...match ? { match } : {} }
     if (request.layout !== undefined) params.layout = request.layout
     if (request.replaces !== undefined) params.replaces = request.replaces
+    if (request.owner !== undefined) params.owner = request.owner
     const diff = this.backend.diff(generation, params, this.relay(rid))
     this.sorting.set(rid, diff)
     diff.done.then(result => {
@@ -1101,4 +1107,39 @@ function copyFilter(filter: ViewFilter): ViewFilter {
   if (filter.op === 'kind') return { op: 'kind', kinds: [...filter.kinds] }
   if ('cells' in filter) return { op: filter.op, column: filter.column, cells: copyCells(filter.cells) }
   return { op: filter.op, column: filter.column, rows: [...filter.rows], ...(filter.nulls === undefined ? {} : { nulls: filter.nulls }) }
+}
+
+export type BaselineOwnershipMethod = 'results.pinBaseline' | 'results.unpinBaseline' | 'results.renameBaseline'
+export interface BaselineOwnershipRequest {
+  readonly method: BaselineOwnershipMethod
+  readonly generation: number
+  readonly resultId: number
+}
+
+/** Extracts the ownership-checked `(generation, resultId)` for baseline IPC methods, or undefined for other methods. */
+export function baselineRequestFor(method: string, validated: unknown): BaselineOwnershipRequest | undefined {
+  if (method !== 'results.pinBaseline' && method !== 'results.unpinBaseline' && method !== 'results.renameBaseline') return undefined
+  const req = validated as { generation: number; resultId: number }
+  return { method, generation: req.generation, resultId: req.resultId }
+}
+
+/** Main-side ownership gate for baseline IPC methods: returns false when `resultId` is not owned in `generation`. */
+export function checkBaselineOwnership(results: Pick<ResultsPortHost, 'owns'>, req: Pick<BaselineOwnershipRequest, 'generation' | 'resultId'>): boolean {
+  return results.owns(req.generation, req.resultId)
+}
+
+/** Updates `ResultsPortHost` ownership after a baseline RPC succeeds: stamps generation & owns newly pinned descriptors,
+ *  and disowns unpinned baselines so the renderer's results port can read pinned baselines and never stale unpinned ones. */
+export function settleBaselineOwnership(results: Pick<ResultsPortHost, 'own' | 'disownResult'>, req: BaselineOwnershipRequest, result: unknown): unknown {
+  if (req.method === 'results.pinBaseline') {
+    const pinned = result as RpcMethods['results.pinBaseline']['result']
+    const descriptor = { ...pinned.descriptor, generation: req.generation }
+    results.own([descriptor])
+    return { ...pinned, descriptor }
+  }
+  if (req.method === 'results.unpinBaseline') {
+    const unpinned = result as RpcMethods['results.unpinBaseline']['result']
+    if (unpinned.unpinned) results.disownResult(req.generation, req.resultId)
+  }
+  return result
 }

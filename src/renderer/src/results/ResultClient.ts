@@ -134,7 +134,7 @@ export interface ResultHandle extends Disposable {
    *  all); `exact`: text compared character for character instead of by collation; `layout`: two rows a change (`unified`,
    *  the default) or one row an entry (`entry`); `replaces`: a comparison of the same two results (either order) this one
    *  replaces, whose memory raises the query's limit while both are held (released by the caller once the new one is shown). */
-  diff(right: ResultHandle, o?: { exact?: boolean; context?: number; match?: DiffMatch; layout?: DiffLayout; replaces?: ResultHandle; signal?: AbortSignal; onProgress?: OperationProgressListener }): Promise<ResultsDiffResult>
+  diff(right: ResultHandle, o?: { exact?: boolean; context?: number; match?: DiffMatch; layout?: DiffLayout; replaces?: ResultHandle; owner?: ResultHandle; signal?: AbortSignal; onProgress?: OperationProgressListener }): Promise<ResultsDiffResult>
   /** Pivots the rows (a view's rows, in its order and with its filters, through a view) in the backend (results.pivot): grouped
    *  by up to `limits.pivot.maxRowFields` distinct `rows` columns and an optional `column` column by their collation, with
    *  1 to `limits.pivot.maxValues` values each, stored as a new result whose descriptor the answer carries: open it with
@@ -499,8 +499,9 @@ export class ResultClient implements Disposable {
         const match = o.match
         if (match?.mode === 'columns' && (match.columns.length < 1 || match.columns.length > wire.diff.maxKeyColumns || new Set(match.columns).size !== match.columns.length || match.columns.some(column => !Number.isInteger(column) || column < 0 || column >= wire.page.maxColumns)))
           throw new ResultError('INVALID_PARAMS', 'Choose 1 to 16 different paired columns to match rows by.')
-        const { layout, replaces } = o
-        if ((layout !== undefined && layout !== 'unified' && layout !== 'entry') || (replaces && (replaces.key.generation !== state.key.generation || replaces.key.resultId === state.key.resultId || replaces.key.resultId === right.key.resultId)))
+        const { layout, replaces, owner } = o
+        if ((layout !== undefined && layout !== 'unified' && layout !== 'entry') || (replaces && (replaces.key.generation !== state.key.generation || replaces.key.resultId === state.key.resultId || replaces.key.resultId === right.key.resultId))
+          || (owner && (owner.key.generation !== state.key.generation || (owner.key.resultId !== state.key.resultId && owner.key.resultId !== right.key.resultId))))
           throw new ResultError('INVALID_PARAMS', 'A comparison is written in one or two rows a change, and replaces another comparison of the same query.')
         const key = { generation: state.key.generation, resultId: state.key.resultId }
         // A diff answered just before the abort reached the worker is a stored result nobody holds: it is released.
@@ -509,7 +510,7 @@ export class ResultClient implements Disposable {
           const { descriptor } = message.result as ResultsDiffResult
           void this.release([{ generation: descriptor.generation, resultId: descriptor.resultId }]).catch(() => {})
         }
-        const response = await this.request(id => ({ type: 'identity', id, key, request: { method: 'diff', right: right.key.resultId, exact: o.exact ?? false, context, ...match ? { match: match.mode === 'columns' ? { mode: 'columns', columns: [...match.columns] } : { mode: match.mode } } : {}, ...layout ? { layout } : {}, ...replaces ? { replaces: replaces.key.resultId } : {} } }), o.signal, late, o.onProgress)
+        const response = await this.request(id => ({ type: 'identity', id, key, request: { method: 'diff', right: right.key.resultId, exact: o.exact ?? false, context, ...match ? { match: match.mode === 'columns' ? { mode: 'columns', columns: [...match.columns] } : { mode: match.mode } } : {}, ...layout ? { layout } : {}, ...replaces ? { replaces: replaces.key.resultId } : {}, ...owner ? { owner: owner.key.resultId } : {} } }), o.signal, late, o.onProgress)
         if (response.type !== 'identity') throw new ResultError('RESULT_DECODER_FAILED', workerStopped)
         return response.result as ResultsDiffResult
       },
