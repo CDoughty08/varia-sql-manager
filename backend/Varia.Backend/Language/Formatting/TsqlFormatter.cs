@@ -887,7 +887,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                                 cfStack[^1] = top with { Phase = CfPhase.IfElseParen, SimpleStarter = null };
                             }
                             else if (top.Phase is CfPhase.IfPred or CfPhase.WhilePred
-                                && IsParenQueryBodyStart(tokens, i, prevSig))
+                                && IsParenQueryBodyStart(tokens, i, prevSig, inCase: blockKindStack.Count > 0 && blockKindStack[^1] == DepthBlockKind.Case))
                             {
                                 cfStack[^1] = top with
                                 {
@@ -1373,6 +1373,16 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         continue;
                     }
                 }
+                else if (t.Text.Equals("UPDATE", StringComparison.OrdinalIgnoreCase))
+                {
+                    // `UPDATE(col)` is the DML trigger predicate function, never a DML `UPDATE` statement.
+                    var nextSig = FindNextSignificantToken(tokens, i + 1);
+                    if (nextSig is { Kind: SqlTokenKind.Punctuation, Text: "(" })
+                    {
+                        prevSig = t;
+                        continue;
+                    }
+                }
 
                 if (parenDepth == 0)
                 {
@@ -1530,7 +1540,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         if (prevSig is null) return true;
         var prev = prevSig.Value;
         if (prev.Kind == SqlTokenKind.Operator) return false;
-        if (prev.Kind == SqlTokenKind.Punctuation && prev.Text is "." or "(" or ",") return false;
+        if (prev.Kind == SqlTokenKind.Punctuation && prev.Text is "." or "::" or "(" or ",") return false;
         if (prev.Kind == SqlTokenKind.Word)
         {
             if (prev.Text.Equals("AS", StringComparison.OrdinalIgnoreCase)
@@ -1543,7 +1553,9 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 || prev.Text.Equals("IS", StringComparison.OrdinalIgnoreCase)
                 || prev.Text.Equals("OVER", StringComparison.OrdinalIgnoreCase)
                 || prev.Text.Equals("COLLATE", StringComparison.OrdinalIgnoreCase)
-                || prev.Text.Equals("ESCAPE", StringComparison.OrdinalIgnoreCase))
+                || prev.Text.Equals("ESCAPE", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
+                || prev.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
@@ -1736,9 +1748,38 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         || word.Equals("COALESCE", StringComparison.OrdinalIgnoreCase)
         || word.Equals("NULLIF", StringComparison.OrdinalIgnoreCase)
         || word.Equals("IIF", StringComparison.OrdinalIgnoreCase)
-        || word.Equals("DISTINCT", StringComparison.OrdinalIgnoreCase);
+        || word.Equals("DISTINCT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ZONE", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsParenQueryBodyStart(IReadOnlyList<SqlFormatToken> tokens, int openParenIndex, SqlFormatToken? prevSig)
+    private static bool IsPostParenExpressionContinuation(SqlFormatToken tok, bool inCase)
+    {
+        if (tok.Kind == SqlTokenKind.Operator) return true;
+        if (tok.Kind == SqlTokenKind.Punctuation && tok.Text is "." or "::" or ",") return true;
+        if (tok.Kind == SqlTokenKind.Word)
+        {
+            if (tok.Text.Equals("AND", StringComparison.OrdinalIgnoreCase)
+                || tok.Text.Equals("OR", StringComparison.OrdinalIgnoreCase)
+                || tok.Text.Equals("IN", StringComparison.OrdinalIgnoreCase)
+                || tok.Text.Equals("NOT", StringComparison.OrdinalIgnoreCase)
+                || tok.Text.Equals("LIKE", StringComparison.OrdinalIgnoreCase)
+                || tok.Text.Equals("BETWEEN", StringComparison.OrdinalIgnoreCase)
+                || tok.Text.Equals("IS", StringComparison.OrdinalIgnoreCase)
+                || tok.Text.Equals("COLLATE", StringComparison.OrdinalIgnoreCase)
+                || tok.Text.Equals("AT", StringComparison.OrdinalIgnoreCase)
+                || tok.Text.Equals("THEN", StringComparison.OrdinalIgnoreCase)
+                || tok.Text.Equals("WHEN", StringComparison.OrdinalIgnoreCase)
+                || tok.Text.Equals("ESCAPE", StringComparison.OrdinalIgnoreCase)
+                || tok.Text.Equals("OVER", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            if (inCase && tok.Text.Equals("END", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsParenQueryBodyStart(IReadOnlyList<SqlFormatToken> tokens, int openParenIndex, SqlFormatToken? prevSig, bool inCase)
     {
         if (prevSig is null || !IsExpressionBoundaryAllowed(prevSig)) return false;
         if (prevSig.Value.Kind == SqlTokenKind.Punctuation && prevSig.Value.Text != ")")
@@ -1747,12 +1788,13 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             return false;
         var firstInside = FindNextSignificantToken(tokens, openParenIndex + 1);
         if (firstInside is null) return false;
-        if (firstInside.Value.Kind == SqlTokenKind.Word && firstInside.Value.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase))
-            return true;
-        // Double-parenthesized query body `IF 1=1 ((SELECT 1))` when `prevSig` cannot be a function call name.
-        if (firstInside.Value.Kind == SqlTokenKind.Punctuation && firstInside.Value.Text == "(")
+        var startsWithQuery = firstInside.Value.Kind == SqlTokenKind.Word
+            && firstInside.Value.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase);
+        if (!startsWithQuery && firstInside.Value.Kind == SqlTokenKind.Punctuation && firstInside.Value.Text == "(")
         {
-            var prevCouldBeFn = prevSig.Value.Kind == SqlTokenKind.Word && !prevSig.Value.Text.StartsWith('@');
+            // Double-parenthesized query body `IF 1=1 ((SELECT 1))` only when `prevSig` cannot be a function/method name
+            // (including quoted identifiers such as `dbo.[fn]((SELECT 1))` or `@x.[value]((SELECT 'a'), 'int')`).
+            var prevCouldBeFn = prevSig.Value.Kind is SqlTokenKind.Word or SqlTokenKind.QuotedIdentifier;
             if (prevCouldBeFn) return false;
             var k = openParenIndex + 1;
             while (k < tokens.Count)
@@ -1760,10 +1802,34 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 var tok = tokens[k++];
                 if (tok.IsTrivia || tok.IsComment) continue;
                 if (tok.Kind == SqlTokenKind.Punctuation && tok.Text == "(") continue;
-                return tok.Kind == SqlTokenKind.Word && tok.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase);
+                startsWithQuery = tok.Kind == SqlTokenKind.Word
+                    && tok.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase);
+                break;
             }
         }
-        return false;
+        if (!startsWithQuery) return false;
+
+        // Structural defense-in-depth (O(N) across disjoint depth-0 parens): scan to the matching `)` and reject
+        // if an expression-continuation token follows (e.g., `=`, `AND`, `OR`, `AT TIME ZONE`, `.method()`).
+        var depth = 0;
+        var closeIdx = -1;
+        for (var k = openParenIndex; k < tokens.Count; k++)
+        {
+            var tok = tokens[k];
+            if (tok.Kind == SqlTokenKind.Punctuation)
+            {
+                if (tok.Text == "(") depth++;
+                else if (tok.Text == ")")
+                {
+                    if (--depth == 0) { closeIdx = k; break; }
+                }
+            }
+        }
+        if (closeIdx < 0) return false;
+        var afterClose = FindNextSignificantToken(tokens, closeIdx + 1);
+        if (afterClose is not null && IsPostParenExpressionContinuation(afterClose.Value, inCase))
+            return false;
+        return true;
     }
 
     private static SqlFormatToken? FindNextSignificantToken(IReadOnlyList<SqlFormatToken> tokens, int start)

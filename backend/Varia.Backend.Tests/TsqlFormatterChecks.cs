@@ -3875,6 +3875,51 @@ internal static class TsqlFormatterChecks
         var legitAnyParen = Fmt(service, "IF 1 = ANY (SELECT 1) (SELECT 2)", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
         check(!legitAnyParen.Aborted && legitAnyParen.Report.Verified && legitAnyParen.Report.SkippedSpans.Count == 0,
             $"PR1000-BE1l: legitimate IF 1 = ANY (SELECT 1) (SELECT 2) formats cleanly (aborted={legitAnyParen.Aborted}, reason={legitAnyParen.AbortReason})");
+
+        // ── PR1000-BE1m: Flat (1,500) and nested (3x999) predicate bypass regressions (AT TIME ZONE, quoted fn((SELECT 1)), UPDATE(c), t.send) ──
+        (string Label, string Branch)[] predicateAttackShapes =
+        [
+            ("AT TIME ZONE", "ELSE IF GETDATE() AT TIME ZONE (SELECT 'UTC') = GETDATE() BEGIN BREAK END "),
+            ("quoted fn((SELECT 1))", "ELSE IF dbo.[fn]((SELECT 1)) = 1 BEGIN BREAK END "),
+            ("UPDATE(c)", "ELSE IF UPDATE(c) BEGIN BREAK END "),
+            ("qualified t.send", "ELSE IF t.send = 1 BEGIN BREAK END ")
+        ];
+        foreach (var (attackLabel, attackBranch) in predicateAttackShapes)
+        {
+            var flatAttack = new StringBuilder(50_000);
+            flatAttack.Append("IF 1=1 BREAK ");
+            for (var b = 1; b <= 1500; b++)
+                flatAttack.Append(b % 900 == 0 ? attackBranch : "ELSE IF 1=1 BREAK ");
+            var flatAttackRes = Fmt(service, flatAttack.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+            check(flatAttackRes.Aborted && flatAttackRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+                $"PR1000-BE1m (flat {attackLabel}): 1,500-branch ladder cannot bypass ELSE IF budget (aborted={flatAttackRes.Aborted}, skipped={flatAttackRes.Report.SkippedSpans.Count})");
+
+            var nestedAttack = new StringBuilder(75_000);
+            for (var level = 0; level < 3; level++)
+            {
+                nestedAttack.Append("IF 1=1 BREAK ");
+                for (var b = 1; b <= 999; b++)
+                    nestedAttack.Append(b % 333 == 0 ? attackBranch : "ELSE IF 1=1 BREAK ");
+                nestedAttack.Append("ELSE BEGIN ");
+            }
+            nestedAttack.Append("BREAK ");
+            for (var level = 0; level < 3; level++)
+                nestedAttack.Append("END ");
+            var nestedAttackRes = Fmt(service, nestedAttack.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+            check(nestedAttackRes.Aborted && nestedAttackRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+                $"PR1000-BE1m (nested {attackLabel}): 3x999 ladder cannot bypass cumulative ELSE IF budget (aborted={nestedAttackRes.Aborted}, skipped={nestedAttackRes.Report.SkippedSpans.Count})");
+        }
+
+        // ── PR1000-BE1n: Legitimate UPDATE(c), AT TIME ZONE (SELECT 'UTC'), and dbo.[fn]((SELECT 1)) predicates format cleanly ──
+        var legitUpdatePred = Fmt(service, "IF UPDATE(c) BEGIN SET @x = 1 END", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!legitUpdatePred.Aborted && legitUpdatePred.Report.Verified && legitUpdatePred.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1n (UPDATE(c)): formats cleanly (aborted={legitUpdatePred.Aborted}, reason={legitUpdatePred.AbortReason})");
+        var legitTzPred = Fmt(service, "IF GETDATE() AT TIME ZONE (SELECT 'UTC') = GETDATE() (SELECT 1)", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!legitTzPred.Aborted && legitTzPred.Report.Verified && legitTzPred.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1n (AT TIME ZONE): formats cleanly (aborted={legitTzPred.Aborted}, reason={legitTzPred.AbortReason})");
+        var legitQuotedFn = Fmt(service, "IF dbo.[fn]((SELECT 1)) = 1 (SELECT 2)", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!legitQuotedFn.Aborted && legitQuotedFn.Report.Verified && legitQuotedFn.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1n (dbo.[fn]((SELECT 1))): formats cleanly (aborted={legitQuotedFn.Aborted}, reason={legitQuotedFn.AbortReason})");
     }
 
     /// <summary>
