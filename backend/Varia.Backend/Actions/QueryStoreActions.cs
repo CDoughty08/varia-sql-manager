@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.Data.SqlClient;
 using Varia.Backend.Explorer;
 using Varia.Backend.QueryStore;
+using Varia.Backend.Scripting;
 
 namespace Varia.Backend.Actions;
 
@@ -104,6 +105,30 @@ internal sealed partial class ActionService
         return Task.FromResult(new ActionScriptResult(script, target.Name!, []));
     }
 
+    internal static ActionError? QueryStoreWriteRefusal(ActionsCatalog catalog, string database, bool isReadOnly, int? actualState, int readonlyReason)
+    {
+        var display = ScriptingErrors.Display(database);
+        if (isReadOnly)
+            return ActionErrors.Create(catalog, "NOT_SUPPORTED", $"Database {display} is read-only or a snapshot and cannot modify Query Store plans.");
+        if ((readonlyReason & 8) != 0)
+            return ActionErrors.Create(catalog, "NOT_SUPPORTED", $"Database {display} is on a secondary replica and cannot modify Query Store plans.");
+        if (actualState is { } modeValue && modeValue != 2)
+        {
+            var mode = modeValue switch
+            {
+                0 => "Off",
+                1 => "Read Only",
+                3 => "Error",
+                _ => null
+            };
+            var detail = mode is not null
+                ? $"Query Store in database {display} is in {mode} mode; Read Write mode is required."
+                : $"Query Store in database {display} is not in Read Write mode; Read Write mode is required.";
+            return ActionErrors.Create(catalog, "NOT_SUPPORTED", detail);
+        }
+        return null;
+    }
+
     private Task<ActionExecuteResult> RunQueryStorePlanAsync(ActionArgs args, ObjectRefDto target, CancellationToken token)
     {
         var watch = Stopwatch.StartNew();
@@ -133,13 +158,12 @@ internal sealed partial class ActionService
                     if (!await reader.ReadAsync(job))
                     {
                         return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds,
-                            Error("NOT_FOUND", $"Database {database} was not found."));
+                            Error("NOT_FOUND", $"Database {ScriptingErrors.Display(database)} was not found."));
                     }
                     var isReadOnly = !reader.IsDBNull(0) && reader.GetBoolean(0);
-                    if (isReadOnly)
+                    if (QueryStoreWriteRefusal(catalog, database, isReadOnly, actualState: null, readonlyReason: 0) is { } readOnlyRefusal)
                     {
-                        return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds,
-                            Error("REFUSED", $"Database {database} is read-only or a snapshot and cannot modify Query Store plans."));
+                        return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds, readOnlyRefusal);
                     }
                 }
 
@@ -166,17 +190,9 @@ internal sealed partial class ActionService
                     actualState = null;
                 }
 
-                if ((readonlyReason & 8) != 0)
+                if (QueryStoreWriteRefusal(catalog, database, isReadOnly: false, actualState, readonlyReason) is { } stateRefusal)
                 {
-                    return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds,
-                        Error("REFUSED", $"Database {database} is on a secondary replica and cannot modify Query Store plans."));
-                }
-
-                if (actualState is { } modeValue && modeValue != 2)
-                {
-                    var mode = modeValue == 0 ? "Off" : modeValue == 1 ? "Read Only" : "Error";
-                    return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds,
-                        Error("REFUSED", $"Query Store in database {database} is in {mode} mode; Read Write mode is required."));
+                    return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds, stateRefusal);
                 }
 
                 var step = new RunStep(stepTitle, async context =>

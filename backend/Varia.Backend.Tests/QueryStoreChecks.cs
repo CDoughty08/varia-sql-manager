@@ -353,6 +353,26 @@ static class QueryStoreChecks
             check(exec14.Error?.Code == "NOT_SUPPORTED", "ActionService refuses Query Store plan writes on SQL Server 2014");
         }
 
+        // Verify all QueryStoreWriteRefusal paths construct valid catalog error codes (NOT_SUPPORTED) without throwing.
+        var catalog = ActionsCatalog.Current;
+        var roErr = ActionService.QueryStoreWriteRefusal(catalog, "Sales\r\nDb", isReadOnly: true, actualState: null, readonlyReason: 0);
+        var secErr = ActionService.QueryStoreWriteRefusal(catalog, "SalesDb", isReadOnly: false, actualState: 1, readonlyReason: 8 | 65536);
+        var offErr = ActionService.QueryStoreWriteRefusal(catalog, "SalesDb", isReadOnly: false, actualState: 0, readonlyReason: 0);
+        var modeRoErr = ActionService.QueryStoreWriteRefusal(catalog, "SalesDb", isReadOnly: false, actualState: 1, readonlyReason: 65536);
+        var modeErrErr = ActionService.QueryStoreWriteRefusal(catalog, "SalesDb", isReadOnly: false, actualState: 3, readonlyReason: 0);
+        var modeUnknownErr = ActionService.QueryStoreWriteRefusal(catalog, "SalesDb", isReadOnly: false, actualState: 4, readonlyReason: 0);
+        var rwOk = ActionService.QueryStoreWriteRefusal(catalog, "SalesDb", isReadOnly: false, actualState: 2, readonlyReason: 0);
+        var unknownOk = ActionService.QueryStoreWriteRefusal(catalog, "SalesDb", isReadOnly: false, actualState: null, readonlyReason: 0);
+        check(roErr is { Code: "NOT_SUPPORTED", Retryable: false } && roErr.Message.Contains("read-only", StringComparison.OrdinalIgnoreCase)
+            && !roErr.Message.Contains('\r') && !roErr.Message.Contains('\n')
+            && secErr is { Code: "NOT_SUPPORTED", Retryable: false } && secErr.Message.Contains("secondary replica", StringComparison.OrdinalIgnoreCase)
+            && offErr is { Code: "NOT_SUPPORTED", Retryable: false } && offErr.Message.Contains("Off", StringComparison.Ordinal)
+            && modeRoErr is { Code: "NOT_SUPPORTED", Retryable: false } && modeRoErr.Message.Contains("Read Only", StringComparison.Ordinal)
+            && modeErrErr is { Code: "NOT_SUPPORTED", Retryable: false } && modeErrErr.Message.Contains("Error", StringComparison.Ordinal)
+            && modeUnknownErr is { Code: "NOT_SUPPORTED", Retryable: false } && modeUnknownErr.Message.Contains("not in Read Write mode", StringComparison.Ordinal)
+            && rwOk is null && unknownOk is null,
+            "QueryStoreWriteRefusal maps read-only/secondary/Off/ReadOnly/Error/unknown states to catalog-registered NOT_SUPPORTED with sanitized DB display");
+
         // 8. Object Explorer Query Store views, server-pool DatabaseState probe (Item #7), and state sublabels.
         check(QueryStoreListings.Views.Length == 5
             && QueryStoreListings.Views.Select(v => v.Id).SequenceEqual(["regressed", "topResource", "tracked", "forcedPlans", "overview"]),

@@ -330,14 +330,14 @@ internal static class QueryStoreLiveChecks
         check(roSetup.Error is null, "switched Query Store to READ_ONLY: " + roSetup.Error);
         var roOverview = await client.Query(new QueryStoreQueryArgs(info.Id, Guid.NewGuid().ToString(), db, "overview"));
         var roForce = await client.Execute("queryStoreForcePlan", db, sampleRow.QueryId, planId);
-        check(roOverview is { Error: null, Options.ActualState: 1, Capabilities.CanWrite: false } && roForce.Error?.Code == "REFUSED",
+        check(roOverview is { Error: null, Options.ActualState: 1, Capabilities.CanWrite: false } && roForce.Error?.Code == "NOT_SUPPORTED",
             $"READ_ONLY Query Store reports ActualState=1, CanWrite=false, and refuses Force Plan (err={roForce.Error?.Code})");
 
         var offSetup = await Sql("ALTER DATABASE CURRENT SET QUERY_STORE = OFF;", db);
         check(offSetup.Error is null, "switched Query Store to OFF: " + offSetup.Error);
         var offOverview = await client.Query(new QueryStoreQueryArgs(info.Id, Guid.NewGuid().ToString(), db, "overview"));
         var offForce = await client.Execute("queryStoreForcePlan", db, sampleRow.QueryId, planId);
-        check(offOverview is { Error: null, Options.ActualState: 0, Capabilities.CanWrite: false } && offForce.Error?.Code == "REFUSED",
+        check(offOverview is { Error: null, Options.ActualState: 0, Capabilities.CanWrite: false } && offForce.Error?.Code == "NOT_SUPPORTED",
             $"OFF Query Store reports ActualState=0, CanWrite=false, and refuses Force Plan (err={offForce.Error?.Code})");
     }
 }
