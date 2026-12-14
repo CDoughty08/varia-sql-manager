@@ -43,7 +43,7 @@ export function renderLiveDocs(): string {
     '',
     'Switching to SSIS Studio keeps selected docked views subscribed beyond both delays. This applies to live plans,',
     'Activity Monitor, SQL Server Agent overview, job activity and logs, BigQuery Job History, and SSIS operations',
-    'and execution monitors. A visible plan popout keeps its usual interval even if the query editor is minimized.',
+    'and execution monitors. A visible plan in a query window keeps its usual interval even if you minimize the main window.',
     '',
     `Each active docked probe requests a refresh every ${seconds(L.hiddenIntervalMs)} or slower behind SSIS Studio.`,
     `At that interval, one probe takes about ${count(3_600_000 / L.hiddenIntervalMs)} samples an hour. Activity Monitor runs three probes by default.`,

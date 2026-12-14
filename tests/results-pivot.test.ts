@@ -1333,8 +1333,7 @@ describe("a Pivot following its Table's filters", () => {
   async function following(o: { layout?: ResultsLayout; count?: number; buildMs?: number; frames?: boolean; jobs?: DerivedJobs } = {}) {
     let layout: ResultsLayout = o.layout ?? 'stacked'
     const listeners = new Set<() => void>(), clock = { ms: 0 }
-    // The Results panel shares one dock group with the other output panels unless a test docks them apart (`panel`):
-    // picking Messages then shows Messages in its place, as the dock would report.
+    // Use the stored view unless the test supplies the host's actual visibility for this query.
     const panel: { results?: boolean } = {}
     const host: PivotFollowHost = {
       layout: () => layout, resultsShowing: () => panel.results ?? base.results.getSnapshot().t1?.view === 'results',
@@ -1352,7 +1351,7 @@ describe("a Pivot following its Table's filters", () => {
     base.flush()
     await wait()
     const setLayout = (next: ResultsLayout) => { layout = next; for (const listener of listeners) listener() }
-    /** Docks the Results panel apart and says whether it shows (`undefined`: back in the shared group). */
+    /** Override host visibility. Pass undefined to follow the stored view again. */
     const setPanel = (results: boolean | undefined, notify = true) => { panel.results = results; if (notify) for (const listener of listeners) listener() }
     /** Shows `shown` in the Table's grid, as a filter (or sort, by `column`) the backend built would. */
     const show = async (shown: ResultView, column = 0, publish = true) => {
@@ -1994,9 +1993,9 @@ describe("a Pivot following its Table's filters", () => {
     expect(f.stale()).toBe(false)
   })
 
-  it('asks the dock whether Results shows, not the output view last picked: Messages docked apart, or Results hidden', async () => {
+  it('uses host visibility when it differs from the stored output view', async () => {
     const f = await following()
-    // Messages docked beside Results and picked: Results still shows, so the Pivot follows.
+    // The host still shows Results even though the stored view has changed to Messages.
     f.setPanel(true)
     f.results.setView('t1', 'messages')
     const f1 = view(f.first, 1, [{ op: 'in', column: 0, rows: [2], nulls: false }])
@@ -2005,7 +2004,7 @@ describe("a Pivot following its Table's filters", () => {
     expect(f1.pivot).toHaveBeenCalledOnce()
     expect(f.group().pivot!.entry.descriptor.resultId).toBe(901)
     expect(f.results.getSnapshot().t1.view).toBe('messages')
-    // The Results panel hidden (closed, or Ctrl+R), the output view still Results: the Pivot is hidden and keeps its mark.
+    // Ctrl+R hides output while the selected view stays on Results. The Pivot keeps its mark.
     f.results.setView('t1', 'results')
     f.setPanel(false)
     const f2 = view(f.first, 2, [{ op: 'in', column: 0, rows: [3], nulls: false }])
@@ -2013,7 +2012,7 @@ describe("a Pivot following its Table's filters", () => {
     await f.show(f2)
     expect(f2.pivot).not.toHaveBeenCalled()
     expect(f.stale()).toBe(true)
-    // Shown again: the dock's report alone wakes it.
+    // Revealing output alone wakes the Pivot.
     f.setPanel(true)
     await wait()
     expect(f2.pivot).toHaveBeenCalledOnce()

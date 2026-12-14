@@ -57,6 +57,8 @@ export interface EditorGroupHost {
   move(id: string, to: EditorMove): void
   /** Makes a group active and moves focus into what it shows, foregrounding its OS window when needed. */
   focusGroup(group: string): void
+  /** Uncovers the activated document and raises its OS window without choosing a keyboard focus target. */
+  revealDocument?(id: string): boolean
   /** Every document in `windowId` (undefined for Main, or active window when omitted) into its first group, in order. */
   join(windowId?: string): void
   /** Docks every OS query popout window back into the main window. */
@@ -145,6 +147,7 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
     return documents.length ? { groups: [{ id: 'g1', documents: documents.map(document => document.id), active: activeId || undefined }], activeGroup: 'g1' } : snapshot
   }
   groupOf(id: string): EditorGroupInfo | undefined { return groupOf(this.view(), id) }
+  revealDocument(id: string): boolean { return this.host?.revealDocument?.(id) ?? false }
   /** The OS query popout window ID holding document `id`, or undefined when it is in the main window. */
   windowOf(id: string): string | undefined { return this.groupOf(id)?.windowId }
   /** Whether document `id` currently lives in an OS query popout window. */

@@ -37,10 +37,10 @@ export default function EstimatedPlans({ state, tabId, visible, openQueryTab }: 
     read: async () => plan.xml
   })) ?? [], [state.result, state.requestId])
   return <div className="estimated-plans" data-estimated-plan="">
-    <div className="estimated-plan-context"><strong>Estimated · {state.mode === 'session' ? 'Query session' : 'Isolated'}</strong> · Submitted SQL is compiled without execution.{' '}
+    <div className="estimated-plan-context"><span><strong>Estimated · {state.mode === 'session' ? 'Query session' : 'Isolated'}</strong> · Submitted SQL is compiled without execution.{' '}
       {state.mode === 'session'
         ? 'Uses this tab’s temporary objects, SET options, impersonation and uncommitted changes. Capture resets @@ROWCOUNT and @@ERROR. SQL Server can roll back a transaction on cancellation or error, including with XACT_ABORT ON. Database context is restored. If cleanup fails, the session closes and its open transaction is rolled back.'
-        : 'Uses an isolated connection with the query database and Varia defaults; local temporary objects, prior session SET options and uncommitted changes are unavailable.'}{' '}
+        : 'Uses an isolated connection with the query database and Varia defaults; local temporary objects, prior session SET options and uncommitted changes are unavailable.'}</span>
       <button type="button" disabled={!canEstimate} title={state.mode === 'session' ? 'Compile on a fresh connection' : 'Compile in this tab’s SQL session; resets @@ROWCOUNT and @@ERROR'}
         onClick={() => void queries.estimate(tabId, state.mode === 'session' ? 'isolated' : 'session')}>
         {state.mode === 'session' ? 'Estimate in isolation' : 'Estimate in query session'}

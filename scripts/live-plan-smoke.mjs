@@ -4,7 +4,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { checkLargePlan } from './fixtures/large-plan.mjs'
 import { checkCaptureRecovery } from './fixtures/capture-recovery.mjs'
-import { backendReady, clickQueryPlanOption, documentTabs, gridCell, localGrid, outputStatus, outputView, planCanvas, planViewer, queryBarButton, queryPlanButton, editorTextbox } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, documentTabs, gridCell, localGrid, outputPane, outputStatus, outputView, planCanvas, planViewer, queryBarButton, queryPlanButton, editorTextbox } from './fixtures/ui.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
@@ -31,7 +31,6 @@ try {
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await expect(backendReady(page)).toBeVisible({ timeout: 30_000 })
   await connectLive(application, page, expect)
-  await enlargeOutput(page)
   await clickQueryPlanOption(page, 'Include Live Plan')
   await expect(queryPlanButton(page)).toHaveText('Live Plan')
   await expect(queryPlanButton(page)).toHaveAttribute('data-active', '')
@@ -41,6 +40,7 @@ try {
   const aggregate = "WITH source AS (SELECT TOP (950) object_id FROM sys.all_objects ORDER BY object_id) SELECT SUM(CONVERT(bigint,CHECKSUM(HASHBYTES('SHA2_256',CONCAT(a.object_id,':',b.object_id))))) AS measured FROM source a CROSS JOIN source b OPTION(MAXDOP 1);"
   await sql('SET STATISTICS XML ON; ' + aggregate)
   await expect(outputStatus(page)).toContainText(/^Executing/)
+  await enlargeOutput(page)
   await outputView(page, /^Execution plan/).click()
   const viewer = planViewer(page), canvas = planCanvas(page)
   await expect(canvas.locator('canvas')).toHaveCount(1)
@@ -92,7 +92,7 @@ try {
   await documentTabs(page).getByRole('tab', { name: origin, exact: true }).click()
   step = 'client statistics'
   await outputView(page, 'Client Statistics').click()
-  const statistics = localGrid(page, 'Client statistics comparison')
+  const statistics = localGrid(outputPane(page), 'Client statistics comparison')
   // The report's fifth row (the provider's order): its Run column.
   await expect(gridCell(statistics, 4, 0)).toHaveText('Server round trips')
   await expect(gridCell(statistics, 4, 1)).toHaveText('1')
@@ -113,14 +113,14 @@ try {
   const editor = editorTextbox(page)
   await editor.focus(); await page.keyboard.press('Control+A'); await page.keyboard.insertText('SELECT 1 AS estimated_after_live;')
   await clickQueryPlanOption(page, 'Display Estimated Plan')
-  await expect(page.locator('[data-estimated-plan]')).toContainText('Estimated')
+  await expect(outputPane(page).locator('[data-estimated-plan]')).toContainText('Estimated')
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   await expect(planViewer(page).getByRole('button', { name: 'Live', exact: true })).toHaveCount(0)
   await expect(queryPlanButton(page)).toHaveText('Live Plan')
   await sql('SELECT name AS executed_after_estimate FROM sys.databases WHERE database_id = 1;')
   await expect(outputStatus(page)).toContainText(/^Completed/)
   await outputView(page, /^Execution plan/).click()
-  await expect(page.locator('[data-estimated-plan]')).toHaveCount(0)
+  await expect(outputPane(page).locator('[data-estimated-plan]')).toHaveCount(0)
   await expect(planViewer(page).getByRole('button', { name: 'Actual', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(planViewer(page).getByRole('combobox', { name: 'Plan statement' }).getByRole('option')).toHaveCount(1)
   expect(errors).toEqual([])

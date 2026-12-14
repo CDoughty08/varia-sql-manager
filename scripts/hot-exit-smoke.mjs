@@ -10,7 +10,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import { activeDocumentName, activeGroupEditorText, backendReady, cellPreview, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabs, editorGroups, editorGroupTabs, editorTextbox, gridCell, menubar, outputStatus, pinDocumentButton, queryStatus, quickInputBox, quickInputRows, resultGrid, selectOpenDocument, submitConnect, tabNameBox, tabShelfRows, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
+import { activeDocumentName, activeGroupEditorText, backendReady, cellPreview, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabs, editorGroups, editorGroupTabs, editorTextbox, gridCell, menubar, outputPane, outputStatus, pinDocumentButton, queryStatus, quickInputBox, quickInputRows, resultGrid, selectOpenDocument, submitConnect, tabNameBox, tabShelfRows, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'hot-exit-profile-'))
@@ -318,6 +318,8 @@ try {
   await documentTab(queryPopout, 'SQLQuery4.sql').focus()
   await queryPopout.keyboard.press('Control+\\')
   await expect(editorGroups(queryPopout)).toHaveCount(2)
+  await queryPopout.keyboard.press('Control+r')
+  await expect(outputPane(queryPopout)).toBeVisible()
   // Move the OS query popout window so pollPopouts() / windowBounds() records its new position (async-safe on Xvfb/X11).
   const beforeScreen = await queryPopout.evaluate(() => ({ x: window.screenX, y: window.screenY }))
   await application.evaluate(({ BrowserWindow }) => {
@@ -341,6 +343,7 @@ try {
   await expect.poll(() => application.windows().length, { timeout: 30000 }).toBe(2)
   const restoredPopout = application.windows().find(other => other !== page)
   await expect(editorGroups(restoredPopout)).toHaveCount(2, { timeout: 30000 })
+  await expect(outputPane(editorGroups(restoredPopout))).toHaveCount(0)
   expect((await popoutTabNames(restoredPopout)).sort()).toEqual(['Month end', 'SQLQuery4.sql'])
   expect((await tabNames()).sort()).toEqual(['Orders report', 'Totals', 'Welcome'])
   await expect(page.getByText('The editor groups could not be restored', { exact: false })).toHaveCount(0)
@@ -359,6 +362,7 @@ try {
   const reloadedPopout = await reopenedPopout
   expect(reloadedPopout).not.toBe(restoredPopout)
   await expect(editorGroups(reloadedPopout)).toHaveCount(2, { timeout: 30000 })
+  await expect(outputPane(editorGroups(reloadedPopout))).toHaveCount(0)
   expect((await popoutTabNames(reloadedPopout)).sort()).toEqual(['Month end', 'SQLQuery4.sql'])
   expect((await tabNames()).sort()).toEqual(['Orders report', 'Totals', 'Welcome'])
   await application.evaluate(() => { globalThis.variaHotExit.reloadAnswer = 1; globalThis.variaHotExit.prompts.length = 0 })
@@ -515,6 +519,7 @@ try {
   await expect(cellPreview(page)).toBeVisible()
   await cellPreview(page).getByRole('button', { name: 'Open Value in New Tab', exact: true }).click()
   await expect(queryStatus(page)).toHaveText('XML document')
+  await expect(outputPane(page)).toHaveCount(0)
   const xmlPath = join(folder, 'large-pin.xml')
   const xml = '<pinnedRoot>\r\n' + ('  <row>' + '\u6f22'.repeat(600) + '</row>\r\n').repeat(2830) + '</pinnedRoot>'
   await application.evaluate(({ clipboard }, { xml, xmlPath }) => {

@@ -340,7 +340,7 @@ export function reloadSession(documents: Pick<DocumentService, 'getSnapshot' | '
 
 export interface SessionRestoreOptions {
   readonly api: Pick<VariaApi, 'hotExit' | 'takeSession' | 'finishSessionRestore'>
-  readonly documents: Pick<DocumentService, 'getSnapshot' | 'reopen' | 'activate' | 'setPinned'> & Partial<Pick<DocumentService, 'reopenKept'>>
+  readonly documents: Pick<DocumentService, 'getSnapshot' | 'reopen' | 'activate' | 'setPinned'> & Partial<Pick<DocumentService, 'reopenKept' | 'restorePassively'>>
   readonly files: Pick<FileService, 'later' | 'release' | 'reportError'>
   /** Where the reopened tabs go back into their editor groups. */
   readonly groups?: Pick<EditorGroupService, 'restore'>
@@ -379,33 +379,37 @@ export async function restoreSession({ api, documents, files, groups, connection
     let active: string | undefined
     try {
       if (restored.workspace && connectionTargets && !connectionTargets.restore(restored.workspace)) throw new Error('The connection workspace cannot be restored while a connection is active.')
-      for (const [index, document] of restored.documents.entries()) {
-        // A kept custom document (Agent document or Table Designer) reopens through its own service; one that cannot is named.
-        if (isKeptCustomKind(document.kind)) {
-          const text = document.kind === 'tableDesigner' ? keptDesignerText : keptAgentText
-          if (!documents.reopenKept) { problems.push(text.notReopened(document.name)); continue }
-          let id: string
-          try { id = documents.reopenKept(document.kind, { name: document.name, state: document.text, targetId: document.targetId, database: document.database }).id } catch { problems.push(text.unreadable(document.name)); continue }
-          if (document.pinned) documents.setPinned(id, true)
-          if (document.recoveryId) resumeRecovery?.(id, document.recoveryId)
-          opened++
+      const install = () => {
+        for (const [index, document] of restored.documents.entries()) {
+          // A kept custom document (Agent document or Table Designer) reopens through its own service; one that cannot is named.
+          if (isKeptCustomKind(document.kind)) {
+            const text = document.kind === 'tableDesigner' ? keptDesignerText : keptAgentText
+            if (!documents.reopenKept) { problems.push(text.notReopened(document.name)); continue }
+            let id: string
+            try { id = documents.reopenKept(document.kind, { name: document.name, state: document.text, targetId: document.targetId, database: document.database }).id } catch { problems.push(text.unreadable(document.name)); continue }
+            if (document.pinned) documents.setPinned(id, true)
+            if (document.recoveryId) resumeRecovery?.(id, document.recoveryId)
+            opened++
+            ids[index] = id
+            if (index === restored.activeIndex) active = id
+            continue
+          }
+          if (document.file) registered.push(document.file)
+          const open = document.file ? documents.getSnapshot().documents.find(tab => tab.file?.id === document.file?.id) : undefined
+          const id = open?.id ?? documents.reopen(document).id
+          if (open && document.pinned) documents.setPinned(id, true)
+          if (!open && document.recoveryId) resumeRecovery?.(id, document.recoveryId)
+          if (!open && document.jobs?.length) restoredJobs?.(id, document.jobs)
+          if (!open) opened++
           ids[index] = id
           if (index === restored.activeIndex) active = id
-          continue
         }
-        if (document.file) registered.push(document.file)
-        const open = document.file ? documents.getSnapshot().documents.find(tab => tab.file?.id === document.file?.id) : undefined
-        const id = open?.id ?? documents.reopen(document).id
-        if (open && document.pinned) documents.setPinned(id, true)
-        if (!open && document.recoveryId) resumeRecovery?.(id, document.recoveryId)
-        if (!open && document.jobs?.length) restoredJobs?.(id, document.jobs)
-        if (!open) opened++
-        ids[index] = id
-        if (index === restored.activeIndex) active = id
+        // The groups first, then the active tab, which also makes its group the active one.
+        if (restored.groups && groups) groups.restore(restored.groups, place => ids[place])
+        if (active) documents.activate(active)
       }
-      // The groups first, then the active tab, which also makes its group the active one.
-      if (restored.groups && groups) groups.restore(restored.groups, place => ids[place])
-      if (active) documents.activate(active)
+      if (documents.restorePassively) documents.restorePassively(install)
+      else install()
       if (restored.activeWorkspace) restoreWorkspace?.(restored.activeWorkspace)
       if (restored.ssisWorkspaces?.length || restored.ssisRestoreToken || restored.ssisProblems?.length) {
         if (restoreSsisSession) {

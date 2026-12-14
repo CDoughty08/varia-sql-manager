@@ -7,8 +7,7 @@ import type { DocumentSnapshot } from '../services/documents'
 import type { EditorGroupSnapshot } from '../services/editor-groups'
 import type { BookmarkSnapshot } from '../editor/bookmarks'
 import type { EditorOptions } from '../services/editor-options'
-import { isOutputPane, outputPaneIds } from '../../../shared/layouts'
-import type { PaneVisibility } from '../services/panes'
+import type { QueryOutputService } from '../services/query-output'
 import { windows, type WindowRegistry } from './windows'
 import type { ShellOptions } from '../services/shell-options'
 import type { QuerySnapshot } from '../services/queries'
@@ -86,9 +85,10 @@ export function focusFacts<E extends FocusElement>(element: E | null, editor: Fo
         return !containerDoc || containerDoc === elementDoc
       })
     : allEditors
-  const editorTextFocus = editors.some(instance => instance.hasTextFocus())
+  const output = element.closest('[data-output-owner]')
+  const editorTextFocus = !output && editors.some(instance => instance.hasTextFocus())
   // Monaco defers widget blur; ownership of the browser's focused element is current when its next key arrives.
-  const editorFocus = editorTextFocus || editors.some(instance => {
+  const editorFocus = editorTextFocus || !output && editors.some(instance => {
     const editorId = instance.getId?.()
     return instance.getContainerDomNode().contains(element) ||
       (!!editorId && element.closest('[data-query-editor-id]')?.getAttribute('data-query-editor-id') === editorId)
@@ -99,7 +99,7 @@ export function focusFacts<E extends FocusElement>(element: E | null, editor: Fo
   const tree = element.closest('[data-explorer-tree]')
   const serverFocused = tree?.getAttribute('data-server-focused')
   return {
-    editorFocus, editorTextFocus, inputFocus, activePanel: isOutputPane(pane) ? 'output' : panels.has(pane) ? pane as FocusFacts['activePanel'] : editorFocus ? 'editor' : '', outputGridFocus: !!element.closest('[data-result-grid]') || !!element.closest('[data-output-view="live"]'),
+    editorFocus, editorTextFocus, inputFocus, activePanel: output ? 'output' : panels.has(pane) ? pane as FocusFacts['activePanel'] : editorFocus ? 'editor' : '', outputGridFocus: !!element.closest('[data-result-grid]') || !!element.closest('[data-output-view="live"]'),
     // Any live view's grid (LiveGridPane marks its frame), with Query Output's menu or its owner's own (Job History); not a
     // control drawn in that frame, which takes its own keys (Enter presses a button).
     liveGridFocus: !!element.closest('[data-live-probe]') && !element.closest('button, a, input, select, textarea'),
@@ -108,7 +108,7 @@ export function focusFacts<E extends FocusElement>(element: E | null, editor: Fo
     documentTabFocus: !!element.closest('[data-document-tab]'), peekFocus: !!element.closest('[data-peek-card]'), peekTabFocus: !!element.closest('[data-peek-tab]'), peekEditorFocus: !!element.closest(`[${peekEditorAttribute}]`), objectInspectorFocus: !!element.closest('[data-object-inspector]'), messagesFocus: !!element.closest('[data-output-view="messages"]') && !element.closest('.find-widget'),
     // The Results pane (not its Messages strip, which takes the query keys as the Messages pane does), or its overflow
     // picker, which is drawn over the page outside any pane.
-    resultsFocus: (pane === 'results' && !element.closest('[data-messages-strip]') && !element.closest('[data-output-view="messages"]')) || !!element.closest('[data-results-picker]'),
+    resultsFocus: (output?.getAttribute('data-output-panel') === 'results' && !element.closest('[data-messages-strip]') && !element.closest('[data-output-view="messages"]')) || !!element.closest('[data-results-picker]'),
     // The tree marks itself while type-ahead collects a name (ExplorerTree), so Space types rather than peeks.
     explorerFocus: !!tree, explorerTypeAhead: tree?.getAttribute('data-type-ahead') != null, explorerServerFocus: serverFocused != null && serverFocused !== 'false', optionsDialogFocus: !!element.closest('[data-options-dialog]'),
     // A job document's Steps section (its list and the selected step's editor), where Alt+Up and Alt+Down move the selected step.
@@ -170,7 +170,7 @@ export interface ContextInputs {
   /** Bookmarks per open document (`BookmarkService`). */
   readonly bookmarks?: Readonly<Record<string, number>>
   readonly backendStatus: BackendStatus | ''
-  readonly panes?: PaneVisibility
+  readonly output?: Pick<QueryOutputService, 'get'>
   /** Window › Panel Tabs. */
   readonly panelTabs?: boolean
   /** The Object Explorer selection's keys; without them, those keys are false or ''. */
@@ -241,6 +241,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     }
     return isConnectionLive(document.connectionId)
   }
+  const output = active && isQueryDocument(active) ? inputs.output?.get(active.id) : undefined
   const activeConnection = active?.connectionId ? connections.find(connection => connection.id === active.connectionId) : undefined
   const rememberedConnection = activeConnection ?? (active?.targetId ? connections.find(connection => connection.targetId === active.targetId) : undefined)
   const designer = active ? inputs.designer?.byDocument[active.id] : undefined, monitor = active ? inputs.activity?.byDocument[active.id] : undefined
@@ -305,7 +306,8 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
       || inputs.queries[active.id]?.transaction?.tranState === 'open'
       || inputs.queries[active.id]?.transaction?.tranState === 'uncommittable'),
     activeTabReadOnlyLocked: isQueryDocument(active) && !!active?.readOnlyLock,
-    hasResults: !!active && !!inputs.results?.[active.id], hasResultSets: !!active && !!inputs.resultSets?.[active.id], multipleResults: !!active && !!inputs.resultsSteppable?.[active.id], outputPaneVisible: !!inputs.panes && outputPaneIds.some(id => inputs.panes![id]), panelTabsVisible: !!inputs.panelTabs, ...inputs.explorer,
+    hasResults: !!active && !!inputs.results?.[active.id], hasResultSets: !!active && !!inputs.resultSets?.[active.id], multipleResults: !!active && !!inputs.resultsSteppable?.[active.id],
+    hasExecutionPlan: !!output?.available.includes('plan'), hasClientStatistics: !!output?.available.includes('statistics'), outputPaneVisible: !!output?.shown, panelTabsVisible: !!inputs.panelTabs, ...inputs.explorer,
     activeTabCostPrompt: active ? inputs.tabCostPrompts?.[active.id] ?? '' : '',
     includeActualPlan: isQueryDocument(active) && !!active?.includeActualPlan,
     includeLivePlan: isQueryDocument(active) && !!active?.includeLivePlan,
@@ -334,7 +336,7 @@ export interface ContextKeyOptions {
   readonly ssisDocuments?: ExternalStore<{ readonly documents: readonly { readonly id: string; readonly dirty: boolean }[]; readonly activeId: string; readonly busy: boolean }>
   /** SSIS Studio editor groups (`multipleEditorGroups`, `activeDocumentPopout` in SSIS). */
   readonly ssisEditorGroups?: ExternalStore<EditorGroupSnapshot>
-  readonly panes?: ExternalStore<PaneVisibility>
+  readonly output?: Pick<QueryOutputService, 'get' | 'subscribe' | 'getSnapshot'>
   /** The shell's layout options (`panelTabsVisible`). */
   readonly shell?: ExternalStore<ShellOptions>
   readonly explorer?: ExternalStore<ExplorerContextState>
@@ -421,7 +423,7 @@ export class ContextKeyService implements Disposable {
     const activeSub = registry.onDidChangeActive(() => this.changed())
     this.unsubscribe = [
       () => activeSub.dispose(),
-      ...[options.documents, options.queries, options.connections, options.backend, options.editorOptions, options.quickInput, options.workspace, options.ssisStudio, options.ssisDocuments, options.ssisEditorGroups, options.panes, options.explorer, options.results, options.resultSets, options.resultsSteppable, options.resultsTurned, options.resultsComparing, options.scripting, options.bookmarks, options.inputMode, options.recentFiles, options.recovery, options.designer, options.shell, options.properties, options.tableProperties, options.newDatabase, options.restore, options.notifications, options.updates, options.activity, options.ssis, options.ssisExplorer, options.jobHistory, options.tabCostPrompts, options.editorGroups, options.settings, options.comparisonToggles, options.startupReconnect].flatMap(store => store ? [store.subscribe(() => this.changed())] : [])
+      ...[options.documents, options.queries, options.connections, options.backend, options.editorOptions, options.quickInput, options.workspace, options.ssisStudio, options.ssisDocuments, options.ssisEditorGroups, options.output, options.explorer, options.results, options.resultSets, options.resultsSteppable, options.resultsTurned, options.resultsComparing, options.scripting, options.bookmarks, options.inputMode, options.recentFiles, options.recovery, options.designer, options.shell, options.properties, options.tableProperties, options.newDatabase, options.restore, options.notifications, options.updates, options.activity, options.ssis, options.ssisExplorer, options.jobHistory, options.tabCostPrompts, options.editorGroups, options.settings, options.comparisonToggles, options.startupReconnect].flatMap(store => store ? [store.subscribe(() => this.changed())] : [])
     ]
   }
   private resolveWorkspace(workspaceOverride?: WorkspaceId): WorkspaceId {
@@ -437,7 +439,7 @@ export class ContextKeyService implements Disposable {
     return {
       platform: options.platform, focus, documents: options.documents.getSnapshot(), queries: options.queries.getSnapshot(), connections: options.connections.getSnapshot(),
       quickInputVisible: !!options.quickInput?.getSnapshot().visible, activeWorkspace: effectiveWorkspace, ssisStudioEnabled: workspace?.ssisEnabled ?? options.settings?.getSnapshot().values['ssisStudio.enabled'] ?? true, ssisSolutionOpen: !!ssisStudio?.solutionOpen, ssisWorkspaceTrusted: !!ssisStudio?.trusted, ssisDocuments: options.ssisDocuments?.getSnapshot(), ssisEditorGroups: options.ssisEditorGroups?.getSnapshot(), ssisHasDirtyDocuments: !!ssisStudio?.hasDirty, wordWrap: editor.wordWrap, whitespace: editor.whitespace, lineNumbers: editor.lineNumbers, resultsWhitespace: options.settings?.getSnapshot().values['queryResults.grid.whitespace'], resultsSortText: options.settings?.getSnapshot().values['queryResults.grid.sortText'], resultsCellPreview: options.settings?.getSnapshot().values['queryResults.grid.cellPreview'], resultsCellPreviewPosition: options.settings?.getSnapshot().values['queryResults.grid.cellPreviewPosition'], resultsColumnProfile: options.settings?.getSnapshot().values['queryResults.grid.columnProfile'], resultsProfileSelectedOnly: options.settings?.getSnapshot().values['queryResults.grid.columnProfileSelectedOnly'], resultsProfilePosition: options.settings?.getSnapshot().values['queryResults.grid.columnProfilePosition'], resultsRowSize: options.settings?.getSnapshot().values['queryResults.grid.rowSize'], resultsLayout: options.settings?.getSnapshot().values['queryResults.grid.layout'], bookmarks: options.bookmarks?.getSnapshot().counts, backendStatus: options.backend.getSnapshot().state.status,
-      panes: options.panes?.getSnapshot(), panelTabs: options.shell?.getSnapshot().panelTabs, explorer: options.explorer?.getSnapshot(), results: options.results?.getSnapshot(), resultSets: options.resultSets?.getSnapshot(), resultsSteppable: options.resultsSteppable?.getSnapshot(), resultsTurned: options.resultsTurned?.getSnapshot(), resultsComparing: options.resultsComparing?.getSnapshot(), comparisonToggles: options.comparisonToggles?.getSnapshot(), scriptingRunning: options.scripting?.getSnapshot(),
+      output: options.output, panelTabs: options.shell?.getSnapshot().panelTabs, explorer: options.explorer?.getSnapshot(), results: options.results?.getSnapshot(), resultSets: options.resultSets?.getSnapshot(), resultsSteppable: options.resultsSteppable?.getSnapshot(), resultsTurned: options.resultsTurned?.getSnapshot(), resultsComparing: options.resultsComparing?.getSnapshot(), comparisonToggles: options.comparisonToggles?.getSnapshot(), scriptingRunning: options.scripting?.getSnapshot(),
       overtype: options.inputMode?.getSnapshot().mode === 'overtype', recentFiles: !!options.recentFiles?.getSnapshot().length,
       recoveryFiles: !!options.recovery?.getSnapshot().entries.length, designer: options.designer?.getSnapshot(), properties: options.properties?.getSnapshot(), tableProperties: options.tableProperties?.getSnapshot(), newDatabase: options.newDatabase?.getSnapshot(), restore: options.restore?.getSnapshot(),
       notifications: !!options.notifications && options.notifications.getSnapshot().visible.length > 0, update: options.updates?.getSnapshot(), activity: options.activity?.getSnapshot(), ssis: options.ssis?.getSnapshot(), ssisPackageRunning: options.ssisPackageRunning?.() ?? false, jobHistory: options.jobHistory?.getSnapshot(), tabCostPrompts: options.tabCostPrompts?.getSnapshot(), editorGroups: options.editorGroups?.getSnapshot(), canReconnectAll: options.startupReconnect?.getSnapshot()
@@ -447,7 +449,7 @@ export class ContextKeyService implements Disposable {
   getState(workspaceOverride?: WorkspaceId): ContextKeys {
     const { options } = this
     const effectiveWorkspace = this.resolveWorkspace(workspaceOverride)
-    const inputs = [effectiveWorkspace, options.documents.getSnapshot(), options.queries.getSnapshot(), options.connections.getSnapshot(), options.backend.getSnapshot(), options.editorOptions.getSnapshot(), options.quickInput?.getSnapshot(), options.workspace?.getSnapshot(), options.ssisStudio?.getSnapshot(), options.ssisDocuments?.getSnapshot(), options.ssisEditorGroups?.getSnapshot(), options.panes?.getSnapshot(), options.explorer?.getSnapshot(), options.results?.getSnapshot(), options.resultSets?.getSnapshot(), options.resultsSteppable?.getSnapshot(), options.resultsTurned?.getSnapshot(), options.resultsComparing?.getSnapshot(), options.scripting?.getSnapshot(), options.bookmarks?.getSnapshot(), options.inputMode?.getSnapshot(), options.recentFiles?.getSnapshot(), options.recovery?.getSnapshot(), options.designer?.getSnapshot(), options.shell?.getSnapshot(), options.properties?.getSnapshot(), options.tableProperties?.getSnapshot(), options.newDatabase?.getSnapshot(), options.restore?.getSnapshot(), options.notifications?.getSnapshot(), options.updates?.getSnapshot(), options.activity?.getSnapshot(), options.ssis?.getSnapshot(), options.ssisExplorer?.getSnapshot(), options.ssisPackageRunning?.() ?? false, options.jobHistory?.getSnapshot(), options.tabCostPrompts?.getSnapshot(), options.editorGroups?.getSnapshot(), options.settings?.getSnapshot(), options.comparisonToggles?.getSnapshot(), options.startupReconnect?.getSnapshot()]
+    const inputs = [effectiveWorkspace, options.documents.getSnapshot(), options.queries.getSnapshot(), options.connections.getSnapshot(), options.backend.getSnapshot(), options.editorOptions.getSnapshot(), options.quickInput?.getSnapshot(), options.workspace?.getSnapshot(), options.ssisStudio?.getSnapshot(), options.ssisDocuments?.getSnapshot(), options.ssisEditorGroups?.getSnapshot(), options.output?.getSnapshot(), options.explorer?.getSnapshot(), options.results?.getSnapshot(), options.resultSets?.getSnapshot(), options.resultsSteppable?.getSnapshot(), options.resultsTurned?.getSnapshot(), options.resultsComparing?.getSnapshot(), options.scripting?.getSnapshot(), options.bookmarks?.getSnapshot(), options.inputMode?.getSnapshot(), options.recentFiles?.getSnapshot(), options.recovery?.getSnapshot(), options.designer?.getSnapshot(), options.shell?.getSnapshot(), options.properties?.getSnapshot(), options.tableProperties?.getSnapshot(), options.newDatabase?.getSnapshot(), options.restore?.getSnapshot(), options.notifications?.getSnapshot(), options.updates?.getSnapshot(), options.activity?.getSnapshot(), options.ssis?.getSnapshot(), options.ssisExplorer?.getSnapshot(), options.ssisPackageRunning?.() ?? false, options.jobHistory?.getSnapshot(), options.tabCostPrompts?.getSnapshot(), options.editorGroups?.getSnapshot(), options.settings?.getSnapshot(), options.comparisonToggles?.getSnapshot(), options.startupReconnect?.getSnapshot()]
     const cached = this.caches.get(effectiveWorkspace)
     if (cached?.inputs.every((value, index) => value === inputs[index])) return cached.keys
     const keys = computeContextKeys(this.inputs(undefined, effectiveWorkspace))

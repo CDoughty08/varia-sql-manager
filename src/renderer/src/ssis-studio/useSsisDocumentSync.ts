@@ -55,6 +55,8 @@ export function useSsisDocumentSync({
   const semanticDiffOpen = useServiceSelector(ssisStudio, s => s.semanticDiffOpen)
   const semanticDiffSeq = useServiceSelector(ssisStudio, s => s.semanticDiffSeq)
   const searchDockOpen = useServiceSelector(ssisStudio, s => s.searchDockOpen)
+  const searchFocusToken = useServiceSelector(ssisStudio, s => s.searchFocusToken)
+  const wasSearchOpen = useRef(searchDockOpen)
   const pendingNavigationTarget = useServiceSelector(ssisStudio, s => s.pendingNavigationTarget)
   const openVariablesRequest = useServiceSelector(ssisStudio, s => s.openVariablesRequest)
 
@@ -238,9 +240,11 @@ export function useSsisDocumentSync({
   useEffect(() => {
     const outer = outerShellRef.current
     if (!outer) return
-    if (searchDockOpen) outer.reveal('search', { raise: true })
-    else if (outer.location('search') !== 'closed') outer.forceClose('search')
-  }, [outerShellRef, searchDockOpen])
+    // A saved layout owns its active tab. Only explicit searches should select the pane or raise its window.
+    if (searchDockOpen && searchFocusToken > 0) outer.reveal('search', { focus: true })
+    else if (!searchDockOpen && wasSearchOpen.current && outer.location('search') !== 'closed') outer.forceClose('search')
+    wasSearchOpen.current = searchDockOpen
+  }, [outerShellRef, searchDockOpen, searchFocusToken])
 
   useEffect(() => {
     const nav = pendingNavigationTarget

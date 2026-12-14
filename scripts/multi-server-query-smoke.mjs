@@ -10,7 +10,7 @@ import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
   anyResultGrid, backendReady, connectDialogWindow, crossEngineBar, crossEngineGuardStrip, crossEnginePane,
-  expectEditorShown, explorerMultiBar, gridCell, messagesFilterBar, multiExecuteDialog, multiRunSummary, multiTargetPopover,
+  expectEditorShown, explorerMultiBar, editorTextbox, gridCell, messages, messagesFilterBar, outputPane, outputPosition, multiExecuteDialog, multiRunSummary, multiTargetPopover,
   multiTargetTrigger, outputView, queryBarButton, quickInputBox, resultTab, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 
@@ -305,6 +305,11 @@ try {
   await expect(summary).toContainText('Committed')
   await expect(summary).toContainText('prod-sql-east-01')
   await expect(summary).toContainText('stage-sql-01')
+  await editorTextbox(page).focus()
+  await page.keyboard.press('F6')
+  await expect(summary).toBeFocused()
+  await page.keyboard.press('Shift+F6')
+  await expect(editorTextbox(page)).toBeFocused()
 
   await resultTab(page, /^Combined \(2\/2\)/).click()
   await expect(anyResultGrid(page)).toHaveCount(1)
@@ -314,8 +319,8 @@ try {
   const filterBar = messagesFilterBar(page)
   await expect(filterBar).toBeVisible()
   await filterBar.getByRole('button', { name: 'stage-sql-01', exact: true }).click()
-  await expect(page.getByRole('log', { name: 'Messages', exact: true })).toContainText('Completed on stage-sql-01.')
-  await expect(page.getByRole('log', { name: 'Messages', exact: true })).not.toContainText('Completed on prod-sql-east-01.')
+  await expect(messages(page)).toContainText('Completed on stage-sql-01.')
+  await expect(messages(page)).not.toContainText('Completed on prod-sql-east-01.')
 
   // 4. Single-enabled-target shortcut skips Run Mode prompt.
   const callsBeforeSingle = await application.evaluate(() => globalThis.__multiSmokeCalls.length)
@@ -386,7 +391,8 @@ try {
   await expect(guardStrip.getByRole('button', { name: 'Next blocked', exact: true })).toBeVisible()
   await expect(guardStrip.getByRole('button', { name: 'Open in SQL Server tab', exact: true })).toBeVisible()
   await queryBarButton(page, 'Execute').click()
-  await expect(page.getByRole('log', { name: 'Messages', exact: true })).toContainText('READ_ONLY_VIOLATION')
+  await expect(messages(page)).toContainText('READ_ONLY_VIOLATION')
+  await expect(outputPosition(page)).toHaveCount(0)
   expect(await application.evaluate(() => globalThis.__multiSmokeCalls.length)).toBe(callsBeforeBlocked)
 
   // Restore read-only SELECT and execute Cross-Engine run (confirms aggregated BigQuery cost prompt first).
@@ -398,6 +404,13 @@ try {
   await expect(costDialog).toBeVisible()
   await expect(costDialog).toContainText('bq-analytics-01')
   await expect(costDialog).toContainText('14.60 GiB')
+  await costDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(costDialog).toHaveCount(0)
+  await expect(outputPane(page, { panel: 'messages' })).toBeVisible()
+  await expect(messages(page)).toContainText('READ_ONLY_VIOLATION')
+  expect(await application.evaluate(() => globalThis.__multiSmokeCalls.length)).toBe(callsBeforeCross)
+  await queryBarButton(page, 'Execute').click()
+  await expect(costDialog).toBeVisible()
   // A tab's prompt scopes Don't ask again: the dropdown waits for the box and starts on "in this tab".
   const scope = costDialog.getByRole('combobox', { name: "Where Don't ask again applies", exact: true })
   const dontAsk = costDialog.getByRole('checkbox', { name: "Don't ask again", exact: true })

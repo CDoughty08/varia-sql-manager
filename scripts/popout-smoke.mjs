@@ -6,10 +6,10 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { shapes } from '../tests/fixtures/backend/shapes.mjs'
 import {
-  backendReady, banner, closeDocumentButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, editorAreaRoot, editorGroups, editorGroupSash, editorStatus,
-  expectEditorShown, explorerSearchBox, explorerTree, gridCell, movePane, newQueryInGroupButton, openMenus, outputView, pane, paneTab, part, planCanvas, planViewer,
+  activeDocument, backendReady, banner, closeDocumentButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, editorAreaRoot, editorGroups, editorGroupSash, editorStatus, editorText, editorViewLines, focusQueryWindow,
+  expectEditorShown, explorerSearchBox, explorerTree, gridCell, movePane, moveQueryToWindow, outputPane, newQueryInGroupButton, openMenus, outputView, pane, paneTab, part, planCanvas, planViewer,
   popoutTab, popoutTabs, queryPopoutDragHandle, queryStatus, quickInput, resultGrid, submitConnect, toolbarButton, editorTextbox } from './fixtures/ui.mjs'
-import { pinStackedResults } from './fixtures/results-pane.mjs'
+import { enlargeOutput, pinStackedResults } from './fixtures/results-pane.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'popout-profile-'))
@@ -87,10 +87,16 @@ try {
   await run('-- varia-fake: sets=W1*50')
   await expect(gridCell(resultGrid(page), 0, 1)).toHaveText(w1(0)[1])
 
-  // 1. Results moves into a window of its own by its panel menu, with its grid and rows; the main window no longer shows it.
-  const results = await popsOut(() => movePane(page, 'results', 'window'))
+  // 1. A query moves with its rows, controls and theme, and no preload of its own.
+  const popQuery = async () => {
+    const child = await moveQueryToWindow(application, activeDocument(page))
+    child.on('pageerror', error => failures.push(error.message))
+    return child
+  }
+  const results = await popQuery()
+  await enlargeOutput(results)
   expect(await windowCount()).toBe(2)
-  await expect(pane(page, 'results')).toHaveCount(0)
+  await expect(outputPane(page)).toHaveCount(0)
   await expect(gridCell(resultGrid(results), 0, 1)).toHaveText(w1(0)[1])
   // The popout has no preload: no window.varia, so no IPC of its own.
   expect(await results.evaluate(() => typeof window.varia)).toBe('undefined')
@@ -117,7 +123,7 @@ try {
   await page.evaluate(() => { document.title = 'Retitled - Varia SQL Manager' })
   await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)))
   expect(await results.evaluate(() => globalThis.popoutSheetMoves.count)).toBe(0)
-  console.log('Popout checks: Results moved into its own window by its menu, without a preload, in the current theme.')
+  console.log('Popout checks: the query moved with its results, without a preload, in the current theme.')
 
   // 2. It works there: the grid's selection and Ctrl+C, its context menu in that window, the palette in that window.
   await gridCell(resultGrid(results), 1, 1).click()
@@ -149,8 +155,8 @@ try {
   console.log('Popout checks: the popped-out grid copies by keys and by its own context menu, and the palette opens in its window.')
 
   // 3. Its window's button docks it back, and its window closes.
-  await dockPopoutBack(results)
-  await expect(pane(page, 'results')).toBeVisible()
+  await dockQueryPopoutBack(results)
+  await expect(outputPane(page)).toBeVisible()
   await expect.poll(windowCount).toBe(1)
   await expect(gridCell(resultGrid(page), 0, 1)).toHaveText(w1(0)[1])
 
@@ -158,7 +164,7 @@ try {
   await run('SELECT 1 -- XML_PLAN_FIXTURE')
   await outputView(page, /^Execution plan/).click()
   await expect(planCanvas(page).locator('canvas')).toBeVisible()
-  const plans = await popsOut(() => movePane(page, 'plan', 'window'))
+  const plans = await popQuery()
   const graph = planCanvas(plans).locator('canvas')
   await expect(graph).toBeVisible()
   const width = await graph.evaluate(element => element.width)
@@ -173,7 +179,7 @@ try {
   const planSizer = planViewer(plans).getByRole('separator', { name: 'Resize plan properties', exact: true })
   await planSizer.focus(); await plans.keyboard.press('ArrowLeft')
   await expect(planSizer).toHaveAttribute('aria-valuenow', '276')
-  await dockPopoutBack(plans)
+  await dockQueryPopoutBack(plans)
   await expect(planCanvas(page).locator('canvas')).toBeVisible()
   await expect(planViewer(page).getByRole('separator', { name: 'Resize plan properties', exact: true })).toHaveAttribute('aria-valuenow', '276')
   await expect.poll(windowCount).toBe(1)
@@ -233,13 +239,13 @@ try {
   expect((await pane(page, 'explorer').boundingBox()).x).toBeGreaterThan(editor.x)
   console.log('Popout checks: a tab dragged past the edge pops out, and a popout tab dropped on the main window docks there.')
 
-  // 5. Closing its window docks a panel back, and its menu's Move Back does too.
+  // 5. Closing a query window while a menu or palette is open dismisses it.
   // The palette open in it closes with it, rather than holding the keyboard with nothing on screen.
-  let messages = await popsOut(() => movePane(page, 'results', 'window'))
+  let messages = await popQuery()
   await messages.keyboard.press('F1')
   await expect(quickInput(messages)).toBeVisible()
   await messages.close()
-  await expect(pane(page, 'results')).toBeVisible()
+  await expect(outputPane(page)).toBeVisible()
   await expect.poll(windowCount).toBe(1)
   await expect(quickInput(page)).toBeHidden()
   await page.keyboard.press('F1')
@@ -247,21 +253,21 @@ try {
   await page.keyboard.press('Escape')
   await expect(quickInput(page)).toBeHidden()
   // So does a context menu open in it: it does not jump to the main window.
-  messages = await popsOut(() => movePane(page, 'results', 'window'))
+  messages = await popQuery()
   await gridCell(resultGrid(messages), 1, 1).click({ button: 'right' })
   await expect(openMenus(messages)).toBeVisible()
   await messages.close()
   await expect.poll(windowCount).toBe(1)
-  await expect(pane(page, 'results')).toBeVisible()
+  await expect(outputPane(page)).toBeVisible()
   await expect(openMenus(page)).toHaveCount(0)
-  messages = await popsOut(() => movePane(page, 'results', 'window'))
-  await movePane(messages, 'results', 'main')
-  await expect(pane(page, 'results')).toBeVisible()
+  const auxiliary = await popsOut(() => movePane(page, 'explorer', 'window'))
+  await movePane(auxiliary, 'explorer', 'main')
+  await expect(pane(page, 'explorer')).toBeVisible()
   await expect.poll(windowCount).toBe(1)
   console.log('Popout checks: closing a popout docks its panel back and takes its palette and context menu along, and Move Back docks the panel too.')
 
   // 5b. OS query popout window: Move into New Window from the query tab menu, security boundary, Monaco 0.58.0 editing
-  // + 500 ms two-part chord + F5 execution updating Main Results without stealing focus + Go To Line in the popout
+  // + 500 ms two-part chord + F5 execution updating the query's Results without stealing focus + Go To Line in the popout
   // + New Query in popout group + full Dockview Split Right / OS resize / sash drag + Move window back into main window.
   const openedQueryPopout = application.waitForEvent('window', { timeout: 30000 })
   openedQueryPopout.catch(() => {})
@@ -301,9 +307,9 @@ try {
   // Editable Monaco 0.58.0 + two-part Ctrl+K -> 600 ms -> Ctrl+C chord across _documentHasFocus() timer.
   const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
   const nbsp = String.fromCharCode(160)
-  const popoutEditorText = () => queryPopout.locator('.monaco-editor .view-lines').first().innerText().then(text => text.replaceAll(nbsp, ' ').trim())
-  await queryPopout.bringToFront()
-  await queryPopout.locator('.monaco-editor .view-lines').first().click()
+  const popoutEditorText = () => editorText(queryPopout).then(text => text.replaceAll(nbsp, ' ').trim())
+  await focusQueryWindow(application, queryPopout)
+  await editorViewLines(queryPopout).click()
   await expect.poll(() => queryPopout.evaluate(() => document.hasFocus())).toBe(true)
   await queryPopout.keyboard.press(`${mod}+A`)
   await queryPopout.keyboard.insertText('-- varia-fake: sets=W1*5')
@@ -316,14 +322,14 @@ try {
   await queryPopout.keyboard.press(`${mod}+Z`)
   await expect.poll(popoutEditorText).toBe('-- varia-fake: sets=W1*5')
 
-  // F5 from the OS query popout runs the query and updates Main's Results grid without stealing focus from the popout.
+  // F5 updates the child's own grid without raising main.
   await page.evaluate(() => {
     globalThis.__mainFocusCount = 0
     window.addEventListener('focus', () => { globalThis.__mainFocusCount++ })
   })
   await queryPopout.keyboard.press('F5')
-  await expect(gridCell(resultGrid(page), 4, 1)).toHaveText(w1(4)[1])
-  await expect(gridCell(resultGrid(page), 5, 1)).toHaveCount(0)
+  await expect(gridCell(resultGrid(queryPopout), 4, 1)).toHaveText(w1(4)[1])
+  await expect(gridCell(resultGrid(queryPopout), 5, 1)).toHaveCount(0)
   expect(await page.evaluate(() => globalThis.__mainFocusCount)).toBe(0)
   await expect.poll(() => queryPopout.evaluate(() => document.hasFocus())).toBe(true)
 
@@ -397,7 +403,7 @@ try {
   await expect(documentTab(page, 'SQLQuery2.sql')).toBeVisible()
   await closeDocumentButton(page, 'SQLQuery2.sql').click()
   await expect(documentTab(page, 'SQLQuery2.sql')).toHaveCount(0)
-  await expect.poll(() => page.locator('.monaco-editor .view-lines').first().innerText().then(text => text.replaceAll(nbsp, ' ').trim())).toBe('-- varia-fake: sets=W1*5')
+  await expect.poll(() => editorText(page).then(text => text.replaceAll(nbsp, ' ').trim())).toBe('-- varia-fake: sets=W1*5')
   console.log('Popout checks: OS query popout (menu out, secure no-preload, Monaco chord, F5 without focus steal, Go To Line, Dockview split/resize/sash, and dock back) works.')
 
   // 5c. Cross-window drag & drop: tear-off onto empty desktop, non-EditorArea cancel (over Main Object Explorer),
@@ -589,7 +595,7 @@ try {
   await expect.poll(windowCount).toBe(1)
   await expect(documentTab(page, 'SQLQuery1.sql')).toBeVisible()
   await expect(page.locator(part.dockingGuides)).toBeHidden()
-  await expect.poll(() => page.locator('.monaco-editor .view-lines').first().innerText().then(text => text.replaceAll(nbsp, ' ').trim())).toBe('-- varia-fake: sets=W1*5')
+  await expect.poll(() => editorText(page).then(text => text.replaceAll(nbsp, ' ').trim())).toBe('-- varia-fake: sets=W1*5')
   console.log('Popout checks: cross-window query drag & drop (tear-off, non-EditorArea cancel, live split compass, empty Main preview, and Wayland header handle) works.')
 
   // 6. A popout survives a restart: the layout keeps its window, and the next launch opens it again.
@@ -597,7 +603,7 @@ try {
   // Moved without a resize (no DOM event says so), its place is saved all the same, even when it moves as soon as its
   // first place is saved: before the renderer's one-second check has seen the window, which then took the moved place
   // as the one to compare with.
-  const layoutFile = () => readFile(resolve(profile, 'workspace-layouts.json'), 'utf8').then(JSON.parse).catch(() => undefined)
+  const layoutFile = () => readFile(resolve(profile, 'workspace-layouts-v4.json'), 'utf8').then(JSON.parse).catch(() => undefined)
   await expect.poll(async () => (await layoutFile())?.current?.windows?.length ?? 0, { intervals: [20], timeout: 10000 }).toBe(1)
   const moved = await application.evaluate(({ BrowserWindow }) => {
     const popout = BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === 'about:blank')
@@ -608,8 +614,8 @@ try {
   await expect.poll(async () => (await layoutFile())?.current?.windows?.[0]?.bounds.x, { timeout: 10000 }).toBe(moved)
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await application.close()
-  const remembered = JSON.parse(await readFile(resolve(profile, 'workspace-layouts.json'), 'utf8'))
-  expect(remembered.version).toBe(3)
+  const remembered = JSON.parse(await readFile(resolve(profile, 'workspace-layouts-v4.json'), 'utf8'))
+  expect(remembered.version).toBe(4)
   expect(remembered.current.windows.map(item => item.panes)).toEqual([['explorer']])
   expect(remembered.current.panels.explorer).toBeUndefined()
   application = await electron.launch(launchOptions)
@@ -619,6 +625,10 @@ try {
   await expect(popoutTabs(back)).toBeVisible()
   await expect(pane(back, 'explorer')).toBeVisible()
   await expect(pane(page, 'explorer')).toHaveCount(0)
+  await dockPopoutBack(back)
+  await expect(pane(page, 'explorer')).toBeVisible()
+  await expect.poll(windowCount).toBe(1)
+  await popsOut(() => movePane(page, 'explorer', 'window'))
   // Closing the main window closes its popouts.
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await application.close()

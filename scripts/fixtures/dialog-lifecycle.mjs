@@ -154,6 +154,7 @@ async function holdSaveWithScriptWaiting(application, page) {
   const output = outputPane(page, { panel: 'results', documentId })
   await expect(outputStatus(output)).toContainText(/^Completed · /)
   await gridCell(resultGrid(output), 0, 0).click()
+  await expect(resultGrid(output)).toBeFocused()
   await page.keyboard.press('Control+S')
   await expect.poll(() => shown(application)).toEqual(['Save Grid Results'])
   const ordersPath = ['server-a', 'Databases', 'AppData', 'Tables', 'dbo.Orders']

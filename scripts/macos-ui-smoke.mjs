@@ -4,7 +4,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { shapes } from '../tests/fixtures/backend/shapes.mjs'
-import { backendReady, connectDialogWindow, documentTabs, expectEditorShown, gridCell, outputStatus, quickInput, resultGrid, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, documentTabs, expectEditorShown, gridCell, outputPane, outputStatus, quickInput, resultGrid, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 if (process.platform !== 'darwin') {
   throw new Error(`scripts/macos-ui-smoke.mjs is a macOS-only smoke check (current platform: ${process.platform}).`)
@@ -78,6 +78,16 @@ try {
   expect(menuInfo.execute).toMatchObject({ id: 'query.execute', label: 'Execute' })
   expect(menuInfo.about).toMatchObject({ id: 'help.about', label: 'About Varia', enabled: true })
 
+  const outputMenu = () => application.evaluate(({ Menu }) => {
+    const item = id => Menu.getApplicationMenu().getMenuItemById(id)
+    return {
+      toggle: item('view.toggleResultsPane').checked,
+      enabled: ['window.results', 'window.messages', 'window.plan', 'window.statistics', 'window.planHistory'].map(id => item(id).enabled),
+      removed: ['pane.tabWithResults', 'pane.tabWithMessages', 'pane.tabWithPlan'].filter(id => item(id))
+    }
+  })
+  await expect.poll(outputMenu).toEqual({ toggle: false, enabled: [true, true, false, false, true], removed: [] })
+
   // 2. Connect to the fake workbench server so query execution runs against it (and New Query inherits the connection).
   await toolbarButton(page, 'Connect').click()
   const { window: connectWin, dialog: connectDialog } = await connectDialogWindow(application)
@@ -114,6 +124,13 @@ try {
   await expect(gridCell(grid, 0, 0)).toHaveText(String(row0[0]))
   await expect(gridCell(grid, 0, 1)).toHaveText(String(row0[1]))
 
+  await expect.poll(outputMenu).toEqual({ toggle: true, enabled: [true, true, false, false, true], removed: [] })
+  await page.keyboard.press('Meta+r')
+  await expect(outputPane(page)).toHaveCount(0)
+  await expect.poll(outputMenu).toMatchObject({ toggle: false })
+  await page.keyboard.press('Meta+r')
+  await expect(gridCell(grid, 0, 1)).toHaveText(String(row0[1]))
+  await expect.poll(outputMenu).toMatchObject({ toggle: true })
   expect(failures).toEqual([])
   console.log('macOS UI smoke passed: native application menu, Meta shortcuts (New Query, Command Palette), and fake-backend results grid verified.')
 } finally {

@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { boundedLayoutData, maxLayoutStateBytes, type GenericLayoutLoad } from '../shared/dock-layout-schema'
+import { boundedLayoutData, maxLayoutStateBytes } from '../shared/dock-layout-schema'
+import type { LayoutLoad as SqlLayoutLoad } from '../shared/layouts'
 import { maxLayoutStateBytes as legacyLayoutBytes } from '../shared/legacy-sql-layouts'
-import { parseSqlLayoutFile, upgradeSqlLayoutState, type SqlLayoutUpgradeReport } from '../shared/sql-layout-upgrade'
+import { parseSqlLayoutFile, upgradeSqlLayoutState } from '../shared/sql-layout-upgrade'
 import { emptySqlLayoutState, parseSqlLayoutState, sqlLayoutFile, type SqlLayoutState, type SqlWorkspaceLayout } from '../shared/sql-layouts-v4'
 import { copyForQuarantine, quarantine, readJsonFile, writeJsonAtomic } from './json-file'
 import { LayoutStore } from './layout-store'
@@ -33,10 +34,6 @@ const pendingSchema = z.object({
 const acknowledgement = z.object({ id: z.uuid(), part: z.enum(['seed', 'report']) }).strict()
 type Pending = z.infer<typeof pendingSchema>
 type Disk = SqlLayoutState & { pending?: Pending }
-export interface SqlLayoutLoad extends GenericLayoutLoad<SqlLayoutState> {
-  pending?: { id: string; seed?: number; report?: SqlLayoutUpgradeReport }
-  readOnly?: boolean
-}
 
 interface Options {
   smokeProfile?: string | null

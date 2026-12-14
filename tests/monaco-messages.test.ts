@@ -883,16 +883,18 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
 
     const emptyRetained = { entries: [] }
     const emptyQueryPlans = {}
+    const unmount = f.output.mount(doc.id, document)
+    cleanups.add(unmount)
+    f.output.show(doc.id, 'results')
     const paneWorkbench = {
       ...workbench,
       retainedPlans: { subscribe: () => () => {}, getSnapshot: () => emptyRetained },
       queryPlans: { subscribe: () => () => {}, getSnapshot: () => emptyQueryPlans }
     } as unknown as Workbench
-    f.panes.set({ ...f.panes.getSnapshot(), results: true })
     act(() => {
       root.render(createElement(WorkbenchProvider, {
         workbench: paneWorkbench,
-        children: createElement(OutputPane, { pane: 'results', tabId: doc.id, query: true, connected: true })
+        children: createElement(OutputPane, { tabId: doc.id, name: doc.name, axis: 'below', cross: false, activate: vi.fn() })
       }))
     })
     expect(fake.editors).toHaveLength(1)
@@ -900,8 +902,8 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(fake.editors[0].disposed).toBe(false)
     expect(fake.models[0].disposed).toBe(false)
 
-    // Switching away from Results hides pane='results' -> MessagesStrip disposes its Monaco editor and model immediately.
-    act(() => { f.panes.set({ ...f.panes.getSnapshot(), results: false }) })
+    // Moving the query off screen disposes the strip's Monaco editor and model immediately.
+    act(() => unmount())
     expect(fake.editors[0].disposed).toBe(true)
     expect(fake.models[0].disposed).toBe(true)
   })

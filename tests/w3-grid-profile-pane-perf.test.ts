@@ -486,10 +486,8 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     f.connect(connectionInfo('c1'))
     const tab = f.documents.create('q.sql', 'SELECT 1', 'master', 'c1')
     await f.settings.update({ 'queryResults.grid.layout': layout })
-    f.panes.set({ ...f.panes.getSnapshot(), results: true })
-    let showing = true
-    const selector = f.panes.bindSelector(() => {}, () => showing)
-    cleanups.push(() => selector.dispose())
+    f.output.show(tab.id)
+    cleanups.push(f.output.mount(tab.id, document))
     const set = descriptor(1)
     f.results.begin(tab.id, 'q1')
     f.resultClient.emit('q1', { type: 'resultSet.opened', descriptor: set })
@@ -508,14 +506,14 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     cleanups.push(() => act(() => root.unmount()))
     await act(async () => {
       root.render(createElement(WorkbenchProvider, { workbench: wb as unknown as Workbench,
-        children: createElement(OutputPane, { pane: 'results', tabId: tab.id, query: true, connected: true }) }))
+        children: createElement(OutputPane, { tabId: tab.id, name: tab.name, cross: false, axis: 'below', activate: () => {} }) }))
     })
     const grid = host.querySelector<HTMLElement>('[data-result-grid]')!
     expect(grid).toBeTruthy()
     act(() => { grid.focus() })
     const entry = f.results.getSnapshot()[tab.id].sets[0]
     expect(f.results.viewState(tab.id).profiled).toEqual({ entry: entry.key, ordinal: 1 })
-    const change = (onScreen: boolean) => act(() => { showing = onScreen; f.panes.resultsVisibilityChanged() })
+    const change = (onScreen: boolean) => act(() => { f.workspace.switchTo(onScreen ? 'sql' : 'ssis') })
     change(false)
     act(() => { f.results.selectAll(tab.id, entry.key) })
     const summary = f.resultClient.handle(1)!.selectionStats
@@ -523,11 +521,11 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     change(true)
     expect(summary).toHaveBeenCalledTimes(1)
     expect(host.querySelector('[data-result-grid]')).toBe(grid)
-    act(() => { f.panes.set({ ...f.panes.getSnapshot(), results: false, messages: true }) })
+    act(() => { f.output.show(tab.id, 'messages') })
     change(false)
     change(true)
     expect(summary).toHaveBeenCalledTimes(1)
-    act(() => { f.panes.set({ ...f.panes.getSnapshot(), results: true, messages: false }) })
+    act(() => { f.output.show(tab.id, 'results') })
     expect(summary).toHaveBeenCalledTimes(2)
     await act(async () => { f.results.begin(tab.id, 'q2') })
     expect(f.results.viewState(tab.id).profiled?.ordinal).toBe(1)
@@ -548,7 +546,8 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     cleanups.push(f.dispose)
     f.connect(connectionInfo('c1'))
     const tab = f.documents.create('q.sql', 'SELECT 1', 'master', 'c1')
-    f.panes.set({ editor: true, explorer: true, results: true, messages: false, plan: false, statistics: false })
+    f.output.show(tab.id)
+    cleanups.push(f.output.mount(tab.id, document))
     f.results.begin(tab.id, 'q1')
 
     const summarySpy = vi.spyOn(resultsServiceModule, 'isSummaryActive')
@@ -565,7 +564,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     await act(async () => {
       root.render(createElement(WorkbenchProvider, {
         workbench: wb as unknown as Workbench,
-        children: createElement(OutputPane, { pane: 'results', tabId: tab.id, query: true, connected: true })
+        children: createElement(OutputPane, { tabId: tab.id, name: tab.name, cross: false, axis: 'below', activate: () => {} })
       }))
     })
     summarySpy.mockClear()

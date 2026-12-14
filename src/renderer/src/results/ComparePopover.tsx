@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { focusResultGrid } from '../grid/ResultGrid'
+import { focusGuard, focusOutput } from '../contributions/output-focus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { windows } from '../core/windows'
@@ -22,7 +22,7 @@ const margin = 8
 /** What the popover is drawn beside: the toolbar's Compare button while it shows, else the Table's grid, else the results;
  *  with the results' own box (`area`), which a grid scrolled partly out of view is cut to. */
 function anchorOf(home: HTMLElement, anchor: CompareAnchor, tabId: string, key: string): { readonly rect: Box; readonly area?: Box; readonly button?: HTMLElement } {
-  const pane = home.closest<HTMLElement>('[data-pane]') ?? home.ownerDocument.body
+  const pane = home.closest<HTMLElement>('[data-output-owner]') ?? home.parentElement ?? home
   const button = anchor === 'toolbar' ? pane.querySelector<HTMLElement>('.results-compare') : null
   const rect = button?.getBoundingClientRect()
   if (button && rect && rect.width > 0) return { rect, button }
@@ -88,7 +88,8 @@ const drawn = new Map<string, number>()
  * comparison takes the focus; while the comparison runs it stays, offering Cancel, and says a failure.
  */
 export default function ComparePopover({ tabId, tab }: { tabId: string; tab: TabResults }) {
-  const { compare, results } = useWorkbench()
+  const workbench = useWorkbench()
+  const { compare, results } = workbench
   const state = useServiceSnapshot(compare)
   useServiceSnapshot(results)
   const ids = useId()
@@ -151,7 +152,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
     if (!placed) return
     const form = card.current
     const into = form?.querySelector<HTMLInputElement>('input[type="radio"]:checked') ?? form?.querySelector<HTMLInputElement>('input[type="radio"]') ?? button.current
-    // Opened from another window (the palette in the main window over a popped-out Results): that window comes forward,
+    // Opened from another window (the palette in the main window over a popped-out query): that window comes forward,
     // else the keys would stay where they were and the popover could not be reached or dismissed by keyboard.
     const doc = form?.ownerDocument
     if (doc && !doc.hasFocus()) doc.defaultView?.focus()
@@ -187,7 +188,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
       const at = event.target as Element | null
       if (card.current?.contains(at)) return
       // The toolbar's Compare is a toggle: its own press closes the popover.
-      if (at?.closest('.results-compare') && element.closest('[data-pane]')?.contains(at)) return
+      if (at?.closest('.results-compare') && element.closest('[data-output-owner]')?.contains(at)) return
       compare.close(tabId)
     }
     // A press in another window (the main one, or a popout) reaches this window only as its losing the focus.
@@ -206,7 +207,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
   const leave = (event: FocusEvent<HTMLFormElement>) => {
     const to = event.relatedTarget as Element | null
     if (!to || event.currentTarget.contains(to) || to.closest('[role="dialog"]')) return
-    if (to.closest('.results-compare') && home.current?.closest('[data-pane]')?.contains(to)) return
+    if (to.closest('.results-compare') && home.current?.closest('[data-output-owner]')?.contains(to)) return
     compare.close(tabId)
   }
 
@@ -214,33 +215,27 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
   const dismiss = () => {
     const element = home.current
     const trigger = element ? anchorOf(element, picker.anchor, tabId, picker.active).button : undefined
-    const owner = element?.ownerDocument
-    const pane = element?.closest<HTMLElement>('[data-pane]') ?? owner
+    const pane = element?.closest<HTMLElement>('[data-output-owner]') ?? element?.parentElement
     compare.close(tabId)
     if (trigger) { trigger.focus(); return }
-    const targetGrid = owner?.querySelector<HTMLElement>(`[data-result-grid][data-tab-id="${CSS.escape(tabId)}"][data-result-entry="${CSS.escape(picker.active)}"]`)
-    if (targetGrid) { targetGrid.focus(); return }
-    const fallback = pane?.querySelector<HTMLElement>(`[data-multi-summary][data-tab-id="${CSS.escape(tabId)}"][data-pane-focus="selected"]`)
-      ?? pane?.querySelector<HTMLElement>(`[data-result-grid][data-tab-id="${CSS.escape(tabId)}"][data-pane-focus="selected"]`)
-      ?? pane?.querySelector<HTMLElement>(`[data-result-grid][data-tab-id="${CSS.escape(tabId)}"]`)
-      ?? pane?.querySelector<HTMLElement>(`[data-multi-summary][data-tab-id="${CSS.escape(tabId)}"]`)
-      ?? pane?.querySelector<HTMLElement>('[data-tab-row="result"] [role="tab"][aria-selected="true"]')
-    if (fallback) fallback.focus()
-    else focusResultGrid(owner, tabId, picker.active)
+    const summary = pane?.querySelector<HTMLElement>('[data-multi-summary][data-pane-focus="selected"]')
+    if (summary) summary.focus({ preventScroll: true })
+    else focusOutput(workbench, tabId, { entry: picker.active })
   }
   // Compare (or Show It) shows the comparison and closes the popover: the keyboard focus goes to the comparison's grid,
   // unless the user has put it somewhere other than this popover since.
   const start = async (context?: number) => {
     if (running || !sides) return
-    const owner = card.current?.ownerDocument, form = card.current
+    const owner = card.current?.ownerDocument, form = card.current, current = focusGuard(workbench, tabId)
     // Asked once the comparison is there: with the focus in another dialog (the palette), the popover stays for it to come
     // back. Any Compare popover of the document counts (closed and opened again on the pair, it is a new one), and so does
     // a focus lost to the page (a press on the popover's text), which nothing else holds.
-    const holdsFocus = () => { const at = owner?.activeElement; return !at || at === owner.body || !at.isConnected || !!at.closest('.compare-popover') }
+    const holdsFocus = () => { const at = owner?.activeElement; return !at || at === owner.body || !at.isConnected || at.closest('.compare-popover')?.getAttribute('data-output-owner') === tabId }
     const focused = await compare.run(tabId, { holdsFocus, ...context === undefined ? {} : { context } })
     const at = owner?.activeElement
     const lost = !at || at === owner.body || !at.isConnected || !!form?.contains(at)
-    if (focused !== undefined && lost && results.getSnapshot()[tabId]?.focused === focused) focusResultGrid(owner, tabId, focused)
+    if (focused !== undefined && lost && current() && workbench.output.onScreen(tabId, 'results') && results.getSnapshot()[tabId]?.focused === focused)
+      focusOutput(workbench, tabId, { entry: focused })
   }
   const keyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     trapFocus(event)
@@ -279,7 +274,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
 
   return <>
     <span ref={home} hidden />
-    {host && createPortal(<form ref={card} className="compare-popover" role="dialog" aria-label="Compare" aria-busy={running || undefined} style={place ?? { visibility: 'hidden' }}
+    {host && createPortal(<form ref={card} data-output-owner={tabId} className="compare-popover" role="dialog" aria-label="Compare" aria-busy={running || undefined} style={place ?? { visibility: 'hidden' }}
       onKeyDown={keyDown} onBlur={leave} onSubmit={event => { event.preventDefault(); void start() }}>
       <div className="compare-head">
         <h2 {...active && entrySecondary(active) ? { title: `Compare ${name}` } : {}}>Compare {name}{targets.length > 0 && <span> with</span>}</h2>
