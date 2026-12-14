@@ -51,31 +51,13 @@ export class SqlFormatPathViolationError extends Error {
 }
 
 /**
- * Checks whether a canonical directory is a world-writable sticky directory (`/tmp`, `/var/tmp` on POSIX)
- * or the OS temporary directory (`os.tmpdir()` on Windows/POSIX), or inside it.
+ * Resolves the canonical set of unsafe temp roots (`os.tmpdir()` + its realpath + POSIX `/tmp` & `/var/tmp`).
+ * Callers performing multi-level directory walks should hoist this once outside the loop.
  */
-export async function isUnsafeTempOrStickyDirectory(
-  canonicalDir: string,
-  deps: SqlFormatPathGuardDeps = {}
-): Promise<boolean> {
+export async function resolveUnsafeTempRoots(deps: SqlFormatPathGuardDeps = {}): Promise<ReadonlySet<string>> {
   const platform = deps.platform ?? process.platform
-  const statMode = deps.statMode ?? (p => stat(p))
   const getTmp = deps.tmpdir ?? tmpdir
   const rp = deps.realpath ?? nativeRealpath
-
-  // 1. Check POSIX world-writable bit (mode & 0o0002 !== 0 — rejects /tmp, /var/tmp, and any world-writable dir).
-  if (platform !== 'win32') {
-    try {
-      const info = await statMode(canonicalDir)
-      if ((info.mode & 0o0002) !== 0) return true
-    } catch {
-      return true
-    }
-  }
-
-  // 2. Check against os.tmpdir() and its canonical realpath on ALL platforms (including Windows).
-  const dirKey = normalizeCanonicalComparison(canonicalDir, platform)
-  const sep = platform === 'win32' ? '\\' : '/'
   const candidates = new Set<string>()
   const rawTmp = getTmp()
   if (rawTmp) {
@@ -93,6 +75,35 @@ export async function isUnsafeTempOrStickyDirectory(
     candidates.add('/var/tmp')
     candidates.add('/private/var/tmp')
   }
+  return candidates
+}
+
+/**
+ * Checks whether a canonical directory is a world-writable sticky directory (`/tmp`, `/var/tmp` on POSIX)
+ * or the OS temporary directory (`os.tmpdir()` on Windows/POSIX), or inside it.
+ */
+export async function isUnsafeTempOrStickyDirectory(
+  canonicalDir: string,
+  deps: SqlFormatPathGuardDeps = {},
+  precomputedUnsafeRoots?: ReadonlySet<string>
+): Promise<boolean> {
+  const platform = deps.platform ?? process.platform
+  const statMode = deps.statMode ?? (p => stat(p))
+
+  // 1. Check POSIX world-writable bit (mode & 0o0002 !== 0 — rejects /tmp, /var/tmp, and any world-writable dir).
+  if (platform !== 'win32') {
+    try {
+      const info = await statMode(canonicalDir)
+      if ((info.mode & 0o0002) !== 0) return true
+    } catch {
+      return true
+    }
+  }
+
+  // 2. Check against os.tmpdir() and its canonical realpath on ALL platforms (including Windows).
+  const dirKey = normalizeCanonicalComparison(canonicalDir, platform)
+  const sep = platform === 'win32' ? '\\' : '/'
+  const candidates = precomputedUnsafeRoots ?? await resolveUnsafeTempRoots(deps)
 
   for (const unsafeRoot of candidates) {
     if (!unsafeRoot) continue
@@ -169,8 +180,11 @@ export class SqlFormatTrustStore {
   private loading?: Promise<void>
   private entries: SqlTrustedFolderEntry[] = []
   private unreadable = false
+  private _generation = 0
   private readonly refused: boolean
   private readonly deps: SqlFormatPathGuardDeps
+
+  get generation(): number { return this._generation }
 
   constructor(private readonly filePath: string, private readonly options: SqlFormatTrustStoreOptions = {}) {
     this.refused = options.pathsRefused ?? profilePathsRefused(options.smokeProfile ?? null)
@@ -245,6 +259,7 @@ export class SqlFormatTrustStore {
       const payload: TrustFile = { version: 1, entries: nextEntries }
       await writeJsonAtomic(this.filePath, payload, trustFileLimit, 'Too many trusted SQL formatting folders.')
       this.entries = nextEntries
+      this._generation++
     })
     return canonical
   }
@@ -263,6 +278,7 @@ export class SqlFormatTrustStore {
       const payload: TrustFile = { version: 1, entries: next }
       await writeJsonAtomic(this.filePath, payload, trustFileLimit, 'Too many trusted SQL formatting folders.')
       this.entries = next
+      this._generation++
       return true
     })
   }

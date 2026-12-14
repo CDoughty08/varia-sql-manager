@@ -14,7 +14,7 @@ import { gridLimits } from '../src/renderer/src/grid/constants'
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
 const openedFile = (id = 'opened', path = 'C:/opened.sql'): OpenSqlFile => ({ id, path, name: path.split('/').at(-1)!, content: 'SELECT 1', encoding: 'utf8', readOnly: false, eol: 'lf', mixedEol: false })
-function fixture() {
+function fixture(extraOptions: { readonly beforeSave?: (id: string) => Promise<void> | undefined } = {}) {
   const doc = documentFixture()
   const api = {
     ...doc.api,
@@ -33,7 +33,7 @@ function fixture() {
   const options = { autoReload: false }
   // Nothing to ask about unless a test says otherwise: every session ends plainly.
   const queries = { isRunning: vi.fn<(id: string) => boolean>(() => false), mayHaveTransaction: vi.fn<(id: string) => Promise<boolean>>(async () => false), confirmSessions: vi.fn<QueryService['confirmSessions']>(async () => new Map()), sessionNote: vi.fn<QueryService['sessionNote']>() }
-  const files = new FileService(doc.documents, queries, api, { autoReload: () => options.autoReload }), commands = new CommandService()
+  const files = new FileService(doc.documents, queries, api, { autoReload: () => options.autoReload, ...extraOptions.beforeSave ? { beforeSave: extraOptions.beforeSave } : {} }), commands = new CommandService()
   // Focus is in Object Explorer when `explorer.panel` says so; its selection is `explorer.target`.
   const explorer: { panel: '' | 'explorer'; target?: { connectionId: string; database?: string } } = { panel: '' }
   const context = { get: () => contextRecord('win32', { activePanel: explorer.panel }) }
@@ -1148,5 +1148,54 @@ describe('custom documents (the table designer\'s tab)', () => {
     await files.closeWindow(async () => {})
     expect(api.confirmClose).toHaveBeenCalledWith('srv.AppData - dbo.Table_1')
     expect(api.closeWindow).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('FileService beforeSave hook (formatOnSave)', () => {
+  it('runs beforeSave before writing on Save, Save All, and close-prompt Save', async () => {
+    const order: string[] = []
+    const beforeSave = vi.fn(async (id: string) => {
+      order.push(`beforeSave:${id}`)
+      const m = f.model(id)
+      m.edit(m.getValue().toUpperCase())
+    })
+    const f = fixture({ beforeSave })
+    const savedPayloads: string[] = []
+    f.api.saveSqlFile.mockImplementation(async req => {
+      order.push(`save:${req.content}`)
+      savedPayloads.push(req.content)
+      return { ok: true, value: { id: 'file-' + savedPayloads.length, path: `C:/${req.name}`, name: req.name, encoding: 'utf8' as const, readOnly: false } }
+    })
+
+    // 1. Single Save
+    const first = f.documents.active!
+    f.model(first.id).edit('select 1')
+    await f.files.save(first.id)
+    expect(beforeSave).toHaveBeenCalledWith(first.id)
+    expect(savedPayloads.at(-1)).toBe('SELECT 1')
+    expect(order.slice(0, 2)).toEqual([`beforeSave:${first.id}`, 'save:SELECT 1'])
+
+    // 2. Save All across multiple dirty tabs
+    const second = f.documents.create('second.sql', '', 'master', 'server-a')
+    f.model(first.id).edit('select a')
+    f.model(second.id).edit('select b')
+    await f.files.saveAll()
+    expect(beforeSave).toHaveBeenCalledWith(first.id)
+    expect(beforeSave).toHaveBeenCalledWith(second.id)
+    expect(savedPayloads.slice(-2)).toEqual(['SELECT A', 'SELECT B'])
+
+    // 3. confirmClose `'save'` branch (closing a dirty tab and choosing Save)
+    const third = f.documents.create('third.sql', '', 'master', 'server-a')
+    f.model(third.id).edit('select c')
+    f.api.confirmClose.mockResolvedValueOnce({ ok: true, value: 'save' })
+    await f.files.close(third.id)
+    expect(beforeSave).toHaveBeenCalledWith(third.id)
+    expect(savedPayloads.at(-1)).toBe('SELECT C')
+    expect(f.documents.get(third.id)).toBeUndefined()
+  })
+
+  it('gates FileService beforeSave in workbench.ts behind textEditor.sqlFormatting.formatOnSave', () => {
+    const workbench = readFileSync('src/renderer/src/core/workbench.ts', 'utf8')
+    expect(workbench).toMatch(/beforeSave:\s*id\s*=>\s*settings\.getSnapshot\(\)\.values\['textEditor\.sqlFormatting\.formatOnSave'\]\s*\?\s*sqlFormatting\.maybeFormatOnSave\(/)
   })
 })

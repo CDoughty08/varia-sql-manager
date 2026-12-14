@@ -3728,6 +3728,41 @@ internal static class TsqlFormatterChecks
             && h2Lines.Any(l => l.Contains("a = 1 AND  -- about a", StringComparison.Ordinal))
             && !h2Lines.Any(l => l.Trim() == "AND"),
             $"Stack-Adv-H2b: T-SQL boolPos='after' keeps AND on predicate line before trailing line comment: {h2BoolAfter.AbortReason ?? h2BoolAfter.FormattedSql}");
+
+        // ── PR1000-BE1: Adversarial nested ELSE IF ladders across BEGIN blocks cannot bypass cumulative ELSE IF depth budget ──
+        var deepLadder = new StringBuilder(995_000);
+        const int nestedBeginLevels = 55;
+        const int branchesPerLevel = 999;
+        for (var level = 0; level < nestedBeginLevels; level++)
+        {
+            deepLadder.Append("IF 1=1 BREAK ");
+            for (var b = 0; b < branchesPerLevel; b++)
+                deepLadder.Append("ELSE IF 1=1 BREAK ");
+            deepLadder.Append("ELSE BEGIN ");
+        }
+        deepLadder.Append("BREAK ");
+        for (var level = 0; level < nestedBeginLevels; level++)
+            deepLadder.Append("END ");
+        var deepLadderSql = deepLadder.ToString();
+        check(deepLadderSql.Length <= 1_000_000, $"PR1000-BE1: adversarial 55x999 ELSE IF/BEGIN script fits under 1M char limit ({deepLadderSql.Length})");
+
+        var swAbort = Stopwatch.StartNew();
+        var deepAbort = Fmt(service, deepLadderSql, behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        swAbort.Stop();
+        check(deepAbort.Aborted
+            && deepAbort.FormattedSql == deepLadderSql
+            && deepAbort.Report.SkippedSpans.Any(s => s.Kind == "parseError")
+            && swAbort.Elapsed < TimeSpan.FromSeconds(5),
+            $"PR1000-BE1a: 55-level x 999-branch ELSE IF/BEGIN ladder aborts cleanly within deadline ({swAbort.ElapsedMilliseconds}ms, aborted={deepAbort.Aborted}, reason={deepAbort.AbortReason})");
+
+        var swSkip = Stopwatch.StartNew();
+        var deepSkip = Fmt(service, deepLadderSql, behavior: new { parseFailurePolicy = "skipStatement", insertFinalNewline = false, verifyFormattingOutput = true });
+        swSkip.Stop();
+        check(!deepSkip.Aborted
+            && deepSkip.FormattedSql == deepLadderSql
+            && deepSkip.Report.SkippedSpans.Any(s => s.Kind == "parseError")
+            && swSkip.Elapsed < TimeSpan.FromSeconds(5),
+            $"PR1000-BE1b: 55-level x 999-branch ELSE IF/BEGIN ladder returns safe skipped span under skipStatement ({swSkip.ElapsedMilliseconds}ms, skipped={deepSkip.Report.SkippedSpans.Count})");
     }
 
     /// <summary>

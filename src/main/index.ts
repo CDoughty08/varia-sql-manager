@@ -2019,7 +2019,7 @@ app.whenReady().then(async () => {
   })
   handle('formatting:trustFolder', value => {
     const req = trustFolderRequestSchema.parse(value)
-    return trustFolderFormatConfigForFileId(req.fileId, files, formattingTrust, { smokeProfile })
+    return trustFolderFormatConfigForFileId(req.fileId, req.expectedConfigDir, files, formattingTrust, { smokeProfile })
   })
   handle('formatting:listTrustedFolders', () => formattingTrust.list())
   handle('formatting:revokeFolderTrust', async value => {
@@ -2031,7 +2031,7 @@ app.whenReady().then(async () => {
     const safeName = profile.id.replace(/[^a-z0-9_-]/gi, '-') || 'profile'
     const selection = await pageDialog(window => dialog.showSaveDialog(window, {
       title: 'Export SQL formatting profile',
-      defaultPath: join(app.getPath('documents'), `${safeName}.varia-format.json`),
+      defaultPath: join(app.getPath('documents'), `${safeName}.varia-profile.json`),
       filters: [{ name: 'Varia SQL Formatting Profile', extensions: ['json'] }],
       properties: ['showOverwriteConfirmation', 'createDirectory']
     }), { canceled: true, filePath: '' })

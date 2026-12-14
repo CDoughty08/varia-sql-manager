@@ -870,15 +870,15 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `5_sql` | Toggle **B**rackets | `edit.toggleBrackets` | Always |
 | `5_sql` | Move Commas to **F**ront | `edit.commasToFront` | Always |
 | `5_sql` | Move Commas to **E**nd | `edit.commasToEnd` | Always |
-| `5_sql` | F**o**rmat Document | `edit.formatDocument` | Always |
+| `5_sql` | Fo**r**mat Document | `edit.formatDocument` | Always |
 | `5_sql` | Format **S**election | `edit.formatSelection` | Always |
-| `5_sql` | Format Statement **a**t Caret | `edit.formatStatementAtCaret` | Always |
-| `5_sql` | Format With **P**rofile… | `edit.formatWithProfile` | Always |
-| `6_lines` | Mo**v**e Line Up | `edit.moveLinesUp` | Always |
-| `6_lines` | Move Line Down | `edit.moveLinesDown` | Always |
+| `5_sql` | Format Statement at Caret | `edit.formatStatementAtCaret` | Always |
+| `5_sql` | Format With Profile… | `edit.formatWithProfile` | Always |
+| `6_lines` | M**o**ve Line Up | `edit.moveLinesUp` | Always |
+| `6_lines` | Mo**v**e Line Down | `edit.moveLinesDown` | Always |
 | `6_lines` | **C**opy Line Up | `edit.copyLinesUp` | Always |
-| `6_lines` | Cop**y** Line Down | `edit.copyLinesDown` | Always |
-| `7_selection` | Add Selection To Ne**x**t Find Match | `edit.addSelectionToNextMatch` | Always |
+| `6_lines` | Co**p**y Line Down | `edit.copyLinesDown` | Always |
+| `7_selection` | **A**dd Selection To Next Find Match | `edit.addSelectionToNextMatch` | Always |
 | `7_selection` | Chan**g**e All Occurrences | `edit.changeAllOccurrences` | Always |
 
 #### Edit › Bookmarks

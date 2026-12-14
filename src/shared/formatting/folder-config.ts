@@ -14,6 +14,8 @@ export const VARIA_FORMAT_CONFIG_MAX_BYTES = 65_536
 export const VARIA_FORMAT_CONFIG_MAX_WALK_LEVELS = 16
 export const VARIA_FORMAT_CONFIG_MAX_JSON_DEPTH = 8
 export const VARIA_FORMAT_CONFIG_MAX_JSON_KEYS = 256
+/** Schema-derived key/element cap for exported/imported standalone profiles (all rules split + 64 kwCaseOverrides + 10 commaContexts + metadata). */
+export const VARIA_FORMAT_PROFILE_MAX_JSON_KEYS = 2048
 
 const behaviorKeySet = new Set<string>([...BEHAVIOR_OPTION_KEYS, 'behavior', 'engineBehavior'])
 
@@ -77,6 +79,8 @@ export interface FolderFormatResolution {
   readonly configDir?: string
   readonly configPath?: string
   readonly folderName?: string
+  /** True when `.varia-format.json` was discovered in an ancestor directory above the script's own folder. */
+  readonly isAncestorDir?: boolean
   readonly ignoredReason?: 'untrusted' | 'invalid' | 'unsafePath' | 'tooLarge' | 'smokeRefused'
   readonly error?: string
   /** Resolved named profile ID if `.varia-format.json` references a profile without inline overrides. */
@@ -98,7 +102,8 @@ export const resolveFolderConfigRequestSchema = z.object({
 export type ResolveFolderConfigRequest = z.infer<typeof resolveFolderConfigRequestSchema>
 
 export const trustFolderRequestSchema = z.object({
-  fileId: z.uuid()
+  fileId: z.uuid(),
+  expectedConfigDir: z.string().trim().min(1).max(4096)
 }).strict()
 export type TrustFolderRequest = z.infer<typeof trustFolderRequestSchema>
 

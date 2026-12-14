@@ -12,6 +12,7 @@ import { mainDocument } from '../core/windows'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { gridLimits } from '../grid/constants'
+import { computeMinimalTextEdit } from '../editor/text-ops'
 
 export const documentUri = (id: string): string => `varia-sql://query/${id}`
 export const secondaryDocumentUri = (id: string): string => `varia-sql://query/${id}/secondary`
@@ -1181,15 +1182,10 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     model.pushStackElement()
     if (model.getEOL() !== sequence) model.pushEOL(eol === 'crlf' ? 1 : 0)
     const current = model.getValue(), next = text.replace(/\r\n|\r|\n/g, sequence)
-    if (current !== next) {
-      let start = 0, end = 0
-      while (start < current.length && start < next.length && current[start] === next[start]) start++
-      while (end < current.length - start && end < next.length - start && current[current.length - 1 - end] === next[next.length - 1 - end]) end++
-      // Never inside a line break or a surrogate pair, which the model would split.
-      while (start > 0 && (current[start - 1] === '\r' || (current.charCodeAt(start - 1) & 0xfc00) === 0xd800)) start--
-      while (end > 0 && (current[current.length - end - 1] === '\r' || (current.charCodeAt(current.length - end) & 0xfc00) === 0xdc00)) end--
-      const from = model.getPositionAt(start), to = model.getPositionAt(current.length - end)
-      model.pushEditOperations([], [{ range: { startLineNumber: from.lineNumber, startColumn: from.column, endLineNumber: to.lineNumber, endColumn: to.column }, text: next.slice(start, next.length - end) }], () => null)
+    const minimal = computeMinimalTextEdit(current, next)
+    if (minimal) {
+      const from = model.getPositionAt(minimal.startOffset), to = model.getPositionAt(minimal.endOffset)
+      model.pushEditOperations([], [{ range: { startLineNumber: from.lineNumber, startColumn: from.column, endLineNumber: to.lineNumber, endColumn: to.column }, text: minimal.text }], () => null)
     }
     model.pushStackElement()
   }

@@ -12,6 +12,8 @@ import {
   sqlFormatProfileStoreFileSchema,
   validateProfileInheritance,
   VARIA_FORMAT_CONFIG_MAX_BYTES,
+  VARIA_FORMAT_CONFIG_MAX_JSON_DEPTH,
+  VARIA_FORMAT_PROFILE_MAX_JSON_KEYS,
   type SqlFormatProfile,
   type SqlFormatProfileStoreFile,
   type SqlFormatProfilesState,
@@ -309,7 +311,7 @@ export class SqlFormattingProfileStore {
     if (bytes.length > VARIA_FORMAT_CONFIG_MAX_BYTES) throw new Error('Formatting profile exceeds 64 KiB limit.')
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     const parsed = JSON.parse(text)
-    const complexity = checkJsonComplexity(parsed)
+    const complexity = checkJsonComplexity(parsed, VARIA_FORMAT_CONFIG_MAX_JSON_DEPTH, VARIA_FORMAT_PROFILE_MAX_JSON_KEYS)
     if (!complexity.ok) throw new Error(complexity.reason)
     return sqlFormatProfileSchema.parse(parsed)
   }

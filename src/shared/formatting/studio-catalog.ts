@@ -1186,9 +1186,202 @@ function attributeLineChange(
   return [...reasons]
 }
 
+type LineEditOp =
+  | { readonly kind: 'equal'; readonly leftIndex: number; readonly rightIndex: number }
+  | { readonly kind: 'delete'; readonly leftIndex: number }
+  | { readonly kind: 'insert'; readonly rightIndex: number }
+
+const MAX_DIFF_MYERS_HALF_STEPS = 2048
+const MAX_DIFF_MYERS_BUDGET = 10_000_000
+const MAX_DIFF_FALLBACK_DEPTH = 8
+
+function findMiddleSnakeLines(
+  left: readonly string[],
+  a0: number,
+  a1: number,
+  right: readonly string[],
+  b0: number,
+  b1: number,
+  vf: Int32Array,
+  vb: Int32Array,
+  offset: number,
+  maxSteps: number,
+  budget: { remaining: number }
+): { readonly x: number; readonly y: number; readonly u: number; readonly v: number } | undefined {
+  if (budget.remaining <= 0) return undefined
+  const n = a1 - a0
+  const m = b1 - b0
+  const delta = n - m
+  const odd = (delta & 1) !== 0
+  const maxD = Math.min(Math.ceil((n + m) / 2), maxSteps)
+
+  vf[offset + 1] = 0
+  vb[offset + 1] = 0
+
+  for (let d = 0; d <= maxD; d++) {
+    budget.remaining -= 2 * d + 2
+    if (budget.remaining < 0) return undefined
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && vf[offset + k - 1]! < vf[offset + k + 1]!)
+        ? vf[offset + k + 1]!
+        : vf[offset + k - 1]! + 1
+      let y = x - k
+      const sx = x
+      const sy = y
+      while (x < n && y < m && left[a0 + x] === right[b0 + y]) { x++; y++ }
+      vf[offset + k] = x
+      if (odd && k >= delta - (d - 1) && k <= delta + (d - 1) && sx >= 0 && sy >= 0 && x <= n && y <= m) {
+        if (x + vb[offset + (delta - k)]! >= n) {
+          return { x: a0 + sx, y: b0 + sy, u: a0 + x, v: b0 + y }
+        }
+      }
+    }
+    for (let k = -d; k <= d; k += 2) {
+      let bx = k === -d || (k !== d && vb[offset + k - 1]! < vb[offset + k + 1]!)
+        ? vb[offset + k + 1]!
+        : vb[offset + k - 1]! + 1
+      let by = bx - k
+      const sbx = bx
+      const sby = by
+      while (bx < n && by < m && left[a1 - 1 - bx] === right[b1 - 1 - by]) { bx++; by++ }
+      vb[offset + k] = bx
+      if (!odd && k >= delta - d && k <= delta + d && sbx >= 0 && sby >= 0 && bx <= n && by <= m) {
+        if (vf[offset + (delta - k)]! + bx >= n) {
+          return { x: a1 - bx, y: b1 - by, u: a1 - sbx, v: b1 - sby }
+        }
+      }
+    }
+  }
+  return undefined
+}
+
+function findPatienceAnchors(
+  left: readonly string[],
+  a0: number,
+  a1: number,
+  right: readonly string[],
+  b0: number,
+  b1: number
+): readonly { readonly leftIndex: number; readonly rightIndex: number }[] {
+  const leftPos = new Map<string, number>()
+  for (let i = a0; i < a1; i++) {
+    const line = left[i]!
+    leftPos.set(line, leftPos.has(line) ? -1 : i)
+  }
+  const rightPos = new Map<string, number>()
+  for (let j = b0; j < b1; j++) {
+    const line = right[j]!
+    const lp = leftPos.get(line)
+    if (lp === undefined || lp < 0) continue
+    rightPos.set(line, rightPos.has(line) ? -1 : j)
+  }
+  const pairs: Array<{ leftIndex: number; rightIndex: number }> = []
+  for (let i = a0; i < a1; i++) {
+    const line = left[i]!
+    if (leftPos.get(line) !== i) continue
+    const rj = rightPos.get(line)
+    if (rj !== undefined && rj >= 0) pairs.push({ leftIndex: i, rightIndex: rj })
+  }
+  if (pairs.length === 0) return []
+  const tails: number[] = []
+  const prev = new Int32Array(pairs.length).fill(-1)
+  for (let i = 0; i < pairs.length; i++) {
+    const rj = pairs[i]!.rightIndex
+    let lo = 0
+    let hi = tails.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (pairs[tails[mid]!]!.rightIndex < rj) lo = mid + 1
+      else hi = mid
+    }
+    if (lo > 0) prev[i] = tails[lo - 1]!
+    tails[lo] = i
+  }
+  const anchors: Array<{ leftIndex: number; rightIndex: number }> = []
+  for (let cur = tails[tails.length - 1]!; cur !== -1; cur = prev[cur]!) {
+    anchors.push(pairs[cur]!)
+  }
+  anchors.reverse()
+  return anchors
+}
+
+function diffLinesRange(
+  left: readonly string[],
+  a0: number,
+  a1: number,
+  right: readonly string[],
+  b0: number,
+  b1: number,
+  vf: Int32Array,
+  vb: Int32Array,
+  offset: number,
+  out: LineEditOp[],
+  depth: number,
+  budget: { remaining: number }
+): void {
+  // Trim common prefix and suffix in O(prefix + suffix) before any search.
+  while (a0 < a1 && b0 < b1 && left[a0] === right[b0]) {
+    out.push({ kind: 'equal', leftIndex: a0, rightIndex: b0 })
+    a0++
+    b0++
+  }
+  let suffix = 0
+  while (a1 - 1 - suffix >= a0 && b1 - 1 - suffix >= b0 && left[a1 - 1 - suffix] === right[b1 - 1 - suffix]) {
+    suffix++
+  }
+  const midA1 = a1 - suffix
+  const midB1 = b1 - suffix
+  const n = midA1 - a0
+  const m = midB1 - b0
+
+  if (n === 0) {
+    for (let j = b0; j < midB1; j++) out.push({ kind: 'insert', rightIndex: j })
+  } else if (m === 0) {
+    for (let i = a0; i < midA1; i++) out.push({ kind: 'delete', leftIndex: i })
+  } else if (budget.remaining <= 0) {
+    for (let i = a0; i < midA1; i++) out.push({ kind: 'delete', leftIndex: i })
+    for (let j = b0; j < midB1; j++) out.push({ kind: 'insert', rightIndex: j })
+  } else {
+    const snake = findMiddleSnakeLines(left, a0, midA1, right, b0, midB1, vf, vb, offset, MAX_DIFF_MYERS_HALF_STEPS, budget)
+    if (snake
+      && snake.x >= a0 && snake.y >= b0 && snake.u <= midA1 && snake.v <= midB1
+      && (snake.x - a0) + (snake.y - b0) < n + m
+      && (midA1 - snake.u) + (midB1 - snake.v) < n + m) {
+      diffLinesRange(left, a0, snake.x, right, b0, snake.y, vf, vb, offset, out, depth, budget)
+      for (let k = 0; k < snake.u - snake.x; k++) {
+        out.push({ kind: 'equal', leftIndex: snake.x + k, rightIndex: snake.y + k })
+      }
+      diffLinesRange(left, snake.u, midA1, right, snake.v, midB1, vf, vb, offset, out, depth, budget)
+    } else if (depth < MAX_DIFF_FALLBACK_DEPTH) {
+      const anchors = findPatienceAnchors(left, a0, midA1, right, b0, midB1)
+      if (anchors.length > 0) {
+        let curA = a0
+        let curB = b0
+        for (const anchor of anchors) {
+          diffLinesRange(left, curA, anchor.leftIndex, right, curB, anchor.rightIndex, vf, vb, offset, out, depth + 1, budget)
+          out.push({ kind: 'equal', leftIndex: anchor.leftIndex, rightIndex: anchor.rightIndex })
+          curA = anchor.leftIndex + 1
+          curB = anchor.rightIndex + 1
+        }
+        diffLinesRange(left, curA, midA1, right, curB, midB1, vf, vb, offset, out, depth + 1, budget)
+      } else {
+        for (let i = a0; i < midA1; i++) out.push({ kind: 'delete', leftIndex: i })
+        for (let j = b0; j < midB1; j++) out.push({ kind: 'insert', rightIndex: j })
+      }
+    } else {
+      for (let i = a0; i < midA1; i++) out.push({ kind: 'delete', leftIndex: i })
+      for (let j = b0; j < midB1; j++) out.push({ kind: 'insert', rightIndex: j })
+    }
+  }
+
+  for (let s = 0; s < suffix; s++) {
+    out.push({ kind: 'equal', leftIndex: midA1 + s, rightIndex: midB1 + s })
+  }
+}
+
 /**
- * Computes a clean LCS line diff between source SQL and formatted SQL, attributing every changed
- * line to the specific formatting rule(s) responsible ("why did this line change?").
+ * Computes a linear-space Myers + Patience line diff between source SQL and formatted SQL, attributing every
+ * changed line to the specific formatting rule(s) responsible ("why did this line change?").
  */
 export function buildAttributedDiff(
   sourceSql: string,
@@ -1200,56 +1393,50 @@ export function buildAttributedDiff(
 ): AttributedDiffLine[] {
   const oldLines = sourceSql.replace(/\r\n/g, '\n').split('\n')
   const newLines = formattedSql.replace(/\r\n/g, '\n').split('\n')
-  const m = oldLines.length
-  const n = newLines.length
 
-  // Bound DP matrix for large custom scripts (fallback to simple positional diff past 400 lines).
-  if (m * n > 160_000) {
-    const result: AttributedDiffLine[] = []
-    const max = Math.max(m, n)
-    for (let i = 0; i < max; i++) {
-      const a = oldLines[i]
-      const b = newLines[i]
-      if (a === b && a !== undefined) {
-        result.push({ kind: 'same', oldLine: i + 1, newLine: i + 1, text: b, attributedRules: [] })
-      } else {
-        if (a !== undefined) result.push({ kind: 'removed', oldLine: i + 1, text: a, attributedRules: [] })
-        if (b !== undefined) result.push({ kind: 'added', newLine: i + 1, text: b, attributedRules: attributeLineChange(a, b, options, dialect, enabledClasses) })
-      }
-    }
-    return result
-  }
-
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0))
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      dp[i][j] = oldLines[i] === newLines[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
-    }
-  }
+  const offset = MAX_DIFF_MYERS_HALF_STEPS + 1
+  const bufSize = 2 * offset + 1
+  const vf = new Int32Array(bufSize)
+  const vb = new Int32Array(bufSize)
+  const ops: LineEditOp[] = []
+  diffLinesRange(oldLines, 0, oldLines.length, newLines, 0, newLines.length, vf, vb, offset, ops, 0, { remaining: MAX_DIFF_MYERS_BUDGET })
 
   const diff: AttributedDiffLine[] = []
-  let i = 0
-  let j = 0
-  let lastRemoved: string | undefined
-  while (i < m || j < n) {
-    if (i < m && j < n && oldLines[i] === newLines[j]) {
-      diff.push({ kind: 'same', oldLine: i + 1, newLine: j + 1, text: newLines[j], attributedRules: [] })
-      lastRemoved = undefined
-      i++
-      j++
-    } else if (i < m && (j === n || dp[i + 1][j] >= dp[i][j + 1])) {
-      lastRemoved = oldLines[i]
-      diff.push({ kind: 'removed', oldLine: i + 1, text: oldLines[i], attributedRules: [] })
-      i++
-    } else {
-      const text = newLines[j]
+  let idx = 0
+  while (idx < ops.length) {
+    const op = ops[idx]!
+    if (op.kind === 'equal') {
+      diff.push({
+        kind: 'same',
+        oldLine: op.leftIndex + 1,
+        newLine: op.rightIndex + 1,
+        text: newLines[op.rightIndex]!,
+        attributedRules: []
+      })
+      idx++
+      continue
+    }
+    // Group contiguous delete+insert hunks so deletes precede inserts and inserts can pair against their deleted lines.
+    const deletes: number[] = []
+    const inserts: number[] = []
+    while (idx < ops.length && ops[idx]!.kind !== 'equal') {
+      const cur = ops[idx++]!
+      if (cur.kind === 'delete') deletes.push(cur.leftIndex)
+      else inserts.push(cur.rightIndex)
+    }
+    for (const leftIndex of deletes) {
+      diff.push({ kind: 'removed', oldLine: leftIndex + 1, text: oldLines[leftIndex]!, attributedRules: [] })
+    }
+    for (let k = 0; k < inserts.length; k++) {
+      const rightIndex = inserts[k]!
+      const pairedRemoved = deletes.length > 0 ? oldLines[deletes[Math.min(k, deletes.length - 1)]!] : undefined
+      const text = newLines[rightIndex]!
       diff.push({
         kind: 'added',
-        newLine: j + 1,
+        newLine: rightIndex + 1,
         text,
-        attributedRules: attributeLineChange(lastRemoved, text, options, dialect, enabledClasses)
+        attributedRules: attributeLineChange(pairedRemoved, text, options, dialect, enabledClasses)
       })
-      j++
     }
   }
   return diff

@@ -19,6 +19,7 @@ export interface FormatProfileWidgetOptions {
   readonly hasSelection: boolean
   readonly onFormat: (profileId: string) => void
   readonly onSetDefault: (profileId: string, scope: PickerDefaultScope) => void
+  readonly onFolderDefaultBlocked?: () => void
   readonly onOpenStudio: () => void
   readonly onClose?: () => void
 }
@@ -33,9 +34,11 @@ export interface FormatProfileWidgetOptions {
  */
 export class FormatProfileWidget implements editor.IContentWidget {
   private static readonly ID = 'varia.formatProfilePicker'
+  private static nextInstanceSeq = 0
   readonly allowEditorOverflow = true
   readonly suppressMouseDown = true
 
+  private readonly optionIdPrefix: string
   private readonly domNode: HTMLDivElement
   private readonly listNode: HTMLDivElement
   private readonly scopeButtons: Partial<Record<PickerDefaultScope, HTMLButtonElement>> = {}
@@ -58,6 +61,7 @@ export class FormatProfileWidget implements editor.IContentWidget {
   ) {
     const pos = codeEditor.getPosition() ?? { lineNumber: 1, column: 1 }
     this.position = { lineNumber: pos.lineNumber, column: pos.column }
+    this.optionIdPrefix = `format-profile-opt-${++FormatProfileWidget.nextInstanceSeq}-`
 
     this.availableScopes = options.resolution.connectionKey
       ? ['connection', 'dialect', 'global']
@@ -274,6 +278,7 @@ export class FormatProfileWidget implements editor.IContentWidget {
     this.listNode.replaceChildren()
     this.items.forEach((item, index) => {
       const row = doc.createElement('div')
+      row.id = `${this.optionIdPrefix}${index}`
       row.className = 'format-profile-widget-item' + (index === this.selectedIndex ? ' is-selected' : '')
       row.setAttribute('role', 'option')
       row.setAttribute('aria-selected', String(index === this.selectedIndex))
@@ -324,6 +329,18 @@ export class FormatProfileWidget implements editor.IContentWidget {
 
       this.listNode.append(row)
     })
+    this.syncActiveDescendant()
+  }
+
+  private syncActiveDescendant(): void {
+    const activeId = this.items.length > 0 ? `${this.optionIdPrefix}${this.selectedIndex}` : ''
+    if (activeId) {
+      this.listNode.setAttribute('aria-activedescendant', activeId)
+      this.domNode.setAttribute('aria-activedescendant', activeId)
+    } else {
+      this.listNode.removeAttribute('aria-activedescendant')
+      this.domNode.removeAttribute('aria-activedescendant')
+    }
   }
 
   private syncSelection(): void {
@@ -335,6 +352,7 @@ export class FormatProfileWidget implements editor.IContentWidget {
       child.setAttribute('aria-selected', String(selected))
       if (selected) child.scrollIntoView?.({ block: 'nearest' })
     }
+    this.syncActiveDescendant()
   }
 
   private handleKeyDown(event: KeyboardEvent): void {
@@ -393,9 +411,12 @@ export class FormatProfileWidget implements editor.IContentWidget {
     const scope = this.targetScope
     this.dispose()
     this.codeEditor.focus()
-    if (chosen && chosen.id !== '__folder-varia-format__') {
-      this.options.onSetDefault(chosen.id, scope)
+    if (!chosen) return
+    if (chosen.id === '__folder-varia-format__') {
+      this.options.onFolderDefaultBlocked?.()
+      return
     }
+    this.options.onSetDefault(chosen.id, scope)
   }
 
   getId(): string { return FormatProfileWidget.ID }

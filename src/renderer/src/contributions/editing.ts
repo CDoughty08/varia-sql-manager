@@ -51,8 +51,8 @@ const seededFindRules = (platform: Platform): ResolvedRule[] => defaultRules(pla
  * editor, focused first; with no editor or document it does nothing. Varia's own editor chords reach Monaco through the
  * keybinding bridge.
  */
-export function editingContribution(workbench: Pick<Workbench, 'commands' | 'documents' | 'editorOptions' | 'bookmarks' | 'editorDialogs' | 'quickInput' | 'platform' | 'keybindings'> & Partial<Pick<Workbench, 'sqlFormatting' | 'settings'>>, monaco: BridgeMonaco): Disposable {
-  const { commands, documents, editorOptions, bookmarks, editorDialogs, quickInput, sqlFormatting, settings } = workbench
+export function editingContribution(workbench: Pick<Workbench, 'commands' | 'documents' | 'editorOptions' | 'bookmarks' | 'editorDialogs' | 'quickInput' | 'platform' | 'keybindings'> & Partial<Pick<Workbench, 'sqlFormatting' | 'settings' | 'notifications'>>, monaco: BridgeMonaco): Disposable {
+  const { commands, documents, editorOptions, bookmarks, editorDialogs, quickInput, sqlFormatting, settings, notifications } = workbench
   let activeProfileWidget: FormatProfileWidget | undefined
   let profilePickerSeq = 0
   const withEditor = (run: (target: editor.IStandaloneCodeEditor, model: editor.ITextModel) => void) => () => {
@@ -94,8 +94,8 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
     const model = documents.boundEditor?.getModel()
     return !model || model.getLanguageId() === 'sql'
   }
-  // The comma commands read either language's tokens: GoogleSQL's through its own scanner, by the bound model's language.
-  const boundModelHasCommas = () => {
+  // Comma and SQL formatting commands act on SQL Server (`sql`) and BigQuery (`googlesql`) models.
+  const boundModelIsSql = () => {
     const language = documents.boundEditor?.getModel()?.getLanguageId()
     return language === undefined || language === 'sql' || language === googleSqlLanguageId
   }
@@ -175,6 +175,12 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
           connectionKey: resolution.connectionKey
         })
       },
+      onFolderDefaultBlocked: () => {
+        notifications?.notify({
+          severity: 'info',
+          message: 'Folder .varia-format.json profiles apply to their folder and cannot be saved as a scoped default.'
+        })
+      },
       onOpenStudio: () => {
         settings?.openDialog('textEditor.sqlFormatting')
       },
@@ -197,12 +203,12 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
     commands.register('edit.increaseIndent', { run: indent('increase') }),
     commands.register('edit.decreaseIndent', { run: indent('decrease') }),
     commands.register('edit.toggleBrackets', { run: toggleBrackets, when: boundModelIsTsql }),
-    commands.register('edit.commasToFront', { run: moveCommas('front'), when: boundModelHasCommas }),
-    commands.register('edit.commasToEnd', { run: moveCommas('end'), when: boundModelHasCommas }),
-    commands.register('edit.formatDocument', { run: formatDoc, when: boundModelHasCommas }),
-    commands.register('edit.formatSelection', { run: formatSel, when: boundModelHasCommas }),
-    commands.register('edit.formatStatementAtCaret', { run: formatStmt, when: boundModelHasCommas }),
-    commands.register('edit.formatWithProfile', { run: openFormatWithProfile, when: boundModelHasCommas }),
+    commands.register('edit.commasToFront', { run: moveCommas('front'), when: boundModelIsSql }),
+    commands.register('edit.commasToEnd', { run: moveCommas('end'), when: boundModelIsSql }),
+    commands.register('edit.formatDocument', { run: formatDoc, when: boundModelIsSql }),
+    commands.register('edit.formatSelection', { run: formatSel, when: boundModelIsSql }),
+    commands.register('edit.formatStatementAtCaret', { run: formatStmt, when: boundModelIsSql }),
+    commands.register('edit.formatWithProfile', { run: openFormatWithProfile, when: boundModelIsSql }),
     commands.register('editor.toggleWhitespace', { run: () => editorOptions.toggleWhitespace() }),
     commands.register('editor.toggleLineNumbers', { run: () => editorOptions.toggleLineNumbers() }),
     commands.register('edit.toggleBookmark', { run: () => { focusedEditor(documents); bookmarks.toggle() } }),

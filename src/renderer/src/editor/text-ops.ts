@@ -162,6 +162,132 @@ export function indentEdits(model: TextModelLike, selections: readonly TextSelec
   }
 }
 
+export interface MinimalTextChange {
+  readonly startOffset: number
+  readonly endOffset: number
+  readonly text: string
+}
+
+/**
+ * Computes the minimal single-span replacement from `current` to `next` by trimming common prefix and suffix,
+ * backing out of `\r\n` line-break boundaries and UTF-16 surrogate pairs so Monaco never splits them.
+ * Returns `null` when `current === next`.
+ */
+export function computeMinimalTextEdit(current: string, next: string): MinimalTextChange | null {
+  if (current === next) return null
+  let start = 0
+  let end = 0
+  while (start < current.length && start < next.length && current[start] === next[start]) start++
+  while (end < current.length - start && end < next.length - start && current[current.length - 1 - end] === next[next.length - 1 - end]) end++
+  // Never inside a line break or a surrogate pair, which the model would split.
+  while (start > 0 && (current[start - 1] === '\r' || (current.charCodeAt(start - 1) & 0xfc00) === 0xd800)) start--
+  while (end > 0 && (current[current.length - end - 1] === '\r' || (current.charCodeAt(current.length - end) & 0xfc00) === 0xdc00)) end--
+  return {
+    startOffset: start,
+    endOffset: current.length - end,
+    text: next.slice(start, next.length - end)
+  }
+}
+
+/** Converts a 1-based `(lineNumber, column)` into a UTF-16 offset in `text`. */
+export function positionToOffsetInText(text: string, lineNumber: number, column: number): number {
+  const targetLine = Math.max(1, Math.trunc(lineNumber))
+  const targetCol = Math.max(1, Math.trunc(column))
+  let line = 1
+  let lineStart = 0
+  let i = 0
+  while (i < text.length && line < targetLine) {
+    const ch = text.charCodeAt(i)
+    if (ch === 13 /* \r */) {
+      i += text.charCodeAt(i + 1) === 10 ? 2 : 1
+      line++
+      lineStart = i
+    } else if (ch === 10 /* \n */) {
+      i++
+      line++
+      lineStart = i
+    } else {
+      i++
+    }
+  }
+  let lineEnd = lineStart
+  while (lineEnd < text.length) {
+    const ch = text.charCodeAt(lineEnd)
+    if (ch === 13 || ch === 10) break
+    lineEnd++
+  }
+  return Math.min(lineEnd, lineStart + targetCol - 1)
+}
+
+/** Converts a UTF-16 offset in `text` into a 1-based `{ lineNumber, column }`. */
+export function offsetToPositionInText(text: string, rawOffset: number): { readonly lineNumber: number; readonly column: number } {
+  const offset = Math.max(0, Math.min(text.length, Math.trunc(rawOffset)))
+  let line = 1
+  let lineStart = 0
+  let i = 0
+  while (i < offset) {
+    const ch = text.charCodeAt(i)
+    if (ch === 13 /* \r */) {
+      i += text.charCodeAt(i + 1) === 10 ? 2 : 1
+      line++
+      lineStart = i
+    } else if (ch === 10 /* \n */) {
+      i++
+      line++
+      lineStart = i
+    } else {
+      i++
+    }
+  }
+  return { lineNumber: line, column: Math.max(1, offset - lineStart + 1) }
+}
+
+/**
+ * Maps editor selections cleanly through a single minimal text edit so carets before the edit stay put,
+ * carets after shift by the exact edit delta, and carets inside (e.g. after paste-format) land safely.
+ */
+export function mapSelectionsThroughMinimalEdit(
+  current: string,
+  next: string,
+  change: MinimalTextChange,
+  selections: readonly TextSelection[] | null | undefined,
+  placeInsideTargetOffset?: number | boolean
+): TextSelection[] {
+  if (!selections || selections.length === 0) {
+    return [{ selectionStartLineNumber: 1, selectionStartColumn: 1, positionLineNumber: 1, positionColumn: 1 }]
+  }
+  const delta = change.text.length - (change.endOffset - change.startOffset)
+  const newEnd = change.startOffset + change.text.length
+  const insideTarget = typeof placeInsideTargetOffset === 'number'
+    ? placeInsideTargetOffset
+    : placeInsideTargetOffset === true
+      ? newEnd
+      : undefined
+  const mapOffset = (oldOffset: number): number => {
+    let mapped: number
+    if (oldOffset <= change.startOffset) mapped = oldOffset
+    else if (oldOffset >= change.endOffset) mapped = oldOffset + delta
+    else mapped = insideTarget !== undefined ? insideTarget : Math.min(newEnd, oldOffset)
+    mapped = Math.max(0, Math.min(next.length, mapped))
+    // Avoid splitting `\r\n` or UTF-16 surrogate pairs.
+    if (mapped > 0 && mapped < next.length && next.charCodeAt(mapped - 1) === 13 && next.charCodeAt(mapped) === 10) mapped--
+    if (mapped > 0 && mapped < next.length && (next.charCodeAt(mapped - 1) & 0xfc00) === 0xd800 && (next.charCodeAt(mapped) & 0xfc00) === 0xdc00) mapped--
+    return mapped
+  }
+  return selections.map(sel => {
+    const startOff = positionToOffsetInText(current, sel.selectionStartLineNumber, sel.selectionStartColumn)
+    const endOff = positionToOffsetInText(current, sel.positionLineNumber, sel.positionColumn)
+    const mappedStart = offsetToPositionInText(next, mapOffset(startOff))
+    const mappedEnd = offsetToPositionInText(next, mapOffset(endOff))
+    return {
+      selectionStartLineNumber: mappedStart.lineNumber,
+      selectionStartColumn: mappedStart.column,
+      positionLineNumber: mappedEnd.lineNumber,
+      positionColumn: mappedEnd.column
+    }
+  })
+}
+
 /** The editor calls `applyTextOp` makes. */
 export interface TextOpEditor {
   pushUndoStop(): boolean

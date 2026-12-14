@@ -1730,7 +1730,7 @@ export interface VariaApi {
     deleteProfile(request: DeleteProfileRequest): Promise<ApiResult<SqlFormatProfilesState>>
     setScopedDefault(request: SetScopedDefaultRequest): Promise<ApiResult<SqlFormatProfilesState>>
     resolveFolderConfig(fileId?: string): Promise<ApiResult<FolderFormatResolution | null>>
-    trustFolder(fileId: string): Promise<ApiResult<FolderFormatResolution | null>>
+    trustFolder(fileId: string, expectedConfigDir: string): Promise<ApiResult<FolderFormatResolution | null>>
     listTrustedFolders(): Promise<ApiResult<readonly SqlTrustedFolderEntry[]>>
     revokeFolderTrust(canonicalRoot: string): Promise<ApiResult<{ revoked: boolean }>>
     exportProfile(profile: SqlFormatProfile): Promise<ApiResult<boolean>>

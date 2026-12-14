@@ -2931,6 +2931,46 @@ async function workbench(id, method, params, credit) {
       }
       return respond(id, { index: 'ready', answers: params.requests.map(sqlServerLookup) })
     }
+    case 'language.formatSql': {
+      const sql = String(params?.sql ?? '')
+      const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
+      const kwCase = params?.options?.kwCase
+      const resolvedKwCase = typeof kwCase === 'object' && kwCase !== null
+        ? (dialect === 'bigquery' ? kwCase.bq : kwCase.tsql)
+        : (kwCase ?? 'upper')
+      const casingEnabled = params?.enabledClasses?.casing !== false
+      let formattedSql = sql
+      if (casingEnabled && resolvedKwCase === 'upper') {
+        formattedSql = sql.replace(/\b(select|from|where|and|or|as|inner|left|right|join|on|group|order|by|having|limit|union|all|top|distinct|insert|into|values|update|set|delete)\b/gi, m => m.toUpperCase())
+      } else if (casingEnabled && resolvedKwCase === 'lower') {
+        formattedSql = sql.replace(/\b(select|from|where|and|or|as|inner|left|right|join|on|group|order|by|having|limit|union|all|top|distinct|insert|into|values|update|set|delete)\b/gi, m => m.toLowerCase())
+      }
+      const changed = formattedSql !== sql
+      const lintOnly = Boolean(params?.behavior?.lintOnlyMode)
+      return respond(id, {
+        dialect,
+        formattedSql: lintOnly ? sql : formattedSql,
+        changed: lintOnly ? false : changed,
+        wouldChange: changed,
+        aborted: false,
+        report: {
+          verified: true,
+          idempotent: true,
+          changed: lintOnly ? false : changed,
+          wouldChange: changed,
+          lintOnly,
+          aborted: false,
+          linesOverWidth: 0,
+          changedTokensByClass: { layout: 0, casing: changed ? 1 : 0, normalize: 0, rewrite: 0 },
+          inactiveRules: [],
+          conflicts: [],
+          skippedSpans: [],
+          ambiguousColumns: [],
+          directivesSeen: [],
+          sentinelsMasked: 0
+        }
+      })
+    }
     case 'language.resolveStatement': {
       const sql = String(params?.sql ?? '')
       const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'

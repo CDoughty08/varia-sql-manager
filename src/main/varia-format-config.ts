@@ -2,7 +2,7 @@ import type { BigIntStats } from 'node:fs'
 import { lstat, readlink, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, posix, win32 } from 'node:path'
-import { CURRENT_FORMAT_SCHEMA_VERSION } from '../shared/formatting/schema'
+import { CURRENT_FORMAT_SCHEMA_VERSION, formatProfileLimits } from '../shared/formatting/schema'
 import {
   findForbiddenBehaviorKey,
   VARIA_FORMAT_CONFIG_FILENAME,
@@ -24,16 +24,94 @@ import {
 } from './ssis-workspace-registry'
 import {
   isUnsafeTempOrStickyDirectory,
+  resolveUnsafeTempRoots,
   type SqlFormatPathGuardDeps,
   type SqlFormatTrustStore
 } from './sql-format-trust'
 
 export interface VariaFormatConfigDeps extends SqlFormatPathGuardDeps {
-  readonly lstatBigInt?: (path: string) => Promise<Pick<BigIntStats, 'dev' | 'ino' | 'isSymbolicLink' | 'isFile' | 'isDirectory'>>
+  readonly lstatBigInt?: (path: string) => Promise<Pick<BigIntStats, 'dev' | 'ino' | 'mtimeNs' | 'size' | 'isSymbolicLink' | 'isFile' | 'isDirectory'>>
   readonly readRegularFile?: (path: string, limit: number, options?: RegularFileOptions) => Promise<Buffer | undefined>
   readonly homedir?: () => string
   readonly smokeProfile?: string | null
   readonly pathsRefused?: boolean
+  readonly bypassCache?: boolean
+}
+
+export type TrustStoreLookup = Pick<SqlFormatTrustStore, 'isTrusted'> & { readonly generation?: number }
+
+interface CachedDirStamp {
+  readonly dir: string
+  readonly mtimeNs: bigint
+}
+
+interface CachedConfigStamp {
+  readonly path: string
+  readonly dev: bigint
+  readonly ino: bigint
+  readonly mtimeNs: bigint
+  readonly size: bigint
+}
+
+interface CachedFolderConfigEntry {
+  readonly trustGeneration: number
+  readonly resolution: FolderFormatResolution
+  readonly dirStamps: readonly CachedDirStamp[]
+  readonly configStamp: CachedConfigStamp | null
+}
+
+const MAX_FOLDER_CONFIG_CACHE_ENTRIES = 256
+const folderConfigCacheByTrustStore = new WeakMap<object, Map<string, CachedFolderConfigEntry>>()
+
+function canUseFolderCache(deps: VariaFormatConfigDeps): boolean {
+  if (deps.bypassCache) return false
+  return !deps.lstat && !deps.lstatBigInt && !deps.realpath && !deps.readlink && !deps.stat && !deps.statMode && !deps.readRegularFile && !deps.homedir
+}
+
+function getCacheForStore(trustStore: object): Map<string, CachedFolderConfigEntry> {
+  let map = folderConfigCacheByTrustStore.get(trustStore)
+  if (!map) {
+    map = new Map()
+    folderConfigCacheByTrustStore.set(trustStore, map)
+  }
+  return map
+}
+
+async function isCacheEntryFresh(
+  entry: CachedFolderConfigEntry,
+  trustGeneration: number
+): Promise<boolean> {
+  if (entry.trustGeneration !== trustGeneration) return false
+  try {
+    const checks: Promise<boolean>[] = entry.dirStamps.map(async stamp => {
+      const st = await lstat(stamp.dir, { bigint: true })
+      return st.isDirectory() && !st.isSymbolicLink() && st.mtimeNs === stamp.mtimeNs
+    })
+    if (entry.configStamp) {
+      const cfg = entry.configStamp
+      checks.push((async () => {
+        const st = await lstat(cfg.path, { bigint: true })
+        return st.isFile() && !st.isSymbolicLink()
+          && st.dev === cfg.dev
+          && st.ino === cfg.ino
+          && st.mtimeNs === cfg.mtimeNs
+          && st.size === cfg.size
+      })())
+    }
+    const results = await Promise.all(checks)
+    return results.every(Boolean)
+  } catch {
+    return false
+  }
+}
+
+/** Formats the synthetic folder profile name, truncating cleanly to `formatProfileLimits.maxProfileNameLength` (64 chars). */
+export function formatFolderProfileName(folderName: string): string {
+  const prefix = 'Folder ('
+  const suffix = ')'
+  const maxInner = formatProfileLimits.maxProfileNameLength - prefix.length - suffix.length
+  if (folderName.length <= maxInner) return `${prefix}${folderName}${suffix}`
+  return `${prefix}${folderName.slice(0, Math.max(1, maxInner - 1))}…${suffix}`
 }
 
 export interface SessionFileResolver {
@@ -92,7 +170,7 @@ async function hasGitMarker(dir: string, pathOps: typeof posix | typeof win32, l
  */
 export async function loadVariaFormatConfigForScriptPath(
   scriptPath: string,
-  trustStore: Pick<SqlFormatTrustStore, 'isTrusted'>,
+  trustStore: TrustStoreLookup,
   deps: VariaFormatConfigDeps = {}
 ): Promise<FolderFormatResolution> {
   const refused = deps.pathsRefused ?? profilePathsRefused(deps.smokeProfile ?? null)
@@ -102,6 +180,18 @@ export async function loadVariaFormatConfigForScriptPath(
 
   const platform = deps.platform ?? process.platform
   const pathOps = platform === 'win32' ? win32 : posix
+  const useCache = canUseFolderCache(deps) && typeof trustStore.generation === 'number'
+  const trustGen = trustStore.generation ?? -1
+  const cacheKey = useCache ? `${scriptPath}\0${platform}\0${(deps.tmpdir ?? tmpdir)()}` : ''
+  if (useCache) {
+    const storeCache = getCacheForStore(trustStore)
+    const cached = storeCache.get(cacheKey)
+    if (cached && await isCacheEntryFresh(cached, trustGen)) {
+      return structuredClone(cached.resolution)
+    }
+    if (cached) storeCache.delete(cacheKey)
+  }
+
   const rp = deps.realpath ?? nativeRealpath
   const ls = deps.lstat ?? (p => lstat(p))
   const lsBig = deps.lstatBigInt ?? (p => lstat(p, { bigint: true }))
@@ -116,6 +206,27 @@ export async function loadVariaFormatConfigForScriptPath(
     statMode: deps.statMode ?? (p => stat(p)),
     readlink: rl,
     tmpdir: deps.tmpdir ?? tmpdir
+  }
+
+  const storeCacheResult = (
+    resolution: FolderFormatResolution,
+    dirStamps: readonly CachedDirStamp[],
+    configStamp: CachedConfigStamp | null
+  ): FolderFormatResolution => {
+    if (useCache && dirStamps.length > 0 && resolution.ignoredReason !== 'unsafePath' && resolution.ignoredReason !== 'smokeRefused') {
+      const storeCache = getCacheForStore(trustStore)
+      if (storeCache.size >= MAX_FOLDER_CONFIG_CACHE_ENTRIES) {
+        const oldestKey = storeCache.keys().next().value
+        if (oldestKey !== undefined) storeCache.delete(oldestKey)
+      }
+      storeCache.set(cacheKey, {
+        trustGeneration: trustGen,
+        resolution: structuredClone(resolution),
+        dirStamps,
+        configStamp
+      })
+    }
+    return resolution
   }
 
   // 1. Validate raw script path syntax and walk symlinks BEFORE calling nativeRealpath.
@@ -159,15 +270,25 @@ export async function loadVariaFormatConfigForScriptPath(
     }
   }
 
+  // Hoist tmpdir realpath resolution ONCE before the upward directory walk.
+  const unsafeTempRoots = await resolveUnsafeTempRoots(guardDeps)
+  const walkedDirStamps: CachedDirStamp[] = []
+
   // 2. Bounded upward walk (max 16 levels, stopping at `.git`, home, or filesystem root).
   for (let level = 0; level < VARIA_FORMAT_CONFIG_MAX_WALK_LEVELS; level++) {
     // Never load configs from /tmp, world-writable sticky dirs, or os.tmpdir().
-    if (await isUnsafeTempOrStickyDirectory(currentDir, guardDeps)) {
+    if (await isUnsafeTempOrStickyDirectory(currentDir, guardDeps, unsafeTempRoots)) {
       return { found: false, trusted: false, ignoredReason: 'unsafePath' }
+    }
+    if (useCache) {
+      try {
+        const dirSt = await lstat(currentDir, { bigint: true })
+        walkedDirStamps.push({ dir: currentDir, mtimeNs: dirSt.mtimeNs })
+      } catch { /* skip caching if dir cannot be lstat'd */ }
     }
 
     const candidate = pathOps.join(currentDir, VARIA_FORMAT_CONFIG_FILENAME)
-    let entryStat: Pick<BigIntStats, 'dev' | 'ino' | 'isSymbolicLink' | 'isFile' | 'isDirectory'> | undefined
+    let entryStat: Pick<BigIntStats, 'dev' | 'ino' | 'mtimeNs' | 'size' | 'isSymbolicLink' | 'isFile' | 'isDirectory'> | undefined
     try {
       entryStat = await lsBig(candidate)
     } catch (error) {
@@ -179,6 +300,7 @@ export async function loadVariaFormatConfigForScriptPath(
 
     if (entryStat) {
       const folderName = pathOps.basename(currentDir) || currentDir
+      const ancestorField = level > 0 ? { isAncestorDir: true as const } : {}
       // Reject symlinks and non-regular files at `.varia-format.json`.
       if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
         return {
@@ -187,22 +309,28 @@ export async function loadVariaFormatConfigForScriptPath(
           configDir: currentDir,
           configPath: candidate,
           folderName,
+          ...ancestorField,
           ignoredReason: 'unsafePath',
           error: '.varia-format.json must be a regular file (symbolic links and special files are rejected).'
         }
       }
 
+      const configStamp: CachedConfigStamp | null = typeof entryStat.mtimeNs === 'bigint' && typeof entryStat.size === 'bigint'
+        ? { path: candidate, dev: entryStat.dev, ino: entryStat.ino, mtimeNs: entryStat.mtimeNs, size: entryStat.size }
+        : null
+
       // Check folder trust BEFORE parsing/applying any untrusted config rules.
       const trusted = await trustStore.isTrusted(currentDir)
       if (!trusted) {
-        return {
+        return storeCacheResult({
           found: true,
           trusted: false,
           configDir: currentDir,
           configPath: candidate,
           folderName,
+          ...ancestorField,
           ignoredReason: 'untrusted'
-        }
+        }, walkedDirStamps, configStamp)
       }
 
       // TOCTOU-safe bounded regular-file read pinned to lstat's (dev, ino).
@@ -324,31 +452,33 @@ export async function loadVariaFormatConfigForScriptPath(
         || (config.enabledClasses && Object.keys(config.enabledClasses).length > 0)
 
       if (hasInlineOverrides) {
-        return {
+        return storeCacheResult({
           found: true,
           trusted: true,
           configDir: currentDir,
           configPath: candidate,
           folderName,
+          ...ancestorField,
           inlineConfig: {
-            name: config.name ?? `Folder (${folderName})`,
+            name: config.name ?? formatFolderProfileName(folderName),
             ...config.description ? { description: config.description } : {},
             extends: config.extends ?? namedProfile ?? 'varia-calm',
             baseVersion: config.baseVersion ?? CURRENT_FORMAT_SCHEMA_VERSION,
             ...config.enabledClasses ? { enabledClasses: config.enabledClasses } : {},
             overrides: config.overrides ?? {}
           }
-        }
+        }, walkedDirStamps, configStamp)
       }
 
-      return {
+      return storeCacheResult({
         found: true,
         trusted: true,
         configDir: currentDir,
         configPath: candidate,
         folderName,
+        ...ancestorField,
         profileId: namedProfile ?? config.extends ?? 'varia-calm'
-      }
+      }, walkedDirStamps, configStamp)
     }
 
     // Stop boundary checks AFTER inspecting `currentDir`.
@@ -360,7 +490,7 @@ export async function loadVariaFormatConfigForScriptPath(
     currentDir = parent
   }
 
-  return { found: false, trusted: false }
+  return storeCacheResult({ found: false, trusted: false }, walkedDirStamps, null)
 }
 
 /**
@@ -370,7 +500,7 @@ export async function loadVariaFormatConfigForScriptPath(
 export async function resolveFolderFormatConfigForFileId(
   fileId: string | undefined,
   files: SessionFileResolver,
-  trustStore: Pick<SqlFormatTrustStore, 'isTrusted'>,
+  trustStore: TrustStoreLookup,
   deps: VariaFormatConfigDeps = {}
 ): Promise<FolderFormatResolution | null> {
   if (!fileId) return null
@@ -380,20 +510,46 @@ export async function resolveFolderFormatConfigForFileId(
 }
 
 /**
- * Main-process trust grant strictly by registered `fileId`: discovers the script's `.varia-format.json` directory
- * in main, trusts that exact canonical directory, and returns the updated resolution.
+ * Main-process trust grant strictly by registered `fileId` + displayed `expectedConfigDir`:
+ * freshly re-discovers the script's `.varia-format.json` directory in main (bypassing cache),
+ * refuses if `configDir` changed or `ignoredReason !== 'untrusted'`, trusts that exact canonical directory,
+ * and returns the freshly re-resolved config.
  */
 export async function trustFolderFormatConfigForFileId(
   fileId: string,
+  expectedConfigDir: string,
   files: SessionFileResolver,
-  trustStore: Pick<SqlFormatTrustStore, 'isTrusted' | 'trust'>,
+  trustStore: TrustStoreLookup & Pick<SqlFormatTrustStore, 'trust'>,
   deps: VariaFormatConfigDeps = {}
 ): Promise<FolderFormatResolution | null> {
-  const initial = await resolveFolderFormatConfigForFileId(fileId, files, trustStore, deps)
-  if (!initial || !initial.found || !initial.configDir) return initial
-  if (initial.ignoredReason === 'unsafePath' || initial.ignoredReason === 'smokeRefused') return initial
+  const platform = deps.platform ?? process.platform
+  const initial = await resolveFolderFormatConfigForFileId(fileId, files, trustStore, { ...deps, bypassCache: true })
+  if (!initial) return null
+  if (!initial.found || !initial.configDir) {
+    return {
+      ...initial,
+      trusted: false,
+      error: initial.error ?? 'No .varia-format.json configuration was found for this script.'
+    }
+  }
+  const actualKey = normalizeCanonicalComparison(trimTrailingSeparator(initial.configDir, platform), platform)
+  const expectedKey = normalizeCanonicalComparison(trimTrailingSeparator(expectedConfigDir, platform), platform)
+  if (actualKey !== expectedKey) {
+    return {
+      ...initial,
+      trusted: false,
+      error: `Refused to trust folder: discovered .varia-format.json directory "${initial.configDir}" does not match expected "${expectedConfigDir}".`
+    }
+  }
+  if (initial.ignoredReason !== 'untrusted') {
+    return {
+      ...initial,
+      trusted: false,
+      error: initial.error ?? 'Only an untrusted folder with a regular .varia-format.json file can be trusted.'
+    }
+  }
   await trustStore.trust(initial.configDir)
-  return resolveFolderFormatConfigForFileId(fileId, files, trustStore, deps)
+  return resolveFolderFormatConfigForFileId(fileId, files, trustStore, { ...deps, bypassCache: true })
 }
 
 // Re-export helpers used in tests for convenience

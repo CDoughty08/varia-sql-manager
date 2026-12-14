@@ -41,9 +41,14 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import StateChipPopover from '../kit/StateChipPopover'
 import Switch from '../kit/Switch'
-import { applyTextOp } from '../editor/text-ops'
+import {
+  applyTextOp,
+  computeMinimalTextEdit,
+  mapSelectionsThroughMinimalEdit,
+  offsetToPositionInText
+} from '../editor/text-ops'
 import { googleSqlLanguageId } from '../languages/googlesql'
-import { clampSelectionsToText, isReadOnlyEditor } from '../services/sql-formatting'
+import { isReadOnlyEditor } from '../services/sql-formatting'
 import type { OptionsDraft } from './options-form'
 import SqlFormattingPreview from './SqlFormattingPreview'
 
@@ -104,13 +109,20 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     } catch { /* ignore */ }
     return activeConnection?.providerId === 'bigquery' ? 'bigquery' : 'tsql'
   }, [activeSqlDoc, activeModel, activeConnection?.providerId])
+  const [editorTextTick, setEditorTextTick] = useState(0)
+  useEffect(() => {
+    if (!activeModel || typeof activeModel.onDidChangeContent !== 'function') return
+    const sub = activeModel.onDidChangeContent(() => setEditorTextTick(t => t + 1))
+    return () => { sub?.dispose?.() }
+  }, [activeModel])
   const currentEditorSql = useMemo(() => {
+    void editorTextTick
     try {
-      return activeSqlDoc ? activeModel?.getValue() : undefined
+      return activeSqlDoc && activeModel && !activeModel.isDisposed?.() ? activeModel.getValue() : undefined
     } catch {
       return undefined
     }
-  }, [activeSqlDoc, activeModel])
+  }, [activeSqlDoc, activeModel, editorTextTick])
 
   const [profilesState, setProfilesState] = useState<SqlFormatProfilesState>({
     builtInProfiles: BUILT_IN_FORMAT_PROFILES,
@@ -134,6 +146,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const [renameText, setRenameText] = useState('')
   const [creating, setCreating] = useState(false)
   const [newProfileName, setNewProfileName] = useState('')
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [autoClonedProfile, setAutoClonedProfile] = useState<{ readonly id: string; readonly name: string } | null>(null)
   const [intDrafts, setIntDrafts] = useState<Record<string, string>>({})
   const [kwDrafts, setKwDrafts] = useState<Record<string, string>>({})
   const lastPreviewSqlRef = useRef<string>('')
@@ -141,10 +155,16 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const hasInitializedSelectionRef = useRef(false)
   const mountedRef = useRef(true)
 
+  const reportError = useCallback((message: string) => {
+    setStatusMessage(message)
+    workbench?.notifications?.notify({ severity: 'error', message })
+  }, [workbench])
+
   // Clear per-input drafts whenever the selected profile changes.
   useEffect(() => {
     setIntDrafts({})
     setKwDrafts({})
+    setConfirmingDelete(false)
   }, [selectedProfileId])
 
   const loadAll = useCallback(async () => {
@@ -173,13 +193,19 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
         } else {
           setSelectedProfileId(prev => (all.some(p => p.id === prev) ? prev : activeResolved.profileId))
         }
+      } else {
+        reportError(stateRes.error || 'Failed to load SQL formatting profiles.')
       }
       if (trustRes.ok) setTrustedFolders(trustRes.value)
+      else reportError(trustRes.error || 'Failed to load trusted SQL formatting folders.')
       if (folderRes.ok) setFolderResolution(folderRes.value)
-    } catch {
-      // Minimal test harness without preload.
+      else reportError(folderRes.error || 'Failed to inspect folder .varia-format.json configuration.')
+    } catch (error) {
+      if (mountedRef.current) {
+        reportError(error instanceof Error ? error.message : 'Failed to load SQL formatting settings.')
+      }
     }
-  }, [activeDoc?.file?.id, activeEditorDialect, activeConnectionKey])
+  }, [activeDoc?.file?.id, activeEditorDialect, activeConnectionKey, reportError])
 
   useEffect(() => {
     mountedRef.current = true
@@ -243,8 +269,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     try {
       clean = stripNoOpOverrides(profile, allProfiles)
     } catch (error) {
-      setStatusMessage(error instanceof Error ? error.message : 'Failed to validate formatting profile.')
-      return
+      reportError(error instanceof Error ? error.message : 'Failed to validate formatting profile.')
+      return false
     }
     const api = window.varia?.formattingProfiles
     if (!api) {
@@ -256,19 +282,20 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       }))
       setSelectedProfileId(clean.id)
       if (message) setStatusMessage(message)
-      return
+      return true
     }
     const res = await api.saveProfile(clean)
-    if (!mountedRef.current) return
+    if (!mountedRef.current) return false
     if (res.ok) {
       setProfilesState(res.value)
       setSelectedProfileId(clean.id)
       setStatusMessage(message ?? `Saved profile "${clean.name}".`)
       void workbench?.sqlFormatting?.refresh()
-    } else {
-      setStatusMessage(res.error)
+      return true
     }
-  }, [allProfiles, workbench])
+    reportError(res.error)
+    return false
+  }, [allProfiles, workbench, reportError])
 
   /** Clones a built-in profile automatically when edited, or edits the selected custom profile directly. */
   const mutateProfile = useCallback((mutator: (current: SqlFormatProfile) => SqlFormatProfile) => {
@@ -291,7 +318,9 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
         overrides: {}
       }
       const next = mutator(cloned)
-      void persistProfile(next, `Created custom profile "${next.name}" extending ${selectedProfile.name}.`)
+      void persistProfile(next, `Created custom profile "${next.name}" extending ${selectedProfile.name}.`).then(saved => {
+        if (saved && mountedRef.current) setAutoClonedProfile({ id: next.id, name: next.name })
+      })
       return
     }
     const next = mutator(selectedProfile)
@@ -380,15 +409,19 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     if (isBuiltIn) return
     const api = window.varia?.formattingProfiles
     if (!api) return
-    const res = await api.deleteProfile({ profileId: selectedProfile.id })
+    setConfirmingDelete(false)
+    const deletedName = selectedProfile.name
+    const deletedId = selectedProfile.id
+    const res = await api.deleteProfile({ profileId: deletedId })
     if (!mountedRef.current) return
     if (res.ok) {
       setProfilesState(res.value)
       setSelectedProfileId('varia-calm')
-      setStatusMessage(`Deleted profile "${selectedProfile.name}".`)
+      if (autoClonedProfile?.id === deletedId) setAutoClonedProfile(null)
+      setStatusMessage(`Deleted profile "${deletedName}".`)
       void workbench?.sqlFormatting?.refresh()
     } else {
-      setStatusMessage(res.error)
+      reportError(res.error)
     }
   }
 
@@ -403,7 +436,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     if (!api?.importProfile) return
     const res = await api.importProfile()
     if (!mountedRef.current) return
-    if (!res.ok) { setStatusMessage(res.error); return }
+    if (!res.ok) { reportError(res.error); return }
     if (!res.value) return
     const imported = res.value
     const existingIds = new Set(allProfiles.map(p => p.id))
@@ -425,7 +458,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     const res = await api.exportProfile(selectedProfile)
     if (!mountedRef.current) return
     if (res.ok && res.value) setStatusMessage(`Exported "${selectedProfile.name}".`)
-    else if (!res.ok) setStatusMessage(res.error)
+    else if (!res.ok) reportError(res.error)
   }
 
   const handleDetectStyle = async () => {
@@ -458,26 +491,39 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     if (!mountedRef.current) return
     if (res.ok) {
       setProfilesState(res.value)
+      if (autoClonedProfile && profileId === autoClonedProfile.id) setAutoClonedProfile(null)
       setStatusMessage(profileId === null ? `Cleared ${scope} default (now inherits).` : `Updated ${scope} default.`)
       void workbench?.sqlFormatting?.refresh()
     } else {
-      setStatusMessage(res.error)
+      reportError(res.error)
     }
   }
 
   const handleTrustActiveFolder = async () => {
     const api = window.varia?.formattingProfiles
-    if (!api?.trustFolder || !activeDoc?.file?.id) return
-    const res = await api.trustFolder(activeDoc.file.id)
+    const expectedConfigDir = folderResolution?.configDir
+    if (!api?.trustFolder || !activeDoc?.file?.id || !expectedConfigDir) return
+    const res = await api.trustFolder(activeDoc.file.id, expectedConfigDir)
     if (!mountedRef.current) return
-    if (res.ok) {
-      setFolderResolution(res.value)
+    if (!res.ok) {
+      reportError(res.error)
+      return
+    }
+    setFolderResolution(res.value)
+    if (res.value?.trusted === true) {
       const listRes = await api.listTrustedFolders()
-      if (mountedRef.current && listRes.ok) setTrustedFolders(listRes.value)
-      setStatusMessage('Trusted folder for .varia-format.json.')
+      if (mountedRef.current) {
+        if (listRes.ok) setTrustedFolders(listRes.value)
+        else reportError(listRes.error || 'Failed to refresh trusted folders.')
+      }
+      if (res.value.ignoredReason) {
+        reportError(res.value.error ?? `Trusted folder, but .varia-format.json was ignored (${res.value.ignoredReason}).`)
+      } else {
+        setStatusMessage(`Trusted folder "${res.value.configDir ?? expectedConfigDir}" for .varia-format.json.`)
+      }
       void workbench?.sqlFormatting?.refresh()
     } else {
-      setStatusMessage(res.error)
+      reportError(res.value?.error ?? 'Folder could not be trusted.')
     }
   }
 
@@ -490,36 +536,68 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       setTrustedFolders(prev => prev.filter(entry => entry.canonicalRoot !== canonicalRoot))
       if (activeDoc?.file?.id && api.resolveFolderConfig) {
         const refreshed = await api.resolveFolderConfig(activeDoc.file.id)
-        if (mountedRef.current && refreshed.ok) setFolderResolution(refreshed.value)
+        if (mountedRef.current) {
+          if (refreshed.ok) setFolderResolution(refreshed.value)
+          else reportError(refreshed.error || 'Failed to refresh folder trust state.')
+        }
       }
       setStatusMessage('Revoked SQL folder trust.')
       void workbench?.sqlFormatting?.refresh()
+    } else {
+      reportError(res.error || 'Failed to revoke SQL folder trust.')
     }
   }
 
-  const handleApplyToEditor = useCallback((formattedSql: string) => {
+  const handleApplyToEditor = useCallback(async (formattedSql: string) => {
     if (!activeSqlDoc || !workbench?.documents) return
     const targetModel = workbench.documents.activeModel?.(activeSqlDoc.id) ?? workbench.documents.getModel(activeSqlDoc.id)
     const editor = workbench.documents.editorOf?.(activeSqlDoc.id) ?? workbench.documents.boundEditor
     if (!editor || !targetModel || targetModel.isDisposed() || editor.getModel() !== targetModel) {
-      setStatusMessage('Active editor is no longer available for apply.')
+      reportError('Active editor is no longer available for apply.')
       return
     }
     if (isReadOnlyEditor(editor, workbench.monaco?.editor?.EditorOption?.readOnly)) {
-      setStatusMessage('Cannot apply formatting to a read-only editor.')
+      reportError('Cannot apply formatting to a read-only editor.')
       return
     }
-    if (currentEditorSql !== undefined && targetModel.getValue() !== currentEditorSql) {
-      setStatusMessage('Active editor changed since preview was captured. Re-open Options to apply.')
+    // Route through SqlFormattingService.formatDocument so connectionId, editor indent/tabs, EOL,
+    // verification, minimal edits, and confirmRewriteDiff match Format Document identically.
+    if (workbench.sqlFormatting) {
+      const applied = await workbench.sqlFormatting.formatDocument(editor, activeSqlDoc, selectedProfile.id)
+      if (mountedRef.current && applied) {
+        setStatusMessage(`Applied "${selectedProfile.name}" to the active editor.`)
+      }
       return
     }
-    const selections = clampSelectionsToText(editor.getSelections(), formattedSql)
+    // Fallback for minimal test harnesses without SqlFormattingService: minimal prefix/suffix edit.
+    const currentText = targetModel.getValue()
+    const currentEol = typeof targetModel.getEOL === 'function' ? targetModel.getEOL() : '\n'
+    const normalized = formattedSql.replace(/\r\n|\r|\n/g, currentEol || '\n')
+    const minimal = computeMinimalTextEdit(currentText, normalized)
+    if (!minimal) {
+      setStatusMessage('Active editor already matches formatted output.')
+      return
+    }
+    const posAt = (off: number) => typeof targetModel.getPositionAt === 'function'
+      ? targetModel.getPositionAt(off)
+      : offsetToPositionInText(currentText, off)
+    const from = posAt(minimal.startOffset)
+    const to = posAt(minimal.endOffset)
+    const selections = mapSelectionsThroughMinimalEdit(currentText, normalized, minimal, editor.getSelections(), false)
     applyTextOp(editor, 'varia.formatStudioApply', {
-      edits: [{ range: targetModel.getFullModelRange(), text: formattedSql }],
+      edits: [{
+        range: {
+          startLineNumber: from.lineNumber,
+          startColumn: from.column,
+          endLineNumber: to.lineNumber,
+          endColumn: to.column
+        },
+        text: minimal.text
+      }],
       selections
     })
     setStatusMessage('Applied formatted SQL to the active editor.')
-  }, [activeSqlDoc, currentEditorSql, workbench])
+  }, [activeSqlDoc, selectedProfile.id, selectedProfile.name, workbench, reportError])
 
   const handlePreviewResult = useCallback((_res: FormatSqlResult | null, sql: string) => {
     lastPreviewSqlRef.current = sql
@@ -567,7 +645,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     if (ui.control === 'boolean') {
       return (
         <Switch
-          id={`sql-fmt-${meta.key}-${ariaLabel.replace(/\s+/g, '-')}`}
+          id={`sql-fmt-${meta.key}-${draftSide}`}
+          aria-label={ariaLabel}
           checked={value === true}
           disabled={disabled}
           onChange={checked => onChange(checked)}
@@ -771,6 +850,9 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             <span className="sql-fmt-meta-pill" title={`Inheritance chain: ${resolvedProfile.inheritanceChain.join(' → ')}`}>
               {overrideDiff.totalOverrides} override{overrideDiff.totalOverrides === 1 ? '' : 's'}
             </span>
+            <span className="sql-fmt-meta-pill" title="Profile edits and scoped defaults save immediately. Engine Behavior settings below apply on OK.">
+              Saved immediately
+            </span>
           </div>
 
           <div className="sql-fmt-profile-actions">
@@ -847,9 +929,34 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                 </button>
               </div>
             </StateChipPopover>
-            <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={isBuiltIn} onClick={() => void handleDeleteProfile()}>
-              <Icon name="trash" /><span>Delete</span>
-            </button>
+            <StateChipPopover
+              open={confirmingDelete}
+              onOpenChange={next => {
+                if (next) { setCreating(false); setRenaming(false) }
+                setConfirmingDelete(next)
+              }}
+              tone="warning"
+              placement="below"
+              align="start"
+              dismissOnModal={false}
+              autoFocusPopover
+              triggerDisabled={isBuiltIn}
+              triggerClassName="ui-button"
+              triggerDataAttributes={{ 'data-control-variant': 'secondary', 'data-control-size': 'dense' }}
+              triggerContent={<><Icon name="trash" /><span>Delete</span></>}
+              popoverClassName="sql-fmt-name-popover"
+              popoverAriaLabel="Confirm delete formatting profile"
+            >
+              <div className="sql-fmt-inline-form">
+                <span className="sql-fmt-confirm-text">Delete &ldquo;{selectedProfile.name}&rdquo;?</span>
+                <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleDeleteProfile()}>
+                  Confirm Delete
+                </button>
+                <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => setConfirmingDelete(false)}>
+                  Cancel
+                </button>
+              </div>
+            </StateChipPopover>
             <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => void handleImportProfile()}>
               Import…
             </button>
@@ -886,7 +993,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             <StateChipPopover
               open={trustPopoverOpen}
               onOpenChange={setTrustPopoverOpen}
-              tone={folderResolution?.found && !folderResolution.trusted ? 'warning' : 'info'}
+              tone={folderResolution?.found && (!folderResolution.trusted || Boolean(folderResolution.ignoredReason)) ? 'warning' : 'info'}
               placement="below"
               align="end"
               dismissOnModal={false}
@@ -894,7 +1001,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               triggerAriaLabel="Manage trusted SQL formatting folders"
               triggerContent={
                 <>
-                  <Icon name={folderResolution?.found && !folderResolution.trusted ? 'lock' : 'workspace-trusted'} />
+                  <Icon name={folderResolution?.found && (!folderResolution.trusted || Boolean(folderResolution.ignoredReason)) ? 'lock' : 'workspace-trusted'} />
                   <span>Folder Trust ({trustedFolders.length})</span>
                 </>
               }
@@ -907,12 +1014,40 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               <p className="sql-fmt-trust-note">
                 Folders default to untrusted. Untrusted folders ignore <code>.varia-format.json</code> only — your own profiles and Rewrite rules are never restricted.
               </p>
-              {folderResolution?.found && !folderResolution.trusted && (
+              {folderResolution?.found && folderResolution.ignoredReason === 'untrusted' && folderResolution.configDir && (
                 <div className="sql-fmt-trust-pending">
-                  <span>Untrusted config in <strong>{folderResolution.folderName}</strong></span>
+                  <div className="sql-fmt-trust-detail">
+                    <span>Untrusted folder config (<code>untrusted</code>)</span>
+                    <span className="sql-fmt-trust-path" title={folderResolution.configDir}>Folder: {folderResolution.configDir}</span>
+                    {folderResolution.configPath && (
+                      <span className="sql-fmt-trust-path" title={folderResolution.configPath}>File: {folderResolution.configPath}</span>
+                    )}
+                    {folderResolution.isAncestorDir && (
+                      <span className="sql-fmt-trust-ancestor">Located in a parent folder above this script&apos;s directory.</span>
+                    )}
+                  </div>
                   <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleTrustActiveFolder()}>
                     Trust Folder
                   </button>
+                </div>
+              )}
+              {folderResolution && folderResolution.ignoredReason && folderResolution.ignoredReason !== 'untrusted' && (
+                <div className="sql-fmt-trust-issue" data-ignored-reason={folderResolution.ignoredReason}>
+                  <strong>
+                    {folderResolution.trusted
+                      ? `Trusted folder config ignored (${folderResolution.ignoredReason}) — falling back to scoped defaults`
+                      : `Folder config ignored (${folderResolution.ignoredReason})`}
+                  </strong>
+                  {folderResolution.configDir && (
+                    <span className="sql-fmt-trust-path" title={folderResolution.configDir}>Folder: {folderResolution.configDir}</span>
+                  )}
+                  {folderResolution.configPath && (
+                    <span className="sql-fmt-trust-path" title={folderResolution.configPath}>File: {folderResolution.configPath}</span>
+                  )}
+                  {folderResolution.isAncestorDir && (
+                    <span className="sql-fmt-trust-ancestor">Located in a parent folder above this script&apos;s directory.</span>
+                  )}
+                  {folderResolution.error && <p className="sql-fmt-report-abort">{folderResolution.error}</p>}
                 </div>
               )}
               {trustedFolders.length === 0 ? (
@@ -1092,7 +1227,20 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
 
       {/* Fixed-height feedback line (zero shift) */}
       <div className="sql-fmt-feedback-strip" role="status">
-        {statusMessage || detectEvidence || selectedProfile.description || 'Hover a rule to inspect affected preview lines and a Before / After snippet.'}
+        <span className="sql-fmt-feedback-text">
+          {statusMessage || detectEvidence || selectedProfile.description || 'Hover or focus a rule to inspect affected preview lines and a Before / After snippet.'}
+        </span>
+        {autoClonedProfile && autoClonedProfile.id === selectedProfile.id && (
+          <button
+            type="button"
+            className="ui-button sql-fmt-promote-btn"
+            data-control-variant="secondary"
+            data-control-size="dense"
+            onClick={() => void handleSetScope('dialect', autoClonedProfile.id, previewDialect)}
+          >
+            Set as {previewDialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} default
+          </button>
+        )}
       </div>
 
       {/* ── Main Two-Column Studio Workspace ── */}
@@ -1126,11 +1274,21 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                         data-modified={modified || undefined}
                         onPointerEnter={() => setHoveredRule(meta.key)}
                         onPointerLeave={() => setHoveredRule(current => current === meta.key ? null : current)}
+                        onFocus={() => setHoveredRule(meta.key)}
+                        onBlur={event => {
+                          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                            setHoveredRule(current => current === meta.key ? null : current)
+                          }
+                        }}
                       >
                         <div className="sql-fmt-rule-info">
                           <div className="sql-fmt-rule-title-row">
                             {modified && <span className="options-row-dot" aria-hidden="true" title="Overrides extends base" />}
-                            <span className="sql-fmt-rule-label">{ui.label}</span>
+                            {ui.control === 'boolean' && !split ? (
+                              <label htmlFor={`sql-fmt-${meta.key}-shared`} className="sql-fmt-rule-label">{ui.label}</label>
+                            ) : (
+                              <span className="sql-fmt-rule-label">{ui.label}</span>
+                            )}
                             <span className="sql-fmt-badge" data-class={meta.changeClass}>[{classBadge.short}]</span>
                             {meta.requiresMetadata && <span className="sql-fmt-badge" data-tone="meta">meta</span>}
                             {dialectBadge && <span className="sql-fmt-badge" data-tone="dialect">{dialectBadge}</span>}
@@ -1217,6 +1375,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
 
         <SqlFormattingPreview
           dialect={previewDialect}
+          activeEditorDialect={activeSqlDoc ? activeEditorDialect : undefined}
           onDialectChange={setPreviewDialect}
           options={resolvedProfile.options}
           enabledClasses={resolvedProfile.enabledClasses}

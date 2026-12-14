@@ -298,6 +298,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     if (this.disposed || decision === 'cancel') return false
     if (!this.documents.get(id)) return true
     if (decision === 'save') {
+      const pending = this.options.beforeSave?.(id)
+      if (pending) await pending
       if (!await this.documents.save(id)) return false
       if (this.documents.hasUnsavedEdits(id)) throw new Error(`The ${noun} changed while saving. Review the latest changes before closing it.`)
       return true

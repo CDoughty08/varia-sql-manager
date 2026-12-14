@@ -779,6 +779,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var cfStack = new List<CfFrame>(16);
         var blockKindStack = new List<DepthBlockKind>(16);
         var elseIfChainByBlock = new int[MaxParseBlockDepth + 2];
+        var activeElseIfDepth = 0;
         var opChainByParen = new int[MaxParseParenDepth + 2];
         var maxOpChainByParen = new int[MaxParseParenDepth + 2];
         var methodChainByParen = new int[MaxParseParenDepth + 2];
@@ -1168,13 +1169,23 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
                     if (closedKind == DepthBlockKind.Case)
                     {
-                        if (blockDepth > 0) blockDepth--;
+                        if (blockDepth > 0)
+                        {
+                            activeElseIfDepth = Math.Max(0, activeElseIfDepth - elseIfChainByBlock[blockDepth]);
+                            elseIfChainByBlock[blockDepth] = 0;
+                            blockDepth--;
+                        }
                         // Never reset opChainByParen[parenDepth] or pop cfStack on a `CASE` expression's `END`.
                     }
                     else
                     {
                         PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
-                        if (blockDepth > 0) blockDepth--;
+                        if (blockDepth > 0)
+                        {
+                            activeElseIfDepth = Math.Max(0, activeElseIfDepth - elseIfChainByBlock[blockDepth]);
+                            elseIfChainByBlock[blockDepth] = 0;
+                            blockDepth--;
+                        }
                         // Treat `BEGIN TRY ... END TRY BEGIN CATCH ... END CATCH` as ONE composite block:
                         // only complete the enclosing IF/WHILE frame on `END CATCH` (or plain `END`), never `END TRY`.
                         if (closedKind != DepthBlockKind.BeginTry && cfStack.Count > 0)
@@ -1235,9 +1246,10 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     && cfStack[^1].Phase == CfPhase.IfElseExpectStmt)
                 {
                     // Flat `ELSE IF` ladder: replace the open ELSE expectation with the new IF predicate
-                    // while bounding ladder length per enclosing block (1,000 branches).
+                    // while bounding cumulative nested ladder length across all enclosing blocks (1,000 branches).
                     cfStack[^1] = new CfFrame(CfPhase.IfPred, blockDepth, parenDepth);
-                    if (++elseIfChainByBlock[blockDepth] > MaxParseElseIfChainDepth)
+                    elseIfChainByBlock[blockDepth]++;
+                    if (++activeElseIfDepth > MaxParseElseIfChainDepth)
                     {
                         var line = baseLine + Math.Max(0, t.Line - 1);
                         return $"Line {line}, column {t.Column}: SQL chains ELSE IF branches deeper than {MaxParseElseIfChainDepth}.";
@@ -1248,8 +1260,9 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     if (isIf && prevWasElse)
                     {
                         // Defense-in-depth: even if cfStack was empty or desynced on an unusual branch body,
-                        // still bound consecutive `ELSE IF` transitions in the same block.
-                        if (++elseIfChainByBlock[blockDepth] > MaxParseElseIfChainDepth)
+                        // still bound cumulative `ELSE IF` transitions across enclosing blocks.
+                        elseIfChainByBlock[blockDepth]++;
+                        if (++activeElseIfDepth > MaxParseElseIfChainDepth)
                         {
                             var line = baseLine + Math.Max(0, t.Line - 1);
                             return $"Line {line}, column {t.Column}: SQL chains ELSE IF branches deeper than {MaxParseElseIfChainDepth}.";
@@ -1267,6 +1280,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     }
                     else if (isIf && !prevWasElse)
                     {
+                        activeElseIfDepth = Math.Max(0, activeElseIfDepth - elseIfChainByBlock[blockDepth]);
                         elseIfChainByBlock[blockDepth] = 0;
                     }
 

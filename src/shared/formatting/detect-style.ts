@@ -1,12 +1,16 @@
 import {
   CURRENT_FORMAT_SCHEMA_VERSION,
+  defaultSqlFormatStyleOptions,
+  FORMAT_RULES,
   FORMAT_RULES_BY_KEY,
+  resolveDialectValue,
+  type DialectValue,
   type SqlFormatDialect,
   type SqlFormatProfile,
   type SqlFormatRuleKey,
   type SqlFormatStyleOverrides
 } from './schema'
-import { stripNoOpOverrides } from './profiles'
+import { deepEqual, resolveProfile, stripNoOpOverrides } from './profiles'
 
 export const DETECTED_PROFILE_ID = 'detected-from-source'
 export const DETECTED_PROFILE_NAME = 'Detected from Source'
@@ -57,6 +61,48 @@ const NON_FUNCTION_KEYWORDS = new Set([
   'in', 'exists', 'values', 'over', 'on', 'where', 'and', 'or', 'not', 'as', 'from', 'select',
   'top', 'when', 'case', 'with', 'using', 'having', 'qualify', 'set', 'into', 'table', 'if', 'while'
 ])
+
+const OBJECT_NAME_PRECEDERS = new Set([
+  'into', 'table', 'view', 'procedure', 'proc', 'function', 'exec', 'execute'
+])
+
+const CLAUSE_KEYWORD_START_RE = /^([ ]*)(select|from|where|having|qualify|limit|order|group|join|inner|left|right|full|cross|outer|on|and|or|union|except|intersect|set|values|into)\b/i
+
+function gcdInt(a: number, b: number): number {
+  let x = Math.abs(a)
+  let y = Math.abs(b)
+  while (y !== 0) {
+    const t = x % y
+    x = y
+    y = t
+  }
+  return x
+}
+
+function pickIndentStep(values: readonly number[]): number | null {
+  if (values.length === 0) return null
+  const freq = new Map<number, number>()
+  let g = 0
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i]
+    if (v <= 0) continue
+    g = g === 0 ? v : gcdInt(g, v)
+    if (v <= 8) freq.set(v, (freq.get(v) ?? 0) + 1)
+  }
+  if (freq.size > 0) {
+    let bestVal = 0
+    let bestCount = -1
+    for (const [val, count] of freq) {
+      if (count > bestCount || (count === bestCount && (val === 4 || (val === 2 && bestVal !== 4) || (bestVal !== 4 && bestVal !== 2 && val < bestVal)))) {
+        bestVal = val
+        bestCount = count
+      }
+    }
+    if (bestVal >= 1 && bestVal <= 8) return bestVal
+  }
+  if (g >= 1 && g <= 8) return g
+  return null
+}
 
 /**
  * Strips strings, comments (including nested T-SQL block comments and BigQuery `#` comments), and
@@ -347,42 +393,147 @@ export function detectStyleFromSql(sql: string, dialect: SqlFormatDialect): Dete
   const overrides: Record<string, unknown> = {}
   const evidence: DetectStyleEvidence[] = []
 
+  const otherDialect: SqlFormatDialect = dialect === 'bigquery' ? 'tsql' : 'bigquery'
+
   const addOverride = (rule: SqlFormatRuleKey, value: unknown, sampleCount: number, reason: string) => {
     // Hard invariant: NEVER infer Rewrite rules!
-    if (FORMAT_RULES_BY_KEY[rule].changeClass === 'rewrite') return
-    overrides[rule] = value
+    const meta = FORMAT_RULES_BY_KEY[rule]
+    if (meta.changeClass === 'rewrite') return
+    if (meta.splitSupported) {
+      const otherDefault = resolveDialectValue(defaultSqlFormatStyleOptions[rule] as DialectValue<unknown>, otherDialect)
+      overrides[rule] = dialect === 'bigquery'
+        ? { tsql: otherDefault, bq: value }
+        : { tsql: value, bq: otherDefault }
+    } else {
+      overrides[rule] = value
+    }
     evidence.push({ rule, value, sampleCount, reason })
   }
 
   const codeLines = lines.filter(line => !line.startsInTrivia && line.code.trim().length > 0)
 
-  // 1. Indentation style & minimum positive space indent
-  let tabLines = 0
-  const spaceIndents: number[] = []
+  // 0. Pre-scan river alignment so indentation analysis excludes river-aligned clause/continuation lines.
+  const riverEndCols: number[] = []
+  let riverLeadingSpaces = 0
+  let selectBreak = 0
+  let selectSameLine = 0
   for (const line of codeLines) {
-    const leadMatch = /^([ \t]+)/.exec(line.raw)
-    if (!leadMatch) continue
-    const lead = leadMatch[1]
+    const clauseMatch = /^([ ]*)(select|from|where|having|qualify|limit|and|or)\b(.*)$/i.exec(line.code)
+    if (clauseMatch) {
+      const leadLen = clauseMatch[1].length
+      const kw = clauseMatch[2]
+      const rest = clauseMatch[3].trim()
+      if (kw.toLowerCase() === 'select') {
+        if (rest.length === 0) selectBreak++
+        else selectSameLine++
+      }
+      if (leadLen > 0 && kw.toLowerCase() !== 'select') riverLeadingSpaces++
+      riverEndCols.push(leadLen + kw.length)
+    }
+  }
+  let detectedRiverCol: number | null = null
+  if (riverEndCols.length >= 3 && riverLeadingSpaces >= 2) {
+    const first = riverEndCols[0]
+    const aligned = riverEndCols.filter(col => col === first).length
+    if (aligned >= 3 && aligned / riverEndCols.length >= 0.7) {
+      detectedRiverCol = first
+      addOverride('clauseAlign', 'river', aligned, `${aligned} clause keywords right-align to column ${first}.`)
+    }
+  }
+  if (detectedRiverCol === null && (selectBreak + selectSameLine) >= 1) {
+    const nl = selectBreak >= selectSameLine
+    addOverride('nlAfterSelect', nl, nl ? selectBreak : selectSameLine, nl ? 'SELECT is followed by a line break.' : 'First column starts on the SELECT line.')
+  }
+
+  // 1. Indentation style & step size (excluding river/clause-aligned and CASE-aligned lines)
+  let tabLines = 0
+  const validIndents: number[] = []
+  const positiveDeltas: number[] = []
+  let prevIndent: number | null = null
+  let activeSelectItemCol: number | null = null
+  const caseAlignCols = new Set<number>()
+
+  for (const line of codeLines) {
+    const leadMatch = /^([ \t]*)/.exec(line.raw)
+    const lead = leadMatch ? leadMatch[1] : ''
+    const trimmed = line.code.trim()
+
     if (lead.startsWith('\t')) {
       tabLines++
-    } else if (!lead.includes('\t')) {
-      spaceIndents.push(lead.length)
+      prevIndent = null
+      continue
+    }
+    if (lead.includes('\t')) {
+      prevIndent = null
+      continue
+    }
+
+    const indent = lead.length
+    let excluded = false
+
+    // Exclude river-aligned clause keywords and river continuation lines (at riverCol or riverCol + 1).
+    const clauseStart = CLAUSE_KEYWORD_START_RE.exec(line.code)
+    if (detectedRiverCol !== null) {
+      if (clauseStart && indent + clauseStart[2].length === detectedRiverCol) excluded = true
+      else if (indent === detectedRiverCol || indent === detectedRiverCol + 1) excluded = true
+    } else if (clauseStart && indent > 0) {
+      // Even without full-file river detection, skip single-space right-aligned keywords like ` WHERE` or `  FROM`.
+      const kwLower = clauseStart[2].toLowerCase()
+      if ((kwLower === 'where' && indent === 1) || (kwLower === 'from' && indent === 2)) excluded = true
+    }
+
+    // Exclude lines aligned to an inline `SELECT <col>` continuation column (e.g. `SELECT a,\n       b`).
+    if (!excluded && activeSelectItemCol !== null && indent === activeSelectItemCol) {
+      excluded = true
+    }
+
+    // Exclude CASE-alignment lines (`WHEN`/`THEN`/`ELSE`/`END` aligned to mid-line `CASE` or inline `WHEN`).
+    if (!excluded && /^(?:when|then|else|end)\b/i.test(trimmed) && caseAlignCols.has(indent)) {
+      excluded = true
+    }
+
+    // Track inline SELECT item column (`SELECT a,`)
+    const inlineSelect = /^([ ]*)select\s+(\S)/i.exec(line.code)
+    if (inlineSelect) {
+      activeSelectItemCol = line.code.indexOf(inlineSelect[2], inlineSelect[1].length + 6)
+    } else if (clauseStart && clauseStart[2].toLowerCase() !== 'and' && clauseStart[2].toLowerCase() !== 'or') {
+      activeSelectItemCol = null
+    }
+
+    // Track mid-line `CASE` and inline `CASE ... WHEN` columns for alignment exclusion
+    const caseIdx = line.code.search(/\bcase\b/i)
+    if (caseIdx >= 0) {
+      if (caseIdx > indent) {
+        caseAlignCols.add(caseIdx)
+      }
+      const whenAfterCase = line.code.slice(caseIdx + 4).search(/\bwhen\b/i)
+      if (whenAfterCase >= 0) {
+        caseAlignCols.add(caseIdx + 4 + whenAfterCase)
+      }
+    }
+    if (/^end\b/i.test(trimmed)) {
+      caseAlignCols.delete(indent)
+    }
+
+    if (!excluded) {
+      if (indent > 0) validIndents.push(indent)
+      if (prevIndent !== null && indent > prevIndent) {
+        const delta = indent - prevIndent
+        if (delta >= 1 && delta <= 8) positiveDeltas.push(delta)
+      }
+      prevIndent = indent
+    } else {
+      prevIndent = null
     }
   }
 
-  if (tabLines > 0 && tabLines >= spaceIndents.length) {
+  if (tabLines > 0 && tabLines >= validIndents.length) {
     addOverride('indentStyle', 'tabs', tabLines, `Detected tab indentation on ${tabLines} line(s).`)
-  } else if (spaceIndents.length > 0) {
-    // O(n) scan without Math.min(...spread) so 150k+ line scripts never overflow the JS call stack.
-    let minPositive = Infinity
-    for (let idx = 0; idx < spaceIndents.length; idx++) {
-      const indent = spaceIndents[idx]
-      if (indent > 0 && indent < minPositive) minPositive = indent
-    }
-    if (Number.isFinite(minPositive)) {
-      const clamped = Math.max(1, Math.min(8, minPositive))
-      addOverride('indentStyle', 'spaces', spaceIndents.length, `Detected space indentation on ${spaceIndents.length} line(s).`)
-      addOverride('indentSize', clamped, spaceIndents.length, `Minimum positive space indent is ${clamped} space(s).`)
+  } else if (validIndents.length > 0) {
+    const step = pickIndentStep(positiveDeltas) ?? pickIndentStep(validIndents)
+    if (step !== null) {
+      addOverride('indentStyle', 'spaces', validIndents.length, `Detected space indentation on ${validIndents.length} line(s).`)
+      addOverride('indentSize', step, validIndents.length, `Detected ${step}-space indentation step.`)
     }
   }
 
@@ -402,6 +553,7 @@ export function detectStyleFromSql(sql: string, dialect: SqlFormatDialect): Dete
 
     const tokenRe = /\b([A-Za-z_][A-Za-z0-9_]*)\b(\s*\()?/g
     let match: RegExpExecArray | null
+    let objectDeclContext = false
     while ((match = tokenRe.exec(line.code)) !== null) {
       const word = match[1]
       const hasParen = Boolean(match[2])
@@ -409,7 +561,13 @@ export function detectStyleFromSql(sql: string, dialect: SqlFormatDialect): Dete
       const kind = classifyWordCase(word)
       if (MAJOR_KEYWORDS.has(lower)) {
         if (kind === 'upper' || kind === 'lower' || kind === 'capitalize') kwCounts[kind]++
-      } else if (TYPE_NAMES.has(lower) && !hasParen) {
+        objectDeclContext = OBJECT_NAME_PRECEDERS.has(lower)
+      } else if (objectDeclContext) {
+        // Skip table/view/proc/function names (e.g. `INSERT INTO dbo.Orders(a, b)` or `CREATE TABLE dbo.Users(id INT)`).
+        const afterWord = line.code.slice(match.index + word.length)
+        objectDeclContext = /^\s*\./.test(afterWord)
+      } else if (TYPE_NAMES.has(lower)) {
+        // Check TYPE_NAMES before hasParen so `VARCHAR(50)` and `DECIMAL(18, 2)` count as types, not functions.
         if (kind === 'upper' || kind === 'lower') typeCounts[kind]++
       } else if (hasParen && !NON_FUNCTION_KEYWORDS.has(lower)) {
         if (kind === 'upper' || kind === 'lower' || kind === 'capitalize') fnCounts[kind]++
@@ -473,38 +631,7 @@ export function detectStyleFromSql(sql: string, dialect: SqlFormatDialect): Dete
     addOverride('boolPos', best, best === 'before' ? boolBefore : boolAfter, `Boolean operators appear ${best} line breaks.`)
   }
 
-  // 5. Clause river vs left alignment & newline after SELECT
-  const riverEndCols: number[] = []
-  let riverLeadingSpaces = 0
-  let selectBreak = 0
-  let selectSameLine = 0
-  for (const line of codeLines) {
-    const clauseMatch = /^([ ]*)(select|from|where|having|qualify|limit|and|or)\b(.*)$/i.exec(line.code)
-    if (clauseMatch) {
-      const leadLen = clauseMatch[1].length
-      const kw = clauseMatch[2]
-      const rest = clauseMatch[3].trim()
-      if (kw.toLowerCase() === 'select') {
-        if (rest.length === 0) selectBreak++
-        else selectSameLine++
-      }
-      if (leadLen > 0 && kw.toLowerCase() !== 'select') riverLeadingSpaces++
-      riverEndCols.push(leadLen + kw.length)
-    }
-  }
-  if (riverEndCols.length >= 3 && riverLeadingSpaces >= 2) {
-    const first = riverEndCols[0]
-    const aligned = riverEndCols.filter(col => col === first).length
-    if (aligned >= 3 && aligned / riverEndCols.length >= 0.7) {
-      addOverride('clauseAlign', 'river', aligned, `${aligned} clause keywords right-align to column ${first}.`)
-    }
-  }
-  if (overrides.clauseAlign !== 'river' && (selectBreak + selectSameLine) >= 1) {
-    const nl = selectBreak >= selectSameLine
-    addOverride('nlAfterSelect', nl, nl ? selectBreak : selectSameLine, nl ? 'SELECT is followed by a line break.' : 'First column starts on the SELECT line.')
-  }
-
-  // 6. Safe Normalize signals (never Rewrite!)
+  // 5. Safe Normalize signals (never Rewrite!)
   const joinedCode = codeLines.map(line => line.code).join('\n')
 
   // Inequality operator: <> vs !=
@@ -541,8 +668,15 @@ export function detectStyleFromSql(sql: string, dialect: SqlFormatDialect): Dete
     }
   }
 
-  // Column alias AS
-  const asCount = (joinedCode.match(/\bas\s+[A-Za-z_][A-Za-z0-9_]*\b/gi) ?? []).length
+  // Column alias AS (excluding CAST / TRY_CAST / SAFE_CAST type casts and `AS <type>`)
+  const withoutCasts = joinedCode.replace(/\b(?:try_|safe_)?cast\s*\([^()]*\)/gi, ' ')
+  let asCount = 0
+  const asRe = /\bas\s+([A-Za-z_][A-Za-z0-9_]*)\b/gi
+  let asMatch: RegExpExecArray | null
+  while ((asMatch = asRe.exec(withoutCasts)) !== null) {
+    const targetWord = asMatch[1].toLowerCase()
+    if (!TYPE_NAMES.has(targetWord) && !MAJOR_KEYWORDS.has(targetWord)) asCount++
+  }
   if (asCount >= 2) {
     addOverride('colAliasAs', 'always', asCount, `Explicit AS used ${asCount} time(s).`)
   }
@@ -582,20 +716,50 @@ export function detectStyleFromSql(sql: string, dialect: SqlFormatDialect): Dete
 
 /**
  * Builds or updates the `"Detected from Source"` profile in place so repeated Detect Style clicks
- * never proliferate duplicate profiles.
+ * never proliferate duplicate profiles, while preserving the OTHER dialect's previously detected values.
  */
 export function buildDetectedFromSourceProfile(
   detected: DetectStyleResult,
   allProfiles: readonly SqlFormatProfile[]
 ): SqlFormatProfile {
   const existing = allProfiles.find(profile => profile.id === DETECTED_PROFILE_ID)
+  const baseId = existing?.extends ?? 'varia-calm'
+  const baseOptions = resolveProfile(baseId, allProfiles).options
+  const existingOptions = existing ? resolveProfile(existing.id, allProfiles).options : baseOptions
+  const mergedOverrides: Record<string, unknown> = {}
+
+  for (const meta of FORMAT_RULES) {
+    if (meta.changeClass === 'rewrite') continue
+    const key = meta.key
+    const detectedRaw = detected.overrides[key]
+    if (meta.splitSupported) {
+      const baseTsql = resolveDialectValue(baseOptions[key] as DialectValue<unknown>, 'tsql')
+      const baseBq = resolveDialectValue(baseOptions[key] as DialectValue<unknown>, 'bigquery')
+      const nextTsql = detected.dialect === 'tsql'
+        ? (detectedRaw !== undefined ? resolveDialectValue(detectedRaw as DialectValue<unknown>, 'tsql') : baseTsql)
+        : resolveDialectValue(existingOptions[key] as DialectValue<unknown>, 'tsql')
+      const nextBq = detected.dialect === 'bigquery'
+        ? (detectedRaw !== undefined ? resolveDialectValue(detectedRaw as DialectValue<unknown>, 'bigquery') : baseBq)
+        : resolveDialectValue(existingOptions[key] as DialectValue<unknown>, 'bigquery')
+
+      if (deepEqual(nextTsql, baseTsql) && deepEqual(nextBq, baseBq)) continue
+      mergedOverrides[key] = deepEqual(nextTsql, nextBq)
+        ? nextTsql
+        : { tsql: nextTsql, bq: nextBq }
+    } else if (meta.dialects.includes(detected.dialect)) {
+      if (detectedRaw !== undefined) mergedOverrides[key] = detectedRaw
+    } else if (existing && existing.overrides[key] !== undefined) {
+      mergedOverrides[key] = structuredClone(existing.overrides[key])
+    }
+  }
+
   const draft: SqlFormatProfile = {
     id: DETECTED_PROFILE_ID,
     name: existing?.name ?? DETECTED_PROFILE_NAME,
     description: detected.summary,
     baseVersion: CURRENT_FORMAT_SCHEMA_VERSION,
-    extends: existing?.extends ?? 'varia-calm',
-    overrides: { ...detected.overrides }
+    extends: baseId,
+    overrides: mergedOverrides as SqlFormatStyleOverrides
   }
   return stripNoOpOverrides(draft, allProfiles)
 }

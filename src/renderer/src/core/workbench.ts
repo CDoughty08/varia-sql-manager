@@ -680,7 +680,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     notifications,
     { pick: opts => quickInput.pick(opts) },
     id => id ? connections.get(id) : undefined,
-    monaco.editor?.EditorOption?.readOnly
+    monaco.editor?.EditorOption?.readOnly,
+    () => settings.openDialog('textEditor.sqlFormatting')
   )
   const files = new FileService(documents, queries, api, {
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],

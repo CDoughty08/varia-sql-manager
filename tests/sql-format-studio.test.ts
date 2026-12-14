@@ -29,12 +29,15 @@ import { defaultSettings } from '../src/shared/settings/catalog'
 import { sqlFormattingSettings, sqlFormatBehaviorFromSettings } from '../src/shared/settings/sql-formatting'
 import { FormatProfileWidget } from '../src/renderer/src/editor/FormatProfileWidget'
 import {
+  AUTO_FORMAT_MAX_CHARS,
   clampSelectionsToText,
   SqlFormattingService,
   type ActiveTabProfileResolution,
   type SqlFormattingApi
 } from '../src/renderer/src/services/sql-formatting'
-import SqlFormattingPreview from '../src/renderer/src/settings/SqlFormattingPreview'
+import { offsetToPositionInText, positionToOffsetInText } from '../src/renderer/src/editor/text-ops'
+import { editingContribution } from '../src/renderer/src/contributions/editing'
+import SqlFormattingPreview, { PREVIEW_MAX_LINES } from '../src/renderer/src/settings/SqlFormattingPreview'
 import SqlFormattingStudio from '../src/renderer/src/settings/SqlFormattingStudio'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import {
@@ -375,21 +378,59 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
   })
 })
 
-function createFakeModel(initial: string, languageId = 'sql') {
+function createFakeModel(initial: string, languageId = 'sql', initialEol: '\n' | '\r\n' = '\n') {
   let value = initial
+  let eol: '\n' | '\r\n' = initialEol
   let version = 1
   let disposed = false
-  const pushEditOperations = vi.fn((_before, edits: { text: string }[]) => {
-    if (edits.length > 0) {
-      value = edits[0].text
-      version += 1
+  const contentListeners = new Set<() => void>()
+  const bookmarks: number[] = []
+  const notifyChange = () => {
+    for (const cb of contentListeners) cb()
+  }
+  const applyRangeEdit = (range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }, text: string) => {
+    const startOff = positionToOffsetInText(value, range.startLineNumber, range.startColumn)
+    const endOff = positionToOffsetInText(value, range.endLineNumber, range.endColumn)
+    const oldLines = range.endLineNumber - range.startLineNumber
+    const newLines = (text.match(/\r\n|\r|\n/g) ?? []).length
+    const lineDelta = newLines - oldLines
+    for (let i = 0; i < bookmarks.length; i++) {
+      const bm = bookmarks[i]!
+      if (bm > range.endLineNumber) bookmarks[i] = bm + lineDelta
+      else if (bm >= range.startLineNumber && bm <= range.endLineNumber) {
+        bookmarks[i] = range.startLineNumber + Math.min(newLines, bm - range.startLineNumber)
+      }
+    }
+    value = value.slice(0, startOff) + text + value.slice(endOff)
+    version += 1
+    notifyChange()
+  }
+  const pushEditOperations = vi.fn((_before, edits: { range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }; text: string }[]) => {
+    for (let i = edits.length - 1; i >= 0; i--) {
+      applyRangeEdit(edits[i]!.range, edits[i]!.text)
     }
     return null
   })
   const pushStackElement = vi.fn()
+  const pushEOL = vi.fn((seq: number) => {
+    const nextEol: '\n' | '\r\n' = seq === 1 ? '\r\n' : '\n'
+    if (nextEol !== eol) {
+      eol = nextEol
+      value = value.replace(/\r\n|\r|\n/g, eol)
+      version += 1
+      notifyChange()
+    }
+  })
+  const setEOL = vi.fn((seq: number) => pushEOL(seq))
   const model = {
     getValue: () => value,
-    setValue: (next: string) => { value = next; version += 1 },
+    getValueLength: () => value.length,
+    setValue: (next: string) => { value = next; version += 1; notifyChange() },
+    getEOL: () => eol,
+    pushEOL,
+    setEOL,
+    getPositionAt: (offset: number) => offsetToPositionInText(value, offset),
+    getOffsetAt: (pos: { lineNumber: number; column: number }) => positionToOffsetInText(value, pos.lineNumber, pos.column),
     getVersionId: () => version,
     getAlternativeVersionId: () => version,
     isDisposed: () => disposed,
@@ -397,40 +438,67 @@ function createFakeModel(initial: string, languageId = 'sql') {
     getLanguageId: () => languageId,
     getOptions: () => ({ indentSize: 4, insertSpaces: true }),
     getFullModelRange: () => {
-      const lines = value.split('\n')
-      return { startLineNumber: 1, startColumn: 1, endLineNumber: lines.length, endColumn: (lines[lines.length - 1]?.length ?? 0) + 1 }
+      const end = offsetToPositionInText(value, value.length)
+      return { startLineNumber: 1, startColumn: 1, endLineNumber: end.lineNumber, endColumn: end.column }
+    },
+    onDidChangeContent: (cb: () => void) => {
+      contentListeners.add(cb)
+      return { dispose: () => { contentListeners.delete(cb) } }
     },
     pushEditOperations,
     pushStackElement
   }
-  return { model: model as unknown as editor.ITextModel, pushEditOperations, pushStackElement, setValue: (v: string) => { value = v; version += 1 }, markDisposed: () => { disposed = true } }
+  return {
+    model: model as unknown as editor.ITextModel,
+    pushEditOperations,
+    pushStackElement,
+    pushEOL,
+    setEOL,
+    addBookmark: (line: number) => { bookmarks.push(line) },
+    getBookmarks: () => [...bookmarks],
+    setValue: (v: string) => { value = v; version += 1; notifyChange() },
+    markDisposed: () => { disposed = true }
+  }
 }
 
 function createFakeCodeEditor(
   initialModel: editor.ITextModel,
-  opts: { readOnly?: boolean; optionReadOnly?: boolean; selection?: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number } } = {}
+  opts: {
+    readOnly?: boolean
+    optionReadOnly?: boolean
+    selection?: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }
+    position?: { lineNumber: number; column: number }
+    selections?: { selectionStartLineNumber: number; selectionStartColumn: number; positionLineNumber: number; positionColumn: number }[]
+  } = {}
 ) {
   let currentModel: editor.ITextModel | null = initialModel
   let pasteListener: ((e: { range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number } }) => void) | undefined
-  const executeEdits = vi.fn((_source: string, edits: { text: string }[]) => {
+  let widgets: editor.IContentWidget[] = []
+  const executeEdits = vi.fn((_source: string, edits: { range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }; text: string }[]) => {
     if (currentModel && edits.length > 0) {
       currentModel.pushEditOperations([], edits as never, () => null)
     }
     return true
   })
   const pushUndoStop = vi.fn()
-  const setSelections = vi.fn()
+  let currentSelections = opts.selections ?? [{ selectionStartLineNumber: 5, selectionStartColumn: 40, positionLineNumber: 5, positionColumn: 40 }]
+  const setSelections = vi.fn((next: typeof currentSelections) => { currentSelections = next })
   let currentSelection = opts.selection
     ? { ...opts.selection, isEmpty: () => opts.selection!.startLineNumber === opts.selection!.endLineNumber && opts.selection!.startColumn === opts.selection!.endColumn }
     : { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1, isEmpty: () => true }
+  const container = document.createElement('div')
   const ed = {
     getModel: () => currentModel,
     setModel: (next: editor.ITextModel | null) => { currentModel = next },
     getRawOptions: () => ({ readOnly: opts.readOnly ?? false }),
     getOption: (id: number) => id === 94 ? (opts.optionReadOnly ?? false) : undefined,
-    getPosition: () => ({ lineNumber: 1, column: 1 }),
+    getPosition: () => opts.position ?? { lineNumber: currentSelection.startLineNumber, column: currentSelection.startColumn },
     getSelection: () => currentSelection,
-    getSelections: () => [{ selectionStartLineNumber: 5, selectionStartColumn: 40, positionLineNumber: 5, positionColumn: 40 }],
+    getSelections: () => currentSelections,
+    getContainerDomNode: () => container,
+    focus: vi.fn(),
+    addContentWidget: vi.fn((w: editor.IContentWidget) => { widgets.push(w); container.appendChild(w.getDomNode()) }),
+    removeContentWidget: vi.fn((w: editor.IContentWidget) => { widgets = widgets.filter(x => x !== w); w.getDomNode().remove() }),
     executeEdits,
     pushUndoStop,
     setSelections,
@@ -438,11 +506,15 @@ function createFakeCodeEditor(
   }
   return {
     editor: ed as unknown as editor.IStandaloneCodeEditor,
+    container,
+    getWidgets: () => [...widgets],
     setModel: (next: editor.ITextModel | null) => { currentModel = next },
     setSelection: (sel: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }) => {
       currentSelection = { ...sel, isEmpty: () => sel.startLineNumber === sel.endLineNumber && sel.startColumn === sel.endColumn }
     },
+    setSelectionsValue: (next: typeof currentSelections) => { currentSelections = next },
     executeEdits,
+    pushUndoStop,
     setSelections,
     triggerPaste: (range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }) => pasteListener?.({ range })
   }
@@ -612,13 +684,23 @@ describe('SqlFormattingService guards, hooks, Rewrite confirmation & selection c
     expect(await okSvc.maybeFormatOnExecute(doc, mExec.model, edExec.editor)).toBe(true)
     expect(mExec.model.getValue()).toBe('SELECT a FROM dbo.T;')
 
-    // 5. bindEditor triggers formatOnPaste for the editor's own model
+    // 5. bindEditor triggers formatOnPaste for the editor's own model and passes exact paste range
+    const formatPasteSpy = vi.fn(async () => ({ ok: true as const, value: makeFormatResult('SELECT a FROM dbo.T;') }))
+    const pasteSvc = new SqlFormattingService(
+      { formatSql: formatPasteSpy },
+      makeSettings({ 'textEditor.sqlFormatting.formatOnPaste': true }),
+      notifications
+    )
     const mPaste = createFakeModel('select 42')
     const edPaste = createFakeCodeEditor(mPaste.model)
-    const pasteBinding = okSvc.bindEditor(edPaste.editor, model => model === mPaste.model ? doc : undefined)
+    const pasteBinding = pasteSvc.bindEditor(edPaste.editor, model => model === mPaste.model ? doc : undefined)
     edPaste.triggerPaste({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 10 })
-    await new Promise(r => setTimeout(r, 10))
-    expect(mPaste.model.getValue()).toBe('SELECT a FROM dbo.T;')
+    await vi.waitFor(() => {
+      expect(mPaste.model.getValue()).toBe('SELECT a FROM dbo.T;')
+    })
+    expect(formatPasteSpy).toHaveBeenCalledWith(expect.objectContaining({
+      range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 10 }
+    }))
     pasteBinding.dispose()
   })
 
@@ -701,14 +783,15 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
           onApplyToEditor: onApply
         }))
       })
-      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
-
-      // Canned sample: Apply MUST be disabled!
       const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
       const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Copy')) as HTMLButtonElement
+      await vi.waitFor(() => {
+        expect(copyBtn.disabled).toBe(false)
+      })
+
+      // Canned sample: Apply MUST be disabled!
       expect(applyBtn).toBeDefined()
       expect(applyBtn.disabled).toBe(true)
-      expect(copyBtn.disabled).toBe(false)
 
       // Switch preview source to Current Editor SQL -> Apply becomes enabled!
       const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
@@ -716,8 +799,9 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
-      expect(applyBtn.disabled).toBe(false)
+      await vi.waitFor(() => {
+        expect(applyBtn.disabled).toBe(false)
+      })
 
       // Backend returns verification abort -> BOTH Apply and Copy are disabled!
       nextResult = makeFormatResult('select 1', { aborted: true, abortReason: 'Verification failed' })
@@ -735,7 +819,9 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
           onApplyToEditor: onApply
         }))
       })
-      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
+      await vi.waitFor(() => {
+        expect(host.querySelector('.sql-fmt-preview-status')?.getAttribute('data-tone')).toBe('error')
+      })
       expect(applyBtn.disabled).toBe(true)
       expect(copyBtn.disabled).toBe(true)
     } finally {
@@ -1016,7 +1102,9 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         }))
       })
       // Wait for initial canned sample format to settle
-      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
+      await vi.waitFor(() => {
+        expect(formatMock).toHaveBeenCalledTimes(1)
+      })
 
       // Switch to Current Editor SQL -> immediately while debounce/request is pending, Apply MUST remain disabled (stale sample cannot be applied!)
       const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
@@ -1027,30 +1115,25 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       })
       expect(applyBtn.disabled).toBe(true)
 
-      // Advance past debounce so request is in-flight; still disabled!
-      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
+      // Wait until the currentEditor request is in-flight; still disabled!
+      await vi.waitFor(() => {
+        expect(pendingResolve).toBeDefined()
+      })
       expect(applyBtn.disabled).toBe(true)
 
       // Backend returns error -> Apply stays disabled!
-      await act(async () => { pendingResolve?.({ ok: false, error: 'Backend restarting' }); await Promise.resolve() })
+      const rejectFirst = pendingResolve!
+      pendingResolve = undefined
+      await act(async () => { rejectFirst({ ok: false, error: 'Backend restarting' }); await Promise.resolve() })
       expect(applyBtn.disabled).toBe(true)
 
-      // Trigger fresh request that succeeds for currentEditorSql -> Apply enables and passes ONLY the formatted editor SQL!
-      await act(async () => {
-        root.render(createElement(SqlFormattingPreview, {
-          dialect: 'tsql',
-          onDialectChange: vi.fn(),
-          options: { ...defaultSqlFormatStyleOptions, indentSize: 2 },
-          enabledClasses: defaultEnabledStyleClasses,
-          behavior: sqlFormatBehaviorFromSettings(defaultSettings),
-          baseVersion: 1,
-          profileName: 'Calm Pro',
-          hoveredRule: null,
-          currentEditorSql: 'select my_live_editor_col',
-          onApplyToEditor: onApply
-        }))
+      // Trigger retry button to recover when backend comes back!
+      const retryBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Retry') as HTMLButtonElement
+      expect(retryBtn).toBeDefined()
+      await act(async () => { retryBtn.click() })
+      await vi.waitFor(() => {
+        expect(pendingResolve).toBeDefined()
       })
-      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
       await act(async () => { pendingResolve?.({ ok: true, value: makeFormatResult('SELECT my_live_editor_col;') }); await Promise.resolve() })
       expect(applyBtn.disabled).toBe(false)
       await act(async () => { applyBtn.click() })
@@ -1193,21 +1276,21 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     const edNoDoc = createFakeCodeEditor(sqlModel.model)
     const b1 = svc.bindEditor(edNoDoc.editor, () => undefined)
     edNoDoc.triggerPaste({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 8 })
-    await new Promise(r => setTimeout(r, 10))
+    await Promise.resolve()
     expect(formatSpy).not.toHaveBeenCalled()
     b1.dispose()
 
     const edCross = createFakeCodeEditor(sqlModel.model)
     const b2 = svc.bindEditor(edCross.editor, () => crossDoc)
     edCross.triggerPaste({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 8 })
-    await new Promise(r => setTimeout(r, 10))
+    await Promise.resolve()
     expect(formatSpy).not.toHaveBeenCalled()
     b2.dispose()
 
     const edXml = createFakeCodeEditor(xmlModel.model)
     const b3 = svc.bindEditor(edXml.editor, () => plainDoc)
     edXml.triggerPaste({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 4 })
-    await new Promise(r => setTimeout(r, 10))
+    await Promise.resolve()
     expect(formatSpy).not.toHaveBeenCalled()
     b3.dispose()
   })
@@ -1513,12 +1596,12 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
-
       const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
       const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Copy')) as HTMLButtonElement
-      expect(applyBtn.disabled).toBe(false)
-      expect(copyBtn.disabled).toBe(false)
+      await vi.waitFor(() => {
+        expect(applyBtn.disabled).toBe(false)
+        expect(copyBtn.disabled).toBe(false)
+      })
 
       // Now hold next formatSql and change options.kwCase -> Apply and Copy MUST disable immediately on re-render!
       holdNext = true
@@ -1539,7 +1622,9 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       expect(applyBtn.disabled).toBe(true)
       expect(copyBtn.disabled).toBe(true)
 
-      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
+      await vi.waitFor(() => {
+        expect(releaseNext).toBeDefined()
+      })
       await act(async () => { releaseNext?.({ ok: true, value: makeFormatResult('select 1;') }); await Promise.resolve() })
       expect(applyBtn.disabled).toBe(false)
       expect(copyBtn.disabled).toBe(false)
@@ -1602,9 +1687,10 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
       const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
-      expect(applyBtn.disabled).toBe(false)
+      await vi.waitFor(() => {
+        expect(applyBtn.disabled).toBe(false)
+      })
       await act(async () => { applyBtn.click() })
       expect(bqModel.model.getValue()).toBe('SELECT bq_secondary_pane;')
       expect(tsqlModel.model.getValue()).toBe('select tsql_only')
@@ -1639,5 +1725,592 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     expect(await p).toBe(false)
     expect(ed.executeEdits).not.toHaveBeenCalled()
     expect(m.model.getValue()).toBe('select 1;\nselect 2;')
+  })
+})
+
+describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1–5)', () => {
+  it('MF-1: formatOnExecute, formatOnPaste, and formatOnSave never apply or execute unconfirmed Rewrite edits when confirmRewriteDiff is ON', async () => {
+    const rewriteReport = {
+      verified: true,
+      idempotent: true,
+      changed: true,
+      wouldChange: true,
+      lintOnly: false,
+      aborted: false,
+      linesOverWidth: 0,
+      changedTokensByClass: { layout: 1, casing: 1, normalize: 0, rewrite: 2 },
+      inactiveRules: [],
+      conflicts: [],
+      skippedSpans: [],
+      ambiguousColumns: [],
+      directivesSeen: [],
+      sentinelsMasked: 0
+    }
+    const formatSpy = vi.fn(async (_req: { enabledClasses?: { rewrite: boolean } }) => ({
+      ok: true as const,
+      value: makeFormatResult('SELECT a FROM dbo.T WHERE 1 = 1 AND a = 1;', { report: rewriteReport })
+    }))
+    const notifications = { notify: vi.fn() }
+    const settings = makeSettings({
+      'textEditor.sqlFormatting.confirmRewriteDiff': true,
+      'textEditor.sqlFormatting.formatOnExecute': true,
+      'textEditor.sqlFormatting.formatOnPaste': true,
+      'textEditor.sqlFormatting.formatOnSave': true
+    })
+    const svc = new SqlFormattingService({ formatSql: formatSpy }, settings, notifications)
+    const doc: QueryDocument = { id: 'rw-auto', name: 'Auto.sql', dirty: true, savedVersionId: null, database: 'master' }
+
+    // 1. formatOnExecute disables rewrite in request AND refuses mutation if backend still reports rewrite > 0
+    const mExec = createFakeModel('select a from dbo.T where a = 1;')
+    const edExec = createFakeCodeEditor(mExec.model)
+    expect(await svc.maybeFormatOnExecute(doc, mExec.model, edExec.editor)).toBe(false)
+    expect(formatSpy.mock.calls[0][0].enabledClasses?.rewrite).toBe(false)
+    expect(mExec.model.getValue()).toBe('select a from dbo.T where a = 1;')
+    expect(edExec.executeEdits).not.toHaveBeenCalled()
+
+    // 2. formatOnPaste disables rewrite in request AND refuses mutation if backend still reports rewrite > 0
+    formatSpy.mockClear()
+    const mPaste = createFakeModel('select a from dbo.T where a = 1;')
+    const edPaste = createFakeCodeEditor(mPaste.model)
+    const sub = svc.bindEditor(edPaste.editor, () => doc)
+    edPaste.triggerPaste({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 33 })
+    await vi.waitFor(() => {
+      expect(formatSpy).toHaveBeenCalledTimes(1)
+    })
+    expect(formatSpy.mock.calls[0][0].enabledClasses?.rewrite).toBe(false)
+    expect(mPaste.model.getValue()).toBe('select a from dbo.T where a = 1;')
+    expect(edPaste.executeEdits).not.toHaveBeenCalled()
+    sub.dispose()
+
+    // 3. formatOnSave disables rewrite in request AND refuses mutation if backend still reports rewrite > 0
+    formatSpy.mockClear()
+    const mSave = createFakeModel('select a from dbo.T where a = 1;')
+    await svc.maybeFormatOnSave(doc, mSave.model)
+    expect(formatSpy).toHaveBeenCalledTimes(1)
+    expect(formatSpy.mock.calls[0][0].enabledClasses?.rewrite).toBe(false)
+    expect(mSave.model.getValue()).toBe('select a from dbo.T where a = 1;')
+  })
+
+  it('MF-2: minimal edit preserves bookmarks below line 10 on a 300-line script (line 250 -> 254) and maps paste caret to end of pasted block', async () => {
+    const lines = Array.from({ length: 300 }, (_, i) => `SELECT ${i + 1} AS row_${i + 1};`)
+    lines[9] = 'select a, b from dbo.Orders where a = 1;'
+    const before = lines.join('\n')
+
+    const formattedLines = [...lines]
+    formattedLines.splice(9, 1,
+      'SELECT',
+      '    a,',
+      '    b',
+      'FROM dbo.Orders',
+      'WHERE a = 1;'
+    )
+    const after = formattedLines.join('\n')
+
+    // Case A: Format Selection on line 10 -> bookmark on line 250 shifts by +4 lines to line 254 (exact statement!)
+    const m = createFakeModel(before)
+    m.addBookmark(250)
+    expect(m.model.getValue().split('\n')[249]).toBe('SELECT 250 AS row_250;')
+    const ed = createFakeCodeEditor(m.model, {
+      selection: { startLineNumber: 10, startColumn: 1, endLineNumber: 10, endColumn: lines[9].length + 1 },
+      selections: [{ selectionStartLineNumber: 10, selectionStartColumn: 1, positionLineNumber: 10, positionColumn: lines[9].length + 1 }]
+    })
+    const svc = new SqlFormattingService(
+      { formatSql: vi.fn(async () => ({ ok: true as const, value: makeFormatResult(after) })) },
+      makeSettings({ 'textEditor.sqlFormatting.formatOnPaste': true })
+    )
+    const doc: QueryDocument = { id: 'bm-doc', name: 'BM.sql', dirty: false, savedVersionId: null, database: 'master' }
+    expect(await svc.formatSelection(ed.editor, doc)).toBe(true)
+    // Minimal edit MUST NOT touch lines 1-9 or lines 11-300!
+    const editArg = ed.executeEdits.mock.calls[0][1][0]
+    expect(editArg.range.startLineNumber).toBe(10)
+    expect(editArg.range.endLineNumber).toBe(10)
+    expect(m.getBookmarks()).toEqual([254])
+    expect(m.model.getValue().split('\n')[253]).toBe('SELECT 250 AS row_250;')
+
+    // Case B: Format on Paste on line 10 -> bookmark moves 250 -> 254 AND caret lands at end of pasted block (line 14 col 13)!
+    const mPaste = createFakeModel(before)
+    mPaste.addBookmark(250)
+    const edPaste = createFakeCodeEditor(mPaste.model, {
+      selections: [{ selectionStartLineNumber: 10, selectionStartColumn: 20, positionLineNumber: 10, positionColumn: 20 }]
+    })
+    const sub = svc.bindEditor(edPaste.editor, () => doc)
+    edPaste.triggerPaste({ startLineNumber: 10, startColumn: 1, endLineNumber: 10, endColumn: lines[9].length + 1 })
+    await vi.waitFor(() => {
+      expect(mPaste.getBookmarks()).toEqual([254])
+    })
+    expect(edPaste.setSelections).toHaveBeenCalledWith([{
+      selectionStartLineNumber: 14,
+      selectionStartColumn: 13,
+      positionLineNumber: 14,
+      positionColumn: 13
+    }])
+    sub.dispose()
+  })
+
+  it('MF-5 & SF-13: editingContribution wires formatDocument, formatSelection, formatStatementAtCaret (with range), and formatWithProfile (picker + Shift+Enter + aria-activedescendant)', async () => {
+    const m = createFakeModel('select 1;\nselect 2;')
+    const ed = createFakeCodeEditor(m.model, {
+      selection: { startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 10 },
+      position: { lineNumber: 2, column: 3 }
+    })
+    const doc: QueryDocument = { id: 'ed-1', name: 'Edit.sql', dirty: false, savedVersionId: null, database: 'master', connectionId: 'conn-1' }
+    const formatSpy = vi.fn(async (req: { sql: string; range?: { startLine: number; startColumn: number; endLine: number; endColumn: number } }) => ({ ok: true as const, value: makeFormatResult(req.sql.toUpperCase()) }))
+    const resolveStmtSpy = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        dialect: 'sqlserver' as const,
+        effectiveSql: 'select 2;',
+        summary: 'L2',
+        fallbackToBatch: false,
+        notes: [],
+        lineMap: [],
+        primaryRange: { startLine: 2, startColumn: 1, endLine: 2, endColumn: 10 }
+      }
+    }))
+    const setDefaultSpy = vi.fn(async () => ({
+      ok: true as const,
+      value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [], defaults: { ...defaultScopedDefaults, connections: { 'sql:srv': 'river' } } }
+    }))
+    const notifications = { notify: vi.fn() }
+    const sqlFormatting = new SqlFormattingService(
+      {
+        formatSql: formatSpy,
+        resolveStatement: resolveStmtSpy as unknown as SqlFormattingApi['resolveStatement'],
+        formattingProfiles: {
+          listState: vi.fn(async () => ({ ok: true as const, value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [], defaults: defaultScopedDefaults } })),
+          setScopedDefault: setDefaultSpy,
+          resolveFolderConfig: vi.fn(async () => ({
+            ok: true as const,
+            value: {
+              found: true,
+              trusted: true,
+              configDir: 'C:\\repo',
+              configPath: 'C:\\repo\\.varia-format.json',
+              folderName: 'repo',
+              inlineConfig: { name: 'Repo Style', extends: 'varia-calm', baseVersion: 1, overrides: { indentSize: 2 } }
+            }
+          }))
+        } as unknown as SqlFormattingApi['formattingProfiles']
+      },
+      makeSettings(),
+      notifications,
+      undefined,
+      id => id === 'conn-1' ? { id: 'conn-1', server: 'srv', providerId: 'sqlserver' } as never : undefined
+    )
+
+    const handlers = new Map<string, () => Promise<void> | void>()
+    const contrib = editingContribution({
+      commands: {
+        register: (id: string, def: { run: () => Promise<void> | void }) => { handlers.set(id, def.run); return { dispose: () => {} } },
+        reportWarning: vi.fn()
+      } as unknown as Workbench['commands'],
+      documents: {
+        active: doc,
+        boundEditor: ed.editor,
+        getSnapshot: () => ({ documents: [doc], activeId: doc.id, busy: false }),
+        getModel: () => m.model
+      } as unknown as Workbench['documents'],
+      editorOptions: { toggleWhitespace: vi.fn(), toggleLineNumbers: vi.fn() } as unknown as Workbench['editorOptions'],
+      bookmarks: { toggle: vi.fn(), go: vi.fn(), clear: vi.fn() } as unknown as Workbench['bookmarks'],
+      editorDialogs: { openGoToLine: vi.fn() } as unknown as Workbench['editorDialogs'],
+      quickInput: { show: vi.fn() } as unknown as Workbench['quickInput'],
+      platform: 'win32',
+      keybindings: { subscribe: () => () => {}, getRules: () => [], getSnapshot: () => ({ rules: [] }) } as unknown as Workbench['keybindings'],
+      sqlFormatting,
+      settings: { openDialog: vi.fn() } as unknown as Workbench['settings'],
+      notifications: notifications as unknown as Workbench['notifications']
+    }, {
+      editor: {
+        registerCommand: vi.fn(() => ({ dispose: () => {} })),
+        addKeybindingRules: vi.fn(() => ({ dispose: () => {} })),
+        addEditorAction: vi.fn(() => ({ dispose: () => {} }))
+      },
+      KeyMod: { CtrlCmd: 1, Shift: 2, Alt: 4, WinCtrl: 8 },
+      KeyCode: {}
+    } as never)
+
+    // 1. edit.formatDocument (no range)
+    await handlers.get('edit.formatDocument')!()
+    expect(formatSpy).toHaveBeenCalledTimes(1)
+    expect(formatSpy.mock.calls[0][0].range).toBeUndefined()
+
+    // 2. edit.formatSelection (passes exact selection range)
+    m.setValue('select 1;\nselect 2;')
+    formatSpy.mockClear()
+    await handlers.get('edit.formatSelection')!()
+    expect(formatSpy).toHaveBeenCalledTimes(1)
+    expect(formatSpy.mock.calls[0][0].range).toEqual({ startLine: 2, startColumn: 1, endLine: 2, endColumn: 10 })
+
+    // 3. edit.formatStatementAtCaret (resolves statement and passes exact primaryRange!)
+    m.setValue('select 1;\nselect 2;')
+    formatSpy.mockClear()
+    await handlers.get('edit.formatStatementAtCaret')!()
+    expect(resolveStmtSpy).toHaveBeenCalledWith(expect.objectContaining({ line: 2, column: 3 }))
+    expect(formatSpy).toHaveBeenCalledTimes(1)
+    expect(formatSpy.mock.calls[0][0].range).toEqual({ startLine: 2, startColumn: 1, endLine: 2, endColumn: 10 })
+
+    // 4. edit.formatWithProfile opens picker with stable option IDs & aria-activedescendant, Shift+Enter on folder row notifies, Shift+Enter on profile calls setScopedDefault!
+    const docWithFile: QueryDocument = { ...doc, file: { id: '11111111-1111-4111-8111-111111111111', path: 'C:\\repo\\q.sql', name: 'q.sql', encoding: 'utf8', readOnly: false } }
+    Object.assign(doc, docWithFile)
+    await handlers.get('edit.formatWithProfile')!()
+    const widget = ed.getWidgets()[0]
+    expect(widget).toBeDefined()
+    const listbox = widget.getDomNode().querySelector('[role="listbox"]') as HTMLElement
+    const options = [...listbox.querySelectorAll('[role="option"]')] as HTMLElement[]
+    expect(options[0].id).toMatch(/^format-profile-opt-/)
+    expect(listbox.getAttribute('aria-activedescendant')).toBe(options[0].id)
+
+    // Shift+Enter on synthetic folder-config row emits subtle feedback toast
+    notifications.notify.mockClear()
+    widget.getDomNode().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }))
+    expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
+      severity: 'info',
+      message: expect.stringContaining('.varia-format.json')
+    }))
+    expect(setDefaultSpy).not.toHaveBeenCalled()
+
+    // Re-open picker, ArrowDown to 'varia-calm', verify aria-activedescendant updates, Shift+Enter saves scoped default!
+    await handlers.get('edit.formatWithProfile')!()
+    const widget2 = ed.getWidgets()[0]
+    const listbox2 = widget2.getDomNode().querySelector('[role="listbox"]') as HTMLElement
+    const options2 = [...listbox2.querySelectorAll('[role="option"]')] as HTMLElement[]
+    widget2.getDomNode().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    expect(listbox2.getAttribute('aria-activedescendant')).toBe(options2[1].id)
+    widget2.getDomNode().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }))
+    await vi.waitFor(() => {
+      expect(setDefaultSpy).toHaveBeenCalledWith({ scope: 'connection', connectionKey: 'sql:srv', profileId: 'varia-calm' })
+    })
+    contrib.dispose()
+  })
+
+  it('SF-2, SF-3, SF-4, SF-5, SF-7 & Nit-4: lineEndings EOL, parseError skippedSpans notice, rewrite-only diff confirm, 401-line Myers diff, auto-format size gate, and read-only toast', async () => {
+    const notifications = { notify: vi.fn() }
+    const openStudioSpy = vi.fn()
+    const doc: QueryDocument = { id: 'q-sf', name: 'SF.sql', dirty: false, savedVersionId: null, database: 'master' }
+
+    // 1. SF-2: lineEndings='crlf' applies pushEOL(1), and repeated run reaches "Already formatted" without pushing another undo stop!
+    const mEol = createFakeModel('SELECT 1;\nSELECT 2;', 'sql', '\n')
+    const edEol = createFakeCodeEditor(mEol.model)
+    const svcEol = new SqlFormattingService(
+      { formatSql: vi.fn(async () => ({ ok: true as const, value: makeFormatResult('SELECT 1;\nSELECT 2;') })) },
+      makeSettings({ 'textEditor.sqlFormatting.lineEndings': 'crlf' }),
+      notifications
+    )
+    expect(await svcEol.formatDocument(edEol.editor, doc)).toBe(true)
+    expect(mEol.pushEOL).toHaveBeenCalledWith(1)
+    expect(mEol.model.getEOL()).toBe('\r\n')
+    const undoCallsAfterFirst = edEol.pushUndoStop.mock.calls.length
+
+    notifications.notify.mockClear()
+    expect(await svcEol.formatDocument(edEol.editor, doc)).toBe(false)
+    expect(edEol.pushUndoStop.mock.calls.length).toBe(undoCallsAfterFirst)
+    expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('Already formatted') }))
+
+    // 2. SF-3: unchanged SQL with parseError skippedSpans warns instead of saying "Already formatted" and offers Open Formatter Studio action
+    notifications.notify.mockClear()
+    const mParseErr = createFakeModel('SELECT FROM ;')
+    const edParseErr = createFakeCodeEditor(mParseErr.model)
+    const svcParseErr = new SqlFormattingService(
+      {
+        formatSql: vi.fn(async () => ({
+          ok: true as const,
+          value: makeFormatResult('SELECT FROM ;', {
+            changed: false,
+            wouldChange: false,
+            report: {
+              verified: true,
+              idempotent: true,
+              changed: false,
+              wouldChange: false,
+              lintOnly: false,
+              aborted: false,
+              linesOverWidth: 0,
+              changedTokensByClass: { layout: 0, casing: 0, normalize: 0, rewrite: 0 },
+              inactiveRules: [],
+              conflicts: [],
+              skippedSpans: [{ kind: 'parseError', startLine: 1, endLine: 1, reason: 'Incorrect syntax near FROM' }],
+              ambiguousColumns: [],
+              directivesSeen: [],
+              sentinelsMasked: 0
+            }
+          })
+        }))
+      },
+      makeSettings(),
+      notifications,
+      undefined,
+      undefined,
+      undefined,
+      openStudioSpy
+    )
+    expect(await svcParseErr.formatDocument(edParseErr.editor, doc)).toBe(false)
+    expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
+      severity: 'warning',
+      message: expect.stringContaining('1 statement skipped (parse error)')
+    }))
+    const action = notifications.notify.mock.calls[0][0].actions?.[0]
+    expect(action?.label).toBe('Open Formatter Studio')
+    action?.run()
+    expect(openStudioSpy).toHaveBeenCalledTimes(1)
+
+    // 3. SF-4: Rewrite confirmation filters to rewrite-attributed hunks even after 6+ casing changes and summarizes remaining changes
+    const src7 = Array.from({ length: 8 }, (_, i) => `select col_${i} from dbo.T${i};`).join('\n') + '\nselect id from dbo.Orders where status = 1;'
+    const fmt7 = Array.from({ length: 8 }, (_, i) => `SELECT col_${i} FROM dbo.T${i};`).join('\n') + '\nSELECT id FROM dbo.Orders\nWHERE 1 = 1\n    AND status = 1;'
+    const mRw = createFakeModel(src7)
+    const edRw = createFakeCodeEditor(mRw.model)
+    const pickSpy = vi.fn(async (_opts: { items: readonly { id: string; label: string }[] }) => ({ id: 'cancel', label: 'Cancel' }))
+    const svcRw = new SqlFormattingService(
+      {
+        formatSql: vi.fn(async () => ({
+          ok: true as const,
+          value: makeFormatResult(fmt7, {
+            report: {
+              verified: true,
+              idempotent: true,
+              changed: true,
+              wouldChange: true,
+              lintOnly: false,
+              aborted: false,
+              linesOverWidth: 0,
+              changedTokensByClass: { layout: 2, casing: 16, normalize: 0, rewrite: 1 },
+              inactiveRules: [],
+              conflicts: [],
+              skippedSpans: [],
+              ambiguousColumns: [],
+              directivesSeen: [],
+              sentinelsMasked: 0
+            }
+          })
+        })),
+        formattingProfiles: {
+          listState: vi.fn(async () => ({
+            ok: true as const,
+            value: {
+              builtInProfiles: BUILT_IN_FORMAT_PROFILES,
+              customProfiles: [{ id: 'rw-anchor', name: 'RW Anchor', baseVersion: 1, extends: 'varia-calm', overrides: { whereAnchor: '1=1' } }],
+              defaults: { global: 'rw-anchor', dialect: { tsql: null, bigquery: null }, connections: {} }
+            }
+          }))
+        } as unknown as SqlFormattingApi['formattingProfiles']
+      },
+      makeSettings({ 'textEditor.sqlFormatting.confirmRewriteDiff': true }),
+      notifications,
+      { pick: pickSpy as never }
+    )
+    expect(await svcRw.formatDocument(edRw.editor, doc)).toBe(false)
+    const pickItems = pickSpy.mock.calls[0][0].items
+    expect(pickItems.some(item => item.id.startsWith('preview-') && item.label.includes('WHERE 1 = 1'))).toBe(true)
+    expect(pickItems.some(item => item.id === 'preview-summary' && item.label.includes('other formatting change'))).toBe(true)
+
+    // 4. SF-5: 401-line inserted-header Myers diff returns 1 changed entry (NOT 803!)
+    const base401 = Array.from({ length: 401 }, (_, i) => `SELECT ${i + 1};`).join('\n')
+    const inserted401 = '-- Header comment\n' + base401
+    const diff401 = buildAttributedDiff(base401, inserted401, defaultSqlFormatStyleOptions, 'tsql')
+    const changed401 = diff401.filter(d => d.kind !== 'same')
+    expect(changed401).toHaveLength(1)
+    expect(changed401[0].kind).toBe('added')
+    expect(changed401[0].text).toBe('-- Header comment')
+    expect(diff401.filter(d => d.kind === 'same')).toHaveLength(401)
+
+    // 5. SF-7: Automatic triggers skip silently above AUTO_FORMAT_MAX_CHARS (250,000)
+    const hugeSql = 'select 1;\n'.repeat(Math.ceil((AUTO_FORMAT_MAX_CHARS + 500) / 10))
+    const mHuge = createFakeModel(hugeSql)
+    const edHuge = createFakeCodeEditor(mHuge.model)
+    const hugeSpy = vi.fn(async () => ({ ok: true as const, value: makeFormatResult(hugeSql) }))
+    const svcHuge = new SqlFormattingService(
+      { formatSql: hugeSpy },
+      makeSettings({
+        'textEditor.sqlFormatting.formatOnSave': true,
+        'textEditor.sqlFormatting.formatOnPaste': true,
+        'textEditor.sqlFormatting.formatOnExecute': true
+      }),
+      notifications
+    )
+    await svcHuge.maybeFormatOnSave(doc, mHuge.model, edHuge.editor)
+    expect(await svcHuge.maybeFormatOnExecute(doc, mHuge.model, edHuge.editor)).toBe(false)
+    const hugePaste = svcHuge.bindEditor(edHuge.editor, () => doc)
+    edHuge.triggerPaste({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 10 })
+    await Promise.resolve()
+    hugePaste.dispose()
+    expect(hugeSpy).not.toHaveBeenCalled()
+
+    // 6. Nit-4: Manual format on read-only editor emits subtle info toast
+    notifications.notify.mockClear()
+    const roEd = createFakeCodeEditor(createFakeModel('select 1').model, { readOnly: true })
+    expect(await svcHuge.formatDocument(roEd.editor, doc)).toBe(false)
+    expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
+      severity: 'info',
+      message: expect.stringContaining('read-only')
+    }))
+  })
+
+  it('MF-3, SF-1, SF-11, SF-13, Nits 2–3 & Perf-2: Studio Folder Trust UI, dialect-locked Apply via formatDocument, live model text, Switch a11y, focus preview, delete confirm, and 500-line preview cap', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const notifications = { notify: vi.fn() }
+    const bqModel = createFakeModel('select 1', googleSqlLanguageId)
+    const bqEditor = createFakeCodeEditor(bqModel.model)
+    const formatDocumentSpy = vi.fn(async () => true)
+    const doc: QueryDocument = {
+      id: 'bq-studio',
+      name: 'BQ.sql',
+      dirty: false,
+      savedVersionId: null,
+      database: '',
+      file: { id: '55555555-5555-4555-8555-555555555555', path: 'C:\\repo\\sub\\BQ.sql', name: 'BQ.sql', encoding: 'utf8', readOnly: false }
+    }
+    const trustFolderSpy = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        found: true,
+        trusted: true,
+        configDir: 'C:\\repo',
+        configPath: 'C:\\repo\\.varia-format.json',
+        folderName: 'repo',
+        isAncestorDir: true,
+        ignoredReason: 'invalid' as const,
+        error: 'Bad JSON in .varia-format.json.'
+      }
+    }))
+    const revokeSpy = vi.fn(async () => ({ ok: false as const, error: 'Revoke disk failure' }))
+    const deleteSpy = vi.fn(async () => ({
+      ok: true as const,
+      value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [], defaults: defaultScopedDefaults }
+    }))
+    const formatSqlSpy = vi.fn(async (req: { sql: string; dialect: string }) => ({ ok: true as const, value: makeFormatResult(req.sql.toUpperCase()) }))
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: formatSqlSpy,
+      formattingProfiles: {
+        listState: vi.fn(async () => ({
+          ok: true as const,
+          value: {
+            builtInProfiles: BUILT_IN_FORMAT_PROFILES,
+            customProfiles: [{ id: 'my-custom', name: 'My Custom', baseVersion: 1, extends: 'varia-calm', overrides: { indentSize: 2 } }],
+            defaults: { global: 'my-custom', dialect: { tsql: null, bigquery: null }, connections: {} }
+          }
+        })),
+        listTrustedFolders: vi.fn(async () => ({ ok: true as const, value: [{ canonicalRoot: 'C:\\trusted-a', trustedAt: '2026-01-01T00:00:00.000Z' }] })),
+        resolveFolderConfig: vi.fn(async () => ({
+          ok: true as const,
+          value: {
+            found: true,
+            trusted: false,
+            configDir: 'C:\\repo',
+            configPath: 'C:\\repo\\.varia-format.json',
+            folderName: 'repo',
+            isAncestorDir: true,
+            ignoredReason: 'untrusted' as const
+          }
+        })),
+        trustFolder: trustFolderSpy,
+        revokeFolderTrust: revokeSpy,
+        deleteProfile: deleteSpy,
+        saveProfile: vi.fn(async (p: SqlFormatProfile) => ({
+          ok: true as const,
+          value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [p], defaults: defaultScopedDefaults }
+        }))
+      }
+    }
+    const fakeWb = {
+      documents: {
+        active: doc,
+        getModel: () => bqModel.model,
+        activeModel: () => bqModel.model,
+        editorOf: () => bqEditor.editor
+      },
+      connections: { get: () => undefined },
+      notifications,
+      sqlFormatting: { formatDocument: formatDocumentSpy, refresh: vi.fn(async () => {}) }
+    } as unknown as Workbench
+
+    try {
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, { workbench: fakeWb, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
+      })
+      await vi.waitFor(() => {
+        expect((host.querySelector('#sql-fmt-profile-select') as HTMLSelectElement).value).toBe('my-custom')
+      })
+
+      // 1. SF-11: Saved immediately indicator + Delete confirmation popover (does NOT delete on first click!)
+      expect(host.textContent).toContain('Saved immediately')
+      const deleteTrigger = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Delete') as HTMLButtonElement
+      await act(async () => { deleteTrigger.click() })
+      expect(deleteSpy).not.toHaveBeenCalled()
+      const confirmDelete = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Confirm Delete') as HTMLButtonElement
+      expect(confirmDelete).toBeDefined()
+      await act(async () => { confirmDelete.click() })
+      await vi.waitFor(() => {
+        expect(deleteSpy).toHaveBeenCalledWith({ profileId: 'my-custom' })
+      })
+
+      // 2. SF-13: Every boolean rule Switch has an accessible name (aria-label), and focusing a rule row shows its mini-snippet
+      const showAllBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.startsWith('Show All')) as HTMLButtonElement
+      await act(async () => { showAllBtn.click() })
+      const switches = [...host.querySelectorAll('input[role="switch"]')] as HTMLInputElement[]
+      expect(switches.length).toBeGreaterThan(0)
+      for (const sw of switches) {
+        expect(sw.getAttribute('aria-label')?.trim().length).toBeGreaterThan(0)
+      }
+      const ruleRow = host.querySelector('[data-rule="nlAfterSelect"]') as HTMLElement
+      await act(async () => { ruleRow.dispatchEvent(new FocusEvent('focusin', { bubbles: true })) })
+      expect(host.querySelector('.sql-fmt-hover-head strong')?.textContent).toBe('Newline after SELECT')
+
+      // 3. MF-3 & Nit-3: Folder Trust popover displays full configDir + configPath + ancestor note, passes expectedConfigDir, renders trusted-but-invalid error, and surfaces failed Revoke via toast!
+      const trustTrigger = host.querySelector('button[aria-label="Manage trusted SQL formatting folders"]') as HTMLButtonElement
+      await act(async () => { trustTrigger.click() })
+      const popover = document.querySelector('[aria-label="SQL Folder Trust"]') as HTMLElement
+      expect(popover.textContent).toContain('C:\\repo')
+      expect(popover.textContent).toContain('C:\\repo\\.varia-format.json')
+      expect(popover.textContent).toContain('parent folder')
+      const trustBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Trust Folder') as HTMLButtonElement
+      await act(async () => { trustBtn.click() })
+      await vi.waitFor(() => {
+        expect(trustFolderSpy).toHaveBeenCalledWith('55555555-5555-4555-8555-555555555555', 'C:\\repo')
+      })
+      // Trusted-but-invalid error is rendered clearly inside the popover AND Trust button is gone!
+      expect(popover.textContent).toContain('invalid')
+      expect(popover.textContent).toContain('Bad JSON in .varia-format.json.')
+      expect([...popover.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Trust Folder')).toBe(false)
+
+      // Failed Revoke notifies via NotificationService toast!
+      notifications.notify.mockClear()
+      const revokeBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Revoke') as HTMLButtonElement
+      await act(async () => { revokeBtn.click() })
+      await vi.waitFor(() => {
+        expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error', message: 'Revoke disk failure' }))
+      })
+
+      // 4. SF-1, Nit-2 & Perf-2: Live editor edit updates Current Editor SQL preview (capped at PREVIEW_MAX_LINES), locks dialect to BigQuery, and Apply delegates to sqlFormatting.formatDocument!
+      const huge2k = Array.from({ length: 2000 }, (_, i) => `select col_${i} from t;`).join('\n')
+      await act(async () => { bqModel.setValue(huge2k) })
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      await act(async () => {
+        sourceSelect.value = 'currentEditor'
+        sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      // Try switching dialect filter to T-SQL while on currentEditor -> preview MUST stay locked to BigQuery!
+      const dialectSelect = host.querySelector('select[aria-label="Filter rules by dialect"]') as HTMLSelectElement
+      await act(async () => {
+        dialectSelect.value = 'tsql'
+        dialectSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      await vi.waitFor(() => {
+        expect(applyBtn.disabled).toBe(false)
+      })
+      expect(host.querySelectorAll('.sql-fmt-code-line')).toHaveLength(PREVIEW_MAX_LINES)
+      expect(host.querySelector('[data-preview-truncated="true"]')).toBeTruthy()
+      const lastFmtReq = formatSqlSpy.mock.calls.at(-1)?.[0]
+      expect(lastFmtReq?.dialect).toBe('bigquery')
+
+      await act(async () => { applyBtn.click() })
+      expect(formatDocumentSpy).toHaveBeenCalledWith(bqEditor.editor, doc, 'varia-calm')
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
   })
 })

@@ -14434,7 +14434,10 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-tiny-select { height: 22px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-1); max-width: 140px; }
 .sql-fmt-search { height: 22px; font-size: var(--varia-size-xs); width: 140px; padding: 0 var(--varia-space-2); }
 
-.sql-fmt-feedback-strip { min-height: 20px; line-height: 20px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 var(--varia-space-1); }
+.sql-fmt-feedback-strip { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: 24px; line-height: 20px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); padding: 0 var(--varia-space-1); }
+.sql-fmt-feedback-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sql-fmt-promote-btn { flex: none; height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); }
+.sql-fmt-confirm-text { font-size: var(--varia-size-xs); color: var(--varia-foreground); white-space: nowrap; }
 
 .sql-fmt-workspace { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: var(--varia-space-3); align-items: stretch; height: 420px; overflow: hidden; }
 @media (max-width: 820px) {
@@ -14478,7 +14481,10 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-preview-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); flex-wrap: wrap; }
 .sql-fmt-preview-bar-group { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
 .sql-fmt-preview-title { font-size: var(--varia-size-xs); font-weight: 700; color: var(--varia-settings-headerForeground); white-space: nowrap; }
-.sql-fmt-preview-status { flex: none; height: 24px; display: flex; align-items: center; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sql-fmt-preview-status { flex: none; height: 24px; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); }
+.sql-fmt-preview-status-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sql-fmt-retry-btn { flex: none; height: 18px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); }
+.sql-fmt-preview-truncated { padding: var(--varia-space-1) var(--varia-space-3); font-family: var(--varia-font-ui); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); border-top: 1px solid var(--varia-panel-border); }
 .sql-fmt-preview-status[data-tone="error"] { color: var(--varia-errorForeground); }
 .sql-fmt-preview-status[data-tone="warning"] { color: var(--varia-warningForeground); }
 .sql-fmt-preview-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -14532,7 +14538,10 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-report-list { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; max-height: 120px; overflow-y: auto; color: var(--varia-descriptionForeground); }
 .sql-fmt-report-empty { margin: 0; color: var(--varia-descriptionForeground); }
 .sql-fmt-trust-note { margin: 0; color: var(--varia-descriptionForeground); }
-.sql-fmt-trust-pending { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); }
+.sql-fmt-trust-pending { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); }
+.sql-fmt-trust-detail { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.sql-fmt-trust-ancestor { font-size: var(--varia-size-xs); color: var(--varia-warningForeground); }
+.sql-fmt-trust-issue { display: flex; flex-direction: column; gap: 3px; padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); }
 .sql-fmt-trust-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--varia-space-1); max-height: 160px; overflow-y: auto; }
 .sql-fmt-trust-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: 3px 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .sql-fmt-trust-path { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

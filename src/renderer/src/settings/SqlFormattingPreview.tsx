@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   BIGQUERY_PREVIEW_SAMPLE,
   buildAttributedDiff,
@@ -7,6 +7,7 @@ import {
   previewLinesMatchingRule,
   resolveDialectValue,
   TSQL_PREVIEW_SAMPLE,
+  type AttributedDiffLine,
   type EnabledStyleClasses,
   type FormatSqlResult,
   type SqlFormatBehavior,
@@ -21,8 +22,11 @@ import StateChipPopover from '../kit/StateChipPopover'
 export type PreviewSourceMode = 'tsqlSample' | 'bqSample' | 'currentEditor' | 'custom'
 export type PreviewViewMode = 'formatted' | 'diff'
 
+export const PREVIEW_MAX_LINES = 500
+
 export interface SqlFormattingPreviewProps {
   readonly dialect: SqlFormatDialect
+  readonly activeEditorDialect?: SqlFormatDialect
   readonly onDialectChange: (dialect: SqlFormatDialect) => void
   readonly options: SqlFormatStyleOptions
   readonly enabledClasses: EnabledStyleClasses
@@ -33,14 +37,75 @@ export interface SqlFormattingPreviewProps {
   readonly currentEditorSql?: string
   readonly editorRulerColumn?: number
   readonly theme?: ThemeState['active']
-  readonly onApplyToEditor?: (formattedSql: string) => void
+  readonly onApplyToEditor?: (formattedSql: string) => void | Promise<void>
   readonly onResultChange?: (result: FormatSqlResult | null, sourceSql: string) => void
 }
 
 const DEBOUNCE_MS = 140
 
+function capPreviewSql(sql: string, maxLines: number): { readonly text: string; readonly totalLines: number; readonly truncated: boolean } {
+  const normalized = sql.replace(/\r\n/g, '\n')
+  const lines = normalized.split('\n')
+  if (lines.length <= maxLines) {
+    return { text: sql, totalLines: lines.length, truncated: false }
+  }
+  return {
+    text: lines.slice(0, maxLines).join('\n'),
+    totalLines: lines.length,
+    truncated: true
+  }
+}
+
+interface PreviewCodeLineProps {
+  readonly lineNo: number
+  readonly line: string
+  readonly highlighted: boolean
+  readonly overWidth: boolean
+}
+
+const PreviewCodeLine = memo(function PreviewCodeLine({ lineNo, line, highlighted, overWidth }: PreviewCodeLineProps) {
+  return (
+    <div
+      className={'sql-fmt-code-line' + (highlighted ? ' is-rule-hl' : '') + (overWidth ? ' is-over-width' : '')}
+      data-line={lineNo}
+    >
+      <span className="sql-fmt-code-ln">{lineNo}</span>
+      <span className="sql-fmt-code-text">{line || ' '}</span>
+    </div>
+  )
+})
+
+interface PreviewDiffLineProps {
+  readonly index: number
+  readonly entry: AttributedDiffLine
+  readonly selected: boolean
+  readonly onToggle: (idx: number) => void
+}
+
+const PreviewDiffLine = memo(function PreviewDiffLine({ index, entry, selected, onToggle }: PreviewDiffLineProps) {
+  return (
+    <div
+      role="listitem"
+      className={`sql-fmt-diff-line is-${entry.kind}` + (selected ? ' is-selected' : '')}
+      onClick={() => onToggle(index)}
+    >
+      <span className="sql-fmt-diff-sign">{entry.kind === 'added' ? '+' : entry.kind === 'removed' ? '-' : ' '}</span>
+      <span className="sql-fmt-diff-ln">{entry.newLine ?? entry.oldLine ?? ''}</span>
+      <span className="sql-fmt-diff-text">{entry.text || ' '}</span>
+      {entry.attributedRules.length > 0 && (
+        <span className="sql-fmt-diff-attrs" title="Why did this line change?">
+          {entry.attributedRules.slice(0, 2).map(ruleKey => (
+            <span key={ruleKey} className="sql-fmt-diff-tag">{FORMAT_RULE_UI_BY_KEY[ruleKey].label}</span>
+          ))}
+        </span>
+      )}
+    </div>
+  )
+})
+
 export default function SqlFormattingPreview({
   dialect,
+  activeEditorDialect,
   onDialectChange,
   options,
   enabledClasses,
@@ -60,6 +125,7 @@ export default function SqlFormattingPreview({
   const [reportOpen, setReportOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [backendStatus, setBackendStatus] = useState<string>('')
+  const [retryNonce, setRetryNonce] = useState(0)
   const [resultState, setResultState] = useState<{
     readonly result: FormatSqlResult
     readonly sourceSql: string
@@ -75,18 +141,32 @@ export default function SqlFormattingPreview({
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
   }, [])
 
+  // Lock preview dialect to `activeEditorDialect` whenever source is `'currentEditor'`.
+  const effectiveDialect: SqlFormatDialect = sourceMode === 'currentEditor' && activeEditorDialect
+    ? activeEditorDialect
+    : dialect
+
   // Keep sample aligned when user switches preview dialect while on canned sample.
   useEffect(() => {
     if (sourceMode === 'tsqlSample' && dialect === 'bigquery') setSourceMode('bqSample')
     else if (sourceMode === 'bqSample' && dialect === 'tsql') setSourceMode('tsqlSample')
   }, [dialect, sourceMode])
 
-  const sourceSql = useMemo(() => {
+  useEffect(() => {
+    if (sourceMode === 'currentEditor' && activeEditorDialect && dialect !== activeEditorDialect) {
+      onDialectChange(activeEditorDialect)
+    }
+  }, [sourceMode, activeEditorDialect, dialect, onDialectChange])
+
+  const rawSourceSql = useMemo(() => {
     if (sourceMode === 'tsqlSample') return TSQL_PREVIEW_SAMPLE
     if (sourceMode === 'bqSample') return BIGQUERY_PREVIEW_SAMPLE
     if (sourceMode === 'currentEditor') return currentEditorSql?.trim() ? currentEditorSql : TSQL_PREVIEW_SAMPLE
     return customSql
   }, [sourceMode, currentEditorSql, customSql])
+
+  const cappedSource = useMemo(() => capPreviewSql(rawSourceSql, PREVIEW_MAX_LINES), [rawSourceSql])
+  const sourceSql = cappedSource.text
 
   const effectiveEditorRuler = editorRulerColumn !== undefined && Number.isFinite(editorRulerColumn) && editorRulerColumn >= 40 && editorRulerColumn <= 240
     ? Math.trunc(editorRulerColumn)
@@ -94,15 +174,16 @@ export default function SqlFormattingPreview({
 
   // Synchronous request fingerprint so changing rules/source/dialect invalidates stale results before useEffect runs (H-R3-2).
   const requestKey = useMemo(
-    () => JSON.stringify([sourceSql, dialect, enabledClasses, options, { ...behavior, lintOnlyMode: false }, baseVersion, profileName, effectiveEditorRuler]),
-    [sourceSql, dialect, enabledClasses, options, behavior, baseVersion, profileName, effectiveEditorRuler]
+    () => JSON.stringify([sourceSql, effectiveDialect, enabledClasses, options, { ...behavior, lintOnlyMode: false }, baseVersion, profileName, effectiveEditorRuler, retryNonce]),
+    [sourceSql, effectiveDialect, enabledClasses, options, behavior, baseVersion, profileName, effectiveEditorRuler, retryNonce]
   )
 
-  // Debounced live call to real backend `language.formatSql`.
+  // Debounced live call to real backend `language.formatSql` with clean supersession.
   useEffect(() => {
     const seq = ++seqRef.current
     const formatApi = window.varia?.formatSql
     if (!formatApi) {
+      setLoading(false)
       setBackendStatus('Formatter backend unavailable in this environment.')
       return () => { seqRef.current += 1 }
     }
@@ -110,7 +191,7 @@ export default function SqlFormattingPreview({
     const timer = window.setTimeout(() => {
       void formatApi({
         sql: sourceSql,
-        dialect: dialect === 'bigquery' ? 'bigquery' : 'sqlserver',
+        dialect: effectiveDialect === 'bigquery' ? 'bigquery' : 'sqlserver',
         enabledClasses,
         options,
         behavior: { ...behavior, lintOnlyMode: false },
@@ -125,8 +206,8 @@ export default function SqlFormattingPreview({
           return
         }
         setBackendStatus('')
-        setResultState({ result: response.value, sourceSql, dialect, requestKey })
-        onResultChange?.(response.value, sourceSql)
+        setResultState({ result: response.value, sourceSql, dialect: effectiveDialect, requestKey })
+        onResultChange?.(response.value, rawSourceSql)
       }).catch(() => {
         if (seq !== seqRef.current) return
         setLoading(false)
@@ -137,7 +218,7 @@ export default function SqlFormattingPreview({
       window.clearTimeout(timer)
       seqRef.current += 1
     }
-  }, [sourceSql, dialect, enabledClasses, options, behavior, baseVersion, profileName, effectiveEditorRuler, requestKey, onResultChange])
+  }, [sourceSql, rawSourceSql, effectiveDialect, enabledClasses, options, behavior, baseVersion, profileName, effectiveEditorRuler, requestKey, retryNonce, onResultChange])
 
   // Never serve a stale result from another sourceSql, dialect, or rule set (H-R2-1, H-R3-2).
   const resultMatchesRequest = resultState !== null && resultState.requestKey === requestKey
@@ -147,8 +228,8 @@ export default function SqlFormattingPreview({
   const aborted = matchedResult?.aborted === true
   const badgeCount = formattingReportBadgeCount(report)
 
-  const maxLineWidthMode = resolveDialectValue(options.maxLineWidthMode, dialect)
-  const configuredWidth = resolveDialectValue(options.maxLineWidth, dialect)
+  const maxLineWidthMode = resolveDialectValue(options.maxLineWidthMode, effectiveDialect)
+  const configuredWidth = resolveDialectValue(options.maxLineWidth, effectiveDialect)
   const effectiveWidth = maxLineWidthMode === 'editorRuler' ? effectiveEditorRuler : configuredWidth
   const showRuler = (maxLineWidthMode === 'fixed' || maxLineWidthMode === 'editorRuler') && effectiveWidth >= 40 && effectiveWidth <= 240
   const rulerLabel = maxLineWidthMode === 'editorRuler'
@@ -157,18 +238,33 @@ export default function SqlFormattingPreview({
       ? `Ruler ${effectiveWidth} cols`
       : 'Ruler off'
 
+  const allOutputLines = useMemo(() => effectiveOutput.replace(/\r\n/g, '\n').split('\n'), [effectiveOutput])
+  const outputTruncated = cappedSource.truncated || allOutputLines.length > PREVIEW_MAX_LINES
+  const outputLines = useMemo(
+    () => allOutputLines.length > PREVIEW_MAX_LINES ? allOutputLines.slice(0, PREVIEW_MAX_LINES) : allOutputLines,
+    [allOutputLines]
+  )
+  const visibleOutputText = useMemo(() => outputLines.join('\n'), [outputLines])
+
   const highlightedLines = useMemo(
-    () => previewLinesMatchingRule(effectiveOutput, hoveredRule),
-    [effectiveOutput, hoveredRule]
+    () => previewLinesMatchingRule(visibleOutputText, hoveredRule),
+    [visibleOutputText, hoveredRule]
   )
 
+  const allDiffLines = useMemo(
+    () => viewMode === 'diff' ? buildAttributedDiff(sourceSql, effectiveOutput, options, effectiveDialect, report, enabledClasses) : [],
+    [viewMode, sourceSql, effectiveOutput, options, effectiveDialect, report, enabledClasses]
+  )
+  const diffTruncated = allDiffLines.length > PREVIEW_MAX_LINES
   const diffLines = useMemo(
-    () => viewMode === 'diff' ? buildAttributedDiff(sourceSql, effectiveOutput, options, dialect, report, enabledClasses) : [],
-    [viewMode, sourceSql, effectiveOutput, options, dialect, report, enabledClasses]
+    () => diffTruncated ? allDiffLines.slice(0, PREVIEW_MAX_LINES) : allDiffLines,
+    [allDiffLines, diffTruncated]
   )
 
   const hoveredUi = hoveredRule ? FORMAT_RULE_UI_BY_KEY[hoveredRule] : null
+  const dialectMismatch = Boolean(activeEditorDialect && effectiveDialect !== activeEditorDialect)
   const canApplyToEditor = sourceMode === 'currentEditor'
+    && !dialectMismatch
     && !loading
     && !backendStatus
     && resultMatchesRequest
@@ -191,6 +287,10 @@ export default function SqlFormattingPreview({
     } catch { /* ignore */ }
   }, [canCopy, effectiveOutput])
 
+  const handleToggleDiffLine = useCallback((idx: number) => {
+    setSelectedDiffLine(current => current === idx ? null : idx)
+  }, [])
+
   const syntaxVars = theme ? {
     '--sql-kw': theme.syntax.keyword.foreground,
     '--sql-fn': theme.syntax.predefined.foreground,
@@ -198,8 +298,6 @@ export default function SqlFormattingPreview({
     '--sql-num': theme.syntax.number.foreground,
     '--sql-cm': theme.syntax.comment.foreground
   } as CSSProperties : undefined
-
-  const outputLines = useMemo(() => effectiveOutput.replace(/\r\n/g, '\n').split('\n'), [effectiveOutput])
 
   const reportTone = aborted || (report && (!report.verified || !report.idempotent))
     ? 'error'
@@ -209,7 +307,10 @@ export default function SqlFormattingPreview({
     setSourceMode(mode)
     if (mode === 'tsqlSample') onDialectChange('tsql')
     else if (mode === 'bqSample') onDialectChange('bigquery')
+    else if (mode === 'currentEditor' && activeEditorDialect) onDialectChange(activeEditorDialect)
   }
+
+  const totalLineCount = cappedSource.truncated ? cappedSource.totalLines : allOutputLines.length
 
   return (
     <div className="sql-fmt-preview" data-sql-fmt-preview style={syntaxVars}>
@@ -352,15 +453,17 @@ export default function SqlFormattingPreview({
                   ? 'Apply blocked: verification failed.'
                   : sourceMode !== 'currentEditor'
                     ? 'Switch preview source to Current Editor SQL to apply'
-                    : !currentEditorSql?.trim()
-                      ? 'Active editor has no SQL to apply'
-                      : loading || !resultMatchesRequest
-                        ? 'Waiting for formatted output of current editor SQL…'
-                        : backendStatus
-                          ? 'Apply unavailable while formatter backend is unavailable.'
-                          : 'Apply formatted output to active editor'
+                    : dialectMismatch
+                      ? 'Apply disabled: preview dialect does not match active editor dialect'
+                      : !currentEditorSql?.trim()
+                        ? 'Active editor has no SQL to apply'
+                        : loading || !resultMatchesRequest
+                          ? 'Waiting for formatted output of current editor SQL…'
+                          : backendStatus
+                            ? 'Apply unavailable while formatter backend is unavailable.'
+                            : 'Apply selected formatting profile to active editor'
               }
-              onClick={() => { if (canApplyToEditor) onApplyToEditor(effectiveOutput) }}
+              onClick={() => { if (canApplyToEditor) void onApplyToEditor(effectiveOutput) }}
             >
               Apply
             </button>
@@ -368,17 +471,31 @@ export default function SqlFormattingPreview({
         </div>
       </div>
 
-      {/* Fixed-height status strip for zero-shift backend/abort feedback */}
+      {/* Fixed-height status strip for zero-shift backend/abort/truncation feedback */}
       <div className="sql-fmt-preview-status" data-tone={aborted ? 'error' : backendStatus ? 'warning' : 'neutral'}>
-        <span>
+        <span className="sql-fmt-preview-status-text">
           {aborted
             ? `Verification aborted — source preserved (${matchedResult?.abortReason ?? 'token mismatch'}). Apply and Copy are disabled.`
             : backendStatus
               ? backendStatus
               : loading
                 ? 'Formatting preview…'
-                : `${dialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} · ${rulerLabel} · ${report?.changed ? 'Formatted' : 'Matches source'}`}
+                : `${effectiveDialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} · ${rulerLabel} · ${report?.changed ? 'Formatted' : 'Matches source'}${outputTruncated ? ` · Preview capped at ${PREVIEW_MAX_LINES} of ${totalLineCount.toLocaleString('en-US')} lines` : ''}`}
         </span>
+        {backendStatus && (
+          <button
+            type="button"
+            className="ui-button sql-fmt-retry-btn"
+            data-control-variant="secondary"
+            data-control-size="dense"
+            onClick={() => {
+              setBackendStatus('')
+              setRetryNonce(n => n + 1)
+            }}
+          >
+            Retry
+          </button>
+        )}
       </div>
 
       <div className="sql-fmt-preview-body">
@@ -407,41 +524,38 @@ export default function SqlFormattingPreview({
               )}
               {outputLines.map((line, index) => {
                 const lineNo = index + 1
-                const overWidth = showRuler && line.length > effectiveWidth
-                const highlighted = highlightedLines.has(lineNo)
                 return (
-                  <div
+                  <PreviewCodeLine
                     key={lineNo}
-                    className={'sql-fmt-code-line' + (highlighted ? ' is-rule-hl' : '') + (overWidth ? ' is-over-width' : '')}
-                    data-line={lineNo}
-                  >
-                    <span className="sql-fmt-code-ln">{lineNo}</span>
-                    <span className="sql-fmt-code-text">{line || ' '}</span>
-                  </div>
+                    lineNo={lineNo}
+                    line={line}
+                    highlighted={highlightedLines.has(lineNo)}
+                    overWidth={showRuler && line.length > effectiveWidth}
+                  />
                 )
               })}
+              {outputTruncated && (
+                <div className="sql-fmt-preview-truncated" data-preview-truncated="true">
+                  Showing first {PREVIEW_MAX_LINES} of {totalLineCount.toLocaleString('en-US')} lines in preview. Apply formats the full editor document.
+                </div>
+              )}
             </div>
           ) : (
             <div className="sql-fmt-diff-surface" role="list" aria-label="Formatting diff with rule attribution">
               {diffLines.map((entry, idx) => (
-                <div
+                <PreviewDiffLine
                   key={idx}
-                  role="listitem"
-                  className={`sql-fmt-diff-line is-${entry.kind}` + (selectedDiffLine === idx ? ' is-selected' : '')}
-                  onClick={() => setSelectedDiffLine(current => current === idx ? null : idx)}
-                >
-                  <span className="sql-fmt-diff-sign">{entry.kind === 'added' ? '+' : entry.kind === 'removed' ? '-' : ' '}</span>
-                  <span className="sql-fmt-diff-ln">{entry.newLine ?? entry.oldLine ?? ''}</span>
-                  <span className="sql-fmt-diff-text">{entry.text || ' '}</span>
-                  {entry.attributedRules.length > 0 && (
-                    <span className="sql-fmt-diff-attrs" title="Why did this line change?">
-                      {entry.attributedRules.slice(0, 2).map(ruleKey => (
-                        <span key={ruleKey} className="sql-fmt-diff-tag">{FORMAT_RULE_UI_BY_KEY[ruleKey].label}</span>
-                      ))}
-                    </span>
-                  )}
-                </div>
+                  index={idx}
+                  entry={entry}
+                  selected={selectedDiffLine === idx}
+                  onToggle={handleToggleDiffLine}
+                />
               ))}
+              {(diffTruncated || cappedSource.truncated) && (
+                <div className="sql-fmt-preview-truncated" data-preview-truncated="true">
+                  Diff preview capped at {PREVIEW_MAX_LINES} rows ({totalLineCount.toLocaleString('en-US')} source lines total).
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -469,7 +583,7 @@ export default function SqlFormattingPreview({
           </>
         ) : (
           <div className="sql-fmt-hover-placeholder">
-            Hover any rule on the left to highlight affected lines above and inspect a Before / After mini-snippet.
+            Hover or focus any rule on the left to highlight affected lines above and inspect a Before / After mini-snippet.
           </div>
         )}
       </div>

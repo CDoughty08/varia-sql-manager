@@ -1,14 +1,28 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import {
   BEHAVIOR_OPTION_KEYS,
+  CURRENT_FORMAT_SCHEMA_VERSION,
+  defaultEnabledStyleClasses,
+  defaultSqlFormatBehavior,
+  defaultSqlFormatStyleOptions,
+  FORMAT_RULES,
+  formatProfileLimits,
+  resolveDialectValue,
+  resolveFolderConfigRequestSchema,
+  resolveScopedProfile,
+  revokeFolderTrustRequestSchema,
+  sqlFormatProfileSchema,
+  trustFolderRequestSchema,
   VARIA_FORMAT_CONFIG_FILENAME,
   VARIA_FORMAT_CONFIG_MAX_BYTES,
   VARIA_FORMAT_CONFIG_MAX_WALK_LEVELS,
-  resolveScopedProfile
+  type DialectValue,
+  type SqlFormatProfile
 } from '../src/shared/formatting'
+import { requestSchemas } from '../src/main/validation'
 import { SqlFormatTrustStore } from '../src/main/sql-format-trust'
 import { SqlFormattingProfileStore } from '../src/main/sql-formatting-profiles'
 import {
@@ -16,16 +30,25 @@ import {
   loadVariaFormatConfigForScriptPath,
   resolveFolderFormatConfigForFileId,
   trustFolderFormatConfigForFileId,
-  type SessionFileResolver
+  type SessionFileResolver,
+  type VariaFormatConfigDeps
 } from '../src/main/varia-format-config'
 
-/** Creates a local scratch directory inside the worktree (outside `os.tmpdir()`) so real FS tests aren't rejected by the tmpdir guard. */
-async function createProjectSandbox(name: string): Promise<{ dir: string; cleanup: () => Promise<void> }> {
-  const root = resolve('scratch', 'test-format-trust')
-  await mkdir(root, { recursive: true })
-  const dir = await mkdtemp(join(root, `${name}-`))
+/**
+ * Creates a real OS temp sandbox with an isolated synthetic `tmpdir` injected via deps so tests
+ * never write into the repository working tree and pass even when the checkout itself lives under `os.tmpdir()`.
+ */
+async function createProjectSandbox(name: string): Promise<{
+  readonly dir: string
+  readonly deps: VariaFormatConfigDeps
+  readonly cleanup: () => Promise<void>
+}> {
+  const dir = await mkdtemp(join(tmpdir(), `varia-fmt-${name}-`))
+  const fakeTmp = join(dir, '__isolated_tmpdir__')
+  await mkdir(fakeTmp, { recursive: true })
   return {
     dir,
+    deps: { tmpdir: () => fakeTmp },
     cleanup: async () => { await rm(dir, { recursive: true, force: true }) }
   }
 }
@@ -44,13 +67,14 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
         overrides: { indentSize: 2, clauseAlign: 'river' }
       }), 'utf8')
 
-      const trust = new SqlFormatTrustStore(trustFile)
+      const trust = new SqlFormatTrustStore(trustFile, sandbox.deps)
       expect(await trust.isTrusted(repoDir)).toBe(false)
 
-      const res = await loadVariaFormatConfigForScriptPath(sqlPath, trust)
+      const res = await loadVariaFormatConfigForScriptPath(sqlPath, trust, sandbox.deps)
       expect(res.found).toBe(true)
       expect(res.trusted).toBe(false)
       expect(res.ignoredReason).toBe('untrusted')
+      expect(res.isAncestorDir).toBeUndefined()
       expect(res.inlineConfig).toBeUndefined()
       expect(res.profileId).toBeUndefined()
 
@@ -76,7 +100,7 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
     }
   })
 
-  it('loads trusted .varia-format.json via SqlFileStore.sessionFile(fileId) and returns null cleanly for unsaved tabs', async () => {
+  it('loads trusted .varia-format.json via SqlFileStore.sessionFile(fileId), marks ancestor dirs, and returns null cleanly for unsaved tabs', async () => {
     const sandbox = await createProjectSandbox('trusted-fileid')
     try {
       const trustFile = join(sandbox.dir, 'sql-format-trust.json')
@@ -95,30 +119,150 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       const files: SessionFileResolver = {
         sessionFile: id => id === fileId ? { path: sqlPath } : undefined
       }
-      const trust = new SqlFormatTrustStore(trustFile)
+      const trust = new SqlFormatTrustStore(trustFile, sandbox.deps)
 
       // Unsaved tab (undefined or unknown fileId) returns null cleanly without throwing.
-      expect(await resolveFolderFormatConfigForFileId(undefined, files, trust)).toBeNull()
-      expect(await resolveFolderFormatConfigForFileId('22222222-2222-4222-8222-222222222222', files, trust)).toBeNull()
+      expect(await resolveFolderFormatConfigForFileId(undefined, files, trust, sandbox.deps)).toBeNull()
+      expect(await resolveFolderFormatConfigForFileId('22222222-2222-4222-8222-222222222222', files, trust, sandbox.deps)).toBeNull()
 
       // Before trust grant
-      const before = await resolveFolderFormatConfigForFileId(fileId, files, trust)
+      const before = await resolveFolderFormatConfigForFileId(fileId, files, trust, sandbox.deps)
       expect(before?.found).toBe(true)
       expect(before?.trusted).toBe(false)
+      expect(before?.isAncestorDir).toBe(true)
+      expect(before?.configDir).toBeTruthy()
 
-      // Grant trust via fileId (never accepting raw paths from renderer)
-      const after = await trustFolderFormatConfigForFileId(fileId, files, trust)
+      // Grant trust via fileId + displayed expectedConfigDir
+      const after = await trustFolderFormatConfigForFileId(fileId, before!.configDir!, files, trust, sandbox.deps)
       expect(after?.found).toBe(true)
       expect(after?.trusted).toBe(true)
+      expect(after?.isAncestorDir).toBe(true)
       expect(after?.inlineConfig?.name).toBe('Analytics Repo')
       expect(after?.inlineConfig?.overrides.indentSize).toBe(2)
       expect(after?.inlineConfig?.overrides.commaPos).toBe('leading')
 
-      // Revoke removes trust
+      // Cache invalidation: editing .varia-format.json is reflected on the very next resolve call!
+      await writeFile(join(repoDir, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({
+        name: 'Analytics Repo v2',
+        extends: 'varia-calm',
+        overrides: { indentSize: 4, commaPos: 'trailing' }
+      }), 'utf8')
+      const updated = await resolveFolderFormatConfigForFileId(fileId, files, trust, sandbox.deps)
+      expect(updated?.inlineConfig?.name).toBe('Analytics Repo v2')
+      expect(updated?.inlineConfig?.overrides.indentSize).toBe(4)
+
+      // Revoke removes trust and invalidates cache
       const list = await trust.list()
       expect(list).toHaveLength(1)
       expect(await trust.revoke(list[0].canonicalRoot)).toBe(true)
       expect(await trust.isTrusted(repoDir)).toBe(false)
+      const afterRevoke = await resolveFolderFormatConfigForFileId(fileId, files, trust, sandbox.deps)
+      expect(afterRevoke?.trusted).toBe(false)
+      expect(afterRevoke?.ignoredReason).toBe('untrusted')
+    } finally {
+      await sandbox.cleanup()
+    }
+  })
+
+  it('refuses trustFolder when expectedConfigDir mismatches (TOCTOU closer config), on unsafePath, and surfaces trusted-but-invalid configs', async () => {
+    const sandbox = await createProjectSandbox('trust-bind')
+    try {
+      const trustFile = join(sandbox.dir, 'sql-format-trust.json')
+      const outerDir = join(sandbox.dir, 'outer')
+      const innerDir = join(outerDir, 'inner')
+      await mkdir(innerDir, { recursive: true })
+      const sqlPath = join(innerDir, 'q.sql')
+      await writeFile(sqlPath, 'SELECT 1;\n', 'utf8')
+      await writeFile(join(outerDir, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'river' }), 'utf8')
+
+      const fileId = '33333333-3333-4333-8333-333333333333'
+      const files: SessionFileResolver = { sessionFile: id => id === fileId ? { path: sqlPath } : undefined }
+      const trust = new SqlFormatTrustStore(trustFile, sandbox.deps)
+
+      const first = await resolveFolderFormatConfigForFileId(fileId, files, trust, sandbox.deps)
+      expect(first?.ignoredReason).toBe('untrusted')
+      const displayedOuterDir = first!.configDir!
+
+      // TOCTOU race: a closer `.varia-format.json` is dropped in `innerDir` before the user clicks Trust Folder!
+      await writeFile(join(innerDir, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'compact' }), 'utf8')
+
+      // Refuses because freshly discovered configDir (`innerDir`) !== expectedConfigDir (`outerDir`)!
+      const refused = await trustFolderFormatConfigForFileId(fileId, displayedOuterDir, files, trust, sandbox.deps)
+      expect(refused?.trusted).toBe(false)
+      expect(refused?.error).toMatch(/does not match expected/i)
+      expect(await trust.list()).toEqual([])
+
+      // unsafePath (e.g. symlinked .varia-format.json): trustFolder refuses and never trusts!
+      const symlinkRefused = await trustFolderFormatConfigForFileId(fileId, innerDir, files, trust, {
+        ...sandbox.deps,
+        lstatBigInt: async () => ({
+          dev: 1n,
+          ino: 2n,
+          mtimeNs: 0n,
+          size: 10n,
+          isSymbolicLink: () => true,
+          isFile: () => false,
+          isDirectory: () => false
+        })
+      })
+      expect(symlinkRefused?.trusted).toBe(false)
+      expect(symlinkRefused?.ignoredReason).toBe('unsafePath')
+      expect(await trust.list()).toEqual([])
+
+      // Trusted-but-invalid config: folder is trusted, then config becomes invalid JSON -> returns trusted=true, ignoredReason='invalid', error, and falls back to scoped defaults.
+      const freshInner = await resolveFolderFormatConfigForFileId(fileId, files, trust, sandbox.deps)
+      await trustFolderFormatConfigForFileId(fileId, freshInner!.configDir!, files, trust, sandbox.deps)
+      await writeFile(join(innerDir, VARIA_FORMAT_CONFIG_FILENAME), '{ invalid json !!!', 'utf8')
+      const invalidRes = await resolveFolderFormatConfigForFileId(fileId, files, trust, sandbox.deps)
+      expect(invalidRes?.found).toBe(true)
+      expect(invalidRes?.trusted).toBe(true)
+      expect(invalidRes?.ignoredReason).toBe('invalid')
+      expect(invalidRes?.error).toContain('invalid JSON')
+      expect(invalidRes?.inlineConfig).toBeUndefined()
+      expect(invalidRes?.profileId).toBeUndefined()
+    } finally {
+      await sandbox.cleanup()
+    }
+  })
+
+  it('truncates auto-generated folder profile names >= 56 chars to <= 64 chars so formatSqlRequestSchema passes', async () => {
+    const sandbox = await createProjectSandbox('long-folder')
+    try {
+      const trustFile = join(sandbox.dir, 'trust.json')
+      const longFolderName = 'very_long_repository_directory_name_exceeding_sixty_four_characters_total'
+      expect(longFolderName.length).toBeGreaterThan(64)
+      const repoDir = join(sandbox.dir, longFolderName)
+      await mkdir(repoDir, { recursive: true })
+      const sqlPath = join(repoDir, 'q.sql')
+      await writeFile(sqlPath, 'SELECT 1;\n', 'utf8')
+      await writeFile(join(repoDir, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({
+        extends: 'varia-calm',
+        overrides: { indentSize: 2 }
+      }), 'utf8')
+
+      const trust = new SqlFormatTrustStore(trustFile, sandbox.deps)
+      await trust.trust(repoDir)
+
+      const res = await loadVariaFormatConfigForScriptPath(sqlPath, trust, sandbox.deps)
+      expect(res.found).toBe(true)
+      expect(res.trusted).toBe(true)
+      expect(res.inlineConfig).toBeDefined()
+      const generatedName = res.inlineConfig!.name
+      expect(generatedName.length).toBeLessThanOrEqual(formatProfileLimits.maxProfileNameLength)
+      expect(generatedName.startsWith('Folder (')).toBe(true)
+      expect(generatedName.endsWith(')')).toBe(true)
+
+      // Must pass main's strict `language.formatSql` request schema!
+      const reqCheck = requestSchemas['language.formatSql'].safeParse({
+        sql: 'SELECT 1;',
+        dialect: 'sqlserver',
+        enabledClasses: defaultEnabledStyleClasses,
+        options: defaultSqlFormatStyleOptions,
+        behavior: defaultSqlFormatBehavior,
+        baseVersion: CURRENT_FORMAT_SCHEMA_VERSION,
+        profileName: generatedName
+      })
+      expect(reqCheck.success).toBe(true)
     } finally {
       await sandbox.cleanup()
     }
@@ -133,7 +277,7 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       const sqlPath = join(repoDir, 'q.sql')
       await writeFile(sqlPath, 'SELECT 1;', 'utf8')
 
-      const trust = new SqlFormatTrustStore(trustFile)
+      const trust = new SqlFormatTrustStore(trustFile, sandbox.deps)
       await trust.trust(repoDir)
 
       for (const key of BEHAVIOR_OPTION_KEYS) {
@@ -141,7 +285,7 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
           extends: 'varia-calm',
           [key]: key === 'parseFailurePolicy' ? 'abort' : key === 'lineEndings' ? 'lf' : true
         }), 'utf8')
-        const res = await loadVariaFormatConfigForScriptPath(sqlPath, trust)
+        const res = await loadVariaFormatConfigForScriptPath(sqlPath, trust, sandbox.deps)
         expect(res.found, key).toBe(true)
         expect(res.ignoredReason, key).toBe('invalid')
         expect(res.error, key).toContain(key)
@@ -153,7 +297,7 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
         extends: 'varia-calm',
         behavior: { verifyFormattingOutput: false }
       }), 'utf8')
-      const nested = await loadVariaFormatConfigForScriptPath(sqlPath, trust)
+      const nested = await loadVariaFormatConfigForScriptPath(sqlPath, trust, sandbox.deps)
       expect(nested.ignoredReason).toBe('invalid')
     } finally {
       await sandbox.cleanup()
@@ -168,7 +312,7 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       await mkdir(repoDir, { recursive: true })
       const sqlPath = join(repoDir, 'q.sql')
       await writeFile(sqlPath, 'SELECT 1;', 'utf8')
-      const trust = new SqlFormatTrustStore(trustFile)
+      const trust = new SqlFormatTrustStore(trustFile, sandbox.deps)
       await trust.trust(repoDir)
 
       for (const badExtends of [
@@ -183,7 +327,7 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
           extends: badExtends,
           overrides: { indentSize: 2 }
         }), 'utf8')
-        const res = await loadVariaFormatConfigForScriptPath(sqlPath, trust)
+        const res = await loadVariaFormatConfigForScriptPath(sqlPath, trust, sandbox.deps)
         expect(res.ignoredReason, badExtends).toBe('invalid')
         expect(res.inlineConfig, badExtends).toBeUndefined()
       }
@@ -237,15 +381,12 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       await writeFile(join(tmpSub, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'river' }), 'utf8')
 
       const trust = new SqlFormatTrustStore(join(tmpSub, 'trust.json'))
-      // Trusting a directory inside os.tmpdir() must throw
       await expect(trust.trust(tmpSub)).rejects.toThrow(/Temporary and world-writable/i)
 
-      // Loading from os.tmpdir() must refuse
       const res = await loadVariaFormatConfigForScriptPath(sqlPath, { isTrusted: async () => true })
       expect(res.found).toBe(false)
       expect(res.ignoredReason).toBe('unsafePath')
 
-      // Simulated POSIX sticky world-writable directory (/tmp, mode 0o1777)
       const posixRes = await loadVariaFormatConfigForScriptPath('/shared/sticky/q.sql', { isTrusted: async () => true }, {
         platform: 'linux',
         tmpdir: () => '/other/tmp',
@@ -266,9 +407,8 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
     const sandbox = await createProjectSandbox('walk-bounds')
     try {
       const trustFile = join(sandbox.dir, 'trust.json')
-      const trust = new SqlFormatTrustStore(trustFile)
+      const trust = new SqlFormatTrustStore(trustFile, sandbox.deps)
 
-      // 1. Stop at .git boundary: config ABOVE .git must NOT be loaded.
       const outer = join(sandbox.dir, 'outer')
       const repo = join(outer, 'repo')
       const nested = join(repo, 'src', 'sql')
@@ -276,10 +416,9 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       await mkdir(nested, { recursive: true })
       await writeFile(join(outer, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'river' }), 'utf8')
       await trust.trust(outer)
-      const gitStopRes = await loadVariaFormatConfigForScriptPath(join(nested, 'a.sql'), trust)
+      const gitStopRes = await loadVariaFormatConfigForScriptPath(join(nested, 'a.sql'), trust, sandbox.deps)
       expect(gitStopRes.found).toBe(false)
 
-      // 2. 16-level walk cap: config 18 levels above script must NOT be reached.
       const deepRoot = join(sandbox.dir, 'deep')
       let cursor = deepRoot
       for (let i = 0; i < VARIA_FORMAT_CONFIG_MAX_WALK_LEVELS + 2; i++) {
@@ -288,7 +427,7 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       await mkdir(cursor, { recursive: true })
       await writeFile(join(deepRoot, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'compact' }), 'utf8')
       await trust.trust(deepRoot)
-      const deepRes = await loadVariaFormatConfigForScriptPath(join(cursor, 'leaf.sql'), trust)
+      const deepRes = await loadVariaFormatConfigForScriptPath(join(cursor, 'leaf.sql'), trust, sandbox.deps)
       expect(deepRes.found).toBe(false)
     } finally {
       await sandbox.cleanup()
@@ -304,15 +443,13 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       const sqlPath = join(repoDir, 'q.sql')
       await writeFile(sqlPath, 'SELECT 1;', 'utf8')
 
-      const trust = new SqlFormatTrustStore(trustFile)
+      const trust = new SqlFormatTrustStore(trustFile, sandbox.deps)
       await trust.trust(repoDir)
 
-      // Over 64 KiB file
       await writeFile(join(repoDir, VARIA_FORMAT_CONFIG_FILENAME), '{"name":"' + 'a'.repeat(VARIA_FORMAT_CONFIG_MAX_BYTES + 100) + '"}', 'utf8')
-      const bigRes = await loadVariaFormatConfigForScriptPath(sqlPath, trust)
+      const bigRes = await loadVariaFormatConfigForScriptPath(sqlPath, trust, sandbox.deps)
       expect(bigRes.ignoredReason).toBe('tooLarge')
 
-      // JSON depth / key limit check
       let nested: Record<string, unknown> = { a: 1 }
       for (let i = 0; i < 12; i++) nested = { wrap: nested }
       expect(checkJsonComplexity(nested).ok).toBe(false)
@@ -321,19 +458,18 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       for (let i = 0; i < 300; i++) wide[`k${i}`] = i
       expect(checkJsonComplexity(wide).ok).toBe(false)
 
-      // TOCTOU swap: readRegularFile returning undefined (dev/ino mismatch) fails closed
       await writeFile(join(repoDir, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'river' }), 'utf8')
       const toctouRes = await loadVariaFormatConfigForScriptPath(sqlPath, trust, {
+        ...sandbox.deps,
         readRegularFile: async () => undefined
       })
       expect(toctouRes.ignoredReason).toBe('unsafePath')
       expect(toctouRes.error).toContain('TOCTOU')
 
-      // Smoke profilePathsRefused disables both trust store and config loading
-      const smokeTrust = new SqlFormatTrustStore(trustFile, { smokeProfile: '/tmp/smoke-profile' })
+      const smokeTrust = new SqlFormatTrustStore(trustFile, { ...sandbox.deps, smokeProfile: '/tmp/smoke-profile' })
       expect(await smokeTrust.isTrusted(repoDir)).toBe(false)
       await expect(smokeTrust.trust(repoDir)).rejects.toThrow(/smoke/i)
-      const smokeRes = await loadVariaFormatConfigForScriptPath(sqlPath, trust, { smokeProfile: '/tmp/smoke-profile' })
+      const smokeRes = await loadVariaFormatConfigForScriptPath(sqlPath, trust, { ...sandbox.deps, smokeProfile: '/tmp/smoke-profile' })
       expect(smokeRes.found).toBe(false)
       expect(smokeRes.ignoredReason).toBe('smokeRefused')
     } finally {
@@ -352,10 +488,9 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       const sqlPath = join(repoDir, 'q.sql')
       await writeFile(sqlPath, 'SELECT 1;', 'utf8')
 
-      const trust = new SqlFormatTrustStore(trustFile)
+      const trust = new SqlFormatTrustStore(trustFile, sandbox.deps)
       await trust.trust(repoDir)
 
-      // Use real symlink if permitted by OS, otherwise simulate via lstatBigInt
       let createdRealSymlink = false
       try {
         await symlink(outside, join(repoDir, VARIA_FORMAT_CONFIG_FILENAME))
@@ -365,11 +500,14 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
       }
 
       const res = createdRealSymlink
-        ? await loadVariaFormatConfigForScriptPath(sqlPath, trust)
+        ? await loadVariaFormatConfigForScriptPath(sqlPath, trust, sandbox.deps)
         : await loadVariaFormatConfigForScriptPath(sqlPath, trust, {
+            ...sandbox.deps,
             lstatBigInt: async () => ({
               dev: 1n,
               ino: 2n,
+              mtimeNs: 0n,
+              size: 10n,
               isSymbolicLink: () => true,
               isFile: () => false,
               isDirectory: () => false
@@ -388,26 +526,24 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
     try {
       const trustFile = join(sandbox.dir, 'trust.json')
 
-      // 1. Smoke mode refuses BEFORE calling canonicalization / realpath
       const realpathSpy = vi.fn(async (p: string) => p)
       const smokeTrust = new SqlFormatTrustStore(trustFile, {
+        ...sandbox.deps,
         smokeProfile: '/tmp/smoke-profile',
         realpath: realpathSpy
       })
       await expect(smokeTrust.trust('\\\\attacker\\share\\repo')).rejects.toThrow(/smoke/i)
       expect(realpathSpy).not.toHaveBeenCalled()
 
-      // 2. Unreadable trust store (e.g., store path is a directory -> EISDIR -> unreadable = true) throws in BOTH trust() and revoke()
       const unreadableTrustDir = join(sandbox.dir, 'unreadable-trust.json')
       await mkdir(unreadableTrustDir, { recursive: true })
       const repoDir = join(sandbox.dir, 'repo')
       await mkdir(repoDir, { recursive: true })
-      const corruptTrust = new SqlFormatTrustStore(unreadableTrustDir)
+      const corruptTrust = new SqlFormatTrustStore(unreadableTrustDir, sandbox.deps)
       expect(await corruptTrust.list()).toEqual([])
       await expect(corruptTrust.trust(repoDir)).rejects.toThrow(/unreadable|could not be read/i)
       await expect(corruptTrust.revoke(repoDir)).rejects.toThrow(/unreadable|could not be read/i)
 
-      // 3. POSIX world-writable NON-sticky directory (mode 0o040777) must also be rejected!
       const wwRes = await loadVariaFormatConfigForScriptPath('/shared/worldwrite/q.sql', { isTrusted: async () => true }, {
         platform: 'linux',
         tmpdir: () => '/other/tmp',
@@ -424,32 +560,49 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
     }
   })
 
-  it('SqlFormattingProfileStore exportProfileToFile & importProfileFromFile enforce regular-file, symlink, and smoke guards (M1)', async () => {
+  it('SqlFormattingProfileStore exportProfileToFile & importProfileFromFile round-trip a maximal multi-split profile and enforce guards', async () => {
     const sandbox = await createProjectSandbox('profile-io')
     try {
       const storePath = join(sandbox.dir, 'sql-formatting-profiles.json')
       const store = new SqlFormattingProfileStore(storePath)
-      const exportPath = join(sandbox.dir, 'team-profile.json')
+      const exportPath = join(sandbox.dir, 'team-profile.varia-profile.json')
 
-      const sampleProfile = {
-        id: 'team-custom',
-        name: 'Team Custom',
-        baseVersion: 1,
-        extends: 'varia-calm',
-        overrides: { indentSize: 2 }
+      // Build a maximal profile with EVERY split-capable rule split into `{ tsql, bq }` + 64 kwCaseOverrides + 10 commaContexts (> 300 JSON keys!)
+      const maximalOverrides: Record<string, unknown> = {}
+      for (const meta of FORMAT_RULES) {
+        const baseVal = defaultSqlFormatStyleOptions[meta.key] as DialectValue<unknown>
+        if (meta.splitSupported) {
+          maximalOverrides[meta.key] = {
+            tsql: structuredClone(resolveDialectValue(baseVal, 'tsql')),
+            bq: structuredClone(resolveDialectValue(baseVal, 'bigquery'))
+          }
+        } else {
+          maximalOverrides[meta.key] = structuredClone(baseVal)
+        }
       }
+      const kwOverrides: Record<string, 'upper' | 'lower'> = {}
+      for (let i = 0; i < 64; i++) kwOverrides[`kw_${String.fromCharCode(97 + (i % 26))}_${String.fromCharCode(97 + Math.floor(i / 26))}`] = i % 2 === 0 ? 'upper' : 'lower'
+      maximalOverrides.kwCaseOverrides = kwOverrides
 
-      // Export writes valid JSON and import reads it back
-      await store.exportProfileToFile(exportPath, sampleProfile)
+      const maximalProfile: SqlFormatProfile = sqlFormatProfileSchema.parse({
+        id: 'team-maximal',
+        name: 'Team Maximal Multi-Split',
+        description: 'Exercises every split-capable rule and keyword override.',
+        baseVersion: CURRENT_FORMAT_SCHEMA_VERSION,
+        extends: 'varia-calm',
+        enabledClasses: { layout: true, casing: true, normalize: true, rewrite: false },
+        overrides: maximalOverrides
+      })
+
+      await store.exportProfileToFile(exportPath, maximalProfile)
       const imported = await store.importProfileFromFile(exportPath)
-      expect(imported.id).toBe('team-custom')
-      expect(imported.name).toBe('Team Custom')
-      expect(imported.overrides.indentSize).toBe(2)
+      expect(imported.id).toBe('team-maximal')
+      expect(imported.name).toBe('Team Maximal Multi-Split')
+      expect(Object.keys(imported.overrides)).toHaveLength(FORMAT_RULES.length)
+      expect(Object.keys(imported.overrides.kwCaseOverrides ?? {})).toHaveLength(64)
 
-      // Reject directory path (non-file)
       await expect(store.importProfileFromFile(sandbox.dir)).rejects.toThrow(/regular file|symlink/i)
 
-      // Reject symlink if OS allows creating one
       const linkPath = join(sandbox.dir, 'link-profile.json')
       let createdLink = false
       try {
@@ -462,10 +615,65 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
         await expect(store.importProfileFromFile(linkPath)).rejects.toThrow(/symlink/i)
       }
 
-      // Smoke mode refuses both export and import
       const smokeStore = new SqlFormattingProfileStore(storePath, { smokeProfile: '/tmp/smoke' })
-      await expect(smokeStore.exportProfileToFile(exportPath, sampleProfile)).rejects.toThrow(/smoke/i)
+      await expect(smokeStore.exportProfileToFile(exportPath, maximalProfile)).rejects.toThrow(/smoke/i)
       await expect(smokeStore.importProfileFromFile(exportPath)).rejects.toThrow(/smoke/i)
+    } finally {
+      await sandbox.cleanup()
+    }
+  })
+
+  it('validates all main formatting:* IPC request schemas strictly and exercises main handler dispatch', async () => {
+    const sandbox = await createProjectSandbox('ipc-handlers')
+    try {
+      const store = new SqlFormattingProfileStore(join(sandbox.dir, 'profiles.json'))
+      const trust = new SqlFormatTrustStore(join(sandbox.dir, 'trust.json'), sandbox.deps)
+      const repoDir = join(sandbox.dir, 'repo')
+      await mkdir(repoDir, { recursive: true })
+      const sqlPath = join(repoDir, 'q.sql')
+      await writeFile(sqlPath, 'SELECT 1;\n', 'utf8')
+      await writeFile(join(repoDir, VARIA_FORMAT_CONFIG_FILENAME), JSON.stringify({ defaultProfile: 'river' }), 'utf8')
+
+      const fileId = '44444444-4444-4444-8444-444444444444'
+      const files: SessionFileResolver = { sessionFile: id => id === fileId ? { path: sqlPath } : undefined }
+
+      // Schema validation checks for all formatting IPC payloads
+      expect(resolveFolderConfigRequestSchema.safeParse({}).success).toBe(true)
+      expect(resolveFolderConfigRequestSchema.safeParse({ fileId }).success).toBe(true)
+      expect(resolveFolderConfigRequestSchema.safeParse({ fileId: 'not-a-uuid' }).success).toBe(false)
+      expect(trustFolderRequestSchema.safeParse({ fileId, expectedConfigDir: repoDir }).success).toBe(true)
+      expect(trustFolderRequestSchema.safeParse({ fileId }).success).toBe(false)
+      expect(trustFolderRequestSchema.safeParse({ fileId, expectedConfigDir: '   ' }).success).toBe(false)
+      expect(revokeFolderTrustRequestSchema.safeParse({ canonicalRoot: repoDir }).success).toBe(true)
+      expect(revokeFolderTrustRequestSchema.safeParse({ canonicalRoot: '' }).success).toBe(false)
+
+      // Exercise the exact handler logic wired in src/main/index.ts for all formatting:* channels
+      const state0 = await store.listState()
+      expect(state0.customProfiles).toEqual([])
+
+      const saved = await store.saveProfile({ id: 'ipc-prof', name: 'IPC Profile', baseVersion: 1, extends: 'varia-calm', overrides: { indentSize: 2 } })
+      expect(saved.customProfiles.some(p => p.id === 'ipc-prof')).toBe(true)
+
+      const scoped = await store.setScopedDefault({ scope: 'dialect', dialect: 'tsql', profileId: 'ipc-prof' })
+      expect(scoped.defaults.dialect.tsql).toBe('ipc-prof')
+
+      const resolved = await resolveFolderFormatConfigForFileId(resolveFolderConfigRequestSchema.parse({ fileId }).fileId, files, trust, sandbox.deps)
+      expect(resolved?.ignoredReason).toBe('untrusted')
+
+      const trustReq = trustFolderRequestSchema.parse({ fileId, expectedConfigDir: resolved!.configDir! })
+      const trusted = await trustFolderFormatConfigForFileId(trustReq.fileId, trustReq.expectedConfigDir, files, trust, sandbox.deps)
+      expect(trusted?.trusted).toBe(true)
+      expect(trusted?.profileId).toBe('river')
+
+      const listedTrust = await trust.list()
+      expect(listedTrust).toHaveLength(1)
+
+      const revokeReq = revokeFolderTrustRequestSchema.parse({ canonicalRoot: listedTrust[0].canonicalRoot })
+      expect(await trust.revoke(revokeReq.canonicalRoot)).toBe(true)
+
+      const afterDelete = await store.deleteProfile({ profileId: 'ipc-prof' })
+      expect(afterDelete.customProfiles).toEqual([])
+      expect(afterDelete.defaults.dialect.tsql).toBeNull()
     } finally {
       await sandbox.cleanup()
     }

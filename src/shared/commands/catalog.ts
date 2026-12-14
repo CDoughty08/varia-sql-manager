@@ -1055,19 +1055,19 @@ export const commandCatalog = {
   // catalogued colliding actions remain runnable from F1 and remappable in Options › Shortcuts.
   'edit.moveLinesUp': {
     title: 'Move Line Up', category: 'Edit', keywords: ['line', 'move', 'swap', 'reorder', 'up'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
-    keybindings: [{ key: 'alt+up', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 1 }]
+    keybindings: [{ key: 'alt+up', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 1, mnemonic: 'o' }]
   },
   'edit.moveLinesDown': {
     title: 'Move Line Down', category: 'Edit', keywords: ['line', 'move', 'swap', 'reorder', 'down'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
-    keybindings: [{ key: 'alt+down', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 2 }]
+    keybindings: [{ key: 'alt+down', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 2, mnemonic: 'v' }]
   },
   'edit.copyLinesUp': {
     title: 'Copy Line Up', category: 'Edit', keywords: ['line', 'copy', 'duplicate', 'up'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
-    keybindings: [{ win: 'shift+alt+up', linux: 'ctrl+shift+alt+up', mac: 'shift+alt+up', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 3 }]
+    keybindings: [{ win: 'shift+alt+up', linux: 'ctrl+shift+alt+up', mac: 'shift+alt+up', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 3, mnemonic: 'c' }]
   },
   'edit.copyLinesDown': {
     title: 'Copy Line Down', category: 'Edit', keywords: ['line', 'copy', 'duplicate', 'down'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
-    keybindings: [{ win: 'shift+alt+down', linux: 'ctrl+shift+alt+down', mac: 'shift+alt+down', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 4 }]
+    keybindings: [{ win: 'shift+alt+down', linux: 'ctrl+shift+alt+down', mac: 'shift+alt+down', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 4, mnemonic: 'p' }]
   },
   'edit.deleteLines': {
     title: 'Delete Line', category: 'Edit', keywords: ['line', 'delete', 'remove', 'kill'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
@@ -1100,7 +1100,7 @@ export const commandCatalog = {
   },
   'edit.addSelectionToNextMatch': {
     title: 'Add Selection To Next Find Match', category: 'Edit', keywords: ['selection', 'match', 'occurrence', 'multicursor', 'replace', 'next', 'find'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
-    keybindings: [{ key: 'mod+d', native: true }], menus: [{ menu: 'edit.advanced', group: '7_selection', order: 1 }]
+    keybindings: [{ key: 'mod+d', native: true }], menus: [{ menu: 'edit.advanced', group: '7_selection', order: 1, mnemonic: 'a' }]
   },
   'edit.moveSelectionToNextMatch': {
     title: 'Move Last Selection To Next Find Match', category: 'Edit', keywords: ['selection', 'match', 'skip', 'multicursor', 'next'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
@@ -1247,13 +1247,13 @@ export const commandCatalog = {
     title: 'Format Document', category: 'Edit', icon: 'list-flat', keywords: ['format', 'beautify', 'pretty', 'indent', 'sql', 'profile'],
     precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst, providers: both,
     keybindings: [{ win: 'alt+shift+f', linux: 'alt+shift+f', mac: 'ctrl+shift+f', when: 'editorTextFocus' }],
-    menus: [{ menu: 'edit.advanced', group: '5_sql', order: 4 }, { menu: 'editor.context', group: '3_format', order: 4 }]
+    menus: [{ menu: 'edit.advanced', group: '5_sql', order: 4, mnemonic: 'r' }, { menu: 'editor.context', group: '3_format', order: 4 }]
   },
   'edit.formatSelection': {
     title: 'Format Selection', category: 'Edit', keywords: ['format', 'selection', 'range', 'sql'],
     precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst, providers: both,
     keybindings: [{ key: 'mod+k mod+f', native: true, bridge: true }],
-    menus: [{ menu: 'edit.advanced', group: '5_sql', order: 5 }]
+    menus: [{ menu: 'edit.advanced', group: '5_sql', order: 5, mnemonic: 's' }]
   },
   'edit.formatStatementAtCaret': {
     title: 'Format Statement at Caret', category: 'Edit', keywords: ['format', 'statement', 'caret', 'current', 'sql'],
