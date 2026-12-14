@@ -713,6 +713,8 @@ export const ssisLimits = {
   executionDataFlows: 1_000,
   /** Maximum active SSIS executions watched by the status bar at once per connection. */
   watchedExecutions: 3,
+  /** Maximum pending and unconfirmed package start receipts per window. */
+  pendingStarts: 10_000,
   /** Maximum package status rows returned by the Object Explorer live status probe. */
   explorerPackages: 2_000,
   /** Maximum variables copied in a single Clone Environment request. */

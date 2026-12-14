@@ -577,7 +577,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const ssisExplorer = new SsisExplorerStatusService({ connections, live, settings, events, visibility: { get: () => panes.getSnapshot().explorer, subscribe: panes.subscribe } })
   const ssisWatched = new SsisWatchedService({ api, live, connections })
   const ssisExecute = new SsisExecutePackageService({
-    api, documents, files, connections, targetIdOf, targets,
+    dismissNotice: key => notifications.dismissByKey(key),
+    api, documents, files, connections, targetIdOf, targets, workspace,
     notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
     onOpenMonitor: (connectionId, executionId) => { workspace.switchTo('sql'); operations.openExecution(connectionId, executionId) }

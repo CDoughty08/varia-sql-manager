@@ -8,7 +8,7 @@ import {
 } from '../../../shared/ssis/execute-script.ts'
 import { ssisPresetLimits } from '../../../shared/ssis/presets.ts'
 import type { SsisPackageExecuteModel, SsisParameter } from '../../../shared/ssis/schema.ts'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { Chip } from '../kit/Chip'
 import type { FrameState } from '../kit/document-frame'
@@ -347,9 +347,10 @@ function AdvancedTab({ state, model, service }: {
  */
 export default function SsisExecutePackage({ documentId }: { readonly documentId: string }) {
   const { ssisExecute: service, operations, commands, ssisWatched } = useWorkbench()
-  const { runs } = useServiceSnapshot(ssisWatched)
   const { documents } = useServiceSnapshot(service)
   const state = documents[documentId]
+  const running = useServiceSelector(ssisWatched, snapshot => state && snapshot.runs.find(run =>
+    run.phase === 'running' && run.connectionId === state.connectionId && samePackage(run, state))?.executionId)
   const model = state?.model
   const partitioned = useMemo(
     () => model ? partitionExecuteParameters(model.projectParameters, model.packageParameters) : { parameters: [], connectionManagers: [] },
@@ -481,14 +482,14 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     </DocumentFrame>
   }
 
-  const running = runs.find(run => run.phase === 'running' && run.connectionId === state.connectionId && samePackage(run, state))
   const verbs: Verb[] = [
     { command: 'ssis.runExecutePackage', args: { tabId: documentId }, label: running ? 'Start another execution' : 'Execute', emphasis: 'primary' },
     { command: 'ssis.refreshExecutePackage', args: { tabId: documentId }, label: 'Refresh' }
   ]
 
-  const headerState = state.executeError ? <span ref={status} role="alert" tabIndex={-1} data-launch-status="true">
-    <StatusPill tone="critical" label="Start failed" title={state.executeError.message} /></span>
+  const cancelled = state.executeError?.cancelledByUser
+  const headerState = state.executeError ? <span ref={status} role={cancelled ? 'status' : 'alert'} tabIndex={-1} data-launch-status="true">
+    <StatusPill tone={cancelled ? 'neutral' : 'critical'} label={cancelled ? 'Start cancelled' : 'Start failed'} title={state.executeError.message} /></span>
     : state.loading ? <StatusPill tone="running" label={model ? 'Refreshing' : 'Loading'} />
     : state.gone ? <StatusPill tone="critical" label={state.error?.code === 'CATALOG_MISSING' ? 'Catalog missing' : 'Not found'} title={state.error?.message} />
     : state.disconnected ? <StatusPill tone="warning" label="Disconnected" />
@@ -688,7 +689,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
   return <DocumentFrame id={`ssis-execute-${documentId}`} title={displayText(state.package)} subtitle="Execute Package"
     tools={service.hasOtherStart(state)
       ? <button type="button" className="ssis-tool" onClick={() => service.open(state)}>Review previous start</button>
-      : running && <button type="button" className="ssis-tool" onClick={() => openRun(running.executionId)}>Running #{running.executionId}</button>}
+      : running && <button type="button" className="ssis-tool" onClick={() => openRun(running)}>Running #{running}</button>}
     crumbs={crumbs} state={headerState} verbs={verbs} facts={facts} banner={banner} body={body}
     frame={frame} onFrame={onFrame} attributes={{ 'data-ssis-execute': documentId }}
     script={{

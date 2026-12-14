@@ -488,6 +488,23 @@ try {
   await expect(documentTab(page, 'Operations - server-a')).toHaveCount(0)
   console.log('Package start passed. Held Enter sent one request and the form closed without navigating.')
 
+  step = 'package launch dispatch boundary'
+  const origin = (await calls('ssis.execute')).at(-1).connectionId
+  // Use the real preload and main handler. A valid oversized request is rejected before the wire.
+  const dispatch = oversized => page.evaluate(({ connectionId, oversized }) => {
+    const value = '密'.repeat(4000)
+    return window.varia.executeSsis({ connectionId, requestId: crypto.randomUUID(), action: {
+      verb: 'executePackage', folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', use32bit: false,
+      parameters: oversized ? Array.from({ length: 256 }, (_, i) => ({ objectType: 30, dataType: 'String', name: 'Parameter' + i, value, sensitive: true })) : [],
+      propertyOverrides: oversized ? Array.from({ length: 128 }, (_, i) => ({ path: 'Property' + i, value, sensitive: true })) : []
+    } })
+  }, { connectionId: origin, oversized })
+  expect(await dispatch(true)).toMatchObject({ ok: true, value: { startDisposition: 'notStarted', steps: [], error: { code: 'INVALID_PARAMS' } } })
+  expect((await calls('ssis.execute')).length).toBe(writes + 1)
+  await writeFile(resolve(control, 'ssis-after-dispatch-loss'), '')
+  expect(await dispatch(false)).toMatchObject({ ok: false, code: 'CONNECTION_LOST' })
+  expect((await calls('ssis.execute')).length).toBe(writes + 2)
+
   step = 'no catalog'
   // A short window: what the document says must be in view, not scrolled away by the grid taking focus.
   await size(1024, 700)

@@ -7,7 +7,7 @@ import type { ExecutePackageTarget, SsisExecuteError } from './SsisExecutePackag
 export type LaunchOutcome =
   | { readonly kind: 'started'; readonly executionId: number }
   | { readonly kind: 'notStarted'; readonly error: SsisExecuteError }
-  | { readonly kind: 'unknown'; readonly executionId?: number; readonly error: SsisExecuteError }
+  | { readonly kind: 'unknown'; readonly executionId?: number; readonly error: SsisExecuteError; readonly settled?: true }
 
 export const samePackage = (a: Pick<ExecutePackageTarget, 'folder' | 'project' | 'package'>, b: typeof a) =>
   a.folder === b.folder && a.project === b.project && a.package === b.package
@@ -23,11 +23,11 @@ export function launchOutcome(reply: ApiResult<SsisExecuteResult>): LaunchOutcom
   const failure = result?.error
   const validError = failure && ssisErrorCodes.includes(failure.code) && typeof failure.message === 'string'
     && failure.message.trim() && typeof failure.retryable === 'boolean'
-  if (valid && result.startDisposition === 'started' && failure === undefined && executionId !== undefined
+  if (valid && result.startSettled === undefined && result.startDisposition === 'started' && failure === undefined && executionId !== undefined
     && steps.length > 0 && steps.every(step => step.status === 'done')) return { kind: 'started', executionId }
   // RunStepsAsync stops on its first failure. Any work after a refusal is contradictory evidence.
   const refused = valid && steps.findIndex(step => step.status !== 'done')
-  if (valid && result.startDisposition === 'notStarted' && validError && (id === undefined || executionId !== undefined)
+  if (valid && result.startSettled === undefined && result.startDisposition === 'notStarted' && validError && (id === undefined || executionId !== undefined)
     && (!steps.length || (typeof refused === 'number' && refused >= 0
       && (steps[refused].status === 'failed' || steps[refused].status === 'cancelled')
       && steps.slice(refused + 1).every(step => step.status === 'skipped')))) {
@@ -35,7 +35,12 @@ export function launchOutcome(reply: ApiResult<SsisExecuteResult>): LaunchOutcom
   }
   const error = validError && result?.startDisposition === 'unknown' ? failure
     : { code: 'BACKEND_ERROR', message: 'The server did not confirm the outcome of the start request.', retryable: false }
-  return { kind: 'unknown', executionId, error }
+  // A lost or malformed reply is not proof that SQL Server has stopped processing the start.
+  const settled = valid && validError && result.startDisposition === 'unknown' && result.startSettled === true
+    && failure.retryable === false && failure.code !== 'CONNECTION_LOST' && failure.code !== 'TIMEOUT'
+    && executionId !== undefined && typeof refused === 'number' && refused === steps.length - 1
+    && refused > 0 && (steps[refused].status === 'failed' || steps[refused].status === 'cancelled')
+  return { kind: 'unknown', executionId, error, ...settled ? { settled: true } : {} }
 }
 
 export function verifiedStart(target: ExecutePackageTarget, executionId: number, record?: SsisExecutionOverview): boolean {

@@ -786,6 +786,8 @@ export interface SsisExecuteResult {
   readonly elapsedMs: number
   /** Only for executePackage. Missing or inconsistent evidence leaves the launch unconfirmed. */
   readonly startDisposition?: 'notStarted' | 'started' | 'unknown'
+  /** A returned start command on an intact connection. Only a subsequent committed Created read can clear this uncertainty. */
+  readonly startSettled?: boolean
   /** Created execution id for `executePackage`. */
   readonly executionId?: number
   readonly error?: SsisError

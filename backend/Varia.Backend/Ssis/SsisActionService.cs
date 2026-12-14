@@ -445,6 +445,8 @@ internal sealed class SsisActionService : IDisposable
         public long? ExecutionId => Volatile.Read(ref created) is > 0 and var id ? id : null;
         public bool Dispatched { get; private set; }
         public bool Acknowledged { get; private set; }
+        public bool Settled { get; private set; }
+        public (int Number, string Code)? Refusal { get; private set; }
 
         public void Created(long id)
         {
@@ -452,12 +454,36 @@ internal sealed class SsisActionService : IDisposable
             Volatile.Write(ref created, id);
         }
 
-        public async Task StartAsync(Func<Task<int?>> send, CancellationToken token)
+        public async Task StartAsync(Func<Task<int?>> send, CancellationToken token, Func<ConnectionState>? state = null)
         {
             if (ExecutionId is null || Dispatched) throw new InvalidOperationException("Invalid execution start.");
             token.ThrowIfCancellationRequested();
             Dispatched = true;
-            if (await send() != 0) throw new InvalidOperationException("Start did not return success.");
+            int? result;
+            try
+            {
+                result = await send();
+                Settled = state?.Invoke() == ConnectionState.Open;
+            }
+            catch (SqlException error)
+            {
+                // Inspect the command's own connection before disposal. A provider timeout or a transport
+                // error can be nonfatal. A whole error collection must describe a server response.
+                var errors = error.Errors.Cast<SqlError>().ToArray();
+                Settled = state?.Invoke() == ConnectionState.Open && error.InnerException is null && errors.Length > 0
+                    && errors.All(item => item.Number > 0 && item.Class < 20
+                        && SsisErrors.CodeOf(item.Number, item.Class, false) is not ("CONNECTION_LOST" or "TIMEOUT"));
+                if (Settled && !token.IsCancellationRequested && errors.FirstOrDefault(item => item.Class > 10) is { } refused)
+                    Refusal = (refused.Number, SsisErrors.CodeOf(refused.Number, refused.Class, false));
+                throw;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // A job whose grace period expired bypasses finalization, even if the command returns later.
+                Settled = state?.Invoke() == ConnectionState.Open;
+                throw;
+            }
+            if (result != 0) throw new InvalidOperationException("Start did not return success.");
             Acknowledged = true;
         }
     }
@@ -789,7 +815,7 @@ internal sealed class SsisActionService : IDisposable
             {
                 await cmd.ExecuteNonQueryAsync(token);
                 return outcome.Value as int?;
-            }, token);
+            }, token, () => connection.State);
         }));
 
         return await RunStepsAsync(connection, plan, _ => Task.FromResult<SsisError?>(null), "execute the package", "", token);
@@ -802,7 +828,9 @@ internal sealed class SsisActionService : IDisposable
         var id = progress.ExecutionId;
         if (progress.Acknowledged && id.HasValue && result.Error is null)
             return result with { ExecutionId = id, StartDisposition = SsisStartDisposition.Started };
-        if (progress.Dispatched || result.Error is null) return UnconfirmedStart(result, id);
+        var refused = progress.Refusal.HasValue && result.Steps.LastOrDefault()?.Status == "failed";
+        if (result.Error is null || (progress.Dispatched && !refused))
+            return UnconfirmedStart(result, id) with { StartSettled = progress.Settled && !progress.Acknowledged && id.HasValue ? true : null };
 
         var error = result.Error;
         if (id is long created)
@@ -811,8 +839,9 @@ internal sealed class SsisActionService : IDisposable
             // SQL conversion and truncation failures can quote a parameter or property value in both copies of the error.
             if (result.Steps.FirstOrDefault(step => step.Status == "failed") is { } failure)
             {
-                var message = "Could not complete the step \"" + failure.Title + "\". Check the package settings and supplied values.";
-                error = Error(error.Code, message + Completed(result.Steps.ToList(), "the failure"));
+                var message = progress.Refusal is { } reason ? StartRefusal(reason.Number, reason.Code)
+                    : "Could not complete the step \"" + failure.Title + "\". Check the package settings and supplied values.";
+                error = Error(progress.Refusal?.Code ?? error.Code, message + Completed(result.Steps.ToList(), "the failure"));
                 result = result with { Steps = [.. result.Steps.Select(step => step with { Message = step.Status == "failed" ? message : null, Detail = null })] };
             }
             error = Error(error.Code, note + error.Message);
@@ -821,6 +850,18 @@ internal sealed class SsisActionService : IDisposable
             error = Error(error.Code, error.Message + StoppedCreateNote);
         return result with { ExecutionId = id, StartDisposition = SsisStartDisposition.NotStarted, Error = error };
     }
+
+    // Catalog validation messages can include supplied values. Preserve the error number and actionable
+    // reason without copying SQL text, parameter names or values into either copy of a step failure.
+    private static string StartRefusal(int number, string code) =>
+        "SQL Server refused catalog.start_execution (Msg " + number.ToString(CultureInfo.InvariantCulture) + "). " + (code switch
+        {
+            "PERMISSION_DENIED" => "Check your permission to start the execution.",
+            "WINDOWS_AUTH_REQUIRED" => SsisErrors.WindowsAuthRequired,
+            "BLOCKED" => "Another session held a lock on the catalog.",
+            "NO_DB_ACCESS" or "DATABASE_UNAVAILABLE" => "Check access to the catalog database.",
+            _ => "Check the execution state, environment and required parameter values."
+        });
 
     private SsisExecuteResult UnconfirmedStart(SsisExecuteResult result, long? id)
     {

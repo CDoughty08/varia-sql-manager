@@ -837,7 +837,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const ssisWatched = new SsisWatchedService({ api, live, connections })
   const ssisExecute = new SsisExecutePackageService({
-    api, documents, files, connections, targetIdOf, targets,
+    dismissNotice: key => notifications.dismissByKey(key),
+    api, documents, files, connections, targetIdOf, targets, workspace,
     foreground: id => {
       const root = findInWindows(`[data-ssis-execute="${CSS.escape(id)}"]`)
       const doc = root?.ownerDocument

@@ -45,8 +45,12 @@ editable. A created execution number by itself does not prove the package starte
 For **Start unconfirmed**, choose **Check execution** when an ID is available or **Check Operations** to inspect
 package activity. These checks never resubmit. If you accept the risk of a duplicate, **Prepare another execution…**
 discards the submitted settings and opens a fresh review. Closing and reopening a package in the same window retains
-the warning. After restarting Varia, check Operations before retrying.
-On SQL Server on-premises (`box`), SSISDB requires Windows authentication for `create_execution` / `start_execution` (error
+the warning. After restarting Varia, check Operations before retrying. If the original command has finished and
+**Check execution** confirms that the same catalog record remains Created with no start or end time, the form
+becomes editable again. A late confirmation after **Prepare another execution…** reports the original execution
+without replacing the new form.
+
+- On SQL Server on-premises (`box`), SSISDB requires Windows authentication for `create_execution` / `start_execution` (error
 27123). Varia reports `WINDOWS_AUTH_REQUIRED` before connecting for SQL logins.
 
 ## Catalog Properties
@@ -972,5 +976,6 @@ Environment reference types: `R` Relative, `A` Absolute. Parameter value types: 
 | `propertyPath` | 1,024 | Maximum UTF-16 code units in an Execute Package property override path |
 | `executionDataFlows` | 1,000 | Maximum data flow component rows read from `catalog.execution_data_statistics` for one run |
 | `watchedExecutions` | 3 | Maximum active SSIS executions watched by the status bar at once per connection |
+| `pendingStarts` | 10,000 | Maximum pending and unconfirmed package start receipts per window |
 | `explorerPackages` | 2,000 | Maximum package status rows returned by the Object Explorer live status probe |
 | `cloneVariables` | 512 | Maximum variables copied in a single Clone Environment request |
