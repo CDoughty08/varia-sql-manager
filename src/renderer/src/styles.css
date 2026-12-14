@@ -14548,7 +14548,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 
 /* ── Caret-Anchored SQL Format Profile Picker Widget (Ctrl+K F) ── */
 .format-profile-widget { width: 396px; max-width: min(420px, calc(100vw - 24px)); max-height: min(380px, calc(100vh - 24px)); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); display: flex; flex-direction: column; overflow: hidden; outline: none; }
-.format-profile-widget:focus-visible { border-color: var(--varia-focusBorder); }
+.format-profile-widget:focus-within { border-color: var(--varia-focusBorder); }
 .format-profile-widget-head { padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .format-profile-widget-title-wrap { display: flex; flex-direction: column; gap: 2px; }
 .format-profile-widget-title { font-size: var(--varia-size-sm); font-weight: 700; color: var(--varia-foreground); }
@@ -14556,7 +14556,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .format-profile-widget-scopes { display: flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
 .format-profile-widget-scope-caption { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); margin-right: var(--varia-space-1); }
 .format-profile-widget-scope-btn { height: 20px; padding: 0 7px; font-size: var(--varia-size-xs); }
-.format-profile-widget-list { display: flex; flex-direction: column; max-height: 240px; overflow-y: auto; padding: var(--varia-space-1); gap: 2px; }
+.format-profile-widget-list { display: flex; flex-direction: column; max-height: 240px; overflow-y: auto; padding: var(--varia-space-1); gap: 2px; outline: none; }
 .format-profile-widget-item { display: flex; flex-direction: column; gap: 2px; padding: var(--varia-space-1) var(--varia-space-2); border-radius: var(--varia-radius-sm); cursor: pointer; }
 .format-profile-widget-item:hover { background: var(--varia-list-hoverBackground); }
 .format-profile-widget-item.is-selected { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }

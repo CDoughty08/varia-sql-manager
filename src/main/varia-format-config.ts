@@ -44,6 +44,7 @@ interface CachedDirStamp {
   readonly dir: string
   readonly dev: bigint
   readonly ino: bigint
+  readonly mode: bigint
   readonly mtimeNs: bigint
 }
 
@@ -92,6 +93,7 @@ async function isCacheEntryFresh(
         && !st.isSymbolicLink()
         && st.dev === stamp.dev
         && st.ino === stamp.ino
+        && st.mode === stamp.mode
         && st.mtimeNs === stamp.mtimeNs
     })
     // Verify no closer `.varia-format.json` appeared in any walked directory below `configDir` (or any walked dir on miss).
@@ -318,7 +320,7 @@ export async function loadVariaFormatConfigForScriptPath(
     if (cacheable) {
       try {
         const dirSt = await lstat(currentDir, { bigint: true })
-        walkedDirStamps.push({ dir: currentDir, dev: dirSt.dev, ino: dirSt.ino, mtimeNs: dirSt.mtimeNs })
+        walkedDirStamps.push({ dir: currentDir, dev: dirSt.dev, ino: dirSt.ino, mode: dirSt.mode, mtimeNs: dirSt.mtimeNs })
       } catch {
         cacheable = false
       }

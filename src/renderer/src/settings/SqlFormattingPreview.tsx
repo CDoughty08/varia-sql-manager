@@ -44,7 +44,7 @@ export interface SqlFormattingPreviewProps {
 const DEBOUNCE_MS = 140
 
 function capPreviewSql(sql: string, maxLines: number): { readonly text: string; readonly totalLines: number; readonly truncated: boolean } {
-  const normalized = sql.replace(/\r\n/g, '\n')
+  const normalized = sql.replace(/\r\n|\r/g, '\n')
   const lines = normalized.split('\n')
   if (lines.length <= maxLines) {
     return { text: sql, totalLines: lines.length, truncated: false }
@@ -238,7 +238,7 @@ export default function SqlFormattingPreview({
       ? `Ruler ${effectiveWidth} cols`
       : 'Ruler off'
 
-  const allOutputLines = useMemo(() => effectiveOutput.replace(/\r\n/g, '\n').split('\n'), [effectiveOutput])
+  const allOutputLines = useMemo(() => effectiveOutput.replace(/\r\n|\r/g, '\n').split('\n'), [effectiveOutput])
   const outputTruncated = cappedSource.truncated || allOutputLines.length > PREVIEW_MAX_LINES
   const outputLines = useMemo(
     () => allOutputLines.length > PREVIEW_MAX_LINES ? allOutputLines.slice(0, PREVIEW_MAX_LINES) : allOutputLines,

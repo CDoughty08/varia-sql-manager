@@ -1447,7 +1447,7 @@ export function previewLinesMatchingRule(formattedSql: string, ruleKey: SqlForma
   if (!ruleKey) return new Set()
   const ui = FORMAT_RULE_UI_BY_KEY[ruleKey]
   if (!ui) return new Set()
-  const lines = formattedSql.replace(/\r\n/g, '\n').split('\n')
+  const lines = formattedSql.replace(/\r\n|\r/g, '\n').split('\n')
   const matched = new Set<number>()
   lines.forEach((line, idx) => {
     if (ui.previewPatterns.some(pattern => pattern.test(line))) matched.add(idx + 1)
