@@ -77,15 +77,15 @@ try {
   console.log('Open passed: double-click and Enter in Job Activity Monitor open one tab per job with its live state and alerts.')
 
   step = 'history'
-  // History (AG-6d): one agent.history view of this job with its usual durations; the newest run is selected with its failed step's
-  // message open, and the step's SSIS execution link opens that execution's messages document (AG-13).
+  // History (AG-6d & QOL-20): Run History analytics (KPI tiles + duration bar chart + step breakdown) and SSIS execution link.
   await inspectorTab(job('Nightly'), 'History').click()
   const history = inspectorPanel(job('Nightly'))
-  await expect(history.getByRole('list', { name: 'Runs', exact: true }).getByRole('button')).toHaveCount(2)
-  await expect(history.getByRole('button', { name: /Failed at step 2/ })).toHaveAttribute('aria-pressed', 'true')
-  await expect(history.getByRole('img', { name: /^Durations of the last 2 runs, 1 failed; usual 2 s$/ })).toBeVisible()
-  // AG-10: the sparkline draws through ChartView, whose canvas sits inside the named image.
-  await expect(history.getByRole('img', { name: /^Durations of the last 2 runs/ }).locator('canvas')).toHaveCount(1)
+  const runsList = history.getByRole('list', { name: 'Runs', exact: true })
+  await expect(runsList.getByRole('button')).toHaveCount(2)
+  await expect(runsList.getByRole('button', { name: /Failed at step 2/ })).toHaveAttribute('aria-pressed', 'true')
+  await expect(history.getByRole('group', { name: 'Run history metrics', exact: true })).toContainText('50%')
+  // AG-10 & QOL-20: the Run History duration bar chart draws through ChartView, whose single canvas sits inside the named chart group.
+  await expect(history.getByRole('group', { name: /^Duration of the last 2 runs of Nightly$/ }).locator('canvas')).toHaveCount(1)
   expect((await calls('live.subscribe')).find(call => call.source === 'agent.history')).toMatchObject({ args: { jobs: ['a1b2c3d4-0000-4000-8000-000000000001'], usual: true } })
   await expect(history.getByRole('region', { name: 'Step 2 message', exact: true })).toContainText('Violation of PRIMARY KEY constraint.')
   await expect(history.getByRole('table', { name: 'Steps of the selected run', exact: true })).toContainText('Truncate')
@@ -99,9 +99,9 @@ try {
   await documentTab(page, 'Job Properties - Nightly').click()
   // Failed lists only the failed run; an older run picked shows its own steps and no failed message.
   await history.getByRole('radio', { name: 'Failed', exact: true }).click()
-  await expect(history.getByRole('list', { name: 'Runs', exact: true }).getByRole('button')).toHaveCount(1)
+  await expect(runsList.getByRole('button')).toHaveCount(1)
   await history.getByRole('radio', { name: 'All', exact: true }).click()
-  await history.getByRole('button', { name: /Succeeded/ }).click()
+  await runsList.getByRole('button', { name: /Succeeded/ }).click()
   await expect(history.getByRole('region', { name: 'Step 2 message', exact: true })).toHaveCount(0)
   const picked = history.getByRole('group', { name: 'Run of 2026-11-14 02:30:00', exact: true })
   await expect(picked.getByRole('table', { name: 'Steps of the selected run', exact: true })).toBeVisible()

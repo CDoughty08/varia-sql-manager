@@ -11,6 +11,7 @@ import AlertDocument from '../agent/AlertDocument'
 import CredentialDocument from '../agent/CredentialDocument'
 import FleetJobActivity from '../agent/FleetJobActivity'
 import JobActivityMonitor from '../agent/JobActivityMonitor'
+import JobDiffDocument from '../agent/JobDiffDocument'
 import JobDocument from '../agent/JobDocument'
 import LogFileViewer from '../agent/LogFileViewer'
 import OperatorDocument from '../agent/OperatorDocument'
@@ -33,6 +34,8 @@ import EmptyState from '../kit/EmptyState'
 import NewDatabase from '../new-database/NewDatabase'
 import PaneMenuButton from '../PaneMenuButton'
 import PlanDocument from '../plans/PlanDocument'
+import DeadlockDocument from '../deadlocks/DeadlockDocument'
+import RecentDeadlocksDocument from '../deadlocks/RecentDeadlocksDocument'
 import { PlanHistoryDocument } from '../plans/RetainedPlans'
 import DatabaseProperties from '../properties/DatabaseProperties'
 import TableProperties from '../properties/TableProperties'
@@ -76,6 +79,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
   const [visible, setVisible] = useState(api.isVisible)
   const [group, setGroup] = useState(api.group.id)
   const [planSource, setPlanSource] = useState(false)
+  const [xdlSource, setXdlSource] = useState(false)
   const slot = useRef<HTMLDivElement>(null)
   const custom = isCustomKind(kind)
   const text = useRef(!custom)
@@ -97,7 +101,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     return () => area.unmount(group, element)
   }, [area, api.id, group, visible, custom, multiMode])
   if (!custom) {
-    const plan = kind === 'sqlplan', sql = kind === 'sql'
+    const plan = kind === 'sqlplan', xdl = kind === 'xdl', sql = kind === 'sql'
     const activatePanel = () => {
       if (!api.isActive) api.setActive()
       if (documents.getSnapshot().activeId !== api.id) documents.activate(api.id)
@@ -106,9 +110,13 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     // React has rendered the bar back, so the slot is already the size it will keep and that measure is right. (A
     // cross-engine tab has no slot until React commits.)
     const bar = visible ? <QueryBar tabId={api.id} status={status} onActivate={activatePanel} /> : <div className="query-bar" aria-hidden="true" />
-    const editor = <div className="editor-container" ref={slot} hidden={plan && !planSource} data-document-id={api.id} />
+    const editor = <div className="editor-container" ref={slot} hidden={(plan && !planSource) || (xdl && !xdlSource)} data-document-id={api.id} />
     if (plan) return <div className="document-view">
       {visible && <PlanDocument documentId={api.id} source={planSource} onSource={setPlanSource} />}
+      {editor}
+    </div>
+    if (xdl) return <div className="document-view">
+      {visible && <DeadlockDocument documentId={api.id} source={xdlSource} onSource={setXdlSource} />}
       {editor}
     </div>
     if (sql) return <div className="document-view query-document">
@@ -132,6 +140,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     {kind === 'activityMonitor' && <ActivityMonitor documentId={id} />}
     {kind === 'queryStore' && <QueryStoreDocument documentId={id} />}
     {kind === 'planComparison' && <PlanComparisonTab documentId={id} />}
+    {kind === 'deadlocks' && <RecentDeadlocksDocument documentId={id} />}
     {kind === 'objectSearch' && <ObjectSearch documentId={id} />}
     {kind === 'objectDiff' && <ObjectDiffDocument documentId={id} />}
     {kind === 'queryHistory' && <QueryHistoryPanel documentId={id} />}
@@ -145,6 +154,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     {kind === 'agentJobActivity' && <JobActivityMonitor documentId={id} />}
     {kind === 'agentFleetJobActivity' && <FleetJobActivity documentId={id} />}
     {kind === 'agentJob' && <JobDocument documentId={id} />}
+    {kind === 'agentJobDiff' && <JobDiffDocument documentId={id} />}
     {kind === 'agentAlert' && <AlertDocument documentId={id} />}
     {kind === 'agentOperator' && <OperatorDocument documentId={id} />}
     {kind === 'agentOperators' && <OperatorsDocument documentId={id} />}

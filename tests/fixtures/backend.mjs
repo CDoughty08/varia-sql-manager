@@ -1702,6 +1702,62 @@ function activityBufferPoolSnapshot() {
     truncated: false, capturedAt: '2026-11-09T08:05:10.000+00:00', elapsedMs: 14
   }
 }
+const fakeDeadlockId = 'rb:deadbeef01234567'
+const fakeDeadlockXml = `<deadlock-list>
+  <deadlock victim="process101">
+    <victim-list><victimProcess id="process101" /></victim-list>
+    <process-list>
+      <process id="process101" spid="54" loginname="app_orders" hostname="APP-WEST-01" clientapp="OrderService" waittime="1420" isolationlevel="read committed (2)" currentdbname="SalesDb">
+        <executionStack><frame procname="SalesDb.dbo.usp_UpdateOrder" line="42">UPDATE dbo.Orders SET Status = 'Shipped' WHERE OrderId = @Id;</frame></executionStack>
+        <inputbuf>EXEC dbo.usp_UpdateOrder @OrderId = 9001;</inputbuf>
+      </process>
+      <process id="process102" spid="61" loginname="svc_batch" hostname="BATCH-02" clientapp="ReconcileJob" waittime="1180" isolationlevel="serializable (4)" currentdbname="SalesDb">
+        <executionStack><frame procname="SalesDb.dbo.usp_Reconcile" line="19">UPDATE dbo.Inventory SET Qty = Qty - 1 WHERE SkuId = @SkuId;</frame></executionStack>
+        <inputbuf>EXEC dbo.usp_Reconcile @BatchId = 44;</inputbuf>
+      </process>
+    </process-list>
+    <resource-list>
+      <keylock hobtid="72057594043105280" dbid="7" objectname="SalesDb.dbo.Orders" indexname="PK_Orders" id="lock1" mode="X">
+        <owner-list><owner id="process102" mode="X" /></owner-list>
+        <waiter-list><waiter id="process101" mode="U" requestType="wait" /></waiter-list>
+      </keylock>
+      <keylock hobtid="72057594043170816" dbid="7" objectname="SalesDb.dbo.Inventory" indexname="PK_Inventory" id="lock2" mode="X">
+        <owner-list><owner id="process101" mode="X" /></owner-list>
+        <waiter-list><waiter id="process102" mode="X" requestType="wait" /></waiter-list>
+      </keylock>
+    </resource-list>
+  </deadlock>
+</deadlock-list>`
+function deadlocksList(params) {
+  const limit = Math.min(50, Math.max(1, Number(params?.limit ?? 25)))
+  const entries = [{
+    id: fakeDeadlockId,
+    timestampUtc: '2026-12-13T10:15:01.500Z',
+    source: 'ring_buffer',
+    victimSpid: 54,
+    victimLogin: 'app_orders',
+    victimApp: 'OrderService',
+    database: 'SalesDb',
+    processCount: 2,
+    resourceCount: 2,
+    summary: 'SPID 54 (victim) vs SPID 61 · SalesDb.dbo.Orders (PK_Orders)'
+  }].slice(0, limit)
+  return { state: 'ok', entries, sourceUsed: 'ring_buffer', elapsedMs: 3 }
+}
+function deadlocksGet(params) {
+  if (params?.deadlockId === fakeDeadlockId) {
+    return {
+      state: 'present',
+      deadlockId: fakeDeadlockId,
+      timestampUtc: '2026-12-13T10:15:01.500Z',
+      source: 'ring_buffer',
+      xml: fakeDeadlockXml,
+      xmlBytes: Buffer.byteLength(fakeDeadlockXml, 'utf8'),
+      elapsedMs: 2
+    }
+  }
+  return { state: 'notFound', deadlockId: String(params?.deadlockId ?? ''), note: 'The requested deadlock is no longer in the recent buffer.', elapsedMs: 1 }
+}
 function activityKill(params) {
   const denied = !!controlDirectory && existsSync(join(controlDirectory, 'activity-no-kill'))
   const results = params.sessions.map(session => {
@@ -2800,26 +2856,27 @@ const ssisPackageRuns = [
   { id: 102, status: 7, created: '2026-11-13T02:30:58.000Z', started: '2026-11-13T02:31:00.000Z', ended: '2026-11-13T02:31:03.000Z', caller: 'CONTOSO\\agent', errors: 0, warnings: 0 }
 ]
 
-async function ssisExecution(id, { executionId, types, source }) {
+async function ssisExecution(id, { executionId, types, source, summaryOnly }) {
   if (await controlled(join('ssis', 'missing'))) return respond(id, { elapsedMs: 1, error: { code: 'NOT_FOUND', message: `Execution ${executionId} is not in the SSIS Catalog: the catalog's retention cleanup may have removed it, or this login may not read it.`, retryable: false } })
   const keep = message => (!types || types.includes(message.type)) && (!source || message.source === source)
   const counts = [...new Set(ssisExecutionMessages.map(message => message.type))].sort((a, b) => a - b).map(type => ({ type, count: ssisExecutionMessages.filter(message => message.type === type).length }))
   const run = ssisPackageRuns.find(item => item.id === executionId)
-  const runs = [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
-  const newer = ssisPackageRuns.filter(item => item.id > executionId).at(-1)?.id
+  const runs = summaryOnly ? [] : [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
+  const newer = summaryOnly ? undefined : ssisPackageRuns.filter(item => item.id > executionId).at(-1)?.id
+  const failed = (run?.status ?? 4) === 4
   return respond(id, {
     model: {
       overview: { id: executionId, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'CONTOSO\\agent', caller: 'CONTOSO\\agent', use32bit: false, status: run?.status ?? 4,
-        created: '2026-11-15T02:30:58.000Z', started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z', server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z' },
-      counts, ...types ? { types } : {}, ...source ? { source } : {}, messages: ssisExecutionMessages.filter(keep), truncated: false,
+        created: run?.created ?? '2026-11-15T02:30:58.000Z', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z' },
+      counts, ...!summaryOnly && types ? { types } : {}, ...!summaryOnly && source ? { source } : {}, messages: summaryOnly ? [] : ssisExecutionMessages.filter(keep), truncated: false,
       tasks: [
-        { path: '\\Load', name: 'Load', started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z', durationMs: 5000, runs: 1, failed: true, usualMs: 3500 },
-        { path: '\\Load\\Load facts', name: 'Load facts', started: '2026-11-15T02:31:01.000Z', ended: '2026-11-15T02:31:04.300Z', durationMs: 3300, runs: 1, failed: true, usualMs: 2000 },
-        { path: '\\Load\\Notify', name: 'Notify', runs: 0, failed: false }
+        { path: '\\Load', name: 'Load', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', durationMs: failed ? 6000 : 3000, runs: 1, failed, usualMs: 3500, executableGuid: '{10000000-0000-0000-0000-000000000001}' },
+        { path: '\\Load\\Load facts', name: 'Load facts', started: '2026-11-15T02:31:01.000Z', ended: failed ? '2026-11-15T02:31:04.300Z' : '2026-11-15T02:31:03.000Z', durationMs: failed ? 3300 : 2000, runs: 1, failed, usualMs: 2000, executableGuid: '{10000000-0000-0000-0000-000000000002}' },
+        { path: '\\Load\\Notify', name: 'Notify', runs: failed ? 0 : 1, failed: false, ...(failed ? {} : { durationMs: 400 }), executableGuid: '{10000000-0000-0000-0000-000000000003}' }
       ],
       tasksTruncated: false,
       parameters: [
-        { objectType: 30, name: 'BatchSize', dataType: 'Int32', value: '5000', sensitive: false, required: false, valueSet: true, runtimeOverride: true },
+        { objectType: 30, name: 'BatchSize', dataType: 'Int32', value: failed ? '5000' : '2500', sensitive: false, required: false, valueSet: true, runtimeOverride: failed },
         { objectType: 20, name: 'Password', dataType: 'String', sensitive: true, required: true, valueSet: true, runtimeOverride: false }
       ],
       runs, ...newer !== undefined ? { newer } : {}
@@ -3653,6 +3710,8 @@ GO
     case 'activity.sessionPlan': return respond(id, activitySessionPlan(params))
     case 'activity.bufferPoolSnapshot': return respond(id, activityBufferPoolSnapshot())
     case 'queryStore.query': return respond(id, queryStoreFixture(params))
+    case 'deadlocks.list': return respond(id, deadlocksList(params))
+    case 'deadlocks.get': return respond(id, deadlocksGet(params))
     // SQL Server Agent's capability read: a sysadmin on Windows with Agent XPs on, in no Agent role (sysadmin is dbo in msdb).
     case 'agent.historyMessage': return respond(id, agentHistoryMessage(params))
     case 'agent.errorLogs': {

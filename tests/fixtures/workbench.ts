@@ -33,6 +33,7 @@ import { WorkspaceService } from '../../src/renderer/src/services/workspace'
 import { workspaceContribution } from '../../src/renderer/src/contributions/workspace'
 import { SsisDocumentService } from '../../src/renderer/src/ssis-studio/SsisDocumentService'
 import { SsisStudioService } from '../../src/renderer/src/ssis-studio/SsisStudioService'
+import { SsisDbStudioBridge } from '../../src/renderer/src/ssis-studio/services/ssisdb-bridge'
 import { ssisStudioContribution } from '../../src/renderer/src/contributions/ssis-studio'
 import { ExplorerService } from '../../src/renderer/src/explorer/ExplorerService'
 import { ExplorerPinsService } from '../../src/renderer/src/services/explorer-pins'
@@ -59,6 +60,7 @@ import { QueryPlansService } from '../../src/renderer/src/plans/QueryPlansServic
 import { QueryOutputService } from '../../src/renderer/src/services/query-output'
 import { outputContribution, revealFinishedOutput } from '../../src/renderer/src/contributions/output'
 import { ObjectDiffService } from '../../src/renderer/src/diff/ObjectDiffService'
+import { JobDiffService } from '../../src/renderer/src/agent/JobDiffService'
 import { messagesContribution } from '../../src/renderer/src/contributions/messages'
 import { editorContribution } from '../../src/renderer/src/contributions/editor'
 import { editingContribution } from '../../src/renderer/src/contributions/editing'
@@ -107,6 +109,8 @@ import { ActivityMonitorService } from '../../src/renderer/src/activity/Activity
 import { activityContribution } from '../../src/renderer/src/contributions/activity'
 import { QueryStoreService } from '../../src/renderer/src/query-store/QueryStoreService'
 import { queryStoreContribution } from '../../src/renderer/src/contributions/query-store'
+import { DeadlockService } from '../../src/renderer/src/deadlocks/DeadlockService'
+import { deadlocksContribution } from '../../src/renderer/src/contributions/deadlocks'
 import { searchContribution } from '../../src/renderer/src/contributions/search'
 import { documentOwner, mainWindowPage } from '../../src/renderer/src/live/LiveService'
 import { fakeLiveViews } from './live-views'
@@ -388,6 +392,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     activityKill: vi.fn<VariaApi['activityKill']>(async () => ({ ok: true, value: { results: [], elapsedMs: 1 } })),
     activitySessionPlan: vi.fn<VariaApi['activitySessionPlan']>(async params => ({ ok: true, value: { sessionId: params.sessionId, mode: params.mode, state: 'noRequest', elapsedMs: 1 } })),
     activityBufferPoolSnapshot: vi.fn<VariaApi['activityBufferPoolSnapshot']>(async () => ({ ok: true, value: { databases: [], totalCachedMb: 0, totalDirtyMb: 0, totalFreeSpaceMb: 0, totalPages: 0, truncated: false, elapsedMs: 1 } })),
+    deadlocksList: vi.fn<VariaApi['deadlocksList']>(async () => ({ ok: true, value: { state: 'empty', entries: [], elapsedMs: 1 } })),
+    deadlocksGet: vi.fn<VariaApi['deadlocksGet']>(async params => ({ ok: true, value: { state: 'notFound', deadlockId: params.deadlockId, elapsedMs: 1 } })),
     cancelActivity: vi.fn<VariaApi['cancelActivity']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
     queryStoreQuery: vi.fn<VariaApi['queryStoreQuery']>(async params => ({ ok: true, value: { operation: params.operation, database: params.database, elapsedMs: 1 } })),
     cancelQueryStore: vi.fn<VariaApi['cancelQueryStore']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
@@ -589,8 +595,10 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const objectSearch = new ObjectSearchService({ api, documents, connections, settings, targetIdOf })
   const inputMode = new InputModeService(fakeInputMode())
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
+  const deadlocks = new DeadlockService(documents, connections, api, notifications)
   const safetyPrompts = new SafetyPromptService()
   const ssisStudio = new SsisStudioService(api, workspace)
+  const ssisDbBridge = new SsisDbStudioBridge({ ssisStudio, workspace, api })
   const ssisDocuments = new SsisDocumentService({ ssisStudio, monaco: monaco as never })
   const ssisEditorGroups = new EditorGroupService(ssisDocuments)
   const ssisCloseSuccessor = ssisDocuments.useCloseSuccessor(id => ssisEditorGroups.successor(id))
@@ -696,6 +704,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {}, beforeScript: vi.fn(async (_connectionId: string, _estimate: unknown, _signal?: AbortSignal) => ({ run: true })) }
   const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
   const queryStore = new QueryStoreService({ documents, connections, notifications, files, api })
+  const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
   const workbench = {
     retainedPlans,
     planHistory,
@@ -762,6 +771,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisProperties,
     ssisCatalogProperties,
     ssisPlaces,
+    ssisDbBridge,
     ssisExecute,
     ssisExplorer,
     ssisWatched,
@@ -777,6 +787,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     gestures,
     activity,
     queryStore,
+    deadlocks,
     operations,
     jobHistory,
     jobActivity,
@@ -794,6 +805,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     credentialDocuments,
     objectSearch,
     objectDiff,
+    jobDiff,
     inspector,
     workspace
   }
@@ -832,6 +844,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisContribution(workbench),
     activityContribution(workbench),
     queryStoreContribution(workbench),
+    deadlocksContribution(workbench),
     agentContribution(workbench),
     jobCategoryContribution({ commands, explorer, jobActivity: workbench.jobActivity, quickInput: workbench.quickInput, categories: jobCategories }),
     bigQueryJobsContribution(workbench),
@@ -899,12 +912,14 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisProperties.dispose()
     ssisCatalogProperties.dispose()
     activity.dispose()
+    deadlocks.dispose()
     properties.dispose()
     tableProperties.dispose()
     newDatabase.dispose()
     restore.dispose()
     operations.dispose()
     ssisPlaces.dispose()
+    ssisDbBridge.dispose()
     jobHistory.dispose()
     jobActivity.dispose()
     fleetJobActivity.dispose()
@@ -914,6 +929,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     agentJobs.dispose()
     objectSearch.dispose()
     objectDiff.dispose()
+    jobDiff.dispose()
     inspector.dispose()
     bookmarks.dispose()
     editorDialogs.dispose()
@@ -996,6 +1012,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisProperties,
     ssisCatalogProperties,
     ssisPlaces,
+    ssisDbBridge,
     ssisExecute,
     ssisExplorer,
     ssisWatched,
@@ -1006,6 +1023,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     actionProgress,
     activity,
     queryStore,
+    deadlocks,
     liveViews,
     operations,
     jobHistory,
@@ -1028,6 +1046,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     agentJobs,
     objectSearch,
     objectDiff,
+    jobDiff,
     inspector,
     live,
     focusEditor,

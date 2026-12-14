@@ -90,7 +90,7 @@ export const contextKeys = {
   activeDocumentIsSsisExecute: { type: 'boolean', scope: 'state', description: 'The active document is Execute Package for an SSIS Catalog package.' },
   ssisPackageRunning: { type: 'boolean', scope: 'state', description: 'The selected SSIS Catalog package in Object Explorer currently has a running or pending execution.' },
   activeDocumentIsSsisOperations: { type: 'boolean', scope: 'state', description: "The active document is Integration Services: the catalog's operations, a package's runs or a run's page." },
-  ssisPlace: { type: 'enum', scope: 'state', values: ['list', 'package', 'execution', ''], description: 'What the active Integration Services document shows: list, package or execution (empty outside it).' },
+  ssisPlace: { type: 'enum', scope: 'state', values: ['list', 'package', 'execution', 'compare', ''], description: 'What the active Integration Services document shows: list, package, execution or compare (empty outside it).' },
   ssisCanGoBack: { type: 'boolean', scope: 'state', description: 'The active Integration Services document has a place to go Back to.' },
   ssisCanGoForward: { type: 'boolean', scope: 'state', description: 'The active Integration Services document has a place to go Forward to.' },
   activeDocumentIsJobActivity: { type: 'boolean', scope: 'state', description: "The active document is SQL Server Agent's Job Activity Monitor." },

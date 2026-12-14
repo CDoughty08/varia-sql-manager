@@ -1,7 +1,9 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Varia.Backend.Explorer;
 using Varia.Backend.Language;
 using Varia.Backend.Language.Formatting;
+using Varia.Backend.Search;
 
 namespace Varia.Backend;
 
@@ -9,7 +11,19 @@ internal sealed partial class SqlService
 {
     private readonly SqlFormatService sqlFormatter = new();
 
-    private FormatSqlResult FormatSql(FormatSqlArgs args, CancellationToken token)
+    private sealed record CachedFormatCatalog(
+        bool HasChildren,
+        bool IsCaseSensitiveOrBinary,
+        string DefaultSchema,
+        SqlFormatCatalogMetadata Catalog);
+
+    // Keyed weakly by immutable ObjectTable snapshot so evicted/reloaded indexes remain immediately GC-eligible.
+    private readonly ConditionalWeakTable<ObjectTable, CachedFormatCatalog> formatCatalogCache = new();
+
+    internal FormatSqlResult FormatSql(FormatSqlArgs args, CancellationToken token) =>
+        FormatSqlAsync(args, token).GetAwaiter().GetResult();
+
+    internal Task<FormatSqlResult> FormatSqlAsync(FormatSqlArgs args, CancellationToken token)
     {
         if (args.Sql is null || args.Sql.Length > SqlFormatService.MaxScriptCharacters)
             throw new RequestException("INVALID_PARAMS", "SQL script is null or exceeds the 1,000,000 character limit.");
@@ -38,7 +52,140 @@ internal sealed partial class SqlService
             throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.");
         }
 
-        return sqlFormatter.Format(args with { Dialect = dialect }, token);
+        var catalog = dialect == Providers.SqlServer
+            && !string.IsNullOrEmpty(args.ConnectionId)
+            && NeedsTsqlFormatCatalog(args)
+            ? TryBuildTsqlFormatCatalog(args.ConnectionId, token)
+            : null;
+
+        return sqlFormatter.FormatAsync(args with { Dialect = dialect }, token, catalog);
+    }
+
+    private const int MaxFormatCatalogTables = 8_192;
+    private const int MaxFormatCatalogColumns = 131_072;
+
+    private static bool NeedsTsqlFormatCatalog(FormatSqlArgs args)
+    {
+        var classes = SqlFormatOptionsParser.ParseEnabledClasses(args.EnabledClasses);
+        if (!classes.Rewrite) return false;
+        var options = SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, args.Options, args.BaseVersion);
+        return options.QualifyColumns != "preserve"
+            || options.AutoGenAliases != "preserve"
+            || options.QualifyDefaultSchema != "preserve"
+            || options.IdentCase != "preserve";
+    }
+
+    /// <summary>Builds a bounded, strictly in-memory <see cref="SqlFormatCatalogMetadata"/> snapshot from the active
+    /// database's hot Search Objects index tiers without issuing any SQL Server queries or blocking on cold disk loads.
+    /// Cached per <c>(connectionId, database)</c> against the immutable <see cref="ObjectTable"/> snapshot reference.</summary>
+    internal SqlFormatCatalogMetadata? TryBuildTsqlFormatCatalog(string connectionId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!connections.TryGetValue(connectionId, out var connText)) return null;
+        var database = DatabaseOf(connectionId, connText);
+        if (string.IsNullOrEmpty(database)) return null;
+
+        var lookup = search.Lookup(connectionId);
+        if (lookup is null) return null;
+
+        using var leaseScope = lookup.LeaseScope();
+        var db = lookup.Database(database);
+        if (db.Held is null || db.NamesCold || db.State == LookupState.Absent) return null;
+
+        var lease = lookup.LeaseDatabase(database, IndexLedgerTier.Names | IndexLedgerTier.Children);
+        if (lease is null || (lease.Hot & IndexLedgerTier.Names) == 0) return null;
+
+        var table = lease.Table;
+        var hasChildren = !db.Held.ChildrenLeftOut && (!db.Held.Tiered || (lease.Hot & IndexLedgerTier.Children) != 0) && !table.ChildrenCold;
+        var isCs = db.CaseSensitive != false || db.DottedI;
+
+        // Read the session's real default schema probed via SCHEMA_NAME() at connect (never hard-code "dbo").
+        // Only trust the connect-time default schema when formatting in the connection's home database.
+        var defaultSchema = string.Empty;
+        if (profiles.TryGetValue(connectionId, out var profile)
+            && !string.IsNullOrEmpty(profile.DefaultSchema)
+            && (!homes.TryGetValue(connectionId, out var homeDb)
+                || string.Equals(homeDb, database, StringComparison.OrdinalIgnoreCase)))
+        {
+            defaultSchema = profile.DefaultSchema;
+        }
+
+        if (formatCatalogCache.TryGetValue(table, out var cached)
+            && cached.HasChildren == hasChildren
+            && cached.IsCaseSensitiveOrBinary == isCs
+            && string.Equals(cached.DefaultSchema, defaultSchema, StringComparison.Ordinal))
+        {
+            return cached.Catalog;
+        }
+
+        var built = BuildTsqlFormatCatalog(table, hasChildren, defaultSchema, isCs, token, databaseName: database);
+        formatCatalogCache.AddOrUpdate(table, new CachedFormatCatalog(hasChildren, isCs, defaultSchema, built));
+        return built;
+    }
+
+    internal static SqlFormatCatalogMetadata BuildTsqlFormatCatalog(
+        ObjectTable table,
+        bool hasChildren,
+        string defaultSchema,
+        bool isCaseSensitiveOrBinary,
+        CancellationToken token,
+        string? databaseName = null)
+    {
+        var indexToTable = new Dictionary<int, (string Schema, string Name, string Kind, List<string> Columns)>();
+
+        for (var at = 0; at < table.NamesCount && indexToTable.Count < MaxFormatCatalogTables; at++)
+        {
+            if ((at & 1023) == 0) token.ThrowIfCancellationRequested();
+            if (table.Parent(at) >= 0) continue;
+            var kind = table.Kind(at);
+            if (kind is not ("table" or "view" or "synonym")) continue;
+            var schema = table.Schema(at);
+            var name = table.Name(at);
+            if (string.IsNullOrEmpty(schema) || string.IsNullOrEmpty(name)) continue;
+            indexToTable[at] = (schema, name, kind, []);
+        }
+
+        // Track column truncation PER TABLE so tables whose columns were fully collected before the
+        // 131,072-column cap retain ColumnsComplete = true while only truncated tables become incomplete.
+        HashSet<int>? truncatedParents = null;
+        if (hasChildren && indexToTable.Count > 0)
+        {
+            var totalCols = 0;
+            for (var at = 0; at < table.Count; at++)
+            {
+                if ((at & 1023) == 0) token.ThrowIfCancellationRequested();
+                var parent = table.Parent(at);
+                if (parent < 0 || !indexToTable.TryGetValue(parent, out var entry)) continue;
+                if (table.Kind(at) != "column") continue;
+                var colName = table.Name(at);
+                if (string.IsNullOrEmpty(colName)) continue;
+                if (totalCols < MaxFormatCatalogColumns)
+                {
+                    totalCols++;
+                    entry.Columns.Add(colName);
+                }
+                else
+                {
+                    truncatedParents ??= [];
+                    truncatedParents.Add(parent);
+                }
+            }
+        }
+
+        var catalogTables = new List<SqlFormatCatalogTable>(indexToTable.Count);
+        foreach (var (parentIdx, (schema, name, kind, cols)) in indexToTable)
+        {
+            var isTruncatedTable = truncatedParents is not null && truncatedParents.Contains(parentIdx);
+            var columnsComplete = hasChildren && !isTruncatedTable && kind is "table" or "view";
+            catalogTables.Add(new SqlFormatCatalogTable(schema, name, cols, columnsComplete));
+        }
+
+        return new SqlFormatCatalogMetadata(
+            DefaultSchema: defaultSchema,
+            IsCaseSensitiveOrBinary: isCaseSensitiveOrBinary,
+            Tables: catalogTables,
+            DatabaseName: databaseName,
+            IsPartialColumns: !hasChildren || truncatedParents is { Count: > 0 });
     }
 
     private LanguageStatus GetLanguageStatus(JsonElement parameters, JsonSerializerOptions json)

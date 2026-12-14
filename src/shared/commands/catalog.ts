@@ -14,6 +14,7 @@ import { agentAlertCommandEntries } from '../actions/agent-alert.ts'
 import { agentOperatorCommandEntries } from '../actions/agent-operator.ts'
 import { agentScheduleCommandEntries } from '../actions/agent-schedule.ts'
 import { createFromCommandEntries } from '../agent/create-from.ts'
+import { jobPromoteCommandEntries } from '../agent/job-promote.ts'
 import { agentProxyCommandEntries } from '../actions/agent-proxy.ts'
 import { logViewerCommandEntries } from '../agent/history.ts'
 import { errorLogCommandEntries } from '../agent/error-log.ts'
@@ -719,6 +720,8 @@ export const commandCatalog = {
   ...agentScheduleCommandEntries(),
   // Create Job Like This (AG-6e): from src/shared/agent/create-from.ts.
   ...createFromCommandEntries(),
+  // Cross-Server Job Compare & Copy Job to Server (QOL-20): from src/shared/agent/job-promote.ts.
+  ...jobPromoteCommandEntries(),
   // SQL Server Agent's overview and health checks (AG-15).
   ...agentOverviewCommandEntries(),
   // Script as › <verb> To › <destination>: 30 commands generated from src/shared/scripting/catalog.ts, which keep the
@@ -1333,6 +1336,25 @@ export const commandCatalog = {
   'activity.close': {
     title: 'Close Activity Monitor', category: 'Activity Monitor', icon: 'close', precondition: 'activeDocumentIsActivityMonitor && !documentBusy', unavailableHint: openMonitor,
     keybindings: [{ key: 'shift+escape', when: 'activityMonitorFocus' }]
+  },
+  // Deadlock Graph Viewer (QOL-17): live system_health deadlocks and .xdl file viewing on the Pixi canvas.
+  'deadlocks.recent': {
+    title: 'View Recent Deadlocks…', category: 'Tools', icon: 'graph',
+    keywords: ['deadlock', 'graph', 'systemhealth', 'xdl', 'xml', 'locks', 'victim', 'activity', 'events'],
+    methods: ['deadlocks.list', 'deadlocks.get'],
+    precondition: 'backendReady && !documentBusy',
+    unavailableHint: 'Wait for the backend to start and for the open document task to finish.',
+    menus: [
+      { menu: 'view', group: '2_monitor', order: 2, mnemonic: 'k' },
+      { menu: 'explorer.context', group: '1_query', order: 13, mnemonic: 'l', when: "explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected" }
+    ]
+  },
+  'deadlocks.openFile': {
+    title: 'Open Deadlock Graph…', category: 'File', icon: 'graph',
+    keywords: ['deadlock', 'xdl', 'graph', 'open', 'xml', 'victim'],
+    precondition: '!documentBusy',
+    unavailableHint: 'Wait for the open document task to finish.',
+    providers: both
   },
   // Not theme.*: PR1's theme menu items (theme.mode.*, theme.create, …) come from themeMenuModel and keep those ids.
   'preferences.colorTheme': {

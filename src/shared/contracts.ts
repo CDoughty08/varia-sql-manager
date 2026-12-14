@@ -56,6 +56,7 @@ import type {
   ActivitySessionPlanRequest, ActivitySessionPlanResult
 } from './activity/schema.ts'
 import type { QueryStoreQueryRequest, QueryStoreQueryResult } from './query-store/schema.ts'
+import type { DeadlocksGetRequest, DeadlocksGetResult, DeadlocksListRequest, DeadlocksListResult } from './deadlocks/schema.ts'
 import type { PlanDocument } from './plans'
 import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
@@ -1352,6 +1353,10 @@ export interface RpcMethods {
   'activity.bufferPoolSnapshot': { params: ActivityBufferPoolSnapshotRequest; result: ActivityBufferPoolSnapshotResult }
   /** Database-scoped parameterized Query Store reads (overview, ranked queries, query detail, bounded plan XML). */
   'queryStore.query': { params: QueryStoreQueryRequest; result: QueryStoreQueryResult }
+  /** Lists recent deadlocks from SQL Server system_health Extended Events (ring_buffer + bounded latest .xel rollover file; gated off on Azure SQL DB). */
+  'deadlocks.list': { params: DeadlocksListRequest; result: DeadlocksListResult }
+  /** Fetches a specific deadlock graph XML from system_health (XML only; the renderer parses it). */
+  'deadlocks.get': { params: DeadlocksGetRequest; result: DeadlocksGetResult }
   /** What this login may do with SQL Server Agent (roles, permissions, Agent XPs, platform), read in msdb on the Object Explorer pool. */
   'agent.profile': { params: AgentProfileRequest; result: AgentProfileResult }
   'agent.historyMessage': { params: AgentHistoryMessageRequest; result: AgentHistoryMessageResult }
@@ -1501,10 +1506,13 @@ export type LineEnding = 'crlf' | 'lf'
 /** A file main registered: `codePage` names a `legacy` encoding ('Windows-1252'); `readOnly` is what the last read or save saw. */
 export interface SqlFile { id: string; name: string; path: string; encoding: FileEncoding; codePage?: string; readOnly: boolean }
 /** `eol` is the file's dominant line ending (the platform's when it has none); `mixedEol` says it had more than one. */
-export interface OpenSqlFile extends SqlFile { content: string; eol: LineEnding; mixedEol: boolean; kind?: 'sqlplan' }
-/** What a document tab holds: a query, or an XML, JSON or execution plan value opened from a results grid. */
-export const documentKinds = ['sql', 'xml', 'json', 'sqlplan'] as const
+export interface OpenSqlFile extends SqlFile { content: string; eol: LineEnding; mixedEol: boolean; kind?: 'sqlplan' | 'xdl' }
+/** What a document tab holds: a query, or an XML, JSON, execution plan, or deadlock graph value. */
+export const documentKinds = ['sql', 'xml', 'json', 'sqlplan', 'xdl'] as const
 export type DocumentKind = typeof documentKinds[number]
+/** Optional preferred file filter / dialog title for File › Open (`sql` default, or `xdl` for Deadlock Graph entry points). */
+export const openFileKinds = ['sql', 'xdl'] as const
+export type OpenFileKind = typeof openFileKinds[number]
 /** An SSIS Studio file opened from the command line, a second instance, macOS open-file, or drag-and-drop.
  *  `token` is an opaque main-issued handle (or `.ispac` fileId); raw paths are never sent to the renderer. */
 export interface OpenSsisLaunchFile {
@@ -1739,6 +1747,10 @@ export interface VariaApi {
   activityDetails(params: ActivityDetailsRequest): Promise<ApiResult<ActivityDetailsResult>>
   /** Kills sessions (1–64) after checking each one's identity; every session gets an outcome or is reported untried. */
   activityKill(params: ActivityKillRequest): Promise<ApiResult<ActivityKillResult>>
+  /** Lists recent deadlocks from system_health Extended Events (SQL Server 2016+ / MI; gated off on Azure SQL DB). */
+  deadlocksList(params: DeadlocksListRequest): Promise<ApiResult<DeadlocksListResult>>
+  /** Fetches a deadlock graph XML from system_health (XML only; the renderer parses it). */
+  deadlocksGet(params: DeadlocksGetRequest): Promise<ApiResult<DeadlocksGetResult>>
   /** Fetches a session's live or cached Showplan XML (up to 16 MiB), strictly bound against SPID reuse. */
   activitySessionPlan(params: ActivitySessionPlanRequest): Promise<ApiResult<ActivitySessionPlanResult>>
   /** Runs a manual one-shot buffer pool breakdown snapshot (sys.dm_os_buffer_descriptors, MAXDOP 1). */
@@ -1805,7 +1817,7 @@ export interface VariaApi {
   /** True only in unpackaged smoke runs that ask for it (VARIA_TEST_FOLLOW_SYSTEM_MOTION=1): motion follows the system's preference whatever the setting says. */
   readonly followSystemMotion: boolean
   /** File › Open: the files chosen, with what could not be read ("name: message"); one failure does not stop the rest. */
-  openSqlFiles(): Promise<ApiResult<OpenedFiles>>
+  openSqlFiles(preferredKind?: OpenFileKind): Promise<ApiResult<OpenedFiles>>
   saveSqlFile(options: SaveSqlFile): Promise<ApiResult<SqlFile | null>>
   releaseSqlFile(fileId: string): Promise<ApiResult<void>>
   /** Shows an open query's saved file in the file manager; main looks its path up by id. */

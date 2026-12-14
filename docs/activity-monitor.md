@@ -210,7 +210,7 @@ and no pane needs expanding to show data.
 ## Tiles
 
 Eight tiles. Activating a tile expands its chart; any number may be
-expanded, and the first two are expanded on first open.
+expanded, and the first two are expanded on first open. The **Memory Grants Pending** tile also includes a **View Recent Deadlocks** button that opens the [Deadlock Graph Viewer](deadlock-viewer.md) for the monitored server.
 
 | Tile | Value | Secondary | Tint | Expanded first |
 | --- | --- | --- | --- | --- |

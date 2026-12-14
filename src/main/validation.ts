@@ -29,6 +29,7 @@ import { actionDescribeSchema, actionExecuteRequestSchema, actionExecuteResultSc
 import { ssisCatalogSetupSchema, ssisDescribeSchema, ssisExecuteSchema, ssisExecutionSchema, ssisPackageRunsSchema } from '../shared/ssis/schema.ts'
 import { activityBufferPoolSnapshotRequestSchema, activityDetailsRequestSchema, activityKillRequestSchema, activitySessionPlanRequestSchema } from '../shared/activity/schema.ts'
 import { queryStoreQueryRequestSchema } from '../shared/query-store/schema.ts'
+import { deadlocksGetRequestSchema, deadlocksGetResultSchema, deadlocksListRequestSchema, deadlocksListResultSchema } from '../shared/deadlocks/schema.ts'
 import { agentProfileResultSchema, agentProfileSchema } from '../shared/agent/profile.ts'
 import { agentHistoryMessageResultSchema, agentHistoryMessageSchema } from '../shared/agent/history.ts'
 import { agentCounterValuesResultSchema, agentCounterValuesSchema } from '../shared/actions/agent-alert.ts'
@@ -209,6 +210,8 @@ export const requestSchemas = {
   'activity.sessionPlan': activitySessionPlanRequestSchema,
   'activity.bufferPoolSnapshot': activityBufferPoolSnapshotRequestSchema,
   'queryStore.query': queryStoreQueryRequestSchema,
+  'deadlocks.list': deadlocksListRequestSchema,
+  'deadlocks.get': deadlocksGetRequestSchema,
   'agent.profile': agentProfileSchema,
   'agent.historyMessage': agentHistoryMessageSchema,
   'agent.counterValues': agentCounterValuesSchema,
@@ -315,6 +318,8 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   }).strict(),
   'language.resolveStatement': resolveStatementResultSchema,
   'language.formatSql': formatSqlResultSchema,
+  'deadlocks.list': deadlocksListResultSchema,
+  'deadlocks.get': deadlocksGetResultSchema,
   'results.pinBaseline': z.object({
     descriptor: backendDescriptorSchema.extend({ kind: z.literal('rows') }),
     label: z.string().min(1).max(resultNameChars),

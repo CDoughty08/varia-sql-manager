@@ -41,7 +41,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "results.visibility", "results.read", "results.close", "results.pinBaseline", "results.unpinBaseline", "results.renameBaseline", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.selectionStats", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
         "results.setMemoryLimit", "results.distinct", "results.distinctRead", "results.distinctTick", "results.distinctClose",
         "scripting.script", "actions.describe", "actions.script", "actions.execute",
-        "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill", "activity.sessionPlan", "activity.bufferPoolSnapshot", "queryStore.query",
+        "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill", "activity.sessionPlan", "activity.bufferPoolSnapshot", "queryStore.query", "deadlocks.list", "deadlocks.get",
         "ssis.describe", "ssis.execute", "ssis.catalogSetup", "ssis.execution", "ssis.packageRuns",
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
         "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
@@ -166,6 +166,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private readonly SessionActions sessionActions;
     private readonly QueryStoreService queryStore;
     internal QueryStoreService QueryStore => queryStore;
+    private readonly DeadlockReader deadlocks;
     private readonly EntraService entra;
     private readonly LanguageServiceBroker language;
     private readonly BigQueryService bigQuery;
@@ -408,6 +409,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         live = new LiveService(this);
         sessionActions = new SessionActions(this, live);
         queryStore = new QueryStoreService(this);
+        deadlocks = new DeadlockReader(this, live);
         var readOnlyValidator = new ReadOnlySqlValidator();
         var crossEngineRunner = new CrossEngineRunner(this, readOnlyValidator);
         var combiner = new ResultCombiner();
@@ -466,6 +468,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     internal LiveService Live => live;
     /// <summary>Activity Monitor's Details and Kill (the checks shorten their budgets).</summary>
     internal SessionActions SessionActions => sessionActions;
+    internal DeadlockReader Deadlocks => deadlocks;
     bool ILiveHost.TestHooks => hooks;
     BigQueryService? ILiveHost.BigQuery => bigQuery;
     bool ILiveHost.IsConnected(string connectionId) => connections.ContainsKey(connectionId);
@@ -653,7 +656,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.perf.listRuns" or "ssisStudio.perf.loadRun"
             or "ssisStudio.portability.analyze" or "ssisStudio.portability.applyTierBMigration"
             or "ssisStudio.plugins.list" or "ssisStudio.plugins.install" or "ssisStudio.plugins.remove" or "ssisStudio.plugins.pin" or "ssisStudio.plugins.probeTools" => RequestLane.SsisStudio,
-        "live.subscribe" or "activity.details" or "activity.sessionPlan" or "activity.bufferPoolSnapshot" => RequestLane.Live,
+        "live.subscribe" or "activity.details" or "activity.sessionPlan" or "activity.bufferPoolSnapshot" or "deadlocks.list" or "deadlocks.get" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
         // Editor lookups, completion and hover run slotless under the search service's own waiter caps so cold-part waits never consume metadata slots.
@@ -846,6 +849,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "activity.sessionPlan" => await sessionActions.SessionPlanAsync(Read<ActivitySessionPlanArgs>(parameters, json), Token(context)),
         "activity.bufferPoolSnapshot" => await sessionActions.BufferPoolSnapshotAsync(Read<ActivityBufferPoolSnapshotArgs>(parameters, json), Token(context)),
         "queryStore.query" => await queryStore.QueryAsync(Read<QueryStoreQueryArgs>(parameters, json), Token(context)),
+        "deadlocks.list" => await deadlocks.ListAsync(Read<DeadlocksListArgs>(parameters, json), Token(context)),
+        "deadlocks.get" => await deadlocks.GetAsync(Read<DeadlocksGetArgs>(parameters, json), Token(context)),
         "agent.profile" => await explorer.AgentProfileAsync(Read<AgentProfileArgs>(parameters, json), Token(context)),
         "agent.historyMessage" => await actions.HistoryMessageAsync(Read<AgentHistoryMessageArgs>(parameters, json), Token(context)),
         "agent.errorLogs" => await actions.ErrorLogsAsync(Read<AgentErrorLogsArgs>(parameters, json), Token(context)),
@@ -855,7 +860,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
         "language.classifySafety" => await ClassifySafetyAsync(Read<ClassifySafetyArgs>(parameters, json), Token(context)),
         "language.resolveStatement" => await ResolveStatementAsync(Read<ResolveStatementArgs>(parameters, json), Token(context)),
-        "language.formatSql" => FormatSql(Read<FormatSqlArgs>(parameters, json), Token(context)),
+        "language.formatSql" => await FormatSqlAsync(Read<FormatSqlArgs>(parameters, json), Token(context)),
         _ when method.StartsWith("ssisStudio.", StringComparison.Ordinal) => await ssisStudio.DispatchAsync(method, parameters, json, Token(context)),
         SynthesizeMethod when hooks => Synthesize(Read<SynthesizeArgs>(parameters, json), Token(context)),
         _ => throw new RequestException("METHOD_NOT_FOUND", "Unsupported backend method.")
@@ -1318,6 +1323,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         live.Forget(args.ConnectionId);
         sessionActions.Forget(args.ConnectionId);
         queryStore.Forget(args.ConnectionId);
+        deadlocks.Forget(args.ConnectionId);
         foreach (var query in queries.Values.Where(query => query.ConnectionIds.Contains(args.ConnectionId))) query.Cancel();
         // Session() checks the target and stores a new session under sessionGate, so one it was creating as the target went
         // is either found here or refused NOT_CONNECTED, never left behind. Closing waits on the network, so it is outside.
