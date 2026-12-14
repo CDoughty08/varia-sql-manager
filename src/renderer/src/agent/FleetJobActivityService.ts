@@ -33,7 +33,8 @@ import type { LiveConnection } from '../services/connections'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { EditorGroupService } from '../services/editor-groups'
 import type { PaneService } from '../services/panes'
-import { bulkLine, jobActivityText, type BulkLineState, type SelectedJob } from './JobActivityService'
+import { bulkLine, endBulk, jobActivityText, type BulkLineState, type BulkOwner } from './JobActivityService'
+import { agentBinding, noStarts, type AgentJobStarts, type StartResult } from './AgentJobStarts'
 import type { SuspendSnapshotService } from './SuspendSnapshotService'
 
 const listColumns = liveProbes[agentJobsProbe].tables![0]!.columns
@@ -43,6 +44,7 @@ const readColCount = listColumns.length
 const bulkPublishMs = 50
 
 export interface FleetBulkLine {
+  readonly activity?: StartResult['activity']
   readonly rowKey: string
   readonly connectionId: string
   readonly serverLabel: string
@@ -85,6 +87,7 @@ export interface FleetJobActivityState {
 }
 
 export interface FleetJobActivityServiceOptions {
+  readonly starts?: AgentJobStarts
   readonly api: Pick<VariaApi, 'executeObjectAction'>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe'>
   readonly panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>
@@ -93,7 +96,6 @@ export interface FleetJobActivityServiceOptions {
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly settings?: Pick<SettingsService, 'getSnapshot' | 'subscribe' | 'update'>
   readonly suspendSnapshots?: SuspendSnapshotService
-  readonly started?: (connectionId: string, job: SelectedJob, sentAt: number) => void
   readonly focus?: (id: string) => void
   readonly now?: () => Date
   readonly newId?: () => string
@@ -104,6 +106,7 @@ export interface FleetJobActivityServiceOptions {
 }
 
 interface ServerSlot {
+  readonly current: () => boolean
   readonly connectionId: string
   readonly handle: LiveHandle
   readonly stopTick: () => void
@@ -196,6 +199,8 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   private readonly stopConnections: () => void
   private readonly stopSettings?: () => void
   private readonly slots = new Map<string, ServerSlot>()
+  private batch?: BulkOwner
+  private pending?: { readonly current: () => boolean }
   private readonly gridStates = new Map<string, GridViewState>()
   private readonly staggerWaveMs: number
   private rowsRevision = 0
@@ -401,8 +406,39 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
    * Executes a bulk Start / Stop / Enable / Disable across selected Fleet rows, grouped per server (`connectionId`),
    * via `ActionService` (`actions.execute`). Caller handles Production confirmation before invoking.
    */
-  async runBulk(verb: AgentBulkVerb, rows?: readonly FleetJobRow[]): Promise<void> {
-    await this.executeBulk(verb, rows)
+  async runBulk(verb: AgentBulkVerb, rows = this.getSnapshot().selectedRows): Promise<void> {
+    await this.prepareBulk(verb, rows).confirm()
+  }
+
+  /** Capture the reviewed rows AND their original live slots before a Production confirmation can yield. */
+  prepareBulk(verb: AgentBulkVerb, rows: readonly FleetJobRow[]) {
+    const reviewed = rows.map(row => ({ ...row }))
+    const pending = { current: this.ownerOf(reviewed, true) }
+    this.pending = pending
+    const cancel = () => { if (this.pending === pending) this.pending = undefined }
+    return {
+      cancel,
+      confirm: async () => {
+        if (this.pending !== pending || !pending.current()) { cancel(); return }
+        cancel()
+        await this.executeBulk(verb, reviewed)
+      }
+    }
+  }
+
+  private ownerOf(rows: readonly FleetJobRow[], reviewed = false): () => boolean {
+    const { documentId } = this.getSnapshot()
+    const servers = new Map(rows.map(row => [row.connectionId, { slot: this.slots.get(row.connectionId),
+      environment: reviewed ? row.serverEnvironment : this.options.connections.getSnapshot().find(c => c.id === row.connectionId)?.environment,
+      targetId: row.targetId }]))
+    return () => {
+      if (!documentId || this.disposed || documentId !== this.getSnapshot().documentId) return false
+      for (const [id, { slot, environment, targetId }] of servers) {
+        const current = this.options.connections.getSnapshot().find(c => c.id === id)
+        if (!slot?.current() || this.slots.get(id) !== slot || current?.environment !== environment || targetId && current?.targetId !== targetId) return false
+      }
+      return true
+    }
   }
 
   private async executeBulk(
@@ -416,6 +452,12 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
     if (fleetBulkUnavailable(targetRows, !!snap.bulk?.running, verb)) return
     const plan = groupFleetSelection(targetRows)
     const orderedRows = plan.groups.flatMap(group => group.jobs)
+    const owns = this.ownerOf(orderedRows)
+    if (!owns()) {
+      for (const row of orderedRows) onSettled?.(row, 'skipped')
+      return
+    }
+    this.pending = undefined
     const lines: FleetBulkLine[] = orderedRows.map(row => ({
       rowKey: row.rowKey,
       connectionId: row.connectionId,
@@ -425,10 +467,25 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
       state: 'waiting'
     }))
 
+    const starts = verb === 'startJob' ? this.options.starts?.batch(orderedRows.map(row => ({
+      connectionId: row.connectionId, id: row.jobId, name: row.name, lastRun: row.lastRun
+    }))) ?? noStarts : undefined
+    const batch: BulkOwner = {
+      starts, cancelled: false,
+      current: () => this.batch === batch && owns(),
+      invalidate: () => {
+        if (this.batch !== batch) return
+        this.batch = undefined
+        starts?.cancel()
+        const current = this.getSnapshot()
+        if (current.documentId === snap.documentId) this.publish({ ...current, bulk: { verb, lines: endBulk(lines), running: false, stopping: false } })
+      }
+    }
+    this.batch = batch
     let published = -Infinity
     let trailing: ReturnType<typeof setTimeout> | undefined
     const publishRun = (running: boolean, force = true) => {
-      if (this.disposed || !this.getSnapshot().documentId) return
+      if (!batch.current()) return
       const now = Date.now()
       if (!force && now - published < bulkPublishMs) {
         trailing ??= setTimeout(() => {
@@ -450,12 +507,12 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
     const touchedConnections = new Set<string>()
     try {
       for (let index = 0; index < orderedRows.length; index++) {
-        if (this.disposed || !this.getSnapshot().documentId) {
+        if (!batch.current()) {
           for (let at = index; at < orderedRows.length; at++) onSettled?.(orderedRows[at]!, 'skipped')
           break
         }
         const row = orderedRows[index]!
-        if (this.getSnapshot().bulk?.stopping) {
+        if (batch.cancelled) {
           for (let at = index; at < lines.length; at++) {
             if (lines[at]!.state === 'waiting') {
               lines[at] = { ...lines[at]!, state: 'skipped', message: jobActivityText.skipped }
@@ -466,19 +523,34 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
         }
         if (!this.isConnectionLive(row.connectionId)) {
           // Never sent to SQL Server: mark skipped (not lost-in-flight) so unsent jobs are never recorded as disabled.
-          lines[index] = { ...lines[index]!, state: 'skipped', message: 'Not sent: connection closed.' }
+          lines[index] = { ...lines[index]!, state: 'skipped', message: 'The connection closed.' }
           onSettled?.(row, 'skipped')
           continue
         }
-        if (checkAlreadyDisabled && await checkAlreadyDisabled(row)) {
+        const alreadyDisabled = checkAlreadyDisabled && await checkAlreadyDisabled(row)
+        if (!batch.current() || batch.cancelled) {
+          lines[index] = { ...lines[index]!, state: 'skipped', message: jobActivityText.skipped }
+          onSettled?.(row, 'skipped')
+          continue
+        }
+        if (alreadyDisabled) {
           lines[index] = { ...lines[index]!, state: 'done', message: 'Already disabled' }
           onSettled?.(row, 'alreadyDisabled')
           continue
         }
         lines[index] = { ...lines[index]!, state: 'running' }
         publishRun(true, false)
+        if (!batch.current() || batch.cancelled) {
+          lines[index] = { ...lines[index]!, state: 'skipped', message: jobActivityText.skipped }
+          onSettled?.(row, 'skipped')
+          continue
+        }
         touchedConnections.add(row.connectionId)
-        const sentAt = performance.now()
+        if (verb === 'startJob') {
+          const outcome = await starts!.send(index, this.newId())
+          if (batch.current()) lines[index] = { ...lines[index]!, ...outcome }
+          continue
+        }
         let outcome: Pick<FleetBulkLine, 'state' | 'message'>
         let settledStatus: 'done' | 'uncertain' | 'failed' = 'failed'
         try {
@@ -492,9 +564,6 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
           outcome = bulkLine(verb, result)
           if (outcome.state === 'done') {
             settledStatus = 'done'
-            if (verb === 'startJob') {
-              this.options.started?.(row.connectionId, { id: row.jobId, name: row.name, enabled: row.enabled === 'Yes', status: row.status, lastRun: row.lastRun, owner: row.owner, category: row.category }, sentAt)
-            }
           } else if (!result.ok && (result.code === 'CONNECTION_LOST' || result.code === 'BACKEND_LOST')) {
             settledStatus = 'uncertain'
           }
@@ -507,10 +576,12 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
       }
     } finally {
       if (trailing !== undefined) { clearTimeout(trailing); trailing = undefined }
-      if (!this.disposed && this.getSnapshot().documentId) {
+      starts?.cancel()
+      if (batch.current()) {
         publishRun(false)
-        for (const connectionId of touchedConnections) this.slots.get(connectionId)?.handle.refresh()
-      }
+        for (const connectionId of touchedConnections) if (batch.current()) this.slots.get(connectionId)?.handle.refresh()
+        if (this.batch === batch) this.batch = undefined
+      } else batch.invalidate()
     }
   }
 
@@ -765,8 +836,10 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   }
 
   stopBulk(): void {
+    this.pending = undefined
     const snap = this.getSnapshot()
     if (snap.bulk?.running && !snap.bulk.stopping) {
+      if (this.batch) { this.batch.cancelled = true; this.batch.starts?.cancel() }
       this.publish({ ...snap, bulk: { ...snap.bulk, stopping: true } })
     }
   }
@@ -808,12 +881,15 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
     // Dispose handles for connections that disconnected, became ineligible, or left the active cap.
     let rowsChanged = false
     for (const [connectionId, slot] of [...this.slots]) {
-      if (!activeIds.has(connectionId)) {
+      if (!activeIds.has(connectionId) || !slot.current()) {
         if (slot.rows.length > 0) rowsChanged = true
         this.disposeSlot(slot)
         this.slots.delete(connectionId)
       }
     }
+
+    if (this.batch && !this.batch.current()) this.batch.invalidate()
+    if (this.pending && !this.pending.current()) this.pending = undefined
 
     // Open handles for newly admitted active servers in staggered waves of `staggerWaveSize` (3 servers = <= 6
     // statements) so initial opens and aligned ticks stay under `limits.live.statements = 8`.
@@ -843,6 +919,7 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
 
       const label = connection.displayName || connection.server
       const slot: ServerSlot = {
+        current: agentBinding(this.options.connections, connection.id)!.current,
         connectionId: connection.id,
         handle,
         stopTick: () => {},
@@ -1165,6 +1242,9 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
 
   closed(id: string): void {
     if (this.getSnapshot().documentId !== id) return
+    this.pending = undefined
+    this.batch?.starts?.cancel()
+    this.batch = undefined
     for (const slot of this.slots.values()) this.disposeSlot(slot)
     this.slots.clear()
     this.gridStates.delete(id)

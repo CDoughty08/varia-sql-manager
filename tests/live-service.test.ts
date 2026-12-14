@@ -15,6 +15,9 @@ import { liveLabel } from '../src/renderer/src/kit/format'
 import type { LivePatch, LiveStream, ResultHandle } from '../src/renderer/src/results/ResultClient'
 import type { ResultKey } from '../src/renderer/src/results/worker-protocol'
 import { ActivityMonitorService, type ActivityMonitorServiceOptions } from '../src/renderer/src/activity/ActivityMonitorService'
+import { AgentJobStatusService } from '../src/renderer/src/agent/AgentJobStatusService'
+import { SnapshotStore } from '../src/renderer/src/core/store'
+import type { LiveConnection } from '../src/renderer/src/services/connections'
 
 // LiveService against a fake ResultClient: each stream records what the service sent, and the test plays the backend's
 // side (events, update answers, the end). As the real ones do, the backend refuses an update NOT_FOUND until it has
@@ -159,6 +162,34 @@ beforeEach(() => {
 afterEach(() => { service?.dispose(); vi.useRealTimers() })
 
 describe('LiveService', () => {
+  it('keeps both Agent watches while connecting before the first animation frame and follows Backup to completion', async () => {
+    const queued: (() => void)[] = []
+    service = new LiveService({ client, settings: settingsStore(), page, schedule: callback => { queued.push(callback) } })
+    const connections = new SnapshotStore<readonly LiveConnection[]>([{ id: connectionId, generation: 1, server: 'SQL01' } as LiveConnection])
+    const status = new AgentJobStatusService({ api: { executeObjectAction: vi.fn() }, live: service, connections })
+    try {
+      const nightly = 'aaaaaaaa-1111-4111-8111-111111111111', backup = 'bbbbbbbb-1111-4111-8111-111111111111'
+      const lastRun = '2026-10-21 01:00:00'
+      status.watch(connectionId, { id: nightly, name: 'Nightly', lastRun })
+      await settle()
+      status.watch(connectionId, { id: backup, name: 'Backup', lastRun })
+      await settle()
+      const stream = client.last
+      expect(stream.params.args).toEqual({ watch: [backup, nightly] })
+      expect(stream.cancelled).toBe(false)
+      deliver(stream, opened(stream))
+      queued.splice(0).forEach(callback => callback())
+      const started = 20261022100000, prior = 20261021010000
+      const sample = (values: (number | null)[]) => deliver(stream, {
+        type: 'live.tick', seq: ++seq, sampledAt: Date.now(), samples: [{ probe: 'agent.jobs.watched', costMs: 1,
+          effectiveIntervalMs: 2000, metrics: [...values, ...values, null, null, null, null, null, null, started] }]
+      })
+      sample([1, 1, 2, started, 1, prior])
+      expect(status.getSnapshot().jobs.map(entry => entry.phase.phase)).toEqual(['running', 'running'])
+      sample([4, null, 2, null, 1, started])
+      expect(status.getSnapshot().jobs[0]).toMatchObject({ name: 'Backup', phase: { phase: 'ended', outcome: 1, lastRun: started } })
+    } finally { status.dispose() }
+  })
   it('subscribes with each probe\'s catalogue interval, applies every frame before acknowledging it, and keeps history', async () => {
     makeService()
     const view = owner()

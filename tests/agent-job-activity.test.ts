@@ -13,6 +13,7 @@ import { liveArgsSchemas } from '../src/shared/live/schema'
 import { liveProbes } from '../src/shared/live/catalog'
 import { limits } from '../src/shared/ipc/wire/protocol'
 import JobActivityMonitor from '../src/renderer/src/agent/JobActivityMonitor'
+import { AgentBulkResults } from '../src/renderer/src/agent/AgentBulkResults'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -37,10 +38,12 @@ const row = (id: string, name: string, status = 'Idle', lastRun = '2026-11-15 02
 /** A LiveGrid stand-in whose selection is rows of jobs. */
 class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   clear() { this.publish({ newRows: 0, following: true, lost: false } as LiveGridSnapshot) }
-  select(rows: string[][], blocks: { top: number; bottom: number }[] = [{ top: 0, bottom: rows.length - 1 }]) {
+  select(rows: string[][], blocks: { top: number; bottom: number }[] = [{ top: 0, bottom: rows.length - 1 }], failure?: 'error' | 'missing') {
     const columns = 13
     const handle = {
       getWindow: async (first: number, count: number) => {
+        if (failure === 'error') throw new DOMException('The table went away.', 'AbortError')
+        if (failure === 'missing' && first) return { first, count: 0, colStart: 0, colEnd: columns, text: [], flags: new Uint8Array() }
         const slice = rows.slice(first, first + count)
         return { first, count: slice.length, colStart: 0, colEnd: columns, text: slice.flatMap(row => row.slice(0, columns)), flags: new Uint8Array(slice.length * columns) }
       }
@@ -130,6 +133,7 @@ describe("agent.jobs' shared rules", () => {
     step = watchedPhase(step.job, { status: 1, step: 2, steps: 3, started: 20261115140000, lastOutcome: 1, lastRun: 20261115023000 }, 'running')
     expect(step.phase).toEqual({ phase: 'running', step: 2, steps: 3, retrying: false })
     expect(watchedText('Nightly', step.phase)).toBe('Nightly: running step 2 of 3')
+    expect(watchedText('Nightly', { phase: 'unknown', reason: 'unreadable' })).toBe('Nightly: job progress unavailable')
     step = watchedPhase(step.job, { ...idle, lastOutcome: 0, lastRun: 20261115140000 }, 'running')
     expect(step.phase).toEqual({ phase: 'ended', outcome: 0, lastRun: 20261115140000 })
     expect(watchedText('Nightly', step.phase, 20261115)).toBe('Nightly: Failed (started 14:00:00, server time)')
@@ -152,11 +156,12 @@ describe("agent.jobs' shared rules", () => {
     expect(late.phase).toEqual({ phase: 'running', retrying: false })
     expect(watchedPhase(late.job, { status: 4, steps: 3, lastOutcome: 1, lastRun: 20261115140000 }, 'running').phase).toEqual({ phase: 'ended', outcome: 1, lastRun: 20261115140000 })
     // Completing (7), msdb already holds this run as the last run: it is no baseline, so the idle sample after ends the run.
-    const completing = watchedPhase(start, { status: 7, steps: 3, started: 20261115140000, lastOutcome: 1, lastRun: 20261115140000 }, 'running')
+    const active = watchedPhase(start, { status: 1, steps: 3, started: 20261115140000, lastOutcome: 1, lastRun: start.before }, 'running')
+    const completing = watchedPhase(active.job, { status: 7, steps: 3, started: 20261115140000, lastOutcome: 1, lastRun: 20261115140000 }, 'running')
     expect(completing.job.before).toBe(start.before)
     expect(watchedPhase(completing.job, { status: 4, steps: 3, lastOutcome: 1, lastRun: 20261115140000 }, 'running').phase).toEqual({ phase: 'ended', outcome: 1, lastRun: 20261115140000 })
-    // With no start read, nothing raises the baseline either.
-    expect(watchedPhase(start, { status: 1, steps: 3, lastOutcome: 1, lastRun: 20261115140000 }, 'running').job.before).toBe(start.before)
+    // With no start read the visible outcome may be old, so retain it as the minimum baseline.
+    expect(watchedPhase(start, { status: 1, steps: 3, lastOutcome: 1, lastRun: 20261115140000 }, 'running').job.before).toBe(20261115140000)
     expect(watchedPhase(start, idle, 'stopped').phase).toEqual({ phase: 'unknown', reason: 'agentStopped' })
     // A job msdb no longer has ends at once; a slot not read keeps the phase but counts, so Starting… never waits forever.
     expect(watchedPhase(ran.job, { status: watchedGoneStatus }, 'running').phase).toEqual({ phase: 'unknown', reason: 'gone' })
@@ -332,13 +337,47 @@ describe('Job Activity Monitor', () => {
     ])
     expect(api.executeObjectAction.mock.calls[0][0]).not.toHaveProperty('stepName')
     expect(jobActivity.get(id)?.bulk).toEqual({ verb: 'startJob', running: false, stopping: false, lines: [
-      { id: nightly, name: 'Nightly', state: 'done', message: 'Start requested' },
-      { id: backup, name: 'Backup', state: 'failed', message: 'Backup is already running.' }
+      { id: nightly, name: 'Nightly', state: 'done', message: 'Start requested', activity: { label: 'View activity', run: expect.any(Function) } },
+      { id: backup, name: 'Backup', state: 'alreadyRunning', message: 'Already running', activity: { label: 'View current run', run: expect.any(Function) } }
     ] })
     expect(handle().refreshes).toBe(1)
     expect(agentJobs.getSnapshot().jobs).toMatchObject([{ id: nightly, name: 'Nightly', job: { before: 20261115023000 }, phase: { phase: 'starting' } }])
     jobActivity.closeBulk(id)
     expect(jobActivity.get(id)?.bulk).toBeUndefined()
+  })
+  it.each(['error', 'missing'] as const)('refuses stale or incomplete selections when a replacement table read returns %s', async failure => {
+    const { jobActivity, api } = monitor()
+    const id = jobActivity.open('c1')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select([row(nightly, 'Nightly')])
+    await settled()
+    grid.select([row(backup, 'Backup'), row(nightly, 'Ignore'), row(nightly, 'Nightly')], [{ top: 0, bottom: 0 }, { top: 2, bottom: 2 }], failure)
+    await jobActivity.runBulk(id, 'startJob')
+    expect(jobActivity.get(id)?.selected).toEqual([])
+    expect(api.executeObjectAction).not.toHaveBeenCalled()
+  })
+  it('invalidates a start queue immediately on monitor close and keeps its late reply out of the new monitor', async () => {
+    const { jobActivity, api } = monitor()
+    const id = jobActivity.open('c1')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')])
+    let reply!: () => void
+    const success = { ok: true as const, value: { steps: [], messages: [], elapsedMs: 1 } }
+    api.executeObjectAction.mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve(success) })).mockResolvedValueOnce(success)
+    const run = jobActivity.runBulk(id, 'startJob')
+    await settled()
+    jobActivity.closed(id)
+    const reopened = jobActivity.open('c1')
+    jobActivity.attachGrid(reopened, grid as unknown as LiveGrid)
+    grid.select([row(backup, 'Backup')])
+    await jobActivity.runBulk(reopened, 'startJob')
+    expect(jobActivity.get(reopened)?.bulk?.lines[0]).toMatchObject({ state: 'done', id: backup })
+    reply()
+    await run
+    expect(jobActivity.get(reopened)?.bulk?.lines).toHaveLength(1)
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(2)
   })
   it('Stop sends no more after the job on its way; more than the cap selected offers no verb', async () => {
     const { jobActivity, api } = monitor()
@@ -622,6 +661,29 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
 })
 
 describe('JobActivityMonitor UI (AP-3)', () => {
+  it('renders the five start outcomes once and routes activity links to the reviewed Fleet job', async () => {
+    const host = document.createElement('div'), root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()) })
+    const activity = vi.fn(), current = vi.fn(), review = vi.fn()
+    const results = [
+      { state: 'done', activity: { label: 'View activity', run: activity } },
+      { state: 'alreadyRunning', message: 'Already running', activity: { label: 'View current run', run: current } },
+      { state: 'failed', message: 'Permission denied.' },
+      { state: 'unconfirmed', message: 'Start unconfirmed.', activity: { label: 'Check activity', run: review } },
+      { state: 'skipped', message: 'Canceled.' }
+    ] as const
+    const lines = results.map((result, i) => ({ ...result, rowKey: String(i), jobId: String(i), connectionId: `c${i}`, serverLabel: `SQL${i}`, name: 'Nightly' }))
+    await act(async () => {
+      root.render(createElement(AgentBulkResults, { bulk: { verb: 'startJob', running: false, stopping: false, lines }, onStop: vi.fn(), onClose: vi.fn() }))
+    })
+    expect(host.querySelector('.agent-bulk-head span')?.textContent).toBe('1 requested, 1 already running, 1 unconfirmed, 1 failed, 1 not sent')
+    expect(Array.from(host.querySelectorAll('.agent-bulk-state'), node => node.textContent)).toEqual(['Start requested', 'Already running', 'Failed', 'Unconfirmed', 'Not sent'])
+    expect(host.textContent).not.toContain('Start unconfirmed.')
+    const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('.agent-bulk-lines button'))
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['View activity for Nightly on SQL0', 'View current run for Nightly on SQL1', 'Check activity for Nightly on SQL3'])
+    buttons.forEach(button => button.click())
+    for (const handler of [activity, current, review]) expect(handler).toHaveBeenCalledTimes(1)
+  })
   it('renders 4 KPI tiles without duplicate View chips, a single grouped toolbar with portal menus, and a split Last Run drawer', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
     fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
@@ -721,12 +783,12 @@ describe('JobActivityMonitor UI (AP-3)', () => {
 
     // Direct Open Job and Log File Viewer buttons still work even if Jobs grid selection is cleared.
     await act(async () => { grid.clear(); await settled() })
-    const openJobSpy = vi.spyOn(fixture.jobDocuments, 'openJob')
+    const openJobSpy = vi.spyOn(fixture.jobDocuments, 'viewJob')
     const logViewerSpy = vi.spyOn(fixture.logViewer, 'open')
     const openJobBtn = Array.from(lastRunSection.querySelectorAll<HTMLButtonElement>('.agent-last-run-actions button')).find(b => b.textContent?.includes('Open Job'))!
     const logViewerBtn = Array.from(lastRunSection.querySelectorAll<HTMLButtonElement>('.agent-last-run-actions button')).find(b => b.textContent?.includes('Log File Viewer'))!
     await act(async () => { openJobBtn.click(); logViewerBtn.click() })
-    expect(openJobSpy).toHaveBeenCalledWith('c1', 'Nightly')
+    expect(openJobSpy).toHaveBeenCalledWith('c1', { id: nightly, name: 'Nightly' }, false)
     expect(logViewerSpy).toHaveBeenCalledWith('c1', { jobs: [nightly] })
   })
 

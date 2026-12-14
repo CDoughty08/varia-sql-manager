@@ -2,7 +2,7 @@
 // cannot run jobs, slim 52px clickable KPI tiles, the single grouped toolbar (FilterBox, Clear filters, selection count, Start, Stop,
 // Enable / Disable ▾, More actions ▾, and right-pinned Last run), the live grid of jobs, the split Last Run drawer with inline
 // step message preview, and bulk forms / result lines. JobActivityService keeps every state; this only draws it.
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { agentLimits } from '../../../shared/agent/catalog'
 import { isHistoryMessageCut, parseHistoryRunDate } from '../../../shared/agent/history'
@@ -34,7 +34,8 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
-import { activeFilters, listProblems, pillNote, type BulkLine, type ExpandedJob, type JobActivityService, type JobActivityState } from './JobActivityService'
+import { AgentBulkResults } from './AgentBulkResults'
+import { activeFilters, listProblems, pillNote, type ExpandedJob, type JobActivityService } from './JobActivityService'
 import JobBulkForm from './JobBulkForms'
 import { SuspendJobsDialog, SuspendSnapshotChip } from './SuspendSnapshotChip'
 
@@ -49,7 +50,6 @@ const noLiveSnapshot = () => noLive
 /** What a screen reader hears for a toned row. */
 const toneWords: Partial<Record<LiveTone, string>> = { error: 'last run failed', running: 'running', warning: 'between retries', muted: 'disabled' }
 const toneLabel = (tone: LiveTone): string | undefined => toneWords[tone]
-const lineWords: Readonly<Record<BulkLine['state'], string>> = { waiting: 'Waiting', running: 'Running…', done: 'Done', failed: 'Failed', skipped: 'Not sent' }
 
 interface JamMenuItem {
   readonly id: string
@@ -378,7 +378,10 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
   const moved = !current && !!pinned && !!latest && !sameRun(pinned, latest.run)
   const label = current ? shown?.running === false ? 'Finished run' : 'Current run' : moved ? 'Inspected run' : 'Last run'
   const error = openError ?? shown?.error ?? (current ? undefined : problem ?? latest?.error ?? (waiting?.failed ? waiting.text : undefined))
-  const note = !connectionId ? 'Reconnect to read job activity.' : current ? shown?.note ?? (!shown ? 'Reading current activity…' : undefined)
+  const missingStep = !!run && !!shown && selectedStep !== undefined && !activeRow
+  const note = !connectionId ? 'Reconnect to read job activity.'
+    : missingStep ? 'The selected step is no longer available. Choose Current run or Last run to inspect another step.'
+    : current ? shown?.note ?? (!shown ? 'Reading current activity…' : undefined)
     : waiting?.text ?? (moved && !shown ? 'Reading the inspected run…' : undefined)
   const refresh = () => {
     setOpenError(undefined)
@@ -388,7 +391,7 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
   const cannotOpen = !connectionId || (!owner && (!run || !!error || !!note))
   const open = (beside: boolean) => {
     const key = owner?.run ?? run
-    if (!connectionId || !key || !service.isLive(documentId)) return
+    if (cannotOpen || !connectionId || !key || !service.isLive(documentId)) return
     try {
       releasePreview.current?.()
       if (beside) agentRuns.openBeside(documentId, connectionId, key, expanded.name, () => {
@@ -457,33 +460,6 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
   </section>
 }
 
-/** The bulk verbs' result lines: one per job, each with its own outcome; Stop sends no more, Close hides them once done. */
-function BulkResults({ state, onStop, onClose }: { readonly state: JobActivityState; readonly onStop: () => void; readonly onClose: () => void }) {
-  const bulk = state.bulk
-  if (!bulk) return null
-  const done = bulk.lines.filter(line => line.state === 'done').length
-  const failed = bulk.lines.filter(line => line.state === 'failed').length
-  const title = agentBulkTitles[bulk.verb].dialog
-  return <section className="agent-bulk" aria-label={title}>
-    <div className="agent-bulk-head">
-      <strong>{title}</strong>
-      <span>{bulk.running ? `${done + failed} of ${bulk.lines.length}` : `${done} done${failed ? `, ${failed} failed` : ''}`}</span>
-      {bulk.running && <button type="button" disabled={bulk.stopping} onClick={onStop}>{bulk.stopping ? 'Stopping…' : 'Stop'}</button>}
-      <button type="button" onClick={onClose} disabled={bulk.running && bulk.stopping}>Close</button>
-    </div>
-    <ol className="agent-bulk-lines" role="log" aria-label={`${title} results`}>
-      {bulk.lines.map(line => <BulkLineItem key={line.id} line={line} />)}
-    </ol>
-  </section>
-}
-/** One result line; memoised, since a run publishes every line and only the ones that changed are new objects. */
-const BulkLineItem = memo(function BulkLineItem({ line }: { readonly line: BulkLine }) {
-  return <li data-state={line.state}>
-    <span className="agent-bulk-name">{line.name}</span>
-    <span className="agent-bulk-state">{lineWords[line.state]}</span>
-    {line.message && <span className="agent-bulk-message">{line.message}</span>}
-  </li>
-})
 
 /** A Job Activity Monitor document. */
 type StartAgentWorkbench = Pick<ReturnType<typeof useWorkbench>, 'explorer' | 'explorerStatus' | 'longRuns' | 'dialogs' | 'commands' | 'jobActivity'>
@@ -677,12 +653,12 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
           service={service}
           documentId={documentId}
           onRefresh={() => service.refresh(documentId)}
-          onOpenJob={() => { if (drawerConnection && state.expanded && service.isLive(documentId)) workbench.jobDocuments.openJob(drawerConnection, state.expanded.name) }}
+          onOpenJob={() => { if (drawerConnection && state.expanded && service.isLive(documentId)) workbench.jobDocuments.viewJob(drawerConnection, state.expanded, false) }}
           onOpenHistory={() => { if (drawerConnection && state.expanded && service.isLive(documentId)) workbench.logViewer.open(drawerConnection, { jobs: [state.expanded.id] }) }}
           onHide={() => { service.toggleExpanded(documentId, undefined); service.focus(documentId) }}
         />}
       </>}
-      <BulkResults state={state} onStop={() => service.stopBulk(documentId)} onClose={() => service.closeBulk(documentId)} />
+      <AgentBulkResults bulk={state.bulk} onStop={() => service.stopBulk(documentId)} onClose={() => service.closeBulk(documentId)} />
       <SuspendJobsDialog
         open={!!state.suspendOpen}
         serverLabel={state.label}

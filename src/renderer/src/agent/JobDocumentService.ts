@@ -33,6 +33,7 @@ import { deliverScript, type DeliverScriptDeps } from '../scripting/deliver'
 import type { LiveConnection } from '../services/connections'
 import { JobHistoryService } from './JobHistoryService'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
+import { agentBinding, type AgentJobStarts } from './AgentJobStarts'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { addStep, agentStepProblems, deleteStep, initialStepsDraft, moveStep, newStepDraft, newStepKey, undoStepDeletion, withSubsystem, type AgentStepDraft, type AgentStepProblem, type StepAction, type StepDeletion } from '../../../shared/agent/steps.ts'
@@ -182,6 +183,7 @@ export interface ScheduleJobsRead { readonly state: 'loading' | 'ready' | 'faile
 export interface JobDocumentSnapshot { readonly documents: Readonly<Record<string, JobDocumentState>> }
 
 export interface JobDocumentServiceOptions extends CustomDocumentTargetOptions {
+  readonly starts: AgentJobStarts
   readonly api: Pick<VariaApi, 'describeObject' | 'scriptObjectAction' | 'executeObjectAction' | 'cancelObjectActions' | 'writeClipboardText'>
     & Partial<Pick<VariaApi, 'languageParse' | 'describeSsis' | 'explorerChildren' | 'agentHistoryMessage' | 'openAgentStepScript'>>
   /** Steps' Open in query window (AG-6b): a new query tab on the job's connection, in the step's database. */
@@ -200,7 +202,7 @@ export interface JobDocumentServiceOptions extends CustomDocumentTargetOptions {
 export const jobDocumentText = {
   saved: 'The job was saved.',
   created: 'The job was created.',
-  started: 'Start requested. SQL Server Agent runs the job.',
+  started: 'Start requested.',
   stopped: 'Stop requested.',
   disconnected: 'The server was disconnected. Reconnect, then Reload the job.',
   readFailed: 'The job could not be read.',
@@ -254,6 +256,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   private readonly saving = new Map<string, Promise<boolean>>()
   private readonly views = new Map<string, { readonly jobId: string; readonly stop: () => void; readonly handle: LiveHandle }>()
   private readonly targetBindings: CustomDocumentTargets
+  private readonly expectedJobs = new Map<string, string>()
+  private readonly verbs = new Map<string, () => boolean>()
   /** Create several's columns, built once per table from its template. */
   private readonly contexts = new Map<string, { readonly template: AgentJobDraft; readonly context: SeveralContext }>()
   /** A step name asked for before the job's first describe lands (Search Objects › Open Step in Job). */
@@ -335,6 +339,22 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     } else this.pendingSteps.delete(id)
     return id
   }
+  /** Navigate from a launch or monitor by identity, even if the active grid is filtered to another job. */
+  viewJob(connectionId: string, job: { readonly id: string; readonly name: string }, history = true): string {
+    const key = job.id.toLowerCase()
+    const existing = Object.values(this.getSnapshot().documents).find(state => state.target.kind === 'agentJob'
+      && this.connectionOf(state.id) === connectionId && this.targetBindings.matchesConnection(state.id, connectionId)
+      && (state.model?.job?.jobId.toLowerCase() ?? this.expectedJobs.get(state.id)) === key)
+    const id = existing?.id ?? this.create(this.connection(connectionId), { kind: 'agentJob', name: job.name }, undefined, key)
+    if (existing) {
+      // A reload already in flight may return a different job under this name after activation.
+      this.expectedJobs.set(id, key)
+      this.options.documents.activate(id)
+      this.views.get(id)?.handle.refresh()
+    }
+    if (history) this.openHistory(id)
+    return id
+  }
   /** New Job: a tab with the start panel (Blank, or Copy an existing job); nothing is created until Save. */
   newJob(connectionId: string): string { return this.create(this.connection(connectionId), { kind: 'agent' }) }
   /** Create Job Like This (AG-6e): New Job's tab, filled from `name`'s describe once New Job's own lands, with Changes from source first. */
@@ -345,8 +365,9 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!connection) throw new Error('Connect to the server first.')
     return connection
   }
-  private create(connection: LiveConnection, target: ObjectRef, like?: string): string {
+  private create(connection: LiveConnection, target: ObjectRef, like?: string, expectedJob?: string): string {
     const document = this.options.documents.openCustom('agentJob', agentJobTabName(target.kind === 'agentJob' ? target.name : undefined), connection.id, 'msdb')
+    if (expectedJob) this.expectedJobs.set(document.id, expectedJob)
     this.targetBindings.bind(document.id, connection.id)
     this.put({
       id: document.id, target, server: connection.displayName || connection.server, ...connection.login ? { login: connection.login } : {}, phase: 'loading', revision: 0, edits: 0, changes: 0,
@@ -749,8 +770,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const requestId = this.begin(id, 'describe')
     const result = await this.call(() => this.options.api.describeObject({ connectionId, requestId, dialog: 'agentJob', target: state.target }))
     if (!this.end(id, requestId)) return
-    const failure = !result.ok ? fallback('SQL_ERROR', result.error) : result.value.error
     const model = result.ok ? result.value.agentJobDocument : undefined
+    const expected = this.expectedJobs.get(id)
+    const failure = !result.ok ? fallback('SQL_ERROR', result.error) : result.value.error ??
+      (expected && model?.job?.jobId.toLowerCase() !== expected ? fallback('NOT_FOUND', 'The requested job is no longer listed under this name.') : undefined)
     if (failure?.code === 'NOT_FOUND' && !followed && await this.followRename(id)) return this.describe(id, notice, true, kept)
     const current = this.get(id)
     if (!current) return
@@ -785,7 +808,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   /** A job the document read is not found by its name: finds it by its id among the jobs msdb lists (New Job's describe) and, when another
    *  name has it, points the document and its tab there. False when the job is gone, or the read failed or was overtaken. */
   private async followRename(id: string): Promise<boolean> {
-    const state = this.get(id), connectionId = this.connectionOf(id), jobId = state?.model?.job?.jobId
+    const state = this.get(id), connectionId = this.connectionOf(id), jobId = state?.model?.job?.jobId ?? this.expectedJobs.get(id)
     if (!state || !connectionId || !jobId) return false
     const requestId = this.begin(id, 'describe')
     const result = await this.call(() => this.options.api.describeObject({ connectionId, requestId, dialog: 'agentJob', target: { kind: 'agent' } }))
@@ -935,7 +958,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!this.canStart(id)) return
     await this.verb(id, 'starting', connectionId => {
       const job = this.get(id)!.model!.job!
-      return this.options.api.executeObjectAction({ action: 'startJob', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.jobId }, ...stepName ? { stepName } : {} })
+      const request = { action: 'startJob', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.jobId }, ...stepName ? { stepName } : {} } as const
+      return this.options.starts.start(request)
     }, jobDocumentText.started)
   }
   async stop(id: string): Promise<void> {
@@ -948,9 +972,17 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   private async verb(id: string, verb: 'starting' | 'stopping', send: (connectionId: string) => Promise<ApiResult<ActionExecuteResult>>, done: string): Promise<void> {
     const connectionId = this.connectionOf(id)
     if (!connectionId) return
+    const binding = agentBinding(this.options.connections, connectionId), jobId = this.get(id)?.model?.job?.jobId
+    if (!binding || !jobId) return
+    const current = () => this.verbs.get(id) === current && binding.current() && this.connectionOf(id) === connectionId && this.get(id)?.model?.job?.jobId === jobId
+    this.verbs.set(id, current)
     this.patch(id, { verb, notice: undefined, ...this.get(id)?.error?.field ? {} : { error: undefined } })
+    if (!current()) return
     const result = await this.call(() => send(connectionId))
-    if (this.disposed || !this.get(id)) return
+    if (this.disposed || this.verbs.get(id) !== current) return
+    const owns = current()
+    this.verbs.delete(id)
+    if (!owns) { this.patch(id, { verb: undefined }); return }
     const failure = !result.ok ? fallback('SQL_ERROR', result.error) : result.value.error
     this.patch(id, { verb: undefined, ...failure ? { error: failure } : { notice: done } })
     if (!failure) this.views.get(id)?.handle.refresh()
@@ -1129,6 +1161,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
+    this.expectedJobs.delete(id)
+    this.verbs.delete(id)
     this.pendingSteps.delete(id)
     this.restartScheduleReads(id)
     this.scheduleReads.delete(id)
@@ -1677,6 +1711,11 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   }
   private connectionsChanged(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
+      const owns = this.verbs.get(state.id)
+      if (owns && !owns()) {
+        this.verbs.delete(state.id)
+        this.patch(state.id, { verb: undefined })
+      }
       if (this.live(state.id)) continue
       // The header's view stays open: its owner's connectionId() pauses it while the connection is lost and resumes it after a reconnect.
       const request = this.requests.get(state.id), preview = this.previews.get(state.id)

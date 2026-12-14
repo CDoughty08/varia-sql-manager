@@ -2,7 +2,7 @@
 // Unified Calm Pro dashboard reusing Varia's pooled `GridView` (no React per row), `LiveService` `agent.jobs`
 // subscriptions (capped at 16 default / 24 max, >= 15 s poll), KPI tiles, server filter chips, prepended Server
 // column with [ENV] badge + color dot, and safe per-server bulk actions via `ActionService`.
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { agentLimits } from '../../../shared/agent/catalog'
 import {
   fleetJobActivityTitle, fleetLimits, fleetMaxServerChoices, fleetPollIntervalChoices,
@@ -35,8 +35,8 @@ import Tile, { tileName } from '../kit/Tile'
 import { registerLiveOutput, type LiveOutput } from '../menus/targets'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount, plural } from '../results/status'
-import type { FleetBulkLine, FleetBulkRun } from './FleetJobActivityService'
-import { selectionRows, type BulkLineState, type SelectedJob } from './JobActivityService'
+import { AgentBulkResults } from './AgentBulkResults'
+import { selectionRows, type SelectedJob } from './JobActivityService'
 import { FleetSuspendSnapshotsChip, SuspendJobsDialog } from './SuspendSnapshotChip'
 
 const maxSortKeys = 4
@@ -44,7 +44,6 @@ const localCopyBytes = Math.min(maxClipboardText, wire.jobs.copyBytes)
 const unsorted: readonly LocalSortKey[] = []
 const toneWords: Partial<Record<LiveTone, string>> = { error: 'last run failed', running: 'running', warning: 'between retries', muted: 'disabled' }
 const toneLabel = (tone: LiveTone): string | undefined => toneWords[tone]
-const lineWords: Readonly<Record<BulkLineState, string>> = { waiting: 'Waiting', running: 'Running…', done: 'Done', failed: 'Failed', skipped: 'Not sent' }
 
 const fleetColumns: LocalTableData['columns'] = [
   { name: 'Server' },
@@ -409,32 +408,6 @@ function ProductionBulkModal({ open, verb, plan, onCancel, onConfirm }: {
   </div>
 }
 
-const FleetBulkLineItem = memo(function FleetBulkLineItem({ line }: { readonly line: FleetBulkLine }) {
-  return <li data-state={line.state}>
-    <span className="agent-bulk-server">{line.serverLabel}</span>
-    <span className="agent-bulk-name">{line.name}</span>
-    <span className="agent-bulk-state">{lineWords[line.state]}</span>
-    {line.message && <span className="agent-bulk-message">{line.message}</span>}
-  </li>
-})
-
-function FleetBulkResults({ bulk, onStop, onClose }: { readonly bulk?: FleetBulkRun; readonly onStop: () => void; readonly onClose: () => void }) {
-  if (!bulk) return null
-  const done = bulk.lines.filter(line => line.state === 'done').length
-  const failed = bulk.lines.filter(line => line.state === 'failed').length
-  const title = agentBulkTitles[bulk.verb].dialog
-  return <section className="agent-bulk" aria-label={title}>
-    <div className="agent-bulk-head">
-      <strong>{title}</strong>
-      <span>{bulk.running ? `${done + failed} of ${bulk.lines.length}` : `${done} done${failed ? `, ${failed} failed` : ''}`}</span>
-      {bulk.running && <button type="button" disabled={bulk.stopping} onClick={onStop}>{bulk.stopping ? 'Stopping…' : 'Stop'}</button>}
-      <button type="button" onClick={onClose} disabled={bulk.running && bulk.stopping}>Close</button>
-    </div>
-    <ol className="agent-bulk-lines" role="log" aria-label={`${title} results`}>
-      {bulk.lines.map(line => <FleetBulkLineItem key={line.rowKey} line={line} />)}
-    </ol>
-  </section>
-}
 
 function serverChipTitle(server: FleetServerState): string {
   const parts = [server.label]
@@ -456,7 +429,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
   const [configOpen, setConfigOpen] = useState(false)
   const [searchDraft, setSearchDraft] = useState(state.filter.text)
   // Snapshot modal targets at open time so live ticks cannot mutate targets underneath an open confirmation dialog.
-  const [pendingProdBulk, setPendingProdBulk] = useState<{ readonly verb: AgentBulkVerb; readonly plan: FleetBulkPlan; readonly rows: readonly FleetJobRow[] } | undefined>(undefined)
+  const [pendingProdBulk, setPendingProdBulk] = useState<{ readonly verb: AgentBulkVerb; readonly plan: FleetBulkPlan; readonly cancel: () => void; readonly confirm: () => Promise<void> } | undefined>(undefined)
   const [pendingSuspend, setPendingSuspend] = useState<{ readonly serverLabel: string; readonly isProduction: boolean; readonly jobs: readonly FleetJobRow[]; readonly selected: readonly SelectedJob[] } | undefined>(undefined)
   const searchId = useId()
   const outcomeId = useId()
@@ -503,7 +476,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
     const rowsSnapshot = [...state.selectedRows]
     const planSnapshot = groupFleetSelection(rowsSnapshot)
     if (planSnapshot.productionServers.length > 0) {
-      setPendingProdBulk({ verb, plan: planSnapshot, rows: rowsSnapshot })
+      setPendingProdBulk({ verb, plan: planSnapshot, ...service.prepareBulk(verb, rowsSnapshot) })
       return
     }
     void service.runBulk(verb, rowsSnapshot)
@@ -840,17 +813,17 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
         )}
       </div>
 
-      <FleetBulkResults bulk={state.bulk} onStop={() => service.stopBulk()} onClose={() => service.closeBulk()} />
+      <AgentBulkResults bulk={state.bulk} onStop={() => service.stopBulk()} onClose={() => service.closeBulk()} />
 
       {pendingProdBulk && <ProductionBulkModal
         open
         verb={pendingProdBulk.verb}
         plan={pendingProdBulk.plan}
-        onCancel={() => { setPendingProdBulk(undefined); service.focus(documentId) }}
+        onCancel={() => { pendingProdBulk.cancel(); setPendingProdBulk(undefined); service.focus(documentId) }}
         onConfirm={() => {
           const confirmed = pendingProdBulk
           setPendingProdBulk(undefined)
-          void service.runBulk(confirmed.verb, confirmed.rows)
+          void confirmed.confirm()
         }}
       />}
 

@@ -195,7 +195,7 @@ describe('a fixed SQL Server Agent run', () => {
     expect(state().status).toBe('unavailable')
     expect(markup()).toContain('Memory budget reached.')
     expect(markup()).toContain('View activity')
-    const view = vi.spyOn(jobActivity, 'viewRunActivity').mockImplementation(() => {})
+    const view = vi.spyOn(jobActivity, 'viewRunActivity').mockReturnValue('activity')
     agentRuns.viewActivity(id)
     expect(view).toHaveBeenCalledWith('c1', job, name)
     agentRuns.refresh(id)
