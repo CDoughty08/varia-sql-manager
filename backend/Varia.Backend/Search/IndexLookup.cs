@@ -675,9 +675,19 @@ internal sealed class IndexLookup
         return close.Count == 1 ? close[0] : name;
     }
 
-    public LookupDatabase Database(string name)
+    /// <summary>Exact, lease-scoped probe for passive hints. Do not enumerate close names,
+    /// promote recency or record a foreground use in the saved index.</summary>
+    internal (LookupDatabase Database, IndexTierLease Lease)? LeaseHintDatabase(string name)
     {
-        var database = Resolve(name);
+        if (!leases.Active || !held.TryGetValue(name, out var read)) return null;
+        var lease = leases.LeaseScoped(read, IndexLedgerTier.Names | IndexLedgerTier.Children);
+        return (DatabaseState(name, markUsed: false), lease);
+    }
+
+    public LookupDatabase Database(string name) => DatabaseState(Resolve(name), markUsed: true);
+
+    private LookupDatabase DatabaseState(string database, bool markUsed)
+    {
         held.TryGetValue(database, out var read);
         var failed = skipped.TryGetValue(database, out var last) ? last : ((ObjectIndexSkip Skip, long At)?)null;
         // A read held since the skip was recorded supersedes it (the build records its outcome just after holding it).
@@ -709,7 +719,7 @@ internal sealed class IndexLookup
             : failed is not null || read?.FailedPart == true ? LookupState.Skipped
             : read is null ? LookupState.Absent
             : gaps != LookupGaps.None || stubOnly ? LookupState.Partial : LookupState.Ready;
-        if (read is not null) MarkUsed(read);
+        if (markUsed && read is not null) MarkUsed(read);
         var caseSensitive = read is null ? null : stubOnly ? read.Stub.CaseSensitive : read.CaseSensitive;
         var dottedI = read is not null && (stubOnly ? read.Stub.DottedI : read.DottedI);
         var namesCold = read is not null && stubOnly;

@@ -353,7 +353,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             hoverWaitBudget: () => search.HoverWaitBudget,
             completionWaitBudget: () => search.CompletionWaitBudget,
             clampWaitBudget: search.ClampWaitBudget)],
-            new QueryHintService(QueryHintTarget, IndexChanges, search.Lookup, (id, billing) => search.LookupBigQuery(id, billing)));
+            new QueryHintService(QueryHintTarget, IndexChanges, search.Lookup, (id, billing) => search.LookupBigQuery(id, billing),
+                sql: BindTsqlQueryHints));
         Open = async (connection, token) =>
         {
             CommandTracker.ThrowIfRejected(connection);

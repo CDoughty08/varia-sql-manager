@@ -83,8 +83,11 @@ internal static class QueryHintChecks
             "check live handle, provider, contained database and billing project independently");
         foreach (var (provider, id) in new[] { ("sqlserver", sqlId), ("bigquery", bq.Id) })
         {
-            var local = Request(provider);
-            check(await Invoke(local) is QueryHintResult { AttachSequence: null, IsIncomplete: true, Reasons: ["unsupported"], Items.Count: 0 } &&
+            var local = Request(provider) with { Text = "SELECT 1" };
+            var result = (QueryHintResult)await Invoke(local);
+            check(result.AttachSequence is null && (provider == Providers.SqlServer
+                    ? result is { IsIncomplete: false, Items: [{ Kind: "scope" }, { Type.Value.Base: "int" }] }
+                    : result is { IsIncomplete: true, Reasons: ["unsupported"], Items.Count: 0 }) &&
                 await Invoke(new { local.DocumentId }, "language.close") is LanguageCloseResult { Closed: true },
                 "disconnected hints need no index and release the shared document");
             var connected = Request(provider, id);
