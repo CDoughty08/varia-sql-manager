@@ -7,6 +7,9 @@ import { queryHintViews } from '../src/renderer/src/editor/query-hint-target'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../src/renderer/src/languages/EditorPeekService'
 import { MenuController } from '../src/renderer/src/menus/MenuController'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
+import { resolveHotStars, type QueryHintStar } from '../src/renderer/src/editor/query-hint-stars'
+import { findStarsInQuery } from '../src/shared/completion/expand-star'
+import { WildcardHints } from '../src/renderer/src/editor/query-hint-wildcards'
 import { previousWelcomeQueryText, welcomeQueryText } from '../src/renderer/src/services/documents'
 import { languageLimits } from '../src/shared/language-service'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
@@ -83,7 +86,11 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
     ...signal(), queryHints, isForegroundBusy: () => false, onForegroundChange: () => () => {},
     hintBinding: () => ({ documentId: tab, context: { providerId: doc.provider, connectionId }, generation: connectionId ? 1 : undefined, key: doc.provider, epoch: 1 })
   }
+  const resolveStars = vi.fn((source: typeof model, graph: QueryHintsResult, _editor: typeof editor, current: () => boolean,
+    eligible: (star: QueryHintStar['star']) => boolean) =>
+    resolveHotStars(graph, findStarsInQuery(source.getValue(), graph.provider), {}, source.getValueLength(), 200, current, undefined, eligible))
   const controller = new QueryHintController({
+    sqlQuickFixes: { resolveQueryHintStars: resolveStars },
     monaco, quickInput, settings, documents, events, queries, workspace, sqlLanguage,
     editorGroups: { ...signal(), groupOf: () => group }, panes: { ...signal(), getSnapshot: () => ({ editor: true }) },
     backend: { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }, connections: signal(),
@@ -101,7 +108,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
     vi.restoreAllMocks()
     vi.useRealTimers()
   })
-  return { controller, slot, editor, other, focus, model, queries, queryHints, settings, doc, group, documents, workspace, events, quickInput }
+  return { controller, slot, editor, other, focus, model, queries, queryHints, resolveStars, settings, doc, group, documents, workspace, events, quickInput }
 }
 
 const insert = 'INSERT INTO t(a) SELECT b'
@@ -582,6 +589,43 @@ describe('column trace in Monaco', () => {
 })
 
 describe('editor query hints', () => {
+  it('revokes a pending wildcard edit and closes its preview on presentation changes with trace active', async () => {
+    const text = 'SELECT * FROM t'
+    const star: QueryHintStar['star'] = { kind: 'star', id: 1, scope: 0, source: 2, span: { start: 7, end: 8 } }
+    const graph = queryHintGraphSchema(text).parse({
+      provider: 'sqlserver', isIncomplete: true, reasons: ['unknownWidth'], edges: [], items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true }, star,
+        { kind: 'source', id: 2, scope: 0, span: { start: 14, end: 15 }, local: true }
+      ]
+    })
+    const render = vi.spyOn(WildcardHints.prototype, 'labels')
+    const { editor, slot, queryHints, resolveStars, settings, quickInput } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.starPreview.mode': 'always',
+      'textEditor.queryHints.starAction.mode': 'always', 'textEditor.queryHints.trace.mode': 'always'
+    }, 1, { text, graph })
+    vi.spyOn(editor, 'getVisibleRanges').mockReturnValue([new monaco.Range(1, 1, 1, text.length + 1)])
+    const columns = Array.from({ length: 201 }, (_, i) => ({ name: 'c' + i, sql: 'c' + i }))
+    let confirm: (() => boolean) | undefined
+    resolveStars.mockImplementation(async (_, facts, _editor, current) => [{
+      star: facts.items[1] as QueryHintStar['star'], columns, qualified: false, invoke: async () => { confirm = current }
+    }])
+    slot.setVisible(true)
+    await tick()
+    const [preview, expand] = render.mock.calls.at(-1)![4]
+    await expand()
+    expect(confirm?.()).toBe(true)
+    settings.set({ 'textEditor.queryHints.starAction.bare': false })
+    expect(confirm?.()).toBe(false)
+    await preview()
+    expect(quickInput.visible).toBe(false)
+    await tick()
+    await render.mock.calls.at(-1)![4][0]()
+    expect(quickInput.visible).toBe(true)
+    settings.set({ 'textEditor.queryHints.starPreview.typeDetail': false })
+    expect(quickInput.visible).toBe(false)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
   it('requires loaded settings and an ordinary visible editor, and revokes the proof fixture and preview owners', async () => {
     const { slot, controller, doc, group, documents, model, queryHints, queries, settings, workspace } = fixture({}, 0)
     slot.setVisible(true)

@@ -301,6 +301,38 @@ describe('passive stars and Quick Fix parity', () => {
     fx.fixes.dispose()
   })
 
+  it.each([["'renamed'", 'renamed'], ["N'O''Brien'", "[O'Brien]"], ['[other name]', '[other name]']])(
+    'keeps the T-SQL assignment alias %s instead of expanding its source column', async (alias, expected) => {
+      const text = `SELECT * FROM (SELECT ${alias} = src.original FROM (SELECT 1 AS original) src) d`
+      for (const caller of ['hint', 'quick']) {
+        const fx = setup([], text)
+        if (caller === 'quick') await (await fx.quick())()
+        else {
+          const [site] = await fx.hints({
+            version: 1, provider: 'sqlserver', isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+            items: [
+              { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+              { kind: 'source', id: 1, scope: 0, span: { start: text.indexOf('('), end: text.length },
+                name: { value: 'd', evidence: 'syntax' }, local: true },
+              { kind: 'star', id: 2, scope: 0, span: { start: 7, end: 8 }, source: 1 }
+            ]
+          })
+          expect(site.columns.map(c => c.sql)).toEqual([expected])
+          await site.invoke!()
+        }
+        expect(fx.state.text).toBe(text.replace('*', expected))
+        expect(fx.lookup).not.toHaveBeenCalled()
+        fx.fixes.dispose()
+      }
+    })
+
+  it.each(['sqlserver', 'bigquery'] as const)('rejects an unnamed expression ending in a dotted path for %s', async dialect => {
+    const [star] = findStarsInQuery('SELECT * FROM (SELECT 1 + s.value FROM (SELECT 1 AS value) s) d', dialect)
+    const lookup = vi.fn()
+    expect((await expandStarTarget(star, { dialect, defaults: {}, lookup })).replacement).toBeUndefined()
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
   it('expands a named array as a single slot in both the local hint and the Quick Fix', async () => {
     const text = 'SELECT * FROM (SELECT [r.a, r.b] AS arr, 9 AS a FROM (SELECT 1 AS a, 2 AS b) r) d'
     for (const caller of ['hint', 'quick']) {
@@ -441,6 +473,22 @@ describe('passive stars and Quick Fix parity', () => {
 })
 
 describe('lossless object paths', () => {
+  it('accepts a canonical SQL Server match only for its exact request and preserves distinct alias lookups', async () => {
+    const [star] = findStarsInQuery('SELECT * FROM dbo.orders a JOIN dbo.ORDERS b ON a.id = b.id', 'sqlserver')
+    const dialect = 'sqlserver' as const
+    const defaults = { database: 'db' }
+    const lookup = vi.fn(async (requests: readonly LanguageLookupPath[]) => requests.map(request => {
+      const canonical = answer(['DB', 'dbo', 'Orders'], ['id'])
+      return { ...canonical, object: { ...canonical.object!, requestPath: request.path } }
+    }))
+    expect((await expandStarTarget(star, { dialect, defaults, lookup })).replacement).toBe('a.id, b.id')
+    expect(lookup.mock.calls[0][0]).toHaveLength(2)
+    for (const invalid of [
+      async (requests: readonly LanguageLookupPath[]) => (await lookup(requests)).reverse(),
+      async (requests: readonly LanguageLookupPath[]) => requests.map(() => answer(['DB', 'dbo', 'Orders'], ['id']))
+    ]) expect((await expandStarTarget(star, { dialect, defaults, lookup: invalid })).replacement).toBeUndefined()
+  })
+
   it.each(['sqlserver', 'bigquery'] as const)('keeps case-distinct paths and rejects a reordered path for %s', async dialect => {
     const text = 'SELECT * FROM ds.Orders a JOIN ds.orders b ON 1 = 1'
     const [star] = findStarsInQuery(text, dialect)

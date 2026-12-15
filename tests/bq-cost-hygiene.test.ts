@@ -751,9 +751,11 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
       notify
     })
 
+    const first = await service.refreshTab('tab-1')
     const hints = await service.refreshTab('tab-1')
     const starHint = hints.find(h => h.code === 'select-star-wide')!
     expect(starHint).toBeDefined()
+    expect(starHint).toBe(first.find(h => h.code === 'select-star-wide'))
 
     // >200 columns MUST go through confirmExpandStar, NOT blindly splice!
     const expanded = await service.expandStarHint('tab-1', starHint)

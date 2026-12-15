@@ -13,7 +13,7 @@ import type { Workbench } from '../core/workbench'
 import { isQueryDocument } from '../documents'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/EditorPeekService'
 import { hasHintText, QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
-import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
+import { limitHintLabels, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
 import { WildcardHints } from './query-hint-wildcards'
 import { projectionLabels } from './query-hint-projections'
@@ -337,7 +337,12 @@ export class QueryHintController implements Disposable {
       } else if ((reconfigure || repaint === slot) && previous?.families.includes('trace') && slot.demand.families.includes('trace')) {
         // Changing the requested families can evict this graph synchronously in demandChanged.
         if (familiesChanged) slot.trace.suspendPin()
-        if (reconfigure) slot.labels = undefined
+        if (reconfigure) {
+          // A setting can revoke a pending expansion without changing the requested families.
+          slot.stars?.dispose()
+          slot.stars = undefined
+          slot.labels = undefined
+        }
         slot.cursor = undefined
         this.queue(slot)
       } else if (reconfigure || repaint === slot) this.clearView(slot)
@@ -446,6 +451,7 @@ export class QueryHintController implements Disposable {
       slot.stars.refresh()
       items.push(...slot.stars.labels(values, this.view(slot, binding), caret, selections, actions))
     }
+    limitHintLabels(items, actions, values['textEditor.queryHints.maxItems'])
     if (slot.facts === facts && sameLabels(items, slot.labels)) return
     this.clearLabels(slot)
     slot.labels = items

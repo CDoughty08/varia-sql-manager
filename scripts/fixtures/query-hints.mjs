@@ -651,7 +651,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await queryHintActions(page).click()
   await expect(quickInputRows(page)).toHaveCount(4)
   await expect(option(page, 'tags')).toContainText('ARRAY<STRING>')
-  await page.screenshot({ path: imagePath('bigquery-star-preview') })
+  await quickInput(page).screenshot({ path: imagePath('bigquery-star-preview') })
   await page.keyboard.press('Escape')
   await expect(quickInput(page)).toBeHidden()
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(googleStarSample)
