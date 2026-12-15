@@ -459,7 +459,8 @@ function sqlServerLookup(request) {
   const key = Object.keys(sqlServerLookupTables).find(name => name.toLowerCase() === objectName.toLowerCase())
   if (!key || resolvedSchema.toLowerCase() !== 'dbo') return { state: 'ready', path: [database, resolvedSchema], items: [], truncated: false }
   const entry = sqlServerLookupTables[key]
-  return { state: 'ready', path: [database, 'dbo', entry.object.name], items: entry.items, truncated: false, object: entry.object }
+  return { state: 'ready', path: [database, 'dbo', entry.object.name], items: entry.items, truncated: false,
+    object: request.prefix ? entry.object : { ...entry.object, starVisibilityKnown: true } }
 }
 const databaseRows = async () => await controlled('spaced-databases') ? [...workbenchDatabases, ...spacedDatabases] : workbenchDatabases
 const serverRoles = ['##MS_DatabaseConnector##', '##MS_LoginManager##', 'bulkadmin', 'dbcreator', 'public', 'securityadmin', 'serveradmin', 'sysadmin']

@@ -237,11 +237,12 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
             return item;
         }
         var type = types ? TsqlQueryHintTypes.Indexed(detail) : null;
-        if (types && type is null) facts.Incomplete("incompleteMetadata");
+        var nullable = nullability ? detail.SqlNullable : null;
+        if (types && type is null || nullability && nullable is null) facts.Incomplete("incompleteMetadata");
         return item with
         {
             Type = type is not null ? new(type, "index") : null,
-            Nullable = nullability ? new((detail.Flags & Search.TypedFlags.Nullable) != 0, "index") : null
+            Nullable = nullable is not null ? new(nullable, "index") : null
         };
     }
 }

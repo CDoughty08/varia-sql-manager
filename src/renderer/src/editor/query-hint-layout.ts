@@ -68,6 +68,18 @@ export function hintColumn(text: string, item: QueryHintLabel) {
 /** Preserve AA contrast on the editor and its selection in both built-in themes. */
 export const hintOpacity = (percent: number) => Math.max(70, percent)
 
+// Monaco's basic wrapping engine measures UTF-16 units, including combining marks, rather than
+// the grapheme clusters returned by getVisibleColumnFromPosition. Budget uncertain units as wide.
+export function wrappedCells(text: string, tabSize: number, wide: number) {
+  let cells = 0
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    if (code === 9) cells += tabSize - cells % tabSize
+    else cells += code < 32 || code > 255 ? wide : 1
+  }
+  return cells
+}
+
 interface Viewport {
   readonly ranges: readonly { startLineNumber: number, endLineNumber: number }[]
   readonly hiddenLine?: number
@@ -127,6 +139,7 @@ export function hintRows(sorted: readonly QueryHintLabel[], appearance: QueryHin
 export function inlineLabel(label: string, appearance: QueryHintAppearance, width: (text: string) => number): string {
   const format = (text: string) => appearance.brackets ? `[${text}]` : text
   if (width(format(label)) <= appearance.maxWidth) return format(label)
+  if (width(format('…')) > appearance.maxWidth) return ''
   const chars = Array.from(label)
   let lo = 0, hi = chars.length
   while (lo < hi) {

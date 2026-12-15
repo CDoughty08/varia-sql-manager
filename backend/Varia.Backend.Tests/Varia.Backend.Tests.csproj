@@ -23,7 +23,6 @@
     <None Include="../../tests/fixtures/query-hints/projections.json" Link="Fixtures/query-hints/projections.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures/BigQuery/*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures/IndexFile/*" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="../../tests/fixtures/query-hints/projections.json" Link="Fixtures/query-hints/projections.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- Only for the page compression benchmark (docs/page-compression-findings.md): LZ4 to compare with the runtime's
        Zstandard. The backend itself does not reference it. -->
