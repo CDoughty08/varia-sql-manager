@@ -79,6 +79,7 @@
 
 - **Startup and completion.** Menus initialize faster. SQL Server suggestions after a schema name use less memory on large databases.
 - Checkboxes and radio buttons now line up with their labels in Execute Package, SSIS parameter bindings and Start Job at Step. The Watching menu separates each run’s status from its actions.
+- Formatter Studio keeps split rules, comma overrides and preview SQL visible in narrow windows. **Apply to query** identifies the editor action, profile buttons use the same spacing as their neighbors, and **Format With Profile** scrolls to the active profile on opening.
 
 #### SSIS Studio
 

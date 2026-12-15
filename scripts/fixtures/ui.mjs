@@ -231,6 +231,9 @@ export const part = {
   attachPathName: '.attach-path-name',
   stepList: '.step-list',
   stepListText: '.step-list-text',
+  formattingRule: '.sql-fmt-rule-row',
+  formattingInfo: '.sql-fmt-rule-info',
+  formattingControls: '.sql-fmt-rule-controls',
   optionsDescription: '.options-description',
   optionsForm: '.options-form',
   optionsPage: '.options-page',
@@ -1254,6 +1257,9 @@ export const optionsSection = (dialog, name) => optionsForm(dialog).getByRole('g
 export const optionsControls = dialog => optionsForm(dialog).locator('input[type="number"], select, input[role="switch"]')
 /** The Options dialog's page heading (Query Execution › SQL Server › General), notes, form and description pane. */
 export const optionsHeading = dialog => dialog.getByRole('heading', { level: 3 })
+export const formattingRule = (dialog, name) => dialog.locator(part.formattingRule).filter({ has: dialog.page().getByText(name, { exact: true }) })
+export const formattingInfo = rule => rule.locator(part.formattingInfo)
+export const formattingControls = rule => rule.locator(part.formattingControls)
 export const optionsNotes = dialog => dialog.locator(part.optionsNote)
 export const optionsForm = dialog => dialog.locator(part.optionsForm)
 export const optionsDescription = dialog => dialog.locator(part.optionsDescription)

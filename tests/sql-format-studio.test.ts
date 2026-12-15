@@ -278,6 +278,65 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
     container.remove()
   })
 
+  it('reveals the active profile on the first visible render and keeps keyboard navigation in the list', () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const fakeEditor = {
+      getPosition: () => ({ lineNumber: 1, column: 1 }),
+      getContainerDomNode: () => container,
+      addContentWidget: (widget: FormatProfileWidget) => container.append(widget.getDomNode()),
+      removeContentWidget: (widget: FormatProfileWidget) => widget.getDomNode().remove(),
+      focus: vi.fn()
+    } as unknown as editor.IStandaloneCodeEditor
+    const profiles = BUILT_IN_FORMAT_PROFILES
+    const active = profiles.at(-1)!
+    const widget = new FormatProfileWidget(fakeEditor, {
+      resolution: {
+        dialect: 'bigquery', profileId: active.id, profileName: active.name, source: 'global',
+        resolved: resolveProfile(active.id, profiles), connectionKey: null, folderResolution: null
+      },
+      profiles, hasSelection: false, onFormat: vi.fn(), onSetDefault: vi.fn(), onOpenStudio: vi.fn()
+    })
+    try {
+      const list = widget.getDomNode().querySelector<HTMLElement>('[role="listbox"]')!
+      const rows = Array.from(list.querySelectorAll<HTMLElement>('[role="option"]'))
+      // Two visible rows. The list sits below a header, and only its own scroll offset should change.
+      Object.defineProperty(list, 'clientHeight', { value: 80 })
+      list.getBoundingClientRect = () => new DOMRect(0, 100, 300, 80)
+      rows.forEach((row, i) => {
+        row.getBoundingClientRect = () => new DOMRect(0, 100 + 40 * i - list.scrollTop, 300, 40)
+      })
+      const press = (key: string) => list.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+      const end = 40 * rows.length - 80
+      widget.afterRender(null)
+      expect(list.scrollTop).toBe(0)
+      widget.afterRender(2)
+      expect(document.activeElement).toBe(list)
+      expect(list.scrollTop).toBe(end)
+      expect(list.getAttribute('aria-activedescendant')).toBe(rows.at(-1)!.id)
+      list.scrollTop = 0
+      widget.afterRender(2)
+      expect(list.scrollTop).toBe(0)
+      press('End')
+      expect(list.scrollTop).toBe(end)
+      rows.at(-2)!.dispatchEvent(new MouseEvent('mouseenter'))
+      rows.at(-2)!.dispatchEvent(new MouseEvent('mousemove'))
+      expect(widget.getSelectedProfileId()).toBe(active.id)
+      press('ArrowDown')
+      expect(list.scrollTop).toBe(0)
+      expect(list.getAttribute('aria-activedescendant')).toBe(rows[0].id)
+      press('ArrowUp')
+      expect(list.scrollTop).toBe(end)
+      press('Home')
+      expect(list.scrollTop).toBe(0)
+      rows[1].dispatchEvent(new MouseEvent('mousemove', { movementY: 3 }))
+      expect(widget.getSelectedProfileId()).toBe(profiles[1].id)
+    } finally {
+      widget.dispose()
+      container.remove()
+    }
+  })
+
   it('FormatProfileWidget disposes on model change, editor dispose, widget blur, and S Studio shortcut (M4)', async () => {
     const container = document.createElement('div')
     document.body.appendChild(container)
@@ -862,7 +921,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
           onApplyToEditor: onApply
         }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Copy')) as HTMLButtonElement
       await vi.waitFor(() => {
         expect(copyBtn.disabled).toBe(false)
@@ -1187,7 +1246,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
 
       // Switch to Current Editor SQL -> immediately while debounce/request is pending, Apply MUST remain disabled (stale sample cannot be applied!)
       const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
@@ -1228,7 +1287,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await act(async () => {
         root.render(createElement(WorkbenchProvider, { workbench: fakeWbXml, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
       })
-      expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Apply')).toBe(false)
+      expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Apply to query')).toBe(false)
       expect((host.querySelector('option[value="currentEditor"]') as HTMLOptionElement).disabled).toBe(true)
 
       const crossFileDoc: QueryDocument = { id: 'cross-1', name: 'Cross.sql', multiMode: 'cross', crossView: 'file', dirty: false, savedVersionId: null, database: '' }
@@ -1240,7 +1299,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await act(async () => {
         root.render(createElement(WorkbenchProvider, { workbench: fakeWbCross, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
       })
-      expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Apply')).toBe(false)
+      expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Apply to query')).toBe(false)
       expect((host.querySelector('option[value="currentEditor"]') as HTMLOptionElement).disabled).toBe(true)
     } finally {
       await act(async () => { root.unmount() })
@@ -1675,7 +1734,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Copy')) as HTMLButtonElement
       await vi.waitFor(() => {
         expect(applyBtn.disabled).toBe(false)
@@ -1766,7 +1825,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       await vi.waitFor(() => {
         expect(applyBtn.disabled).toBe(false)
       })
@@ -2376,7 +2435,7 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
         dialectSelect.value = 'tsql'
         dialectSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       await vi.waitFor(() => {
         expect(applyBtn.disabled).toBe(false)
       })
@@ -2706,7 +2765,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
 
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       await vi.waitFor(() => {
         expect(applyBtn.disabled).toBe(false)
       })
@@ -2793,7 +2852,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       await vi.waitFor(() => {
         expect(formatSpy).toHaveBeenCalled()
         // Even though the truncated 500-line slice returned `aborted: true`, Apply MUST remain enabled because Apply formats the full document!
@@ -3222,7 +3281,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       await vi.waitFor(() => { expect(applyBtn.disabled).toBe(false) })
       await act(async () => { applyBtn.click() })
       expect(formatDocumentDetailedSpy).toHaveBeenCalledWith(ed2.editor, doc2, expect.objectContaining({ overrideProfileId: 'varia-calm' }))
@@ -3375,7 +3434,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       await vi.waitFor(() => {
         expect(previewRulers.length).toBeGreaterThan(0)
         expect(applyBtn.disabled).toBe(false)
@@ -3474,7 +3533,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       await vi.waitFor(() => { expect(applyBtn.disabled).toBe(false) })
 
       // 1. Click Apply -> Studio modal renders inside Studio DOM, main-window quickInput.pick NOT called!
@@ -3729,7 +3788,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       await vi.waitFor(() => { expect(applyBtn.disabled).toBe(false) })
 
       // 1. Focus Apply, open modal -> Escape on document/backdrop cancels ONLY modal, parent listener never fires, focus restores to Apply!
@@ -3887,7 +3946,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       expect(host.querySelector('[data-empty-current-editor="true"]')?.textContent).toContain('Active editor is empty')
       expect(host.querySelector('.sql-fmt-preview-status-text')?.textContent).toBe('Active editor is empty')
       expect(host.textContent).not.toContain('dbo.Orders')
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
       const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Copy') as HTMLButtonElement
       expect(applyBtn.disabled).toBe(true)
       expect(copyBtn.disabled).toBe(true)

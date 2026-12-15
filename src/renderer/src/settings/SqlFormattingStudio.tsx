@@ -39,6 +39,7 @@ import type { ThemeState } from '../../../shared/theme/types'
 import { isElement } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
 import StateChipPopover from '../kit/StateChipPopover'
 import Switch from '../kit/Switch'
 import {
@@ -243,6 +244,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
               <span>{ctxKey}</span>
               <select
                 className="ui-field sql-fmt-tiny-select"
+                data-control-size="dense"
                 disabled={disabled}
                 value={contexts[ctxKey] ?? 'inherit'}
                 onChange={event => onChange({ ...contexts, [ctxKey]: event.target.value })}
@@ -306,6 +308,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
     <div
       className="sql-fmt-rule-row"
       data-rule={meta.key}
+      data-compound={split || ui.control === 'commaContexts' || ui.control === 'identCaseTargets' || undefined}
       data-disabled={!enabled || undefined}
       data-modified={modified || undefined}
       onPointerEnter={() => onHoverEnter(meta.key)}
@@ -386,7 +389,8 @@ const StudioRuleRow = memo(function StudioRuleRow({
         {modified && !isBuiltIn ? (
           <button
             type="button"
-            className="ui-button icon-button sql-fmt-reset-btn"
+            className="ui-button icon-button"
+            data-control-size="dense"
             aria-label={`Reset ${ui.label} to base`}
             title={`Reset ${ui.label} to ${profileExtends ?? 'Calm Pro'} base`}
             onClick={() => {
@@ -398,7 +402,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
             <Icon name="discard" />
           </button>
         ) : (
-          <span className="sql-fmt-reset-slot" aria-hidden="true" />
+          <span className="ui-button icon-button" data-control-size="dense" aria-hidden="true" />
         )}
       </div>
     </div>
@@ -1109,8 +1113,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               align="start"
               dismissOnModal={false}
               autoFocusPopover
-              triggerClassName="ui-button"
-              triggerDataAttributes={{ 'data-control-variant': 'secondary', 'data-control-size': 'dense' }}
+              triggerButton={{ variant: 'secondary', size: 'dense' }}
               triggerContent={<><Icon name="add" /><span>New</span></>}
               popoverClassName="sql-fmt-name-popover"
               popoverAriaLabel="Create formatting profile"
@@ -1149,8 +1152,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               dismissOnModal={false}
               autoFocusPopover
               triggerDisabled={isBuiltIn}
-              triggerClassName="ui-button"
-              triggerDataAttributes={{ 'data-control-variant': 'secondary', 'data-control-size': 'dense' }}
+              triggerButton={{ variant: 'secondary', size: 'dense' }}
               triggerContent={<><Icon name="edit" /><span>Rename</span></>}
               popoverClassName="sql-fmt-name-popover"
               popoverAriaLabel="Rename formatting profile"
@@ -1186,8 +1188,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               dismissOnModal={false}
               autoFocusPopover
               triggerDisabled={isBuiltIn}
-              triggerClassName="ui-button"
-              triggerDataAttributes={{ 'data-control-variant': 'secondary', 'data-control-size': 'dense' }}
+              triggerButton={{ variant: 'secondary', size: 'dense' }}
               triggerContent={<><Icon name="trash" /><span>Delete</span></>}
               popoverClassName="sql-fmt-name-popover"
               popoverAriaLabel="Confirm delete formatting profile"
@@ -1326,6 +1327,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             <span className="sql-fmt-scope-label">Global</span>
             <select
               className="ui-field sql-fmt-tiny-select"
+              data-control-size="dense"
               aria-label="Global default formatting profile"
               value={profilesState.defaults.global ?? ''}
               onChange={event => void handleSetScope('global', event.target.value || null)}
@@ -1333,7 +1335,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               <option value="">Built-in fallback</option>
               {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <button type="button" className="ui-button icon-button sql-fmt-scope-clear" title="Clear / Inherit global default" aria-label="Clear global default" disabled={profilesState.defaults.global === null} onClick={() => void handleSetScope('global', null)}>
+            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit global default" aria-label="Clear global default" disabled={profilesState.defaults.global === null} onClick={() => void handleSetScope('global', null)}>
               <Icon name="close" />
             </button>
           </div>
@@ -1342,6 +1344,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             <span className="sql-fmt-scope-label">T-SQL</span>
             <select
               className="ui-field sql-fmt-tiny-select"
+              data-control-size="dense"
               aria-label="T-SQL default formatting profile"
               value={profilesState.defaults.dialect.tsql ?? ''}
               onChange={event => void handleSetScope('dialect', event.target.value || null, 'tsql')}
@@ -1349,7 +1352,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               <option value="">Inherit ({profilesState.defaults.global ?? 'varia-calm'})</option>
               {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <button type="button" className="ui-button icon-button sql-fmt-scope-clear" title="Clear / Inherit T-SQL default" aria-label="Clear T-SQL default" disabled={profilesState.defaults.dialect.tsql === null} onClick={() => void handleSetScope('dialect', null, 'tsql')}>
+            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit T-SQL default" aria-label="Clear T-SQL default" disabled={profilesState.defaults.dialect.tsql === null} onClick={() => void handleSetScope('dialect', null, 'tsql')}>
               <Icon name="close" />
             </button>
           </div>
@@ -1358,6 +1361,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             <span className="sql-fmt-scope-label">BigQuery</span>
             <select
               className="ui-field sql-fmt-tiny-select"
+              data-control-size="dense"
               aria-label="BigQuery default formatting profile"
               value={profilesState.defaults.dialect.bigquery ?? ''}
               onChange={event => void handleSetScope('dialect', event.target.value || null, 'bigquery')}
@@ -1365,7 +1369,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               <option value="">Inherit ({profilesState.defaults.global ?? 'varia-calm'})</option>
               {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <button type="button" className="ui-button icon-button sql-fmt-scope-clear" title="Clear / Inherit BigQuery default" aria-label="Clear BigQuery default" disabled={profilesState.defaults.dialect.bigquery === null} onClick={() => void handleSetScope('dialect', null, 'bigquery')}>
+            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit BigQuery default" aria-label="Clear BigQuery default" disabled={profilesState.defaults.dialect.bigquery === null} onClick={() => void handleSetScope('dialect', null, 'bigquery')}>
               <Icon name="close" />
             </button>
           </div>
@@ -1375,6 +1379,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               <span className="sql-fmt-scope-label" title={activeConnectionLabel ?? ''}>Connection</span>
               <select
                 className="ui-field sql-fmt-tiny-select"
+                data-control-size="dense"
                 aria-label="Connection default formatting profile"
                 value={profilesState.defaults.connections[activeConnectionKey] ?? ''}
                 onChange={event => void handleSetScope('connection', event.target.value || null)}
@@ -1382,7 +1387,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                 <option value="">Inherit</option>
                 {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
-              <button type="button" className="ui-button icon-button sql-fmt-scope-clear" title="Clear / Inherit connection default" aria-label="Clear connection default" disabled={!profilesState.defaults.connections[activeConnectionKey]} onClick={() => void handleSetScope('connection', null)}>
+              <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit connection default" aria-label="Clear connection default" disabled={!profilesState.defaults.connections[activeConnectionKey]} onClick={() => void handleSetScope('connection', null)}>
                 <Icon name="close" />
               </button>
             </div>
@@ -1424,6 +1429,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
         <div className="sql-fmt-filter-right">
           <select
             className="ui-field sql-fmt-tiny-select"
+            data-control-size="dense"
             aria-label="Filter rules by dialect"
             value={dialectFilter}
             onChange={event => {
@@ -1439,6 +1445,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
 
           <select
             className="ui-field sql-fmt-tiny-select"
+            data-control-size="dense"
             aria-label="Filter rules by style class"
             value={classFilter}
             onChange={event => setClassFilter(event.target.value as ClassFilter)}
@@ -1463,6 +1470,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           <input
             type="search"
             className="ui-field sql-fmt-search"
+            data-control-size="dense"
             aria-label="Search formatting rules"
             placeholder="Filter rules…"
             value={ruleSearch}
@@ -1625,7 +1633,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             <p className="sql-fmt-confirm-desc">
               Profile &ldquo;{pendingRewriteConfirm.request.profileName}&rdquo; includes Rewrite rules — inspect the preview below before applying.
             </p>
-            <ul className="sql-fmt-confirm-hunks" aria-label="Rewrite diff preview">
+            <ul className="sql-fmt-confirm-hunks" tabIndex={0} aria-label="Rewrite diff preview">
               {pendingRewriteConfirm.request.selectedHunks.slice(0, 6).map((entry, idx) => {
                 const lineNo = entry.newLine ?? entry.oldLine ?? 0
                 const sign = entry.kind === 'added' ? '+' : '-'
@@ -1655,7 +1663,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                 </li>
               )}
             </ul>
-            <div className="sql-fmt-confirm-actions">
+            <DialogFooter trailing={<>
               <button
                 type="button"
                 className="ui-button"
@@ -1667,13 +1675,12 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               <button
                 ref={rewriteApplyBtnRef}
                 type="button"
-                className="ui-button"
-                data-control-variant="primary"
+                className="ui-button primary"
                 onClick={() => closeRewriteConfirm(true)}
               >
                 Apply Rewrite changes
               </button>
-            </div>
+            </>} />
           </div>
         </div>
       )}

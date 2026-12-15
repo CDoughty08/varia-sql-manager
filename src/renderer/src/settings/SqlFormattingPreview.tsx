@@ -857,7 +857,7 @@ export default function SqlFormattingPreview({
               }
               onClick={() => { if (canApplyToEditor) void onApplyToEditor(effectiveOutput) }}
             >
-              Apply
+              Apply to query
             </button>
           )}
         </div>
