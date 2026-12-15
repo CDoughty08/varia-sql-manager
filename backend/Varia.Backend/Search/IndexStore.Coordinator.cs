@@ -534,6 +534,6 @@ internal sealed partial class IndexStore
             if (copy[i].DetailFetch > 0 && copy[i].DetailFetch <= ceiling) copy[i].DetailFetch = 0;
         var descs = new Dictionary<int, string>(facts.Descriptions);
         var shards = new Dictionary<int, BigQueryShardsDto>(facts.ShardGroups);
-        return new BigQueryFacts(table, copy, descs, shards);
+        return new BigQueryFacts(table, copy, descs, shards, new(facts.Metadata));
     }
 }
