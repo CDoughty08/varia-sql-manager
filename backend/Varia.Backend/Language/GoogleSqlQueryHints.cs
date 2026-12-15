@@ -507,7 +507,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         if (text.AsSpan().IndexOfAny('.', 'e', 'E') >= 0)
             return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) && double.IsFinite(n)
                 ? new("FLOAT64", false, LiteralKind: "float") : Unsupported;
-        return long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _) ? new("INT64", false) : Unsupported;
+        return long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)
+            ? new("INT64", false, LiteralKind: "integer") : Unsupported;
     }
 
     internal static string? Scalar(string name) => name.Length > 16 ? null : name.ToUpperInvariant() switch

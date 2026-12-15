@@ -169,20 +169,57 @@ function conversionUnit(type: QueryHintDataType, provider: ProviderId) {
 
 // Length is a value fact about one direct literal, never an expression type parameter.
 // A cast can establish overflow in SQL Server. An oversized GoogleSQL write can be rejected.
-function validLength(provider: ProviderId, change: QueryHintConversion, span: number) {
+function validLength(provider: ProviderId, change: QueryHintConversion, source: string) {
   const { literalLength, certainLoss, from, to } = change
-  if (literalLength === undefined && !certainLoss) return true
   const limit = to.capacity
   if (!limit || limit.size === 'max' || change.column) return false
-  if (provider === 'bigquery') return literalLength !== undefined && literalLength <= span - 2 &&
-    change.context === 'write' && from.base === to.base && !from.capacity &&
-    (to.base === 'STRING' && limit.unit === 'characters' || to.base === 'BYTES' && limit.unit === 'bytes') &&
-    (literalLength > limit.size) === !!certainLoss
+  const google = provider === 'bigquery'
+  const prefix = google ? from.base === 'BYTES' ? 'B' : '' : from.base === 'nvarchar' ? 'N' : ''
+  const quote = source[prefix.length]
+  if (source.length < prefix.length + 2 || source.slice(0, prefix.length).toUpperCase() !== prefix ||
+    quote !== "'" && (!google || quote !== '"') || source.at(-1) !== quote) return false
+  const content = source.slice(prefix.length + 1, -1)
+  if (google) {
+    if (literalLength === undefined || change.context !== 'write' || from.base !== to.base || from.capacity ||
+      (literalLength > limit.size) !== !!certainLoss) return false
+    let count = 0
+    for (const point of content) {
+      if (point === '\\' || point === quote || from.base === 'BYTES' && (point < ' ' || point > '~')) return false
+      count++
+    }
+    return count === literalLength
+  }
   const actual = from.capacity
-  return literalLength === undefined && change.explicit && actual !== undefined && actual.size !== 'max' &&
-    actual.size <= span - 2 && actual.size > limit.size && actual.unit === limit.unit &&
-    (actual.unit === 'bytes' && ['char', 'varchar'].includes(to.base) && from.base === 'varchar' ||
-      actual.unit === 'utf16' && ['nchar', 'nvarchar'].includes(to.base) && from.base === 'nvarchar')
+  if (literalLength !== undefined || !change.explicit || !actual || actual.size === 'max' ||
+    actual.size <= limit.size || actual.unit !== limit.unit || !['varchar', 'nvarchar'].includes(from.base) ||
+    !['char', 'varchar', 'nchar', 'nvarchar'].includes(to.base)) return false
+  // ScriptDom decodes doubled delimiters. Only ASCII has a proven byte width without a code page.
+  let length = 0, discarded = false
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] === quote && content[++i] !== quote) return false
+    if (actual.unit === 'bytes' && content.charCodeAt(i) > 127) return false
+    length++
+    if (length > limit.size && content[i] !== ' ') discarded = true
+  }
+  return length === actual.size && discarded
+}
+
+function validIntegerFit(provider: ProviderId, change: QueryHintConversion, source: string) {
+  if (change.column || change.literalLength !== undefined || change.certainLoss || !/^[+-]?[0-9]+$/.test(source)) return false
+  const n = BigInt(source)
+  const { from, to } = change
+  if (provider === 'sqlserver') {
+    if (from.base !== 'int' || n < -2147483648n || n > 2147483647n) return false
+    if (to.base === 'tinyint') return n >= 0n && n <= 255n
+    if (to.base === 'smallint') return n >= -32768n && n <= 32767n
+    if (to.base !== 'decimal' && to.base !== 'numeric') return false
+  } else {
+    if (from.base !== 'INT64' || n < -9223372036854775808n || n > 9223372036854775807n) return false
+    if (to.base === 'FLOAT64') return n >= -9007199254740992n && n <= 9007199254740992n
+    if (to.base !== 'NUMERIC' && to.base !== 'BIGNUMERIC') return false
+  }
+  return to.precision !== undefined && to.scale !== undefined &&
+    (n === 0n || (n < 0n ? -n : n).toString().length <= to.precision - to.scale)
 }
 
 /** Passive analysis cannot claim provider evidence. Index evidence requires a live binding. */
@@ -194,6 +231,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   const encoder = new TextEncoder()
   const typeBytes = ({ base, collation }: QueryHintDataType) => encoder.encode(base).length + (collation ? encoder.encode(collation).length : 0)
   let metadataBytes = passive?.metadataBytes ?? 0
+  let literalBudget = text.length
   let unknownWidth = false
   let statementEnd = 0
 
@@ -238,11 +276,11 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
       if (node.kind === 'conversion') {
         const change = node.conversion
         if (!conversionUnit(change.from, value.provider) || !conversionUnit(change.to, value.provider)) return false
-        if (!validLength(value.provider, change, end - start)) return false
-        if (change.integerFits && (change.column || change.literalLength !== undefined || change.certainLoss ||
-          end - start > 20 || !/^[+-]?[0-9]+$/.test(text.slice(start, end)) ||
-          (value.provider === 'sqlserver' ? change.from.base !== 'int' || !['smallint', 'tinyint', 'decimal', 'numeric'].includes(change.to.base)
-            : change.from.base !== 'INT64' || !['FLOAT64', 'NUMERIC', 'BIGNUMERIC'].includes(change.to.base)))) return false
+        if (change.literalLength !== undefined || change.certainLoss) {
+          literalBudget -= end - start
+          if (literalBudget < 0 || !validLength(value.provider, change, text.slice(start, end))) return false
+        }
+        if (change.integerFits && (end - start > 20 || !validIntegerFit(value.provider, change, text.slice(start, end)))) return false
         if (passive && !passive.families.includes('narrowing') &&
           (change.explicit || !passive.families.includes('implicitConversion'))) return false
         metadataBytes += typeBytes(change.from) + typeBytes(change.to)
@@ -365,6 +403,9 @@ function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, sc
     if (node.kind === 'conversion') {
       const { context } = node.conversion
       if ((context === 'set' || context === 'write') && !mapped.has(siteKey(context, node))) return false
+      // The first projection anchors the combined result. Its literal or column cannot prove all rows fit.
+      if (context === 'write' && mapped.has(siteKey('set', node)) &&
+        (node.conversion.column || node.conversion.integerFits || node.conversion.literalLength !== undefined)) return false
     }
   }
 

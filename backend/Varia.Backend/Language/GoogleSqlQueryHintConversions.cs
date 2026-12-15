@@ -152,6 +152,6 @@ internal sealed partial class GoogleSqlQueryHints
         var loss = target.Capacity?.Size is int capacity && length > capacity;
         changes.Add(new(0, "conversion", site, Scope: scope, Conversion: new(new(from), target, context, column,
             explicitCast, loss ? true : null, length,
-            column ? null : QueryHintConversion.Fits(request.Text, site, from, target))));
+            source.LiteralKind == "integer" && !column ? QueryHintConversion.Fits(request.Text, site, from, target) : null)));
     }
 }

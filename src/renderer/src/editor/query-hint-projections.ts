@@ -129,6 +129,12 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   const lineage = lineageLabels(graph, byId, settings)
   const selection = selectionState(context.selections)
   const compact = settings['textEditor.queryHints.appearance.compactNames']
+  const combinedScopes = new Set<number>()
+  for (const edge of graph.edges) {
+    if (edge.kind !== 'branch' && edge.kind !== 'branchByName') continue
+    const output = byId.get(edge.to)
+    if (output?.kind === 'output') combinedScopes.add(output.scope)
+  }
   const detailed = (id: ProjectionId) => settings[`${hintPrefix}.${id}.detail`] === 'detailed'
   const accept = (id: ProjectionId, item: Output | Extract<QueryHintItem, { kind: 'ordinal' | 'conversion' }>, smart: boolean, span: Span) =>
     showsHint(settings, id, view, { smart, current: roots.get(item.scope) === current, hasSelection: selection.hasSelection, selected: selection.selected(span) })
@@ -139,7 +145,8 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     if (item.kind === 'conversion') {
       const entries = conversionLabels(item.conversion, graph.provider, settings,
         (id, smart) => accept(id, item, smart, item.span))
-      for (const entry of entries) add(entry.id, item.span, entry.label, entry.evidence)
+      const prefix = item.conversion.context === 'write' && combinedScopes.has(item.scope) ? 'Combined set result · ' : ''
+      for (const entry of entries) add(entry.id, item.span, entry.label, prefix + entry.evidence)
       continue
     }
     if (item.kind === 'ordinal') {

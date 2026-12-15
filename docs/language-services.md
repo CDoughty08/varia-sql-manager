@@ -112,7 +112,9 @@ independently under **Query Hints › Inline**. Both work with output types and 
 
 Each hint has filters for predicates, joins, writes, expressions and set operations. **Only on columns**
 excludes changes to literals or computed expressions. If both hints apply to one operand, the higher-priority
-label carries the type arrow. **Inspect Query Hints** shows both explanations.
+label carries the type arrow. **Inspect Query Hints** shows both explanations. For an INSERT fed by
+a set operation, a **Combined set result** warning beside the first branch applies to the entire
+result. A literal that fits in one branch gives no guarantee about the other branches.
 
 Check units before changing an import. SQL Server measures `nvarchar` in UTF-16 code units. GoogleSQL
 measures `STRING` in characters and `BYTES` in bytes. A four-character literal is too long for a GoogleSQL

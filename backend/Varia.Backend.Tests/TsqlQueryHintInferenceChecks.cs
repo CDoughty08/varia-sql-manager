@@ -209,5 +209,10 @@ internal static partial class TsqlQueryHintChecks
         check((await Bind(service, integer, families: ["narrowing"])).Items.Where(i => i.Conversion is not null)
             .Select(i => i.Conversion).ToArray() is [{ IntegerFits: true }, { IntegerFits: null }, { IntegerFits: null }],
             "only a direct integer in the target range can rule out numeric narrowing");
+        const string setWrite = "DECLARE @t TABLE (x tinyint); INSERT @t(x) SELECT 1 UNION ALL SELECT 999; " +
+            "INSERT @t(x) VALUES (1), (999);";
+        check((await Bind(service, setWrite, families: ["narrowing"])).Items.Where(i => i.Conversion?.Context == "write")
+            .Select(i => i.Conversion).ToArray() is [{ IntegerFits: null }, { IntegerFits: true }, { IntegerFits: null }],
+            "the first set branch cannot prove a combined write fits, while VALUES rows keep individual proofs");
     }
 }

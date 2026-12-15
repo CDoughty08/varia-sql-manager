@@ -15,20 +15,22 @@ const span = range(sql.lastIndexOf(operand))
 const width: QueryHintConversion = {
   from: sized('varchar', 6), to: sized('varchar', 3), context: 'write', column: false, explicit: false
 }
-function graph(change: Partial<QueryHintConversion>, google = false) {
+function graph(change: Partial<QueryHintConversion>, google = false, source = operand) {
+  const span = range(sql.lastIndexOf(operand), sql.length - operand.length + source.length)
   return { provider: google ? 'bigquery' : 'sqlserver', reasons: [], isIncomplete: false, items: [
-    { kind: 'scope', id: 0, span: range(0), destination: ['T'] },
+    { kind: 'scope', id: 0, span: range(0, span.end), destination: ['T'] },
     { kind: 'target', id: 1, scope: 0, ordinal: 1, span: range(15, 16), name: { value: 'c', evidence: 'syntax' } },
-    { kind: 'scope', id: 2, parent: 0, span: range(sql.indexOf('SELECT')) },
+    { kind: 'scope', id: 2, parent: 0, span: range(sql.indexOf('SELECT'), span.end) },
     { kind: 'output', id: 3, scope: 2, span, form: 'literal', ordinal: 1 },
     { kind: 'conversion', id: 4, scope: 2, span, conversion: { ...width, ...change } }
   ], edges: [{ kind: 'assigns', from: 3, to: 1, evidence: 'syntax' }] }
 }
 const schema = queryHintGraphSchema(sql)
-function labels(change: Partial<QueryHintConversion> = {}, patch: HintOverrides = {}, google = false) {
-  const result = schema.parse(graph(change, google))
+function labels(change: Partial<QueryHintConversion> = {}, patch: HintOverrides = {}, google = false, source = operand) {
+  const text = sql.replace(operand, source)
+  const result = queryHintGraphSchema(text).parse(graph(change, google, source))
   return projectionLabels(result, {
-    text: sql, caret: 0, selections: [], view: { provider: result.provider }, settings: {
+    text, caret: 0, selections: [], view: { provider: result.provider }, settings: {
       ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'off',
       'textEditor.queryHints.implicitConversion.mode': 'always', 'textEditor.queryHints.narrowing.mode': 'always', ...patch
     }
@@ -80,6 +82,9 @@ describe('conversion and narrowing hints', () => {
     expect(labels(types(sized('varbinary', 'max'), sized('binary', 4)), narrow)[0].label).toContain('varbinary(max) → binary(4) · bytes')
     expect(labels(types(sized('nvarchar', 10, 'utf16'), sized('nvarchar', 5, 'utf16')), narrow)[0].label).toContain('UTF-16 units')
     expect(labels(types(sized('varchar', 6), sized('varchar', 'max')), narrow)).toEqual([])
+    const max = types(sized('varchar', 'max'), sized('nvarchar', 'max', 'utf16'))
+    expect(labels(max, { ...implicit, 'textEditor.queryHints.implicitConversion.widening': false })).toHaveLength(1)
+    expect(labels(max, narrow)).toEqual([])
     expect(labels({ from: { base: 'varchar' } }, narrow)).toEqual([])
     const mixed = types(sized('nvarchar', 10, 'utf16'), sized('varchar', 4))
     expect(labels(mixed, { ...narrow, 'textEditor.queryHints.narrowing.encoding': false })).toEqual([])
@@ -121,6 +126,51 @@ describe('conversion and narrowing hints', () => {
       .map(item => item.label)).toEqual(['INT64 → FLOAT64'])
   })
 
+  it('checks fit and overflow claims against the exact literal, its unit and destination range', () => {
+    const accepts = (literal: string, change: Partial<QueryHintConversion>, google = false) =>
+      queryHintGraphSchema(sql.replace(operand, literal)).safeParse(graph(change, google, literal)).success
+    const small = { integerFits: true as const, ...types({ base: 'int' }, { base: 'tinyint' }) }
+    expect(accepts('255', small)).toBe(true)
+    for (const literal of ['-1', '256', '2.5', '2 + 3']) expect(accepts(literal, small)).toBe(false)
+    const amount = { ...small, to: decimal(4, 2) }
+    expect(accepts('99', amount)).toBe(true)
+    expect(accepts('100', amount)).toBe(false)
+    const float = { ...small, ...types({ base: 'INT64' }, { base: 'FLOAT64' }) }
+    expect(accepts('9007199254740992', float, true)).toBe(true)
+    expect(accepts('9007199254740993', float, true)).toBe(false)
+    const limit = { literalLength: 3, ...types({ base: 'STRING' }, sized('STRING', 3, 'characters')) }
+    expect(accepts("'😃ab'", limit, true)).toBe(true)
+    for (const literal of ["'😃abc'", "'ab'", "'ab\\n'", "b'abc'", 'other']) expect(accepts(literal, limit, true)).toBe(false)
+    const cast = { context: 'expression' as const, explicit: true, certainLoss: true as const,
+      ...types(sized('nvarchar', 4, 'utf16'), sized('nvarchar', 3, 'utf16')) }
+    expect(accepts("N'a''bc'", cast)).toBe(true)
+    expect(accepts("N'😃ab'", cast)).toBe(true)
+    expect(accepts("N'abc '", cast)).toBe(false)
+    expect(accepts("N'abc'", cast)).toBe(false)
+  })
+
+  it('treats a write from a combined set as a type-level risk, independent of its first literal', () => {
+    const text = sql.replace(operand, '1 UNION ALL SELECT 999')
+    const sample = graph(types({ base: 'int' }, { base: 'tinyint' }), false, '1')
+    const first = sample.items.map(i => i.id === 0 ? { ...i, span: range(0, text.length) } : i)
+    const combined = {
+      ...sample, items: [...first,
+        { kind: 'scope', id: 5, parent: 0, span: range(text.lastIndexOf('SELECT'), text.length), setOperator: 'union' },
+        { kind: 'output', id: 6, scope: 5, ordinal: 1, form: 'literal', span: range(text.lastIndexOf('999'), text.length) }
+      ], edges: [...sample.edges, { kind: 'branch', from: 6, to: 3, evidence: 'syntax' }]
+    }
+    const schema = queryHintGraphSchema(text)
+    const facts = schema.parse(combined)
+    const settings = { ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'off' as const,
+      'textEditor.queryHints.narrowing.mode': 'always' as const }
+    const shown = projectionLabels(facts, { text, selections: [], caret: 0, view: { provider: 'sqlserver' }, settings })
+    expect(shown).toMatchObject([{ id: 'narrowing', evidence: expect.stringContaining('Combined set result') }])
+    for (const patch of [{ integerFits: true }, { column: true }]) {
+      const items = combined.items.map(i => 'conversion' in i ? { ...i, conversion: { ...i.conversion, ...patch } } : i)
+      expect(schema.safeParse({ ...combined, items }).success).toBe(false)
+    }
+  })
+
   it('keeps an explicit cast out of implicit conversion and supports certainty-only or possible-only display', () => {
     const cast = { context: 'expression' as const, explicit: true, certainLoss: true as const }
     const show = { 'textEditor.queryHints.narrowing.explicitCasts': true, 'textEditor.queryHints.narrowing.potential': false }
@@ -136,10 +186,10 @@ describe('conversion and narrowing hints', () => {
     const limit = types({ base: 'STRING' }, sized('STRING', 3, 'characters'))
     expect(labels(limit, {}, true)[0].evidence).toContain('can be rejected')
     expect(labels(limit, implicit, true)).toEqual([])
-    expect(labels({ ...limit, literalLength: 3 }, {}, true)).toEqual([])
+    expect(labels({ ...limit, literalLength: 3 }, {}, true, "'😃ab'")).toEqual([])
     const known = { ...limit, certainLoss: true as const, literalLength: 6 }
     expect(labels(known, {}, true)[0]).toMatchObject({ label: 'Too long · STRING → STRING(3) · characters' })
-    expect(labels({ ...known, ...types({ base: 'BYTES' }, sized('BYTES', 3)) }, {}, true)[0].label).toContain('bytes')
+    expect(labels({ ...known, ...types({ base: 'BYTES' }, sized('BYTES', 3)) }, {}, true, "b'abcdef'")[0].label).toContain('bytes')
     for (const extra of [{ literalLength: 7 }, { literalLength: 3 }, { literalLength: undefined }, { certainLoss: undefined },
       { to: sized('STRING', 3) }, { context: 'join' as const }])
       expect(schema.safeParse(graph({ ...known, ...extra }, true)).success).toBe(false)

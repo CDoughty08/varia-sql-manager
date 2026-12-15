@@ -148,6 +148,11 @@ internal static partial class GoogleSqlQueryHintChecks
             [{ LiteralLength: 3, CertainLoss: null }, { LiteralLength: 4, CertainLoss: true },
                 { LiteralLength: null, CertainLoss: null }, { LiteralLength: 0, CertainLoss: null }],
             "simple STRING literals count code points, retain empty strings and never guess escape decoding");
+        const string setWrite = "CREATE TEMP TABLE t (x NUMERIC(2)); INSERT t(x) SELECT 1 UNION ALL SELECT 999; " +
+            "INSERT t(x) VALUES (1), (999)";
+        check(Bind(setWrite, ["narrowing"]).Items.Where(i => i.Conversion?.Context == "write")
+            .Select(i => i.Conversion).ToArray() is [{ IntegerFits: null }, { IntegerFits: true }, { IntegerFits: null }],
+            "a combined GoogleSQL write cannot reuse the first branch's in-range literal proof");
         const string compare = "SELECT a.id FROM Sales.Catalog a JOIN Sales.Catalog b ON a.id=b.total WHERE a.id < NUMERIC '2'";
         var comparisons = bind(compare, ["implicitConversion"]);
         check(bind("DECLARE id STRING; SELECT id + CAST(1 AS FLOAT64) FROM Sales.Catalog", ["implicitConversion"])

@@ -84,8 +84,9 @@ export function conversionLabels(change: QueryHintConversion, provider: QueryHin
 
   // Text parsed as a number (or formatted into text) can fail without proving a narrower type.
   // A GoogleSQL assignment to a parameterized type of the same kind checks a constraint only.
-  const mixedUnits = from.capacity?.unit === 'bytes' && to.capacity?.unit === 'utf16' && to.capacity.size !== 'max' &&
-    (from.capacity.size === 'max' || from.capacity.size > to.capacity.size)
+  // Both MAX types have a byte ceiling. Even ASCII can need twice the original space as UTF-16.
+  const mixedUnits = from.capacity?.unit === 'bytes' && to.capacity?.unit === 'utf16' &&
+    (from.capacity.size === 'max' || to.capacity.size !== 'max' && from.capacity.size > to.capacity.size)
   const lossy = !!reasons.length || mixedUnits || !!from.capacity !== !!to.capacity
   const implicit = !explicit && !(google && from.base === to.base) && at('implicitConversion') &&
     prefs[lossy ? 'textEditor.queryHints.implicitConversion.lossy' : 'textEditor.queryHints.implicitConversion.widening'] &&
