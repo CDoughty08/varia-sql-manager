@@ -171,8 +171,11 @@ export class EditorPeekService {
       if (mode !== 'card' || !wanted() || place.editor.getModel() !== place.model ||
         !this.options.connections.isLive(inspected.connectionId)) return false
       const anchor = editorPeekAnchor(place)
+      if (!anchor) return false
+      // A pending Alt+F12 must not replace this newer card when its lookup finishes.
+      this.setOpening(undefined)
       const tab = bigQueryDefinitionKinds.has(inspected.kind) ? 'definition' : undefined
-      return !!anchor && wanted() && !!this.options.peek?.peekAt(inspected, anchor, source, tab)
+      return wanted() && !!this.options.peek?.peekAt(inspected, anchor, source, tab)
     }
     if (!this.options.scripting) return false
     // Until Alt+F12's card opens, Escape in its editor drops it, so a slow lookup never opens a card (and takes focus) later.

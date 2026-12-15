@@ -317,7 +317,7 @@ async function checkInspection(page, mod, application, languageCalls, provider) 
     expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(script)
   }
   expect(await languageCalls('language.definition')).toHaveLength(definitions)
-  await settings(page, { enabled: false, defaultMode: 'statement', ...modes })
+  await settings(page, { enabled: false, defaultMode: 'statement', ...inspectionOff })
   await expect(queryHintActions(page)).toHaveCount(0)
 }
 
@@ -377,6 +377,12 @@ async function checkMappings(page, mod, application) {
 }
 
 /** Use only Varia's normal commands, settings and model. No proof labels are mounted in the activated checks. */
+// Keep inspection out of the independent projection cache and reveal checks.
+const inspectionOff = Object.fromEntries([
+  'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
+  'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek'
+].map(id => [[id, 'mode'].join('.'), 'off']))
+
 export async function checkSqlServerHints(page, mod, application, languageCalls, connectionId, failures) {
   const requests = () => languageCalls('language.queryHints')
   const before = await activity(languageCalls)
@@ -466,7 +472,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
 
   await settings(page, {
     defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
-    'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null
+    'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null, ...inspectionOff
   })
   const complete = ['[tinyint]', '[varchar(64)]', '[nullable]', '[b]']
   await expect(labels(page)).toHaveText(complete)

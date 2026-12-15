@@ -2,6 +2,7 @@ import type { CodiconId } from '../../../shared/icons'
 import { queryHintLimits, type QueryHintGraph, type QueryHintItem } from '../../../shared/query-hints/facts'
 import { showsHint } from '../../../shared/query-hints/visibility'
 import { hintPrefix, type ActiveHintId } from '../../../shared/settings/query-hints'
+import { quoteHintName } from './query-hint-lineage'
 import { activeScope, selectionState, short, type ProjectionContext } from './query-hint-projections'
 
 type Scope = Extract<QueryHintItem, { kind: 'scope' }>
@@ -36,7 +37,7 @@ const objectIds: readonly ObjectId[] = ['objectKind', 'objectColumns', 'objectIn
 /** These rows never cause a lookup. Every count needs a positive completeness proof for that
  * declaration or object, even when some other parts of the analysis are complete. */
 export function inspectionLabels(graph: QueryHintGraph, context: ProjectionContext): InspectionLabel[] {
-  const { settings, view, caret, text, selections } = context
+  const { settings, view, caret, selections } = context
   const labels: InspectionLabel[] = []
   const limit = Math.min(queryHintLimits.items, settings['textEditor.queryHints.maxItems'] ?? queryHintLimits.items)
   if (graph.provider !== view.provider || graph.items.length > limit || !settings['textEditor.queryHints.enabled'] || view.muted) return labels
@@ -60,7 +61,7 @@ export function inspectionLabels(graph: QueryHintGraph, context: ProjectionConte
     }
   }
   if (!objects.length && !declarations.length) return labels
-  const current = activeScope([...roots.values()].filter(scope => scope.parent === undefined), caret, text.length)
+  const current = activeScope(graph.items.filter((item): item is Scope => item.kind === 'scope' && item.parent === undefined), caret)
   const selection = selectionState(selections)
   const compact = settings['textEditor.queryHints.appearance.compactNames']
   const full = settings['textEditor.queryHints.appearance.statementDensity'] === 'full'
@@ -84,7 +85,7 @@ export function inspectionLabels(graph: QueryHintGraph, context: ProjectionConte
     const cte = kind === 'cte'
     const title = cte ? 'CTE' : kind === 'tableVariable' ? 'Table variable' : 'Temporary table'
     const refs = (uses.get(id) ?? []).sort(byStart)
-    const inspecting = refs.some(r => r.span.start <= caret && caret < r.span.end)
+    const inspecting = refs.some(r => r.span.start <= caret && caret <= r.span.end && roots.get(r.scope)?.id === current)
     const columns = outputs.get(id) ?? []
     const names = columns.slice(0, 6).map(col => col.name && 'value' in col.name ? col.name.value : '?')
     const preview = names.join(', ') + (columns.length > names.length ? '…' : '')
@@ -134,20 +135,21 @@ export function inspectionLabels(graph: QueryHintGraph, context: ProjectionConte
     const { kind, path, alias, columns, indexes } = object
     const root = roots.get(source.scope)
     if (!root) continue
-    const qualified = path.join('.')
+    const qualified = path.map(quoteHintName).join('.')
     const key = JSON.stringify([root.id, kind, path])
     const anchor = settings['textEditor.queryHints.appearance.objectSite'] === 'source' ? source.span.start : root.span.start
     for (const family of objectIds) {
       if (!accepts(family, source.span, source.scope)) continue
       if (kind === 'table' ? !settings[`${hintPrefix}.${family}.tables`] : kind === 'view' ?
         !settings[`${hintPrefix}.${family}.views`] : family === 'objectIndexes' || !settings[`${hintPrefix}.${family}.routines`]) continue
+      if (family === 'objectColumns' && columns === undefined || family === 'objectIndexes' && indexes === undefined) continue
       if (settings[`${hintPrefix}.${family}.firstOnly`]) {
         if (seen.has(family + key)) continue
         seen.add(family + key)
       }
       const qualification = settings[`${hintPrefix}.${family}.qualification`]
-      const name = qualification === 'full' || !paths.get(path[2]) ? qualified :
-        qualification === 'alias' && alias ? `${path[2]} AS ${alias}` : path[2]
+      const base = qualification === 'full' || !paths.get(path[2]) ? qualified : quoteHintName(path[2])
+      const name = qualification === 'alias' && alias ? `${base} AS ${quoteHintName(alias)}` : base
       const label = short(name, compact && qualification !== 'full' ? 64 : 360)
       const evidence = `Object index · ${qualified}`
       const long = detailed(family) || full

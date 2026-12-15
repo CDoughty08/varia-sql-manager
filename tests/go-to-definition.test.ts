@@ -40,6 +40,17 @@ function fixture(answer: () => Promise<FoundDefinition | null | undefined>, opti
 }
 
 describe('Go To Definition', () => {
+  it('retires an outstanding Alt+F12 lookup before Peek on a query hint', async () => {
+    const f = fixture(async () => procedure)
+    const earlier = f.editorPeek.run('card', f.place as never)
+    expect(f.editorPeek.cardIn(f.editor)).toBe(true)
+    const node = definitionNode(customer)
+    expect(await f.editorPeek.run('card', f.place as never, 'keyboard', () => true, node)).toBe(true)
+    expect(await earlier).toBe(false)
+    expect(f.peek.peekAt).toHaveBeenCalledExactlyOnceWith(node, expect.anything(), 'keyboard', undefined)
+    expect(f.scripting.inform).not.toHaveBeenCalled()
+  })
+
   it('opens only the inspected object while its source and connection are current', async () => {
     const expected = definitionNode(customer)
     const f = fixture(async () => procedure)

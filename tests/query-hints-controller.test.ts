@@ -126,6 +126,49 @@ const cteGraph = queryHintGraphSchema(cte).parse({
 })
 
 describe('inspecting query hints in Monaco', () => {
+  it('keeps the one-use grant out of serialized command arguments and checks eligibility after observers run', async () => {
+    const run = vi.fn()
+    let current = true
+    await queryHintActions.execute({
+      async execute(_, args) {
+        expect(args).toEqual({ tabId: tab })
+        expect(queryHintActions.valid(args)).toBe(true)
+        await queryHintActions.accept({ ...args })
+        expect(queryHintActions.valid(args)).toBe(true)
+        current = false
+        await queryHintActions.accept(args)
+        current = true
+        expect(queryHintActions.valid(args)).toBe(false)
+        await queryHintActions.accept(args)
+        return true
+      }
+    }, tab, () => current, run)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('retires the navigation list on target change and rejects selection changes before the next paint', async () => {
+    const { editor, slot, controller, quickInput, execute, queries } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'always'
+    }, 1, { text: cte, graph: cteGraph })
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    editor.setSelection(new monaco.Selection(1, 2, 1, 1))
+    quickInput.accept(0)
+    expect(execute).not.toHaveBeenCalled()
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(0)
+    expect(quickInput.getSnapshot().rows).toHaveLength(2)
+    const session = quickInput.getSnapshot().session
+    queries.version++
+    queries.notify()
+    expect(quickInput.visible).toBe(false)
+    quickInput.accept(1, session)
+    expect(editor.getPosition()).toEqual({ lineNumber: 1, column: 1 })
+    expect(execute).toHaveBeenCalledOnce()
+  })
+
   it('reveals the chosen UTF-16 reference, retires the list on edit and never requests another lookup', async () => {
     const { editor, slot, controller, quickInput, model, queryHints, execute } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'always'
@@ -186,6 +229,8 @@ describe('inspecting query hints in Monaco', () => {
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.objectPeek.mode': 'always'
     }, 1, { text, graph: sample })
     doc.provider = provider
+    const reveal = vi.spyOn(editor, 'revealPositionInCenterIfOutsideViewport')
+    const caret = editor.getPosition()
     slot.setVisible(true)
     await tick()
     expect(queryHints.mock.calls[0][1]).toEqual(['objectPeek'])
@@ -199,6 +244,8 @@ describe('inspecting query hints in Monaco', () => {
     expect(place.editor).toBe(editor)
     expect(place.model).toBe(model)
     expect(place.position).toEqual(model.getPositionAt(14))
+    expect(reveal).toHaveBeenCalledWith(place.position)
+    expect(editor.getPosition()).toEqual(caret)
     expect(node?.ref).toMatchObject({ object: provider === 'sqlserver'
       ? { kind: 'table', database: path[0], schema: path[1], name: path[2] }
       : { kind: 'bqTable', project: path[0], dataset: path[1], name: path[2] } })

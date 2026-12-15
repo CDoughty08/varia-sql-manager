@@ -3,7 +3,7 @@ import type { HintOverrides } from '../../../shared/settings/query-hints'
 
 type Operand = Extract<QueryHintItem, { kind: 'output' | 'expression' }>
 type Output = Extract<Operand, { kind: 'output' }>
-const quote = (part: string) => /[.",\s]/.test(part) ? '"' + part.replaceAll('"', '""') + '"' : part
+export const quoteHintName = (part: string) => /[.",\s]/.test(part) ? '"' + part.replaceAll('"', '""') + '"' : part
 
 /** Resolve only proven contributor edges. Never collapse a clipped traversal into a single claimed source. */
 export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, QueryHintItem>, prefs: HintOverrides) {
@@ -55,9 +55,9 @@ export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
         const scope = nodes.get(relation.definitionId)
         if (scope?.kind !== 'scope' || (scope.declarationKind !== 'temp' && scope.declarationKind !== 'tableVariable')) return false
       }
-      const full = parts.map(quote).join('.')
+      const full = parts.map(quoteHintName).join('.')
       const display = qualification === 'full' ? full : qualification === 'alias' && node.qualifier
-        ? [node.qualifier, parts.at(-1)!].map(quote).join('.') : parts.slice(-2).map(quote).join('.')
+        ? [node.qualifier, parts.at(-1)!].map(quoteHintName).join('.') : parts.slice(-2).map(quoteHintName).join('.')
       sources.set(JSON.stringify([node.relation, node.qualifier, ...parts]), { display, full })
       return true
     }

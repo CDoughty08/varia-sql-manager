@@ -56,6 +56,9 @@ export async function activateInspection(
     const node = peekNode(action, target, context.connectionId)
     if (!node || !current()) return
     const position = model.getPositionAt(action.source.span.start)
+    // Inspect Query Hints and the statement row may name a source outside the viewport.
+    editor.revealPositionInCenterIfOutsideViewport(position)
+    if (!current()) return
     await editorPeek.run('card', { editor, model, position }, 'keyboard', current, node)
     return
   }

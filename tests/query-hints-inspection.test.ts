@@ -101,7 +101,31 @@ describe('Query hint statement rows', () => {
     const prefs = { 'textEditor.queryHints.tempSchema.mode': 'smart' } as const
     expect(show(temp, 'tempSchema', prefs, span(read).start)).toEqual([])
     expect(show(temp, 'tempSchema', prefs, span('@temp a').start)).toHaveLength(1)
+    expect(show(temp, 'tempSchema', prefs, span('@temp', sql, span(read).start).end)).toHaveLength(1)
+    expect(show(temp, 'tempSchema', prefs, span(definition).end)).toHaveLength(1)
+    expect(show(temp, 'tempSchema', prefs, span(definition).end + 1)).toEqual([])
     expect(show(temp, 'tempSchema', { ...prefs, 'textEditor.queryHints.tempSchema.scope': 'statement' },
       span('@temp a').start, [], reveal)).toEqual([])
+  })
+
+  it('keeps quoted path segments separate and includes aliases when qualifying collisions', () => {
+    const path = (id: number) => id === 1 ? ['db', 'Sales.Orders', 'Lines'] : ['db', 'Sales', 'Orders.Lines']
+    const distinct = queryHintGraphSchema(statement).parse({ ...objects, items: objects.items.map(item =>
+      item.kind === 'source' ? { ...item, object: { ...item.object, path: path(item.id) }, name: name(path(item.id)[2]) } : item) })
+    const rows = show(distinct, 'objectPeek', { 'textEditor.queryHints.objectPeek.qualification': 'full' })
+    expect(rows.map(row => row.label)).toEqual(['Peek db."Sales.Orders".Lines', 'Peek db.Sales."Orders.Lines"'])
+    const collision = queryHintGraphSchema(statement).parse({ ...objects, items: objects.items.map(item =>
+      item.kind === 'source' && item.id === 2 ? { ...item, object: { ...item.object, path: ['db', 'shop', 'Orders'], alias: 'x y' } } : item) })
+    expect(show(collision, 'objectPeek', { 'textEditor.queryHints.objectPeek.qualification': 'alias' }).map(row => row.label))
+      .toEqual(['Peek db.Sales.Orders AS o', 'Peek db.shop.Orders AS "x y"'])
+  })
+
+  it('takes the first proven count even when an earlier reference had no count', () => {
+    const graph = queryHintGraphSchema(statement).parse({ ...objects, items: objects.items.map(item =>
+      item.kind === 'source' && item.id === 1 ? { ...item, object: { ...item.object, columns: undefined, indexes: undefined } } : item) })
+    const site = { 'textEditor.queryHints.appearance.objectSite': 'source' } as const
+    const anchor = objects.items[2].span.start
+    expect(show(graph, 'objectColumns', site)).toMatchObject([{ anchor, label: 'Orders · 12 columns' }])
+    expect(show(graph, 'objectIndexes', site)).toMatchObject([{ anchor, label: 'Orders · 0 indexes' }])
   })
 })
