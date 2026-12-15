@@ -3,7 +3,7 @@ import { hintSamples } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
-  quickInput, quickInputActive, quickInputBox, quickInputRows
+  editorText, quickInput, quickInputActive, quickInputBox, quickInputRows
 } from './ui.mjs'
 
 const snapshot = page => page.evaluate(() => window.__variaQueryHints.snapshot())
@@ -37,17 +37,18 @@ async function pasteScript(page, mod, application, sql) {
 }
 
 export async function checkQueryHintEditor(page, mod, application) {
-  const sql = 'SELECT\n    a,\n    customer_name,  -- billing contact\n    total\nFROM dbo.Invoices'
+  const sql = 'SELECT\n    [a],\n    customer_name,  -- billing contact\n    total\nFROM dbo.Invoices'
   await pasteScript(page, mod, application, sql)
   await application.evaluate(({ clipboard }) => clipboard.writeText('before copying'))
   await page.keyboard.press('Escape')
   const labels = queryHintLabels(page)
   const original = await snapshot(page)
   expect(original.text.replaceAll('\r\n', '\n')).toBe(sql)
-  const items = [anchor(2, 6, 'tinyint'), anchor(3, 18, 'varchar(64)'), anchor(4, 10, 'decimal(12,2)')]
+  const items = [anchor(2, 8, 'tinyint'), anchor(3, 18, 'varchar(64)'), anchor(4, 10, 'decimal(12,2)')]
   const action = { line: 1, column: 1, statement: true, label: 'View results', evidence: 'Retained result' }
   expect(await mount(page, [...items, action], { align: true })).toBe(true)
   await expect(labels).toHaveCount(3)
+  expect((await editorText(page)).replaceAll('\u00a0', ' ')).toBe(sql)
   await expect(queryHintActions(page).filter({ hasText: 'View results' })).toBeVisible()
   await expect(editorLines(page).nth(2)).toHaveText(/customer_name,\s*\[varchar\(64\)\]\s*--\s+billing\s+contact/)
   await expect.poll(async () => {
