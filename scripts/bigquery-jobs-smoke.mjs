@@ -9,6 +9,7 @@ import { createServer } from 'node:http'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
+import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, gridCell, gridPart,
@@ -488,9 +489,14 @@ try {
   await expect(timelineToggle).toBeInViewport({ ratio: 1 })
   await expect(timeline).toContainText('Last sample: 200 ms')
   await expect(timelineToggle).toHaveAttribute('aria-expanded', 'false')
+  // At minimum size the plan toolbar wraps. The full toggle must remain above the status bar.
+  const initialSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(app, page, 1024, 700)
+  await expect(timelineToggle).toBeInViewport({ ratio: 1 })
   await timelineToggle.click()
   await expect(timeline.getByRole('img', { name: /^BigQuery Slot Timeline/ })).toBeInViewport()
   await timelineToggle.click()
+  await resizeContent(app, page, ...initialSize)
   const zoomReset = planToolbar.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
   await expect(zoomReset).toBeVisible()
   expect((await zoomReset.boundingBox()).height).toBe((await planToolbar.getByRole('button', { name: 'Zoom in', exact: true }).boundingBox()).height)
