@@ -1038,6 +1038,13 @@ server changes, or it is lost.
   the renderer separates it from ordinary result events and query history.
   BigQuery can mark a verified top-level run with `jobVerified: true`. Following its link calls
   `bigquery.jobs.get` and requires `job.referenceVerified: true` plus the same project, location and job ID.
+  A saved Query History entry supplies only its opaque row ID to the hint. The dispatch ID stays in the renderer.
+  On a click, `varia:query-history-list` accepts an optional exact `entryId` UUID filter with `limit: 1` before
+  reading the matching entry. Hints never search saved SQL.
+- **Plan links.** SQL Server actual snapshots match the execution ID, generation, result ID and captured plan row.
+  On `plans.estimate`, optional `observeScope: true` requests a local scope for the estimate itself. For submitted SQL
+  up to 262,144 UTF-16 units, the result can carry `scope` with `requestId`, half-open offsets `start` and `end`
+  and `wholeRun`. A whole scope spans all submitted SQL. Neither path sends or retains extra XML in the hints.
 - **Actual execution plans.** With `includeActualPlan`, an observer connection runs a lightweight Extended Events session
   scoped to the query's physical connection and SPID; the query gets its batches verbatim. The summary's optional
   `planSets` holds up to 64 plans in execution order (statements before an error or cancel included), stored after the

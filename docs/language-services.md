@@ -52,9 +52,11 @@ visibility, level of detail and priority separately. The **Appearance** page lim
 | Duration | Show elapsed time in milliseconds or seconds, or let Varia choose the unit. |
 | Row count | Choose returned rows, affected rows or both. For truncated results, check the detailed label for rows read and retained at completion. A windowed BigQuery result can show the total in BigQuery without fetching pages. Changes made by triggers can contribute to the affected count. An unknown count stays blank. |
 | View results | Return to the [retained grid](results-tools.md#output-travels-with-the-query), even after hiding output. Closing the grid removes the link. Timing and counts can remain. Choose separately whether to include truncated grids and counts. |
+| View query history | With [Query History](query-history.md#opening-query-history) recording on, **View in history** opens just this entry. Choose **Show all entries** to clear that filter. **Include whole-run summaries** also allows a link labelled **Run** for the entire submission. |
+| View execution plan | Choose actual plans, estimates or both for SQL Server. Each link opens its retained snapshot in [Plan History](execution-plans.md#plan-history). A **Run** or **Estimate** prefix marks a whole submission. Detailed labels include the batch and iteration. |
 | View BigQuery job | Choose **View job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
 
-Neither link runs the query again. An INSERT, UPDATE, DELETE or MERGE can show its time and affected rows
+These links never run the query again or start recording history. An INSERT, UPDATE, DELETE or MERGE can show its time and affected rows
 without a grid link. When the editor can match every output of one SELECT to the result in order,
 **Use exact result metadata** on the General page lets returned types and nullability take precedence. Look for **Execution result**
 in the inspector. Turning this option off drops those details. Turning it back on applies to future runs.

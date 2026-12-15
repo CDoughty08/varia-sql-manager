@@ -1,4 +1,8 @@
 import type { editor } from 'monaco-editor'
+import type { EstimatedPlanMode, EstimatedPlanResult } from '../../../shared/estimated-plans'
+import { queryHistoryEntryIdPattern } from '../../../shared/query-history'
+import type { RetainedPlansService } from '../plans/RetainedPlansService'
+import { actualPlans, estimatedPlans, retainedPlan, type QueryRunPlan } from './query-run-plans'
 import type { QueryResult, ResultDescriptor } from '../../../shared/contracts'
 import { jobIdSchema, jobLocationSchema, jobProjectSchema } from '../../../shared/bigquery/jobs'
 import { scanGoogleSql } from '../../../shared/googlesql/lexer'
@@ -18,13 +22,16 @@ import type { ConnectionService } from './connections'
 type Model = editor.ITextModel
 type Provider = 'sqlserver' | 'bigquery'
 export interface QueryRunJob { readonly connectionId: string; readonly project: string; readonly location: string; readonly jobId: string }
-export interface QueryRunEvidence {
+export type QueryRunEvidence = RunFacts & (
+  | { readonly kind: 'select' | 'dml'; readonly completedAt: number; readonly elapsedMs: number }
+  | { readonly kind: 'run' | 'estimate'; readonly completedAt?: never; readonly elapsedMs?: never }
+)
+interface RunFacts {
   readonly queryId: string
   readonly provider: Provider
-  readonly kind: 'select' | 'dml'
+  readonly historyId?: string
+  readonly plans?: readonly QueryRunPlan[]
   readonly span: { readonly start: number; readonly end: number }
-  readonly completedAt: number
-  readonly elapsedMs: number
   readonly returnedRows?: number
   readonly retainedRows?: number
   readonly remoteRows?: number
@@ -42,7 +49,10 @@ interface Dependencies {
   results: Pick<ResultsService, 'getSnapshot' | 'currentEntry' | 'subscribe'>
   events: Pick<EventBus, 'subscribe'>
   settings: Pick<SettingsService, 'get' | 'subscribe'>
-  hintOptions(tabId: string): { enabled: boolean; schema: boolean }
+  hintOptions(tabId: string): { enabled: boolean; schema: boolean; history?: boolean; historyBatch?: boolean; actual?: boolean; estimated?: boolean }
+  retainedPlans?: Pick<RetainedPlansService, 'getSnapshot' | 'subscribe'>
+  revealPlan?(snapshot: string, current: () => boolean): boolean
+  revealHistory?(entryId: string, current: () => boolean): Promise<boolean>
   hintBudget?: HintCacheBudget
   revealGrid?(tabId: string, entryKey: string, current: () => boolean): boolean
   openJob?(job: QueryRunJob, current: () => boolean): Promise<boolean>
@@ -53,6 +63,7 @@ interface Origin {
   project?: string; location?: string; mode: boolean; database: string; targetId?: string; connectionTarget?: string
   binding: number; model: Model; version: number; execution: number; start: number; length: number
   session?: object; request: QueryRunHints; dispatched?: boolean; omitSchema?: boolean
+  estimate?: EstimatedPlanMode; unverifiedSession?: boolean; history?: boolean; historyBatch?: boolean; actual?: boolean
   value?: QueryRunEvidence; handle?: ResultSetEntry['handle']
   stop?: () => void
 }
@@ -122,6 +133,7 @@ export class QueryRunEvidenceService implements Disposable {
     }
     const event = deps.events.subscribe(e => { if (e.type === 'session.ended') this.invalidate(e.tabId) })
     this.stops = [deps.documents, deps.connections, deps.settings, deps.queries].map(service => service.subscribe(reconcile))
+    if (deps.retainedPlans) this.stops.push(deps.retainedPlans.subscribe(reconcile))
     this.stops.push(() => event.dispose(), deps.results.subscribe(() => {
       for (const o of this.captures.values()) if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o)
     }))
@@ -139,6 +151,20 @@ export class QueryRunEvidenceService implements Disposable {
     if (!o) return
     if (!this.matches(o)) return this.invalidate(id)
     const options = this.deps.hintOptions(id)
+    if (o.history && !options.history) this.dropHistory(o)
+    if (!options.historyBatch) {
+      o.historyBatch = false
+      if (o.value?.kind === 'run' && o.history) this.dropHistory(o)
+    }
+    if (o.value?.plans) {
+      const entries = this.deps.retainedPlans?.getSnapshot().entries ?? []
+      const kept = o.value.plans.filter(plan => retainedPlan(entries, o, plan))
+      if (kept.length !== o.value.plans.length) {
+        const { plans: _plans, ...rest } = o.value
+        o.value = kept.length ? { ...rest, plans: kept } : rest
+        this.emit(id)
+      }
+    }
     if (!options.schema && o.request.schema) {
       o.omitSchema = true
       if (!o.dispatched) o.request = { ...o.request, schema: false }
@@ -151,6 +177,33 @@ export class QueryRunEvidenceService implements Disposable {
     if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o)
   }
 
+  private dropHistory(o: Origin) {
+    o.history = false
+    if (!o.value?.historyId) return
+    const { historyId: _id, ...rest } = o.value
+    o.value = rest
+    this.emit(o.tabId)
+  }
+
+  releaseHistory(entryId?: string) {
+    for (const o of this.captures.values()) if (!entryId || o.value?.historyId === entryId) this.dropHistory(o)
+  }
+
+  /** The recording service invokes this only after the main process has actually stored an entry.
+   * Neither the dispatch ID nor the callback is ever passed to the persisted history API. */
+  historyReceipt(id: string, queryId: string) {
+    const o = this.captures.get(id)
+    if (!o?.history || o.queryId !== queryId || !o.value || !this.matches(o)) return
+    return (entryId: string) => {
+      if (!queryHistoryEntryIdPattern.test(entryId) || this.captures.get(id) !== o || !o.history || !o.value
+        || o.value.historyId || !this.matches(o) || !this.deps.hintOptions(id).history) return
+      const value = { ...o.value, historyId: entryId }
+      if (!this.budget.retain(o, value, () => this.invalidate(id))) return
+      o.value = value
+      this.emit(id)
+    }
+  }
+
   invalidate(id: string) {
     const origin = this.captures.get(id)
     if (!origin) return
@@ -160,13 +213,13 @@ export class QueryRunEvidenceService implements Disposable {
     if (origin.value) this.emit(id)
   }
 
-  capture(tabId: string, queryId: string, sql: string, line: number, column: number, map?: readonly LineMapSegment[]) {
+  capture(tabId: string, queryId: string, sql: string, line: number, column: number, map?: readonly LineMapSegment[], estimate?: EstimatedPlanMode) {
     this.invalidate(tabId)
     const { documents, connections, queries, settings } = this.deps
     const options = this.deps.hintOptions(tabId)
-    if (!options.enabled) return
     const doc = documents.get(tabId), model = documents.getModel(tabId)
     if (!doc?.connectionId || !model || model.isDisposed() || !isQueryDocument(doc) || doc.multiMode || !connections.isLive(doc.connectionId)) return
+    if (estimate ? !options.estimated : !options.enabled && !(options.actual && doc.includeActualPlan)) return
     const connection = connections.get(doc.connectionId), provider = doc.provider ?? 'sqlserver'
     if (!connection || (connection.providerId ?? 'sqlserver') !== provider) return
     const big = provider === 'bigquery'
@@ -176,13 +229,16 @@ export class QueryRunEvidenceService implements Disposable {
     const mode = big && runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode'))
     if (!knownSession(state) || state?.jobs?.length || (mode && session)) return
     const epoch = session && this.epochs.get(session)
-    if (session && !epoch) return
+    if (estimate && big) return
+    if (session && !epoch && !estimate && !options.historyBatch && !options.actual) return
     const start = offset(model, provider, sql, line, column, map)
     if (start === undefined) return
     const request: QueryRunHints = epoch ? { session: 'reuse', schema: options.schema, contextEpoch: epoch }
       : { session: mode ? 'fresh' : 'initial', schema: options.schema }
     this.captures.set(tabId, {
       tabId, queryId, model, start, length: sql.length, version: model.getVersionId(), execution: queries.executionVersion(tabId),
+      estimate, unverifiedSession: !!session && !epoch, history: !estimate && options.history, historyBatch: options.historyBatch,
+      actual: !estimate && !big && options.actual && !!doc.includeActualPlan,
       provider, connectionId: connection.id, project, mode, database: doc.database, targetId: doc.targetId,
       binding: connections.bindingRevision(connection), connectionTarget: connection.targetId, generation: connection.generation,
       location: big && session ? queries.sessionLocation(tabId) : undefined, session, request
@@ -199,12 +255,12 @@ export class QueryRunEvidenceService implements Disposable {
       || connection.generation !== o.generation || doc.database !== o.database || (doc.provider ?? 'sqlserver') !== provider
       || (connection.providerId ?? 'sqlserver') !== provider || model.isDisposed() || documents.getModel(id) !== model
       || model.getVersionId() !== o.version || queries.executionVersion(id) !== o.execution || !knownSession(state)
-      || !options.enabled) return false
+      || (o.estimate ? !options.estimated : !options.enabled && !(o.actual && options.actual))) return false
     if (provider === 'bigquery' && (runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode')) !== o.mode
       || !('project' in connection.options) || connection.options.project !== o.project
       || (o.location !== undefined && queries.sessionLocation(id) !== o.location))) return false
     if (state?.running && state.running.queryId !== o.queryId) return false
-    if (o.value && (state?.provenance?.queryId !== o.queryId || state.running)) return false
+    if (o.value && (state?.running || (o.estimate ? state?.estimated?.requestId : state?.provenance?.queryId) !== o.queryId)) return false
     return (!o.value && o.dispatched) || activeSession(state, provider) === o.session
   }
 
@@ -212,17 +268,50 @@ export class QueryRunEvidenceService implements Disposable {
     const o = this.captures.get(id), state = this.deps.queries.getSnapshot()[id]
     if (!o || queryId !== o.queryId || o.dispatched || state?.running?.queryId !== queryId || o.mode !== fresh || !this.matches(o)) return
     o.dispatched = true
-    return o.request
+    return o.unverifiedSession ? undefined : o.request
+  }
+
+  dispatchEstimate(id: string, requestId: string) {
+    const o = this.captures.get(id), running = this.deps.queries.getSnapshot()[id]?.running
+    if (!o?.estimate || o.queryId !== requestId || o.dispatched || running?.queryId !== requestId || running.kind !== 'estimate'
+      || running.estimateMode !== o.estimate || !this.matches(o) || !this.deps.hintOptions(id).estimated) return false
+    o.dispatched = true
+    return true
+  }
+
+  completeEstimate(id: string, requestId: string, result?: EstimatedPlanResult) {
+    const o = this.captures.get(id)
+    if (!o || o.queryId !== requestId || !o.estimate || o.value) return
+    const state = this.deps.queries.getSnapshot()[id], scope = result?.scope
+    if (!result || !scope || scope.requestId !== requestId || !o.dispatched || !this.matches(o) || state?.running
+      || state?.estimated?.requestId !== requestId || state.estimated.connectionId !== o.connectionId || state.estimated.mode !== o.estimate
+      || result.database !== o.database || !count(scope.start) || !count(scope.end) || scope.start >= scope.end || scope.end > o.length
+      || scope.wholeRun && (scope.start !== 0 || scope.end !== o.length)) return this.invalidate(id)
+    if (o.estimate === 'session') {
+      if (!result.session || result.session.spid !== state.session?.spid || state.session.connectionId !== o.connectionId
+        || (o.session && 'spid' in o.session && o.session.spid !== result.session.spid)) return this.invalidate(id)
+      const epoch = o.session && this.epochs.get(o.session)
+      o.session = state.session
+      if (epoch) this.epochs.set(state.session, epoch)
+    } else if (result.session || state.session !== o.session) return this.invalidate(id)
+    const plans = estimatedPlans(this.deps.retainedPlans?.getSnapshot().entries ?? [], o, result)
+    if (!plans.length) return this.invalidate(id)
+    const value: QueryRunEvidence = { queryId: requestId, kind: 'estimate', provider: 'sqlserver', truncated: false, plans,
+      span: { start: o.start + scope.start, end: o.start + scope.end } }
+    if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
+    o.value = value
+    this.emit(id)
   }
 
   complete(id: string, queryId: string, summary?: QueryResult, raw?: QueryRunProof) {
     const o = this.captures.get(id)
     if (!o || queryId !== o.queryId || o.value) return
-    const proof = raw && validatedRunProof(raw, { queryId, length: o.length, runHints: o.request })
+    const proof = !o.unverifiedSession && raw ? validatedRunProof(raw, { queryId, length: o.length, runHints: o.request }) : undefined
     const { queries, results } = this.deps
     const state = queries.getSnapshot()[id]
-    if (!proof || !o.dispatched || !this.matches(o) || !summary || summary.status !== 'completed' || summary.error
-      || summary.completedBatches !== 1 || summary.totalBatches !== 1 || summary.database !== o.database
+    if (!proof && !o.historyBatch) o.history = false
+    if ((!proof && !o.history && !o.actual) || o.estimate || !o.dispatched || !this.matches(o) || !summary || summary.status !== 'completed' || summary.error
+      || summary.completedBatches !== summary.totalBatches || summary.totalBatches < 1 || proof && summary.totalBatches !== 1 || summary.database !== o.database
       || state?.provenance?.queryId !== queryId || state.running || !count(summary.elapsedMs)
       || !count(Date.parse(summary.completedAt))) return this.invalidate(id)
 
@@ -231,13 +320,23 @@ export class QueryRunEvidenceService implements Disposable {
     const big = o.provider === 'bigquery'
     if (big) {
       if (job?.project !== o.project || !job || !jobIdSchema.safeParse(job.jobId).success || !jobProjectSchema.safeParse(job.project).success
-        || (proof.kind === 'select' ? job.statementType !== 'SELECT' : !['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(job.statementType ?? ''))
+        || proof && (proof.kind === 'select' ? job.statementType !== 'SELECT' : !['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(job.statementType ?? ''))
         || (o.mode ? session || summary.bigQuerySession : !summary.bigQuerySession || state.bigQuerySession?.info !== summary.bigQuerySession)
         || (o.location && job.location !== o.location)) return this.invalidate(id)
       o.location = queries.sessionLocation(id)
     } else if (job || !summary.spid || !session || summary.spid !== state.session?.spid
       || (o.session && 'spid' in o.session && o.session.spid !== summary.spid)) return this.invalidate(id)
     o.session = session
+    const plans = o.actual ? actualPlans(this.deps.retainedPlans?.getSnapshot().entries ?? [], o, summary, proof?.kind === 'select') : []
+    if (!proof) {
+      if (!o.history && !plans.length) return this.invalidate(id)
+      const value: QueryRunEvidence = { queryId, provider: o.provider, kind: 'run', span: { start: o.start, end: o.start + o.length },
+        truncated: false, ...plans.length ? { plans } : {} }
+      if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
+      o.value = value
+      this.emit(id)
+      return
+    }
     if (session) this.epochs.set(session, proof.contextEpoch)
 
     const set = boundGrid(summary, proof, o.generation)
@@ -252,6 +351,7 @@ export class QueryRunEvidenceService implements Disposable {
       completedAt: Date.parse(summary.completedAt), elapsedMs: summary.elapsedMs,
       truncated: !!set && (!!set.truncated || set.truncatedCells > 0),
       ...grid ? { grid } : {},
+      ...plans.length ? { plans } : {},
       ...big && job && proof.jobVerified && job.location && jobLocationSchema.safeParse(job.location).success
         ? { job: { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId } } : {},
       ...set && set.residence !== 'remote' && count(set.rowsRead) ? { returnedRows: set.rowsRead } : {},
@@ -309,6 +409,22 @@ export class QueryRunEvidenceService implements Disposable {
     if (!job || !this.deps.openJob) return false
     const current = () => allowed() && this.current(id, queryId) && this.captures.get(id)?.value?.job === job
     return current() && await this.deps.openJob(job, current) && current()
+  }
+
+  async openHistory(id: string, queryId: string, allowed: () => boolean): Promise<boolean> {
+    const o = this.captures.get(id), entryId = o?.value?.historyId
+    if (!o || !entryId || !this.deps.revealHistory) return false
+    const current = () => allowed() && this.current(id, queryId) && this.captures.get(id) === o && o.value?.historyId === entryId
+      && !!this.deps.hintOptions(id).history && (o.value.kind !== 'run' || !!this.deps.hintOptions(id).historyBatch)
+    return current() && await this.deps.revealHistory(entryId, current) && current()
+  }
+
+  openPlan(id: string, queryId: string, snapshot: string, allowed: () => boolean): boolean {
+    const o = this.captures.get(id), plan = o?.value?.plans?.find(item => item.id === snapshot)
+    if (!o || !plan || !this.deps.revealPlan) return false
+    const current = () => allowed() && this.current(id, queryId) && this.captures.get(id) === o && !!o.value?.plans?.includes(plan)
+      && !!this.deps.hintOptions(id)[plan.kind] && retainedPlan(this.deps.retainedPlans?.getSnapshot().entries ?? [], o, plan)
+    return current() && this.deps.revealPlan(snapshot, current) && current()
   }
 
   current(id: string, queryId: string): boolean {

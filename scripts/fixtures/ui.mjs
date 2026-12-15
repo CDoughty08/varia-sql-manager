@@ -635,6 +635,8 @@ export const editorTextbox = scope => editorSurface(scope).locator('[role="textb
 export const editorViewLines = scope => editorSurface(scope).locator('.view-lines')
 export const queryHintLabels = scope => editorViewLines(scope).locator('.query-hint-inline')
 export const queryHintActions = scope => editorSurface(scope).locator('.query-hint-action')
+export const queryHintPlanHistory = page => page.getByRole('region', { name: 'Retained plans', exact: true })
+export const queryHintHistory = page => page.getByRole('region', { name: 'Local Query History', exact: true })
 export const queryHintJobDetails = page => page.getByRole('region', { name: 'Job details', exact: true })
 export const queryHintOverflow = scope => editorSurface(scope).locator('.query-hint-overflow')
 export const queryHintMenuItem = (page, name) => openMenus(page).getByRole('menuitem', { name, exact: true })

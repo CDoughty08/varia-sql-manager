@@ -662,7 +662,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion, vi.fn())
   const help = new HelpService(documents, options.helpFocus ?? vi.fn()), gestures = new GestureService(platform)
   const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn() })
-  queries.onQueryRecorded = record => { void queryHistory.recordExecution(record) }
+  queries.onQueryRecorded = (record, stored) => { void queryHistory.recordExecution(record, stored) }
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
   const output = new QueryOutputService()
   const bigQueryPlans = new BigQueryPlanService(documents)

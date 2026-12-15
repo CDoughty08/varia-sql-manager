@@ -16,6 +16,18 @@ describe('bounded estimated plan contract', () => {
       expect(() => validateRequest('plans.estimate', { ...request, ...extra })).toThrow('Invalid request')
     expect(() => validateRequest('plans.estimate', { ...request, sql: 'x'.repeat(1_000_001) })).toThrow('Invalid request')
   })
+  it('bounds optional estimate scope without accepting history, labels or XML as a link target', () => {
+    expect(validateRequest('plans.estimate', { ...request, observeScope: true })).toHaveProperty('observeScope', true)
+    const scope = { requestId: request.requestId, start: 1, end: 8, wholeRun: false }
+    const result = { plans: [plan], database: 'master' }
+    const optedIn = { ...request, observeScope: true }
+    expect(validateResult('plans.estimate', { ...result, scope }, optedIn)).toHaveProperty('scope', scope)
+    expect(validateResult('plans.estimate', { ...result, scope }, request)).toEqual(result)
+    for (const patch of [{ requestId: crypto.randomUUID() }, { start: 8 }, { end: 262145 }, { end: 9 }, { wholeRun: true },
+      { start: 0, end: 7, wholeRun: true }, { label: 'link' }]) {
+      expect(validateResult('plans.estimate', { ...result, scope: { ...scope, ...patch } }, optedIn)).toEqual(result)
+    }
+  })
   it('bounds the combined XML response as well as individual documents and refuses summary/event fields', () => {
     expect(validateResult('plans.estimate', { plans: [plan], database: 'master' })).toEqual({ plans: [plan], database: 'master' })
     expect(validateResult('plans.estimate', { plans: [plan], database: 'master', session: { spid: 51, login: 'reader' } })).toMatchObject({ session: { spid: 51 } })

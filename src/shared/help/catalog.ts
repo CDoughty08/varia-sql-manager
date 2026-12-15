@@ -44,7 +44,7 @@ export const guideCatalog = {
   'query-hints': {
     title: 'Read query hints and revisit results',
     summary: 'Inspect SQL Server and BigQuery types and sort positions, check row counts and reopen results.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'last run', 'duration', 'view results', 'view job', 'result metadata'],
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'view in history', 'actual plan', 'estimated plan'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
@@ -54,6 +54,7 @@ export const guideCatalog = {
     related: ['run-query', 'query-output', 'bigquery'],
     commands: [
       { id: 'editor.showQueryHints', context: 'queryEditor' },
+      { id: 'query.includeActualPlan', context: 'queryEditor' }, { id: 'query.estimatePlan', context: 'queryEditor' },
       { id: 'query.execute', context: 'queryEditor' },
       { id: 'editor.setQueryHintMode', context: 'queryEditor' },
       { id: 'editor.toggleQueryHints', context: 'queryEditor' },
@@ -62,9 +63,12 @@ export const guideCatalog = {
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
       'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.resultSchema',
       'textEditor.queryHints.lastRun.mode', 'textEditor.queryHints.duration.mode', 'textEditor.queryHints.rowCount.mode',
-      'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode'],
+      'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode', 'environment.queryHistory.enabled',
+      'textEditor.queryHints.viewHistory.mode', 'textEditor.queryHints.viewHistory.includeBatch',
+      'textEditor.queryHints.viewPlan.mode', 'textEditor.queryHints.viewPlan.kind'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
+      'src/renderer/src/services/query-run-plans.ts', 'src/renderer/src/services/query-history.ts', 'backend/Varia.Backend/SqlService.EstimatedPlans.cs',
       'src/renderer/src/editor/query-hint-runs.ts', 'src/renderer/src/services/query-run-evidence.ts', 'backend/Varia.Backend/QueryRunEvidence.cs',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
   },

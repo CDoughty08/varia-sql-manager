@@ -1148,7 +1148,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const hintBudget = new HintCacheBudget()
   const runs: QueryRunEvidenceService = new QueryRunEvidenceService({
     documents, connections, queries, results, settings, events, hintBudget,
-    hintOptions: id => queryHints.runOptions(id),
+    retainedPlans,
+    hintOptions: id => ({ ...queryHints.runOptions(id), ...queryHints.runLinks(id) }),
+    revealHistory: (entryId, current) => queryHistory.openRecorded(entryId, current),
+    revealPlan: (id, current) => planHistory.openSnapshot(id, current),
     revealGrid: (tabId, entryKey, current) => revealRunGrid({ output, results, settings, documents, queries, editorGroups }, tabId, entryKey, current),
     openJob: (job, current) => jobHistory.openOwnJob(job, current)
   })
@@ -1186,6 +1189,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   }))
   const queryHistory = new QueryHistoryService({
     api, documents, connections, settings, notifications,
+    releaseReceipt: entryId => runs.releaseHistory(entryId),
     focus: id => focusLater(() => {
       const root = findInWindows(`[data-query-history="${CSS.escape(id)}"]`)
       const target = root?.querySelector<HTMLElement>('[data-query-history-search]') ?? root?.querySelector<HTMLElement>('input, button')
@@ -1195,7 +1199,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       target.focus()
     })
   })
-  queries.onQueryRecorded = record => { void queryHistory.recordExecution(record) }
+  queries.onQueryRecorded = (record, stored) => { void queryHistory.recordExecution(record, stored) }
   const searchDetails = new SearchDetailsService({ api, peek, connections, searches: objectSearch, scriptingOptions, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal) })
   const context = new ContextKeyService({
     platform,

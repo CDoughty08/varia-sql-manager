@@ -5,7 +5,7 @@ import { queryHintCatalog } from '../../../shared/query-hints/catalog'
 import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { requestsHint, resolveHintMode, type HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
-import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
+import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsActiveHint as supportsHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
 import { Emitter } from '../core/events'
 import type { KeyDownEvent } from '../core/keybindings'
 import type { Disposable } from '../core/types'
@@ -16,7 +16,7 @@ import type { QueryRunEvidence, QueryRunEvidenceService } from '../services/quer
 import { QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
 import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
-import { isRunHint, runLabels, runOptions, runOverlay } from './query-hint-runs'
+import { isRunHint, runLabels, runOptions, runLinks, runOverlay } from './query-hint-runs'
 import { projectionLabels } from './query-hint-projections'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
 
@@ -241,6 +241,13 @@ export class QueryHintController implements Disposable {
     return runOptions(prefs.values, tab?.provider === provider ? tab : { provider })
   }
 
+  runLinks(id: string) {
+    const doc = this.deps.documents.get(id), prefs = this.deps.settings.getSnapshot()
+    if (this.disposed || !doc || !isQueryDocument(doc) || doc.multiMode || prefs.revision <= 0) return {}
+    const provider = doc.provider ?? 'sqlserver', tab = this.tabs.get(id)
+    return runLinks(prefs.values, tab?.provider === provider ? tab : { provider })
+  }
+
   private requested(slot: Slot, binding: Binding): Demand {
     const { values, revision } = this.deps.settings.getSnapshot()
     const view = this.view(slot, binding)
@@ -367,19 +374,24 @@ export class QueryHintController implements Disposable {
     if (run && runs && (!facts || facts.items.length <= limit)) items.push(...runLabels(run, {
       settings: values, view, caret, selections, length: model.getValueLength(), anchor: model.getPositionAt(run.span.start),
       refresh: delay => { refresh = delay },
-      action: kind => actions.push(async () => {
+      action: (kind, snapshot) => actions.push(async () => {
         if (runs.evidence(id, model) !== run || slot.frame !== undefined) return
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
-        // Opening Job History may park this editor. Retain its permission only for the original
+        // Opening another document may park this editor. Retain its permission only for the original
         // tab and preferences. The run owner independently checks the model and result identity.
         const allowed = () => !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
           settings.getSnapshot().revision === revision &&
           (!slot.binding || slot.binding === binding && slot.labels === items && slot.frame === undefined)
         let opened = false
-        try { opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed) : runs.openJob(id, run.queryId, allowed)) }
-        catch { /* Never expose an underlying provider message or identifiers. */ }
+        try {
+          if (kind === 'viewHistory') opened = await runs.openHistory(id, run.queryId, allowed)
+          else if (kind === 'viewPlan') opened = !!snapshot && runs.openPlan(id, run.queryId, snapshot, allowed)
+          else opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed) : runs.openJob(id, run.queryId, allowed))
+        } catch { /* Never expose an underlying provider message or identifiers. */ }
         if (!opened && allowed() && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
-          message: kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
+          message: kind === 'viewHistory' ? 'This query history entry is no longer available.'
+            : kind === 'viewPlan' ? 'This plan is unavailable. Close any active Plan History comparison and try again.'
+            : kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
       }) - 1
     }))
     if (items.length > limit) {
