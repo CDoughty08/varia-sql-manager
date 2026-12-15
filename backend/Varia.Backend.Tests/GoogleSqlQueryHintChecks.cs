@@ -140,6 +140,7 @@ internal static class GoogleSqlQueryHintChecks
             "SELECT x.* FROM (SELECT STRUCT(1 AS y) AS x) src",
             "SELECT * EXCEPT (missing) FROM (SELECT 1 AS id) s", "SELECT * REPLACE (2 AS missing) FROM (SELECT 1 AS id) s",
             "SELECT * FROM (SELECT 1 + * AS bogus) d", "SELECT * REPLACE (1 + * AS a) FROM (SELECT 1 AS a) d",
+            "SELECT *, 1 + * AS bogus FROM (SELECT 1 AS a) d",
             "WITH src AS (SELECT 1 AS x) SELECT * FROM SRC",
             "WITH src AS (SELECT 1 AS x) SELECT * FROM src a CROSS JOIN src A",
             "SET @@dataset_id = 'other'; SELECT * FROM (SELECT 1 AS x) s",
@@ -164,6 +165,11 @@ internal static class GoogleSqlQueryHintChecks
             "GoogleSQL reports syntax forms and keeps alias placement separate from UTF-16 expression spans");
 
         const string grouped = "SELECT s.Id AS a, s.Label AS b FROM Sales.Orders AS s\r\nGROUP BY 2, 1 ORDER BY 1 DESC NULLS LAST, 2;";
+        const string malformed = "SELECT CAST((*) AS INT64) AS x ORDER BY 1";
+        check(Bind(malformed, ["outputType", "ordinal"]) is { IsIncomplete: true, Items.Count: 0 } &&
+            Bind(malformed + "; SELECT 1", ["outputType"]) is { IsIncomplete: true, Items: [_, { Type.Value.Base: "INT64" }] } &&
+            Bind("SELECT COUNT(*), 2 * 3 ORDER BY 2", ["ordinal"]) is { IsIncomplete: false, Items: [_, _, _, { Kind: "ordinal" }] },
+            "GoogleSQL rejects invalid scalar stars in an ordinary SELECT and still binds later statements");
         var result = Bind(grouped, ["ordinal"]);
         var sites = result.Items.Where(i => i.Kind == "ordinal").ToArray();
         check(!result.IsIncomplete && result.Items is [{ Id: 0 }, { Id: 1, Form: "column" }, { Id: 2, Form: "column" },
@@ -241,6 +247,13 @@ internal static class GoogleSqlQueryHintChecks
             { IsIncomplete: false, Edges.Count: 2 }, "GoogleSQL permits a grouped arm or final result with its own trailing clauses");
         check(Bind("SELECT 1 UNION ALL (SELECT 2 LIMIT 1) ORDER BY 1 LIMIT 2", ["setMapping"]) is
             { IsIncomplete: false, Edges.Count: 1 }, "a grouped final arm and the outer set may both have trailing clauses");
+        foreach (var suffix in new[] { "", " UNION ALL SELECT 3 AS c" })
+        {
+            var arm = Bind("SELECT 1 AS a UNION ALL (SELECT 2 AS b ORDER BY 1 LIMIT 1)" + suffix, ["ordinal"]);
+            check(!arm.IsIncomplete && arm.Items.Where(i => i.Kind == "ordinal").ToArray() is
+                [{ Output: 4, Scope: 3, Clause: "orderBy" }] && arm.Items[3].SetOperator == "union",
+                "a parenthesized right arm owns its local sort ordinal and retains its set operator");
+        }
         const string insert = "INSERT Sales.Target (a, b) SELECT 1, 2 UNION ALL SELECT 3, 4";
         foreach (var family in new[] { "trace", "setMapping", "insertTarget" })
         {

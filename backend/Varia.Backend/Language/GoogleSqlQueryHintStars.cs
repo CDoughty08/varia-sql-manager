@@ -34,7 +34,7 @@ internal sealed partial class GoogleSqlQueryHints
         }
         if (query is not GoogleSqlSelectExpression { AsModifier: null, FromClause: { } from, GroupByClause: null,
                 HavingClause: null, QualifyClause: null, WindowClause: null } body ||
-            !body.Items.Any(item => item is GoogleSqlStarSelectItem)) return false;
+            !body.Items.Any(item => item is GoogleSqlStarSelectItem) || HasInvalidOperand(body)) return false;
         select = body;
         var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         return Collect(from.Source, inputs, 0);

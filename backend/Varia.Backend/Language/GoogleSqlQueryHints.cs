@@ -73,7 +73,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
                     declarations = false;
                     if (!Projections && !trace && !(stars && select.Items.Any(Star))) break;
-                    if (select.GroupByClause is not null && !ordinals && !trace) facts.Incomplete("unsupported");
+                    if (HasInvalidOperand(select) || select.GroupByClause is not null && !ordinals && !trace) facts.Incomplete("unsupported");
                     else if (!Project(select, Span(query))) return;
                     break;
                 case GoogleSqlQueryStatement query:
@@ -137,6 +137,10 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return expression is GoogleSqlStarExpression or GoogleSqlMemberAccessExpression { Member.Kind: GoogleSqlTokenKind.Star };
     }
 
+    private bool HasInvalidOperand(GoogleSqlSelectExpression select) =>
+        select.Items.Any(item => item is GoogleSqlExpressionSelectItem output &&
+            !Star(output.Expression) && InvalidScalarStar(output.Expression));
+
     // The parser accepts * as a primary expression for COUNT(*). A star used as a scalar operand
     // cannot establish a source position. Multiplication is an operator token, not a star expression.
     private bool InvalidScalarStar(GoogleSqlExpressionNode expression)
@@ -173,13 +177,13 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return false;
     }
 
-    private bool Project(GoogleSqlSelectExpression select, QueryHintSpan span, int? parent = null, string? operation = null,
-        List<StarInput>? inputs = null)
+    private bool Project(GoogleSqlSelectExpression select, QueryHintSpan span, int? parent = null,
+        GoogleSqlSetOperationExpression? operation = null, List<StarInput>? inputs = null)
     {
         var scope = next++;
         if (!span.Valid(request.Text)) { facts.Incomplete("unsupported"); return false; }
         if (!facts.Add(new QueryHintItem(scope, "scope", span, Parent: parent,
-            ReturnsRows: parent is null ? true : null, SetOperator: operation))) return false;
+            ReturnsRows: parent is null ? true : null, SetOperator: operation?.OperatorKeyword.Text.ToLowerInvariant()))) return false;
         // A simple grouping clause still has addressable output positions. Do not infer grouped type
         // or nullability from the input row. Keep only the proven prefix for GROUP BY and ORDER BY.
         var infer = (types || nullability) && select.GroupByClause is null && inputs is null;
@@ -219,8 +223,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 if (item is GoogleSqlGroupByExpressionItem part && !Reference(part.Expression, "groupBy")) return false;
         if (select.OrderByClause is { } order)
         {
-            // The parser also puts a set-wide ORDER BY on its final SELECT. Do not bind it to a branch.
-            if (operation is not null) facts.Incomplete("unsupported");
+            // Only a direct right arm can carry the set's trailing ORDER BY. Parentheses give
+            // the enclosed SELECT its own output order, including in a middle or final arm.
+            if (ReferenceEquals(operation?.Right, select)) facts.Incomplete("unsupported");
             else foreach (var item in order.Items)
                 if (!Reference(item.Expression, "orderBy")) return false;
         }
@@ -370,7 +375,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
 
     private bool MapSelect(GoogleSqlQueryExpression query, QueryHintSpan span, GoogleSqlInsertStatement? insert = null)
     {
-        var branches = new List<(GoogleSqlSelectExpression Query, string? Operation)>();
+        var branches = new List<(GoogleSqlSelectExpression Query, GoogleSqlSetOperationExpression? Operation)>();
         if (!Branches(query, branches)) { facts.Incomplete("unsupported"); return true; }
         if (!Projections && !trace && (insert is null || !inserts) && branches.Count == 1) return true;
         var root = next;
@@ -403,11 +408,11 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     }
 
     // A long UNION ALL chain is left-deep even when there are no nested parentheses.
-    private bool Branches(GoogleSqlQueryExpression query, List<(GoogleSqlSelectExpression, string?)> branches)
+    private bool Branches(GoogleSqlQueryExpression query, List<(GoogleSqlSelectExpression, GoogleSqlSetOperationExpression?)> branches)
     {
         // A trailing ORDER BY or LIMIT belongs at the end of the entire chain. The parser
         // can retain it on a SELECT, a set or a closing parenthesis. Grouped arms start over.
-        var pending = new Stack<(GoogleSqlQueryExpression, string?, bool)>();
+        var pending = new Stack<(GoogleSqlQueryExpression, GoogleSqlSetOperationExpression?, bool)>();
         pending.Push((query, null, true));
         while (pending.TryPop(out var entry))
         {
@@ -417,8 +422,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             {
                 case GoogleSqlSelectExpression select when Flat(select):
                     if (!allowTail && (select.OrderByClause is not null || select.LimitClause is not null)) return false;
-                    if (select.Items.Any(item => item is GoogleSqlExpressionSelectItem output &&
-                        !Star(output.Expression) && InvalidScalarStar(output.Expression))) return false;
+                    if (HasInvalidOperand(select)) return false;
                     branches.Add((select, operation));
                     break;
                 case GoogleSqlParenthesizedQueryExpression parens:
@@ -434,7 +438,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     if (set.Left is GoogleSqlSetOperationExpression left &&
                         (!left.OperatorKeyword.IsKeyword(op) || left.ModifierKeyword?.IsKeyword(modifier.Text) != true)) return false;
                     // A second tail on the same ungrouped arm would duplicate or reorder its clauses.
-                    pending.Push((set.Right, op, allowTail && set.OrderByClause is null && set.LimitClause is null));
+                    pending.Push((set.Right, set, allowTail && set.OrderByClause is null && set.LimitClause is null));
                     pending.Push((set.Left, operation, false));
                     break;
                 default:

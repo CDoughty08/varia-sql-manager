@@ -32,7 +32,7 @@ export class QueryHintTrace {
   private picker?: number
   private active?: Active
   private pending?: TraceRequest
-  private pin?: { version: number; origin: Selection; root: Span; hop: Span }
+  private pin?: { version: number; origin: Selection; root: Span; hop: Span; refresh?: WeakRef<QueryHintsResult> }
   private dismissed?: Selection
   private requested = false
 
@@ -64,11 +64,18 @@ export class QueryHintTrace {
     if (this.pending && (multiple || !this.pending.origin.equalsSelection(selection))) this.pending = undefined
   }
 
-  /** Keep only source coordinates across a family change. The old graph and highlights expire immediately. */
-  suspendPin() {
+  /** Never retain the previous analysis. A direct refresh must still own the cache at the next paint. */
+  suspendPin(refresh?: { previous: QueryHintsResult; next: QueryHintsResult }) {
     const trace = this.active
-    if (!trace?.pinned || !this.valid(trace)) return
-    this.pin = { version: trace.graph.version, origin: trace.origin, root: trace.hops[0].span, hop: trace.hops[trace.index].span }
+    if (!trace?.pinned) return
+    if (refresh) {
+      if (trace.graph !== refresh.previous || trace.graph.version !== refresh.next.version ||
+        this.editor.getSelections()?.length !== 1 || !this.current(refresh.next)) return
+    } else if (!this.valid(trace)) return
+    this.pin = {
+      version: trace.graph.version, origin: trace.origin, root: trace.hops[0].span, hop: trace.hops[trace.index].span,
+      refresh: refresh && new WeakRef(refresh.next)
+    }
     this.retire()
   }
 
@@ -98,7 +105,8 @@ export class QueryHintTrace {
     if (!model || !cursor || this.editor.getSelections()?.length !== 1) { this.retire(); return }
     if (this.active?.graph === graph && this.valid(this.active)) return
     this.retire()
-    if (pin && (!settings['textEditor.queryHints.trace.pin'] || graph.version !== pin.version || !this.current(graph))) return
+    if (pin && (!settings['textEditor.queryHints.trace.pin'] || graph.version !== pin.version ||
+      pin.refresh && pin.refresh.deref() !== graph || !this.current(graph))) return
     const origin = pin?.origin ?? cursor
     if (this.dismissed?.equalsSelection(origin)) return
     this.dismissed = undefined
