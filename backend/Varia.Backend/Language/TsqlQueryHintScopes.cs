@@ -1,0 +1,297 @@
+using Microsoft.SqlServer.TransactSql.ScriptDom;
+
+namespace Varia.Backend.Language;
+
+internal sealed partial class TsqlQueryHints
+{
+    private sealed record Definition(int Id, string Name, Dictionary<string, int> Columns);
+    private sealed record Input(string[] Path, QueryHintSpan Span, string? Alias, Definition? Local, NamedTableReference? Table)
+    {
+        internal string Qualifier => Alias ?? Path[^1];
+        internal int? Source;
+        internal bool Extend;
+    }
+
+    // Reserve all CTE names before reading the first definition. A forward, recursive, duplicate or
+    // case-ambiguous use must not fall through to a permanent table. References require exact spelling.
+    private readonly Dictionary<string, Definition?> ctes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Definition?> temps = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Definition?> tableVariables = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<int> incompleteOutputs = [];
+    private readonly HashSet<int> written = [];
+    // References need exact spelling, but a write through another casing may be the same
+    // variable under the server collation. Invalidate it even outside the requested span.
+    private readonly Dictionary<string, string> sourceFreeLocals = new(StringComparer.OrdinalIgnoreCase);
+
+    private bool SourceFree(ScalarExpression? value) => value is IntegerLiteral or NumericLiteral or StringLiteral or NullLiteral
+        or RealLiteral or BinaryLiteral or MoneyLiteral ||
+        value is VariableReference variable && sourceFreeLocals.GetValueOrDefault(variable.Name) == variable.Name;
+
+    private void InvalidateAssignments(QueryExpression expression)
+    {
+        if (sourceFreeLocals.Count == 0) return;
+        var pending = new Stack<QueryExpression>();
+        pending.Push(expression);
+        while (pending.TryPop(out var query))
+        {
+            token.ThrowIfCancellationRequested();
+            switch (query)
+            {
+                case QuerySpecification select:
+                    foreach (var item in select.SelectElements)
+                        if (item is SelectSetVariable assignment) sourceFreeLocals.Remove(assignment.Variable.Name);
+                    break;
+                case QueryParenthesisExpression wrapper: pending.Push(wrapper.QueryExpression); break;
+                case BinaryQueryExpression set:
+                    pending.Push(set.FirstQueryExpression);
+                    pending.Push(set.SecondQueryExpression);
+                    break;
+            }
+        }
+    }
+
+    private static string Key(string value) => value.TrimEnd(' ');
+    private static bool Safe(string? value) => QueryHintRequest.SafeLabel(value, 128);
+    private static bool Temp(SchemaObjectName path) => path.Identifiers is [var name] &&
+        name.Value.StartsWith('#') && !name.Value.StartsWith("##", StringComparison.Ordinal) && Safe(name.Value);
+
+    private int DeclareScope(TSqlFragment node, string kind, Identifier name, int? parent = null)
+    {
+        var scope = slots.Count;
+        slots.Add((new(scope, "scope", Span(node), Parent: parent, DeclarationKind: kind,
+            Declaration: name.Value, Identifier: Span(name)), null));
+        return scope;
+    }
+
+    private void DeclareTable(TSqlStatement statement, Identifier name, TableDefinition? body, bool variable)
+    {
+        var definitions = variable ? tableVariables : temps;
+        var key = Key(name.Value);
+        if (variable && variables.ContainsKey(name.Value))
+        {
+            variables[name.Value] = null;
+            sourceFreeLocals.Remove(name.Value);
+            definitions[key] = null;
+            facts.Incomplete("ambiguous");
+            return;
+        }
+        if (!Safe(name.Value) || !definitions.TryAdd(key, null) || body?.ColumnDefinitions is not { Count: > 0 } fields)
+        {
+            definitions[key] = null;
+            facts.Incomplete("ambiguous");
+            return;
+        }
+        var scope = DeclareScope(statement, variable ? "tableVariable" : "temp", name);
+        var first = slots.Count;
+        foreach (var field in fields)
+        {
+            token.ThrowIfCancellationRequested();
+            if (OverBudget) return;
+            if (field.ColumnIdentifier is not { } column || !Safe(column.Value)) { facts.Incomplete("unsupported"); return; }
+            var type = field.DataType is not null ? TsqlQueryHintTypes.Explicit(field.DataType, cast: false) : null;
+            var declared = field.Constraints.OfType<NullableConstraintDefinition>().FirstOrDefault()?.Nullable;
+            slots.Add((new(slots.Count, "output", Span(column), Scope: scope, Ordinal: slots.Count - first + 1,
+                Name: new(column.Value, "syntax")), () => new(type, declared, Evidence: "syntax", Label: CollationLabel.Implicit)));
+        }
+        definitions[key] = Define(scope, first, fields.Count, null);
+        if ((inserts || trace || conversions) && definitions[key] is not null && fields.All(PlainColumn))
+            declaredTargets[scope] = [.. fields.Select(field => field.ColumnIdentifier.Value)];
+    }
+
+    // The declaration's explicit list replaces SELECT's names by position. A wildcard, unnamed column,
+    // duplicate or wrong width cannot prove a downstream column identity.
+    private Definition? Define(int scope, int first, int count, IList<Identifier>? names)
+    {
+        if (first < 0 || OverBudget) return null;
+        if (names is { Count: > 0 } && names.Count != count) { facts.Incomplete("unsupported"); return null; }
+        var fields = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var output = slots[first + i].Item;
+            var name = names is { Count: > 0 } ? names[i].Value : output.Name?.Value;
+            if (output.Kind != "output" || output.Ordinal != i + 1 || name is null || !Safe(name) || !fields.TryAdd(Key(name), output.Id))
+            {
+                facts.Incomplete("ambiguous");
+                return null;
+            }
+        }
+        if (names is { Count: > 0 })
+            for (var i = 0; i < count; i++)
+            {
+                var (item, column) = slots[first + i];
+                slots[first + i] = (item with { Name = new(names[i].Value, "syntax") }, column);
+            }
+        if (inspect) facts.CompleteColumns(scope);
+        return new(scope, slots[scope].Item.Declaration!, fields);
+    }
+
+    private bool With(WithCtesAndXmlNamespaces? clause, int parent)
+    {
+        if (clause is null) return true;
+        var list = clause.CommonTableExpressions;
+        if (clause.XmlNamespaces is not null || clause.ChangeTrackingContext is not null || list.Count is 0 or > 32)
+        {
+            facts.Incomplete("unsupported");
+            return false;
+        }
+        foreach (var cte in list)
+            if (!Safe(cte.ExpressionName.Value) || !ctes.TryAdd(Key(cte.ExpressionName.Value), null))
+            {
+                facts.Incomplete("ambiguous");
+                return false;
+            }
+        foreach (var cte in list)
+        {
+            token.ThrowIfCancellationRequested();
+            if (OverBudget) return false;
+            var name = cte.ExpressionName;
+            var scope = DeclareScope(cte, "cte", name, parent);
+            ctes[Key(name.Value)] = QueryDefinition(cte.QueryExpression, cte.Columns, scope, 0);
+        }
+        return true;
+    }
+
+    private Definition? QueryDefinition(QueryExpression expression, IList<Identifier>? columns, int scope, int depth)
+    {
+        if (expression is not QuerySpecification query || !SimpleProjection(query))
+        {
+            facts.Incomplete("unsupported");
+            return null;
+        }
+        var first = Project(query, scope, depth, out _);
+        var definition = Define(scope, first, query.SelectElements.Count, columns);
+        if (definition is null && inspect && first >= 0 && query.SelectElements.Any(item => item is SelectStarExpression))
+            return new(scope, slots[scope].Item.Declaration!, []);
+        return definition;
+    }
+
+    private void Into(SelectStatement select)
+    {
+        var name = select.Into.BaseIdentifier;
+        var key = Key(name.Value);
+        if (!temps.TryAdd(key, null)) { temps[key] = null; facts.Incomplete("ambiguous"); return; }
+        if (select.ComputeClauses.Count != 0) { facts.Incomplete("unsupported"); return; }
+        var scope = DeclareScope(select, "temp", name);
+        if (With(select.WithCtesAndXmlNamespaces, scope)) temps[key] = QueryDefinition(select.QueryExpression, null, scope, 0);
+    }
+
+    private List<Input>? Sources(QuerySpecification query, int scope, int depth)
+    {
+        if (query.FromClause is null) return [];
+        if (depth >= 16) return null;
+        var inputs = new List<Input>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var predicates = new List<BooleanExpression>();
+        var pending = new Stack<(TableReference, bool)>(query.FromClause.TableReferences.Reverse().Select(t => (t, false)));
+        while (pending.TryPop(out var next))
+        {
+            var (reference, extend) = next;
+            token.ThrowIfCancellationRequested();
+            if (OverBudget || inputs.Count >= 32) return null;
+            Input? item;
+            switch (reference)
+            {
+                case QualifiedJoin join:
+                    pending.Push((join.SecondTableReference, extend || join.QualifiedJoinType is QualifiedJoinType.LeftOuter or QualifiedJoinType.FullOuter));
+                    pending.Push((join.FirstTableReference, extend || join.QualifiedJoinType is QualifiedJoinType.RightOuter or QualifiedJoinType.FullOuter));
+                    if (conversions) predicates.Add(join.SearchCondition);
+                    continue;
+                case UnqualifiedJoin join:
+                    pending.Push((join.SecondTableReference, extend || join.UnqualifiedJoinType == UnqualifiedJoinType.OuterApply));
+                    pending.Push((join.FirstTableReference, extend));
+                    continue;
+                case JoinParenthesisTableReference wrapper:
+                    pending.Push((wrapper.Join, extend));
+                    continue;
+                case NamedTableReference table:
+                    var path = table.SchemaObject.Identifiers.Select(part => part?.Value ?? "").ToArray();
+                    if (path.Length is < 1 or > 4 || path.Any(part => !Safe(part))) return null;
+                    var key = Key(path[^1]);
+                    if (path.Length == 1 && ctes.TryGetValue(key, out var cte))
+                        item = LocalInput(cte, path[0], table.SchemaObject, table.Alias);
+                    else if (path[^1].StartsWith('#'))
+                        item = Temp(table.SchemaObject) ? LocalInput(temps.GetValueOrDefault(key), path[0], table.SchemaObject, table.Alias) : null;
+                    else item = new(path, Span(table.SchemaObject), table.Alias?.Value, null, table);
+                    break;
+                case VariableTableReference variable:
+                    var name = variable.Variable.Name;
+                    item = LocalInput(tableVariables.GetValueOrDefault(Key(name)), name, variable.Variable, variable.Alias);
+                    break;
+                case QueryDerivedTable { Alias: { } alias } derived when Safe(alias.Value):
+                    var child = DeclareScope(derived, "derived", alias, scope);
+                    var local = QueryDefinition(derived.QueryExpression, derived.Columns, child, depth + 1);
+                    item = LocalInput(local, alias.Value, alias, alias);
+                    break;
+                default: return null;
+            }
+            if (item is null || !Safe(item.Qualifier) || !names.Add(Key(item.Qualifier))) return null;
+            item.Extend = extend;
+            inputs.Add(item);
+        }
+        foreach (var condition in predicates) Predicate(condition, inputs, scope, "join");
+        return inputs;
+
+        static Input? LocalInput(Definition? definition, string name, TSqlFragment span, Identifier? alias) =>
+            definition?.Name == name ? new([name], Span(span), alias?.Value, definition, null) : null;
+    }
+
+    private void WriteUse(InsertSpecification insert, int root)
+    {
+        if (!Track) return;
+        var variable = (insert.Target as VariableTableReference)?.Variable;
+        var table = (insert.Target as NamedTableReference)?.SchemaObject;
+        if (variable is null && (table is null || !Temp(table)))
+        {
+            if (inspect && table is not null)
+            {
+                var path = table.Identifiers.Select(p => p?.Value ?? "").ToArray();
+                if (path.Length is >= 1 and <= 3 && path.All(Safe) && !path[^1].StartsWith('#'))
+                    AddInspection(root, Span(table), path, null, "write", "relation");
+            }
+            return;
+        }
+        var name = variable?.Name ?? table!.BaseIdentifier.Value;
+        var definitions = variable is null ? temps : tableVariables;
+        if (definitions.GetValueOrDefault(Key(name)) is not { } local || local.Name != name) return;
+        slots.Add((new(slots.Count, "source", Span((TSqlFragment?)variable ?? table!), Scope: root,
+            Name: new(local.Name, "syntax"), DefinitionId: local.Id, Usage: "write"), null));
+    }
+
+    private static Input? Resolve(List<Input> inputs, IList<Identifier> parts)
+    {
+        if (parts.Count == 1 && inputs.Count == 1) return inputs[0];
+        return parts.Count == 2 ? inputs.FirstOrDefault(input => input.Qualifier == parts[0].Value) : null;
+    }
+
+    private bool BindField(ColumnReferenceExpression column, int operand, List<Input> inputs)
+    {
+        var parts = column.MultiPartIdentifier?.Identifiers;
+        if (parts is not { Count: 1 or 2 } || !Safe(parts[^1].Value) || Resolve(inputs, parts) is not { } input)
+        {
+            facts.Incomplete("unresolved");
+            return false;
+        }
+        var field = parts[^1].Value;
+        var from = input.Source;
+        if (input.Local is { } local)
+        {
+            if (!local.Columns.TryGetValue(Key(field), out var id) || slots[id].Item.Name?.Value != field)
+            {
+                facts.Incomplete("unresolved");
+                return false;
+            }
+            // Later INSERTs preserve the declared type but invalidate SELECT INTO's initial row provenance.
+            if (!written.Contains(local.Id) || slots[id].Item.Form is null)
+            {
+                if (incompleteOutputs.Contains(id)) return false;
+                from = id;
+            }
+        }
+        if (from is null || !trace && !lineage) return true;
+        var (item, probe) = slots[operand];
+        slots[operand] = (item with { Origin = [.. input.Path, field], Relation = input.Source, Qualifier = input.Alias }, probe);
+        edges.Add(new("contributes", from.Value, operand, "syntax"));
+        return true;
+    }
+}

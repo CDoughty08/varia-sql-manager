@@ -166,6 +166,19 @@ internal sealed class BigQueryLookup
         return read;
     }
 
+    /// <summary>Structured evidence for a verified owner in the caller's active hint lease. No recency
+    /// touch, hydration or subscription. The caller rechecks the dataset generation before publishing facts.</summary>
+    internal BigQueryMetadata? HintMetadata(DatabaseIndex read, ObjectTable table, int owner, Func<DatabaseIndex, bool> current)
+    {
+        if (!leases.Active || read.Dataset is not { } dataset || !ReferenceEquals(read, ExactHintDataset(read.Database, dataset))
+            || !current(read)) return null;
+        var (held, facts, namesHot, childrenHot) = LeaseDatasetForFormatCatalog(read);
+        if (!namesHot || !childrenHot || !ReferenceEquals(held, table) || facts is null || facts.Shards(owner) is not null
+            || facts.Of(owner) is not { Detailed: true, Whole: true, ColumnsCut: false, Stale: false, Unconfirmed: false, PutBack: false })
+            return null;
+        return facts.Metadata.GetValueOrDefault(owner);
+    }
+
     /// <summary>Whether a discovered project was recently queried in this connection.</summary>
     public bool IsRecent(string project) => recent.Contains(project);
 

@@ -44,6 +44,17 @@ describe('verified output schema', () => {
     expect(facts).toEqual(before)
   })
 
+  it('respects expression filters and hides disabled local inference when presenting verified columns', () => {
+    const labels = projectionLabels(facts, {
+      text, caret: 0, selections: [], view: { provider: 'sqlserver' }, overlay: mergeOutputSchema(facts, reported),
+      settings: { ...defaultSettings, 'textEditor.queryHints.defaultMode': 'always',
+        'textEditor.queryHints.localInference': false, 'textEditor.queryHints.outputType.computed': false,
+        'textEditor.queryHints.nullability.style': 'words' }
+    })
+    expect(labels.map(item => item.label)).toEqual(['tinyint', 'may be null'])
+    expect(labels.every(item => !item.evidence.includes('conflicting local'))).toBe(true)
+  })
+
   it('rejects entire mismatches, uncertain width, multiple results and intermediate scopes', () => {
     const [a, b] = schema.columns
     for (const patch of [

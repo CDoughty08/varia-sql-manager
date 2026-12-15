@@ -29,6 +29,7 @@ internal static partial class BigQueryIndexChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         Entries(check);
+        BigQueryMetadataChecks.Run(check);
         Ddl(check);
         Budget(check);
         Reuse(check);
@@ -488,6 +489,11 @@ internal static partial class BigQueryIndexChecks
         check(detailReads.Count > 0 && detailReads.All(request => System.Web.HttpUtility.ParseQueryString(request.Uri.Query) is var query && query["selectedFields"] is null
                 && query["fields"] == Varia.Backend.BigQuery.BigQueryService.IndexTableFields),
             "pass 2 trims tables.get with a partial response (fields), never selectedFields, which would keep only columns of those names");
+        var routineReads = harness.Fake.Seen.Where(request => request.Method == "GET" && System.Text.RegularExpressions.Regex.IsMatch(request.Url, "/routines/[^/]+$")).ToList();
+        check(BigQueryService.IndexTableFields.Split(',').Contains("tableConstraints") && BigQueryService.IndexTableFields.Split(',').Contains("schema")
+            && routineReads.Count > 0 && routineReads.All(request => System.Web.HttpUtility.ParseQueryString(request.Uri.Query)["fields"] == BigQueryService.IndexRoutineFields)
+            && new[] { "arguments", "returnType", "returnTableType", "definitionBody" }.All(BigQueryService.IndexRoutineFields.Split(',').Contains),
+            "existing table and routine gets request complete schema, keys, arguments and return shapes");
         var orders = await harness.Search("orders");
         var table = orders.Hits.FirstOrDefault(hit => hit.Label == "sales.orders");
         check(table is { Folder: "bqTables", Object: { Kind: "bqTable", Project: "varia-alpha", Dataset: "sales", Name: "orders", Database: null, Schema: null } }
