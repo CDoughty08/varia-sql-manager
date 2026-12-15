@@ -17,6 +17,11 @@ Varia SQL Manager renders SQL Server deadlock graphs on its shared PixiJS WebGL 
 
 ## Canvas & docked inspector
 
+In narrow documents the event list moves above the graph. The inspector moves below it when there is too
+little room for two columns. The graph fits the available space as the document resizes until you pan or
+zoom. Choose **Fit** to restore automatic fitting. Arrows at the edges of crowded rows reveal more graph
+controls and nodes.
+
 - **Process nodes:** Show SPID, login, host, application, isolation level, wait time, open transactions, and a distinct **VICTIM** badge for the process SQL Server rolled back.
 - **Resource nodes:** Show lock type (`Key Lock`, `Page Lock`, `Object Lock`, `HoBT Lock`, `RID Lock`, `Exchange`, etc.), object/index name, and HoBT/page detail.
 - **Directed edges:** Follow SSMS deadlock cycle flow — **Owner** edges flow `Resource → Process` (`OWNS <mode>`, solid) and **Waiter** edges flow `Process → Resource` (`WAITS <mode>`, dashed) so the circular wait cycle reads continuously around the ring.

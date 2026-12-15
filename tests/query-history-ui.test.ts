@@ -368,11 +368,12 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     const fake = createFakeHistoryApi('memory-only')
     Object.assign(fixture.api, { queryHistory: fake.api })
 
-    const now = Date.now()
-    const dayMs = 86_400_000
-    await fake.api.record({ sqlText: 'SELECT * FROM dbo.Orders;', dialect: 'sqlserver', server: 'PROD-SQL-01', database: 'SalesDB', environment: 'Production', status: 'succeeded', durationMs: 120, rowCount: 40, executedAt: now - 10_000 })
-    const bqRes = await fake.api.record({ sqlText: 'SELECT user_id FROM analytics.events;', dialect: 'bigquery', server: 'analytics-prod', database: 'analytics', status: 'failed', durationMs: 1850, errorSummary: 'Table not found', executedAt: now - dayMs - 3_600_000 })
-    await fake.api.record({ sqlText: 'SELECT old_row FROM dbo.Archive;', dialect: 'sqlserver', server: 'DEV-SQL-01', database: 'ArchiveDB', status: 'cancelled', durationMs: 500, executedAt: now - 10 * dayMs })
+    // Local calendar days keep the intended groups stable near midnight and across clock changes.
+    const today = new Date()
+    const noon = (daysAgo: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo, 12).getTime()
+    await fake.api.record({ sqlText: 'SELECT * FROM dbo.Orders;', dialect: 'sqlserver', server: 'PROD-SQL-01', database: 'SalesDB', environment: 'Production', status: 'succeeded', durationMs: 120, rowCount: 40, executedAt: noon(0) })
+    const bqRes = await fake.api.record({ sqlText: 'SELECT user_id FROM analytics.events;', dialect: 'bigquery', server: 'analytics-prod', database: 'analytics', status: 'failed', durationMs: 1850, errorSummary: 'Table not found', executedAt: noon(1) })
+    await fake.api.record({ sqlText: 'SELECT old_row FROM dbo.Archive;', dialect: 'sqlserver', server: 'DEV-SQL-01', database: 'ArchiveDB', status: 'cancelled', durationMs: 500, executedAt: noon(10) })
     if (bqRes.ok && bqRes.value) await fake.api.togglePin(bqRes.value.id, true)
 
     const { container } = await mountPanel(fixture)
@@ -473,6 +474,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     // Open in New Tab
     const beforeCount = fixture.documents.getSnapshot().documents.length
     const openBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Open in New Tab'))!
+    expect(openBtn.matches('.ui-button.primary')).toBe(true)
     await act(async () => { openBtn.click(); await Promise.resolve() })
     expect(fixture.documents.getSnapshot().documents.length).toBe(beforeCount + 1)
 
@@ -867,6 +869,10 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
 
     // L2: Pinned limit reached pill renders when pinnedBudgetFull is true
     expect(container.textContent).toContain('Pinned limit reached')
+
+    for (const row of ['.qh-filters', '.qh-detail-toolbar', '.qh-detail-meta']) {
+      expect(container.querySelector(row + ' .scroll-strip-viewport .scroll-strip-content button')).toBeTruthy()
+    }
 
     // H2: Zero conditional .qh-detail-error flex banner above editor; error sits inside .qh-detail-meta chip popover
     expect(container.querySelector('.qh-detail-error')).toBeNull()

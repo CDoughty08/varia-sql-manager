@@ -4,6 +4,7 @@ import type { DeadlockGraph, DeadlockProcess, DeadlockResource } from '../../../
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
@@ -186,7 +187,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   }
 
   return <div className="deadlock-viewer" data-deadlock-viewer="">
-    <div className="deadlock-toolbar" role="toolbar" aria-label="Deadlock graph controls">
+    <ScrollStrip className="deadlock-toolbar" label="Deadlock graph controls">
       <div className="deadlock-toolbar-group">
         <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={webglFailed} onClick={handleZoomOut}>
           <Icon name="zoom-out" />
@@ -237,7 +238,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
           </button>
         )}
       </div>
-    </div>
+    </ScrollStrip>
 
     <div className="deadlock-workspace">
       <div className="deadlock-canvas-pane">
@@ -523,33 +524,35 @@ const DeadlockNodeStrip = memo(function DeadlockNodeStrip({
   readonly onKeyDown: (event: KeyboardEvent<HTMLElement>) => void
   readonly registerRef: (id: string, el: HTMLButtonElement | null) => void
 }) {
-  return <div className="deadlock-node-strip" role="listbox" aria-label="Deadlock graph nodes" onKeyDown={onKeyDown}>
-    {processes.map((proc, index) => (
-      <NodeChip
-        key={proc.id}
-        id={proc.id}
-        label={formatProcessTitle(proc)}
-        kind="process"
-        isVictim={proc.isVictim}
-        selected={selectedId === proc.id}
-        active={selectedId ? selectedId === proc.id : index === 0}
-        onSelect={onSelect}
-        registerRef={registerRef}
-      />
-    ))}
-    {resources.map((res, index) => (
-      <NodeChip
-        key={res.id}
-        id={res.id}
-        label={res.displayName}
-        kind="resource"
-        selected={selectedId === res.id}
-        active={selectedId ? selectedId === res.id : processes.length === 0 && index === 0}
-        onSelect={onSelect}
-        registerRef={registerRef}
-      />
-    ))}
-  </div>
+  return <ScrollStrip className="deadlock-node-strip" label="Graph nodes" role="group">
+    <div className="deadlock-node-options" role="listbox" aria-label="Deadlock graph nodes" onKeyDown={onKeyDown}>
+      {processes.map((proc, index) => (
+        <NodeChip
+          key={proc.id}
+          id={proc.id}
+          label={formatProcessTitle(proc)}
+          kind="process"
+          isVictim={proc.isVictim}
+          selected={selectedId === proc.id}
+          active={selectedId ? selectedId === proc.id : index === 0}
+          onSelect={onSelect}
+          registerRef={registerRef}
+        />
+      ))}
+      {resources.map((res, index) => (
+        <NodeChip
+          key={res.id}
+          id={res.id}
+          label={res.displayName}
+          kind="resource"
+          selected={selectedId === res.id}
+          active={selectedId ? selectedId === res.id : processes.length === 0 && index === 0}
+          onSelect={onSelect}
+          registerRef={registerRef}
+        />
+      ))}
+    </div>
+  </ScrollStrip>
 })
 
 const FallbackProcessCard = memo(function FallbackProcessCard({

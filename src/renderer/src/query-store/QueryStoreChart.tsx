@@ -7,6 +7,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { ChartView, chartLimits, type ChartSeries } from '../live/ChartView'
 import { MetricRing } from '../live/ring'
 import Icon from '../Icon'
+import ScrollStrip from '../kit/ScrollStrip'
 
 export interface QueryStoreChartProps {
   readonly plans: readonly QueryStorePlanDto[]
@@ -148,7 +149,7 @@ export default function QueryStoreChart({ plans, intervals, metric, selectedPlan
 
   return (
     <div className="qs-chart-panel" data-qs-chart="">
-      <div className="qs-chart-header">
+      <ScrollStrip className="qs-chart-header" label="Plan timeline" role="group">
         <span className="qs-chart-title">{title}</span>
         <div className="qs-chart-legend" role="group" aria-label="Query Store plans">
           {plans.slice(0, chartLimits.series).map((plan, index) => {
@@ -172,7 +173,7 @@ export default function QueryStoreChart({ plans, intervals, metric, selectedPlan
             )
           })}
         </div>
-      </div>
+      </ScrollStrip>
       <div className="qs-chart-stage" ref={rootRef}>
         <canvas
           ref={canvasRef}

@@ -8,6 +8,7 @@ import { observeResize, windowOf } from '../core/windows'
 import { ownDiffEditor } from '../diff/own-diff-editor'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
+import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
 import ResizableSplit from '../kit/ResizableSplit'
 import StateChipPopover from '../kit/StateChipPopover'
@@ -558,7 +559,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
       </div>
     </header>
 
-    <div className="qh-filters">
+    <ScrollStrip className="qh-filters" label="Query History filters">
       <div className="qh-search-box">
         <Icon name="search" />
         <input
@@ -636,7 +637,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
       >
         Reset
       </button>
-    </div>
+    </ScrollStrip>
 
     <div className="qh-body">
       <ResizableSplit
@@ -711,8 +712,8 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
             <EmptyState icon="file-code" title="Select a history entry" detail="Choose an executed query on the left to inspect, open, insert, copy, or diff its SQL." />
           ) : (
             <>
-              <div className="qh-detail-toolbar">
-                <button type="button" className="ui-button" data-control-variant="primary" onClick={() => void queryHistory.openInNewTab(selectedEntry.id)}>
+              <ScrollStrip className="qh-detail-toolbar" label="Query History actions">
+                <button type="button" className="ui-button primary" onClick={() => void queryHistory.openInNewTab(selectedEntry.id)}>
                   <Icon name="new-file" />
                   <span>Open in New Tab</span>
                 </button>
@@ -755,9 +756,9 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
                   <Icon name="trash" />
                   <span>Delete</span>
                 </button>
-              </div>
+              </ScrollStrip>
 
-              <div className="qh-detail-meta">
+              <ScrollStrip className="qh-detail-meta" label="Query History details" role="group">
                 <span><strong>{selectedEntry.server}</strong>{selectedEntry.database ? ` · ${selectedEntry.database}` : ''}</span>
                 <span>{selectedEntry.dialect === 'bigquery' ? 'BigQuery (GoogleSQL)' : 'SQL Server (T-SQL)'}</span>
                 <span>{formatDateTime(selectedEntry.executedAt)}</span>
@@ -818,7 +819,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
                     </button>
                   </div>
                 </StateChipPopover>
-              </div>
+              </ScrollStrip>
 
               <div className="qh-editor-slot">
                 {state.selectedSqlLoading ? (

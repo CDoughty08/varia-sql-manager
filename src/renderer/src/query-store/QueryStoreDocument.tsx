@@ -19,6 +19,7 @@ import type { LocalTableData } from '../../../shared/results/local-table'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
+import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import ScriptDrawer from '../kit/ScriptDrawer'
@@ -96,15 +97,16 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const [statusPopoverOpen, setStatusPopoverOpen] = useState(false)
   const [errorPopoverOpen, setErrorPopoverOpen] = useState(false)
   const [truncationPopoverOpen, setTruncationPopoverOpen] = useState(false)
+  const selectedPlan = useMemo(() => doc?.detail?.plans.find(p => p.planId === doc.selectedPlanId), [doc?.detail, doc?.selectedPlanId])
   const [confirmAction, setConfirmAction] = useState<{ readonly action: QueryStoreAction; readonly queryId: number; readonly planId: number } | undefined>()
 
-  const canWrite = Boolean(doc && !doc.disconnected && (doc.capabilities?.canWrite ?? false))
+  const canWrite = Boolean(doc && !doc.disconnected && !doc.awaitingPlanRefresh && doc.capabilities?.canWrite)
 
   // Reset pending confirmation and truncation popovers whenever the active query, plan, view, connection, or write capability changes.
   useEffect(() => {
     setConfirmAction(undefined)
     setTruncationPopoverOpen(false)
-  }, [doc?.selectedQueryId, doc?.selectedPlanId, doc?.view, doc?.disconnected, canWrite])
+  }, [doc?.selectedQueryId, doc?.selectedPlanId, selectedPlan?.isForcedPlan, doc?.view, doc?.disconnected, canWrite])
 
   const primaryError = doc ? (doc.overviewError ?? doc.rankedError) : undefined
   // Open zero-shift refresh error popover whenever an error arrives while stale rows are displayed (M2).
@@ -116,7 +118,6 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const rankedRowKeys = useMemo(() => doc?.rows.map(r => String(r.queryId)) ?? [], [doc?.rows])
   const overviewTable = useMemo(() => doc ? buildOverviewOptionsTable(doc) : { columns: [], rows: [] }, [doc?.options])
 
-  const selectedPlan = useMemo(() => doc?.detail?.plans.find(p => p.planId === doc.selectedPlanId), [doc?.detail, doc?.selectedPlanId])
   const availableMetrics = useMemo(() => doc ? queryStore.availableMetrics(documentId) : [], [doc?.capabilities, doc?.serverMajor, doc?.engineEdition, documentId, queryStore])
   const availableWindows = useMemo(() => doc ? queryStore.availableWindows(documentId) : [], [doc?.view, documentId, queryStore])
   const availableStatistics = useMemo(() => doc ? queryStore.availableStatistics(documentId) : [], [doc?.metric, documentId, queryStore])
@@ -147,7 +148,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
 
   const modeLabel = doc.disconnected ? 'Disconnected' : queryStoreStateLabel(doc.options?.actualState) ?? (doc.loadingOverview ? 'Loading…' : 'Unknown')
   const isProd = queryStore.isProduction(documentId)
-  const writeReason = doc.disconnected ? 'Connection lost.' : doc.capabilities?.writeBlockedReason
+  const needsRefresh = doc.awaitingPlanRefresh ? 'Refresh plan details before scripting or modifying this plan.' : undefined
+  const writeReason = doc.disconnected ? 'Connection lost.' : needsRefresh ?? doc.capabilities?.writeBlockedReason
   const allPlans = doc.detail?.plans ?? []
   const hasMultiplePlans = allPlans.length >= 2
   const hasOverflowPlans = allPlans.length > chartLimits.series
@@ -178,7 +180,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   return (
     <div className="qs-root document-frame" data-query-store="">
       {/* Single-row zero-shift toolbar */}
-      <header className="qs-toolbar" role="toolbar" aria-label="Query Store controls">
+      <ScrollStrip className="qs-toolbar" label="Query Store controls">
         <div className="qs-toolbar-group">
           <label className="qs-control">
             <span className="qs-control-label">View</span>
@@ -301,7 +303,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
             <span>Refresh</span>
           </button>
         </div>
-      </header>
+      </ScrollStrip>
 
       {/* Main dashboard surface */}
       <div className="qs-body">
@@ -471,7 +473,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                   </div>
 
                   {/* Plan action bar */}
-                  <div className="qs-plan-bar" role="toolbar" aria-label="Plan actions">
+                  <ScrollStrip className="qs-plan-bar" label="Plan actions">
                     <div className="qs-plan-bar-left">
                       <span className="qs-plan-summary">
                         <strong>Query #{doc.selectedQueryId}</strong>
@@ -610,11 +612,12 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         <button
                           type="button"
                           className="qs-btn"
+                          disabled={doc.disconnected || doc.executingAction || doc.awaitingPlanRefresh}
                           onClick={() => {
                             const action: QueryStoreAction = selectedPlan.isForcedPlan ? 'queryStoreUnforcePlan' : 'queryStoreForcePlan'
                             void queryStore.previewActionScript(documentId, action, doc.selectedQueryId!, selectedPlan.planId)
                           }}
-                          title="Preview T-SQL in Script drawer"
+                          title={needsRefresh ?? 'Preview T-SQL in Script drawer'}
                         >
                           <Icon name="code" />
                           <span>Script</span>
@@ -663,7 +666,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         </StateChipPopover>
                       )}
                     </div>
-                  </div>
+                  </ScrollStrip>
 
                   {/* Embedded native Pixi PlanViewer */}
                   <div className="qs-plan-viewer-wrap">
