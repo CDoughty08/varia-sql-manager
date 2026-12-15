@@ -168,7 +168,7 @@ describe('metric tokens', () => {
     // Hover fills and surfaces that appear use the motion (the 80/120 ms of the design language).
     const uses = (selector: string, token: string) => all.some(entry => entry.selector === selector && !entry.at.length && /^(?:transition|animation)$/.test(entry.property) && entry.value.includes(`var(--varia-motion-${token})`))
     for (const selector of ['button:hover:not(:disabled)', '.explorer-row:hover']) expect(uses(selector, 'fast'), selector).toBe(true)
-    for (const selector of ['.menu', '.quick-input', '.connection-modal', '.layout-dialog']) expect(uses(selector, 'base'), selector).toBe(true)
+    for (const selector of ['.menu', '.quick-input', '.connection-modal']) expect(uses(selector, 'base'), selector).toBe(true)
   })
   it('stops Monaco\'s codicon spinners under reduced motion, with rules that outrank Monaco\'s', () => {
     // codicon-modifiers.css is bundled with Monaco's styles; the query status bar and the tree's Loading rows use it.

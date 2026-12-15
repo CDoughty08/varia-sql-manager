@@ -496,12 +496,14 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     await vi.waitFor(() => expect(fake.entries.filter(e => e.pinned)).toHaveLength(1))
 
     const clearBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Clear History'))!
+    expect(clearBtn.matches('.ui-button[data-control-variant="secondary"]:not(.state-chip-trigger)')).toBe(true)
     await act(async () => { clearBtn.click(); await Promise.resolve() })
     // M1: Clear History popover portals via StateChipPopover into document.body with Cancel first and focused
     const popover = document.body.querySelector('.state-chip-popover')!
     expect(popover).not.toBeNull()
     const popoverButtons = [...popover.querySelectorAll('button')]
     expect(popoverButtons[0]?.textContent?.trim()).toBe('Cancel')
+    expect(popoverButtons.find(btn => btn.textContent === 'Clear All')?.matches('.ui-button.danger')).toBe(true)
     const keepPinnedBtn = popoverButtons.find(btn => btn.textContent === 'Keep Pinned')!
     await act(async () => { keepPinnedBtn.click(); await Promise.resolve() })
     await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(1))

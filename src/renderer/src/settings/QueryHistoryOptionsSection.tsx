@@ -90,11 +90,11 @@ export function QueryHistoryOptionsSection() {
           </button>
         ) : (
           <>
-            <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
+            <button type="button" className="ui-button" data-control-variant="secondary" autoFocus disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
             {(status?.pinnedCount ?? 0) > 0 && (
               <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => void clear(true)}>Clear Unpinned Only</button>
             )}
-            <button type="button" className="ui-button" data-control-variant="primary" disabled={busy} onClick={() => void clear(false)}>Confirm Clear All</button>
+            <button type="button" className="ui-button danger" disabled={busy} onClick={() => void clear(false)}>Confirm Clear All</button>
           </>
         )}
       </div>

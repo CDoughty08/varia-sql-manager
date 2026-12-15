@@ -76,6 +76,8 @@ describe('dialog window sizes', () => {
     const main = { screenX: 100, screenY: 50, outerWidth: 1440, outerHeight: 960 }
     rememberDialogWindowBounds('connect', { x: 240, y: 120, width: 960, height: 760 })
     expect(dialogWindowBounds('connect', main, screen)).toEqual({ x: 240, y: 120, width: 960, height: 760, positioned: true })
+    const legacy = JSON.stringify({ x: 800, y: 520, width: 640, height: 440 })
+    expect(dialogWindowBounds('options', main, screen, legacy)).toEqual({ ...centredBounds(main, { width: 800, height: 560 }), positioned: false })
     // Oversized stored bounds fall back to centred default size.
     rememberDialogWindowBounds('connect', { x: 50, y: 50, width: 3200, height: 2000 })
     expect(dialogWindowBounds('connect', main, { width: 1366, height: 768 })).toEqual({ ...centredBounds(main, { width: 900, height: 730 }), positioned: false })

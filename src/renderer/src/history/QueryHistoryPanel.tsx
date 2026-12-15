@@ -520,8 +520,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
           placement="below"
           align="end"
           autoFocusPopover
-          triggerClassName="ui-button qh-clear-trigger"
-          triggerDataAttributes={{ 'data-control-variant': 'secondary' }}
+          triggerButton={{ variant: 'secondary' }}
           triggerDisabled={!statusInfo || statusInfo.entryCount === 0}
           triggerContent={<><Icon name="trash" /><span>Clear History</span></>}
           popoverClassName="qh-clear-popover"
@@ -549,8 +548,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
             )}
             <button
               type="button"
-              className="ui-button"
-              data-control-variant="primary"
+              className="ui-button danger"
               onClick={() => void handleClearHistory(false)}
             >
               Clear All

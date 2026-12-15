@@ -382,7 +382,7 @@ describe('query bar', () => {
     // A three-way split can leave less than 128 px for the two lists. Each must still fit beside the other.
     expect(value('.query-connection select.ui-field', 'min-width', ['@container (max-width: 400px)'])).toBe('min(64px, 50%)')
     expect(value('.ui-field', 'height')).toBe('var(--ui-control-height)')
-    expect(value('.ui-button', 'min-height')).toBe('var(--ui-control-height)')
+    expect(value('.ui-button, .dialog-footer > :where(button)', 'min-height')).toBe('var(--ui-control-height)')
     // Tabs sit above per-query bars: .query-bar-spacer is retired, and 2-line tabs use 40/44 px with a fixed 20 px Pin slot.
     expect(rules.some(rule => rule.selector === '.query-bar-spacer')).toBe(false)
     expect([densities.compact.documentTab, densities.comfortable.documentTab]).toEqual([40, 44])

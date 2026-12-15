@@ -1451,3 +1451,22 @@ export const deadlockToolbar = page => page.getByRole('toolbar', { name: 'Deadlo
 export const deadlockNodes = page => page.getByRole('listbox', { name: 'Deadlock graph nodes', exact: true })
 export const deadlockInspector = page => page.getByRole('complementary', { name: 'Deadlock inspector', exact: true })
 export const deadlockEvents = page => page.getByRole('listbox', { name: 'Deadlock events', exact: true })
+
+/** Inline dialogs share the Options title height and action density at either workbench density. */
+export async function expectDialogSpacing(dialog) {
+  const layout = await dialog.evaluate(root => {
+    const pixels = name => parseFloat(getComputedStyle(root).getPropertyValue(name))
+    const heading = root.querySelector('.connection-heading')
+    const close = heading.querySelector('button')
+    const footer = root.querySelector('.dialog-footer')
+    return {
+      heading: heading.offsetHeight === pixels('--varia-header'),
+      close: close.offsetWidth === pixels('--varia-control') && close.offsetHeight === close.offsetWidth,
+      inset: parseFloat(getComputedStyle(footer).paddingRight) === pixels('--varia-space-2'),
+      actions: [...footer.querySelectorAll('button')].map(button => button.offsetHeight === pixels('--varia-control'))
+    }
+  })
+  expect(layout).toMatchObject({ heading: true, close: true, inset: true })
+  expect(layout.actions.length).toBeGreaterThan(0)
+  expect(layout.actions).not.toContain(false)
+}

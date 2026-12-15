@@ -27,6 +27,7 @@ export interface DialogFooterProps {
 
 /**
  * Shared dialog action bar with uniform 8 px edge spacing and optional in-place confirmation swap.
+ * Direct actions follow the workbench control height. SSIS editors keep their taller form controls.
  * Retains `.connection-footer` alongside `.dialog-footer` so smoke probes and layout styles apply uniformly.
  */
 export default function DialogFooter({ leading, status, trailing, children, wrap, confirm, className }: DialogFooterProps) {
