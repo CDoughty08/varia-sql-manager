@@ -56,6 +56,7 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const chartRef = useRef<ChartView | null>(null)
   const dockRef = useRef<HTMLElement>(null)
+  const toggleRef = useRef<HTMLButtonElement>(null)
   const [compact, setCompact] = useState(false)
   const [override, setOverride] = useState<boolean>()
   const collapsed = override ?? compact
@@ -64,11 +65,19 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
     const pane = dockRef.current?.parentElement
     if (!pane) return
     // Leave space for the stage graph, the 132 px chart and up to two lines of statistics.
-    const measure = () => setCompact(pane.clientHeight < 360)
+    const measure = () => {
+      const short = pane.clientHeight < 360
+      const canvas = canvasRef.current
+      // Automatic collapse removes the canvas. Keep keyboard focus on its disclosure button.
+      if (short && override === undefined && canvas && canvas.ownerDocument.activeElement === canvas) {
+        toggleRef.current?.focus({ preventScroll: true })
+      }
+      setCompact(short)
+    }
     measure()
     const observer = observeResize([pane], measure)
     return () => observer.dispose()
-  }, [timeline.length > 0])
+  }, [timeline.length > 0, override])
 
   useLayoutEffect(() => {
     const dock = dockRef.current, pane = dock?.parentElement
@@ -112,7 +121,7 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
 
   return <section ref={dockRef} className="bq-plan-timeline" aria-label="Slot timeline" data-collapsed={collapsed || undefined}>
     <div className="bq-plan-timeline-head">
-      <button type="button" className="bq-plan-timeline-toggle" aria-expanded={!collapsed} onClick={() => setOverride(!collapsed)}>
+      <button ref={toggleRef} type="button" className="bq-plan-timeline-toggle" aria-expanded={!collapsed} onClick={() => setOverride(!collapsed)}>
         <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
         <strong>Slot Timeline</strong>
       </button>

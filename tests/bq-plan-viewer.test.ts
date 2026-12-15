@@ -232,6 +232,37 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(host.querySelector('button[aria-label="Reset zoom to 100%"]')?.classList.contains('graph-zoom')).toBe(true)
   })
 
+  it('returns focus to the disclosure when resizing automatically hides a focused timeline', async () => {
+    let measure: (() => void) | undefined
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly resized: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains('bq-plan-main')) measure = this.resized
+      }
+      disconnect() {}
+    })
+    cleanups.push(() => vi.unstubAllGlobals())
+    const { host } = await mount(createElement(BigQueryPlanViewer, { jobId: samplePlan.jobId, initialPlan: samplePlan }))
+    const pane = host.querySelector<HTMLElement>('.bq-plan-main')!
+    const toggle = host.querySelector<HTMLButtonElement>('.bq-plan-timeline-toggle')!
+    const resize = (height: number) => act(() => {
+      Object.defineProperty(pane, 'clientHeight', { value: height, configurable: true })
+      measure!()
+    })
+    await resize(420)
+    const chart = host.querySelector<HTMLCanvasElement>('.bq-plan-timeline-canvas')!
+    chart.focus()
+    expect(document.activeElement).toBe(chart)
+    await resize(300)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(toggle)
+    await act(async () => toggle.click())
+    const reopened = host.querySelector<HTMLCanvasElement>('.bq-plan-timeline-canvas')!
+    reopened.focus()
+    await resize(260)
+    expect(document.activeElement).toBe(reopened)
+  })
+
   it.each(['light', 'dark'] as const)('shares four distinct stage colors with the legend and inspector in %s', async mode => {
     const colors = resolveBuiltin(mode).colors
     const { phaseWait, phaseRead, phaseCompute, phaseWrite } = bigQueryPlanCanvasColors(colors)
