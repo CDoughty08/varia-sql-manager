@@ -7,6 +7,40 @@ export const hintSamples = {
 // The caret ends on FROM, outside the existing Quick Fix's automatic wildcard trigger.
 export const starSample = 'SELECT *\nFROM dbo.Orders o'
 
+export const importSample = 'INSERT INTO Contacts (CustomerId, PostalCode)\n' +
+  'SELECT\n    account AS id,\n    zip AS code\nFROM Customers\n' +
+  'UNION ALL\nSELECT\n    customer_id,\n    postcode\nFROM Subscribers'
+
+function importReply(result, text, families) {
+  const { items, edges } = result
+  const span = (part, tail = false) => {
+    const start = tail ? text.lastIndexOf(part) : text.indexOf(part)
+    return { start, end: start + part.length }
+  }
+  const name = value => ({ value, evidence: 'syntax' })
+  const link = (kind, from, to) => edges.push({ kind, from, to, evidence: 'syntax' })
+  items.push(
+    { id: 0, kind: 'scope', destination: ['Contacts'], span: span(text) },
+    { id: 1, kind: 'target', scope: 0, ordinal: 1, name: name('CustomerId'), span: span('CustomerId') },
+    { id: 2, kind: 'target', scope: 0, ordinal: 2, name: name('PostalCode'), span: span('PostalCode') },
+    { id: 3, kind: 'scope', parent: 0, span: { start: span('SELECT').start, end: span('Customers').end } },
+    { id: 4, kind: 'output', scope: 3, ordinal: 1, name: name('id'), form: 'column', span: span('account'), aliasEnd: span('AS id').end },
+    { id: 5, kind: 'output', scope: 3, ordinal: 2, name: name('code'), form: 'column', span: span('zip'), aliasEnd: span('AS code').end },
+    { id: 6, kind: 'scope', parent: 0, setOperator: 'union', span: { start: span('SELECT', true).start, end: text.length } },
+    { id: 7, kind: 'output', scope: 6, ordinal: 1, name: name('customer_id'), form: 'column', span: span('customer_id') },
+    { id: 8, kind: 'output', scope: 6, ordinal: 2, name: name('postcode'), form: 'column', span: span('postcode') }
+  )
+  if (families.includes('trace') || families.includes('insertTarget')) {
+    link('assigns', 4, 1)
+    link('assigns', 5, 2)
+  }
+  if (families.some(id => ['setMapping', 'trace', 'insertTarget'].includes(id))) {
+    link('branch', 7, 4)
+    link('branch', 8, 5)
+  }
+  return result
+}
+
 export function queryHintReply({ context, version, text, families }) {
   const provider = context.providerId
   const items = []
@@ -28,6 +62,7 @@ export function queryHintReply({ context, version, text, families }) {
       }]
     }
   }
+  if (text.replaceAll('\r\n', '\n') === importSample) return importReply(result, text, families)
   if (!context.connectionId || text.replaceAll('\r\n', '\n') !== hintSamples[provider]) return result
   items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })
   const column = (ordinal, name, type, nullable) => {

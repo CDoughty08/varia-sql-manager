@@ -81,12 +81,14 @@ export class WildcardHints {
     const result: QueryHintLabel[] = []
     const { model, current } = this.context
     const hasSelection = selections.some(s => s.start < s.end)
+    const scopes = Array.from(this.statements.values())
+    const active = scopes.find(span => span.start <= caret && caret < span.end) ?? scopes.find(span => caret === span.end)
     for (const site of this.sites) {
       const { star, columns, qualified } = site
       if (!columns.length) continue
       const { start, end } = star.span
       const scope = this.statements.get(star.scope)
-      const statement = !!scope && scope.start <= caret && (caret < scope.end || caret === scope.end && caret === model.getValueLength())
+      const statement = !!scope && scope === active
       const selected = hasSelection && selections.some(s => s.start < s.end && s.start < end && s.end > start)
       const visible = (id: Family) => settings[`textEditor.queryHints.${id}.${qualified ? 'qualified' : 'bare'}`] &&
         showsHint(settings, id, view, { smart: true, current: statement, selected, hasSelection })

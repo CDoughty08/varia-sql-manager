@@ -59,7 +59,7 @@ function fixture() {
   let visible = true, live = true
   const owner = new WildcardHints({
     editor: { getVisibleRanges: () => visible ? [{ startLineNumber: 1, endLineNumber: 1 }] : [], focus: vi.fn() } as unknown as Context['editor'],
-    model: { getPositionAt: (offset: number) => ({ column: offset + 1, lineNumber: 1 }), getValueLength: () => 15 } as Context['model'],
+    model: { getPositionAt: (offset: number) => ({ column: offset + 1, lineNumber: 1 }), getValueLength: () => 16 } as Context['model'],
     facts: {
       version: 1, provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [],
       items: [{ kind: 'scope', id: 0, span: { start: 0, end: 15 } }, star]
@@ -67,11 +67,11 @@ function fixture() {
     resolver: { resolveQueryHintStars: resolve }, quickInput, current: () => live, repaint
   })
   const actions: QueryHintAction[] = []
-  const labels = (prefs: Partial<SettingsValues> = {}) => owner.labels({
+  const labels = (prefs: Partial<SettingsValues> = {}, caret = 7) => owner.labels({
     ...defaultSettings, 'textEditor.queryHints.enabled': true,
     'textEditor.queryHints.starPreview.mode': 'always', 'textEditor.queryHints.starPreview.maxColumns': 1,
     'textEditor.queryHints.starAction.mode': 'always', 'textEditor.queryHints.starCount.mode': 'always', ...prefs
-  }, { provider: 'sqlserver' }, 7, [], actions)
+  }, { provider: 'sqlserver' }, caret, [], actions)
   return { site, owner, quickInput, actions, invoke, labels, resolve, repaint,
     hide: () => { visible = false; owner.refresh() }, rebind: () => { live = false } }
 }
@@ -83,6 +83,10 @@ describe('wildcard hint lifetimes', () => {
     await Promise.resolve()
     f.owner.refresh()
     expect(f.resolve).toHaveBeenCalledTimes(1)
+    expect(f.labels({ 'textEditor.queryHints.starCount.mode': 'statement' }, 15)
+      .some(label => label.label.includes('2 columns'))).toBe(true)
+    expect(f.labels({ 'textEditor.queryHints.starCount.mode': 'statement' }, 16)
+      .some(label => label.label.includes('2 columns'))).toBe(false)
     expect(f.labels({ 'textEditor.queryHints.starPreview.bare': false, 'textEditor.queryHints.starAction.mode': 'off' })
       .map(label => label.label)).toEqual(['2 columns · duplicate names'])
     const labels = f.labels({ 'textEditor.queryHints.starCount.mode': 'off' })

@@ -41,7 +41,12 @@ const projection = z.strictObject({
 export type QueryHintProjection = z.infer<typeof projection>
 const item = z.discriminatedUnion('kind', [
   // The adapter must positively identify a returned projection. A root INSERT ... SELECT also has outputs.
-  z.strictObject({ ...anchor, kind: z.literal('scope'), parent: id.optional(), returnsRows: z.literal(true).optional() }),
+  z.strictObject({
+    ...anchor, kind: z.literal('scope'), parent: id.optional(), returnsRows: z.literal(true).optional(),
+    destination: z.array(hintLabelSchema).min(1).max(4).optional(),
+    setOperator: z.enum(['union', 'intersect', 'except']).optional(),
+    valuesRow: z.int().positive().max(queryHintLimits.items).optional()
+  }),
   z.strictObject({ ...named, kind: z.literal('source'), path: objectPath.optional(), local: z.literal(true).optional() }),
   z.strictObject({ ...typed, kind: z.literal('expression') }),
   z.strictObject({ ...typed, kind: z.literal('target'), ordinal }),
@@ -86,6 +91,8 @@ interface ScopeState {
   next: number | undefined
   targetEnd: number
   target: number
+  row?: number
+  rowEnd?: number
   names: Map<string, number>
 }
 
@@ -166,6 +173,17 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
     if (parent !== undefined && (!scope || start < scope.start || end > scope.end)) return false
     if (node.kind === 'scope') {
       if (scope && node.returnsRows) return false
+      if (node.destination) {
+        if (scope || node.returnsRows) return false
+        for (const part of node.destination) metadataBytes += encoder.encode(part).length
+        if (metadataBytes > queryHintLimits.metadataBytes) return false
+      }
+      if (node.setOperator && (!scope || node.valuesRow !== undefined)) return false
+      if (node.valuesRow !== undefined) {
+        if (!scope || scope.returnsRows || node.valuesRow !== (scope.row ?? 0) + 1 || start < (scope.rowEnd ?? scope.targetEnd)) return false
+        scope.row = node.valuesRow
+        scope.rowEnd = end
+      }
       if (!scope) {
         if (start < statementEnd) return false
         statementEnd = end

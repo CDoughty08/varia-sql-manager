@@ -634,6 +634,8 @@ export const editorSurface = scope => scope.locator('.monaco-editor[role="code"]
 export const editorTextbox = scope => editorSurface(scope).locator('[role="textbox"]')
 export const editorViewLines = scope => editorSurface(scope).locator('.view-lines')
 export const queryHintLabels = scope => editorViewLines(scope).locator('.query-hint-inline')
+const traceStyles = { background: '.query-hint-trace-background', outline: '.query-hint-trace-outline', underline: '.query-hint-trace-underline' }
+export const queryTraceHighlights = (scope, style) => editorSurface(scope).locator(traceStyles[style])
 export const queryHintActions = scope => editorSurface(scope).locator('.query-hint-action')
 export const queryHintOverflow = scope => editorSurface(scope).locator('.query-hint-overflow')
 export const queryHintMenuItem = (page, name) => openMenus(page).getByRole('menuitem', { name, exact: true })

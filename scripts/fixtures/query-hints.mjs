@@ -1,8 +1,8 @@
 import { expect } from './smoke.mjs'
-import { hintSamples, starSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { hintSamples, importSample, starSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
-  queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
+  queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   quickInput, quickInputActive, quickInputBox, quickInputRows
 } from './ui.mjs'
 
@@ -256,6 +256,46 @@ async function configure(page, application, failures) {
   await editorTextbox(page).focus()
 }
 
+async function checkMappings(page, mod, application) {
+  await settings(page, { defaultMode: 'off', 'insertTarget.mode': 'always' })
+  await pasteScript(page, mod, application, importSample)
+  await page.keyboard.press('Escape')
+  const word = await editorWordPoint(page, 'account')
+  await page.mouse.click(word.x, word.y)
+  const capture = async name => {
+    const box = await editorSurface(page).boundingBox()
+    await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, 670), height: Math.min(box.height, 280) } })
+  }
+  await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ PostalCode]', '[→ CustomerId]', '[→ PostalCode]'])
+  await capture('insert-target')
+  await settings(page, { 'insertTarget.mode': 'off', 'setMapping.mode': 'always' })
+  await expect(labels(page)).toHaveText(['[→ id]', '[→ code]'])
+  await capture('set-mapping')
+  await settings(page, { 'setMapping.mode': null, 'insertTarget.mode': null, 'trace.mode': 'onDemand', 'trace.trigger': 'command' })
+  await expect(labels(page)).toHaveCount(0)
+  await editorTextbox(page).focus()
+  const origin = (await snapshot(page)).selections
+  for (const style of ['background', 'underline', 'outline']) {
+    await settings(page, { 'trace.style': style })
+    await palette(page, 'Trace Query Column')
+    const marks = queryTraceHighlights(page, style)
+    await expect(marks).toHaveCount(3)
+    await capture('trace-' + style)
+    await palette(page, 'Inspect Column Trace…')
+    await expect(option(page, 'Destination 1')).toBeVisible()
+    if (style === 'background') await page.screenshot({ path: imagePath('trace-inspector') })
+    await page.keyboard.press('Escape')
+    await palette(page, 'Next Trace Hop')
+    await expect.poll(async () => (await snapshot(page)).selections).not.toEqual(origin)
+    await palette(page, 'Return to Trace Origin')
+    await expect.poll(async () => (await snapshot(page)).selections).toEqual(origin)
+    await page.keyboard.press('Escape')
+    await expect(marks).toHaveCount(0)
+  }
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(importSample)
+  await settings(page, { enabled: false, 'trace.style': null, 'trace.trigger': null, 'trace.mode': null, defaultMode: 'statement' })
+}
+
 async function checkWildcards(page, mod, application, languageCalls) {
   await pasteScript(page, mod, application, starSample)
   await page.keyboard.press('Escape')
@@ -274,6 +314,8 @@ async function checkWildcards(page, mod, application, languageCalls) {
   await expect(option(page, 'TotalAmount')).toContainText('decimal(19,4)')
   await page.screenshot({ path: imagePath('star-preview') })
   await page.keyboard.press('Escape')
+  await page.mouse.move(0, 0)
+  await expect(quickInput(page)).toBeHidden()
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(starSample)
   await settings(page, { 'starAction.mode': 'always', 'starPreview.mode': 'off' })
   await expect(actions).toHaveText('Expand *')
@@ -377,6 +419,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
 
   await settings(page, {
     defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
+    'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null,
     'starCount.mode': null, 'starPreview.mode': null, 'starAction.mode': null
   })
   const complete = ['[tinyint]', '[varchar(64)]', '[nullable]', '[b]']
@@ -423,9 +466,9 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await expect(labels(page)).toHaveCount(0)
   await palette(page, 'Toggle Query Hints for This Tab')
   await expect(labels(page)).toHaveText(complete)
-  await settings(page, { enabled: false })
-  await expect(labels(page)).toHaveCount(0)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
+  await checkMappings(page, mod, application)
+  await expect(labels(page)).toHaveCount(0)
   await checkWildcards(page, mod, application, languageCalls)
   expect(await activity(languageCalls)).toEqual(before)
   console.log('Query hints: SQL Server types, keyboard inspection, visibility, presets, conflicts, hold and overflow passed.')
@@ -443,7 +486,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveText(['[INT64]', '[STRING]', '[customer]'])
   await captureEditor(page, 'bigquery')
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
-  expect(calls.at(-1).params).toMatchObject({ families: ['ordinal', 'outputType', 'starAction', 'starCount', 'starPreview'], context: { providerId: 'bigquery', connectionId } })
+  expect(calls.at(-1).params).toMatchObject({ families: ['insertTarget', 'ordinal', 'outputType', 'setMapping', 'starAction', 'starCount', 'starPreview', 'trace'], context: { providerId: 'bigquery', connectionId } })
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
   await settings(page, { enabled: false })
   await expect(labels(page)).toHaveCount(0)
