@@ -1,6 +1,6 @@
 import type { AriaAttributes } from 'react'
 
-interface Props extends Pick<AriaAttributes, 'aria-describedby' | 'aria-description' | 'aria-invalid' | 'aria-errormessage'> {
+interface Props extends Pick<AriaAttributes, 'aria-label' | 'aria-labelledby' | 'aria-describedby' | 'aria-description' | 'aria-invalid' | 'aria-errormessage'> {
   readonly id: string
   readonly checked: boolean
   readonly onChange: (checked: boolean) => void

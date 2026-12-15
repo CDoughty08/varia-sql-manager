@@ -58,6 +58,10 @@ Edit
     Toggle &Brackets  Ctrl+[  ++++
     Move Commas to &Front  ++++
     Move Commas to &End  ++++
+    Fo&rmat Document  Shift+Alt+F  +++-
+    Format &Selection  Ctrl+K Ctrl+F  +++-
+    Format Statement at Caret  +++-
+    Format With Profile…  Ctrl+K F  +++-
     ---
     M&ove Line Up  Alt+Up  ++++
     Mo&ve Line Down  Alt+Down  ++++

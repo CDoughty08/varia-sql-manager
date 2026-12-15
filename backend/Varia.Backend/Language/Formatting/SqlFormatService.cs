@@ -87,6 +87,8 @@ internal sealed class SqlFormatService
             throw new RequestException("INVALID_PARAMS", "SQL script is null or exceeds the 1,000,000 character limit.");
         if (args.ProfileName is { Length: > MaxProfileNameLength })
             throw new RequestException("INVALID_PARAMS", "profileName exceeds the 64 character limit.");
+        if (args.RequestId is not null && (args.RequestId.Length != 36 || !Guid.TryParseExact(args.RequestId, "D", out _)))
+            throw new RequestException("INVALID_PARAMS", "requestId must be a valid UUID.");
 
         var dialectString = string.IsNullOrEmpty(args.Dialect) ? Providers.SqlServer : args.Dialect;
         var dialect = dialectString switch

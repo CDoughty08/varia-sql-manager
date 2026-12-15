@@ -36,6 +36,8 @@ export interface FileServiceOptions {
   readonly ssisDirty?: SsisDirtyCloseGuard
   /** SSIS Studio files (.sln, .slnx, .dtproj, .dtsx, .ispac) received via drag-and-drop, CLI, or OS open-file. */
   readonly onSsisLaunchFiles?: (files: readonly OpenSsisLaunchFile[]) => Promise<void> | void
+  /** Optional format-on-save hook invoked before saving an already-saved SQL query file (returns undefined when inactive to preserve synchronous save dispatch; may return a rollback callback invoked if save is cancelled). */
+  readonly beforeSave?: (id: string) => Promise<(() => void) | void> | undefined
 }
 /** The file banner: an error, or a warning that changes nothing (a file whose line endings were mixed). */
 export interface FileSnapshot { readonly error: string; readonly kind: 'error' | 'warning' }
@@ -241,6 +243,19 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     if (this.disposed || this.documents.get(id)?.file?.id !== opened.id) return
     this.documents.reload(id, opened.content, opened.eol, registeredFile(opened))
   }
+  /** Returns a `beforeSave` promise only for already-saved files on plain Save (never untitled first saves or Save As), preserving zero microtask latency when skipped. */
+  private beforeSavePromise(id: string, saveAs = false): Promise<(() => void) | void> | undefined {
+    if (saveAs || !this.documents.get(id)?.file) return undefined
+    return this.options.beforeSave?.(id)
+  }
+  /** Runs `beforeSave` before `documents.save` and invokes any returned rollback if a file-backed save prompt is cancelled (`false`). */
+  private async saveWithBeforeSave(id: string, saveAs = false): Promise<boolean> {
+    const pending = this.beforeSavePromise(id, saveAs)
+    const rollback = pending ? await pending : undefined
+    const saved = await this.documents.save(id, saveAs)
+    if (!saved && typeof rollback === 'function' && !this.disposed) rollback()
+    return saved
+  }
   async save(id = this.documents.getSnapshot().activeId, saveAs = false): Promise<void> {
     if (!this.canSave(id)) return
     // A table designer's save is DDL that can wait on locks: it must not hold the document task, which would block every
@@ -250,7 +265,9 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       try { await this.documents.save(id, saveAs) } catch (error) { this.reportError(error instanceof Error ? error.message : 'The save failed.') }
       return
     }
-    await this.perform(async () => { await this.documents.save(id, saveAs) })
+    await this.perform(async () => {
+      await this.saveWithBeforeSave(id, saveAs)
+    })
   }
   /**
    * File › Save All: the queries with unsaved changes, in tab order, as one task. A query never saved asks for its file
@@ -264,7 +281,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       for (const { id } of this.documents.getSnapshot().documents) {
         if (this.disposed) return
         if (!this.documents.hasUnsavedEdits(id) || !this.documents.inSaveAll(id)) continue
-        if (!await this.documents.save(id)) return
+        if (!await this.saveWithBeforeSave(id)) return
       }
     })
   }
@@ -307,7 +324,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     if (this.disposed || decision === 'cancel') return undefined
     if (!this.documents.get(id)) return revision
     if (decision === 'save') {
-      if (!await this.documents.save(id)) return undefined
+      if (!await this.saveWithBeforeSave(id)) return undefined
       if (this.documents.hasUnsavedEdits(id)) throw new Error(`The ${noun} changed while saving. Review the latest changes before closing it.`)
       return this.documents.editRevision(id)
     }

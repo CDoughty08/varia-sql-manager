@@ -1,2 +1,6 @@
 export * from './schema'
 export * from './profiles'
+export * from './folder-config'
+export * from './detect-style'
+export * from './line-diff'
+export * from './studio-catalog'

@@ -25,6 +25,8 @@ import { keptSession } from '../../src/renderer/src/services/session'
 import { RecentFilesService } from '../../src/renderer/src/services/recent-files'
 import { RecoveryService } from '../../src/renderer/src/services/recovery'
 import { QueryService, type QueryApi } from '../../src/renderer/src/services/queries'
+import { SqlFormattingService } from '../../src/renderer/src/services/sql-formatting'
+import type { StatementPreviewService } from '../../src/renderer/src/editor/statement-preview'
 import { QueryHistoryService } from '../../src/renderer/src/services/query-history'
 import { queryHistoryContribution } from '../../src/renderer/src/contributions/query-history'
 import { TargetService } from '../../src/renderer/src/services/targets'
@@ -328,7 +330,7 @@ export function updatesApi(initial: UpdateState = { status: 'idle', currentVersi
  * The renderer's services and every command contribution, wired as createWorkbench does but with fake IPC and a fake
  * shell host, so command enablement can be tested in Node.
  */
-export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews } = {}) {
+export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews; statementPreview?: StatementPreviewService } = {}) {
   // Settings apply to documents as createWorkbench applies them; `settings` exists before the first document does.
   const doc = documentFixture({ ...settingsDocumentOptions(() => settings.getSnapshot().values), target: id => targets.targetForConnection(id), server: id => connections.get(id)?.server,
     provider: id => { const connection = connections.get(id); return connection ? connection.providerId ?? 'sqlserver' : undefined },
@@ -458,6 +460,32 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     checkSqlFiles: vi.fn<VariaApi['checkSqlFiles']>(async () => ({ ok: true, value: [] })),
     reloadSqlFile: vi.fn<VariaApi['reloadSqlFile']>(async () => ({ ok: false, error: 'Not in this fixture.' })),
     confirmReload: vi.fn<VariaApi['confirmReload']>(async () => ({ ok: true, value: 'no' })),
+    formatSql: vi.fn<VariaApi['formatSql']>(async req => ({
+      ok: true,
+      value: {
+        dialect: req.dialect === 'bigquery' ? 'bigquery' : 'sqlserver',
+        formattedSql: req.sql,
+        changed: false,
+        wouldChange: false,
+        aborted: false,
+        report: {
+          verified: true,
+          idempotent: true,
+          changed: false,
+          wouldChange: false,
+          lintOnly: false,
+          aborted: false,
+          linesOverWidth: 0,
+          changedTokensByClass: { layout: 0, casing: 0, normalize: 0, rewrite: 0 },
+          inactiveRules: [],
+          conflicts: [],
+          skippedSpans: [],
+          ambiguousColumns: [],
+          directivesSeen: [],
+          sentinelsMasked: 0
+        }
+      }
+    })),
     ...recentFilesApi(),
     ...recoveryApi(options.recovery),
     ...settingsApi(options.settings),
@@ -731,7 +759,18 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
   const queryStore = new QueryStoreService({ documents, connections, notifications, files, api })
   const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
+  const sqlFormatting = new SqlFormattingService(
+    api,
+    settings,
+    notifications,
+    { pick: opts => quickInput.pick(opts) },
+    id => id ? connections.get(id) : undefined,
+    undefined,
+    () => settings.openDialog('textEditor.sqlFormatting')
+  )
   const workbench = {
+    sqlFormatting,
+    ...options.statementPreview ? { statementPreview: options.statementPreview } : {},
     retainedPlans,
     planHistory,
     sqlLanguage,
@@ -990,12 +1029,14 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     help.dispose()
     queryHistory.dispose()
     documents.dispose()
+    sqlFormatting.dispose()
     backend.dispose()
     connections.dispose()
     connectionTargets.dispose()
   }
   return {
     ...doc,
+    sqlFormatting,
     sqlLanguage,
     indexCompletion,
     bigQueryCost,

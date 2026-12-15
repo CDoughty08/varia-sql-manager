@@ -867,15 +867,17 @@ internal sealed class TsqlDmlAndDdlPrinter
                 ctx.Scope.PopStatementExplicitAliases(prevPredAliases);
             }
 
-            var predTrail = ctx.Stream.TryTakeTrailingLineComment(current.Predicate.LastTokenIndex, current.ThenStatement.FirstTokenIndex);
+            var thenFirst = ctx.EffectiveFirstTokenIndex(current.ThenStatement);
+            var predTrail = ctx.Stream.TryTakeTrailingLineComment(current.Predicate.LastTokenIndex, thenFirst);
             if (predTrail is not null)
                 parts.Add(ctx.TrailingCommentDoc(predTrail));
 
-            var preThenComments = ctx.Stream.TakeLeadingComments(current.Predicate.LastTokenIndex + 1, current.ThenStatement.FirstTokenIndex);
+            var preThenComments = ctx.Stream.TakeLeadingComments(current.Predicate.LastTokenIndex + 1, thenFirst);
 
             var hasElse = current.ElseStatement is not null;
+            var elseFirst = hasElse ? ctx.EffectiveFirstTokenIndex(current.ElseStatement!) : -1;
             var elseIdx = hasElse
-                ? ctx.Stream.FindTokenIndex(TSqlTokenType.Else, current.ThenStatement.LastTokenIndex + 1, current.ElseStatement!.FirstTokenIndex - 1)
+                ? ctx.Stream.FindTokenIndex(TSqlTokenType.Else, current.ThenStatement.LastTokenIndex + 1, elseFirst - 1)
                 : -1;
             var thenEndExclusive = elseIdx >= 0
                 ? elseIdx
@@ -896,7 +898,7 @@ internal sealed class TsqlDmlAndDdlPrinter
 
             var elseKw = elseIdx >= 0
                 ? ctx.KwAt(elseIdx, "ELSE")
-                : ctx.Kw(TSqlTokenType.Else, current.ThenStatement.LastTokenIndex + 1, current.ElseStatement.FirstTokenIndex - 1, "ELSE");
+                : ctx.Kw(TSqlTokenType.Else, current.ThenStatement.LastTokenIndex + 1, elseFirst - 1, "ELSE");
             parts.Add(Doc.HardLine);
 
             if (current.ElseStatement is IfStatement elseIf
@@ -910,13 +912,13 @@ internal sealed class TsqlDmlAndDdlPrinter
 
             parts.Add(Doc.Text(elseKw));
             var elseTrail = elseIdx >= 0
-                ? ctx.Stream.TryTakeTrailingLineComment(elseIdx, current.ElseStatement.FirstTokenIndex)
+                ? ctx.Stream.TryTakeTrailingLineComment(elseIdx, elseFirst)
                 : null;
             if (elseTrail is not null)
                 parts.Add(ctx.TrailingCommentDoc(elseTrail));
 
             var preElseComments = elseIdx >= 0
-                ? ctx.Stream.TakeLeadingComments(elseIdx + 1, current.ElseStatement.FirstTokenIndex)
+                ? ctx.Stream.TakeLeadingComments(elseIdx + 1, elseFirst)
                 : [];
 
             parts.Add(FormatControlFlowBody(
@@ -954,11 +956,12 @@ internal sealed class TsqlDmlAndDdlPrinter
         {
             ctx.Scope.PopStatementExplicitAliases(prevWhileAliases);
         }
-        var predTrail = ctx.Stream.TryTakeTrailingLineComment(whileStmt.Predicate.LastTokenIndex, whileStmt.Statement.FirstTokenIndex);
+        var whileBodyFirst = ctx.EffectiveFirstTokenIndex(whileStmt.Statement);
+        var predTrail = ctx.Stream.TryTakeTrailingLineComment(whileStmt.Predicate.LastTokenIndex, whileBodyFirst);
         if (predTrail is not null)
             parts.Add(ctx.TrailingCommentDoc(predTrail));
 
-        var preBodyComments = ctx.Stream.TakeLeadingComments(whileStmt.Predicate.LastTokenIndex + 1, whileStmt.Statement.FirstTokenIndex);
+        var preBodyComments = ctx.Stream.TakeLeadingComments(whileStmt.Predicate.LastTokenIndex + 1, whileBodyFirst);
 
         parts.Add(FormatControlFlowBody(
             whileStmt.Statement,
@@ -993,7 +996,7 @@ internal sealed class TsqlDmlAndDdlPrinter
             ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", "forceBeginEnd", null, beginKw));
             ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", "forceBeginEnd", null, endKw));
 
-            var innerDoc = stmt.FormatStatementList([body], body.FirstTokenIndex, bodyEndExclusive, isBatchLevel: false, transferredOutFinalSemicolon: transferredOutSemicolon);
+            var innerDoc = stmt.FormatStatementList([body], ctx.EffectiveFirstTokenIndex(body), bodyEndExclusive, isBatchLevel: false, transferredOutFinalSemicolon: transferredOutSemicolon);
             var endText = appendSemicolon ? endKw + ";" : endKw;
 
             var blockInner = leadingDoc is EmptyDoc ? innerDoc : Doc.Concat(leadingDoc, innerDoc);
@@ -1015,11 +1018,12 @@ internal sealed class TsqlDmlAndDdlPrinter
             var endIdx = block.LastTokenIndex;
             var hadEndSemi = ctx.Stream[endIdx].TokenType == TSqlTokenType.Semicolon;
             var endKeywordIdx = hadEndSemi ? ctx.Stream.FindPrevCodeToken(endIdx - 1, block.FirstTokenIndex) : endIdx;
+            var singleFirst = ctx.EffectiveFirstTokenIndex(single);
             var hasDanglingElseRisk = hasFollowingElse
                 && TsqlStatementPrinter.EndsWithUnmatchedIf(single, ctx, unwrapRedundantBlocks: true);
-            var hasBlockComments = ctx.Stream.HasCommentsInRange(block.FirstTokenIndex, single.FirstTokenIndex - 1)
+            var hasBlockComments = ctx.Stream.HasCommentsInRange(block.FirstTokenIndex, singleFirst - 1)
                 || (endKeywordIdx > single.LastTokenIndex && ctx.Stream.HasCommentsInRange(single.LastTokenIndex + 1, endKeywordIdx));
-            var hasLeadingSemiBeforeBody = ctx.Stream.FindTokenIndex(TSqlTokenType.Semicolon, block.FirstTokenIndex + 1, single.FirstTokenIndex - 1) >= 0;
+            var hasLeadingSemiBeforeBody = ctx.Stream.FindTokenIndex(TSqlTokenType.Semicolon, block.FirstTokenIndex + 1, singleFirst - 1) >= 0;
 
             if (!hasDanglingElseRisk && !hasBlockComments && !hasLeadingSemiBeforeBody)
             {
@@ -1031,7 +1035,7 @@ internal sealed class TsqlDmlAndDdlPrinter
                 var innerEndBound = endKeywordIdx > single.LastTokenIndex ? endKeywordIdx : single.LastTokenIndex + 1;
                 var innerDoc = stmt.FormatStatementList(
                     [single],
-                    single.FirstTokenIndex,
+                    singleFirst,
                     innerEndBound,
                     isBatchLevel: false,
                     requireFinalSemicolon: requireTrailingSemicolon,
@@ -1055,7 +1059,7 @@ internal sealed class TsqlDmlAndDdlPrinter
         // Plain single statement without BEGIN...END — keep Doc.HardLine INSIDE Doc.Indent so line 1 indents properly!
         var singleDoc = stmt.FormatStatementList(
             [body],
-            body.FirstTokenIndex,
+            ctx.EffectiveFirstTokenIndex(body),
             bodyEndExclusive,
             isBatchLevel: false,
             requireFinalSemicolon: requireTrailingSemicolon,

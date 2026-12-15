@@ -54,6 +54,8 @@ import { legacyCodePage } from './text-encoding'
 import { LayoutStore } from './layout-store'
 import { SqlLayoutStore } from './sql-layout-store'
 import { SqlFormattingProfileStore } from './sql-formatting-profiles'
+import { SqlFormatTrustStore } from './sql-format-trust'
+import { registerFormattingIpc } from './formatting-ipc'
 import { InspectorVitalsStore } from './inspector-vitals-store'
 import { SuspendSnapshotStore } from './suspend-snapshot'
 import { ExplorerPinsStore } from './explorer-pins-store'
@@ -1367,6 +1369,7 @@ app.whenReady().then(async () => {
   const explorerPins = new ExplorerPinsStore(join(app.getPath('userData'), 'explorer-pins.json'), { pathsRefused })
   const connectionFolders = new ConnectionFoldersStore(join(app.getPath('userData'), 'connection-folders.json'), { pathsRefused })
   const formattingProfiles = new SqlFormattingProfileStore(join(app.getPath('userData'), 'sql-formatting-profiles.json'), { smokeProfile })
+  const formattingTrust = new SqlFormatTrustStore(join(app.getPath('userData'), 'sql-format-trust.json'), { smokeProfile })
   const connectionStore = new ConnectionStore(join(profileDirectory, profileFiles.connections.current))
   bigQueryStore = new BigQueryConnectionStore(join(profileDirectory, profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })
   const history = connectionHistory(connectionStore, bigQueryStore)
@@ -2011,10 +2014,15 @@ app.whenReady().then(async () => {
   handle('varia:explorer-pins-save', value => explorerPins.save(value))
   handle('varia:connection-folders-load', () => connectionFolders.load())
   handle('varia:connection-folders-save', value => connectionFolders.save(value))
-  handle('formatting:listState', () => formattingProfiles.listState())
-  handle('formatting:saveProfile', value => formattingProfiles.saveProfile(value))
-  handle('formatting:deleteProfile', value => formattingProfiles.deleteProfile(value))
-  handle('formatting:setScopedDefault', value => formattingProfiles.setScopedDefault(value))
+  registerFormattingIpc(handle, {
+    formattingProfiles,
+    formattingTrust,
+    files,
+    smokeProfile,
+    documentsDir: () => app.getPath('documents'),
+    showSaveDialog: opts => pageDialog(window => dialog.showSaveDialog(window, opts), { canceled: true, filePath: '' }),
+    showOpenDialog: opts => pageDialog(window => dialog.showOpenDialog(window, opts), { canceled: true, filePaths: [] })
+  })
   handle('varia:layout-import', async () => {
     const selection = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Load workspace layout', filters: [{ name: 'Varia layout', extensions: ['json'] }], properties: ['openFile'] }), { canceled: true, filePaths: [] })
     return selection.canceled || !selection.filePaths[0] ? null : layouts.import(selection.filePaths[0])
@@ -2216,7 +2224,7 @@ app.whenReady().then(async () => {
       // An Object Explorer load, a script, an object action, an SSIS Catalog read or write, a session's Details, a waiting
       // language lookup/completion/hover with a requestId, or a connect with a requestId is registered before it is sent, so its cancel
       // channel can always find it.
-      const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' ? (validated as { requestId?: string }).requestId : undefined
+      const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' || method === 'language.formatSql' ? (validated as { requestId?: string }).requestId : undefined
       const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests, queryStore: queryStoreRequests, bigQueryProfile: bigQueryProfileRequests }, prepared.context?.requestId, languageRequestId)
       const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details' | 'activity.sessionPlan' | 'activity.bufferPoolSnapshot' | 'deadlocks.list' | 'deadlocks.get' | 'queryStore.query' | 'bigquery.windowedProfile']['params']).requestId)
       // A long action's STATS progress goes back only to the window that sent it (varia:actions-progress).

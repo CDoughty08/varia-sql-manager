@@ -217,6 +217,8 @@ internal sealed partial class SqlService
             throw new RequestException("INVALID_PARAMS", "SQL script is null or exceeds the 1,000,000 character limit.");
         if (args.ProfileName is { Length: > SqlFormatService.MaxProfileNameLength })
             throw new RequestException("INVALID_PARAMS", "profileName exceeds the 64 character limit.");
+        if (args.RequestId is not null && (args.RequestId.Length != 36 || !Guid.TryParseExact(args.RequestId, "D", out _)))
+            throw new RequestException("INVALID_PARAMS", "requestId must be a valid UUID.");
         if (args.Database is not null)
         {
             if (args.Database.Length == 0 || args.Database.Length > 1_024 || string.IsNullOrWhiteSpace(args.Database))

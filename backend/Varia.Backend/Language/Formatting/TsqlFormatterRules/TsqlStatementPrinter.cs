@@ -69,6 +69,7 @@ internal sealed class TsqlStatementPrinter
         // statement `b`'s FirstTokenIndex (or `rangeEndTokIdx` for `b == count`).
         var count = statements.Count;
         var delegatesSemi = new bool[count];
+        var effectiveFirst = new int[count];
         var effectiveLastCode = new int[count];
         var origBoundarySemis = new int[count + 1];
         var origTrailingSemi = new bool[count];
@@ -81,9 +82,13 @@ internal sealed class TsqlStatementPrinter
         var passTransferredOutSemi = new bool[count];
 
         for (var i = 0; i < count; i++)
+            effectiveFirst[i] = ctx.EffectiveFirstTokenIndex(statements[i]);
+
+        for (var i = 0; i < count; i++)
         {
             var stmt = statements[i];
-            var nextStart = i + 1 < count ? statements[i + 1].FirstTokenIndex : rangeEndTokIdx;
+            var stmtFirst = effectiveFirst[i];
+            var nextStart = i + 1 < count ? effectiveFirst[i + 1] : rangeEndTokIdx;
             delegatesSemi[i] = DelegatesTrailingSemicolon(stmt);
 
             var effEnd = stmt.LastTokenIndex;
@@ -99,7 +104,7 @@ internal sealed class TsqlStatementPrinter
                     if (tt == TSqlTokenType.Semicolon) break;
                     effEnd = k;
                 }
-                effEnd = ctx.Stream.FindLastCodeBeforeTrailingSemicolons(stmt.FirstTokenIndex, effEnd);
+                effEnd = ctx.Stream.FindLastCodeBeforeTrailingSemicolons(stmtFirst, effEnd);
             }
             else if (stmt is IfStatement or WhileStatement)
             {
@@ -107,7 +112,7 @@ internal sealed class TsqlStatementPrinter
                 // advance effEnd past its unmatched closing `)` tokens (and optional `;`) so boundary semicolon/cursor accounting stays exact.
                 effEnd = ExtendEndForTruncatedLeaf(UnwindFinalControlFlowBranch(stmt), effEnd, nextStart, includeTrailingSemi: true);
             }
-            effectiveLastCode[i] = Math.Max(stmt.FirstTokenIndex, effEnd);
+            effectiveLastCode[i] = Math.Max(stmtFirst, effEnd);
         }
 
         for (var b = 0; b <= count; b++)
@@ -115,7 +120,7 @@ internal sealed class TsqlStatementPrinter
             var gapStart = b == 0
                 ? rangeStartTokIdx
                 : (delegatesSemi[b - 1] ? Math.Max(statements[b - 1].LastTokenIndex, effectiveLastCode[b - 1]) + 1 : effectiveLastCode[b - 1] + 1);
-            var gapEnd = b < count ? statements[b].FirstTokenIndex : rangeEndTokIdx;
+            var gapEnd = b < count ? effectiveFirst[b] : rangeEndTokIdx;
             origBoundarySemis[b] = CountStandaloneSemicolonsInRange(gapStart, gapEnd);
 
             if (b == 0)
@@ -128,7 +133,7 @@ internal sealed class TsqlStatementPrinter
                 {
                     var singleSemi = FindFirstSemicolonInRange(gapStart, gapEnd);
                     var isLeadingWith = singleSemi >= 0
-                        && !ctx.Stream.HasNewlineBetween(singleSemi, statements[b].FirstTokenIndex)
+                        && !ctx.Stream.HasNewlineBetween(singleSemi, effectiveFirst[b])
                         && ctx.Stream.HasNewlineBetween(effectiveLastCode[b - 1], singleSemi);
                     origTrailingSemi[b - 1] = !isLeadingWith;
                     origLeadingSemiBeforeWith[b] = isLeadingWith;
@@ -177,8 +182,9 @@ internal sealed class TsqlStatementPrinter
         {
             ctx.CancellationToken.ThrowIfCancellationRequested();
             var stmt = statements[i];
+            var stmtFirst = effectiveFirst[i];
 
-            var leadingComments = ctx.Stream.TakeCommentsInRange(cursorTok, stmt.FirstTokenIndex);
+            var leadingComments = ctx.Stream.TakeCommentsInRange(cursorTok, stmtFirst);
             if (carriedStrayComments is { Count: > 0 })
             {
                 carriedStrayComments.AddRange(leadingComments);
@@ -194,7 +200,7 @@ internal sealed class TsqlStatementPrinter
                     parts,
                     leadingComments,
                     cursorTok,
-                    stmt.FirstTokenIndex,
+                    stmtFirst,
                     emitExtraSemis[i],
                     hasPrevStmt: i > 0,
                     hasNextStmt: true,
@@ -228,8 +234,7 @@ internal sealed class TsqlStatementPrinter
                 }
             }
 
-            var nextStmt = i + 1 < count ? statements[i + 1] : null;
-            var nextStart = nextStmt?.FirstTokenIndex ?? rangeEndTokIdx;
+            var nextStart = i + 1 < count ? effectiveFirst[i + 1] : rangeEndTokIdx;
 
             var lastCodeBeforeSemi = effectiveLastCode[i];
             var semiSearchStart = delegatesSemi[i] ? Math.Max(stmt.LastTokenIndex, lastCodeBeforeSemi) + 1 : lastCodeBeforeSemi + 1;
@@ -255,19 +260,19 @@ internal sealed class TsqlStatementPrinter
                 fallbackEndTokIdx: lastCodeBeforeSemi);
 
             // Never move comments that appeared inside a statement past the end of the statement!
-            // If any interior comment inside [stmt.FirstTokenIndex..lastCodeBeforeSemi] wasn't explicitly
+            // If any interior comment inside [stmtFirst..lastCodeBeforeSemi] wasn't explicitly
             // placed by the AST printer, roll back, emit token-preservingly, and report a `commentFallback` skipped span.
-            if (ctx.Stream.HasCommentsInRange(stmt.FirstTokenIndex, lastCodeBeforeSemi))
+            if (ctx.Stream.HasCommentsInRange(stmtFirst, lastCodeBeforeSemi))
             {
                 ctx.Restore(stmtSnap);
                 var fallbackBody = FormatFallbackStatement(stmt, lastCodeBeforeSemi);
-                if (emitLeadingSemiWith[i] && ctx.Stream[stmt.FirstTokenIndex].TokenType != TSqlTokenType.Semicolon)
+                if (emitLeadingSemiWith[i] && ctx.Stream[stmtFirst].TokenType != TSqlTokenType.Semicolon)
                     fallbackBody = Doc.Concat(Doc.Text(";"), fallbackBody);
                 stmtDoc = appendSemiNow
                     ? Doc.Concat(fallbackBody, Doc.Text(";"))
                     : fallbackBody;
 
-                var startLine = ctx.AbsoluteLineOf(stmt.FirstTokenIndex);
+                var startLine = ctx.AbsoluteLineOf(stmtFirst);
                 var endLine = Math.Max(startLine, ctx.AbsoluteLineOf(lastCodeBeforeSemi));
                 ctx.SkippedSpans.Add(new FormatSqlSkippedSpan(
                     "commentFallback",
@@ -284,13 +289,13 @@ internal sealed class TsqlStatementPrinter
                 {
                     ctx.Restore(stmtSnap);
                     var fallbackBody = FormatFallbackStatement(stmt, lastCodeBeforeSemi);
-                    if (emitLeadingSemiWith[i] && ctx.Stream[stmt.FirstTokenIndex].TokenType != TSqlTokenType.Semicolon)
+                    if (emitLeadingSemiWith[i] && ctx.Stream[stmtFirst].TokenType != TSqlTokenType.Semicolon)
                         fallbackBody = Doc.Concat(Doc.Text(";"), fallbackBody);
                     stmtDoc = appendSemiNow
                         ? Doc.Concat(fallbackBody, Doc.Text(";"))
                         : fallbackBody;
 
-                    var startLine = ctx.AbsoluteLineOf(stmt.FirstTokenIndex);
+                    var startLine = ctx.AbsoluteLineOf(stmtFirst);
                     var endLine = Math.Max(startLine, ctx.AbsoluteLineOf(lastCodeBeforeSemi));
                     ctx.SkippedSpans.Add(new FormatSqlSkippedSpan(
                         "unsupportedConstruct",
@@ -343,7 +348,7 @@ internal sealed class TsqlStatementPrinter
             // Consume any remaining comments strictly inside the statement body; comments after `lastCodeBeforeSemi`
             // (e.g. between stripped semicolons) belong to the boundary before the next statement so Pass 1 matches Pass 2.
             var strayEnd = delegatesSemi[i] ? Math.Max(stmt.LastTokenIndex, lastCodeBeforeSemi) : lastCodeBeforeSemi;
-            var strayInside = ctx.Stream.TakeCommentsInRange(stmt.FirstTokenIndex, Math.Min(strayEnd + 1, nextStart));
+            var strayInside = ctx.Stream.TakeCommentsInRange(stmtFirst, Math.Min(strayEnd + 1, nextStart));
             if (strayInside.Count == 1 && !strayInside[0].IsLineComment && trail is null)
             {
                 stmtDoc = Doc.Concat(stmtDoc, ctx.TrailingCommentDoc(strayInside[0]));
@@ -555,7 +560,7 @@ internal sealed class TsqlStatementPrinter
         bool emittedLeadingSemi,
         bool emittedTrailingSemi)
     {
-        var origRaw = ctx.Stream.GetRawSlice(stmt.FirstTokenIndex, lastCodeBeforeSemi);
+        var origRaw = ctx.Stream.GetRawSlice(ctx.EffectiveFirstTokenIndex(stmt), lastCodeBeforeSemi);
         if (emittedLeadingSemi) origRaw = ";" + origRaw;
         if (emittedTrailingSemi) origRaw += ";";
 
@@ -865,7 +870,8 @@ internal sealed class TsqlStatementPrinter
                 var endIdx = b.LastTokenIndex;
                 var hadEndSemi = endIdx >= b.FirstTokenIndex && ctx.Stream[endIdx].TokenType == TSqlTokenType.Semicolon;
                 var endKwIdx = hadEndSemi ? ctx.Stream.FindPrevCodeToken(endIdx - 1, b.FirstTokenIndex) : endIdx;
-                if (!ctx.Stream.HasCommentsInRange(b.FirstTokenIndex, single.FirstTokenIndex - 1)
+                var singleFirst = ctx.EffectiveFirstTokenIndex(single);
+                if (!ctx.Stream.HasCommentsInRange(b.FirstTokenIndex, singleFirst - 1)
                     && !(endKwIdx > single.LastTokenIndex && ctx.Stream.HasCommentsInRange(single.LastTokenIndex + 1, endKwIdx)))
                 {
                     cur = single;
@@ -894,7 +900,8 @@ internal sealed class TsqlStatementPrinter
             var endIdx = b.LastTokenIndex;
             var hadEndSemi = endIdx >= b.FirstTokenIndex && ctx.Stream[endIdx].TokenType == TSqlTokenType.Semicolon;
             var endKwIdx = hadEndSemi ? ctx.Stream.FindPrevCodeToken(endIdx - 1, b.FirstTokenIndex) : endIdx;
-            if (!ctx.Stream.HasCommentsInRange(b.FirstTokenIndex, single.FirstTokenIndex - 1)
+            var singleFirst = ctx.EffectiveFirstTokenIndex(single);
+            if (!ctx.Stream.HasCommentsInRange(b.FirstTokenIndex, singleFirst - 1)
                 && !(endKwIdx > single.LastTokenIndex && ctx.Stream.HasCommentsInRange(single.LastTokenIndex + 1, endKwIdx)))
             {
                 return false;
@@ -993,10 +1000,11 @@ internal sealed class TsqlStatementPrinter
 
     private Doc FormatFallbackStatement(TSqlStatement stmt, int? maxEndTokIdx = null)
     {
+        var startIdx = ctx.EffectiveFirstTokenIndex(stmt);
         var endIdx = maxEndTokIdx.HasValue
             ? maxEndTokIdx.Value
-            : ctx.Stream.FindLastCodeBeforeTrailingSemicolons(stmt.FirstTokenIndex, stmt.LastTokenIndex);
-        return ctx.EmitTokenRangePreserving(stmt.FirstTokenIndex, endIdx, preserveOriginalLineBreaks: true, preserveOriginalIndent: true);
+            : ctx.Stream.FindLastCodeBeforeTrailingSemicolons(startIdx, stmt.LastTokenIndex);
+        return ctx.EmitTokenRangePreserving(startIdx, endIdx, preserveOriginalLineBreaks: true, preserveOriginalIndent: true);
     }
 
     // ── WITH CTE + SELECT ──

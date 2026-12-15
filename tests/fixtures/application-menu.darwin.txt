@@ -65,6 +65,10 @@
     {"accelerator":"Cmd+[","id":"edit.toggleBrackets","label":"Toggle Brackets","registerAccelerator":false,"type":"normal","click":[["command","edit.toggleBrackets"]]}
     {"id":"edit.commasToFront","label":"Move Commas to Front","registerAccelerator":false,"type":"normal","click":[["command","edit.commasToFront"]]}
     {"id":"edit.commasToEnd","label":"Move Commas to End","registerAccelerator":false,"type":"normal","click":[["command","edit.commasToEnd"]]}
+    {"id":"edit.formatDocument","label":"Format Document","registerAccelerator":false,"type":"normal","click":[["command","edit.formatDocument"]]}
+    {"id":"edit.formatSelection","label":"Format Selection","registerAccelerator":false,"type":"normal","click":[["command","edit.formatSelection"]]}
+    {"id":"edit.formatStatementAtCaret","label":"Format Statement at Caret","registerAccelerator":false,"type":"normal","click":[["command","edit.formatStatementAtCaret"]]}
+    {"id":"edit.formatWithProfile","label":"Format With Profile…","registerAccelerator":false,"type":"normal","click":[["command","edit.formatWithProfile"]]}
     {"type":"separator"}
     {"id":"edit.moveLinesUp","label":"Move Line Up","registerAccelerator":false,"type":"normal","click":[["command","edit.moveLinesUp"]]}
     {"id":"edit.moveLinesDown","label":"Move Line Down","registerAccelerator":false,"type":"normal","click":[["command","edit.moveLinesDown"]]}

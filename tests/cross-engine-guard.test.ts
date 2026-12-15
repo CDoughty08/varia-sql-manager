@@ -78,6 +78,7 @@ function makeFakeEditor(container: HTMLElement) {
     getContribution: () => undefined,
     onDidChangeModel: (fn: () => void) => { modelListeners.add(fn); return { dispose: () => modelListeners.delete(fn) } },
     onDidFocusEditorWidget: (fn: () => void) => { focusListeners.add(fn); return { dispose: () => focusListeners.delete(fn) } },
+    onDidPaste: () => ({ dispose() {} }),
     onMouseUp: () => ({ dispose: () => {} }),
     onMouseMove: () => ({ dispose: () => {} }),
     onMouseLeave: () => ({ dispose: () => {} }),

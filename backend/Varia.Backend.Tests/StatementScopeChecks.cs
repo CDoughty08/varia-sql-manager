@@ -1273,6 +1273,19 @@ static class StatementScopeChecks
         check(expWiden.Found && gotWiden.Found && expWiden.PrimaryRange == gotWiden.PrimaryRange && swWiden.ElapsedMilliseconds < 2_000,
             $"PR1001 R4 Cert M1: oversized no-semi CREATE LOGIN WITH PASSWORD recovered via widen retry in {swWiden.ElapsedMilliseconds} ms (< 2000 ms, exp={expWiden.PrimaryRange}, got={gotWiden.PrimaryRange})");
 
+        // Merge audit Low: TryWidenStatementWindowEnd must not cut prematurely at a starter keyword after `AT TIME ZONE`.
+        // Keep `atTzSql.Length > maxWindowChars` so `segEnd <= maxEndOffset` is FALSE and `nextStarterEnd` is genuinely exercised.
+        const string atTzHead = "SELECT GETDATE() AT TIME ZONE throw AS dt";
+        var atTzSql = atTzHead + "\nSELECT 2\n" + new string(' ', 128) + "SELECT 3";
+        var atTzTokens = SqlFormatLexer.Tokenize(atTzSql, SqlFormatDialect.Tsql, CancellationToken.None);
+        var atTzZoneEnd = atTzHead.IndexOf("ZONE", StringComparison.Ordinal) + "ZONE".Length;
+        var atTzSelect2Offset = atTzSql.IndexOf("SELECT 2", StringComparison.Ordinal);
+        var atTzMaxWindowChars = atTzSelect2Offset + 32;
+        var atTzWidened = TsqlFormatter.TryWidenStatementWindowEnd(
+            atTzTokens, atTzSql.Length, winStart: 0, currentWinEnd: atTzZoneEnd, maxWindowChars: atTzMaxWindowChars, out var atTzEnd);
+        check(atTzSql.Length > atTzMaxWindowChars && atTzWidened && atTzEnd == atTzSelect2Offset,
+            $"Merge audit Low: TryWidenStatementWindowEnd skips AT TIME ZONE <starter> via nextStarterEnd (widened={atTzWidened}, end={atTzEnd}, expected={atTzSelect2Offset})");
+
         // PR #1001 R4 SF1: oversized fallback refuses module bodies (PROCEDURE/TRIGGER/VIEW) cut before batch end
         // instead of returning a truncated fragment, and uses 'statement exceeds' wording.
         var bigProcSemi = "CREATE PROCEDURE p AS\nSELECT a b FROM t x\nSELECT 2 two\n" + filler10k;

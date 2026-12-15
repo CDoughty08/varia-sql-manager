@@ -3924,6 +3924,575 @@ internal static class TsqlFormatterChecks
             && h2Lines.Any(l => l.Contains("a = 1 AND  -- about a", StringComparison.Ordinal))
             && !h2Lines.Any(l => l.Trim() == "AND"),
             $"Stack-Adv-H2b: T-SQL boolPos='after' keeps AND on predicate line before trailing line comment: {h2BoolAfter.AbortReason ?? h2BoolAfter.FormattedSql}");
+
+        // ── PR1000-BE1: Adversarial nested ELSE IF ladders across BEGIN blocks cannot bypass cumulative ELSE IF depth budget ──
+        var deepLadder = new StringBuilder(64_000);
+        const int nestedBeginLevels = 3;
+        const int branchesPerLevel = 999;
+        for (var level = 0; level < nestedBeginLevels; level++)
+        {
+            deepLadder.Append("IF 1=1 BREAK ");
+            for (var b = 0; b < branchesPerLevel; b++)
+                deepLadder.Append("ELSE IF 1=1 BREAK ");
+            deepLadder.Append("ELSE BEGIN ");
+        }
+        deepLadder.Append("BREAK ");
+        for (var level = 0; level < nestedBeginLevels; level++)
+            deepLadder.Append("END ");
+        var deepLadderSql = deepLadder.ToString();
+        check(deepLadderSql.Length <= 100_000, $"PR1000-BE1: adversarial 3x999 ELSE IF/BEGIN script stays lean for CI ({deepLadderSql.Length})");
+
+        var swAbort = Stopwatch.StartNew();
+        var deepAbort = Fmt(service, deepLadderSql, behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        swAbort.Stop();
+        check(deepAbort.Aborted
+            && deepAbort.FormattedSql == deepLadderSql
+            && deepAbort.Report.SkippedSpans.Any(s => s.Kind == "parseError")
+            && swAbort.Elapsed < TimeSpan.FromSeconds(5),
+            $"PR1000-BE1a: 3-level x 999-branch ELSE IF/BEGIN ladder aborts cleanly within deadline ({swAbort.ElapsedMilliseconds}ms, aborted={deepAbort.Aborted}, reason={deepAbort.AbortReason})");
+
+        var swSkip = Stopwatch.StartNew();
+        var deepSkip = Fmt(service, deepLadderSql, behavior: new { parseFailurePolicy = "skipStatement", insertFinalNewline = false, verifyFormattingOutput = true });
+        swSkip.Stop();
+        check(!deepSkip.Aborted
+            && deepSkip.FormattedSql == deepLadderSql
+            && deepSkip.Report.SkippedSpans.Any(s => s.Kind == "parseError")
+            && swSkip.Elapsed < TimeSpan.FromSeconds(5),
+            $"PR1000-BE1b: 3-level x 999-branch ELSE IF/BEGIN ladder returns safe skipped span under skipStatement ({swSkip.ElapsedMilliseconds}ms, skipped={deepSkip.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1c: Sequential sibling blocks (600-branch IF/ELSE IF followed by WHILE BEGIN with 450-branch IF/ELSE IF) must NOT false-abort ──
+        var siblingScript = new StringBuilder(30_000);
+        siblingScript.Append("DECLARE @i INT = 0;\n");
+        siblingScript.Append("IF @i = 0 SET @i = 1\n");
+        for (var b = 1; b <= 600; b++)
+            siblingScript.Append($"ELSE IF @i = {b} SET @i = {b + 1}\n");
+        siblingScript.Append("WHILE @i < 10\nBEGIN\n");
+        siblingScript.Append("    IF @i = 0 SET @i = 1\n");
+        for (var b = 1; b <= 450; b++)
+            siblingScript.Append($"    ELSE IF @i = {b} SET @i = {b + 1}\n");
+        siblingScript.Append("END;\n");
+        var siblingResult = Fmt(service, siblingScript.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!siblingResult.Aborted && siblingResult.Report.Verified && siblingResult.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1c: 600-branch IF/ELSE IF followed by sibling WHILE BEGIN with 450-branch IF/ELSE IF does not false-abort (aborted={siblingResult.Aborted}, reason={siblingResult.AbortReason})");
+
+        // ── PR1000-BE1d: Flat 1,500-branch ladder with mid-statement `UPDATE t SET a = 1` every 900th branch cannot bypass budget ──
+        var flatUpdateLadder = new StringBuilder(40_000);
+        flatUpdateLadder.Append("IF 1=1 BREAK ");
+        for (var b = 1; b <= 1500; b++)
+            flatUpdateLadder.Append(b % 900 == 0 ? "ELSE IF 1=1 UPDATE t SET a = 1 " : "ELSE IF 1=1 BREAK ");
+        var flatUpdateSql = flatUpdateLadder.ToString();
+        var flatUpdateRes = Fmt(service, flatUpdateSql, behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(flatUpdateRes.Aborted && flatUpdateRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1d: flat 1,500-branch ladder with UPDATE...SET every 900th branch is rejected (aborted={flatUpdateRes.Aborted}, skipped={flatUpdateRes.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1e: Flat 1,500-branch ladder with mid-statement `INSERT t EXEC p` every 500th branch cannot bypass budget ──
+        var flatInsertExecLadder = new StringBuilder(40_000);
+        flatInsertExecLadder.Append("IF 1=1 BREAK ");
+        for (var b = 1; b <= 1500; b++)
+            flatInsertExecLadder.Append(b % 500 == 0 ? "ELSE IF 1=1 INSERT t EXEC p " : "ELSE IF 1=1 BREAK ");
+        var flatInsertExecRes = Fmt(service, flatInsertExecLadder.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(flatInsertExecRes.Aborted && flatInsertExecRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1e: flat 1,500-branch ladder with INSERT...EXEC every 500th branch is rejected (aborted={flatInsertExecRes.Aborted}, skipped={flatInsertExecRes.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1f: Nested 3x999 ladder with `UPDATE t SET a = 1` every 333rd branch cannot bypass cumulative budget ──
+        var nestedUpdateLadder = new StringBuilder(70_000);
+        for (var level = 0; level < 3; level++)
+        {
+            nestedUpdateLadder.Append("IF 1=1 BREAK ");
+            for (var b = 1; b <= 999; b++)
+                nestedUpdateLadder.Append(b % 333 == 0 ? "ELSE IF 1=1 UPDATE t SET a = 1 " : "ELSE IF 1=1 BREAK ");
+            nestedUpdateLadder.Append("ELSE BEGIN ");
+        }
+        nestedUpdateLadder.Append("BREAK ");
+        for (var level = 0; level < 3; level++)
+            nestedUpdateLadder.Append("END ");
+        var nestedUpdateRes = Fmt(service, nestedUpdateLadder.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(nestedUpdateRes.Aborted && nestedUpdateRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1f: nested 3x999 ladder with UPDATE...SET every 333rd branch is rejected (aborted={nestedUpdateRes.Aborted}, skipped={nestedUpdateRes.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1g: Flat 1,500-branch ladder with `DROP TABLE IF EXISTS #t` every 500th branch cannot bypass budget ──
+        var flatDieLadder = new StringBuilder(45_000);
+        flatDieLadder.Append("IF 1=1 BREAK ");
+        for (var b = 1; b <= 1500; b++)
+            flatDieLadder.Append(b % 500 == 0 ? "ELSE IF 1=1 DROP TABLE IF EXISTS #t " : "ELSE IF 1=1 BREAK ");
+        var flatDieRes = Fmt(service, flatDieLadder.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(flatDieRes.Aborted && flatDieRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1g: flat 1,500-branch ladder with DROP TABLE IF EXISTS every 500th branch is rejected (aborted={flatDieRes.Aborted}, skipped={flatDieRes.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1h: Deliberate cumulative policy — 600-branch ladder whose ELSE BEGIN holds a 450-branch ladder skips at 1,001 ──
+        var nested600Plus450 = new StringBuilder(30_000);
+        nested600Plus450.Append("IF @i = 0 SET @i = 1 ");
+        for (var b = 1; b <= 600; b++)
+            nested600Plus450.Append($"ELSE IF @i = {b} SET @i = {b + 1} ");
+        nested600Plus450.Append("ELSE BEGIN IF @j = 0 SET @j = 1 ");
+        for (var b = 1; b <= 450; b++)
+            nested600Plus450.Append($"ELSE IF @j = {b} SET @j = {b + 1} ");
+        nested600Plus450.Append("END;");
+        var nested600Plus450Res = Fmt(service, nested600Plus450.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(nested600Plus450Res.Aborted
+            && nested600Plus450Res.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("1000", StringComparison.Ordinal)),
+            $"PR1000-BE1h: 600-branch ladder with ELSE BEGIN holding 450-branch ladder hits cumulative 1,000 limit cleanly (aborted={nested600Plus450Res.Aborted}, reason={nested600Plus450Res.AbortReason})");
+
+        // ── PR1000-BE1i (Nit 6): Flat 200-branch ELSE IF ladder with parenthesized `(SELECT n)` bodies formats cleanly without hitting 128 IF/WHILE depth ──
+        var parenBodies = new StringBuilder(8_000);
+        parenBodies.Append("IF @i = 0 (SELECT 0)\n");
+        for (var b = 1; b <= 200; b++)
+            parenBodies.Append($"ELSE IF @i = {b} (SELECT {b})\n");
+        var parenBodiesRes = Fmt(service, parenBodies.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!parenBodiesRes.Aborted && parenBodiesRes.Report.Verified && parenBodiesRes.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1i: flat 200-branch ELSE IF with parenthesized (SELECT n) bodies formats cleanly (aborted={parenBodiesRes.Aborted}, reason={parenBodiesRes.AbortReason})");
+
+        // ── PR1000-BE1j: Flat 1,500-branch ladder with quantified `ANY (SELECT 1) BEGIN BREAK END` every 900th branch cannot bypass budget ──
+        var flatAnyLadder = new StringBuilder(45_000);
+        flatAnyLadder.Append("IF 1=1 BREAK ");
+        for (var b = 1; b <= 1500; b++)
+            flatAnyLadder.Append(b % 900 == 0 ? "ELSE IF 1 = ANY (SELECT 1) BEGIN BREAK END " : "ELSE IF 1=1 BREAK ");
+        var flatAnyRes = Fmt(service, flatAnyLadder.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(flatAnyRes.Aborted && flatAnyRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1j: flat 1,500-branch ladder with ANY (SELECT 1) BEGIN BREAK END every 900th branch is rejected (aborted={flatAnyRes.Aborted}, skipped={flatAnyRes.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1k: Nested 3x999 ladders with `ALL (SELECT 1) BEGIN ... END` and `ELSE WHILE 1 = SOME (SELECT 1) BEGIN ... END` cannot bypass cumulative budget ──
+        var nestedAllLadder = new StringBuilder(70_000);
+        for (var level = 0; level < 3; level++)
+        {
+            nestedAllLadder.Append("IF 1=1 BREAK ");
+            for (var b = 1; b <= 999; b++)
+                nestedAllLadder.Append(b % 333 == 0 ? "ELSE IF 1 = ALL (SELECT 1) BEGIN BREAK END " : "ELSE IF 1=1 BREAK ");
+            nestedAllLadder.Append("ELSE WHILE 1 = SOME (SELECT 1) BEGIN ");
+        }
+        nestedAllLadder.Append("BREAK ");
+        for (var level = 0; level < 3; level++)
+            nestedAllLadder.Append("END ");
+        var nestedAllRes = Fmt(service, nestedAllLadder.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(nestedAllRes.Aborted && nestedAllRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1k: nested 3x999 ladder with ALL/SOME quantified subqueries is rejected (aborted={nestedAllRes.Aborted}, skipped={nestedAllRes.Report.SkippedSpans.Count})");
+
+        // ── PR1000-BE1l: Legitimate `IF 1 = ANY (SELECT 1) (SELECT 2)` formats cleanly without false abort ──
+        var legitAnyParen = Fmt(service, "IF 1 = ANY (SELECT 1) (SELECT 2)", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!legitAnyParen.Aborted && legitAnyParen.Report.Verified && legitAnyParen.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1l: legitimate IF 1 = ANY (SELECT 1) (SELECT 2) formats cleanly (aborted={legitAnyParen.Aborted}, reason={legitAnyParen.AbortReason})");
+
+        // ── PR1000-BE1m: Flat (1,500) and nested (3x999) predicate bypass regressions (AT TIME ZONE, quoted fn((SELECT 1)), UPDATE(c), t.send, IS DISTINCT FROM/AT TIME ZONE/NEXT VALUE FOR with non-reserved starters) ──
+        (string Label, string Branch)[] predicateAttackShapes =
+        [
+            ("AT TIME ZONE", "ELSE IF GETDATE() AT TIME ZONE (SELECT 'UTC') = GETDATE() BEGIN BREAK END "),
+            ("quoted fn((SELECT 1))", "ELSE IF dbo.[fn]((SELECT 1)) = 1 BEGIN BREAK END "),
+            ("UPDATE(c)", "ELSE IF UPDATE(c) BEGIN BREAK END "),
+            ("qualified t.send", "ELSE IF t.send = 1 BEGIN BREAK END "),
+            ("IS DISTINCT FROM send.fn()", "ELSE IF 1 IS DISTINCT FROM send.fn() BEGIN BREAK END "),
+            ("AT TIME ZONE send.fn()", "ELSE IF GETDATE() AT TIME ZONE send.fn() = GETDATE() BEGIN BREAK END "),
+            ("NEXT VALUE FOR send.seq", "ELSE IF NEXT VALUE FOR send.seq = 1 BEGIN BREAK END ")
+        ];
+        foreach (var (attackLabel, attackBranch) in predicateAttackShapes)
+        {
+            var flatAttack = new StringBuilder(50_000);
+            flatAttack.Append("IF 1=1 BREAK ");
+            for (var b = 1; b <= 1500; b++)
+                flatAttack.Append(b % 900 == 0 ? attackBranch : "ELSE IF 1=1 BREAK ");
+            var flatAttackRes = Fmt(service, flatAttack.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+            check(flatAttackRes.Aborted && flatAttackRes.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("1000", StringComparison.Ordinal)),
+                $"PR1000-BE1m (flat {attackLabel}): 1,500-branch ladder hits ELSE IF 1000 budget (aborted={flatAttackRes.Aborted}, reason={flatAttackRes.AbortReason})");
+
+            var nestedAttack = new StringBuilder(75_000);
+            for (var level = 0; level < 3; level++)
+            {
+                nestedAttack.Append("IF 1=1 BREAK ");
+                for (var b = 1; b <= 999; b++)
+                    nestedAttack.Append(b % 333 == 0 ? attackBranch : "ELSE IF 1=1 BREAK ");
+                nestedAttack.Append("ELSE BEGIN ");
+            }
+            nestedAttack.Append("BREAK ");
+            for (var level = 0; level < 3; level++)
+                nestedAttack.Append("END ");
+            var nestedAttackRes = Fmt(service, nestedAttack.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+            check(nestedAttackRes.Aborted && nestedAttackRes.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("1000", StringComparison.Ordinal)),
+                $"PR1000-BE1m (nested {attackLabel}): 3x999 ladder hits cumulative ELSE IF 1000 budget (aborted={nestedAttackRes.Aborted}, reason={nestedAttackRes.AbortReason})");
+        }
+
+        // ── PR1000-BE1n: Legitimate UPDATE(c), AT TIME ZONE, dbo.[fn]((SELECT 1)), IS DISTINCT FROM/NEXT VALUE FOR with non-reserved schema names format cleanly ──
+        var legitUpdatePred = Fmt(service, "IF UPDATE(c) BEGIN SET @x = 1 END", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!legitUpdatePred.Aborted && legitUpdatePred.Report.Verified && legitUpdatePred.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1n (UPDATE(c)): formats cleanly (aborted={legitUpdatePred.Aborted}, reason={legitUpdatePred.AbortReason})");
+        var legitTzPred = Fmt(service, "IF GETDATE() AT TIME ZONE (SELECT 'UTC') = GETDATE() (SELECT 1)", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!legitTzPred.Aborted && legitTzPred.Report.Verified && legitTzPred.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1n (AT TIME ZONE): formats cleanly (aborted={legitTzPred.Aborted}, reason={legitTzPred.AbortReason})");
+        var legitQuotedFn = Fmt(service, "IF dbo.[fn]((SELECT 1)) = 1 (SELECT 2)", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!legitQuotedFn.Aborted && legitQuotedFn.Report.Verified && legitQuotedFn.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1n (dbo.[fn]((SELECT 1))): formats cleanly (aborted={legitQuotedFn.Aborted}, reason={legitQuotedFn.AbortReason})");
+        var legitDistinctSend = Fmt(service, "IF 1 IS DISTINCT FROM send.fn() BEGIN SET @x = 1 END", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!legitDistinctSend.Aborted && legitDistinctSend.Report.Verified && legitDistinctSend.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1n (IS DISTINCT FROM send.fn()): formats cleanly (aborted={legitDistinctSend.Aborted}, reason={legitDistinctSend.AbortReason})");
+        var legitTzSend = Fmt(service, "IF GETDATE() AT TIME ZONE send.fn() = GETDATE() BEGIN SET @x = 1 END", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!legitTzSend.Aborted && legitTzSend.Report.Verified && legitTzSend.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1n (AT TIME ZONE send.fn()): formats cleanly (aborted={legitTzSend.Aborted}, reason={legitTzSend.AbortReason})");
+        var legitNextValSend = Fmt(service, "IF NEXT VALUE FOR send.seq = 1 BEGIN SET @x = 1 END", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!legitNextValSend.Aborted && legitNextValSend.Report.Verified && legitNextValSend.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1n (NEXT VALUE FOR send.seq): formats cleanly (aborted={legitNextValSend.Aborted}, reason={legitNextValSend.AbortReason})");
+
+        // ── PR1000-BE1o (Round 3 MF1): Nested IFxK chains with mid-statement WITH / ALTER COLUMN, orphan-ELSE backstop, and ELSE WHILE chains fail closed ──
+        var raiserrorNested = new StringBuilder(460_000);
+        var if100 = string.Concat(Enumerable.Repeat("IF 1=1 ", 100));
+        for (var i = 0; i < 600; i++)
+        {
+            raiserrorNested.Append(if100);
+            raiserrorNested.Append("RAISERROR('x',16,1) WITH NOWAIT ELSE ");
+        }
+        var swRaiserror = Stopwatch.StartNew();
+        var raiserrorNestedRes = Fmt(service, raiserrorNested.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        swRaiserror.Stop();
+        check(raiserrorNestedRes.Aborted
+            && raiserrorNestedRes.Report.SkippedSpans.Any(s => s.Kind == "parseError")
+            && swRaiserror.Elapsed < TimeSpan.FromSeconds(5),
+            $"PR1000-BE1o (RAISERROR WITH NOWAIT 100x600): fails closed fast without stack overflow ({swRaiserror.ElapsedMilliseconds}ms, aborted={raiserrorNestedRes.Aborted}, reason={raiserrorNestedRes.AbortReason})");
+
+        var backupNested = new StringBuilder(260_000);
+        for (var i = 0; i < 330; i++)
+        {
+            backupNested.Append(if100);
+            backupNested.Append("BACKUP DATABASE d TO DISK='x' WITH INIT ELSE ");
+        }
+        var backupNestedRes = Fmt(service, backupNested.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(backupNestedRes.Aborted && backupNestedRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1o (BACKUP WITH INIT 100x330): fails closed with parseError (aborted={backupNestedRes.Aborted}, reason={backupNestedRes.AbortReason})");
+
+        var alterColNested = new StringBuilder(20_000);
+        for (var i = 0; i < 20; i++)
+        {
+            alterColNested.Append(if100);
+            alterColNested.Append("ALTER TABLE t ALTER COLUMN c INT ELSE ");
+        }
+        var alterColNestedRes = Fmt(service, alterColNested.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(alterColNestedRes.Aborted && alterColNestedRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1o (ALTER TABLE ALTER COLUMN 100x20): fails closed with parseError (aborted={alterColNestedRes.Aborted}, reason={alterColNestedRes.AbortReason})");
+
+        var orphanElseBackstop = new StringBuilder(20_000);
+        for (var i = 0; i < 20; i++)
+        {
+            orphanElseBackstop.Append(if100);
+            orphanElseBackstop.Append("SELECT 1 PRINT 2 ELSE ");
+        }
+        var orphanElseRes = Fmt(service, orphanElseBackstop.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(orphanElseRes.Aborted && orphanElseRes.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("128", StringComparison.Ordinal)),
+            $"PR1000-BE1o (orphan-ELSE backstop 100x20): fails closed at 128 cap (aborted={orphanElseRes.Aborted}, reason={orphanElseRes.AbortReason})");
+
+        var nestedElseWhile = new StringBuilder(60_000);
+        nestedElseWhile.Append("IF @a=1 BREAK ");
+        for (var i = 0; i < 1100; i++)
+            nestedElseWhile.Append("ELSE WHILE 1=1 IF 1=1 EXEC p WITH RECOMPILE ");
+        var nestedElseWhileRes = Fmt(service, nestedElseWhile.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(nestedElseWhileRes.Aborted && nestedElseWhileRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1o (nested ELSE WHILE IF EXEC WITH RECOMPILE x1100): fails closed with parseError (aborted={nestedElseWhileRes.Aborted}, reason={nestedElseWhileRes.AbortReason})");
+
+        var flatElseWhile = new StringBuilder(40_000);
+        flatElseWhile.Append("IF @a=1 BREAK ");
+        for (var i = 0; i < 1100; i++)
+            flatElseWhile.Append("ELSE WHILE 1=1 BREAK ");
+        var flatElseWhileRes = Fmt(service, flatElseWhile.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(flatElseWhileRes.Aborted && flatElseWhileRes.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("1000", StringComparison.Ordinal)),
+            $"PR1000-BE1o (flat ELSE WHILE x1100): fails closed at 1000 cap (aborted={flatElseWhileRes.Aborted}, reason={flatElseWhileRes.AbortReason})");
+
+        // ── PR1000-BE1p (Round 3 MF3): Finished ladder count must not leak into a later sibling BEGIN / BEGIN TRY block ──
+        static string BuildLadder(int branches)
+        {
+            var sb = new StringBuilder(branches * 24);
+            sb.Append("IF @x = 0 BREAK ");
+            for (var b = 1; b < branches; b++)
+                sb.Append($"ELSE IF @x = {b} BREAK ");
+            return sb.ToString();
+        }
+        var ladder600 = BuildLadder(600);
+        var ladder450 = BuildLadder(450);
+
+        var siblingBeginNoSep = Fmt(service, $"{ladder600} BEGIN {ladder450} END",
+            behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!siblingBeginNoSep.Aborted && siblingBeginNoSep.Report.Verified && siblingBeginNoSep.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1p (600 ladder + BEGIN 450 END, no sep): formats cleanly (aborted={siblingBeginNoSep.Aborted}, reason={siblingBeginNoSep.AbortReason})");
+
+        var siblingBeginWithSep = Fmt(service, $"{ladder600}; SELECT 1; BEGIN {ladder450} END",
+            behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!siblingBeginWithSep.Aborted && siblingBeginWithSep.Report.Verified && siblingBeginWithSep.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1p (600 ladder; SELECT 1; BEGIN 450 END): formats cleanly (aborted={siblingBeginWithSep.Aborted}, reason={siblingBeginWithSep.AbortReason})");
+
+        var siblingBeginTry = Fmt(service, $"{ladder600}; SELECT 1; BEGIN TRY {ladder450} END TRY BEGIN CATCH THROW; END CATCH",
+            behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!siblingBeginTry.Aborted && siblingBeginTry.Report.Verified && siblingBeginTry.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1p (600 ladder; SELECT 1; BEGIN TRY 450 END TRY BEGIN CATCH THROW; END CATCH): formats cleanly (aborted={siblingBeginTry.Aborted}, reason={siblingBeginTry.AbortReason})");
+
+        // ── PR1000-BE1q (Round 3 SF7): END/GET/MOVE CONVERSATION, SETUSER, and IS NULL ((SELECT n)) bodies do not stall IfPred ──
+        var endConvSiblings = new StringBuilder(6_000);
+        for (var i = 0; i < 130; i++)
+            endConvSiblings.Append("IF @t = N'm' END CONVERSATION @h;\n");
+        var endConvRes = Fmt(service, endConvSiblings.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(TsqlFormatter.CheckNestingDepth(endConvSiblings.ToString(), 1, default) is null
+            && !endConvRes.Aborted && endConvRes.Report.Verified && endConvRes.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1q (130 sibling IF ... END CONVERSATION): formats cleanly with 0 skipped spans (aborted={endConvRes.Aborted}, verified={endConvRes.Report.Verified}, skipped={endConvRes.Report.SkippedSpans.Count}, reason={endConvRes.AbortReason})");
+
+        foreach (var (label, endConvSql) in new[]
+        {
+            ("bare END CONVERSATION", "end conversation @h;"),
+            ("BEGIN ... END CONVERSATION WITH CLEANUP", "begin\nend conversation @h with cleanup;\nend"),
+            ("END CONVERSATION WITH ERROR", "end conversation @h with error = 500 description = 'err';")
+        })
+        {
+            var r = Fmt(service, endConvSql, behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+            check(!r.Aborted && r.Report.Verified && r.Report.SkippedSpans.Count == 0 && r.FormattedSql.Contains("END ", StringComparison.Ordinal),
+                $"PR1000-BE1q ({label}): formats and verifies with 0 skipped spans (aborted={r.Aborted}, skipped={r.Report.SkippedSpans.Count}, reason={r.AbortReason})");
+        }
+
+        var isNullDoubleParen = new StringBuilder(8_000);
+        isNullDoubleParen.Append("IF @x IS NULL ((SELECT 0)) ");
+        for (var i = 1; i < 200; i++)
+            isNullDoubleParen.Append($"ELSE IF @x IS NULL ((SELECT {i})) ");
+        var isNullDoubleParenRes = Fmt(service, isNullDoubleParen.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!isNullDoubleParenRes.Aborted && isNullDoubleParenRes.Report.Verified && isNullDoubleParenRes.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1q (200-branch ELSE IF @x IS NULL ((SELECT n))): formats cleanly (aborted={isNullDoubleParenRes.Aborted}, verified={isNullDoubleParenRes.Report.Verified}, skipped={isNullDoubleParenRes.Report.SkippedSpans.Count})");
+
+        var brokerAndSetuser = new StringBuilder(12_000);
+        for (var i = 0; i < 50; i++)
+            brokerAndSetuser.Append("IF @x = 1 GET CONVERSATION GROUP @g FROM q; IF @x = 2 MOVE CONVERSATION @h TO @g; IF @x = 3 SETUSER 'dbo';\n");
+        var brokerSetuserRes = Fmt(service, brokerAndSetuser.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(TsqlFormatter.CheckNestingDepth(brokerAndSetuser.ToString(), 1, default) is null
+            && !brokerSetuserRes.Aborted && brokerSetuserRes.Report.Verified && !brokerSetuserRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1000-BE1q (150 sibling GET/MOVE CONVERSATION and SETUSER): formats without parseError refusal (aborted={brokerSetuserRes.Aborted}, verified={brokerSetuserRes.Report.Verified}, parseErrors={brokerSetuserRes.Report.SkippedSpans.Count(s => s.Kind == "parseError")})");
+
+        // ── PR1000-BE1r (Round 3 SF8): FormatSqlArgs.RequestId validated as UUID ("D") in C# ──
+        var invalidReqIdThrew = false;
+        try
+        {
+            service.Format(new FormatSqlArgs("SELECT 1", Dialect: Providers.SqlServer, RequestId: "not-a-uuid"));
+        }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+        {
+            invalidReqIdThrew = true;
+        }
+        check(invalidReqIdThrew, "PR1000-BE1r: invalid RequestId throws RequestException(INVALID_PARAMS)");
+
+        var nonHyphenReqIdThrew = false;
+        try
+        {
+            service.Format(new FormatSqlArgs("SELECT 1", Dialect: Providers.SqlServer, RequestId: Guid.NewGuid().ToString("N")));
+        }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+        {
+            nonHyphenReqIdThrew = true;
+        }
+        check(nonHyphenReqIdThrew, "PR1000-BE1r: non-D-format RequestId throws RequestException(INVALID_PARAMS)");
+
+        var validReqIdRes = service.Format(new FormatSqlArgs("select 1", Dialect: Providers.SqlServer, RequestId: Guid.NewGuid().ToString("D")));
+        check(!validReqIdRes.Aborted && validReqIdRes.Report.Verified, "PR1000-BE1r: valid UUID D-format RequestId succeeds");
+
+        // ── PR1000-BE1s (Round 4 MF2): Orphan-ELSE debt releases between sibling statements while MF1 chains stay refused ──
+        var updateStats200 = new StringBuilder(16_000);
+        for (var i = 0; i < 200; i++)
+            updateStats200.Append("IF @a = 1 IF @b = 1 UPDATE STATISTICS dbo.t WITH FULLSCAN ELSE PRINT 1;\n");
+        var updateStatsTopSql = updateStats200.ToString();
+        var updateStatsProcSql = "CREATE PROCEDURE dbo.p AS\nBEGIN\n" + updateStatsTopSql + "END\n";
+
+        foreach (var policy in new[] { "abort", "skipStatement" })
+        {
+            var topRes = Fmt(service, updateStatsTopSql, behavior: new { parseFailurePolicy = policy, insertFinalNewline = false, verifyFormattingOutput = true });
+            check(!topRes.Aborted && topRes.Report.Verified && topRes.Report.SkippedSpans.Count == 0,
+                $"PR1000-BE1s (200x UPDATE STATISTICS WITH FULLSCAN top-level, {policy}): formats with 0 skipped spans (aborted={topRes.Aborted}, skipped={topRes.Report.SkippedSpans.Count}, reason={topRes.AbortReason})");
+
+            var procRes = Fmt(service, updateStatsProcSql, behavior: new { parseFailurePolicy = policy, insertFinalNewline = false, verifyFormattingOutput = true });
+            check(!procRes.Aborted && procRes.Report.Verified && procRes.Report.SkippedSpans.Count == 0,
+                $"PR1000-BE1s (200x UPDATE STATISTICS WITH FULLSCAN in proc, {policy}): formats with 0 skipped spans (aborted={procRes.Aborted}, skipped={procRes.Report.SkippedSpans.Count}, reason={procRes.AbortReason})");
+        }
+
+        var threeLevel100 = new StringBuilder(10_000);
+        for (var i = 0; i < 100; i++)
+            threeLevel100.Append("IF @a = 1 IF @b = 1 IF @c = 1 UPDATE STATISTICS dbo.t WITH FULLSCAN ELSE PRINT 1;\n");
+        var threeLevelTopRes = Fmt(service, threeLevel100.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!threeLevelTopRes.Aborted && threeLevelTopRes.Report.Verified && threeLevelTopRes.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1s (100x 3-level nested IF UPDATE STATISTICS WITH FULLSCAN): formats with 0 skipped spans (aborted={threeLevelTopRes.Aborted}, skipped={threeLevelTopRes.Report.SkippedSpans.Count}, reason={threeLevelTopRes.AbortReason})");
+
+        var mixedContinuations = new StringBuilder(30_000);
+        for (var i = 0; i < 40; i++)
+        {
+            mixedContinuations.Append("IF @a = 1 IF @b = 1 SELECT TOP (5) WITH TIES c FROM dbo.t ORDER BY c ELSE PRINT 1;\n");
+            mixedContinuations.Append("IF @a = 1 IF @b = 1 KILL 55 WITH STATUSONLY ELSE PRINT 1;\n");
+            mixedContinuations.Append("IF @a = 1 IF @b = 1 BULK INSERT dbo.t FROM 'x.csv' ELSE PRINT 1;\n");
+            mixedContinuations.Append("IF @a = 1 IF @b = 1 REVERT WITH COOKIE = @c ELSE PRINT 1;\n");
+            mixedContinuations.Append("IF @a = 1 IF @b = 1 SHUTDOWN WITH NOWAIT ELSE PRINT 1;\n");
+            mixedContinuations.Append("IF @a = 1 IF @b = 1 ALTER TABLE dbo.t ENABLE TRIGGER ALL ELSE PRINT 1;\n");
+        }
+        var mixedContRes = Fmt(service, mixedContinuations.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!mixedContRes.Aborted && mixedContRes.Report.Verified && mixedContRes.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1s (240x TOP WITH TIES / KILL WITH STATUSONLY / BULK INSERT / REVERT / SHUTDOWN / ALTER TABLE ENABLE TRIGGER siblings): formats with 0 skipped spans (aborted={mixedContRes.Aborted}, skipped={mixedContRes.Report.SkippedSpans.Count}, reason={mixedContRes.AbortReason})");
+
+        // Direct guard checks: orphan-ELSE debt releases cleanly across 200 siblings even on an uncovered mid-statement starter,
+        // while K=50x10 orphan-ELSE attack chains and 100x600 UPDATE STATISTICS chains remain refused at the 128 cap.
+        var uncoveredOrphanSiblings = new StringBuilder(12_000);
+        for (var i = 0; i < 200; i++)
+            uncoveredOrphanSiblings.Append("IF @a = 1 IF @b = 1 PRINT 1 PRINT 2 ELSE PRINT 3; SELECT 1;\n");
+        check(TsqlFormatter.CheckNestingDepth(uncoveredOrphanSiblings.ToString(), 1, default) is null,
+            "PR1000-BE1s (200x sibling statements with orphan-ELSE debt): guard releases debt between siblings");
+
+        var if50 = string.Concat(Enumerable.Repeat("IF 1=1 ", 50));
+        var orphanAttackK50 = new StringBuilder(10_000);
+        for (var i = 0; i < 10; i++)
+        {
+            orphanAttackK50.Append(if50);
+            orphanAttackK50.Append("SELECT 1 PRINT 2 ELSE ");
+        }
+        var orphanAttackK50Err = TsqlFormatter.CheckNestingDepth(orphanAttackK50.ToString(), 1, default);
+        check(orphanAttackK50Err is not null && orphanAttackK50Err.Contains("128", StringComparison.Ordinal),
+            $"PR1000-BE1s (K=50x10 orphan-ELSE attack chain): still refused at 128 cap (err={orphanAttackK50Err})");
+
+        var updateStatsAttack = new StringBuilder(460_000);
+        for (var i = 0; i < 600; i++)
+        {
+            updateStatsAttack.Append(if100);
+            updateStatsAttack.Append("UPDATE STATISTICS dbo.t WITH FULLSCAN ELSE ");
+        }
+        var updateStatsAttackRes = Fmt(service, updateStatsAttack.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(updateStatsAttackRes.Aborted && updateStatsAttackRes.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("128", StringComparison.Ordinal)),
+            $"PR1000-BE1s (UPDATE STATISTICS WITH FULLSCAN 100x600 attack): fails closed at 128 cap (aborted={updateStatsAttackRes.Aborted}, reason={updateStatsAttackRes.AbortReason})");
+
+        // Adversarial 2-uncovered-starter bypass check: `IF 1=1 x100 RECONFIGURE WITH OVERRIDE ELSE` followed by
+        // `IF 1=1 ALTER TABLE ... ON DELETE CASCADE ON UPDATE CASCADE ELSE` must NOT allow mid-statement `DELETE`/`UPDATE`
+        // to wipe orphan-ELSE debt! Verify refusal at 128 cap for both N=3 and N=450 without sidecar crash.
+        foreach (var reps in new[] { 3, 450 })
+        {
+            var twoStarterBypass = new StringBuilder(reps * 900);
+            for (var i = 0; i < reps; i++)
+            {
+                twoStarterBypass.Append(if100);
+                twoStarterBypass.Append("RECONFIGURE WITH OVERRIDE ELSE ");
+                twoStarterBypass.Append("IF 1=1 ALTER TABLE dbo.t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES dbo.u(a) ON DELETE CASCADE ON UPDATE CASCADE ELSE ");
+            }
+            twoStarterBypass.Append("PRINT 1;");
+            var bypassRes = Fmt(service, twoStarterBypass.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+            check(bypassRes.Aborted && bypassRes.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("128", StringComparison.Ordinal)),
+                $"PR1000-BE1s (2-uncovered-starter orphan-ELSE wipe bypass N={reps}): fails closed at 128 cap (aborted={bypassRes.Aborted}, reason={bypassRes.AbortReason})");
+        }
+
+        // ── PR1000-BE1s (Round 5 SF3): 200-copy protocol siblings that genuinely build and release orphan-ELSE debt (plus FOR UPDATE control) ──
+        foreach (var (debtLabel, debtStmt) in new[]
+        {
+            ("RECONFIGURE WITH OVERRIDE", "IF @a = 1 IF @b = 1 RECONFIGURE WITH OVERRIDE ELSE PRINT 1;\n"),
+            ("ALTER TABLE ON DELETE CASCADE", "IF @a = 1 IF @b = 1 ALTER TABLE dbo.t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES dbo.u(a) ON DELETE CASCADE ELSE PRINT 1;\n"),
+            ("ALTER TABLE ON UPDATE CASCADE", "IF @a = 1 IF @b = 1 ALTER TABLE dbo.t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES dbo.u(a) ON UPDATE CASCADE ELSE PRINT 1;\n"),
+            ("DECLARE CURSOR FOR UPDATE OF (control)", "IF @a = 1 IF @b = 1 DECLARE c CURSOR FOR SELECT a FROM dbo.t FOR UPDATE OF a ELSE PRINT 1;\n")
+        })
+        {
+            var sbDebt = new StringBuilder(200 * debtStmt.Length);
+            for (var i = 0; i < 200; i++)
+                sbDebt.Append(debtStmt);
+            var debtTopSql = sbDebt.ToString();
+            var debtProcSql = "CREATE PROCEDURE dbo.p_debt AS\nBEGIN\n" + debtTopSql + "END\n";
+
+            foreach (var policy in new[] { "abort", "skipStatement" })
+            {
+                var topRes = Fmt(service, debtTopSql, behavior: new { parseFailurePolicy = policy, insertFinalNewline = false, verifyFormattingOutput = true });
+                check(!topRes.Aborted && topRes.Report.Verified && topRes.Report.SkippedSpans.Count == 0,
+                    $"PR1000-BE1s (200x {debtLabel} top-level, {policy}): formats with 0 skipped spans (aborted={topRes.Aborted}, skipped={topRes.Report.SkippedSpans.Count}, reason={topRes.AbortReason})");
+
+                var procRes = Fmt(service, debtProcSql, behavior: new { parseFailurePolicy = policy, insertFinalNewline = false, verifyFormattingOutput = true });
+                check(!procRes.Aborted && procRes.Report.Verified && procRes.Report.SkippedSpans.Count == 0,
+                    $"PR1000-BE1s (200x {debtLabel} in proc, {policy}): formats with 0 skipped spans (aborted={procRes.Aborted}, skipped={procRes.Report.SkippedSpans.Count}, reason={procRes.AbortReason})");
+            }
+        }
+
+        // ── PR1000-BE1t (Round 5 MF1): Valid ELSE IF ladders with BEGIN-less IF...ELSE / WHILE without semicolons format past 128 branches ──
+        foreach (var branchCount in new[] { 200, 400 })
+        {
+            var sbLadder = new StringBuilder(branchCount * 56);
+            sbLadder.Append("IF @x = 0 PRINT 0\n");
+            for (var k = 1; k <= branchCount; k++)
+                sbLadder.Append($"ELSE IF @x = {k} IF @y = 1 PRINT 2 ELSE PRINT {k}\n");
+            var ladderSql = sbLadder.ToString();
+
+            foreach (var policy in new[] { "abort", "skipStatement" })
+            {
+                var res = Fmt(service, ladderSql, behavior: new { parseFailurePolicy = policy, insertFinalNewline = false, verifyFormattingOutput = true });
+                check(!res.Aborted && res.Report.Verified && res.Report.SkippedSpans.Count == 0,
+                    $"PR1000-BE1t ({branchCount}-branch BEGIN-less IF..ELSE ladder top-level, {policy}): formats with 0 skipped spans (aborted={res.Aborted}, skipped={res.Report.SkippedSpans.Count}, reason={res.AbortReason})");
+            }
+        }
+
+        foreach (var branchCount in new[] { 135, 200 })
+        {
+            var sbDispatch = new StringBuilder(branchCount * 72 + 128);
+            sbDispatch.Append("CREATE PROCEDURE dbo.dispatch @op INT, @debug BIT AS\nBEGIN\n    IF @op = 0 EXEC dbo.op0\n");
+            for (var k = 1; k <= branchCount; k++)
+                sbDispatch.Append($"    ELSE IF @op = {k} IF @debug = 1 PRINT 'op{k}' ELSE EXEC dbo.op{k}\n");
+            sbDispatch.Append("END\n");
+            var dispatchSql = sbDispatch.ToString();
+
+            foreach (var policy in new[] { "abort", "skipStatement" })
+            {
+                var res = Fmt(service, dispatchSql, behavior: new { parseFailurePolicy = policy, insertFinalNewline = false, verifyFormattingOutput = true });
+                check(!res.Aborted && res.Report.Verified && res.Report.SkippedSpans.Count == 0,
+                    $"PR1000-BE1t ({branchCount}-branch dispatch proc, {policy}): formats with 0 skipped spans (aborted={res.Aborted}, skipped={res.Report.SkippedSpans.Count}, reason={res.AbortReason})");
+            }
+        }
+
+        var whileIfElseLadder = new StringBuilder(100 * 64);
+        whileIfElseLadder.Append("IF @x = 0 PRINT 0\n");
+        for (var k = 1; k <= 100; k++)
+            whileIfElseLadder.Append($"ELSE IF @x = {k} WHILE @y = 1 IF @z = 1 BREAK ELSE PRINT 1\n");
+        var whileIfElseRes = Fmt(service, whileIfElseLadder.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!whileIfElseRes.Aborted && whileIfElseRes.Report.Verified && whileIfElseRes.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1t (100-branch WHILE/IF/ELSE ladder): formats with 0 skipped spans (aborted={whileIfElseRes.Aborted}, skipped={whileIfElseRes.Report.SkippedSpans.Count}, reason={whileIfElseRes.AbortReason})");
+
+        var reconfigLadder = new StringBuilder(200 * 48);
+        reconfigLadder.Append("IF @x = 0 RECONFIGURE WITH OVERRIDE\n");
+        for (var k = 1; k <= 200; k++)
+            reconfigLadder.Append($"ELSE IF @x = {k} RECONFIGURE WITH OVERRIDE\n");
+        var reconfigLadderRes = Fmt(service, reconfigLadder.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!reconfigLadderRes.Aborted && reconfigLadderRes.Report.Verified && reconfigLadderRes.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1t (200-branch RECONFIGURE WITH OVERRIDE ladder): formats with 0 skipped spans (aborted={reconfigLadderRes.Aborted}, skipped={reconfigLadderRes.Report.SkippedSpans.Count}, reason={reconfigLadderRes.AbortReason})");
+
+        var printElseElseAttack = new StringBuilder(600 * 740);
+        for (var i = 0; i < 600; i++)
+        {
+            printElseElseAttack.Append(if100);
+            printElseElseAttack.Append("PRINT 1 ELSE PRINT 2 ELSE ");
+        }
+        var printElseElseRes = Fmt(service, printElseElseAttack.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(printElseElseRes.Aborted && printElseElseRes.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("128", StringComparison.Ordinal)),
+            $"PR1000-BE1t (IFx100 PRINT 1 ELSE PRINT 2 ELSE x600 attack): fails closed at 128 cap (aborted={printElseElseRes.Aborted}, reason={printElseElseRes.AbortReason})");
+
+        // ── PR1000-BE1o (Round 5 SF1): SELECT * / TOP 1 * / DISTINCT * before ELSE cannot bypass 128 cap or crash sidecar ──
+        var if127 = string.Concat(Enumerable.Repeat("IF 1=1 ", 127));
+        foreach (var (starLabel, prefix, body, reps) in new[]
+        {
+            ("SELECT * K127xN400", if127, "SELECT * ELSE ", 400),
+            ("SELECT TOP 1 * K127xN400", if127, "SELECT TOP 1 * ELSE ", 400),
+            ("SELECT DISTINCT * K127xN400", if127, "SELECT DISTINCT * ELSE ", 400),
+            ("SELECT * K100xN600", if100, "SELECT * ELSE ", 600)
+        })
+        {
+            var sbStar = new StringBuilder(reps * (prefix.Length + body.Length) + 16);
+            for (var i = 0; i < reps; i++)
+            {
+                sbStar.Append(prefix);
+                sbStar.Append(body);
+            }
+            sbStar.Append("PRINT 1");
+            var swStar = Stopwatch.StartNew();
+            var starRes = Fmt(service, sbStar.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+            swStar.Stop();
+            check(starRes.Aborted
+                && starRes.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("128", StringComparison.Ordinal))
+                && swStar.Elapsed < TimeSpan.FromSeconds(3),
+                $"PR1000-BE1o ({starLabel}): refused fast at 128 cap ({swStar.ElapsedMilliseconds}ms, aborted={starRes.Aborted}, reason={starRes.AbortReason})");
+
+            var followUp = Fmt(service, "select 1", behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+            check(!followUp.Aborted && followUp.Report.Verified && followUp.Report.SkippedSpans.Count == 0 && followUp.FormattedSql == "SELECT 1;",
+                $"PR1000-BE1o ({starLabel} follow-up): subsequent select 1 succeeds cleanly (aborted={followUp.Aborted}, out={followUp.FormattedSql})");
+        }
+
+        var nestedSelectStarBegin = string.Concat(Enumerable.Repeat("SELECT * BEGIN ", 200)) + string.Concat(Enumerable.Repeat("END ", 200));
+        var nestedSelectStarBeginRes = Fmt(service, nestedSelectStarBegin, behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(nestedSelectStarBeginRes.Aborted && nestedSelectStarBeginRes.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("128", StringComparison.Ordinal)),
+            $"PR1000-BE1o (nested SELECT * BEGIN x200): refused at 128 cap (aborted={nestedSelectStarBeginRes.Aborted}, reason={nestedSelectStarBeginRes.AbortReason})");
+
+        var siblingBeginSelectStarEnd = string.Concat(Enumerable.Repeat("BEGIN SELECT * END\n", 200));
+        var siblingBeginStarRes = Fmt(service, siblingBeginSelectStarEnd, behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!siblingBeginStarRes.Aborted && siblingBeginStarRes.Report.Verified && siblingBeginStarRes.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1o (200 sibling BEGIN SELECT * END): formats cleanly with 0 skipped spans (aborted={siblingBeginStarRes.Aborted}, skipped={siblingBeginStarRes.Report.SkippedSpans.Count}, reason={siblingBeginStarRes.AbortReason})");
     }
 
     private static void Pr1001ReviewRegressionChecks(SqlFormatService service, Action<bool, string> check)
