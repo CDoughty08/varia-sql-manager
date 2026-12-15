@@ -1,5 +1,5 @@
 import { expect } from './smoke.mjs'
-import { groupedSample, hintSamples, importSample, namedSample, scopeSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { googleStarSample, groupedSample, hintSamples, importSample, namedSample, scopeSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
@@ -664,6 +664,22 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await settings(page, { 'setMapping.byName': false })
   await expect(labels(page)).toHaveCount(0)
   await settings(page, { enabled: false, 'setMapping.mode': null, 'setMapping.positions': null, 'setMapping.byName': null })
+  await pasteScript(page, mod, application, googleStarSample)
+  await page.keyboard.press('Escape')
+  const lookups = (await languageCalls('language.lookup')).length
+  await settings(page, { enabled: true, defaultMode: 'off', 'starCount.mode': 'always', 'starPreview.mode': 'always' })
+  await expect(labels(page)).toHaveText('[4 columns]')
+  await expect(queryHintActions(page)).toHaveText('Preview columns')
+  await captureEditor(page, 'bigquery-star-count')
+  await queryHintActions(page).click()
+  await expect(quickInputRows(page)).toHaveCount(4)
+  await expect(option(page, 'tags')).toContainText('ARRAY<STRING>')
+  await page.screenshot({ path: imagePath('bigquery-star-preview') })
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(googleStarSample)
+  expect(await languageCalls('language.lookup')).toHaveLength(lookups)
+  await settings(page, { enabled: false, defaultMode: 'statement', 'starCount.mode': null, 'starPreview.mode': null })
   await pasteScript(page, mod, application, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)

@@ -48,7 +48,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         // SET can change the job's default dataset for the entire script, including preceding statements.
         // Only explicit, unconditional temporary DDL belongs in the lexical environment.
         if (script.Statements.Any(s => s is not (GoogleSqlEmptyStatement or GoogleSqlDeclareStatement or
-            GoogleSqlQueryStatement or GoogleSqlInsertStatement) && !((Follow || Projects) && s is GoogleSqlCreateStatement or GoogleSqlUtilityStatement)))
+            GoogleSqlQueryStatement or GoogleSqlInsertStatement) && !((Follow || Projects || stars) && s is GoogleSqlCreateStatement or GoogleSqlUtilityStatement)))
         {
             facts.Incomplete("unsupported");
             return;
@@ -79,11 +79,11 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     (focus.End <= statement.Span.Start || focus.Start >= statement.Span.End):
                     declarations = false;
                     break;
-                case GoogleSqlQueryStatement local when stars && LocalSources(local.Query, out var body, out var inputs):
+                case GoogleSqlQueryStatement statementWithStars when stars && StarSources(statementWithStars.Query, out var body, out var inputs):
                     declarations = false;
                     if (Follow || Projects)
-                        MapSelect(local.Query, Span(local), starInputs: inputs);
-                    else Project(body, Span(local), null, null, null, out _, inputs);
+                        MapSelect(statementWithStars.Query, Span(statementWithStars), starInputs: inputs);
+                    else Project(body, Span(statementWithStars), null, null, null, out _, inputs);
                     break;
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
                     declarations = false;
@@ -237,8 +237,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         if (definition is not null) definition.Scope = scope;
         List<Relation> sources = [];
         var source = select.FromClause?.Source as GoogleSqlTableReference;
-        if (Follow || ctes.Count > 0 || temporary.Count > 0 ||
-            (inputs is null || Projects) && select.FromClause?.Source is GoogleSqlSubqueryTableExpression)
+        if (Follow || ctes.Count > 0 ||
+            (inputs is null || Projects) && (temporary.Count > 0 || select.FromClause?.Source is GoogleSqlSubqueryTableExpression))
         {
             if (!ReadSources(select.FromClause?.Source, scope, sources)) return false;
             source = sources is [var single] ? single.Table : null;
@@ -246,16 +246,14 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         // Literals and explicit casts do not need a named table. Unresolved columns in a
         // derived or local FROM must never fall back to an equally named script variable.
         var infer = (types || nullability) && select.GroupByClause is null;
-        // Reserve the local wildcard sources before the contiguous output list. Their displayed
-        // aliases need not match the relation names used for explicit column lineage.
-        if (inputs is not null)
-            foreach (var input in inputs)
-            {
-                token.ThrowIfCancellationRequested();
-                input.Id = next++;
-                if (!facts.Add(new QueryHintItem(input.Id, "source", input.Span, Scope: scope,
-                    Name: input.Name is null ? null : new(input.Name, "syntax"), Local: true))) return false;
-            }
+        // Reserve only the linked wildcard inputs before the contiguous output list. Their exposed
+        // aliases and canonical paths are independent of the syntax relations used by lineage.
+        Dictionary<GoogleSqlSelectItem, List<StarInput>>? starLinks = null;
+        if (inputs is not null && select.Items.Count <= QueryHintBuilder.MaxItems)
+        {
+            starLinks = new(ReferenceEqualityComparer.Instance);
+            if (!PrepareStars(select, scope, inputs, starLinks)) return false;
+        }
         List<int>? outputs = ordinals ? [] : null;
         int? ordinal = 1;
         start = next;
@@ -277,7 +275,10 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             }
             if (Star(item))
             {
-                if (!AddStar(item, scope, slot, inputs)) return false;
+                var linked = starLinks?.GetValueOrDefault(item);
+                if (!facts.Add(new QueryHintItem(next++, "star", slot, Scope: scope,
+                    Source: linked is [var one] ? one.Id : null,
+                    Sources: linked is { Count: > 1 } ? [.. linked.Select(input => input.Id)] : null))) return false;
                 ordinal = null;
                 continue;
             }

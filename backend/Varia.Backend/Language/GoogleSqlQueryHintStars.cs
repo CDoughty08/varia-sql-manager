@@ -4,26 +4,29 @@ namespace Varia.Backend.Language;
 
 internal sealed partial class GoogleSqlQueryHints
 {
-    private sealed class StarInput(QueryHintSpan span, string? name, HashSet<string> columns)
+    private readonly HashSet<QueryHintProjection> projected = new(ReferenceEqualityComparer.Instance);
+
+    private sealed class StarInput(QueryHintSpan span, string? name, HashSet<string> columns, QueryHintProjection? projection = null)
     {
         internal readonly QueryHintSpan Span = span;
         internal readonly string? Name = name;
         internal readonly HashSet<string> Columns = columns;
-        internal int Id;
+        internal readonly QueryHintProjection? Projection = projection;
+        internal int Id = -1;
     }
 
-    // The persistent BigQuery index cannot yet certify a complete projection. A query-local
-    // SELECT with distinct, explicit output names can. Never fall back to the catalog for a CTE.
-    private bool LocalSources(GoogleSqlQueryExpression query, out GoogleSqlSelectExpression select, out List<StarInput> inputs)
+    // Resolve local declarations first. A catalog hit cannot disambiguate a local name or
+    // an implicit UNNEST rooted at an earlier range variable.
+    private bool StarSources(GoogleSqlQueryExpression query, out GoogleSqlSelectExpression select, out List<StarInput> inputs)
     {
         select = null!;
         inputs = [];
         var ctes = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (query is GoogleSqlWithQueryExpression withQuery)
         {
             if (withQuery.WithClause.RecursiveKeyword is not null ||
                 withQuery.WithClause.Ctes.Count > QueryHintBuilder.MaxStarSources) return false;
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var cte in withQuery.WithClause.Ctes)
             {
                 token.ThrowIfCancellationRequested();
@@ -61,6 +64,17 @@ internal sealed partial class GoogleSqlQueryHints
                     if (exposed is null || !aliases.Add(exposed)) return false;
                     list.Add(new(Span(table.Name), exposed, columns));
                     return true;
+                case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } persistent:
+                    if (Single(persistent.Name) is { } possibleCte && names.Contains(possibleCte) ||
+                        TablePath(persistent.Name) is not { } path ||
+                        (path.Length == 1 ? names : aliases).Contains(path[0])) return false;
+                    // Neither a script-local table nor a DROP tombstone proves a persistent schema.
+                    if (TempPath(path) && (path.Length == 2 || temporary.ContainsKey(Key(path[^1])))) return false;
+                    var range = persistent.Alias is null ? path[^1] : Identifier(persistent.Alias.Alias);
+                    if (range is null || !aliases.Add(range) ||
+                        catalog.Wildcard(persistent, request.Families.Contains("starPreview")) is not { } shape) return false;
+                    list.Add(new(Span(persistent.Name), range, shape.Names, shape.Projection));
+                    return true;
                 case GoogleSqlSubqueryTableExpression derived when Shape(derived.Query) is { } fields:
                     var alias = derived.Alias is null ? null : Identifier(derived.Alias.Alias);
                     if (alias is null ? derived.Alias is not null || !ReferenceEquals(source, from.Source) : !aliases.Add(alias)) return false;
@@ -89,21 +103,35 @@ internal sealed partial class GoogleSqlQueryHints
         return names;
     }
 
-    private bool AddStar(GoogleSqlSelectItem item, int scope, QueryHintSpan slot, List<StarInput>? inputs)
+    private bool PrepareStars(GoogleSqlSelectExpression select, int scope, List<StarInput> inputs,
+        Dictionary<GoogleSqlSelectItem, List<StarInput>> links)
     {
-        int[]? ids = null;
-        if (item is GoogleSqlStarSelectItem star && inputs is not null)
+        foreach (var item in select.Items)
         {
+            token.ThrowIfCancellationRequested();
+            if (item is not GoogleSqlStarSelectItem star) continue;
+            var linked = inputs;
             if (star.Qualifier is { } path)
             {
                 // Do not mistake a struct field for an alias.
-                inputs = Single(path) is { } name && inputs.All(input => !input.Columns.Contains(name)) &&
-                    inputs.FirstOrDefault(input => input.Name == name) is { } one ? [one] : null;
+                if (Single(path) is not { } name || inputs.Any(input => input.Columns.Contains(name)) ||
+                    inputs.FirstOrDefault(input => input.Name == name) is not { } one) continue;
+                linked = [one];
             }
-            if (inputs is not null && ValidModifiers(star, inputs)) ids = [.. inputs.Select(input => input.Id)];
+            if (!ValidModifiers(star, linked)) continue;
+            foreach (var input in linked)
+            {
+                if (input.Id >= 0) continue;
+                var projection = input.Projection;
+                if (projection is not null && projected.Add(projection) && !facts.Project(projection)) return false;
+                input.Id = next++;
+                if (!facts.Add(new QueryHintItem(input.Id, "source", input.Span, Scope: scope,
+                    Name: input.Name is null ? null : new(input.Name, "syntax"), Path: projection?.Path,
+                    Local: projection is null ? true : null))) return false;
+            }
+            links.Add(star, linked);
         }
-        return facts.Add(new QueryHintItem(next++, "star", slot, Scope: scope,
-            Source: ids is [var single] ? single : null, Sources: ids is { Length: > 1 } ? ids : null));
+        return true;
     }
 
     private bool ValidModifiers(GoogleSqlStarSelectItem star, List<StarInput> inputs)

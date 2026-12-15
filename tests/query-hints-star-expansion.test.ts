@@ -119,6 +119,93 @@ describe('query hint wildcard contract', () => {
     }
   })
 
+  function bigTable(star = '*', table = 'db.T') {
+    const text = 'SELECT ' + star + ' FROM ' + table
+    const path = ['sample-project', 'db', 'T']
+    const columns = ['id', 'cost', 'Order']
+    const types = ['INT64', 'NUMERIC', null]
+    const site: QueryHintsResult = {
+      version: 1, provider: 'bigquery', attachSequence: 0, isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+      items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+        { kind: 'source', id: 1, scope: 0, span: { start: text.length - table.length, end: text.length },
+          name: { value: 'T', evidence: 'syntax' }, path },
+        { kind: 'star', id: 2, scope: 0, span: { start: 7, end: 7 + star.length }, source: 1 }
+      ], projections: [{ path, columns, types }]
+    }
+    const context = { providerId: 'bigquery' as const, connectionId }
+    return { text, site, path, columns, input: { ...request, context, text } }
+  }
+
+  it('requires connected BigQuery projections with distinct top-level names and no pseudo-columns', () => {
+    const { site, input, path } = bigTable()
+    expect(accepts(site, input)).toBe(true)
+    expect(accepts({ ...site, attachSequence: undefined }, input)).toBe(false)
+    expect(accepts(site, { ...input, context: { providerId: 'bigquery' } })).toBe(false)
+    for (const columns of [['id', 'ID'], ['_PARTITIONTIME'], ['_TABLE_SUFFIX'], ['_CHANGE_TIMESTAMP'], ['a.b']])
+      expect(accepts({ ...site, projections: [{ path, columns }] }, input)).toBe(false)
+    for (const reserved of ['INFORMATION_SCHEMA', '_SESSION']) {
+      const copy = structuredClone(site)
+      copy.projections![0].path[1] = reserved
+      const source = copy.items.find(item => item.kind === 'source')
+      if (source?.kind === 'source' && source.path) source.path[1] = reserved
+      expect(accepts(copy, input)).toBe(false)
+    }
+  })
+
+  it.each(['*', '* EXCEPT (cost)', '* REPLACE (4 AS cost)'])('uses the existing BigQuery edit for a hot %s without another lookup', async star => {
+    const { text, site, columns } = bigTable(star)
+    const fx = setup(columns, text, true)
+    fx.conn.server = 'sample-project'
+    const [entry] = await fx.hints(site)
+    expect(entry.columns.map(column => column.name)).toEqual(star.includes('EXCEPT') ? ['id', 'Order'] : columns)
+    expect(entry.columns.map(column => column.type)).toEqual(star === '*' ? ['INT64', 'NUMERIC', undefined] :
+      entry.columns.map(() => undefined))
+    expect(fx.lookup).not.toHaveBeenCalled()
+    expect(fx.edit).not.toHaveBeenCalled()
+    await entry.invoke!()
+    expect(fx.lookup).not.toHaveBeenCalled()
+    expect(fx.edit).toHaveBeenCalledOnce()
+    const quick = setup(columns, text, true)
+    quick.conn.server = 'sample-project'
+    await (await quick.quick())()
+    expect(quick.state.text).toBe(fx.state.text)
+    quick.fixes.dispose()
+    fx.fixes.dispose()
+  })
+
+  it('requires the active BigQuery project, dataset and exact table spelling before granting expansion', async () => {
+    for (const table of ['db.T', 'DB.T', 'other.T', 'db.t', 'T']) {
+      const { text, site, columns } = bigTable('*', table)
+      const fx = setup(columns, text, true)
+      expect(await fx.hints(site)).toEqual([])
+      fx.conn.server = 'sample-project'
+      const available = await fx.hints(site)
+      expect(available).toHaveLength(table === 'db.T' || table === 'T' ? 1 : 0)
+      if (table === 'T') {
+        fx.tab.database = 'other'
+        await available[0].invoke!()
+        expect(fx.edit).not.toHaveBeenCalled()
+        expect(await fx.hints(site)).toEqual([])
+      }
+      expect(fx.lookup).not.toHaveBeenCalled()
+      fx.fixes.dispose()
+    }
+  })
+
+  it('honors a fully qualified BigQuery table path and cancels the edit after the index changes', async () => {
+    const { text, site, columns } = bigTable('*', '`sample-project.db.T`')
+    const fx = setup(columns, text, true)
+    const [entry] = await fx.hints(site)
+    expect(entry.columns.map(col => col.name)).toEqual(columns)
+    fx.state.staleMark++
+    fx.changed()
+    await entry.invoke!()
+    expect(fx.edit).not.toHaveBeenCalled()
+    expect(fx.lookup).not.toHaveBeenCalled()
+    fx.fixes.dispose()
+  })
+
   it('counts 62 stars with 64 sources and 32 other edges against the same 4000-reference budget', () => {
     const text = 'SELECT ' + '*, '.repeat(62) + 'x FROM t'
     const ids = Array.from({ length: 64 }, (_, i) => i + 1)

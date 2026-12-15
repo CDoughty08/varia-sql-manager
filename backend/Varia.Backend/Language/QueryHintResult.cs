@@ -108,7 +108,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         if (item.Kind != "star" && (item.Source is not null || item.Sources is not null) ||
             item.Sources is { } ids && (item.Source is not null || ids.Length is < 2 or > MaxStarSources || ids.Distinct().Count() != ids.Length) ||
             item.Kind != "source" && (item.Path is not null || item.Local is not null) || item.Local is false ||
-            item.Path is { } path && (item.Local is not null || path.Length != 3 || sequence is null || request.Context.ProviderId != Providers.SqlServer) ||
+            item.Path is { } path && (item.Local is not null || !ProjectionPath(path)) ||
             item.Kind is not ("output" or "target") && item.Ordinal is not null ||
             item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();
         var bytes = item.Name?.Value is { } name ? LabelBytes(name) : 0;
@@ -159,16 +159,23 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         return true;
     }
 
+    private bool ProjectionPath(string[] path) => sequence is not null && request.WantsStars && path.Length == 3 &&
+        (request.Context.ProviderId == Providers.SqlServer || request.Context.ProviderId == Providers.BigQuery &&
+            BqNames.IsProject(path[0]) && BqNames.IsDataset(path[1]) && BqNames.IsTable(path[2]) &&
+            !path[1].Equals("_SESSION", StringComparison.OrdinalIgnoreCase) &&
+            !path[1].Equals("INFORMATION_SCHEMA", StringComparison.OrdinalIgnoreCase));
+
     // One complete visible list per exact path. Nested calls never duplicate or split a projection.
     internal bool Project(QueryHintProjection projection)
     {
         var (path, columns, types) = projection;
-        if (sequence is null || request.Context.ProviderId != Providers.SqlServer || !request.WantsStars || path.Length != 3 ||
-            columns.Length == 0 || types is not null && (types.Length != columns.Length || !request.Families.Contains("starPreview")))
+        if (!ProjectionPath(path) || columns.Length == 0 || types is not null && (types.Length != columns.Length || !request.Families.Contains("starPreview")))
             throw Invalid();
         var key = (path[0], path[1], path[2]);
         if (exhausted || columns.Length > MaxItems - projectedColumns) { exhausted = true; return false; }
-        if (projections.ContainsKey(key) || columns.Distinct(StringComparer.Ordinal).Count() != columns.Length) throw Invalid();
+        var bigQuery = request.Context.ProviderId == Providers.BigQuery;
+        if (projections.ContainsKey(key) || bigQuery && !columns.All(GoogleSqlHintCatalog.VisibleColumn) ||
+            columns.Distinct(bigQuery ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).Count() != columns.Length) throw Invalid();
         projectedColumns += columns.Length;
         var bytes = path.Sum(LabelBytes) + columns.Sum(LabelBytes);
         if (types is not null)

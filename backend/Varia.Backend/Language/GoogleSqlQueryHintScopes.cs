@@ -158,6 +158,14 @@ internal sealed partial class GoogleSqlQueryHints
         if (temporary.GetValueOrDefault(key) is { } existing && (create.Modifiers.Count == 1 || existing.Name != path[^1]))
             return Reject("ambiguous");
         var temp = new Definition("temp", path[^1], new(id.Start, id.End));
+        if (!Follow && !Projects)
+        {
+            // Wildcards only need the shadow and its lifetime. Do not publish the declaration's outputs.
+            if (temporary.Count >= QueryHintBuilder.MaxItems && !temporary.ContainsKey(key)) return Reject("budget");
+            temp.Unknown = true;
+            temporary[key] = temp;
+            return true;
+        }
         if (create.AsQuery is { } body)
         {
             if (!MapSelect(body.Query, Span(create), definition: temp)) return false;
