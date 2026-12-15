@@ -209,6 +209,8 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
     // Do not interpret escapes as literal names, permit control characters or fold unrelated Unicode names.
     internal static string? Identifier(GoogleSqlToken token)
     {
+        // The parser also represents a niladic CURRENT_* call as an identifier expression.
+        if (token.Role == GoogleSqlTokenRole.FunctionName) return null;
         var name = token.Kind switch
         {
             GoogleSqlTokenKind.Word => token.Text,
