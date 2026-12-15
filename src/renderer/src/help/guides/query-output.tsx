@@ -23,7 +23,7 @@ export default function QueryOutputGuide({ documentId }: GuideProps) {
       <p>Try <CommandRef id="window.results" context="queryEditor" /> for rows or <CommandRef id="window.messages" context="queryEditor" /> for errors and completion details. If the requested view has no content, the current view or an empty hint appears instead.</p>
       <p>Only available views have tabs. An ordinary run starts on Messages and switches to Results as rows arrive. Your choice of view takes priority for the rest of that run.</p>
       <p>For a single SQL Server target, use <CommandRef id="query.estimatePlan" context="queryEditor" /> to compile a plan without running the query. Or choose <CommandRef id="query.includeActualPlan" context="queryEditor" /> or <CommandRef id="query.includeLivePlan" context="queryEditor" /> before executing it.</p>
-      <p><CommandRef id="window.plan" context="queryEditor" /> becomes available for an estimate, a captured or live plan, or a plan returned by the query. BigQuery cost estimates appear beside Execute instead.</p>
+      <p><CommandRef id="window.plan" context="queryEditor" /> becomes available for a SQL Server estimate, a captured or live plan, a plan returned by the query, or any completed BigQuery query (which renders its Stage DAG, Slot Timeline, and stage steps on demand). BigQuery cost estimates appear beside Execute.</p>
       <p>For client timings, turn on <CommandRef id="query.includeClientStatistics" context="queryEditor" /> before running a single SQL Server query. <CommandRef id="window.statistics" context="queryEditor" /> becomes available after the first sample finishes, even if some metrics are unavailable. Turning collection off keeps earlier samples. Reset clears them.</p>
     </>,
     release: <>

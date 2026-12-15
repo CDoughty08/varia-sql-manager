@@ -14,7 +14,7 @@ import type { ColorKey } from '../../../shared/theme/registry'
 import type { Disposable } from '../core/types'
 import { observeIntersection, observeResize } from '../core/windows'
 import { uiFontFamily } from '../fonts'
-import { chartLabel, formatAgo, formatChartValue, formatClock, formatSpanShort, niceCeiling, type SeriesSummary } from './chart-format'
+import { chartLabel, formatAgo, formatChartValue, formatClock, formatElapsed, formatSpanShort, niceCeiling, type SeriesSummary } from './chart-format'
 import type { LiveHandle, LiveSnapshot, PageVisibility } from './LiveService'
 import { ringGap, type RingReader } from './ring'
 
@@ -91,6 +91,9 @@ export interface ChartViewOptions {
    *  and "ago"; otherwise (paused, stale, failing, lost) they read as clock times. LiveChart follows the probe's state in
    *  the view's snapshot (`bindChart`); true by default. */
   readonly current?: boolean
+  /** When true, time axis labels, crosshair, and ARIA summary render elapsed durations from window start (e.g. `0s … 42s`)
+   *  instead of wall-clock `HH:MM:SS` timestamps. Used by BigQuery's Slot Timeline. */
+  readonly elapsed?: boolean
   readonly variant?: 'chart' | 'sparkline' | 'bars'
   readonly bars?: ChartBarsConfig
   readonly labels?: ChartLabels
@@ -118,7 +121,7 @@ const areaAlpha = 0.14
 
 /** The window over the ring as it is now: its times, its samples, and whether its times read as "ago" from the newest
  *  sample (a live window whose newest sample is current) or as clock times. Independent of the canvas's size. */
-interface Span { readonly start: number; readonly span: number; readonly first: number; readonly count: number; readonly relative: boolean }
+interface Span { readonly start: number; readonly span: number; readonly first: number; readonly count: number; readonly relative: boolean; readonly elapsed: boolean }
 /** A span and the plot area for the canvas's size. */
 interface Layout extends Span { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number; readonly min: number; readonly max: number }
 interface Crosshair { readonly time: number; readonly from: 'pointer' | 'key' | 'link' }
@@ -240,6 +243,7 @@ export class ChartView implements Disposable {
   private window: ChartWindow
   private colors: ChartColors
   private current: boolean
+  private elapsed: boolean
   private bars?: ChartBarsConfig
   /** The system colors of the last draw under forced colors. */
   private palette?: SystemColors
@@ -276,6 +280,7 @@ export class ChartView implements Disposable {
     this.window = o.window
     this.colors = o.colors
     this.current = o.current ?? true
+    this.elapsed = o.elapsed ?? false
     this.bars = o.bars
     const document = o.root.ownerDocument
     // The tooltip repeats what the crosshair's announcement says, so screen readers hear it once.
@@ -564,7 +569,7 @@ export class ChartView implements Disposable {
     const end = this.window.end === 'live' ? ring?.lastTime ?? this.env.now() : this.window.end
     const start = end - span
     const { first, count } = ring ? ring.range(start, end) : { first: 0, count: 0 }
-    return { start, span, first, count, relative: this.window.end === 'live' && this.current }
+    return { start, span, first, count, relative: this.window.end === 'live' && this.current, elapsed: this.elapsed }
   }
 
   /** A keyboard crosshair whose sample a live window left moves to the window's oldest sample, so Home stays on it and
@@ -719,9 +724,9 @@ export class ChartView implements Disposable {
     context.textBaseline = 'top'
     const below = layout.bottom + 3
     context.textAlign = 'left'
-    context.fillText(layout.relative ? `${formatSpanShort(layout.span)} ago` : formatClock(layout.start), layout.left, below)
+    context.fillText(layout.elapsed ? formatElapsed(0) : layout.relative ? `${formatSpanShort(layout.span)} ago` : formatClock(layout.start), layout.left, below)
     context.textAlign = 'right'
-    context.fillText(layout.relative ? 'now' : formatClock(layout.start + layout.span), layout.right, below)
+    context.fillText(layout.elapsed ? formatElapsed(layout.span) : layout.relative ? 'now' : formatClock(layout.start + layout.span), layout.right, below)
   }
 
   /** Outcome-colored duration bars with optional IQR band, dashed median reference line, and dense-column reduction. */
@@ -1135,6 +1140,7 @@ export class ChartView implements Disposable {
   }
 
   private when(ring: RingReader, layout: Span, index: number): string {
+    if (layout.elapsed) return formatElapsed(ring.time(index) - layout.start)
     return layout.relative ? formatAgo(layout.start + layout.span - ring.time(index)) : formatClock(ring.time(index))
   }
 
@@ -1176,7 +1182,7 @@ export class ChartView implements Disposable {
       }
       return { label: series.label, latest, min, max }
     })
-    this.setLabel(chartLabel(this.title, this.scale.unit, layout.relative ? { spanMs: layout.span } : { from: layout.start, to: layout.start + layout.span }, summaries))
+    this.setLabel(chartLabel(this.title, this.scale.unit, layout.elapsed ? { elapsedMs: layout.span } : layout.relative ? { spanMs: layout.span } : { from: layout.start, to: layout.start + layout.span }, summaries))
   }
 
   private showLabel(label: string): void {

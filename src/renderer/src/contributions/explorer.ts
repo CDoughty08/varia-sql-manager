@@ -32,9 +32,9 @@ const bigQueryPrincipalOf = (connection: LiveConnection | undefined): string | u
  * on a server that is still connected (not lost with a backend restart, even when the backend restarted while the menu
  * was open or the command was waiting).
  */
-export function explorerContribution({ commands, documents, connections, explorer, explorerPins, connectionFolders, explorerStatus, settings, peek, peekTabs, dependencies, queries, bigQueryProperties, objectDiff, objectSearch, quickInput, bigQueryStarred, disconnectCoordinator, startupReconnect, backend, notifications, targets }: Pick<Workbench, 'commands' | 'documents' | 'connections' | 'explorer'>
+export function explorerContribution({ commands, documents, connections, explorer, explorerPins, connectionFolders, explorerStatus, settings, peek, peekTabs, dependencies, queries, bigQueryProperties, bigQueryTimeTravel, objectDiff, objectSearch, quickInput, bigQueryStarred, disconnectCoordinator, startupReconnect, backend, notifications, targets }: Pick<Workbench, 'commands' | 'documents' | 'connections' | 'explorer'>
   & { explorerPins?: Pick<Workbench['explorerPins'], 'pin' | 'unpin' | 'clearServer' | 'isPinned' | 'pinsFor'>; connectionFolders?: Pick<Workbench['connectionFolders'], 'getSnapshot'> }
-  & { queries?: Pick<Workbench['queries'], 'execute'>; bigQueryProperties?: Pick<Workbench['bigQueryProperties'], 'canOpen' | 'open'>; objectDiff?: Pick<Workbench['objectDiff'], 'canCompare' | 'pickAndCompare'> }
+  & { queries?: Pick<Workbench['queries'], 'execute'>; bigQueryProperties?: Pick<Workbench['bigQueryProperties'], 'canOpen' | 'open'>; bigQueryTimeTravel?: Pick<Workbench['bigQueryTimeTravel'], 'open'>; objectDiff?: Pick<Workbench['objectDiff'], 'canCompare' | 'pickAndCompare'> }
   & { objectSearch?: Pick<Workbench['objectSearch'], 'refreshNode'> & Partial<Pick<Workbench['objectSearch'], 'refreshBigQuery'>> }
   & { quickInput?: Pick<Workbench['quickInput'], 'show' | 'setAnswer' | 'hide' | 'setMessage'>; bigQueryStarred?: Pick<Workbench['bigQueryStarred'], 'starredFor' | 'isStarred' | 'setStarred'> }
   & { disconnectCoordinator?: Pick<Workbench['disconnectCoordinator'], 'disconnectMany'>; startupReconnect?: Pick<Workbench['startupReconnect'], 'reconnectTargets' | 'cancel'>; backend?: Pick<Workbench['backend'], 'getSnapshot'>; notifications?: Pick<Workbench['notifications'], 'notify'>; targets?: Pick<Workbench['targets'], 'rememberConnection' | 'attachTarget' | 'coalesceTarget'> }
@@ -56,12 +56,12 @@ export function explorerContribution({ commands, documents, connections, explore
     if (node.kind === 'server') return connections.get(node.connectionId)?.server
     return node.kind === 'folder' ? explorer.insertText(node.id) : insertTextFor(node.ref)
   }
-  // A BigQuery table (or snapshot, or clone): the rows tabledata.list can list.
-  // A Search Objects result's menu previews its table too.
-  const previewNode = (args?: CommandArgs) => {
+  // A BigQuery table (or snapshot, or clone), including Search Objects results.
+  const bigQueryTableNode = (args?: CommandArgs) => {
     const node = args?.target?.kind === 'searchHit' ? objectNodeOf(args) : nodeOf(args)
-    return node && !node.lost && connections.isLive(node.connectionId) && node.ref.type === 'object' && node.ref.object.kind === 'bqTable' && !!queries ? node : undefined
+    return node && !node.lost && connections.isLive(node.connectionId) && node.ref.type === 'object' && node.ref.object.kind === 'bqTable' ? node : undefined
   }
+  const previewNode = (args?: CommandArgs) => queries ? bigQueryTableNode(args) : undefined
   const filterNode = (args?: CommandArgs) => { const node = nodeOf(args); return live(node) && filterable(node) ? node : undefined }
   let disposed = false
   const folderConnectRuns = new Map<string, { readonly controller: AbortController; readonly inFlight: Set<string> }>()
@@ -375,6 +375,26 @@ export function explorerContribution({ commands, documents, connections, explore
         const document = documents.newQuery(sql, undefined, connection.id, project === connection.server ? dataset : connection.database)
         frame(() => documents.boundEditor?.focus())
         await queries?.execute(document.id, { project, dataset, table: name })
+      }
+    }),
+    commands.register('explorer.bigQueryTimeTravelQuery', {
+      when: args => !!bigQueryTableNode(args) && !!bigQueryTimeTravel,
+      run: args => {
+        const node = bigQueryTableNode(args)
+        if (!node || node.ref.type !== 'object' || !bigQueryTimeTravel) return
+        const { project, dataset, name } = node.ref.object
+        if (!project || !dataset || !name) return
+        bigQueryTimeTravel.open({ connectionId: node.connectionId, project, dataset, table: name, initialMode: 'query' })
+      }
+    }),
+    commands.register('explorer.bigQueryTimeTravelClone', {
+      when: args => !!bigQueryTableNode(args) && !!bigQueryTimeTravel,
+      run: args => {
+        const node = bigQueryTableNode(args)
+        if (!node || node.ref.type !== 'object' || !bigQueryTimeTravel) return
+        const { project, dataset, name } = node.ref.object
+        if (!project || !dataset || !name) return
+        bigQueryTimeTravel.open({ connectionId: node.connectionId, project, dataset, table: name, initialMode: 'clone' })
       }
     }),
     commands.register('explorer.bigQueryProperties', {

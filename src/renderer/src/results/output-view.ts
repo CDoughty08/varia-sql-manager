@@ -12,11 +12,15 @@ export function plansOf(tab: TabResults | undefined): readonly ResultSetEntry[] 
 export const hasResultsView = (tab: TabResults | undefined): boolean => !!tab && (tab.sets.length > 0 || hasMultiSummary(tab) || tab.status === 'closed' || !!tab.emptied
   || !!tab.discard && (tab.status === 'running' || (tab.summary?.discardedResultSets ?? tab.multiSummary?.discardedResultSets ?? 0) > 0))
 
+/** Whether the run has a completed BigQuery job whose execution plan can be fetched on demand. */
+export const hasBigQueryPlan = (tab: TabResults | undefined): boolean =>
+  !!tab && tab.status !== 'running' && !!tab.summary?.job?.jobId
+
 export function availableViews(tab?: TabResults, estimate?: EstimatedPlanState, live = false, statistics?: readonly StatisticsRun[]): readonly OutputViewName[] {
   const views: OutputViewName[] = []
   if (hasResultsView(tab)) views.push('results')
   if (tab) views.push('messages')
-  if (estimate || live || plansOf(tab).length) views.push('plan')
+  if (estimate || live || plansOf(tab).length || hasBigQueryPlan(tab)) views.push('plan')
   if (statistics?.some(run => run.status !== 'running')) views.push('statistics')
   return views
 }

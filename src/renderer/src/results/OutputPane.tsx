@@ -1,8 +1,9 @@
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { dismissOutput, focusQuery } from '../contributions/output-focus'
 import { lostHint } from '../query-context'
-import { hasResultsView, plansOf } from './output-view'
+import { hasBigQueryPlan, hasResultsView, plansOf } from './output-view'
 export { hasResultsView, outputViewOf } from './output-view'
+import BigQueryPlanViewer from '../bigquery/BigQueryPlanViewer'
 import { useQueryCommands } from '../QueryBar'
 import Icon from '../Icon'
 import { useTicker } from '../core/useTicker'
@@ -547,7 +548,14 @@ function OutputPane(props: Props) {
       {!views.length && <EmptyState className="output-empty" icon="table" title="Query results" detail={hint} />}
       {pane === 'plan' && paneVisible && (estimated
         ? <EstimatedPlans state={estimated} tabId={tabId} visible />
-        : tab && <ResultPlans tabId={tabId} queryId={tab.queryId} plans={plans} visible order={tab.summary?.planOrder} live={livePlan} />)}
+        : hasBigQueryPlan(tab) && plans.length === 0
+          ? <BigQueryPlanViewer
+              key={`${tab!.summary!.job!.jobId}|${tab!.summary!.job!.location ?? ''}`}
+              connectionId={target?.connectionId}
+              jobId={tab!.summary!.job!.jobId}
+              location={tab!.summary!.job!.location}
+            />
+          : tab && <ResultPlans tabId={tabId} queryId={tab.queryId} plans={plans} visible order={tab.summary?.planOrder} live={livePlan} />)}
       {pane === 'statistics' && <ClientStatisticsPane tabId={tabId} />}
       {pane === 'messages' && tab && <MessagesView tabId={tabId} tab={tab} visible={paneVisible} name={name} />}
     </div>

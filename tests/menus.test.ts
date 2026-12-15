@@ -464,7 +464,9 @@ describe('menu state', () => {
       'pane.tabWithSolutionExplorer', 'pane.tabWithSsisEditor', 'pane.tabWithVariables', 'pane.tabWithSearch', 'pane.tabWithProperties', 'pane.tabWithColumnLineage',
       'ssis.newFolder', 'ssis.newEnvironment', 'ssis.cloneEnvironment', 'ssis.editParameterBinding', 'ssis.compareExecutions',
       'query.commitTransaction', 'query.rollbackTransaction', 'bigquery.openParameters', 'bigquery.resetTodaySpend', 'agent.manageSuspendSnapshots', 'agent.compareJob', 'agent.copyJobToServer',
-      'server.viewErrorLog', 'server.recycleErrorLog', 'queryStore.open', 'deadlocks.openFile']
+      'server.viewErrorLog', 'server.recycleErrorLog', 'queryStore.open', 'deadlocks.openFile',
+      // Context-only BigQuery actions (Job History row, Object Explorer table, and active result grid) stay out of the macOS menubar.
+      'bigquery.viewJobPlan', 'explorer.bigQueryTimeTravelQuery', 'explorer.bigQueryTimeTravelClone', 'bigquery.saveResultsToTable']
     expect(menuCommandIds).toEqual(commandIds.filter(id => ![...roles, ...unplaced].includes(id)))
     // Query › Connection is a native submenu too.
     for (const id of ['preferences.colorTheme', 'connection.connect', 'query.disconnect', 'query.disconnectAll', 'query.changeConnection', 'file.closeAll', 'view.toggleResultsPane'] as const) expect(menuCommandIds).toContain(id)

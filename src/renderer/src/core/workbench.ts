@@ -180,6 +180,11 @@ import { ProxyDocumentService } from '../agent/ProxyDocumentService'
 import { CredentialDocumentService } from '../agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../contributions/bigquery-jobs'
 import { JobHistoryService } from '../bigquery/JobHistoryService'
+import { BigQueryPlanService } from '../bigquery/BigQueryPlanService'
+import { clearBigQueryPlanCacheForConnection } from '../bigquery/BigQueryPlanCache'
+import { clearWindowedProfileCache, releaseWindowedProfiles } from '../bigquery/WindowedProfileCache'
+import { SaveToTableService } from '../bigquery/SaveToTableService'
+import { TimeTravelService } from '../bigquery/TimeTravelService'
 import { BigQueryParameterService, wireBigQueryParameterBlockHandler } from '../bigquery/BigQueryParameterService'
 import { BigQueryCostHygieneService } from '../bigquery/BigQueryCostHygieneService'
 import { BigQuerySpendService } from '../bigquery/BigQuerySpendService'
@@ -409,6 +414,12 @@ export interface Workbench extends Disposable {
   readonly ssisWatched: SsisWatchedService
   /** BigQuery Job History: each BigQuery connection's document, its filters, details and row actions. */
   readonly jobHistory: JobHistoryService
+  /** BigQuery Query Plan tabs opened from Job History (Pixi stage DAG + slot timeline + steps inspector). */
+  readonly bigQueryPlans: BigQueryPlanService
+  /** Zero-requery Save Results to BigQuery Table dialog coordinator. */
+  readonly bigQuerySaveTable: SaveToTableService
+  /** BigQuery Time Travel (`FOR SYSTEM_TIME AS OF`) helper dialog coordinator. */
+  readonly bigQueryTimeTravel: TimeTravelService
   /** SQL Server Agent's Job Activity Monitors (AG-3): one per connection, each a live view of its jobs. */
   readonly jobActivity: JobActivityService
   readonly ssisCandidates: SsisCandidateService
@@ -694,8 +705,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   panes.bindOutput(output)
   const planPreparation = new PlanPreparationCache()
-  const planReleases = resultClient.onRelease(keys => planPreparation.release(keys))
-  const planGenerations = resultClient.onGeneration(() => planPreparation.clear())
+  const planReleases = resultClient.onRelease(keys => {
+    planPreparation.release(keys)
+    releaseWindowedProfiles(keys, api.cancelBigQueryWindowedProfile ? ids => api.cancelBigQueryWindowedProfile!(ids) : undefined)
+  })
+  const planGenerations = resultClient.onGeneration(() => {
+    planPreparation.clear()
+    clearWindowedProfileCache(api.cancelBigQueryWindowedProfile ? ids => api.cancelBigQueryWindowedProfile!(ids) : undefined)
+  })
   const planEvents = events.subscribe(event => {
     if (event.type === 'documents.closed') planPreparation.close(event.tabId)
     if (event.type === 'query.started') planPreparation.forgetScope(event.tabId)
@@ -912,9 +929,31 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       focus?.focus()
     })
   })
+  const bigQueryPlans = new BigQueryPlanService(documents, {
+    focus: id => focusLater(() => {
+      const root = findInWindows(`[data-bq-plan-tab="${CSS.escape(id)}"]`)
+      const target = root?.querySelector<HTMLElement>('.bq-plan-canvas-host, .bq-plan-script-chooser button, .bq-plan-fallback-card')
+        ?? root?.querySelector<HTMLElement>('.bq-plan-viewer')
+      target?.focus()
+    })
+  })
+  const liveBigQueryPlanConnections = new Set<string>(connections.liveBigQuery().map(c => c.id))
+  const stopBigQueryPlanCacheSync = connections.subscribe(() => {
+    const current = new Set(connections.liveBigQuery().map(c => c.id))
+    for (const id of [...liveBigQueryPlanConnections]) {
+      if (!current.has(id)) {
+        liveBigQueryPlanConnections.delete(id)
+        clearBigQueryPlanCacheForConnection(id)
+      }
+    }
+    for (const id of current) liveBigQueryPlanConnections.add(id)
+  })
+  const bigQuerySaveTable = new SaveToTableService({ api, notifications })
+  const bigQueryTimeTravel = new TimeTravelService()
   const jobHistory = new JobHistoryService({
     output, notifications, results,
     api, documents, panes, groups: editorGroups, live, connections, settings, queries, targetIdOf,
+    openPlan: params => { bigQueryPlans.open(params); documents.focusActive() },
     focus: id => focusLater(() => findInWindows(`[data-bq-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
   // The SQL Server Agent job document (AG-6a): its first section's item in the list once loaded, or New Job's start panel.
@@ -1404,6 +1443,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisExplorer,
     ssisWatched,
     jobHistory,
+    bigQueryPlans,
+    bigQuerySaveTable,
+    bigQueryTimeTravel,
     jobActivity,
     ssisCandidates,
     agentRuns,
@@ -1476,6 +1518,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       planHistory.dispose()
       retainedPlans.dispose()
       planReleases.dispose(); planGenerations.dispose(); planEvents.dispose(); planPreparation.dispose()
+      stopBigQueryPlanCacheSync()
       queries.dispose()
       highlights.dispose()
       compare.dispose()
@@ -1502,6 +1545,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       ssisDbBridge.dispose()
       ssisWatched.dispose()
       jobHistory.dispose()
+      bigQueryPlans.dispose()
       ssisCandidates.dispose()
       agentRuns.dispose()
       jobActivity.dispose()

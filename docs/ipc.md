@@ -511,6 +511,7 @@ sent right after it; one for an unseen id is a 60 s tombstone, and that request 
 | `SsisRequests` | `varia:ssis-cancel` | 1–64 | 64 | 256 | every `ssis.*` |
 | `ActivityRequests` | `varia:activity-cancel` | 1–16 | 64 | 32 | `activity.details`, `activity.sessionPlan`, `activity.bufferPoolSnapshot`, `deadlocks.list`, `deadlocks.get` |
 | `RendererRequests('Query Store')` | `varia:query-store-cancel` | 1–16 | 128 | 32 | `queryStore.query` |
+| `RendererRequests('BigQuery profile')` | `varia:bigquery-profile-cancel` | 1–16 | 128 | 32 | `bigquery.windowedProfile` |
 
 **Connect cancellation.** The Connect dialog's Stop, a changed form, and a closed dialog cancel a connect or Load
 databases.
@@ -939,8 +940,8 @@ a `bigquery` connect opens a BigQuery handle ([BigQuery](bigquery.md)). `.databa
 (BigQuery's datasets); `.preview` refuses `bigquery` with `UNSUPPORTED_PROVIDER`. `live.subscribe` and `live.update` serve
 both, each source only the engines its catalogue entry names (Job History's `bigquery.jobs` is BigQuery's). `bigquery.account`,
 `bigquery.projects`, `bigquery.connectionProjects`, `bigquery.dryRun`, `bigquery.properties`, `bigquery.indexEstimate`, `bigquery.endIdleSessions`,
-`bigquery.cancelJobs`, `bigquery.setDefaultDataset`, `bigquery.jobs.get`, `bigquery.jobs.cancel`, `bigquery.resetSessionDefaults`, `results.remoteQuery`, `query.attach` and
-`language.hydrate` serve BigQuery alone (`Providers.BigQueryMethods`). `language.lookup`, `language.classifySafety`, `language.resolveStatement`, and `language.formatSql` serve both engines (`Providers.BothMethods`: Search Objects index lookup, static statement safety classification, statement-at-caret scope resolution, and unified SQL formatting). Two main-only channels serve the Connect dialog:
+`bigquery.cancelJobs`, `bigquery.setDefaultDataset`, `bigquery.jobs.get`, `bigquery.jobs.cancel`, `bigquery.jobs.plan`, `bigquery.copyToTable`, `bigquery.windowedProfile`, `bigquery.resetSessionDefaults`, `results.remoteQuery`, `query.attach` and
+`language.hydrate` serve BigQuery alone (`Providers.BigQueryMethods`). `bigquery.copyToTable` runs on the metadata lane (120 s deadline, respects `readOnly`, polls `jobs.get` with `fields=status,jobReference` and backoff without cancelling slow copy jobs on deadline); `bigquery.windowedProfile` runs on the query lane (30 s deadline for free `dryRun: true` and `deadlineMs: 0` honoring `timeoutSeconds` + `approvedMaxBytesBilled` for billed `dryRun: false`, cancellable via `varia:bigquery-profile-cancel`). `language.lookup`, `language.classifySafety`, `language.resolveStatement`, and `language.formatSql` serve both engines (`Providers.BothMethods`: Search Objects index lookup, static statement safety classification, statement-at-caret scope resolution, and unified SQL formatting). Two main-only channels serve the Connect dialog:
 `varia:connections-pick-key-file` (main's file picker; answers an opaque reference and the file's name) and
 `varia:connections-confirm-source` (records a federation token file the user confirmed), one serves the cost prompt:
 `varia:bigquery-cost-prompt` (`{ options, costPrompt }`, strict; sets only the saved entry's cost-prompt choice and answers

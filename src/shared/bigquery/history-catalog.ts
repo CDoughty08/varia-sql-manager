@@ -95,19 +95,19 @@ export const jobHistoryStatus = ['held', 'more', 'loading', 'unreachable', 'open
 export const jobHistoryTitle = 'Job History'
 export const jobHistoryTabName = (connection: string): string => `${jobHistoryTitle} - ${connection}`
 
-export type JobHistoryCommandId = 'bigquery.jobHistory' | 'bigquery.openJobResults' | 'bigquery.reattachJob' | 'bigquery.openJobSql' | 'bigquery.rerunJob' | 'bigquery.cancelJob'
+export type JobHistoryCommandId = 'bigquery.jobHistory' | 'bigquery.openJobResults' | 'bigquery.reattachJob' | 'bigquery.viewJobPlan' | 'bigquery.openJobSql' | 'bigquery.rerunJob' | 'bigquery.cancelJob'
   | 'bigquery.copyJobId' | 'bigquery.copyJobLink' | 'bigquery.jobDetails' | 'bigquery.refreshJobs' | 'bigquery.pauseJobs'
 /** A command catalogue entry, in the shape of `CommandDescriptor`. */
 export interface JobHistoryCommandEntry {
   readonly title: string
   readonly category: 'BigQuery'
-  readonly icon: 'history' | 'output' | 'plug' | 'go-to-file' | 'debug-restart' | 'debug-stop' | 'copy' | 'link' | 'info' | 'refresh' | 'debug-pause'
+  readonly icon: 'history' | 'output' | 'plug' | 'execution-plan' | 'go-to-file' | 'debug-restart' | 'debug-stop' | 'copy' | 'link' | 'info' | 'refresh' | 'debug-pause'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly toggled?: string
   readonly unavailableHint: string
   readonly providers: readonly ['bigquery']
-  readonly methods?: readonly ('bigquery.jobs.get' | 'bigquery.jobs.cancel' | 'query.attach' | 'live.subscribe')[]
+  readonly methods?: readonly ('bigquery.jobs.get' | 'bigquery.jobs.cancel' | 'bigquery.jobs.plan' | 'query.attach' | 'live.subscribe')[]
   readonly providerContext?: 'own'
   /** False: left out of the palette. */
   readonly palette?: false
@@ -115,7 +115,7 @@ export interface JobHistoryCommandEntry {
   readonly menus?: readonly { readonly menu: 'explorer.context' | 'bigquery.jobs.context'; readonly group: string; readonly order: number; readonly title?: string; readonly mnemonic?: string; readonly when?: string }[]
 }
 /** The context keys that enable the row actions (src/shared/commands/context-keys.ts). */
-export type JobHistoryActionKey = 'jobHistoryJobSelected' | 'jobHistoryCanOpenResults' | 'jobHistoryCanReattach' | 'jobHistoryCanOpenSql' | 'jobHistoryCanRerun' | 'jobHistoryCanCancel'
+export type JobHistoryActionKey = 'jobHistoryJobSelected' | 'jobHistoryCanOpenResults' | 'jobHistoryCanReattach' | 'jobHistoryCanViewPlan' | 'jobHistoryCanOpenSql' | 'jobHistoryCanRerun' | 'jobHistoryCanCancel'
 const openHistory = 'Open BigQuery Job History first (BigQuery: Job History).'
 const selectJob = 'Select a job in BigQuery Job History.'
 /**
@@ -139,6 +139,7 @@ export function jobHistoryCommandEntries(): { readonly [K in JobHistoryCommandId
     },
     'bigquery.openJobResults': row('Open Results', 'output', ['results', 'open', 'attach'], '1_open', 1, 'o', 'jobHistoryCanOpenResults', ['query.attach']),
     'bigquery.reattachJob': row('Re-attach', 'plug', ['reattach', 'attach', 'follow', 'running'], '1_open', 2, 'a', 'jobHistoryCanReattach', ['query.attach']),
+    'bigquery.viewJobPlan': row('View Query Plan', 'execution-plan', ['plan', 'stages', 'timeline', 'slot', 'dag', 'skew'], '1_open', 3, 'v', 'jobHistoryCanViewPlan', ['bigquery.jobs.plan']),
     'bigquery.openJobSql': row('Open SQL in New Tab', 'go-to-file', ['sql', 'query', 'text', 'open'], '2_sql', 1, 's', 'jobHistoryCanOpenSql', ['bigquery.jobs.get']),
     // Not in the palette: their title words ("run", "cancel") would outrank Execute and Cancel Executing Query there, which
     // the palette keeps first. The row's menu and the details pane offer them.

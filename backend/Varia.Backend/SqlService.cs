@@ -44,7 +44,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill", "activity.sessionPlan", "activity.bufferPoolSnapshot", "queryStore.query", "deadlocks.list", "deadlocks.get",
         "ssis.describe", "ssis.execute", "ssis.catalogSetup", "ssis.execution", "ssis.packageRuns",
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
-        "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
+        "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.jobs.plan", "bigquery.copyToTable", "bigquery.windowedProfile", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
         "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "language.classifySafety", "language.resolveStatement", "language.formatSql", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
         "ssisStudio.openSolution", "ssisStudio.openProject", "ssisStudio.createProject", "ssisStudio.closeSolution",
         "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
@@ -628,7 +628,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// copies and exports take one of 16 result slots.</summary>
     public RequestLane LaneOf(string method) => method switch
     {
-        "query.execute" or "query.executeMulti" or "query.parse" or "plans.estimate" or "results.remoteQuery" or "query.attach" => RequestLane.Query,
+        "query.execute" or "query.executeMulti" or "query.parse" or "plans.estimate" or "results.remoteQuery" or "query.attach" or "bigquery.windowedProfile" => RequestLane.Query,
         "results.read" or "results.copy" or "results.export" or "results.view" or "results.identify" or "results.findRows" or "results.diff" or "results.search" or "results.profile" or "results.selectionStats" or "results.pivot" or "results.combine" or "results.distinct" or "results.distinctRead" or "results.distinctTick" or "results.diffSeek" => RequestLane.Results,
         "explorer.children" or "explorer.peek" or "explorer.peekDependencies" or "explorer.peekDefinition" or "explorer.dependencies" or "explorer.index" or "explorer.indexStatus" or "explorer.search" or "explorer.search.more" or "agent.profile" => RequestLane.Explorer,
         "actions.execute" => RequestLane.Actions,
@@ -762,6 +762,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "bigquery.properties" => await bigQuery.PropertiesAsync(Read<BigQueryPropertiesArgs>(parameters, json), Token(context)),
         "bigquery.jobs.get" => await bigQuery.JobDetailsAsync(Read<BigQueryJobArgs>(parameters, json), Token(context)),
         "bigquery.jobs.cancel" => await bigQuery.CancelHistoryJobAsync(Read<BigQueryJobArgs>(parameters, json), Token(context)),
+        "bigquery.jobs.plan" => await bigQuery.JobPlanAsync(Read<BigQueryJobArgs>(parameters, json), Token(context)),
+        "bigquery.copyToTable" => await BigQueryCopyToTableAsync(Read<BigQueryCopyToTableArgs>(parameters, json), context),
+        "bigquery.windowedProfile" => await BigQueryWindowedProfileAsync(Read<BigQueryWindowedProfileArgs>(parameters, json), Token(context)),
         "bigquery.resetSessionDefaults" => await ResetSessionDefaultsAsync(Read<BigQueryResetDefaultsArgs>(parameters, json), Token(context)),
         "bigquery.indexEstimate" => await bigQuery.IndexEstimateAsync(Read<BigQueryIndexEstimateArgs>(parameters, json), Token(context)),
         "language.status" => GetLanguageStatus(parameters, json),

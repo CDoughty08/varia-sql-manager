@@ -20,6 +20,7 @@ import OperatorsDocument from '../agent/OperatorsDocument'
 import ProxyDocument from '../agent/ProxyDocument'
 import SchedulesDocument from '../agent/SchedulesDocument'
 import JobHistory from '../bigquery/JobHistory'
+import BigQueryPlanDocument from '../bigquery/BigQueryPlanDocument'
 import { useCommandEnabled, useKeybindingLabel } from '../core/useCommand'
 import type { Workbench } from '../core/workbench'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
@@ -149,6 +150,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     {kind === 'peek' && <PeekTab documentId={id} />}
     {kind === 'bigQueryProperties' && <BigQueryPropertiesTab documentId={id} />}
     {kind === 'bigQueryJobs' && <JobHistory documentId={id} />}
+    {kind === 'bigQueryPlan' && <BigQueryPlanDocument documentId={id} />}
     {kind === 'releaseNotes' && <ReleaseNotes documentId={id} />}
     {kind === 'help' && <HelpDocument documentId={id} />}
     {(kind === 'ssisOperations' || kind === 'ssisExecution') && <SsisOperations documentId={id} />}

@@ -92,13 +92,14 @@ export class RendererRequests {
  *  Buffer Pool Snapshot (`activity.bufferPoolSnapshot`) are cancellable; Kill carries no requestId. */
 export function cancellableRequests<T>(
   method: string,
-  channels: { readonly explorer: T; readonly scripting: T; readonly actions: T; readonly ssis: T; readonly activity: T; readonly connections: T; readonly language?: T; readonly queryStore?: T },
+  channels: { readonly explorer: T; readonly scripting: T; readonly actions: T; readonly ssis: T; readonly activity: T; readonly connections: T; readonly language?: T; readonly queryStore?: T; readonly bigQueryProfile?: T },
   connectRequestId?: string,
   languageRequestId?: string
 ): T | undefined {
   if (method === 'connections.connect' || method === 'connections.databases' || method === 'connections.changePassword') return connectRequestId ? channels.connections : undefined
   if (method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement') return languageRequestId ? channels.language : undefined
   if (method === 'queryStore.query') return channels.queryStore
+  if (method === 'bigquery.windowedProfile') return channels.bigQueryProfile
   // explorer.indexStatus carries no requestId: it is a quick read with nothing to stop. explorer.search.more and
   // explorer.search.close are driven by searchId (closed explicitly via explorer.search.close, never varia:explorer-cancel).
   // The saved index's and index limit methods are main's own. bigquery.properties shares varia:explorer-cancel with Peek/Details.

@@ -394,8 +394,8 @@ describe('IPC validation', () => {
     expect(names(bigQueryOnly[1])).toEqual(methods.filter(method => methodProviders(method).join() === 'bigquery').sort())
     // docs/ipc.md's Providers paragraph names each of them.
     const docs = readFileSync('docs/ipc.md', 'utf8')
-    const paragraph = docs.slice(docs.indexOf('serve BigQuery alone (`Providers.BigQueryMethods`)') - 400, docs.indexOf('serve BigQuery alone (`Providers.BigQueryMethods`)'))
-    expect(paragraph.length).toBe(400)
+    const paragraph = docs.slice(docs.indexOf('serve BigQuery alone (`Providers.BigQueryMethods`)') - 500, docs.indexOf('serve BigQuery alone (`Providers.BigQueryMethods`)'))
+    expect(paragraph.length).toBe(500)
     expect(names(bigQueryOnly[1]).filter(method => !paragraph.includes('`' + method + '`') && !paragraph.includes('`' + method.replace(/^connections/, '') + '`'))).toEqual([])
     expect(methods.filter(method => !['sqlserver', 'sqlserver,bigquery', 'bigquery'].includes(methodProviders(method).join()))).toEqual([])
     expect(names(parameters[1])).toEqual([...providerParamMethods].sort())
