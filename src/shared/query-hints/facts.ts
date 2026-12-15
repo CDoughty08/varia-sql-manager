@@ -35,6 +35,15 @@ const conversion = z.strictObject({
   (!explicit || context === 'expression') &&
   (from.base !== to.base || from.capacity?.size !== to.capacity?.size || from.capacity?.unit !== to.capacity?.unit ||
     from.precision !== to.precision || from.scale !== to.scale || from.collation !== to.collation))
+const argument = z.strictObject({
+  routine: z.enum(['procedure', 'udf', 'builtIn']), parameter: hintLabelSchema, literal: z.boolean(), sameName: z.boolean(),
+  type: hintLabelSchema.optional(), mode: z.enum(['IN', 'OUT', 'INOUT']).optional()
+})
+const key = z.strictObject({
+  child: hintLabelSchema, parent: hintLabelSchema, name: hintLabelSchema.optional(),
+  enforcement: z.enum(['enforced', 'declared', 'unenforced']), unique: z.literal(true).optional(),
+  pairs: z.array(z.strictObject({ child: hintLabelSchema, parent: hintLabelSchema, matched: z.boolean() })).min(1).max(32)
+})
 
 const anchor = { id, span: hintSpanSchema }
 const site = { ...anchor, scope: id }
@@ -45,20 +54,33 @@ const operand = {
   qualifier: hintLabelSchema.optional(), relation: id.optional(), sourceFree: z.literal(true).optional()
 }
 const ordinal = z.int().positive().max(languageLimits.documentCharacters)
+const objectPath = z.array(hintLabelSchema).length(3)
+const projection = z.strictObject({
+  path: objectPath, columns: z.array(hintLabelSchema).min(1).max(queryHintLimits.items),
+  types: z.array(hintLabelSchema.nullable()).max(queryHintLimits.items).optional(),
+  dataTypes: z.array(dataType.nullable()).max(queryHintLimits.items).optional()
+}).refine(p => (!p.types || p.types.length === p.columns.length) && (!p.dataTypes || p.dataTypes.length === p.columns.length) &&
+  new Set(p.columns).size === p.columns.length)
+export type QueryHintProjection = z.infer<typeof projection>
 const item = z.discriminatedUnion('kind', [
   // The adapter must positively identify a returned projection. A root INSERT ... SELECT also has outputs.
   z.strictObject({
     ...anchor, kind: z.literal('scope'), parent: id.optional(), returnsRows: z.literal(true).optional(),
     destination: z.array(hintLabelSchema).min(1).max(4).optional(),
     setOperator: z.enum(['union', 'intersect', 'except']).optional(),
+    wildcardMatch: z.enum(['position', 'name']).optional(),
     valuesRow: z.int().positive().max(queryHintLimits.items).optional(),
     declarationKind: z.enum(['cte', 'derived', 'temp', 'tableVariable']).optional(),
     declaration: hintLabelSchema.optional(), identifier: hintSpanSchema.optional()
   }),
-  z.strictObject({ ...named, kind: z.literal('source'), definitionId: id.optional(), usage: z.enum(['read', 'write']).optional() }),
+  z.strictObject({ ...named, kind: z.literal('source'), path: objectPath.optional(), local: z.literal(true).optional(),
+    definitionId: id.optional(), usage: z.enum(['read', 'write']).optional() }),
   z.strictObject({ ...operand, kind: z.literal('expression') }),
   z.strictObject({ ...site, kind: z.literal('conversion'), conversion }),
-  z.strictObject({ ...typed, kind: z.literal('target'), ordinal }),
+  z.strictObject({ ...typed, kind: z.literal('target'), ordinal, implicit: z.literal(true).optional() }),
+  z.strictObject({ ...site, kind: z.literal('argument'), argument }),
+  z.strictObject({ ...site, kind: z.literal('relationship'), key }),
+  z.strictObject({ ...site, kind: z.literal('partialKey'), key }),
   z.strictObject({
     ...operand, kind: z.literal('output'), ordinal: ordinal.optional(),
     // Keep the expression range for inspection and mapping. Place a label after any explicit alias.
@@ -71,7 +93,8 @@ const item = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ ...site, kind: z.literal('ordinal'), output: id, clause: z.enum(['orderBy', 'groupBy']) }),
   // A star is a gap in the projection, never a one-column expression. Hints resolve it through Expand *.
-  z.strictObject({ ...site, kind: z.literal('star'), source: id.optional() })
+  z.strictObject({ ...site, kind: z.literal('star'), source: id.optional(), sources: z.array(id).min(2).max(64).optional(),
+    replacements: z.array(id).min(1).max(queryHintLimits.items).optional() })
 ])
 const edge = z.strictObject({
   kind: z.enum(['contributes', 'assigns', 'branch', 'branchByName']),
@@ -88,6 +111,7 @@ export const hintGraphShape = z.strictObject({
   provider: z.enum(providerIds),
   items: z.array(item).max(queryHintLimits.items),
   edges: z.array(edge).max(queryHintLimits.edges),
+  projections: z.array(projection).min(1).max(queryHintLimits.items).optional(),
   isIncomplete: z.boolean(),
   reasons: z.array(reason).max(reason.options.length)
 })
@@ -103,6 +127,7 @@ interface ScopeState {
   next: number | undefined
   targetEnd: number
   target: number
+  implicit?: { start: number, evidence: string, names: Set<string> }
   row?: number
   rowEnd?: number
   names: Map<string, number>
@@ -167,28 +192,57 @@ function conversionUnit(type: QueryHintDataType, provider: ProviderId) {
     ['nchar', 'nvarchar'].includes(type.base) && unit === 'utf16'
 }
 
+// Match TsqlQueryHintTypes.ValidProjection before using aligned metadata as conversion proof.
+function sqlProjectionType(type: QueryHintDataType) {
+  const { base, capacity, collation, precision, scale } = type
+  if (collation !== undefined && (!/^(?:n?char|n?varchar)$/.test(base) || !/^[A-Za-z0-9_]{1,128}$/.test(collation))) return false
+  if (capacity) return conversionUnit(type, 'sqlserver') && precision === undefined && scale === undefined &&
+    (capacity.size === 'max' || capacity.size <= (capacity.unit === 'utf16' ? 4000 : 8000))
+  if (base === 'decimal' || base === 'numeric') return precision !== undefined && precision <= 38 && scale !== undefined
+  if (precision !== undefined) return false
+  if (base === 'time' || base === 'datetime2' || base === 'datetimeoffset') return scale !== undefined && scale <= 7
+  return scale === undefined && ['tinyint', 'smallint', 'int', 'bigint', 'bit', 'money', 'smallmoney', 'date', 'datetime',
+    'smalldatetime', 'uniqueidentifier', 'real'].includes(base)
+}
+
 // Length is a value fact about one direct literal, never an expression type parameter.
 // A cast can establish overflow in SQL Server. An oversized GoogleSQL write can be rejected.
+function googleLiteralLength(base: string, source: string) {
+  if (base !== 'STRING' && base !== 'BYTES') return
+  const token = base === 'BYTES' ? source.slice(1) : source
+  if (base === 'BYTES' && source[0]?.toUpperCase() !== 'B') return
+  if (token.length < 2 || token[0] !== "'" && token[0] !== '"' || token.at(-1) !== token[0]) return
+  let length = 0
+  for (const point of token.slice(1, -1)) {
+    if (point === '\\' || point === token[0] || base === 'BYTES' && (point < ' ' || point > '~')) return
+    length++
+  }
+  return length
+}
+
+/** A matched GoogleSQL REPLACE expression has its own source span. Never retain its text. */
+export function replacementLiteral(change: QueryHintConversion, source: string): QueryHintConversion {
+  if (change.context !== 'write' || change.column) return change
+  if (source.length <= 20 && validIntegerFit('bigquery', change, source)) return { ...change, integerFits: true }
+  const size = change.to.capacity?.size
+  if (change.from.base !== change.to.base || typeof size !== 'number') return change
+  const literalLength = googleLiteralLength(change.from.base, source)
+  if (literalLength === undefined) return change
+  return { ...change, literalLength, ...literalLength > size ? { certainLoss: true } : {} }
+}
+
 function validLength(provider: ProviderId, change: QueryHintConversion, source: string) {
   const { literalLength, certainLoss, from, to } = change
   const limit = to.capacity
   if (!limit || limit.size === 'max' || change.column) return false
-  const google = provider === 'bigquery'
-  const prefix = google ? from.base === 'BYTES' ? 'B' : '' : from.base === 'nvarchar' ? 'N' : ''
+  if (provider === 'bigquery') return literalLength !== undefined && change.context === 'write' &&
+    from.base === to.base && !from.capacity && (literalLength > limit.size) === !!certainLoss &&
+    literalLength === googleLiteralLength(from.base, source)
+  const prefix = from.base === 'nvarchar' ? 'N' : ''
   const quote = source[prefix.length]
   if (source.length < prefix.length + 2 || source.slice(0, prefix.length).toUpperCase() !== prefix ||
-    quote !== "'" && (!google || quote !== '"') || source.at(-1) !== quote) return false
+    quote !== "'" || source.at(-1) !== quote) return false
   const content = source.slice(prefix.length + 1, -1)
-  if (google) {
-    if (literalLength === undefined || change.context !== 'write' || from.base !== to.base || from.capacity ||
-      (literalLength > limit.size) !== !!certainLoss) return false
-    let count = 0
-    for (const point of content) {
-      if (point === '\\' || point === quote || from.base === 'BYTES' && (point < ' ' || point > '~')) return false
-      count++
-    }
-    return count === literalLength
-  }
   const actual = from.capacity
   if (literalLength !== undefined || !change.explicit || !actual || actual.size === 'max' ||
     actual.size <= limit.size || actual.unit !== limit.unit || !['varchar', 'nvarchar'].includes(from.base) ||
@@ -234,6 +288,25 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   let literalBudget = text.length
   let unknownWidth = false
   let statementEnd = 0
+  let projected = 0
+  const paths = new Set<string>()
+  const referenced = new Set<string>()
+  if (value.projections && (value.provider !== 'sqlserver' || passive && !passive.connected)) return false
+  for (const projection of value.projections ?? []) {
+    const key = JSON.stringify(projection.path)
+    projected += projection.columns.length
+    if (paths.has(key) || projected > queryHintLimits.items) return false
+    paths.add(key)
+    for (const part of projection.path) metadataBytes += encoder.encode(part).length
+    for (const name of projection.columns) metadataBytes += encoder.encode(name).length
+    for (const type of projection.types ?? []) if (type) metadataBytes += encoder.encode(type).length
+    if (projection.dataTypes) {
+      if (passive && !passive.families.some(id => id === 'implicitConversion' || id === 'narrowing') ||
+        projection.dataTypes.some(type => type && !sqlProjectionType(type))) return false
+      metadataBytes += encoder.encode(JSON.stringify(projection.dataTypes)).length
+    }
+    if (metadataBytes > queryHintLimits.metadataBytes) return false
+  }
 
   // Owners precede children. Within each scope the projection and target lists are complete,
   // even if unrelated scopes are omitted. A gap blocks ordinal claims but leaves later type facts intact.
@@ -259,6 +332,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         if (metadataBytes > queryHintLimits.metadataBytes) return false
       }
       if (node.setOperator && (!scope || node.valuesRow !== undefined)) return false
+      if (node.wildcardMatch && (!scope || node.wildcardMatch === 'name' && value.provider !== 'bigquery')) return false
       if (node.valuesRow !== undefined) {
         if (!scope || scope.returnsRows || node.valuesRow !== (scope.row ?? 0) + 1 || start < (scope.rowEnd ?? scope.targetEnd)) return false
         scope.row = node.valuesRow
@@ -285,9 +359,43 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           (change.explicit || !passive.families.includes('implicitConversion'))) return false
         metadataBytes += typeBytes(change.from) + typeBytes(change.to)
       }
+      if (node.kind === 'argument') {
+        const { mode, routine, literal } = node.argument
+        if (passive && (!passive.families.includes(node.kind) || routine !== 'builtIn' && !passive.connected) ||
+          (mode === 'OUT' || mode === 'INOUT') && (routine !== 'procedure' || value.provider === 'bigquery' && literal)) return false
+        metadataBytes += encoder.encode(node.argument.parameter).length + encoder.encode(node.argument.type ?? '').length
+      }
+      if (node.kind === 'relationship' || node.kind === 'partialKey') {
+        const { child, parent, name, enforcement, unique, pairs } = node.key
+        if (passive && (!passive.connected || !passive.families.includes(node.kind)) ||
+          nameKey(child) === nameKey(parent) || (value.provider === 'bigquery') !== (enforcement === 'unenforced') ||
+          unique && (enforcement !== 'enforced' || node.kind === 'partialKey') ||
+          !pairs.some(pair => pair.matched) || (node.kind === 'partialKey') !== pairs.some(pair => !pair.matched) ||
+          new Set(pairs.map(pair => nameKey(pair.child))).size !== pairs.length ||
+          new Set(pairs.map(pair => nameKey(pair.parent))).size !== pairs.length) return false
+        for (const part of [child, parent, name ?? '']) metadataBytes += encoder.encode(part).length
+        for (const pair of pairs) metadataBytes += encoder.encode(pair.child).length + encoder.encode(pair.parent).length
+      }
+      if (node.kind === 'source' && node.path) {
+        if (node.local || !paths.has(JSON.stringify(node.path))) return false
+        for (const part of node.path) metadataBytes += encoder.encode(part).length
+      }
       if (node.kind === 'target') {
         // DML result projections would need their own identity, separate from the value inputs.
-        if (scopes.get(scope.root)?.returnsRows || node.ordinal !== scope.target || start < scope.targetEnd) return false
+        if (scopes.get(scope.root)?.returnsRows || node.ordinal !== scope.target) return false
+        if (node.implicit) {
+          const owner = items.get(node.scope)
+          if (owner?.kind !== 'scope' || !owner.destination || !node.name || !('value' in node.name) ||
+            node.name.evidence !== 'syntax' && (value.provider !== 'sqlserver' || node.name.evidence !== 'index') ||
+            passive && !passive.families.some(id => id === 'trace' || id === 'insertTarget' ||
+              id === 'implicitConversion' || id === 'narrowing')) return false
+          if (node.ordinal === 1) scope.implicit = { start, evidence: node.name.evidence, names: new Set() }
+          else if (!scope.implicit || start !== scope.implicit.start || end !== scope.targetEnd ||
+            node.name.evidence !== scope.implicit.evidence) return false
+          const column = nameKey(node.name.value)
+          if (scope.implicit.names.has(column)) return false
+          scope.implicit.names.add(column)
+        } else if (scope.implicit || start < scope.targetEnd) return false
         scope.targetEnd = end
         scope.target++
       }
@@ -348,23 +456,36 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
     items.set(node.id, node)
   }
   if (unknownWidth && !value.reasons.includes('unknownWidth')) return false
+  let sourceRefs = value.edges.length
   for (const node of items.values()) {
     if ((node.kind === 'expression' || node.kind === 'output') && node.relation !== undefined) {
       const relation = items.get(node.relation)
       if (relation?.kind !== 'source' || relation.scope !== node.scope) return false
     }
     if (node.kind === 'source' && node.definitionId !== undefined) {
+      if (node.path) return false
       const definition = items.get(node.definitionId)
       if (definition?.kind !== 'scope' || !definition.declarationKind) return false
       if (scopes.get(definition.id)?.root !== scopes.get(node.scope)?.root &&
         (definition.span.end > node.span.start || !['temp', 'tableVariable'].includes(definition.declarationKind))) return false
     }
-    if (node.kind === 'star' && node.source !== undefined) {
-      const source = items.get(node.source)
-      if (source?.kind !== 'source' || source.scope !== node.scope) return false
+    if (node.kind !== 'star') continue
+    if (node.replacements) {
+      if (value.provider !== 'bigquery' || new Set(node.replacements).size !== node.replacements.length) return false
+      for (const id of node.replacements) {
+        const part = items.get(id)
+        if (++sourceRefs > queryHintLimits.edges || part?.kind !== 'expression' || !part.name || !('value' in part.name) ||
+          part.scope !== node.scope || part.span.start < node.span.start || part.span.end > node.span.end) return false
+      }
+    }
+    if (node.sources && (node.source !== undefined || new Set(node.sources).size !== node.sources.length)) return false
+    for (const id of node.sources ?? (node.source === undefined ? [] : [node.source])) {
+      const source = items.get(id)
+      if (++sourceRefs > queryHintLimits.edges || source?.kind !== 'source' || source.scope !== node.scope) return false
+      if (source.path) referenced.add(JSON.stringify(source.path))
     }
   }
-  return validLinks(value, items, scopes)
+  return referenced.size === paths.size && validLinks(value, items, scopes)
 }
 
 function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, scopes: Map<number, ScopeState>): boolean {
@@ -385,6 +506,7 @@ function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, sc
     seen.add(key)
     if (link.kind === 'contributes') continue
     if (from.kind !== 'output' || (to.kind !== 'target' && to.kind !== 'output')) return false
+    if (to.kind === 'target' && to.implicit && link.evidence !== scopes.get(to.scope)?.implicit?.evidence) return false
     if (scopes.get(from.scope)?.returnsRows) return false
     const route = routes.get(from.scope)
     if (route && (route.kind !== link.kind || route.destination !== to.scope)) return false

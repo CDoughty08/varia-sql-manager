@@ -32,12 +32,29 @@ internal sealed partial class GoogleSqlQueryHints
         return value;
     }
 
+    // A later write preserves the shape of a temporary table, not the nullability of individual
+    // values in its initializer. Carry this state down the selected path without copying a whole tree.
+    private static Value Child(Value owner, Value child) => child with
+    {
+        Evidence = owner.Evidence == "inferred" ? "inferred" : child.Evidence,
+        TypeOnly = owner.TypeOnly || child.TypeOnly,
+        Nullable = owner.TypeOnly ? null : child.Nullable,
+        Computation = null, LiteralKind = null, UntypedNull = false, Extended = false
+    };
+
+    private static Value? ElementOf(Value array) => array.Element is { } element ? Child(array, element) : null;
+
     private static Value Member(Value owner, string name)
     {
         if (owner.Type is null) return owner with { Nullable = null, UntypedNull = false };
         if (owner.Fields is null || !owner.Fields.TryGetValue(Key(name), out var child)) return Unresolved;
-        return child with { Nullable = MayBeNull(owner.Nullable, child.Nullable), Extended = owner.Extended && child.Nullable == false,
-            Computation = null, LiteralKind = null, UntypedNull = false };
+        child = Child(owner, child);
+        return child with
+        {
+            Nullable = MayBeNull(owner.Nullable, child.Nullable),
+            Extended = owner.Extended && child.Nullable == false,
+            InferredNullable = child.InferredNullable || owner.InferredNullable && child.Nullable != true
+        };
     }
 
     private Value Reference(IReadOnlyList<string> path, List<Relation> sources)
@@ -54,7 +71,8 @@ internal sealed partial class GoogleSqlQueryHints
             if (offset is not null || relation?.Element is not null)
             {
                 var slot = offset ?? relation!;
-                if (sources.Exists(r => r != slot && !Excludes(r, root))) return Ambiguous;
+                if (offset is not null && (slot.Element?.Type is null || slot.Element.Fields?.ContainsKey(key) == true) ||
+                    sources.Exists(r => r != slot && !Excludes(r, root))) return Ambiguous;
                 value = From(slot, offset is not null ? new("INT64", false) : slot.Element!);
             }
             else if (relation is not null)
@@ -97,15 +115,22 @@ internal sealed partial class GoogleSqlQueryHints
             if (local.Unknown || !local.Columns.TryGetValue(key, out var slot)) return Unresolved;
             if (slot < 0) return Ambiguous;
             var known = values.GetValueOrDefault(slot, Unresolved);
-            return From(source, known with { Nullable = local.Written ? null : known.Nullable,
-                Evidence = "inferred", Computation = null, LiteralKind = null, UntypedNull = false });
+            return From(source, known with { Nullable = local.Written ? null : known.Nullable, TypeOnly = local.Written || known.TypeOnly,
+                Extended = !local.Written && known.Extended, Evidence = "inferred",
+                Computation = null, LiteralKind = null, UntypedNull = false });
         }
         if (source.Element is { } element) return From(source, Member(element, column));
         return source.Table is { } table ? From(source, catalog.Column(table.Name, column)) : Unresolved;
     }
 
     private static Value From(Relation source, Value value) =>
-        source.Extended && value.Type is not null ? value with { Nullable = true, Extended = value.Nullable == false } : value;
+        // A join can prove nullability even when the index only proves a type. Only a
+        // previously required field qualifies for the stronger source-not-null label.
+        source.Extended && value.Type is not null ? value with
+        {
+            Nullable = true, Extended = value.Nullable == false,
+            InferredNullable = value.InferredNullable || value.Nullable != true
+        } : value;
 
     private Value Target(GoogleSqlNameNode name, string[] path, string column)
     {

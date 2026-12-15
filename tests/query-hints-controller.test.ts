@@ -3,6 +3,8 @@ import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Emitter, EventBus } from '../src/renderer/src/core/events'
 import { QueryHintController } from '../src/renderer/src/editor/QueryHintController'
 import { queryHintViews } from '../src/renderer/src/editor/query-hint-target'
+import { monacoEscapeContextKeys, peekCardContextKey } from '../src/renderer/src/languages/EditorPeekService'
+import { MenuController } from '../src/renderer/src/menus/MenuController'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
 import type { QueryHintId } from '../src/shared/query-hints/catalog'
@@ -48,7 +50,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
   const editor = create(), other = create()
   const focus = vi.spyOn(editor, 'hasTextFocus').mockReturnValue(true)
   vi.spyOn(other, 'hasTextFocus').mockReturnValue(false)
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => window.setTimeout(() => callback(0), 16))
   vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => window.clearTimeout(id))
 
@@ -153,6 +155,27 @@ describe('column trace in Monaco', () => {
     editor.setPosition({ lineNumber: 1, column: 25 })
     await tick()
     expect(highlights()).toHaveLength(0)
+  })
+
+  it('keeps an explicit pinned trace and its original selection across temporary label reveals', async () => {
+    const { editor, controller, highlights, queryHints } = traceFixture({
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+    })
+    const origin = new monaco.Selection(1, 16, 1, 15)
+    editor.setSelection(origin)
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    for (let n = 0; n < 2; n++) {
+      expect(controller.toggleReveal(tab)).toBe(true)
+      await tick()
+      expect(highlights()).toHaveLength(2)
+      expect(controller.canStepTrace(tab)).toBe(true)
+      expect(editor.getPosition()?.column).toBe(25)
+    }
+    expect(controller.returnTrace(tab)).toBe(true)
+    expect(editor.getSelection()).toEqual(origin)
+    expect(queryHints).toHaveBeenCalledOnce()
   })
 
   it('pins until edit and leaves Escape to Peek, selections and the current picker', async () => {
@@ -285,7 +308,7 @@ describe('editor query hints', () => {
     expect(queryHints).not.toHaveBeenCalled()
     expect(controller.toggleReveal(tab)).toBe(true)
     await tick()
-    expect(queryHints.mock.calls[0][1]).toEqual(['implicitConversion', 'insertTarget', 'lineage', 'narrowing', 'nullability', 'outputType', 'setMapping', 'trace'])
+    expect(queryHints.mock.calls[0][1]).toEqual(['argument', 'implicitConversion', 'insertTarget', 'lineage', 'narrowing', 'nullability', 'outputType', 'partialKey', 'relationship', 'setMapping', 'starAction', 'starCount', 'starPreview', 'trace'])
     expect(queryHintViews.has(editor)).toBe(true)
     expect(controller.toggleMute(tab)).toBe(true)
     expect(queryHintViews.has(editor)).toBe(false)
@@ -327,6 +350,90 @@ describe('editor query hints', () => {
     expect(queryHints).toHaveBeenCalledTimes(2)
   })
 
+  it('reveals idle On demand SQL promptly but waits out edits made without a watch', async () => {
+    const { slot, controller, queryHints, model } = fixture({ ...onDemand, 'textEditor.queryHints.typingPause': 5000 })
+    slot.setVisible(true)
+    controller.toggleReveal(tab)
+    await tick(100)
+    expect(queryHints).toHaveBeenCalledOnce()
+    controller.toggleReveal(tab)
+    model.setValue(text + ' ')
+    await tick(1500)
+    controller.toggleReveal(tab)
+    await tick(3499)
+    expect(queryHints).toHaveBeenCalledOnce()
+    await tick(1)
+    expect(queryHints).toHaveBeenCalledTimes(2)
+  })
+
+  it('updates idle demand promptly in both directions without bypassing the typing pause for a watched model', async () => {
+    const { slot, controller, queryHints, model } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.typingPause': 5000,
+      'textEditor.queryHints.ordinal.mode': 'always', 'textEditor.queryHints.outputType.mode': 'onDemand',
+      'textEditor.queryHints.nullability.mode': 'onDemand'
+    })
+    slot.setVisible(true)
+    await tick(100)
+    expect(queryHints.mock.calls[0][1]).toEqual(['ordinal'])
+    controller.toggleReveal(tab)
+    await tick(100)
+    expect(queryHints.mock.calls[1][1]).toEqual(['nullability', 'ordinal', 'outputType'])
+    controller.toggleReveal(tab)
+    await tick(100)
+    expect(queryHints.mock.calls[2][1]).toEqual(['ordinal'])
+    model.setValue(text + ' ')
+    await tick(2000)
+    controller.toggleReveal(tab)
+    await tick(2999)
+    expect(queryHints).toHaveBeenCalledTimes(3)
+    await tick(1)
+    expect(queryHints).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps on-demand hints available to their own context menu, then rechecks focus on close', async () => {
+    const { controller, editor, quickInput, focus, slot, queryHints } = fixture(onDemand)
+    let surface = document
+    const menus = new MenuController({ menubar: () => [], menubarRect: () => undefined, activate() {}, closed() {} })
+    const tracking = controller.trackMenus({ controller: menus, surfaceDocument: () => surface })
+    const button = document.createElement('button')
+    document.body.append(button)
+    onTestFinished(() => { tracking.dispose(); menus.dispose(); button.remove() })
+    slot.setVisible(true)
+    const open = async (tabId = tab) => {
+      focus.mockReturnValue(true)
+      editor.focus()
+      controller.toggleReveal(tab)
+      await tick()
+      expect(controller.isRevealed(tab)).toBe(true)
+      menus.openContext([{
+        kind: 'command', key: 'inspect', id: 'editor.inspectQueryHints', title: 'Inspect Query Hints', enabled: true,
+        mnemonic: 0, args: { target: { kind: 'editor', tabId } }
+      }], { kind: 'point', x: 0, y: 0 }, { keyboard: true, label: 'Editor' })
+      focus.mockReturnValue(false)
+      button.focus()
+      await tick()
+    }
+    await open()
+    expect(controller.isRevealed(tab)).toBe(true)
+    menus.close('activate')
+    expect(controller.inspect(tab)).toBe(true)
+    await tick()
+    expect(quickInput.getSnapshot().rows[0].item.label).toBe('tinyint')
+    expect(queryHints).toHaveBeenCalledOnce()
+    quickInput.hide('cancel')
+    await tick()
+    expect(controller.isRevealed(tab)).toBe(false)
+    await open()
+    menus.close('focus')
+    await tick()
+    expect(controller.isRevealed(tab)).toBe(false)
+    await open('different-tab')
+    expect(controller.isRevealed(tab)).toBe(false)
+    menus.close('focus')
+    surface = document.implementation.createHTMLDocument()
+    await open()
+    expect(controller.isRevealed(tab)).toBe(false)
+  })
   it('preserves the same inspector and decorations when a caret move does not change any labels', async () => {
     const { controller, slot, editor, queryHints, quickInput } = fixture({ 'textEditor.queryHints.defaultMode': 'always' })
     slot.setVisible(true)
@@ -411,10 +518,38 @@ describe('editor query hints', () => {
     documents.notify()
     expect(controller.mode(tab, 'outputType')).toBe('inherit')
     expect(controller.isMuted(tab)).toBe(false)
+    expect(controller.configure(tab)).toBe(true)
+    expect(quickInput.getSnapshot().rows[0].item.description).toBe('[INT64]')
+  })
+
+  it('lets selections, secondary cursors, Peek and Monaco widgets use Escape before ending a reveal', () => {
+    const { slot, controller, editor } = fixture(onDemand)
+    slot.setVisible(true)
+    controller.toggleReveal(tab)
+    const escape = (options: KeyboardEventInit = {}) => controller.handleKeyDown(new KeyboardEvent('keydown', { key: 'Escape', ...options }))
+    editor.setSelection({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 2 })
+    escape()
+    expect(controller.isRevealed(tab)).toBe(true)
+    editor.setSelections([1, 4].map(column => new monaco.Selection(1, column, 1, column)))
+    escape()
+    expect(controller.isRevealed(tab)).toBe(true)
+    editor.setPosition({ lineNumber: 1, column: 1 })
+    for (const key of [peekCardContextKey, 'editorHoverVisible', ...monacoEscapeContextKeys]) {
+      const context = editor.createContextKey<boolean>(key, false)
+      context.set(true)
+      escape()
+      expect(controller.isRevealed(tab), key).toBe(true)
+      context.reset()
+    }
+    escape({ shiftKey: true })
+    escape({ isComposing: true })
+    expect(controller.isRevealed(tab)).toBe(true)
+    escape()
+    expect(controller.isRevealed(tab)).toBe(false)
   })
 
   it('keeps the execution chord, AltGraph and typed Alt shortcuts separate from hold, and releases without consuming keys', async () => {
-    const { controller, slot, queryHints, focus, settings } = fixture(onDemand)
+    const { controller, slot, queryHints, focus, settings } = fixture({ ...onDemand, 'textEditor.queryHints.typingPause': 5000 })
     slot.setVisible(true)
     const hold = new KeyboardEvent('keydown', { key: 'Alt', altKey: true, ctrlKey: true, cancelable: true })
     // happy-dom treats every Alt as AltGraph. Simulate a keyboard with a separate Alt key.

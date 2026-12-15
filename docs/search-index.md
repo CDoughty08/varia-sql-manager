@@ -18,6 +18,11 @@ is **hot**; one only on disk is **cold**.
 | Definitions | Module, view and routine text, computed column and constraint expressions, and a per-block ownership map: for each definition, the entries that use it, and for an owner that is a detail child, that child's name, kind and parent entry | Kept while there is room; otherwise cold on disk and searched there |
 | Listing | SQL Server's catalog listing (`Extra`, `SqlListing`, up to 32 MiB per database) | Cold once written. Only a selective re-read uses it, after a fingerprint mismatch |
 
+- **SQL Server column and key metadata** lives in Children range 2. The optional `SqlMetadataFlag` in the
+  unit flags extends both saved layouts after the key-column arrays. Each typed entry adds a collation text id,
+  column status and generation code. Each key or index adds a status byte. The loader checks and charges these arrays
+  before exposing the [editor metadata](object-search.md#editor-metadata). A cache without this extension yields
+  unknown values. A change to the SQL batch version forces a whole database read and changes the shared resource key.
 - **The three tiers below Names are siblings.** Each depends only on Names, never on another, so each can be hot or
   cold, loaded or evicted while the others stay as they are. A cold definitions scan builds a computed column's hit
   from the ownership map and the hot names, without reading Children.
@@ -746,6 +751,8 @@ is stored as blocks, one row each, so any section, range or block is read on its
   descriptions, often more than half the section. Part loads read both ranges. BigQuery unit flag 2048 adds
   a versioned section after descriptions in both saved formats. Version 1 stores an ordered list of owner entry IDs
   and length-prefixed, framed metadata values. Each value is bounded to 2 MiB before and after compression.
+  Before materializing a saved schema the reader also checks array sizes and a shared record budget.
+  A missing generated-column marker stays unknown across save and restore.
   The streaming encoder stops at the limit and records truncation. A names-only legacy load validates each
   owner and length, then skips the payload. A load retaining Children validates the frame and schema as well.
   The section's charge travels with description bytes, including the

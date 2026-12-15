@@ -20,6 +20,23 @@ internal static partial class TsqlQueryHintTypes
         return size >= 1 && size <= (Unicode(name) ? 4000 : 8000) ? new(name, new(size, unit)) : null;
     }
 
+    // Projection arrays carry structured SQL types, never arbitrary type labels. Rebuild the
+    // canonical facets to reject a wrong unit, missing width or impossible numeric domain.
+    internal static bool ValidProjection(QueryHintType type)
+    {
+        var name = type.Base;
+        if (type.Collation is { } collation && (!Text(type) || collation.Length is 0 or > 128 ||
+            !collation.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))) return false;
+        if (Sized(name))
+        {
+            var size = type.Capacity?.Size switch { int n => n, "max" => -1, _ => 0 };
+            return Capacity(name, size) == (type with { Collation = null });
+        }
+        if (name is "decimal" or "numeric") return Number(name, type.Precision ?? 0, type.Scale ?? 0) == type;
+        if (name is "time" or "datetime2" or "datetimeoffset") return Time(name, type.Scale ?? 0) == type;
+        return Fixed(name) && new QueryHintType(name) == type;
+    }
+
     private static QueryHintType? Number(string name, int precision, int scale) =>
         precision is >= 1 and <= 38 && scale >= 0 && scale <= precision
             ? new(name, Precision: (byte)precision, Scale: (byte)scale) : null;
@@ -65,6 +82,10 @@ internal static partial class TsqlQueryHintTypes
     {
         IntegerLiteral i when Integer(i, out _) => new("int"),
         NumericLiteral value => Exact(value.Value),
+        // ScriptDom unquotes text but keeps line continuations that SQL Server removes.
+        // Never claim a physical width or definite loss from the raw token in this case.
+        StringLiteral or BinaryLiteral when literal.Value.Contains("\\\n", StringComparison.Ordinal) ||
+            literal.Value.Contains("\\\r", StringComparison.Ordinal) => null,
         BinaryLiteral data when data.Value.StartsWith("0x", StringComparison.OrdinalIgnoreCase) =>
             Capacity("varbinary", (data.Value.Length - 1) / 2),
         StringLiteral { IsNational: true } s => Capacity("nvarchar", s.Value.Length),

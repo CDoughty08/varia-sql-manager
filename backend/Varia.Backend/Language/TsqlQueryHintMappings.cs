@@ -7,7 +7,18 @@ internal sealed partial class TsqlQueryHints
     private void Insert(InsertStatement statement)
     {
         var insert = statement.InsertSpecification;
-        if (insert.Columns.Count == 0 && (lineage || trace))
+        implicitList = insert.Columns.Count == 0 ? OmittedList(statement) : null;
+        // An omitted, unproved destination cannot disqualify a SELECT's own wildcard,
+        // lineage or set positions. Keep a non-result root, with no synthetic target.
+        if (Width(insert) == 0 && (stars || EvaluateTypes || ordinals) && insert.InsertSource is SelectInsertSource source &&
+            insert.OutputClause is null && insert.OutputIntoClause is null &&
+            insert.Target is NamedTableReference or VariableTableReference)
+        {
+            if (inserts || trace || conversions) facts.Incomplete("unsupported");
+            MapSelect(source.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
+            return;
+        }
+        if (Width(insert) == 0 && (lineage || trace))
         {
             // A known local write is useful even without a proven destination list. Never pair by table order.
             var id = slots.Count;
@@ -17,7 +28,7 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || insert.Columns.Count == 0 ||
+        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || Width(insert) == 0 ||
             insert.Target is not (NamedTableReference or VariableTableReference))
         {
             facts.Incomplete("unsupported");
@@ -25,10 +36,10 @@ internal sealed partial class TsqlQueryHints
         }
         if (insert.InsertSource is SelectInsertSource select)
         {
-            if (inserts || sets || trace || lineage || conversions) MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
+            if (stars || EvaluateTypes || ordinals) MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
             return;
         }
-        if (!inserts && !trace && !lineage && !conversions) return;
+        if (!inserts && !trace && !lineage && !EvaluateTypes) return;
         if (statement.WithCtesAndXmlNamespaces is not null) { facts.Incomplete("unsupported"); return; }
         if (insert.InsertSource is not ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 } values)
         {
@@ -37,7 +48,7 @@ internal sealed partial class TsqlQueryHints
         }
         var root = slots.Count;
         if (!Targets(insert, Span(statement))) return;
-        var width = insert.Columns.Count;
+        var width = Width(insert);
         var matches = values.RowValues.All(row => row.ColumnValues.Count == width);
         if (!matches) facts.Incomplete("unsupported");
         var starts = new List<int>();
@@ -52,7 +63,7 @@ internal sealed partial class TsqlQueryHints
                 token.ThrowIfCancellationRequested();
                 Output(row.ColumnValues[j], scope, j + 1);
             }
-            if (matches) Pair("assigns", scope + 1, root + 1, width);
+            if (matches && (inserts || trace || lineage || conversions)) Pair("assigns", scope + 1, root + 1, width);
             starts.Add(scope + 1);
             if (trace)
                 for (var j = 0; j < row.ColumnValues.Count && !OverBudget; j++)
@@ -61,9 +72,9 @@ internal sealed partial class TsqlQueryHints
         if (matches && conversions) afterValues.Add(() => Results(starts, width, root + 1, rows: true));
     }
 
-    private bool Targets(InsertSpecification insert, QueryHintSpan span)
+    private bool Targets(InsertSpecification insert, QueryHintSpan span, WithCtesAndXmlNamespaces? clause = null)
     {
-        if (insert.Columns.Count >= QueryHintBuilder.MaxItems - slots.Count)
+        if (Width(insert) >= QueryHintBuilder.MaxItems - slots.Count)
         {
             oversized = true;
             return false;
@@ -94,13 +105,25 @@ internal sealed partial class TsqlQueryHints
         }
 
         var root = slots.Count;
-        slots.Add((new(root, "scope", span, Destination: path), null));
+        // Target slots must precede the WITH scopes. Check shadowing before consulting the
+        // physical catalog, even when the CTE's own projected columns cannot be proven.
+        var shadowed = table is not null && path.Length == 1 && clause?.CommonTableExpressions.Any(cte =>
+            StringComparer.OrdinalIgnoreCase.Equals(Key(cte.ExpressionName.Value), Key(path[0]))) == true;
+        slots.Add((new(root, "scope", span, Destination: Width(insert) > 0 ? path : null), null));
+        Func<Value>? Probe(string name) => !shadowed && (inserts || conversions) ? Target(insert, name) : null;
+        if (implicitList is { } omitted)
+            foreach (var label in omitted.Columns)
+            {
+                token.ThrowIfCancellationRequested();
+                slots.Add((new(slots.Count, "target", omitted.Span, Scope: root, Ordinal: slots.Count - root,
+                    Name: new(label, omitted.Evidence), Implicit: true), Probe(label)));
+            }
         foreach (var column in insert.Columns)
         {
             token.ThrowIfCancellationRequested();
             var label = column.MultiPartIdentifier.Identifiers[0].Value;
             slots.Add((new(slots.Count, "target", Span(column), Scope: root, Ordinal: slots.Count - root,
-                Name: new(label, "syntax")), inserts || conversions ? Target(insert, column) : null));
+                Name: new(label, "syntax")), Probe(label)));
         }
         WriteUse(insert, root);
         return true;
@@ -115,15 +138,16 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert is not null && !inserts && !trace && !lineage && !conversions && branches.Count == 1) return;
+        if (insert is not null && !stars && !EvaluateTypes && !ordinals && branches.Count == 1) return;
         var root = slots.Count;
         if (insert is null) slots.Add((new(root, "scope", span, ReturnsRows: true), null));
-        else if (!Targets(insert, span)) return;
+        else if (!Targets(insert, span, clause)) return;
         if (!With(clause, root)) return;
 
         // Prove the entire route before publishing even a matching prefix. The combined type and
         // write conversions stay separate from the original branch expressions.
-        var width = insert?.Columns.Count ?? branches[0].Query.SelectElements.Count;
+        var destination = insert is null ? 0 : Width(insert);
+        var width = destination > 0 ? destination : branches[0].Query.SelectElements.Count;
         var known = !branches.Any(b => b.Query.SelectElements.Any(element => element is SelectStarExpression));
         var matches = known && branches.All(b => b.Query.SelectElements.Count == width);
         if (known && !matches) facts.Incomplete("unsupported");
@@ -132,16 +156,19 @@ internal sealed partial class TsqlQueryHints
         {
             token.ThrowIfCancellationRequested();
             var scope = slots.Count;
-            slots.Add((new(scope, "scope", Span(query), Parent: root, SetOperator: operation), null));
-            var first = Project(query, scope, 0);
+            slots.Add((new(scope, "scope", Span(query), Parent: root, SetOperator: operation,
+                WildcardMatch: stars && !known && (destination > 0 || branches.Count > 1) ? "position" : null), null));
+            var first = Project(query, scope, 0, out var inputs);
             if (OverBudget) return;
+            if (stars && first >= 0 && query.SelectElements.Any(element => element is SelectStarExpression))
+                PlanStars(clause, query, first, inputs);
             // A failed local binding leaves no output list for this branch. Never link a partial route.
             if (first < 0) matches = false;
             starts.Add(first);
         }
         if (!matches) return;
-        if (insert is not null && (inserts || trace || conversions)) Pair("assigns", starts[0], root + 1, width);
-        if (types || sets || conversions) afterValues.Add(() => Results(starts, width, insert is null ? null : root + 1));
+        if (destination > 0 && (inserts || trace || conversions)) Pair("assigns", starts[0], root + 1, width);
+        if (types || sets || conversions) afterValues.Add(() => Results(starts, width, destination > 0 ? root + 1 : null));
         foreach (var other in starts.Skip(1)) Pair("branch", other, starts[0], width);
     }
 
@@ -153,7 +180,7 @@ internal sealed partial class TsqlQueryHints
         if (expression.ForClause is not null) return false;
         if (expression is QuerySpecification query)
         {
-            if (!Flat(query) && (!SimpleProjection(query) ||
+            if (!Flat(query) && (!SimpleProjection(query) || !(stars && query.SelectElements.Any(e => e is SelectStarExpression)) &&
                 query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])) return false;
             branches.Add((query, operation));
             return true;
@@ -179,7 +206,7 @@ internal sealed partial class TsqlQueryHints
         for (var i = 0; i < width && !OverBudget; i++)
         {
             token.ThrowIfCancellationRequested();
-            edges.Add(new(kind, from + i, to + i, "syntax"));
+            edges.Add(new(kind, from + i, to + i, kind == "assigns" && implicitList is { } omitted ? omitted.Evidence : "syntax"));
         }
     }
 
@@ -225,6 +252,7 @@ internal sealed partial class TsqlQueryHints
         while (!OverBudget && pending.TryPop(out var current))
         {
             token.ThrowIfCancellationRequested();
+            if (slots.Count + pending.Count > QueryHintBuilder.MaxItems) { oversized = true; return false; }
             switch (current)
             {
                 case BinaryExpression binary:

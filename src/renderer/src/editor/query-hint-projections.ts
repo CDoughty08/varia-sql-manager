@@ -2,12 +2,15 @@ import { queryHintLimits, type QueryHintGraph, type QueryHintItem, type QueryHin
 import { showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import { hintPrefix, type HintOverrides } from '../../../shared/settings/query-hints'
 import { mappingLabels } from './query-hint-mappings'
+import { mappedConversions, wildcardDetails } from './query-hint-wildcard-mappings'
 import { lineageLabels } from './query-hint-lineage'
 import { conversionLabels } from './query-hint-conversions'
+import { hintEvidenceLimit } from './query-hint-layout'
+import { reviewLabel } from './query-hint-relationships'
 
 type Scope = Extract<QueryHintItem, { kind: 'scope' }>
 type Output = Extract<QueryHintItem, { kind: 'output' }>
-type ProjectionId = 'outputType' | 'nullability' | 'ordinal' | 'insertTarget' | 'setMapping' | 'lineage' | 'implicitConversion' | 'narrowing'
+type ProjectionId = 'outputType' | 'nullability' | 'ordinal' | 'insertTarget' | 'setMapping' | 'lineage' | 'argument' | 'relationship' | 'partialKey' | 'implicitConversion' | 'narrowing'
 type Span = { start: number, end: number }
 export interface ProjectionContext {
   readonly text: string
@@ -103,14 +106,16 @@ function selectionState(selections: readonly Span[]) {
   }
 }
 
-function activeScope(scopes: Scope[], caret: number, length: number) {
-  let current: Scope | undefined
+function activeScope(scopes: Scope[], caret: number) {
+  let current: Scope | undefined, boundary: Scope | undefined
   for (const scope of scopes) {
     const { start, end } = scope.span
-    if (start <= caret && (caret < end || caret === end && end === length)
-      && (!current || end - start <= current.span.end - current.span.start)) current = scope
+    if (start <= caret && caret < end && (!current || end - start <= current.span.end - current.span.start)) current = scope
+    if (caret === end && (!boundary || start > boundary.span.start)) boundary = scope
   }
-  return current?.id
+  // At the end of a line the caret is just outside the preceding span. A following
+  // statement starting at that exact offset still takes precedence.
+  return (current ?? boundary)?.id
 }
 
 /** Take only validated facts for this exact snapshot. Filters never add another family's text to a label or tooltip. */
@@ -121,10 +126,21 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   if (graph.provider !== view.provider || graph.items.length > limit || !settings['textEditor.queryHints.enabled'] || view.muted) return labels
   const byId = new Map(graph.items.map(item => [item.id, item]))
   const roots = new Map<number, number>()
-  for (const node of graph.items) {
-    if (node.kind === 'scope') roots.set(node.id, node.parent === undefined ? node.id : roots.get(node.parent) ?? node.id)
+  const scopes = graph.items.filter((node): node is Scope => node.kind === 'scope')
+  for (const node of scopes) roots.set(node.id, node.parent === undefined ? node.id : roots.get(node.parent) ?? node.id)
+  const current = activeScope(scopes.filter(node => node.parent === undefined), caret)
+  const hiddenTypes = new Set<number>()
+  if (!settings['textEditor.queryHints.outputType.ctes'] && scopes.some(node => node.declarationKind === 'cte')) {
+    // A declaration spans the whole CTE. Later set arms can be siblings of its first arm,
+    // so a parent walk alone would miss them and any subqueries beneath them.
+    scopes.sort((a, b) => a.span.start - b.span.start || b.span.end - a.span.end)
+    let end = -1
+    for (const scope of scopes) {
+      if (scope.declarationKind === 'cte') end = Math.max(end, scope.span.end)
+      if (scope.span.end <= end) hiddenTypes.add(scope.id)
+    }
   }
-  const current = activeScope(graph.items.filter((node): node is Scope => node.kind === 'scope' && node.parent === undefined), caret, text.length)
+
   const mappings = mappingLabels(graph, byId, settings)
   const lineage = lineageLabels(graph, byId, settings)
   const selection = selectionState(context.selections)
@@ -136,7 +152,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     if (output?.kind === 'output') combinedScopes.add(output.scope)
   }
   const detailed = (id: ProjectionId) => settings[`${hintPrefix}.${id}.detail`] === 'detailed'
-  const accept = (id: ProjectionId, item: Output | Extract<QueryHintItem, { kind: 'ordinal' | 'conversion' }>, smart: boolean, span: Span) =>
+  const accept = (id: ProjectionId, item: { scope: number }, smart: boolean, span: Span) =>
     showsHint(settings, id, view, { smart, current: roots.get(item.scope) === current, hasSelection: selection.hasSelection, selected: selection.selected(span) })
   const add = (id: ProjectionId, span: Span, label: string, evidence: string, projection?: number) => {
     labels.push({ id, span, anchor: span.end, label, evidence, projection, priority: settings[`${hintPrefix}.${id}.priority`] ?? 50 })
@@ -147,6 +163,12 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
         (id, smart) => accept(id, item, smart, item.span))
       const prefix = item.conversion.context === 'write' && combinedScopes.has(item.scope) ? 'Combined set result · ' : ''
       for (const entry of entries) add(entry.id, item.span, entry.label, prefix + entry.evidence)
+      continue
+    }
+    if (item.kind === 'argument' || item.kind === 'relationship' || item.kind === 'partialKey') {
+      const review = reviewLabel(item, graph.provider, settings)
+      if (review && accept(item.kind, item, review.smart, item.span))
+        add(item.kind, item.span, short(review.label, compact ? 96 : 384), review.evidence)
       continue
     }
     if (item.kind === 'ordinal') {
@@ -166,10 +188,21 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     }
     if (item.kind !== 'output') continue
     const span = { start: item.aliasStart ?? item.span.start, end: item.aliasEnd ?? item.span.end }
+    const input = wildcardDetails(item) && item.name && 'value' in item.name ? item.name.value + ' ' : ''
+    if (settings['textEditor.queryHints.localInference']) {
+      for (const change of mappedConversions(item) ?? []) {
+        const prefix = change.context === 'write' && combinedScopes.has(item.scope) ? 'Combined set result · ' : ''
+        const column = input ? '#' + item.ordinal + ' ' + short(input.trim(), compact ? 24 : 96) + ' · ' : ''
+        for (const entry of conversionLabels(change, graph.provider, settings, (id, smart) => accept(id, item, smart, span))) {
+          add(entry.id, span, short(column + entry.label, compact ? 96 : 384),
+            short(column + prefix + entry.evidence, hintEvidenceLimit), item.scope)
+        }
+      }
+    }
     if (accept('lineage', item, true, span)) {
       const source = lineage(item)
       if (source && accept('lineage', item, source.smart, span)) {
-        add('lineage', span, short(source.label, compact ? 64 : 384), short(source.evidence, 512), item.scope)
+        add('lineage', span, short(input + source.label, compact ? 64 : 384), short(source.evidence, hintEvidenceLimit), item.scope)
       }
     }
     for (const mapping of mappings(item)) {
@@ -178,23 +211,22 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       const typeLabel = facet && 'value' in facet && (facet.evidence !== 'inferred' || settings['textEditor.queryHints.localInference'])
         ? formatType(facet.value, settings, graph.provider) : undefined
       const type = typeLabel ? (mapping.id === 'setMapping' ? ' · result ' : ' · ') + typeLabel : ''
-      add(mapping.id, span, short(mapping.label + type, compact ? 64 : 384), mapping.evidence + type, item.scope)
+      add(mapping.id, span, short(input + mapping.label + type, compact ? 64 : 384), short(mapping.evidence + type, hintEvidenceLimit), item.scope)
     }
     const smart = item.form !== 'column' || item.aliasEnd !== undefined || item.aliasStart !== undefined ||
       caret >= span.start && caret <= span.end
     const local = settings['textEditor.queryHints.localInference']
     const type = item.type
-    const owner = byId.get(item.scope)
-    const showScope = owner?.kind !== 'scope' || owner.declarationKind !== 'cte' || settings['textEditor.queryHints.outputType.ctes']
-    if (showScope && type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
+    if (!hiddenTypes.has(item.scope) && type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
       && accept('outputType', item, smart, span)) {
       const label = formatType(type.value, settings, graph.provider)
-      add('outputType', span, detailed('outputType') ? `Type ${label}` : label, source[type.evidence], item.scope)
+      const evidence = item.form === 'expression' && type.evidence === 'index' ? 'Indexed metadata' : source[type.evidence]
+      add('outputType', span, detailed('outputType') ? `Type ${label}` : label, evidence, item.scope)
     }
     const nullable = item.nullable
     if (!nullable || !('value' in nullable) || !local && nullable.evidence === 'inferred') continue
     const states = settings['textEditor.queryHints.nullability.states']
-    if (states !== 'both' && !nullable.value) continue
+    if (states === 'changed' ? !item.nullExtended : states !== 'both' && !nullable.value) continue
     if (!accept('nullability', item, nullable.evidence !== 'index' || smart, span)) continue
     const words = nullable.value ? 'nullable' : 'not null'
     const symbol = nullable.value ? '?' : '!'

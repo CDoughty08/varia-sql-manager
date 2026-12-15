@@ -24,7 +24,8 @@ internal sealed partial class GoogleSqlQueryHints
                 Operand: GoogleSqlLiteralExpression { Token.Kind: GoogleSqlTokenKind.NumberLiteral } number } unary:
                 return Number(unary.Operator.Text + number.Token.Text);
             case GoogleSqlUnaryExpression unary:
-                var operand = Read(unary.Operand);
+                var operand = unary.Operator.IsKeyword("NOT")
+                    ? Infer(unary.Operand, sources, scope, depth + 1, context) : Read(unary.Operand);
                 return unary.Operator.IsKeyword("NOT") && operand.Type == "BOOL" ||
                     unary.Operator.Kind is GoogleSqlTokenKind.Minus or GoogleSqlTokenKind.Plus && Numeric(operand.Type)
                     ? new(operand.Type, operand.Nullable) : Unsupported;
@@ -44,7 +45,7 @@ internal sealed partial class GoogleSqlQueryHints
                 return PathValue(expression, sources, scope, depth);
             case GoogleSqlSubscriptExpression access:
                 var sequence = Read(access.Target);
-                if (sequence.Element is not { } element) return Unsupported;
+                if (ElementOf(sequence) is not { } element) return Unsupported;
                 var safe = false;
                 var index = access.Index;
                 if (index is GoogleSqlFunctionCallExpression { Arguments: [var position] } function)
@@ -56,7 +57,7 @@ internal sealed partial class GoogleSqlQueryHints
                 }
                 var numberIndex = Read(index);
                 return numberIndex.Type == "INT64" ? element with
-                    { Nullable = safe ? true : MayBeNull(MayBeNull(sequence.Nullable, numberIndex.Nullable), element.Nullable) } : Unsupported;
+                    { Evidence = "inferred", Nullable = safe ? true : MayBeNull(MayBeNull(sequence.Nullable, numberIndex.Nullable), element.Nullable) } : Unsupported;
             case GoogleSqlArrayConstructorExpression array:
                 if (array.Elements.Count > QueryHintBuilder.MaxItems) return TooDeep;
                 var members = array.Elements.Select(e => e.Expression).ToArray();

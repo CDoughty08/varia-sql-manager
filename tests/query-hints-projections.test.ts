@@ -45,6 +45,68 @@ describe('inline query projection labels', () => {
     expect(nested(8, 'ARRAY<STRUCT<INT64>')).toBe('array')
     expect(nested(0, 'INT64')).toBe('int64')
   })
+  it('hides every branch of a CTE when CTE output types are disabled', () => {
+    const text = 'WITH c AS (SELECT 1 AS n UNION ALL SELECT 2) SELECT c.n FROM c'
+    const slot = (name: string) => ({ start: text.indexOf(name), end: text.indexOf(name) + name.length })
+    const type = { value: { base: 'INT64' }, evidence: 'inferred' } as const
+    const graph = queryHintGraphSchema(text).parse({
+      provider: 'bigquery', isIncomplete: false, reasons: [], items: [
+        { id: 0, kind: 'scope', span: slot(text), returnsRows: true },
+        { id: 1, kind: 'scope', parent: 0, span: slot('c AS (SELECT 1 AS n UNION ALL SELECT 2)'), declarationKind: 'cte',
+          declaration: 'c', identifier: slot('c') },
+        { id: 2, kind: 'output', scope: 1, form: 'literal', ordinal: 1, span: slot('1'), type },
+        { id: 3, kind: 'scope', parent: 0, span: slot('SELECT 2'), setOperator: 'union' },
+        { id: 4, kind: 'output', scope: 3, form: 'literal', ordinal: 1, span: slot('2'), type },
+        { id: 5, kind: 'scope', parent: 0, span: slot('SELECT c.n FROM c') },
+        { id: 6, kind: 'output', scope: 5, form: 'column', ordinal: 1, span: slot('c.n'), type }
+      ], edges: [{ kind: 'branch', from: 4, to: 2, evidence: 'syntax' }]
+    })
+    const outputs = (ctes: boolean) => projectionLabels(graph, {
+      text, caret: 0, selections: [], view: { provider: 'bigquery' },
+      settings: { ...activeHintSettings.defaults, ...always, 'textEditor.queryHints.outputType.ctes': ctes }
+    }).filter(item => item.id === 'outputType').map(item => item.span)
+    expect(outputs(true)).toEqual([slot('1'), slot('2'), slot('c.n')])
+    expect(outputs(false)).toEqual([slot('c.n')])
+  })
+
+  it('distinguishes an indexed scalar function return from an indexed column', () => {
+    const sql = 'SELECT app.TotalPrice(Id) FROM Thing'
+    const end = sql.indexOf(' FROM')
+    const result = projectionLabels({ ...graph, items: [
+      { kind: 'scope', id: 0, span: { start: 0, end: sql.length }, returnsRows: true },
+      { kind: 'output', form: 'expression', id: 1, ordinal: 1, scope: 0, span: { start: 7, end },
+        type: { value: { base: 'money' }, evidence: 'index' } }
+    ] }, {
+      settings: { ...activeHintSettings.defaults, ...always, 'textEditor.queryHints.outputType.computed': true },
+      text: sql, caret: 7, selections: [], view: { provider: 'sqlserver' }
+    })
+    expect(result).toMatchObject([{ id: 'outputType', label: 'money', evidence: 'Indexed metadata' }])
+  })
+
+  it.each(['\n', '\r\n'])('keeps the exact end boundary active before %j without spanning whitespace', nl => {
+    const input = text + nl + '  '
+    for (const prefs of [
+      { 'textEditor.queryHints.outputType.mode': 'statement' },
+      { ...always, 'textEditor.queryHints.outputType.scope': 'statement' }
+    ] as const) {
+      const types = (caret: number) => labels(prefs, { caret, text: input }).filter(x => x.id === 'outputType')
+      expect(types(text.length)).toHaveLength(2)
+      expect(types(text.length + nl.length)).toHaveLength(0)
+    }
+  })
+
+  it('prefers the next statement when two scopes touch', () => {
+    const input = 'SELECT a;SELECT b'
+    const items = [0, 9].flatMap((start, index) => [
+      { kind: 'scope', id: index * 2, span: { start, end: index ? input.length : 9 }, returnsRows: true },
+      { ...graph.items[1], id: index * 2 + 1, scope: index * 2, span: { start: start + 7, end: start + 8 } }
+    ])
+    const result = projectionLabels(queryHintGraphSchema(input).parse({ ...graph, items }), {
+      settings: { ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'statement' },
+      text: input, caret: 9, selections: [], view: { provider: 'sqlserver' }
+    })
+    expect(result.filter(x => x.id === 'outputType').map(x => x.anchor)).toEqual([input.length])
+  })
   it('separates computed expressions, aggregates, windows and source nullability', () => {
     const values = (prefs: HintOverrides) => projectionLabels({
       ...graph, items: [
@@ -62,6 +124,10 @@ describe('inline query projection labels', () => {
     expect(values({ 'textEditor.queryHints.outputType.aggregates': false, 'textEditor.queryHints.outputType.windows': false,
       'textEditor.queryHints.nullability.origin': true })).toEqual(['real', 'nullable · source not null'])
     expect(values({ 'textEditor.queryHints.localInference': false })).toEqual([])
+    const changedOnly = { 'textEditor.queryHints.outputType.mode': 'off', 'textEditor.queryHints.ordinal.mode': 'off',
+      'textEditor.queryHints.nullability.states': 'changed' } as const
+    expect(values(changedOnly)).toEqual(['nullable'])
+    expect(labels(changedOnly)).toEqual([])
   })
   it('retains the source expression but displays the type after the alias and before the next clause', () => {
     expect(labels().map(item => item.label)).toEqual(['varchar(64)', 'nullable', 'name'])

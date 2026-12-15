@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Varia.Backend.Explorer;
 using Varia.Backend.Language;
+using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
 
@@ -16,27 +17,43 @@ internal static partial class TsqlQueryHintChecks
                ISNULL(@a, @b), CAST(NULL AS varchar(30)) + 'ab', CAST(NULL AS nvarchar(8)) + N'🌈';
         """;
 
+    private const string WidthGolden = """
+        DECLARE @v varchar(5000), @n nvarchar(3000), @long varchar(max);
+        SELECT @v+@v, @n+@n, @v+@long, LEN(@long), @v COLLATE Latin1_General_100_BIN2;
+        """;
+    private const string JoinGolden = "SELECT a.id, b.id FROM (SELECT 1 AS id) a LEFT JOIN (SELECT 2 AS id) b ON a.id=b.id;";
+    private const string SetGolden = "SELECT CAST(1 AS smallint) UNION ALL SELECT CAST(2 AS bigint);";
+
+    private static QueryHintItem[] DescribedOutputs(QueryHintResult graph)
+    {
+        var root = graph.Items.Single(i => i.ReturnsRows == true && i.Parent is null);
+        return [.. Outputs(graph).Where(i => i.Scope == root.Id || i.SetType is not null && graph.Items[i.Scope!.Value].Parent == root.Id)];
+    }
+
     internal static async Task LiveAsync(Action<bool, string> check, SqlService service, ConnectionInfo connection, SqlConnection probe)
     {
         const string metadata = """
-            SELECT column_ordinal, system_type_name FROM sys.dm_exec_describe_first_result_set(@sql, NULL, 0)
+            SELECT column_ordinal, system_type_name, is_nullable, collation_name
+            FROM sys.dm_exec_describe_first_result_set(@sql, NULL, 0)
             WHERE is_hidden = 0 ORDER BY column_ordinal;
             """;
         foreach (var sql in new[]
         {
-            ArithmeticGolden,
+            ArithmeticGolden, WidthGolden, JoinGolden, SetGolden,
             "DECLARE @v decimal(24,8); SELECT AVG(@v), SUM(@v), COUNT_BIG(*), MIN(@v), MAX(@v);",
             "SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), SUM(CAST(1 AS smallint)) OVER ();"
         })
         {
-            var outputs = Outputs(await Bind(service, sql, connection.Id, ["outputType"]));
+            var outputs = DescribedOutputs(await Bind(service, sql, connection.Id, ["outputType", "nullability"]));
             await using var command = new SqlCommand(metadata, probe) { CommandTimeout = 10 };
             command.Parameters.Add("@sql", SqlDbType.NVarChar, -1).Value = sql;
             await using var reader = await command.ExecuteReaderAsync();
             var count = 0;
             while (await reader.ReadAsync())
             {
-                var type = outputs[count].Type?.Value;
+                check(count < outputs.Length, "SQL Server exposes no more columns than the bounded projection");
+                var item = outputs[count];
+                var type = (item.SetType ?? item.Type)?.Value;
                 var formatted = type switch
                 {
                     { Precision: { } p, Scale: { } s } => $"{type.Base}({p},{s})",
@@ -45,6 +62,10 @@ internal static partial class TsqlQueryHintChecks
                 };
                 check(reader.GetInt32(0) == ++count && reader.GetString(1) == formatted,
                     "bounded local inference matches SQL Server's described type in projection order");
+                if (sql == JoinGolden)
+                    check(item.Nullable?.Value == reader.GetBoolean(2), "join null extension agrees with SQL Server metadata");
+                if (type?.Collation is { } collation)
+                    check(reader.GetString(3) == collation, "explicit collation agrees with SQL Server metadata");
             }
             check(count != 0 && count == outputs.Length, "SQL Server's described width matches the local projection");
         }
@@ -53,6 +74,13 @@ internal static partial class TsqlQueryHintChecks
     private static async Task Inference(SqlService service, Action<bool, string> check)
     {
         async Task<QueryHintItem[]> Types(string text) => Outputs(await Bind(service, text, families: ["outputType"]));
+        check(DescribedOutputs(await Bind(service, WidthGolden)) is [
+                { Type.Value.Capacity.Size: 8000 }, { Type.Value.Capacity.Size: 4000 }, { Type.Value.Capacity.Size: "max" },
+                { Type.Value.Base: "bigint" }, { Type.Value.Collation: "Latin1_General_100_BIN2" }] &&
+            DescribedOutputs(await Bind(service, JoinGolden)) is [{ Nullable.Value: false }, { Nullable.Value: true, NullExtended: true }] &&
+            DescribedOutputs(await Bind(service, SetGolden)) is [{ Type.Value.Base: "smallint", SetType.Value.Base: "bigint" }],
+            "provider comparison selects only the outer output and the combined set type with precise widths and join nullability");
+
         check(await Types(ArithmeticGolden) is [
             { Type.Value: { Base: "decimal", Precision: 15, Scale: 4 } },
             { Type.Value: { Precision: 15, Scale: 4 } },
@@ -74,6 +102,15 @@ internal static partial class TsqlQueryHintChecks
             { Type: null }, { Type.Value: { Precision: 6, Scale: 3 } }, { Type.Value: { Precision: 2, Scale: 2 } },
             { Type.Value: { Base: "varbinary", Capacity: { Size: 2, Unit: "bytes" } } }, { Type.Value.Base: "int" }],
             "precision 38 products preserve six digits, low scales or remaining capacity and avoid parameter-sensitive integer promotion");
+
+        check(await Types("""
+            DECLARE @d decimal(12,2);
+            SELECT (SUM(@d)), ((ROW_NUMBER() OVER (ORDER BY @d))), (CAST(1 AS int)), (1);
+            """) is [{ Computation: "aggregate" }, { Computation: "window" }, { Form: "cast" }, { Form: "literal" }],
+            "parentheses preserve the output family filter without changing the source span");
+        check(await Types("SELECT CAST(unknown1 AS varchar(4)) + CAST(unknown2 AS varchar(5)), CAST(unknown1 AS varchar(4))")
+            is [{ Type: null }, { Type.Value.Capacity.Size: 4 }],
+            "a cast proves its width but cannot turn an unknown input collation into the database default");
 
         var aggregate = await Types("""
             DECLARE @d decimal(12,2), @i smallint;
@@ -131,6 +168,11 @@ internal static partial class TsqlQueryHintChecks
             { Type.Value: { Capacity.Size: 64, Collation: "Latin1_General_100_BIN2" } }, { Type: null },
             { Type.Value.Collation: "Latin1_General_100_BIN2" }, { Type.Value: { Capacity.Size: 33, Collation: "Latin1_General_100_BIN2" } }],
             "indexed collations combine when equal and yield to explicit COLLATE, while conflicting implicit labels stay unknown");
+        check(await Fields("SELECT (b.Id), b.Code FROM Thing a LEFT JOIN Thing b ON a.Id=b.Id") is
+            [{ Form: "column", NullExtended: true }, { Nullable: { Value: true, Evidence: "index" }, NullExtended: null }],
+            "a nullable source keeps its indexed provenance when a join can also produce nulls");
+        check(await Fields("SELECT app.AggregateOnly(Id) FROM Thing") is [{ Type: null }],
+            "a non-scalar return is not proof of a scalar function type");
         check(await Fields("SELECT a.Uncertain, b.Uncertain FROM Thing a LEFT JOIN Thing b ON a.Id=b.Id") is
             [{ Nullable: null }, { Nullable: { Value: true, Evidence: "inferred" }, NullExtended: null }],
             "absence of a source nullability flag never proves that an outer join changed it");
@@ -140,10 +182,81 @@ internal static partial class TsqlQueryHintChecks
             "legacy metadata can retain a direct string width without proving nullability or collation compatibility");
 
         await ConversionChecks(service, id, check);
+        await WildcardConversions(service, id, check);
         var depth = "SELECT " + string.Join('+', Enumerable.Repeat("1", 80));
         check(await Bind(service, depth) is { Items.Count: 0, Reasons: ["budget"] } &&
             await Bind(service, depth, families: ["ordinal"]) is { Items.Count: 2, IsIncomplete: false },
             "limit recursive inference while ordinal-only analysis does not walk expression trees");
+    }
+
+    private static async Task WildcardConversions(SqlService service, string id, Action<bool, string> check)
+    {
+        const string local = """
+            DECLARE @dst TABLE (a nvarchar(3), b decimal(8,2), c int);
+            WITH src (code) AS (SELECT CAST(NULL AS nvarchar(64)))
+            INSERT @dst(a,b,c) SELECT *, CAST(NULL AS bigint)
+            FROM src AS l CROSS JOIN (SELECT CAST(NULL AS decimal(18,4)) AS amount) AS r;
+            """;
+        foreach (var family in new[] { "implicitConversion", "narrowing" })
+        {
+            var result = await Bind(service, local, families: [family]);
+            var star = result.Items.Single(i => i.Kind == "star");
+            check(star.Sources is [var a, var b] && result.Items[star.Scope!.Value].WildcardMatch == "position" &&
+                result.Items[a] is { Local: true, Name.Value: "l", DefinitionId: { } left, Usage: "read" } &&
+                result.Items[b] is { Local: true, Name.Value: "r", DefinitionId: { } right, Usage: "read" } &&
+                result.Items[left].DeclarationKind == "cte" && result.Items[right].DeclarationKind == "derived" &&
+                result.Items.Any(i => i.Scope == left && i is { Name.Value: "code", Type.Value.Capacity: { Size: 64, Unit: "utf16" } }) &&
+                result.Items.Any(i => i.Scope == right && i is { Name.Value: "amount", Type.Value: { Precision: 18, Scale: 4 } }) &&
+                result.Items.Any(i => i.Scope == star.Scope && i is { Kind: "output", Type.Value.Base: "bigint", Ordinal: null }) &&
+                result.Items.Where(i => i.Kind == "target").ToArray() is [
+                    { Type.Value.Capacity.Size: 3 }, { Type.Value: { Precision: 8, Scale: 2 } }, { Type.Value.Base: "int" }] &&
+                result.Edges.Count == 0 && result.Items.All(i => i.Conversion is null),
+                family + " alone exposes typed origins, siblings and targets without guessing a width or a write");
+        }
+        var set = await Bind(service, "SELECT d.* FROM (SELECT CAST(NULL AS smallint) x) d UNION ALL SELECT CAST(NULL AS bigint)",
+            families: ["narrowing", "trace"]);
+        check(set.Items.Count(i => i.WildcardMatch == "position") == 2 &&
+            set.Items.Count(i => i is { Kind: "source", DefinitionId: not null, Usage: "read" }) == 1 &&
+            Outputs(set) is [{ Type.Value.Base: "smallint" }, { Kind: "star", Source: not null }, { Type.Value.Base: "bigint" }] &&
+            set.Edges.All(e => e.Kind == "contributes") && set.Items.All(i => i.Conversion?.Context != "set"),
+            "a trace keeps one local read and the other branch type without pre-empting Expand *");
+
+        // Out-of-order metadata with a hidden field and an unprovable Unicode byte length.
+        var builder = new ObjectTable.Builder();
+        var details = builder.Details;
+        details.IncludeSqlMetadata = true;
+        builder.Text("app");
+        builder.Text("SourceRows");
+        var table = builder.Add("table", "Tables", null, "app", "SourceRows", null, false);
+        var text = details.AddType(builder.Text("nvarchar"), -1, 231, 231, false, false);
+        var number = details.AddType(builder.Text("decimal"), -1, 106, 106, false, false);
+        int Column(string name)
+        {
+            builder.Text(name);
+            var at = builder.Add("column", "Columns", null, null, name, null, false);
+            builder.Attach(at, table, false);
+            return at;
+        }
+        const SqlColumnFlags proof = SqlColumnFlags.HiddenKnown | SqlColumnFlags.ColumnSetKnown;
+        details.SetTyped(Column("Cost"), number, 9, 18, 4, 4, TypedFlags.None, proof);
+        details.SetTyped(Column("Odd"), text, 3, 0, 0, 3, TypedFlags.None, proof);
+        details.SetTyped(Column("Hidden"), text, 64, 0, 0, 1, TypedFlags.Hidden, proof);
+        details.SetTyped(Column("Code"), text, 64, 0, 0, 2, TypedFlags.None, proof, collation: builder.Text("Latin1_General_100_BIN2"));
+        service.Search.Held(id).Put(new DatabaseIndex("TypedStars", builder.Build(), 0, 0, 0) { CaseSensitive = true });
+        const string sql = "DECLARE @dst TABLE(code nvarchar(3), other int, amount decimal(8,2)); " +
+            "INSERT @dst SELECT s.* FROM TypedStars.app.SourceRows s;";
+        var indexed = await Bind(service, sql, id, ["narrowing"]);
+        check(indexed.Projections is [{ Path: ["TypedStars", "app", "SourceRows"], Columns: ["Code", "Odd", "Cost"],
+            Types: null, DataTypes: [
+                { Base: "nvarchar", Capacity: { Size: 32, Unit: "utf16" }, Collation: "Latin1_General_100_BIN2" },
+                null, { Base: "decimal", Precision: 18, Scale: 4 }] }] &&
+            indexed.Items.Count(i => i is { Kind: "target", Implicit: true, Type.Evidence: "syntax" }) == 3 &&
+            indexed.Items.All(i => i.Conversion is null) && indexed.Edges.Count == 0,
+            "structured types align to the full visible projection with unknown slots intact and implicit targets proven");
+        check((await Bind(service, sql, id, ["starPreview"])).Projections is [{ Types.Length: 3, DataTypes: null }] &&
+            (await Bind(service, sql, id, ["starPreview", "implicitConversion"])).Projections is
+                [{ Types: [not null, null, not null], DataTypes: [not null, null, not null] }],
+            "preview labels and conversion facets are independently requested");
     }
 
     private static async Task ConversionChecks(SqlService service, string id, Action<bool, string> check)
@@ -178,6 +291,17 @@ internal static partial class TsqlQueryHintChecks
             (await Bind(service, writes, id, ["insertTarget"])).Items.Where(i => i.Kind == "target").ToArray() is
                 [{ Type.Value.Base: "int" }, { Type.Value.Capacity.Size: 32 }],
             "assignment uses target metadata even when the target has lower precedence and output types are off");
+
+        const string shadow = "WITH Thing AS (SELECT Price AS Id FROM app.Thing) INSERT Thing(Id) SELECT CAST(1 AS bigint)";
+        var shadowed = await Bind(service, shadow, id, ["insertTarget", "narrowing"]);
+        check(shadowed.Items.Any(i => i is { Kind: "target", Type: null }) && shadowed.Edges.Any(e => e.Kind == "assigns") &&
+            shadowed.Items.All(i => i.Conversion?.Context != "write"),
+            "a CTE destination cannot inherit an identically named physical table's type or conversion");
+        check(Outputs(await Bind(service, writes, id, ["outputType"])) is
+                [{ Type.Value.Base: "bigint" }, { Type.Value.Capacity.Size: 90 }] &&
+            Outputs(await Bind(service, "INSERT app.Thing(Id) VALUES (CAST(NULL AS int))", id, ["nullability"])) is
+                [{ Type: null, Nullable.Value: true }],
+            "SELECT and VALUES inputs remain independently eligible when INSERT target labels are disabled");
 
         const string combined = "SELECT CAST(1 AS tinyint) AS x UNION ALL SELECT CAST(2 AS bigint)";
         var setOnly = await Bind(service, combined, families: ["setMapping"]);
@@ -214,5 +338,55 @@ internal static partial class TsqlQueryHintChecks
         check((await Bind(service, setWrite, families: ["narrowing"])).Items.Where(i => i.Conversion?.Context == "write")
             .Select(i => i.Conversion).ToArray() is [{ IntegerFits: null }, { IntegerFits: true }, { IntegerFits: null }],
             "the first set branch cannot prove a combined write fits, while VALUES rows keep individual proofs");
+
+        const string nested = "DECLARE @n smallint, @b bigint; SELECT CAST(@n+@b AS int), CONVERT(bigint,@n+@b), " +
+            "TRY_CAST(@n+@b AS int), TRY_CONVERT(bigint,@n+@b); SELECT COUNT(@n+@b), COUNT_BIG(@n+@b), COUNT(*)";
+        foreach (var families in new string[][] { ["implicitConversion"], ["narrowing"], ["implicitConversion", "narrowing"] })
+        {
+            var graph = await Bind(service, nested, families: families);
+            var inner = graph.Items.Where(i => i.Conversion is { Explicit: false }).ToArray();
+            check(!graph.IsIncomplete && inner.Length == 6 &&
+                inner.All(i => nested[i.Span.Start..i.Span.End] == "@n" &&
+                    i.Conversion is { From.Base: "smallint", To.Base: "bigint", Context: "expression" }) &&
+                graph.Items.Count(i => i.Conversion is { Explicit: true }) == (families.Contains("narrowing") ? 2 : 0),
+                "COUNT and non-text CAST operands emit implicit changes independently of explicit cast hints");
+        }
+
+        const string wrapped = "DECLARE @b bigint; SELECT CAST(('private') AS varchar(3)) " +
+            "FROM (SELECT 1 AS id) AS d WHERE ((d.id)) = @b";
+        var wrappers = await Bind(service, wrapped, families: ["narrowing"]);
+        check(wrappers.Items.Where(i => i.Conversion is not null).ToArray() is [
+                { Conversion: { Explicit: true, CertainLoss: true } } cast,
+                { Conversion: { Column: true, Context: "predicate", From.Base: "int", To.Base: "bigint" } } site] &&
+            wrapped[cast.Span.Start..cast.Span.End] == "'private'" && wrapped[site.Span.Start..site.Span.End] == "((d.id))",
+            "only the measured literal uses the inner span, while parenthesized comparisons keep their column span");
+        const string collated = "SELECT CAST('private' COLLATE Latin1_General_100_BIN2 AS varchar(3))";
+        var labelled = await Bind(service, collated, families: ["narrowing"]);
+        check(labelled.Items.All(i => i.Conversion?.CertainLoss != true || collated[i.Span.Start..i.Span.End] == "'private'"),
+            "a COLLATE suffix must not be counted or sent as part of a measured literal");
+
+        foreach (var condition in new[] { "CASE @n WHEN @b", "CASE WHEN @n = @b" })
+        {
+            var sql = "DECLARE @n smallint, @b bigint; SELECT " + condition + " THEN 1 ELSE 0 END";
+            var converted = await Bind(service, sql, families: ["implicitConversion"]);
+            check(converted.Items.Where(i => i.Conversion is not null).ToArray() is
+                [{ Conversion: { Context: "predicate", From.Base: "smallint", To.Base: "bigint" } } operand] &&
+                sql[operand.Span.Start..operand.Span.End] == "@n", "simple and searched CASE compare the same operand");
+        }
+        check((await Bind(service, "DECLARE @n smallint, @b bigint; SELECT CASE @n WHEN @b THEN 1 WHEN 2 THEN 3 END",
+            families: ["implicitConversion"])).Items.All(i => i.Conversion is null),
+            "multiple comparisons do not invent a single conversion at the shared CASE site");
+
+        foreach (var newline in new[] { "\n", "\r\n" })
+        {
+            var literal = "'a\\" + newline + "b'";
+            var continued = await Bind(service, "SELECT " + literal + ", N" + literal +
+                ", CAST(" + literal + " AS varchar(2)), CAST(N" + literal + " AS nvarchar(2)), 'a\\b'",
+                families: ["outputType", "narrowing"]);
+            check(Outputs(continued) is [{ Type: null }, { Type: null }, { Type.Value.Capacity.Size: 2 },
+                { Type.Value.Capacity.Size: 2 }, { Type.Value.Capacity.Size: 3 }] &&
+                continued.Items.All(i => i.Conversion is null),
+                "line continuations cannot inflate literal widths or prove truncation, but a plain backslash counts");
+        }
     }
 }
