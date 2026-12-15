@@ -36,9 +36,11 @@ internal static class SelectionStatsChecks
     public static void Run(Action<bool, string> check)
     {
         ExactDecimalAndBigInt(check);
+        CanonicalDecimal(check);
         OverlappingMultiPartAndHiddenColumns(check);
         FloatNonFiniteAndMixed(check);
         ViewsAndTransposed(check);
+        ViewPlans(check);
         DistinctEstimateAndLobDigest(check);
         CapsBudgetCancellationAndPacked(check);
         RequestsRemoteAndWorkingMemory(check);
@@ -82,6 +84,30 @@ internal static class SelectionStatsChecks
             [new CopyPartArgs([[0, 2]], [[0, 0]])], false, SelectionStats.DefaultMaxScanCells, _ => true, CancellationToken.None);
         check(avgRes.Sum == "4" && avgRes.Avg == "1.333333" && avgRes.Distinct == 2,
             "Avg rounded to 6 fractional digits trimmed: " + avgRes.Avg);
+    }
+
+    private static void CanonicalDecimal(Action<bool, string> check)
+    {
+        var store = new ResultStore(1L << 30, 1L << 29);
+        var set = Fill(store, [new("d", "decimal", "text"), new("f", "float", "text")],
+            [["0001.2500", "1.25"], ["-0.0000", "0"], ["+.5000", "0.5"], ["-0000.1250", "-0.125"]]);
+        var stats = SelectionStats.Compute(set, set.SealedSnapshot(), null,
+            [new CopyPartArgs([[0, 3]], [[0, 1]])], false, 8, _ => true, CancellationToken.None);
+        check(stats.NumericCount == 8 && stats.DistinctExact && stats.Distinct == 4 && stats.Sum == "3.25",
+            "the canonical decimal hash ignores padding and signed zero and agrees with equivalent floats");
+
+        SelectionStats.TryParseScaled("12345.6789"u8, out _, out _, out var expected);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var same = true;
+        for (var i = 0; i < 1000; i++)
+            same &= SelectionStats.TryParseScaled("  +00012345.6789000  "u8, out _, out _, out var hash) && hash == expected;
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        check(same && allocated < 16_000, "small decimal hashes use the validated digits without formatting per cell: " + allocated + " bytes");
+        check(SelectionStats.TryParseScaled("-09999999999999999.990"u8, out var shortValue, out var shortScale, out _)
+            && SelectionStats.FormatScaled(shortValue, shortScale) == "-9999999999999999.99"
+            && SelectionStats.TryParseScaled("10000000000000000.001"u8, out var bigValue, out var bigScale, out _)
+            && SelectionStats.FormatScaled(bigValue, bigScale) == "10000000000000000.001",
+            "scaled decimals remain exact on both sides of the 18-digit parsing boundary");
     }
 
     private static void OverlappingMultiPartAndHiddenColumns(Action<bool, string> check)
@@ -181,6 +207,45 @@ internal static class SelectionStatsChecks
             HostChecks.Json).GetAwaiter().GetResult();
         check(statsTransposed.Cells == ResultTextWriter.MaxTransposedRows && statsTransposed.Max == ResultTextWriter.MaxTransposedRows.ToString(),
             "transposed clamps open-ended row selection to MaxTransposedRows");
+    }
+
+    private static void ViewPlans(Action<bool, string> check)
+    {
+        var store = new ResultStore(1L << 30, 1L << 29) { Packing = PagePacking.EveryComplete };
+        var set = Fill(store, [new("x", "int", "text"), new("y", "int", "text")],
+            Enumerable.Range(1, 128).Select(i => new object?[] { i.ToString(), (1000 + i).ToString() }));
+        var view = new ResultView(1, set, [.. Enumerable.Range(0, 128).Reverse()], [], false, true, 0);
+        long reserved = 0;
+        ResultsSelectionStatsResult Read(int cap, CopyPartArgs[] parts, CancellationToken token = default, TimeSpan? budget = null)
+        {
+            reserved = 0;
+            return SelectionStats.Compute(set, set.SealedSnapshot(), view, parts, false, cap,
+                bytes => { reserved += bytes; return true; }, token, budget);
+        }
+
+        CopyPartArgs[] all = [new([[0, 127]], [[0, 0]])];
+        var full = Read(128, all);
+        check(full.Sum == "8256" && !full.Partial && reserved == 24 * 128,
+            "a full permutation reserves only the distinct values");
+        var dense = Read(64, all);
+        check(dense.Sum == "6176" && dense.Partial && dense.ScannedCells == 64 && reserved == 24 * 64 + 16,
+            "a dense view scans only its capped prefix and reserves a bit per base row");
+        var sparse = Read(3, all);
+        check(sparse.Sum == "381" && sparse.ScannedCells == 3 && reserved == 24 * 3 + 8 * 3,
+            "a sparse prefix reserves one mapping per scanned row");
+        var mixed = Read(128, [new([[0, 1]], [[0, 0]]), new([[1, 2]], [[1, 1]])]);
+        check(mixed.Sum == "2508" && mixed.Cells == 4 && reserved == 24 * 4 + 8 * 3,
+            "overlapping view parts preserve the column union of each row after sorting by base row");
+        var tail = Read(3, [new([[0, 3]], [[0, 1]])]);
+        check(tail.Sum == "1383" && tail.Cells == 8 && tail.ScannedCells == 3 && tail.Partial && reserved == 24 * 3 + 8 * 2,
+            "the last view row contributes only its first column when a cap bisects it, even when its base row comes first");
+        var expired = Read(3, all, budget: TimeSpan.Zero);
+        check(expired.TimedOut == true && expired.ScannedCells == 0 && reserved == 0,
+            "an exhausted budget stops before mapping the view, including for small selections");
+        var cancelled = false;
+        try { Read(3, all, new CancellationToken(true)); }
+        catch (OperationCanceledException) { cancelled = true; }
+        check(cancelled && reserved == 0, "pre-cancelled view statistics stop before allocating a mapping");
     }
 
     private static void DistinctEstimateAndLobDigest(Action<bool, string> check)

@@ -1,11 +1,13 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Data.SqlTypes;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Unicode;
 using Varia.Ssis.Core.Expressions;
 
 namespace Varia.Ssis.Engine.DataFlow;
@@ -678,7 +680,7 @@ public sealed class EncryptedSpillPartition : IDisposable
                     case SsisDataTypeKind.Str or SsisDataTypeKind.Wstr or SsisDataTypeKind.Text or SsisDataTypeKind.NText:
                     {
                         var str = col.GetString(r) ?? string.Empty;
-                        WriteUtf8StringPooled(bw, str, smallUtf8);
+                        WriteStringPooled(bw, str, smallUtf8);
                         break;
                     }
                     case SsisDataTypeKind.Bytes or SsisDataTypeKind.Image:
@@ -691,7 +693,7 @@ public sealed class EncryptedSpillPartition : IDisposable
                     default:
                     {
                         var s = col.GetValueAsObject(r)?.ToString() ?? string.Empty;
-                        WriteUtf8StringPooled(bw, s, smallUtf8);
+                        WriteStringPooled(bw, s, smallUtf8);
                         break;
                     }
                 }
@@ -706,7 +708,9 @@ public sealed class EncryptedSpillPartition : IDisposable
         bw.Flush();
     }
 
-    private static void WriteUtf8StringPooled(BinaryWriter bw, string value, Span<byte> stackBuf)
+    // A source can truncate DT_WSTR between surrogate halves. Keep the usual UTF-8 byte count
+    // for valid text. A negative character count marks raw UTF-16 in this process-local spill.
+    private static void WriteStringPooled(BinaryWriter bw, string value, Span<byte> stackBuf)
     {
         if (value.Length == 0)
         {
@@ -714,32 +718,46 @@ public sealed class EncryptedSpillPartition : IDisposable
             return;
         }
         var maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
-        if (maxBytes <= stackBuf.Length)
-        {
-            var written = Encoding.UTF8.GetBytes(value.AsSpan(), stackBuf);
-            bw.Write(written);
-            bw.Write(stackBuf[..written]);
-            return;
-        }
-
-        var rented = ArrayPool<byte>.Shared.Rent(maxBytes);
+        var rented = maxBytes <= stackBuf.Length ? null : ArrayPool<byte>.Shared.Rent(maxBytes);
+        var buffer = rented is null ? stackBuf : rented.AsSpan();
         var actual = 0;
         try
         {
-            actual = Encoding.UTF8.GetBytes(value.AsSpan(), rented);
-            bw.Write(actual);
-            bw.Write(rented, 0, actual);
+            if (Utf8.FromUtf16(value, buffer, out _, out actual, replaceInvalidSequences: false) == OperationStatus.Done)
+            {
+                bw.Write(actual);
+                bw.Write(buffer[..actual]);
+            }
+            else
+            {
+                bw.Write(-value.Length);
+                bw.Write(MemoryMarshal.AsBytes(value.AsSpan()));
+            }
         }
         finally
         {
-            if (actual > 0) CryptographicOperations.ZeroMemory(rented.AsSpan(0, actual));
-            ArrayPool<byte>.Shared.Return(rented);
+            if (rented is not null)
+            {
+                CryptographicOperations.ZeroMemory(buffer[..actual]);
+                ArrayPool<byte>.Shared.Return(rented);
+            }
         }
     }
 
-    private static string ReadUtf8StringPooled(BinaryReader br, int len, Span<byte> stackBuf)
+    private static string ReadStringPooled(BinaryReader br, int len, Span<byte> stackBuf)
     {
-        if (len <= 0) return string.Empty;
+        if (len == 0) return string.Empty;
+        if (len < 0)
+        {
+            if (-(long)len * sizeof(char) > br.BaseStream.Length - br.BaseStream.Position)
+                throw new SsisEngineException(SsisEngineErrorCodes.SpillCorrupted, "Encrypted spill string payload was truncated.");
+            return string.Create(-len, br, static (chars, reader) =>
+            {
+                var bytes = MemoryMarshal.AsBytes(chars);
+                if (reader.Read(bytes) != bytes.Length)
+                    throw new SsisEngineException(SsisEngineErrorCodes.SpillCorrupted, "Encrypted spill string payload was truncated.");
+            });
+        }
         if (len <= stackBuf.Length)
         {
             var slice = stackBuf[..len];
@@ -855,7 +873,7 @@ public sealed class EncryptedSpillPartition : IDisposable
                     case SsisDataTypeKind.Str or SsisDataTypeKind.Wstr or SsisDataTypeKind.Text or SsisDataTypeKind.NText:
                     {
                         var len = br.ReadInt32();
-                        col.SetString(r, ReadUtf8StringPooled(br, len, smallUtf8));
+                        col.SetString(r, ReadStringPooled(br, len, smallUtf8));
                         break;
                     }
                     case SsisDataTypeKind.Bytes or SsisDataTypeKind.Image:
@@ -867,7 +885,7 @@ public sealed class EncryptedSpillPartition : IDisposable
                     default:
                     {
                         var len = br.ReadInt32();
-                        col.SetValueDirect(r, ReadUtf8StringPooled(br, len, smallUtf8));
+                        col.SetValueDirect(r, ReadStringPooled(br, len, smallUtf8));
                         break;
                     }
                 }

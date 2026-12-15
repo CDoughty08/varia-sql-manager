@@ -1,4 +1,5 @@
 import type { CopyPart, ResultColumn, ResultsSelectionStatsResult, WireKind } from '../../../shared/contracts'
+import { hex } from '../../../shared/ipc/wire/cells'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { baseTypeName, sortKindOf } from '../../../shared/results/sort-kind'
 import { isHiddenColumn } from '../grid/hidden-columns'
@@ -18,7 +19,6 @@ export interface SelectionPlan {
 
 const extraExactTypes = new Set(['tinyint', 'smallint', 'int', 'bigint', 'int64', 'integer', 'decimal', 'numeric', 'money', 'smallmoney', 'bignumeric', 'bigdecimal'])
 const extraFloatTypes = new Set(['real', 'float', 'float64'])
-const hexPairs = Array.from({ length: 256 }, (_, i) => i.toString(16).toUpperCase().padStart(2, '0'))
 const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true })
 
 const tenPow: bigint[] = [1n]
@@ -299,11 +299,7 @@ function boundedBytesKey(wireKind: 0 | 1, bytes: Uint8Array, trimTrailingSpaces:
   if (trimTrailingSpaces) while (end > 0 && bytes[end - 1] === 32) end--
   const cap = wire.selectionStats.digestMaxBytes
   const prefix = end > cap ? bytes.subarray(0, cap) : bytes.subarray(0, end)
-  if (wireKind === 1) {
-    let hex = ''
-    for (let i = 0; i < prefix.length; i++) hex += hexPairs[prefix[i]]
-    return `1:${end}:${hex}`
-  }
+  if (wireKind === 1) return `1:${end}:${hex(prefix)}`
   return `0:${end}:${utf8Decoder.decode(prefix)}`
 }
 

@@ -242,7 +242,7 @@ internal static class TsqlCompletionService
                 break;
 
             case TsqlSiteKind.Member:
-                EmitMemberCompletions(ctx, lookup, Add, ref incomplete);
+                EmitMemberCompletions(ctx, lookup, Add, ref incomplete, cancellationToken);
                 break;
 
             case TsqlSiteKind.Object:
@@ -479,7 +479,7 @@ internal static class TsqlCompletionService
         }
     }
 
-    private static void EmitMemberCompletions(TsqlCompletionContext ctx, IndexLookup? lookup, AddItem add, ref bool incomplete)
+    private static void EmitMemberCompletions(TsqlCompletionContext ctx, IndexLookup? lookup, AddItem add, ref bool incomplete, CancellationToken token)
     {
         var qualifier = ctx.QualifierParts;
         if (qualifier.Count == 0) return;
@@ -498,11 +498,7 @@ internal static class TsqlCompletionService
             {
                 var db = lookup.Database(ctx.ActiveDatabase);
                 if (db.State == LookupState.Building) incomplete = true;
-                foreach (var obj in lookup.ObjectsInSchema(ctx.ActiveDatabase, qualifier[0]))
-                {
-                    if (obj.Kind != "function" || obj.Subtype is "inline" or "tableValued" or "clrTableValued") continue;
-                    EmitCatalogObject(obj, qualifySchema: false, qualifyDatabase: false, detailSuffix: null, add, priority: 30, sortPrefix: "30");
-                }
+                EmitSchemaObjects(ctx, lookup, ctx.ActiveDatabase, qualifier[0], add, ref incomplete, token);
             }
             return;
         }
@@ -519,11 +515,7 @@ internal static class TsqlCompletionService
             {
                 var db = lookup.Database(ctx.ActiveDatabase);
                 if (db.State == LookupState.Building) incomplete = true;
-                foreach (var obj in lookup.ObjectsInSchema(ctx.ActiveDatabase, seg))
-                {
-                    if (!MatchesObjectHint(obj, ctx.ObjectHint)) continue;
-                    EmitCatalogObject(obj, qualifySchema: false, qualifyDatabase: false, detailSuffix: null, add, priority: 15, sortPrefix: "20");
-                }
+                EmitSchemaObjects(ctx, lookup, ctx.ActiveDatabase, seg, add, ref incomplete, token);
             }
             // Database name -> schemas in that database
             var candidateDb = lookup.Database(seg);
@@ -544,12 +536,57 @@ internal static class TsqlCompletionService
             var db = lookup.Database(targetDb);
             if (db.State == LookupState.Building) incomplete = true;
             if (db.State == LookupState.Absent) return;
-            foreach (var obj in lookup.ObjectsInSchema(db.Database, targetSchema))
-            {
-                if (!MatchesObjectHint(obj, ctx.ObjectHint)) continue;
-                EmitCatalogObject(obj, qualifySchema: false, qualifyDatabase: false, detailSuffix: null, add, priority: 15, sortPrefix: "20");
-            }
+            EmitSchemaObjects(ctx, lookup, db.Database, targetSchema, add, ref incomplete, token);
         }
+    }
+
+    // The unqualified label unquotes to the name. Ties in FinalizeResult keep ObjectsInSchema's
+    // ordinal spelling and then storage order, including same-name entries of different kinds.
+    private readonly record struct MemberRank(int Match, string Name, int Order) : IComparable<MemberRank>
+    {
+        public int CompareTo(MemberRank other)
+        {
+            var cmp = Match.CompareTo(other.Match);
+            if (cmp != 0) return cmp;
+            cmp = StringComparer.OrdinalIgnoreCase.Compare(Name, other.Name);
+            if (cmp != 0) return cmp;
+            cmp = StringComparer.Ordinal.Compare(Name, other.Name);
+            return cmp != 0 ? cmp : Order.CompareTo(other.Order);
+        }
+    }
+
+    private static void EmitSchemaObjects(TsqlCompletionContext ctx, IndexLookup lookup, string database, string schema,
+        AddItem add, ref bool incomplete, CancellationToken token)
+    {
+        const int limit = TsqlLanguageService.MaxCompletionItems;
+        var prefix = TsqlCatalog.Unquote(ctx.Typed);
+        var best = new PriorityQueue<LookupObject, MemberRank>(Comparer<MemberRank>.Create(static (x, y) => y.CompareTo(x)));
+        // Each eligible kind has a distinct completion kind. A duplicate outside this set cannot
+        // re-enter the top K since its rank can only get worse as the scan advances.
+        var kept = new HashSet<(string Kind, string Name)>();
+        var more = false;
+        var order = 0;
+        lookup.VisitSchemaObjects(database, schema, obj =>
+        {
+            if (ctx.MemberIsObjectPosition ? !MatchesObjectHint(obj, ctx.ObjectHint)
+                : obj.Kind != "function" || obj.Subtype is "inline" or "tableValued" or "clrTableValued") return;
+            var name = obj.Name;
+            var rank = new MemberRank(prefix.Length == 0 ? 0 : ScoreText(name, prefix), name, order++);
+            if (!kept.Add((obj.Kind, name))) return;
+            if (best.Count == limit)
+            {
+                more = true;
+                var dropped = best.EnqueueDequeue(obj, rank);
+                kept.Remove((dropped.Kind, dropped.Name));
+            }
+            else best.Enqueue(obj, rank);
+        }, token);
+        incomplete |= more;
+        var winners = new LookupObject[best.Count];
+        for (var i = winners.Length - 1; i >= 0; i--) winners[i] = best.Dequeue();
+        foreach (var obj in winners)
+            EmitCatalogObject(obj, qualifySchema: false, qualifyDatabase: false, detailSuffix: null, add,
+                priority: ctx.MemberIsObjectPosition ? 15 : 30, sortPrefix: ctx.MemberIsObjectPosition ? "20" : "30");
     }
 
     private static void EmitObjectCompletions(TsqlCompletionContext ctx, IndexLookup? lookup, AddItem add, ref bool incomplete, CancellationToken cancellationToken)

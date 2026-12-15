@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.Intrinsics;
 using System.Text;
 using Varia.Backend.MultiQuery;
 
@@ -361,6 +362,9 @@ internal sealed class ResultCombiner : IResultCombiner
     {
         destination[0] = (byte)'0';
         destination[1] = (byte)'x';
+        if (Vector128.IsHardwareAccelerated && bytes.Length >= Vector128<byte>.Count
+            && Convert.TryToHexString(bytes, destination.AsSpan(2), out var written))
+            return 2 + written;
         var hex = HexDigits;
         var at = 2;
         foreach (var b in bytes)

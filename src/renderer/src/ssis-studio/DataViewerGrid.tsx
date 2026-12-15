@@ -65,20 +65,22 @@ export function isNumericSsisDataType(dataType: string): boolean {
   return numericSsisTypes.has(dataType.toUpperCase())
 }
 
-function parseNumeric(text: string): number {
+const integerPattern = /^[+-]?\d+$/
+
+function parseNumeric(text: string, wideInteger: boolean): number | bigint {
   const plain = text.replace(/,/g, '').trim()
+  if (wideInteger && integerPattern.test(plain)) return BigInt(plain)
   return decimalPattern.test(plain) ? Number(plain) : Number.NaN
 }
 
-function compareCells(a: string | null, b: string | null, numeric: boolean): number {
-  if (a === null || b === null) return a === b ? 0 : a === null ? -1 : 1
-  if (numeric) {
-    const x = parseNumeric(a)
-    const y = parseNumeric(b)
-    if (!Number.isNaN(x) && !Number.isNaN(y)) return x - y
-    if (Number.isNaN(x) !== Number.isNaN(y)) return Number.isNaN(x) ? 1 : -1
-  }
-  return collator.compare(a, b)
+type ViewerSortValue = string | number | bigint | null
+
+function compareViewerValues(a: ViewerSortValue, b: ViewerSortValue): number {
+  if (a === b) return 0
+  if (a === null || b === null) return a === null ? -1 : 1
+  if (typeof a === 'string') return typeof b === 'string' ? collator.compare(a, b) : 1
+  if (typeof b === 'string') return -1
+  return a < b ? -1 : a > b ? 1 : 0
 }
 
 interface CompiledDataViewerFilter {
@@ -133,16 +135,54 @@ export function computeViewerDisplayOrder(
     }
   }
   if (keys.length === 0) return indices
-  const order = indices ?? rows.map((_, i) => i)
-  return order.sort((x, y) => {
-    for (const key of keys) {
-      const col = columns[key.column]
-      const numeric = col ? isNumericSsisDataType(col.dataType) : false
-      const cmp = compareCells(rows[x]?.[key.column] ?? null, rows[y]?.[key.column] ?? null, numeric)
+  const kept = indices ?? rows.map((_, i) => i)
+  if (kept.length < 2) return kept
+  // For sparse filters, sorting compact positions and mapping them back costs less than
+  // even one key array indexed by all source rows. Dense sorts can reuse kept directly.
+  const sparse = kept.length * 2 < rows.length
+  const order = sparse ? kept.map((_, i) => i) : kept
+  const capacity = sparse ? kept.length : rows.length
+  const reader = (column: number) => {
+    const type = columns[column]?.dataType.toUpperCase()
+    const numeric = type !== undefined && numericSsisTypes.has(type)
+    const wideInteger = type === 'DT_I8' || type === 'DT_UI8'
+    return (index: number): ViewerSortValue => {
+      const text = rows[sparse ? kept[index] : index]?.[column] ?? null
+      if (!numeric || text === null) return text
+      const value = parseNumeric(text, wideInteger)
+      // Invalid numbers follow valid values and keep their original text for the collator.
+      return Number.isNaN(value) ? text : value
+    }
+  }
+  const first = keys[0]
+  const primary = new Array<ViewerSortValue>(capacity)
+  const readPrimary = reader(first.column)
+  for (const index of order) primary[index] = readPrimary(index)
+  // Allocate each secondary cache on its first tie and parse only the tied rows.
+  // Undefined means unread because null is a valid key.
+  const secondary = keys.slice(1).map(({ column, descending }) => {
+    const read = reader(column)
+    let cache: ViewerSortValue[] | undefined
+    return {
+      descending,
+      get(index: number): ViewerSortValue {
+        cache ??= new Array<ViewerSortValue>(capacity)
+        if (cache[index] === undefined) cache[index] = read(index)
+        return cache[index]
+      }
+    }
+  })
+  order.sort((x, y) => {
+    let cmp = compareViewerValues(primary[x], primary[y])
+    if (cmp !== 0) return first.descending ? -cmp : cmp
+    for (const key of secondary) {
+      cmp = compareViewerValues(key.get(x), key.get(y))
       if (cmp !== 0) return key.descending ? -cmp : cmp
     }
     return x - y
   })
+  if (sparse) for (let i = 0; i < order.length; i++) order[i] = kept[order[i]]
+  return order
 }
 
 export function createDataViewerRowMap(
@@ -402,15 +442,26 @@ export function buildDataViewerMarks(
   }
 }
 
-function buildCopyPage(source: DataViewerSource, first: number, count: number, selected?: readonly number[]): PageView {
+interface ViewerCopyPage extends PageView {
+  readonly columns: ColumnView[]
+  empty?: ColumnView
+  byteLength: number
+}
+
+function buildCopyPage(source: DataViewerSource, first: number, count: number, selected?: readonly number[], reuse?: ViewerCopyPage): ViewerCopyPage {
   const effective = Math.max(0, Math.min(count, source.rowCount - first))
-  const wanted = selected && selected.length < source.columns.length ? new Set(selected) : undefined
-  let emptyCol: ColumnView | undefined
-  let byteLength = 0
-  const columns = source.columns.map((_, col) => {
-    if (wanted && !wanted.has(col)) {
-      return emptyCol ??= { wire: 'text', validity: new Uint8Array(Math.ceil(effective / 8)), offsets: new Uint32Array(effective + 1), data: new Uint8Array(), truncated: undefined, errors: undefined }
+  const width = source.columns.length
+  const page: ViewerCopyPage = reuse ?? { resultId: 0, firstRow: first, rowCount: effective, columns: new Array<ColumnView>(width), byteLength: 0 }
+  if (!reuse && selected && selected.length < width) {
+    page.empty = {
+      wire: 'text', validity: new Uint8Array(Math.ceil(effective / 8)), offsets: new Uint32Array(effective + 1),
+      data: new Uint8Array(), truncated: undefined, errors: undefined
     }
+    page.columns.fill(page.empty)
+  }
+  for (let index = 0; index < (selected?.length ?? width); index++) {
+    const col = selected?.[index] ?? index
+    if (reuse && page.columns[col] !== page.empty) continue
     const offsets = new Uint32Array(effective + 1)
     const validity = new Uint8Array(Math.ceil(effective / 8))
     let data = new Uint8Array(Math.max(64, effective * 16))
@@ -431,10 +482,10 @@ function buildCopyPage(source: DataViewerSource, first: number, count: number, s
       offsets[i + 1] = at
     }
     const finalData = at === data.length ? data : data.subarray(0, at)
-    byteLength += at
-    return { wire: 'text' as const, validity, offsets, data: finalData, truncated: undefined, errors: undefined }
-  })
-  return { resultId: 0, firstRow: first, rowCount: effective, columns, byteLength }
+    page.byteLength += at
+    page.columns[col] = { wire: 'text', validity, offsets, data: finalData, truncated: undefined, errors: undefined }
+  }
+  return page
 }
 
 function viewerFacet(
@@ -541,10 +592,13 @@ export async function runDataViewerCopy(params: {
     dataType: isNumericSsisDataType(col.dataType) ? 'decimal' : 'nvarchar',
     wire: 'text'
   }))
-  let cachedPage: { page: PageView; cols?: readonly number[] } | undefined
+  let cachedPage: { page: ViewerCopyPage; cols?: readonly number[] } | undefined
   const pageAt = (row: number, last = row, selected?: readonly number[]) => {
     const count = Math.min(512 - (row % 512), last - row + 1)
     if (cachedPage && row >= cachedPage.page.firstRow && row + count <= cachedPage.page.firstRow + cachedPage.page.rowCount) {
+      // A single source row fits in one page. Add only the next requested field, keeping the
+      // header and earlier fields without rebuilding a width-sized column array for every cell.
+      if (transposed && cachedPage.page.rowCount === 1) return buildCopyPage(curSource, row, count, selected, cachedPage.page)
       const cols = cachedPage.cols
       if (!cols || cols.length === curSource.columns.length || (selected?.length === cols.length && selected.every((c, i) => c === cols[i]))) {
         return cachedPage.page

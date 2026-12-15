@@ -50,6 +50,25 @@ afterEach(() => {
 })
 
 describe('Selection summary fast path & math parity', () => {
+  it('distinguishes binary keys through the last digest byte and keeps the full length past the cap', () => {
+    const cap = wire.selectionStats.digestMaxBytes
+    const bytes = new Uint8Array(cap).fill(0xab)
+    const other = bytes.slice()
+    other[cap - 1] = 0xfe
+    const rows = [[bytes], [bytes.slice()], [other], [new Uint8Array([...bytes, 1])], [new Uint8Array([...bytes, 2])]]
+    const { core, key, sent, posted } = workerWithCachedPages(11, ['binary'], [{ firstRow: 0, rows }])
+    const columns: ResultColumn[] = [{ name: 'b', dataType: 'varbinary(max)', wire: 'binary', nullable: false }]
+    for (const end of [2, 4]) core.handle({
+      type: 'selectionStats', id: end, key, columns, rowsAvailable: rows.length,
+      parts: [{ rows: [[0, end]], columns: [[0, 0]] }]
+    })
+    expect(sent).toHaveLength(0)
+    expect(posted).toMatchObject([
+      { type: 'selectionStats', result: { distinct: 2, distinctExact: true } },
+      { type: 'selectionStats', result: { distinct: 3, distinctExact: false } }
+    ])
+  })
+
   it('computes exact BigInt scaled decimal sums/averages beyond 2^53 without IEEE-754 float drift', () => {
     const columns: ResultColumn[] = [
       { name: 'big', dataType: 'bigint', sortKind: 'integer', wire: 'text', nullable: true },

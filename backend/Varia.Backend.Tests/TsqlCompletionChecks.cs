@@ -1150,6 +1150,7 @@ internal static class TsqlCompletionChecks
 
             // (o) fe-editor-language-1: Large active DB (> 500 objects) bounded top-K matches FinalizeResult order and marks IsIncomplete.
             VerifyLargeObjectSiteTopK(check);
+            VerifyQualifiedTopK(check);
 
             // (p) fe-editor-language-4: Cross-database jump capped at 50 hits marks IsIncomplete = true (and false at exact 50).
             VerifyCrossDatabaseJumpIncompleteCap(check);
@@ -1362,6 +1363,48 @@ internal static class TsqlCompletionChecks
             var crossSubseq = CompleteBig("SELECT * FROM SalZet|");
             check(crossSubseq.IsIncomplete && crossSubseq.Items[0].Label == "[Sales].[ZetaTargetPrefix]",
                 "large active DB cross-schema+name subsequence ranks first via IsSubsequencePair");
+        }
+        finally
+        {
+            conn.Dispose();
+        }
+    }
+
+    private static void VerifyQualifiedTopK(Action<bool, string> check)
+    {
+        var budget = new IndexBudget(1 << 24);
+        var conn = new ConnectionIndex(budget, null, new StringPool(budget));
+        try
+        {
+            var rows = Enumerable.Range(0, 700).Reverse().Select(i => new IndexedObject("table", "tables", "dbo", $"Tbl_{i:D4}")).ToList();
+            rows.AddRange([
+                new("table", "tables", "dbo", "Tbl_0000"),
+                new("table", "tables", "dbo", "tail"),
+                new("view", "views", "dbo", "Tail"),
+                new("table", "tables", "dbo", "Tail"),
+                new("table", "tables", "dbo", "Tail]Prefix"),
+                new("table", "tables", "dbo", "MyTail"),
+                new("table", "tables", "other", "TailHidden"),
+                new("procedure", "procedures", "dbo", "TailProc")
+            ]);
+            conn.Put(new DatabaseIndex("BigDb", ObjectTable.Of([.. rows]), 0, 0, 0));
+            var ledger = new LookupLedger();
+            ledger.Start();
+            ledger.List(["BigDb"]);
+            ledger.Done("BigDb", null);
+            var lookup = new IndexLookup(conn, budget, false, ledger.Snapshot());
+            foreach (var qualifier in new[] { "dbo.", "BigDb.dbo.", "BigDb.." })
+            {
+                var text = "SELECT * FROM " + qualifier + "Tail";
+                var req = new LanguageRequest(Guid.NewGuid().ToString(), 1, text, new("sqlserver", Guid.NewGuid().ToString(), "BigDb"),
+                    TsqlLanguageService.EndPosition(text));
+                var answer = TsqlCompletionService.Complete(req, lookup, "BigDb");
+                var expected = new[] { "[Tail]", "[Tail]", "[tail]", "[Tail]]Prefix]", "[MyTail]" }
+                    .Concat(Enumerable.Range(0, TsqlLanguageService.MaxCompletionItems - 5).Select(i => $"[Tbl_{i:D4}]"));
+                check(answer.IsIncomplete && answer.Items.Select(i => i.Label).SequenceEqual(expected)
+                    && answer.Items[0].Kind == 8 && answer.Items[1].Kind == 7,
+                    $"qualified {qualifier} keeps the full ranking with escaped labels, exact-case ties, kind filtering and duplicates");
+            }
         }
         finally
         {

@@ -35,6 +35,7 @@ internal static class ProfileChecks
         Figures(check);
         Estimates(check);
         Pages(check);
+        SparsePages(check);
         ReadPages(check);
         Threads(check);
         Retried(check);
@@ -185,6 +186,42 @@ internal static class ProfileChecks
             && parity.Columns[2] is { Min: "a\u0100", Max: "a\u0001" },
             "Column Profile Min/Max agrees with ViewSorter on SQL_* varchar string sort, nvarchar word sort, and legacy Unicode _BIN: "
             + string.Join(" | ", parity.Columns.Select(Describe)));
+    }
+
+    private static void SparsePages(Action<bool, string> check)
+    {
+        var store = new ResultStore(1L << 30, 1L << 29) { Packing = PagePacking.EveryComplete };
+        var set = store.Open(store.BeginQuery("sparse-profiles"), 0, 1, 1, "rows", [new("n", "int", "text")], [WireKind.Text])!;
+        var row = 0;
+        foreach (var length in new[] { 3, 3, 3, 17, 3, 3, 3 })
+        {
+            for (var i = 0; i < length; i++, row++)
+            {
+                set.CountRow();
+                set.BeginRow()!.AppendText(row.ToString(CultureInfo.InvariantCulture));
+                set.TryCommitRow();
+            }
+            set.Seal();
+        }
+        set.Complete();
+        check(set.HasPacked && set.SealedSnapshot().Length == 7, "the sparse profile spans seven uneven packed pages");
+        ResultsProfileResult Read(int[] order, int expectedUnpacks)
+        {
+            var view = new ResultView(1, set, order, [], false, true, 0);
+            var before = store.PackingSnapshot().PagesUnpacked;
+            var result = Profile(set, view, 0);
+            var unpacked = store.PackingSnapshot().PagesUnpacked - before;
+            check(unpacked == expectedUnpacks, $"a sparse profile unpacks only pages containing selected rows in each pass: {unpacked} of {expectedUnpacks}");
+            return result;
+        }
+        check(Read([], 0).Rows == 0, "an empty view reads no packed bodies");
+        var one = Read([5, 3], 2);
+        check(one.Columns[0] is { Values: 2, Min: "3", Max: "5" } && one.Columns[0].Histogram?.Counts.Sum() == 2,
+            "selected rows inside one byte do not select their neighbors' pages");
+        var many = Read([34, 17, 8, 0], 8);
+        check(many.Columns[0] is { Values: 4, Min: "0", Max: "34" } && many.Columns[0].Histogram?.Counts.Sum() == 4,
+            "page intersections include partial bytes at both ends and selected rows in interior bytes");
+        store.Release(set.ResultId);
     }
 
     /// <summary>Pages with no set (a view read's, holding their own bytes) profile as the result's own, alone and beside

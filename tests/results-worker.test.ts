@@ -664,14 +664,14 @@ describe('results worker core', () => {
     expect(sent.at(-1)).toEqual({ t: 'cancel', rid: 3 })
     const before = posted.length
     core.receive({ t: 'end', rid: 3, ok: true, result: { viewId: 7, rows: 1, baseRows: 1, complete: true, approximate: false } })
-    expect(posted.length).toBe(before)
+    expect(posted.slice(before)).toMatchObject([{ type: 'error', id: 92, code: 'CANCELLED' }])
     expect(sent.at(-1)).toMatchObject({ t: 'viewClose', resultId: 5, viewIds: [7] })
     // That close's rid stays taken until main answers it, and its answer goes to nobody.
     const orphan = (sent.at(-1) as { rid: number }).rid
     core.handle({ type: 'rowBytes', id: 95, key, firstRow: 0, count: 1 })
     expect((sent.at(-1) as { rid: number }).rid).not.toBe(orphan)
     core.receive({ t: 'end', rid: orphan, ok: true, result: { closed: 1 } })
-    expect(posted.length).toBe(before)
+    expect(posted.length).toBe(before + 1)
     core.handle({ type: 'view', id: 93, key: { ...key, generation: 2 }, sort })
     expect(posted.at(-1)).toMatchObject({ type: 'error', id: 93, code: 'RESULT_UNAVAILABLE' })
     core.handle({ type: 'view', id: 94, key, sort })
