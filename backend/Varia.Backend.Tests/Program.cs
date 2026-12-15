@@ -985,6 +985,7 @@ if (liveGroup is null)
     static Func<Task> Sync(Action run) => () => { run(); return Task.CompletedTask; };
     (string Name, Func<Task> Run)[] offlineSuites = [
         ("SqlLanguage", () => SqlLanguageChecks.RunAsync(Check)),
+        ("QueryHints", () => QueryHintChecks.RunAsync(Check)),
         ("SqlDefinition", () => SqlDefinitionChecks.RunAsync(Check)),
         ("SqlLanguageDiagnostics", () => SqlLanguageDiagnosticChecks.RunAsync(Check)),
         ("SqlCompletion", () => SqlCompletionChecks.RunAsync(Check)),

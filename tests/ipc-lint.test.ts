@@ -138,8 +138,11 @@ await import(${JSON.stringify(core)})`
   it('checks the backend answers that have a result schema before the renderer sees them', () => {
     const main = readFileSync(join('src', 'main', 'index.ts'), 'utf8')
     const handler = main.slice(main.indexOf("ipcMain.handle('varia:request'"), main.indexOf("handle('varia:explorer-cancel'"))
-    expect(handler.indexOf('result = validateResult(method as RpcMethod, result)')).toBeGreaterThan(handler.indexOf('result = await backend.request('))
-    expect(handler.indexOf('result = validateResult(method as RpcMethod, result)')).toBeLessThan(handler.indexOf('return { ok: true, value: result }'))
+    const request = handler.indexOf('result = await backend.request(')
+    const validation = handler.indexOf('result = validateResult(method as RpcMethod, result, validated)')
+    expect(request).toBeGreaterThanOrEqual(0)
+    expect(validation).toBeGreaterThan(request)
+    expect(validation).toBeLessThan(handler.indexOf('return { ok: true, value: result }'))
   })
   it('offers developer tools in every build, as VS Code does, and keeps the page sandboxed', () => {
     const main = readFileSync(join('src', 'main', 'index.ts'), 'utf8')

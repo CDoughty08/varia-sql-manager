@@ -34,7 +34,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     public static readonly string[] MethodNames =
     [
         "plans.parse", "plans.estimate",
-        "language.status", "language.complete", "language.hover", "language.diagnostics", "language.refresh", "language.close", "language.definition",
+        "language.status", "language.complete", "language.hover", "language.diagnostics", "language.queryHints", "language.refresh", "language.close", "language.definition",
         "system.health", "connections.connect", "connections.databases", "connections.changePassword", "connections.discover", "connections.preview", "connections.disconnect",
         "connections.identity",
         "databases.list", "tables.columns", "query.execute", "query.executeMulti", "query.parse", "query.cancel", "query.session.close", "query.session.state", "query.transactionAction",
@@ -352,7 +352,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             attachSequence: id => IndexChanges.Sequence(id),
             hoverWaitBudget: () => search.HoverWaitBudget,
             completionWaitBudget: () => search.CompletionWaitBudget,
-            clampWaitBudget: search.ClampWaitBudget)]);
+            clampWaitBudget: search.ClampWaitBudget)],
+            new QueryHintService(QueryHintTarget, IndexChanges, search.Lookup, (id, billing) => search.LookupBigQuery(id, billing)));
         Open = async (connection, token) =>
         {
             CommandTracker.ThrowIfRejected(connection);
@@ -771,6 +772,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.complete" => await language.CompleteAsync(Read<LanguageRequest>(parameters, json), Token(context)),
         "language.hover" => (object?)await language.HoverAsync(Read<LanguageRequest>(parameters, json), Token(context), context?.Remaining) ?? null!,
         "language.diagnostics" => await language.DiagnosticsAsync(Read<LanguageDiagnosticsRequest>(parameters, json), Token(context)),
+        "language.queryHints" => await language.QueryHintsAsync(QueryHintRequest.Read(parameters), Token(context)),
         "language.refresh" => await language.RefreshAsync(Read<LanguageRefreshRequest>(parameters, json), Token(context)),
         "language.close" => await language.CloseAsync(Read<LanguageCloseArgs>(parameters, json).DocumentId, Token(context)),
         "language.definition" => (object?)await definitions.ResolveAsync(Read<LanguageRequest>(parameters, json), Token(context)) ?? null!,
@@ -1306,6 +1308,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             // Its Job History views end with disconnected before the client they read through is disposed.
             live.Forget(args.ConnectionId);
             var disconnected = await bigQuery.DisconnectAsync(args.ConnectionId, CancellationToken.None);
+            await language.ForgetConnectionAsync(args.ConnectionId);
             bqFormatCatalogCache.ForgetConnection(args.ConnectionId);
             search.Forget(args.ConnectionId);
             IndexChanges.Forget(args.ConnectionId);

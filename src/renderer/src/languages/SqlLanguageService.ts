@@ -1,5 +1,8 @@
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { VariaApi } from '../../../shared/contracts'
+import type { QueryHintId } from '../../../shared/query-hints/catalog'
+import { hintAnalysisLimits, type QueryHintsRequest, type QueryHintsResult } from '../../../shared/query-hints/ipc'
+import { googleSqlLanguageId } from './googlesql'
 import { escapeMarkdown, sqlLoadingMarkdown, sqlObjectMarkdown } from '../../../shared/completion/hover'
 import { LookupCache, type LookupAskOptions } from '../../../shared/completion/lookup-cache'
 import { languageLimits, type DatabaseProviderId, type LanguageContext, type LanguageRange, type LanguageRequest, type LanguageStatus, type LanguageDiagnosticResult, type LanguageDefinition, type LanguageCompletionItem, type LanguageCompletions } from '../../../shared/language-service'
@@ -32,7 +35,14 @@ const tsqlNames: DialectNames = {
     BREAK CONTINUE RETURN THROW RAISERROR PRINT WAITFOR FETCH OPEN CLOSE DEALLOCATE GOTO COMMIT ROLLBACK SAVE GRANT REVOKE DENY GO END`.split(/\s+/))
 }
 
-type LanguageApi = Pick<VariaApi, 'languageStatus' | 'languageComplete' | 'languageHover' | 'languageClose' | 'languageRefresh'> & Partial<Pick<VariaApi, 'languageDiagnostics' | 'languageDefinition' | 'languageLookup' | 'languageCancel'>>
+type LanguageApi = Pick<VariaApi, 'languageStatus' | 'languageComplete' | 'languageHover' | 'languageClose' | 'languageRefresh'> & Partial<Pick<VariaApi, 'languageDiagnostics' | 'languageDefinition' | 'languageLookup' | 'languageCancel' | 'languageQueryHints'>>
+export interface HintBinding {
+  readonly documentId: string
+  readonly context: QueryHintsRequest['context']
+  readonly generation?: number
+  readonly key: string
+  readonly epoch: number
+}
 interface SqlResolveMeta {
   readonly connectionId: string
   readonly connectionKey: string
@@ -52,7 +62,7 @@ type ActivityPhase = 'loading' | 'refreshing'
 interface Snapshot { readonly status?: LanguageStatus; readonly checking: boolean; readonly error?: string; readonly cleanupError?: string; readonly documentErrors: ReadonlyMap<string, string>; readonly activities: ReadonlyMap<string, ActivityPhase> }
 /** `peek`: the model is a Peek definition's (read-only), which gets hover and Go to Definition but neither completion nor diagnostics. */
 interface Capture { readonly request: LanguageRequest; readonly key: string; readonly epoch: number; readonly model: Monaco.editor.ITextModel; readonly peek: boolean }
-interface PendingRequest { readonly token: Monaco.CancellationToken; readonly settled: Promise<void>; readonly peek: boolean }
+interface PendingRequest { readonly token: Monaco.CancellationToken; readonly settled: Promise<void>; readonly group: keyof typeof pendingLimits }
 interface RefreshWork { capture: Capture; readonly token: Monaco.CancellationToken; readonly cancel: () => void; work: Promise<boolean>; settled: Promise<void> }
 /** What Go to Definition found: the object `language.definition` resolved, on the model's connection. */
 export interface FoundDefinition { readonly connectionId: string; readonly definition: NonNullable<LanguageDefinition> }
@@ -82,10 +92,8 @@ function cancellable(token: Monaco.CancellationToken): { token: Monaco.Cancellat
     dispose: () => { outer.dispose(); listeners.clear() }
   }
 }
-// Requests still in flight, cancelled or not. Each Peek navigation makes a new document, so Peek's requests have a cap of
-// their own here: a burst of them on a slow server never fills the renderer's slots for query tabs. On the backend they
-// still share the metadata slots with every other metadata request.
-export const pendingLimits = { documents: 8, peek: 2 } as const
+// Count cancelled work until settlement. Neither passive hints nor a burst of Peek navigations can consume query tabs' slots.
+export const pendingLimits = { documents: 8, peek: 2, hints: hintAnalysisLimits.concurrent } as const
 const cleanupLimits = { requests: 4, attempts: 16, deadlineMs: 30_000, retryMs: 250, maxRetryMs: 2000 }
 // LSP's CompletionItemKind numbering differs from Monaco's numbering.
 const kindNames = ['Text', 'Method', 'Function', 'Constructor', 'Field', 'Variable', 'Class', 'Interface', 'Module', 'Property', 'Unit', 'Value', 'Enum', 'Keyword', 'Snippet', 'Color', 'File', 'Reference', 'Folder', 'EnumMember', 'Constant', 'Struct', 'Event', 'Operator', 'TypeParameter'] as const
@@ -99,6 +107,8 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
   private readonly used = new Set<string>()
   private readonly epochs = new Map<string, number>()
   private readonly contexts = new Map<string, string>()
+  private readonly hintCancels = new Map<string, () => void>()
+  private readonly hintModels = new Map<string, { model: Monaco.editor.ITextModel; disposal: Disposable }>()
   private readonly diagnosticContextEpochs = new Map<string, number>()
   private readonly pending = new Map<string, PendingRequest>()
   private readonly inFlight = new Map<string, Set<Promise<unknown>>>()
@@ -220,7 +230,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
         if (!this.getSnapshot().status && !await this.waitFor(this.readStatus(), token)) return null
         if (!this.current(capture, token) || !this.supports(capture, 'hover')) return null
         if (capture.peek && this.peekHoversInFlight >= pendingLimits.peek) return null
-        const pending = this.begin(`${capture.request.documentId}:hover`, token, capture.peek)
+        const pending = this.begin(`${capture.request.documentId}:hover`, token, capture.peek ? 'peek' : 'documents')
         if (!pending) return null
         const foreground = this.beginForeground(capture.request.documentId)
         const activity = this.activity(capture, token, 'loading')
@@ -309,6 +319,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
           this.backendGeneration = generation
         }
         this.backendEpoch++
+        for (const cancel of this.hintCancels.values()) cancel()
         this.lookupCaches.clear()
         this.statusSequence++
         this.statusRequest = undefined
@@ -434,6 +445,66 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     if (!await this.waitFor(refresh.settled, actionToken)) return false
     return refresh.work
   }
+  /** Hints are the only language broker operation on a single-target GoogleSQL model. */
+  hintBinding(model: Monaco.editor.ITextModel): HintBinding | undefined {
+    if (this.disposed || model.isDisposed() || model.getValueLength() > languageLimits.documentCharacters) return
+    const source = this.documents.languageContext(model, id => this.connections.isLive(id))
+    if (!source || source.suspended || model.getLanguageId() !== (source.provider === 'bigquery' ? googleSqlLanguageId : 'sql')) return
+    const id = source.documentId, doc = this.documents.get(id)
+    if (!doc || !isQueryDocument(doc) || doc.multiMode || this.documents.getModel(id) !== model || this.documents.isFilling(id)) return
+    const binding = this.context(id)
+    if (!binding || binding.context.providerId !== source.provider) return
+    const generation = binding.context.connectionId ? this.connections.get(binding.context.connectionId)?.generation : undefined
+    return { documentId: id, key: binding.key, context: binding.context as QueryHintsRequest['context'], generation, epoch: this.diagnosticsEpoch(id) }
+  }
+  /** No status or diagnostics dependency. Keep the dispatch in the shared close barrier until IPC actually settles. */
+  async queryHints(model: Monaco.editor.ITextModel, families: readonly QueryHintId[], signal: AbortSignal,
+    focus?: QueryHintsRequest['focus']): Promise<QueryHintsResult | 'preempted' | undefined> {
+    const binding = this.hintBinding(model)
+    if (!binding || signal.aborted || !families.length || !this.api.languageQueryHints) return
+    const { documentId, key, context, epoch } = binding, version = model.getVersionId()
+    const own = cancellable(cancellationToken(signal))
+    const pending = this.begin(documentId + ':hints', own.token, 'hints')
+    if (!pending) { own.dispose(); return }
+    this.hintCancels.set(documentId, own.cancel)
+    const current = () => {
+      if (own.token.isCancellationRequested || model.isDisposed() || model.getVersionId() !== version) return false
+      const next = this.hintBinding(model)
+      return next?.documentId === documentId && next.key === key && next.epoch === epoch
+    }
+    try {
+      if (pending.previous && !await this.waitFor(pending.previous, own.token)) return
+      const closing = this.closing.get(documentId)
+      if (closing && !await this.waitFor(closing, own.token)) return
+      const refreshing = this.refreshing.get(documentId)
+      if (refreshing && !await this.waitFor(refreshing.settled, own.token)) return
+      if (!current()) return
+      if (this.isForegroundBusy(documentId)) return 'preempted'
+      const requestId = crypto.randomUUID()
+      this.contexts.set(documentId, key)
+      if (!this.hintModels.has(documentId)) {
+        // Outlive the last visible hint view. The shared owner alone retires a model, even while parked.
+        const disposal = model.onWillDispose(() => this.retire(documentId))
+        this.hintModels.set(documentId, { model, disposal })
+      }
+      this.used.add(documentId)
+      const cancel = own.token.onCancellationRequested(() => { void this.api.languageCancel?.([requestId]).catch(() => {}) })
+      try {
+        const result = await this.track(documentId, this.api.languageQueryHints({
+          documentId, version, text: model.getValue(), context, requestId, families: [...families], ...focus ? { focus } : {}
+        }))
+        if (!current()) return
+        // Cancelled workers can still hold both reservations. Share the single foreground retry with transient saturation.
+        if (!result.ok) return result.code === 'STALE' || result.code === 'BUSY' || result.code === 'TOO_MANY_REQUESTS'
+          ? 'preempted' : undefined
+        if (result.value.version === version && result.value.provider === context.providerId) return result.value
+      } finally { cancel.dispose() }
+    } finally {
+      if (this.hintCancels.get(documentId) === own.cancel) this.hintCancels.delete(documentId)
+      pending.finish()
+      own.dispose()
+    }
+  }
   /** Diagnostics use the same document/close barriers as completion, even when queued behind metadata work. */
   async diagnostics(model: Monaco.editor.ITextModel, token: Monaco.CancellationToken): Promise<LanguageDiagnosticResult | undefined> {
     const capture = this.capture(model, { lineNumber: 1, column: 1 } as Monaco.Position)
@@ -484,7 +555,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     this.definitionCancels.get(key)?.()
     const own = cancellable(token)
     this.definitionCancels.set(key, own.cancel)
-    const pending = this.begin(key, own.token, capture.peek)
+    const pending = this.begin(key, own.token, capture.peek ? 'peek' : 'documents')
     try {
       if (!pending) return
       try {
@@ -558,15 +629,15 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     return model ? this.documents.languageContext(model, id => this.connections.isLive(id)) : undefined
   }
   /** The connection and database a served model's requests use: its query document's (via languageContext), or its Peek model's. */
-  private source(documentId: string): { connectionId?: string; database?: string } | undefined {
+  private source(documentId: string): { connectionId?: string; database?: string; provider?: DatabaseProviderId } | undefined {
     const peek = this.peekModels.get(documentId)
     if (peek) return peekModelContext(peek.model)
     const document = this.documents.get(documentId)
     if (!isQueryDocument(document) || !document) return undefined
     const langContext = this.documentLanguageContext(documentId)
     if (langContext) {
-      if (langContext.suspended || langContext.provider !== 'sqlserver') return undefined
-      return { connectionId: langContext.connectionId, database: langContext.database }
+      if (langContext.suspended || (langContext.provider === 'bigquery' && document.multiMode)) return undefined
+      return { connectionId: langContext.connectionId, database: langContext.database, provider: langContext.provider }
     }
     return document
   }
@@ -582,9 +653,15 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     if (!source) return
     const connection = source.connectionId ? this.connections.get(source.connectionId) : undefined
     if (source.connectionId && !isLiveConnection(connection)) return
-    const context: LanguageContext = { providerId: connection?.providerId ?? 'sqlserver',
-      ...connection ? { connectionId: connection.id } : {}, ...source.database ? { database: source.database } : {} }
-    return { context, key: JSON.stringify([context, connection?.generation ?? 0]) }
+    if (connection && source.provider && (connection.providerId ?? 'sqlserver') !== source.provider) return
+    const context: LanguageContext = source.provider === 'bigquery'
+      ? { providerId: 'bigquery', ...connection ? { connectionId: connection.id, project: connection.server } : {},
+          ...source.database ? { dataset: source.database } : {} }
+      : { providerId: connection?.providerId ?? 'sqlserver',
+          ...connection ? { connectionId: connection.id } : {}, ...source.database ? { database: source.database } : {} }
+    return { context, key: JSON.stringify([context, connection?.generation ?? 0, connection?.bindingRevision,
+      connection?.targetId ? this.connections.bindingRevision(connection) : undefined,
+      connection?.defaultSchema, connection?.options?.provider === 'bigquery' ? connection.options.location : undefined]) }
   }
   /**
    * A Peek model is served from its first request. Its disposal (the view moved on, closed or was disposed) ends it as closing
@@ -612,7 +689,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     const id = langContext?.documentId ?? this.peekId(model)
     if (!id) return
     const context = this.context(id)
-    if (!context) return
+    if (!context || context.context.providerId !== 'sqlserver') return
     this.contexts.set(id, context.key)
     return { model, key: context.key, epoch: this.backendEpoch + (this.epochs.get(id) ?? 0), peek: !langContext && !peekModelContext(model)?.editable, request: {
       documentId: id, version: model.getVersionId(), text: model.getValue(), context: context.context,
@@ -649,20 +726,20 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
       this.backendEpoch + (this.epochs.get(id) ?? 0) === capture.epoch
   }
   /** Keep canceled IPC work in the barrier until it really settles, so only its latest successor reaches the backend. */
-  private begin(key: string, token: Monaco.CancellationToken, peek = false): { previous?: Promise<void>; finish: () => void } | undefined {
+  private begin(key: string, token: Monaco.CancellationToken, group: keyof typeof pendingLimits = 'documents'): { previous?: Promise<void>; finish: () => void } | undefined {
     const previous = this.pending.get(key)
-    if (previous ? !previous.token.isCancellationRequested : this.pendingCount(peek) >= (peek ? pendingLimits.peek : pendingLimits.documents)) return
+    if (previous ? !previous.token.isCancellationRequested : this.pendingCount(group) >= pendingLimits[group]) return
     let finish!: () => void
     const done = new Promise<void>(resolve => { finish = resolve })
     const settled = previous ? Promise.all([previous.settled, done]).then(() => {}) : done
-    const request: PendingRequest = { token, settled, peek }
+    const request: PendingRequest = { token, settled, group }
     this.pending.set(key, request)
     void settled.then(() => { if (this.pending.get(key) === request) this.pending.delete(key) })
     return { previous: previous?.settled, finish }
   }
-  private pendingCount(peek: boolean): number {
+  private pendingCount(group: keyof typeof pendingLimits): number {
     let count = 0
-    for (const request of this.pending.values()) if (request.peek === peek) count++
+    for (const request of this.pending.values()) if (request.group === group) count++
     return count
   }
   private waitForValue<T>(work: Promise<T>, token: Monaco.CancellationToken): Promise<T | undefined> {
@@ -726,18 +803,25 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     for (const [id, key] of this.contexts) {
       const next = this.context(id)?.key ?? ''
       const served = this.served(id)
-      if (next === key && served) continue
-      this.epochs.set(id, (this.epochs.get(id) ?? 0) + 1)
-      // Never keep a closed query's model alive through the completion cache.
-      if (this.completionCache?.documentId === id) this.completionCache = undefined
-      this.refreshing.get(id)?.cancel()
-      this.syncActivity(id)
-      if (served) this.contexts.set(id, next)
-      else this.contexts.delete(id)
-      this.failure(id)
-      if (this.used.delete(id)) this.close(id)
-      if (!served) this.epochs.delete(id)
+      const tracked = this.hintModels.get(id)
+      if (next === key && served && (!tracked || tracked.model === this.modelOf(id))) continue
+      this.retire(id, served ? next : undefined)
     }
+  }
+  private retire(id: string, next?: string): void {
+    this.hintModels.get(id)?.disposal.dispose()
+    this.hintModels.delete(id)
+    this.epochs.set(id, (this.epochs.get(id) ?? 0) + 1)
+    // Never keep a closed query's model alive through the completion cache.
+    if (this.completionCache?.documentId === id) this.completionCache = undefined
+    this.refreshing.get(id)?.cancel()
+    this.hintCancels.get(id)?.()
+    this.syncActivity(id)
+    if (next !== undefined) this.contexts.set(id, next)
+    else this.contexts.delete(id)
+    this.failure(id)
+    if (this.used.delete(id)) this.close(id)
+    if (next === undefined) this.epochs.delete(id)
   }
   private close(id: string): void {
     const previous = this.closing.get(id)
@@ -818,6 +902,10 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     this.statusWake?.()
     this.statusRequest = undefined
     for (const refresh of this.refreshing.values()) refresh.cancel()
+    for (const cancel of this.hintCancels.values()) cancel()
+    this.hintCancels.clear()
+    for (const tracked of this.hintModels.values()) tracked.disposal.dispose()
+    this.hintModels.clear()
     for (const cancel of this.waiters) cancel()
     this.refreshing.clear(); this.activities.clear(); this.foreground.clear(); this.foregroundListeners.clear()
     this.pending.clear()

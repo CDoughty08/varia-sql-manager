@@ -18,6 +18,7 @@ import { preparePlan } from '../src/main/plan-request'
 import { planDocumentSchema } from '../src/shared/plans'
 import { liveEndSchema, liveEventSchema, liveUpdateResultSchema, type BackendLiveEvent } from '../src/shared/live/schema'
 import { languageStatusSchema } from '../src/shared/language-service'
+import { validateRequest, validateResult } from '../src/main/validation'
 
 // The Release build, as CI checks it: npm run check builds it before vitest runs.
 const dll = resolve('backend/Varia.Backend/bin/Release/net11.0/Varia.Backend.dll')
@@ -108,6 +109,19 @@ function header(kind: number, length: number, id = 1, arg = 0, flags = 0, magic 
 const requestFrame = (id: number, value: unknown) => encodeFrame(FrameKind.REQUEST, id, 0, encodeControl(value))
 
 describe('real .NET sidecar over protocol v2', () => {
+  it.each(['sqlserver', 'bigquery'] as const)('closes disconnected %s queryHints through the shared broker without inventing facts', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    const request: BackendMethods['language.queryHints']['params'] = {
+      documentId, requestId: crypto.randomUUID(), context: { providerId }, families: ['outputType'],
+      version: 1, text: 'SELECT 1', focus: { start: 7, end: 8 }
+    }
+    expect(validateRequest('language.queryHints', request)).toEqual(request)
+    const response = await call(connection, 'language.queryHints', request)
+    expect(validateResult('language.queryHints', response, request)).toEqual({
+      version: 1, provider: providerId, isIncomplete: true, reasons: ['unsupported'], items: [], edges: []
+    })
+    expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+  })
   it('reports in-process SQL language support and rejects unavailable providers over the real wire', async () => {
     const connection = backend()
     const status = languageStatusSchema.parse(await call(connection, 'language.status', {}))
