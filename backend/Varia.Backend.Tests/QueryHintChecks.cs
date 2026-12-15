@@ -49,6 +49,7 @@ internal static class QueryHintChecks
         var bq = (ConnectionInfo)await Invoke(new { provider = "bigquery", project = "varia-emulator", authentication = "gcloud",
             credential = new { source = "anonymous" } }, "connections.connect");
         var seen = fake.Seen.Count;
+        GoogleSqlQueryHintChecks.Run(check, service.BigQuery.Find(bq.Id)!);
         check(service.Methods.Contains("language.queryHints") && service.LaneOf("language.queryHints") == RequestLane.Metadata &&
             ((LanguageStatus)await Invoke(new { }, "language.status")).Providers is [{ Id: Providers.SqlServer }],
             "HELLO advertises background hints for both providers without advertising GoogleSQL IntelliSense");
@@ -83,8 +84,12 @@ internal static class QueryHintChecks
             "check live handle, provider, contained database and billing project independently");
         foreach (var (provider, id) in new[] { ("sqlserver", sqlId), ("bigquery", bq.Id) })
         {
-            var local = Request(provider);
-            check(await Invoke(local) is QueryHintResult { AttachSequence: null, IsIncomplete: true, Reasons: ["unsupported"], Items.Count: 0 } &&
+            var local = Request(provider) with { Text = "SELECT 1" };
+            var localFacts = (QueryHintResult)await Invoke(local);
+            check(localFacts.AttachSequence is null && (provider == Providers.BigQuery
+                    ? localFacts is { IsIncomplete: false, Items: [{ Kind: "scope", ReturnsRows: true },
+                        { Kind: "output", Type.Value.Base: "INT64", Nullable.Value: false }] }
+                    : localFacts is { IsIncomplete: true, Reasons: ["unsupported"], Items.Count: 0 }) &&
                 await Invoke(new { local.DocumentId }, "language.close") is LanguageCloseResult { Closed: true },
                 "disconnected hints need no index and release the shared document");
             var connected = Request(provider, id);

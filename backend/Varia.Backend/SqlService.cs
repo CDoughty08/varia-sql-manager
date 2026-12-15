@@ -353,7 +353,11 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             hoverWaitBudget: () => search.HoverWaitBudget,
             completionWaitBudget: () => search.CompletionWaitBudget,
             clampWaitBudget: search.ClampWaitBudget)],
-            new QueryHintService(QueryHintTarget, IndexChanges, search.Lookup, (id, billing) => search.LookupBigQuery(id, billing)));
+            new QueryHintService(QueryHintTarget, IndexChanges, search.Lookup, (id, billing) => search.LookupBigQuery(id, billing),
+                bigQuery: (request, project, lookup, facts, token) =>
+                    GoogleSqlQueryHints.Bind(request, lookup, facts, token,
+                        () => GoogleSqlHintContext.Capture(request.Context, project, this.bigQuery.FindSession(request.DocumentId)),
+                        read => request.Context.ConnectionId is { } id && search.BigQueryHintsCurrent(id, read))));
         Open = async (connection, token) =>
         {
             CommandTracker.ThrowIfRejected(connection);

@@ -1,4 +1,5 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import projections from './fixtures/query-hints/projections.json'
 import { join, resolve } from 'node:path'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -109,7 +110,39 @@ function header(kind: number, length: number, id = 1, arg = 0, flags = 0, magic 
 const requestFrame = (id: number, value: unknown) => encodeFrame(FrameKind.REQUEST, id, 0, encodeControl(value))
 
 describe('real .NET sidecar over protocol v2', () => {
-  it.each(['sqlserver', 'bigquery'] as const)('closes disconnected %s queryHints through the shared broker without inventing facts', async providerId => {
+  it.each(['bigquery'] as const)('binds disconnected %s projections and validates exact offsets through the real query hint wire', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    try {
+      const fixtures = projections.filter(sample => sample.provider === providerId)
+      expect(fixtures.length).toBeGreaterThanOrEqual(4)
+      for (const { id, text, outputs } of fixtures) {
+        const request: BackendMethods['language.queryHints']['params'] = {
+          documentId, requestId: crypto.randomUUID(), context: { providerId },
+          families: ['outputType', 'nullability'], version: ++version, text
+        }
+        expect(validateRequest('language.queryHints', request)).toEqual(request)
+        const response = await call(connection, 'language.queryHints', request)
+        expect(validateResult('language.queryHints', response, request), id).toEqual(response)
+        expect(response.items.flatMap(item => {
+          if (item.kind !== 'output' && item.kind !== 'star') return []
+          const type = 'type' in item && item.type && 'value' in item.type ? item.type.value : undefined
+          return [{
+            expression: text.slice(item.span.start, item.span.end),
+            name: 'name' in item && item.name && 'value' in item.name ? item.name.value : null,
+            type: type?.base ?? null,
+            ...type?.capacity ? { capacity: type.capacity } : {},
+            nullable: 'nullable' in item && item.nullable && 'value' in item.nullable ? item.nullable.value : null,
+            ordinal: 'ordinal' in item ? item.ordinal ?? null : null
+          }]
+        }), id).toEqual(outputs)
+      }
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+  it('reports unsupported projections without a sqlserver binder', async () => {
+    const providerId = 'sqlserver' as const
     const connection = sharedBackend(), documentId = crypto.randomUUID()
     const request: BackendMethods['language.queryHints']['params'] = {
       documentId, requestId: crypto.randomUUID(), context: { providerId }, families: ['outputType'],
