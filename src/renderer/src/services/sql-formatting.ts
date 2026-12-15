@@ -25,6 +25,7 @@ import type { ApiResult, ConnectionInfo, VariaApi } from '../../../shared/contra
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { QueryDocument } from '../documents'
+import { isLiveConnection, type ConnectionAvailability } from './connection-availability'
 import {
   applyTextOp,
   computeMinimalTextEdits,
@@ -267,7 +268,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     private readonly settings: Pick<SettingsService, 'getSnapshot'>,
     private readonly notifications?: Pick<NotificationService, 'notify'>,
     private readonly quickInput?: Pick<QuickInputService, 'pick'>,
-    private readonly connectionOf?: (connectionId: string | undefined) => ConnectionInfo | undefined,
+    private readonly connectionOf?: (connectionId: string | undefined) => (ConnectionInfo & ConnectionAvailability) | undefined,
     private readonly readOnlyOptionId?: number,
     private readonly onOpenStudio?: () => void
   ) {
@@ -303,12 +304,23 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     return allProfilesWithBuiltIns(this.getSnapshot().state.customProfiles)
   }
 
+  private liveConnectionIdOf(connectionId: string | undefined): string | undefined {
+    if (!connectionId) return undefined
+    if (!this.connectionOf) return connectionId
+    const connection = this.connectionOf(connectionId)
+    return isLiveConnection(connection) ? connectionId : undefined
+  }
+
   async resolveForDocument(
     model: editor.ITextModel,
-    doc: QueryDocument | undefined
+    doc: QueryDocument | undefined,
+    overrideConnectionId?: string | null
   ): Promise<ActiveTabProfileResolution> {
     await this.ensureLoaded()
-    const connection = this.connectionOf?.(doc?.connectionId)
+    const connId = overrideConnectionId !== undefined
+      ? (overrideConnectionId || undefined)
+      : doc?.connectionId
+    const connection = this.connectionOf?.(connId)
     const dialect = dialectOfModel(model, connection)
     const connectionKey = connectionScopeKeyFor(connection)
 
@@ -434,7 +446,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       || model.getAlternativeVersionId() !== versionBefore
       || Boolean(opts.abortIfSelectionNonEmpty && target && !(target.getSelection()?.isEmpty() ?? true))
 
-    const resolution = await this.resolveForDocument(model, doc)
+    const resolution = await this.resolveForDocument(model, doc, opts.overrideConnectionId)
     if (isStale()) return { status: 'stale', message: 'Formatting skipped because the buffer changed.' }
 
     const all = this.allProfiles()
@@ -462,17 +474,20 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
 
     const sql = model.getValue()
     const effectiveDialect = resolution.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
-    const effectiveConnectionId = opts.overrideConnectionId !== undefined
+    const rawConnectionId = opts.overrideConnectionId !== undefined
       ? (opts.overrideConnectionId || undefined)
       : doc?.connectionId
-    const effectiveDatabase = sanitizeFormatDatabase(
-      opts.overrideDatabase !== undefined ? opts.overrideDatabase : doc?.database,
-      effectiveDialect
-    )
+    const liveConnectionId = this.liveConnectionIdOf(rawConnectionId)
+    const effectiveDatabase = liveConnectionId
+      ? sanitizeFormatDatabase(
+        opts.overrideDatabase !== undefined ? opts.overrideDatabase : doc?.database,
+        effectiveDialect
+      )
+      : undefined
     const res = await this.api.formatSql({
       sql,
       dialect: effectiveDialect,
-      ...effectiveConnectionId ? { connectionId: effectiveConnectionId } : {},
+      ...liveConnectionId ? { connectionId: liveConnectionId } : {},
       ...effectiveDatabase ? { database: effectiveDatabase } : {},
       ...opts.range ? {
         range: {
@@ -871,12 +886,13 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const versionBefore = model.getAlternativeVersionId()
     const connection = this.connectionOf?.(doc?.connectionId)
     const dialect = dialectOfModel(model, connection)
+    const liveConnectionId = this.liveConnectionIdOf(doc?.connectionId)
     const resolvedStmt = await this.api.resolveStatement({
       sql: model.getValue(),
       line: pos.lineNumber,
       column: pos.column,
       dialect: dialect === 'bigquery' ? 'bigquery' : 'sqlserver',
-      ...doc?.connectionId ? { connectionId: doc.connectionId } : {},
+      ...liveConnectionId ? { connectionId: liveConnectionId } : {},
       includeBatchSetPreamble: false,
       mode: 'format'
     })

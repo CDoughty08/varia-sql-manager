@@ -48,6 +48,7 @@ import {
   minimalEditsToTextEdits
 } from '../editor/text-ops'
 import { googleSqlLanguageId } from '../languages/googlesql'
+import { isLiveConnection } from '../services/connection-availability'
 import { describeSkippedFallbackSpans, isReadOnlyEditor, type RewriteConfirmationRequest } from '../services/sql-formatting'
 import { trapFocus } from '../trap-focus'
 import type { OptionsDraft } from './options-form'
@@ -428,6 +429,17 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   )
   const formattingSnap = useSyncExternalStore(subscribeFormatting, getFormattingSnapshot, () => null)
 
+  // Subscribe to ConnectionService so lost/reconnected state updates preview connection forwarding live.
+  const subscribeConnections = useCallback(
+    (onStoreChange: () => void) => workbench?.connections?.subscribe?.(onStoreChange) ?? (() => {}),
+    [workbench?.connections]
+  )
+  const getConnectionsSnapshot = useCallback(
+    () => workbench?.connections?.getSnapshot?.() ?? null,
+    [workbench?.connections]
+  )
+  useSyncExternalStore(subscribeConnections, getConnectionsSnapshot, () => null)
+
   const activeDoc = useMemo(() => {
     if (documentsSnap) {
       return documentsSnap.documents.find(d => d.id === documentsSnap.activeId) ?? workbench?.documents?.active
@@ -454,6 +466,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   }, [activeDoc, activeModel])
 
   const activeConnection = activeDoc?.connectionId ? workbench?.connections?.get(activeDoc.connectionId) : undefined
+  const activeConnectionLive = isLiveConnection(activeConnection)
   const activeConnectionKey = activeConnection
     ? (activeConnection.providerId === 'bigquery' ? `bq:${activeConnection.server}` : `sql:${activeConnection.server}`)
     : null
@@ -1542,8 +1555,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           hoveredRule={hoveredRule}
           activeEditorModel={activeSqlDoc ? activeModel : undefined}
           activeEditorDocId={activeSqlDoc?.id}
-          activeEditorConnectionId={activeSqlDoc?.connectionId}
-          activeEditorDatabase={activeSqlDoc?.database}
+          activeEditorConnectionId={activeSqlDoc && activeConnectionLive ? activeSqlDoc.connectionId : undefined}
+          activeEditorDatabase={activeSqlDoc && activeConnectionLive ? activeSqlDoc.database : undefined}
           editorRulerColumn={editorRulerColumn}
           theme={theme}
           lastRunReport={lastRunReport}

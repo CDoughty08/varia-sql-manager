@@ -3289,5 +3289,30 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     await fallbackInvalidBq.service.runFormatStatement({ uri: fallbackInvalidBq.model.uri.toString(), version: 1, line: 1, column: 3 })
     expect(captured[0].database).toBeUndefined()
     fallbackInvalidBq.service.dispose()
+
+    // 4. provideCodeActions still offers Format Statement at Caret when sqlFormatting is wired even without direct api.formatSql
+    const formatOnlyViaSvc = new SqlQuickFixService({
+      monaco: {
+        languages: { registerCodeActionProvider: vi.fn(() => ({ dispose: () => {} })) },
+        editor: { EditorOption: { readOnly: 94 }, getEditors: () => [], getModels: () => [], registerCommand: vi.fn(() => ({ dispose: () => {} })) }
+      } as never,
+      api: { resolveStatement: vi.fn() } as never,
+      documents: {
+        get: () => undefined,
+        getModel: () => undefined,
+        languageContext: () => ({ documentId: 'doc-1', provider: 'sqlserver', suspended: false }) as never
+      },
+      connections: { get: () => undefined, isLive: () => false, subscribe: () => () => {} },
+      sqlFormatting: { formatRangeDetailed: vi.fn() }
+    })
+    const mDirect = createFakeModel('select 1', 'sql')
+    const directActions = await formatOnlyViaSvc.provideCodeActions(
+      mDirect as never,
+      { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 },
+      { trigger: 1 } as never,
+      makeToken().token as never
+    )
+    expect(directActions.actions.map(a => a.title)).toEqual(['Format Statement at Caret'])
+    formatOnlyViaSvc.dispose()
   })
 })

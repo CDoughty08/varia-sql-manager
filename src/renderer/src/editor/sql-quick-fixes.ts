@@ -919,7 +919,7 @@ export class SqlQuickFixService implements Disposable {
     }
 
     // 4. Format Statement at Caret (Invoke only; works up to maxScriptCharacters = 1,000,000)
-    if (this.deps.api.resolveStatement && this.deps.api.formatSql) {
+    if (this.deps.api.resolveStatement && (this.deps.sqlFormatting || this.deps.api.formatSql)) {
       const title = 'Format Statement at Caret'
       const args: FormatStatementArgs = { uri, version, line: range.startLineNumber, column: range.startColumn }
       actions.push({

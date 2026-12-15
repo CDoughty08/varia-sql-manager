@@ -23,6 +23,7 @@ import {
   type FormatSqlResult,
   type SplitValueCache,
   type SqlFormatProfile,
+  type SqlFormatProfilesState,
   type SqlFormatStyleOptions
 } from '../src/shared/formatting'
 import { defaultSettings } from '../src/shared/settings/catalog'
@@ -4070,6 +4071,174 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       previewModel.dispose()
       host.remove()
       ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it('Merge audit R2 M1 & M2: lost connection keeps scoped profile & dialect while omitting connectionId/database from RPCs, and formatRangeDetailed resolves overrideConnectionId scoped defaults', async () => {
+    const lostConnId = '22222222-2222-4222-8222-222222222222'
+    const liveBqConnId = '33333333-3333-4333-8333-333333333333'
+    const resolveCalls: Record<string, unknown>[] = []
+    const formatCalls: Record<string, unknown>[] = []
+
+    const customProfile: SqlFormatProfile = {
+      id: 'team-bq-profile',
+      name: 'Team BQ Style',
+      baseVersion: 1,
+      extends: 'varia-calm',
+      overrides: { kwCase: 'lower' }
+    }
+    const lostProfile: SqlFormatProfile = {
+      id: 'lost-conn-profile',
+      name: 'Lost Conn Style',
+      baseVersion: 1,
+      extends: 'varia-calm',
+      overrides: { indentSize: 2 }
+    }
+
+    const profilesState: SqlFormatProfilesState = {
+      builtInProfiles: BUILT_IN_FORMAT_PROFILES,
+      customProfiles: [customProfile, lostProfile],
+      defaults: {
+        global: 'varia-calm',
+        dialect: { tsql: null, bigquery: null },
+        connections: {
+          'bq:lost-proj': 'lost-conn-profile',
+          'bq:live-proj': 'team-bq-profile'
+        }
+      }
+    }
+
+    const connectionsMap = new Map<string, Record<string, unknown>>([
+      [lostConnId, { id: lostConnId, server: 'lost-proj', database: 'ds_lost', serverVersion: 'BigQuery', generation: 1, providerId: 'bigquery', lost: true }],
+      [liveBqConnId, { id: liveBqConnId, server: 'live-proj', database: 'ds_live', serverVersion: 'BigQuery', generation: 1, providerId: 'bigquery', lost: false }]
+    ])
+
+    const svc = new SqlFormattingService(
+      {
+        formattingProfiles: {
+          listState: vi.fn(async () => ({ ok: true as const, value: profilesState }))
+        } as never,
+        resolveStatement: vi.fn(async (req: Record<string, unknown>) => {
+          resolveCalls.push(req)
+          return {
+            ok: true as const,
+            value: {
+              dialect: (req.dialect as 'sqlserver' | 'bigquery') ?? 'bigquery',
+              found: true,
+              primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: String(req.sql ?? '').length + 1, kind: 'SELECT' },
+              preambleRanges: [],
+              effectiveSql: String(req.sql ?? ''),
+              lineMap: [],
+              summary: 'L1',
+              notes: [],
+              fallbackToBatch: false
+            }
+          }
+        }) as never,
+        formatSql: vi.fn(async (req: Record<string, unknown>) => {
+          formatCalls.push(req)
+          return { ok: true as const, value: makeFormatResult(String(req.sql ?? '').toUpperCase()) }
+        }) as never
+      },
+      makeSettings(),
+      { notify: vi.fn() } as never,
+      undefined,
+      id => (id ? connectionsMap.get(id) as never : undefined)
+    )
+
+    // 1. Lost connection: formatDocument & formatStatementAtCaret STILL resolve the connection's scoped profile & BigQuery dialect,
+    //    but omit connectionId and database from language.formatSql and language.resolveStatement so backend never throws NOT_CONNECTED.
+    const lostModel = createFakeModel('select 1 from orders', 'sql')
+    const lostEd = createFakeCodeEditor(lostModel.model)
+    const lostDoc: QueryDocument = { id: 'doc-lost', name: 'Lost.sql', dirty: false, savedVersionId: null, connectionId: lostConnId, database: 'ds_lost' }
+    expect(await svc.formatDocument(lostEd.editor, lostDoc)).toBe(true)
+    expect(formatCalls).toHaveLength(1)
+    expect(formatCalls[0].dialect).toBe('bigquery')
+    expect(formatCalls[0].profileName).toBe('Lost Conn Style')
+    expect(formatCalls[0].connectionId).toBeUndefined()
+    expect(formatCalls[0].database).toBeUndefined()
+
+    lostModel.setValue('select 2 from orders')
+    formatCalls.length = 0
+    resolveCalls.length = 0
+    expect(await svc.formatStatementAtCaret(lostEd.editor, lostDoc)).toBe(true)
+    expect(resolveCalls).toHaveLength(1)
+    expect(resolveCalls[0].dialect).toBe('bigquery')
+    expect(resolveCalls[0].connectionId).toBeUndefined()
+    expect(formatCalls).toHaveLength(1)
+    expect(formatCalls[0].profileName).toBe('Lost Conn Style')
+    expect(formatCalls[0].connectionId).toBeUndefined()
+    expect(formatCalls[0].database).toBeUndefined()
+
+    // 2. overrideConnectionId in formatRangeDetailed resolves Connection / BigQuery Project scoped default even when doc is undefined (e.g. Peek / Cross-Engine)!
+    formatCalls.length = 0
+    const peekModel = createFakeModel('select id from orders', googleSqlLanguageId)
+    const peekEd = createFakeCodeEditor(peekModel.model)
+    const outcome = await svc.formatRangeDetailed(
+      peekEd.editor,
+      peekModel.model,
+      undefined,
+      { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 22 },
+      { overrideConnectionId: liveBqConnId, overrideDatabase: 'ds_live' }
+    )
+    expect(outcome.status).toBe('applied')
+    expect(formatCalls).toHaveLength(1)
+    expect(formatCalls[0].profileName).toBe('Team BQ Style')
+    expect(formatCalls[0].dialect).toBe('bigquery')
+    expect(formatCalls[0].connectionId).toBe(liveBqConnId)
+    expect(formatCalls[0].database).toBe('ds_live')
+
+    // 3. SqlFormattingStudio with a lost connection still resolves the connection's scoped profile & BigQuery dialect,
+    //    while omitting connectionId & database from Current Editor SQL preview formatSql calls.
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const studioPreviewCalls: Record<string, unknown>[] = []
+    const studioModel = createFakeModel('select a from orders', googleSqlLanguageId)
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn(async (req: Record<string, unknown>) => {
+        studioPreviewCalls.push(req)
+        return { ok: true as const, value: makeFormatResult(String(req.sql ?? '').toUpperCase()) }
+      }),
+      formattingProfiles: {
+        listState: vi.fn(async () => ({ ok: true as const, value: profilesState })),
+        listTrustedFolders: vi.fn(async () => ({ ok: true as const, value: [] })),
+        resolveFolderConfig: vi.fn(async () => ({ ok: true as const, value: null }))
+      }
+    }
+    const fakeWb = {
+      documents: { active: lostDoc, getModel: () => studioModel.model, activeModel: () => studioModel.model },
+      connections: { get: (id: string) => connectionsMap.get(id) },
+      sqlFormatting: svc,
+      notifications: { notify: vi.fn() }
+    } as unknown as Workbench
+
+    try {
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, { workbench: fakeWb, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
+      })
+      await vi.waitFor(() => {
+        expect((host.querySelector('#sql-fmt-profile-select') as HTMLSelectElement).value).toBe('lost-conn-profile')
+      })
+      studioPreviewCalls.length = 0
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      await act(async () => {
+        sourceSelect.value = 'currentEditor'
+        sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await vi.waitFor(() => {
+        expect(studioPreviewCalls.some(c => c.sql === 'select a from orders')).toBe(true)
+      })
+      const call = studioPreviewCalls.find(c => c.sql === 'select a from orders')!
+      expect(call.dialect).toBe('bigquery')
+      expect(call.connectionId).toBeUndefined()
+      expect(call.database).toBeUndefined()
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+      svc.dispose()
     }
   })
 })
