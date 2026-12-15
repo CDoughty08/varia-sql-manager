@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { hintBoundary } from './query-hints/facts'
 
 /** A unary acquisition, independent of query summaries, result cells, and live plan events. Mirrored in EstimatedPlanCapture. */
 export const estimatedPlanLimits = { documents: 64, characters: 2_097_152, budgetMs: 30_000, deadlineMs: 35_000 } as const
@@ -14,6 +15,12 @@ const estimatedPlanScopeSchema = z.object({
   requestId: z.uuid(), start: z.number().int().min(0).max(262_143), end: z.number().int().min(1).max(262_144), wholeRun: z.boolean()
 }).strict().refine(item => item.start < item.end && (!item.wholeRun || item.start === 0))
 
+/** Only the first and sole compilation unit can belong to a single statement. */
+export function validEstimateShape(plans: unknown, wholeRun: boolean): boolean {
+  return Array.isArray(plans) && plans.length > 0 && plans.length <= estimatedPlanLimits.documents &&
+    (wholeRun || plans.length === 1 && plans[0]?.batchNumber === 1 && plans[0]?.iteration === 1)
+}
+
 /** A missing or mismatched hint must not interfere with the normal estimate. Keep strict validation
  * of the plans themselves and ignore unsolicited scope before forwarding anything to the editor. */
 export function validateEstimateScope(value: unknown, params: unknown): unknown {
@@ -22,7 +29,9 @@ export function validateEstimateScope(value: unknown, params: unknown): unknown 
   const request = estimatedPlanRequestSchema.safeParse(params)
   const parsed = estimatedPlanScopeSchema.safeParse(scope)
   if (!request.success || !request.data.observeScope || !parsed.success || request.data.requestId !== parsed.data.requestId ||
-    parsed.data.end > request.data.sql.length || (parsed.data.wholeRun && parsed.data.end !== request.data.sql.length)) return result
+    !hintBoundary(request.data.sql, parsed.data.start) || !hintBoundary(request.data.sql, parsed.data.end) ||
+    (parsed.data.wholeRun && parsed.data.end !== request.data.sql.length) ||
+    !('plans' in result) || !validEstimateShape(result.plans, parsed.data.wholeRun)) return result
   return { ...result, scope: parsed.data }
 }
 

@@ -1,5 +1,5 @@
 import type { QueryResult } from '../../../shared/contracts'
-import type { EstimatedPlanMode, EstimatedPlanResult } from '../../../shared/estimated-plans'
+import { validEstimateShape, type EstimatedPlanMode, type EstimatedPlanResult } from '../../../shared/estimated-plans'
 import type { RetainedPlan } from '../plans/RetainedPlansService'
 
 interface Owner {
@@ -55,14 +55,14 @@ export function actualPlans(entries: readonly RetainedPlan[], o: Owner, summary:
 }
 
 export function estimatedPlans(entries: readonly RetainedPlan[], o: Owner, result: EstimatedPlanResult): QueryRunPlan[] {
-  if (result.plans.length > 64 || result.scope?.requestId !== o.queryId) return []
+  if (result.scope?.requestId !== o.queryId || !validEstimateShape(result.plans, result.scope.wholeRun)) return []
   const plans: QueryRunPlan[] = []
   for (const [index, source] of result.plans.entries()) {
     const sourceKey = o.queryId + ':' + index
     const entry = entries.find(e => e.context.executionId === o.queryId && e.sourceKey === sourceKey)
     if (!entry || entry.outcome.spid !== result.session?.spid || entry.xml !== source.xml) continue
     const plan: QueryRunPlan = { id: entry.id, sourceKey, kind: 'estimated', index, batch: source.batchNumber, iteration: source.iteration,
-      wholeRun: result.scope.wholeRun || result.plans.length !== 1 || source.batchNumber !== 1 || source.iteration !== 1 }
+      wholeRun: result.scope.wholeRun }
     if (retainedPlan(entries, o, plan)) plans.push(plan)
   }
   return plans

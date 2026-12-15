@@ -225,10 +225,10 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
   async openRecorded(entryId: string, current: () => boolean): Promise<boolean> {
     const api = this.historyApi
     const seq = ++this.navigation
-    const active = this.options.documents.getSnapshot().activeId
+    const active = this.options.documents.getSnapshot().activeId, target = this.insertTarget
     const valid = () => !this.disposed && seq === this.navigation && current() &&
       this.getSnapshot().recordingEnabled && this.options.settings.get('environment.queryHistory.enabled')
-    const waiting = () => valid() && this.options.documents.getSnapshot().activeId === active
+    const waiting = () => valid() && this.insertTarget === target && this.options.documents.getSnapshot().activeId === active
     if (!api || !queryHistoryEntryIdPattern.test(entryId) || !waiting()) return false
     const list = await api.list({ entryId, limit: 1 })
     if (!waiting()) return false
@@ -310,6 +310,8 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       const saved = response.value
       if (saved && stored && this.receiptEpoch === epoch && this.options.settings.get('environment.queryHistory.enabled') &&
         saved.dialect === bounded.dialect && saved.status === 'succeeded' && bounded.status === saved.status &&
+        saved.server === bounded.server.trim() && saved.database === bounded.database &&
+        saved.environment === bounded.environment && saved.durationMs === bounded.durationMs &&
         (bounded.executedAt === undefined || bounded.executedAt === saved.executedAt) && queryHistoryEntryIdPattern.test(saved.id)) {
         stored(saved.id)
       }
@@ -403,6 +405,8 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       }
       this.hasLoaded = true
       const { entries, total, servers, environments, status } = response.value
+      // A receipt filter is by ID only. Its empty result proves eviction even if a different window deleted it.
+      if (current.filters.entryId && total === 0) this.options.releaseReceipt?.(current.filters.entryId)
       const prev = this.getSnapshot()
       const stillSelected = prev.selectedId && entries.some(entry => entry.id === prev.selectedId) ? prev.selectedId : entries[0]?.id
       const selectionChanged = stillSelected !== prev.selectedId

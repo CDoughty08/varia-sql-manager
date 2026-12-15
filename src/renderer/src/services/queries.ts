@@ -1497,6 +1497,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const session = mode === 'session' && result?.session && this.documents.get(tabId)?.connectionId === connectionId && this.connected(tabId)
       ? { connectionId, ...result.session } : undefined
     const characters = result?.plans.reduce((sum, plan) => sum + plan.xml.length, 0) ?? 0
+    // The optional source observation belongs only to this request's hint owner.
+    const observed = result
+    if (result && 'scope' in result) {
+      const { scope: _scope, ...estimate } = result
+      result = estimate
+    }
     const estimated: EstimatedPlanState = {
       requestId, connectionId, mode, result, error, view: current.estimated?.view,
       ...characters ? { retention: { characters, order: ++this.estimateOrder } } : {}
@@ -1504,7 +1510,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const next = { ...snapshot, [tabId]: { ...current, ...session ? { session } : {}, running: undefined, estimated } }
     if (characters) this.trimEstimates(next, tabId)
     this.publish(next)
-    observer?.completeEstimate(tabId, requestId, result)
+    observer?.completeEstimate(tabId, requestId, observed)
     if (this.getSnapshot()[tabId]?.estimated?.requestId === requestId && this.documents.get(tabId))
       this.events.emit({ type: 'query.estimateFinished', tabId, requestId })
   }

@@ -156,10 +156,12 @@ export class QueryRunEvidenceService implements Disposable {
       o.historyBatch = false
       if (o.value?.kind === 'run' && o.history) this.dropHistory(o)
     }
+    if (!options.actual) o.actual = false
     if (o.value?.plans) {
       const entries = this.deps.retainedPlans?.getSnapshot().entries ?? []
-      const kept = o.value.plans.filter(plan => retainedPlan(entries, o, plan))
+      const kept = o.value.plans.filter(plan => options[plan.kind] && retainedPlan(entries, o, plan))
       if (kept.length !== o.value.plans.length) {
+        if (!kept.length && (o.estimate || o.value.kind === 'run' && !o.history)) return this.invalidate(id)
         const { plans: _plans, ...rest } = o.value
         o.value = kept.length ? { ...rest, plans: kept } : rest
         this.emit(id)

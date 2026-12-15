@@ -19,10 +19,16 @@ describe('bounded estimated plan contract', () => {
   it('bounds optional estimate scope without accepting history, labels or XML as a link target', () => {
     expect(validateRequest('plans.estimate', { ...request, observeScope: true })).toHaveProperty('observeScope', true)
     const scope = { requestId: request.requestId, start: 1, end: 8, wholeRun: false }
-    const result = { plans: [plan], database: 'master' }
+    const result = { plans: [{ ...plan, batchNumber: 1 }], database: 'master' }
     const optedIn = { ...request, observeScope: true }
     expect(validateResult('plans.estimate', { ...result, scope }, optedIn)).toHaveProperty('scope', scope)
     expect(validateResult('plans.estimate', { ...result, scope }, request)).toEqual(result)
+    for (const plans of [[], [plan], [...result.plans, ...result.plans], [{ ...result.plans[0], iteration: 2 }]]) {
+      expect(validateResult('plans.estimate', { ...result, plans, scope }, optedIn)).toEqual({ ...result, plans })
+    }
+    for (const sql of ['🧭SELECT 1', '\r\nSELECT 1', "SELECT'🧭'", 'SELECT \r\n1']) {
+      expect(validateResult('plans.estimate', { ...result, scope }, { ...optedIn, sql })).toEqual(result)
+    }
     for (const patch of [{ requestId: crypto.randomUUID() }, { start: 8 }, { end: 262145 }, { end: 9 }, { wholeRun: true },
       { start: 0, end: 7, wholeRun: true }, { label: 'link' }]) {
       expect(validateResult('plans.estimate', { ...result, scope: { ...scope, ...patch } }, optedIn)).toEqual(result)

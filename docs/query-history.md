@@ -14,6 +14,7 @@ When recording is on, the [View query history hint](language-services.md#query-h
 SQL Server or BigQuery run directly from its editor. Choose **View in history** to show just the saved entry.
 **Show all entries** returns to the full list. Pausing recording removes the links. If a saved entry has
 expired or been deleted, the link cannot reopen it. Varia checks the saved ID without searching SQL text.
+Switching tabs while the entry loads cancels navigation, even if you return to the original tab.
 
 ## Filtering, preview, and actions
 

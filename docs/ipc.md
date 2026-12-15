@@ -1044,7 +1044,8 @@ server changes, or it is lost.
 - **Plan links.** SQL Server actual snapshots match the execution ID, generation, result ID and captured plan row.
   On `plans.estimate`, optional `observeScope: true` requests a local scope for the estimate itself. For submitted SQL
   up to 262,144 UTF-16 units, the result can carry `scope` with `requestId`, half-open offsets `start` and `end`
-  and `wholeRun`. A whole scope spans all submitted SQL. Neither path sends or retains extra XML in the hints.
+  and `wholeRun`. A whole scope spans all submitted SQL. A narrower scope requires just one plan from batch 1,
+  iteration 1. The renderer keeps scope metadata out of the cached estimate. Neither path sends or retains extra XML in the hints.
 - **Actual execution plans.** With `includeActualPlan`, an observer connection runs a lightweight Extended Events session
   scoped to the query's physical connection and SPID; the query gets its batches verbatim. The summary's optional
   `planSets` holds up to 64 plans in execution order (statements before an error or cancel included), stored after the

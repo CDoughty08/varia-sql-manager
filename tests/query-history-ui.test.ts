@@ -200,7 +200,7 @@ describe('exact saved entry navigation', () => {
     expect(await fixture.queryHistory.openRecorded(id, () => true)).toBe(false)
   })
 
-  it.each(['pause', 'edit', 'switch'])('checks access again after fetching the saved text on %s', async change => {
+  it.each(['pause', 'edit', 'switch', 'switch back'])('checks access again after fetching the saved text on %s', async change => {
     const { fixture, api, entryId, finish } = await delayedHistoryInsert()
     await fixture.settings.update({ 'environment.queryHistory.enabled': true })
     let current = true
@@ -208,10 +208,45 @@ describe('exact saved entry navigation', () => {
     await vi.waitFor(() => expect(api.get).toHaveBeenCalledExactlyOnceWith(entryId))
     if (change === 'pause') await fixture.settings.update({ 'environment.queryHistory.enabled': false })
     if (change === 'edit') current = false
-    if (change === 'switch') fixture.documents.create('Other.sql', 'SELECT 1;', 'master')
+    if (change === 'switch' || change === 'switch back') {
+      const previous = fixture.documents.getSnapshot().activeId
+      fixture.documents.create('Other.sql', 'SELECT 1;', 'master')
+      if (change === 'switch back') fixture.documents.activate(previous)
+    }
     finish()
     expect(await open).toBe(false)
     expect(fixture.queryHistory.getSnapshot().documentId).toBeUndefined()
+  })
+
+  it('retires a saved link when a filtered refresh proves it has expired', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api, entries } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    await fixture.queryHistory.recordExecution({ sqlText: 'SELECT 1', server: 'test', dialect: 'sqlserver', status: 'succeeded', durationMs: 1 })
+    const id = entries[0].id
+    expect(await fixture.queryHistory.openRecorded(id, () => true)).toBe(true)
+    await api.delete(id)
+    await fixture.queryHistory.refresh()
+    expect(fixture.releaseHistoryReceipt).toHaveBeenCalledExactlyOnceWith(id)
+    expect(fixture.queryHistory.getSnapshot().selectedSql).toBeUndefined()
+  })
+
+  it('withholds the link for a missing or mismatched recording receipt', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const input = { sqlText: 'SELECT 1', dialect: 'sqlserver', server: 'test', database: 'a', status: 'succeeded', durationMs: 1, executedAt: 125 } as const
+    const other = await api.record({ ...input, database: 'b' })
+    vi.mocked(api.record).mockResolvedValueOnce(other).mockResolvedValueOnce({ ok: true, value: null })
+    const receipt = vi.fn()
+    await fixture.queryHistory.recordExecution(input, receipt)
+    await fixture.queryHistory.recordExecution(input, receipt)
+    expect(receipt).not.toHaveBeenCalled()
+    expect(api.get).not.toHaveBeenCalled()
   })
 
   it('does not deliver a pending receipt after pausing and resuming recording', async () => {

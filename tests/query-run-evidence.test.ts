@@ -121,11 +121,17 @@ describe('independent retained execution links', () => {
     }
   })
 
-  it.each(['ok', 'wrong owner', 'wrong handle', 'truncated'])('verifies a captured actual plan by execution and handle, %s', async mode => {
+  it.each(['ok', 'wrong owner', 'wrong handle', 'truncated', 'disabled during capture', 'disabled after capture'])('verifies a captured actual plan by execution and handle, %s', async mode => {
     const f = fixture()
     f.documents.update(f.id, { includeActualPlan: true })
     f.options.actual = true
     f.api.execute.mockImplementationOnce(async req => {
+      if (mode === 'disabled during capture') {
+        f.options.actual = false
+        f.publish()
+        f.options.actual = true
+        f.publish()
+      }
       const value = f.reply(req, { planSets: [{ ...set, kind: 'executionPlan', resultId: 25, rowsRead: 1, rowsStored: 1, rowsAvailable: 1,
         truncated: undefined, columns: [{ ...set.columns[0], role: 'plan' }] }] })
       const resultId = mode === 'wrong handle' ? 26 : 25
@@ -141,7 +147,7 @@ describe('independent retained execution links', () => {
     })
     await f.queries.execute(f.id)
     expect(f.evidence()?.elapsedMs).toBe(95)
-    if (mode !== 'ok') return expect(f.evidence()?.plans).toBeUndefined()
+    if (mode !== 'ok' && mode !== 'disabled after capture') return expect(f.evidence()?.plans).toBeUndefined()
     const q = f.evidence()!.queryId, id = f.retainedPlans.getSnapshot().entries[0].id
     f.release()
     expect(f.evidence()?.plans).toMatchObject([{ id, kind: 'actual', wholeRun: false }])
@@ -149,7 +155,12 @@ describe('independent retained execution links', () => {
     f.retainedPlans.pin(id, true)
     expect(f.service.openPlan(f.id, q, id, () => true)).toBe(true)
     expect(f.revealPlan).toHaveBeenCalledWith(id, expect.any(Function))
-    f.retainedPlans.remove(id)
+    if (mode === 'disabled after capture') {
+      f.options.actual = false
+      f.publish()
+      f.options.actual = true
+      f.publish()
+    } else f.retainedPlans.remove(id)
     expect(f.service.openPlan(f.id, q, id, () => true)).toBe(false)
     expect(f.evidence()?.plans).toBeUndefined()
     expect(f.evidence()?.elapsedMs).toBe(95)
@@ -164,7 +175,7 @@ describe('independent retained execution links', () => {
     expect(f.evidence()).toBeUndefined()
   })
 
-  it.each(['isolated', 'session', 'whole', 'late', 'wrong request', 'generation', 'off'])('anchors an estimate independently, %s', async mode => {
+  it.each(['isolated', 'session', 'whole', 'late', 'wrong request', 'generation', 'off', 'missing', 'mismatched batch'])('anchors an estimate independently, %s', async mode => {
     const f = fixture()
     f.options.enabled = false
     f.options.estimated = mode !== 'off'
@@ -172,14 +183,15 @@ describe('independent retained execution links', () => {
       if (mode === 'late') { f.model.edit('SELECT 3'); f.model.undo() }
       if (mode === 'generation') f.connection.generation++
       return { ok: true, value: { database: 'master', ...mode === 'session' ? { session: { spid: 42 } } : {},
-        plans: [{ xml: '<secret/>', batchNumber: 1, iteration: 1 }],
-        scope: { requestId: mode === 'wrong request' ? crypto.randomUUID() : req.requestId,
+        plans: [{ xml: '<secret/>', batchNumber: mode === 'mismatched batch' ? 2 : 1, iteration: 1 }],
+        scope: mode === 'missing' ? undefined : { requestId: mode === 'wrong request' ? crypto.randomUUID() : req.requestId,
           start: 0, end: req.sql.length, wholeRun: mode === 'whole' } } }
     })
     f.api.estimatePlan = api
     await f.queries.estimate(f.id, mode === 'session' ? 'session' : 'isolated')
     const req = api.mock.calls[0][0]
     expect(req.observeScope).toBe(mode === 'off' ? undefined : true)
+    expect(f.queries.getSnapshot()[f.id].estimated?.result).not.toHaveProperty('scope')
     expect(f.api.execute).not.toHaveBeenCalled()
     if (!['session', 'isolated', 'whole'].includes(mode)) return expect(f.evidence()).toBeUndefined()
     const id = f.retainedPlans.getSnapshot().entries[0].id
@@ -187,7 +199,12 @@ describe('independent retained execution links', () => {
     expect(f.evidence()?.completedAt).toBeUndefined()
     expect(JSON.stringify(f.evidence())).not.toContain('secret')
     expect(f.service.openPlan(f.id, req.requestId, id, () => true)).toBe(true)
-    f.options.estimated = false
+    if (mode === 'whole') f.retainedPlans.remove(id)
+    else {
+      f.options.estimated = false
+      f.publish()
+    }
+    expect(f.evidence()).toBeUndefined()
     expect(f.service.openPlan(f.id, req.requestId, id, () => true)).toBe(false)
     expect(api).toHaveBeenCalledOnce()
   })
