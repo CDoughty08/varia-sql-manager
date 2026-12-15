@@ -289,6 +289,23 @@ internal sealed partial class ObjectSearchService
         }
     }
 
+    /// <summary>DDL can invalidate a still-hot dataset without replacing its read. Recheck both identity and
+    /// freshness before publishing hints, including pending details newer than the lookup snapshot.</summary>
+    internal bool BigQueryHintsCurrent(string connectionId, DatabaseIndex read)
+    {
+        if (read.Dataset is not { } dataset || !states.TryGetValue(connectionId, out var state)) return false;
+        var project = read.Database;
+        var scope = ScopeHexOf(state);
+        lock (pendingDetailsGate)
+            if (pendingDatasets.TryGetValue((scope, project, dataset), out var pending) && pending.Items.Count > 0) return false;
+        lock (state.Gate)
+            return state.BigQuery && !state.Closed && !state.Building && !read.FailedPart &&
+                ReferenceEquals(state.Index.Get(read.Key), read) && !state.Stale.ContainsKey((project, dataset)) &&
+                !state.Relist.ContainsKey((project, dataset)) && !state.StaleProjects.ContainsKey(project) &&
+                !state.Due.ContainsKey(read.Key) && !state.DatasetSkips.ContainsKey((project, dataset)) &&
+                !state.ProjectListingSkips.ContainsKey(project) && state.NamesOnly?.Contains(project) != true;
+    }
+
     /// <summary>Test seam: a connection's index counts as a BigQuery one, so DDL marks land on it without a build.</summary>
     internal void TrackBigQuery(string connectionId)
     {

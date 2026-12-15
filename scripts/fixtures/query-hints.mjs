@@ -167,6 +167,7 @@ async function configure(page, application, failures) {
   const states = ui.control('nullability.states')
   await states.selectOption('both')
   await expect(states).toHaveValue('both')
+  await states.focus()
   await capture('nullability')
   await states.selectOption('nullable')
   await ui.control('ordinal.expression').selectOption('expression')

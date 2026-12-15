@@ -134,6 +134,27 @@ describe('QueryHintsService', () => {
     expect(f.hints.get(third.model)).toBeDefined()
   })
 
+  it.each([true, false])('admits queued models across a parked model replacement (kept: %s)', async keep => {
+    const f = await fixture()
+    const old = deferred<ApiResult<QueryHintsResult>>(), held = deferred<ApiResult<QueryHintsResult>>()
+    const first = f.query()
+    f.send.mockReturnValueOnce(old.promise)
+    await tick()
+    first.view.dispose()
+    const replacement = f.hints.watch(first.model)
+    const second = f.query(), third = f.query()
+    f.send.mockImplementation(async request => request.documentId === second.id ? held.promise : answer(request))
+    await tick()
+    if (!keep) replacement.dispose()
+    await tick(0)
+    old.resolve(answer(f.send.mock.calls[0][0]))
+    await tick(0)
+    const request = f.send.mock.calls.find(([r]) => r.documentId === second.id)![0]
+    held.resolve(answer(request))
+    expect(!!f.hints.get(first.model)).toBe(keep)
+    expect(f.hints.get(third.model)).toBeDefined()
+  })
+
   it('reserves all eight foreground slots while two hints are pending and serializes their replacements', async () => {
     const f = await fixture()
     const held = deferred<ApiResult<QueryHintsResult>>(), hover = deferred<Awaited<ReturnType<VariaApi['languageHover']>>>()
@@ -296,6 +317,48 @@ describe('QueryHintsService', () => {
     f.hints.indexChanged(attach)
     await tick()
     expect(f.send).toHaveBeenCalledTimes(4)
+  })
+
+  it('rechecks newly listed dependencies after a truncated list becomes complete', async () => {
+    const f = await fixture(), connectionId = f.connect('sqlserver')
+    const names = Array.from({ length: languageLimits.coldDatabases }, (_, index) => 'db' + index)
+    f.send.mockImplementationOnce(async request => answer(request, {
+      attachSequence: 1, coldCount: names.length + 1, coldDatabases: names, coldTruncated: true,
+      isIncomplete: true, reasons: ['incompleteMetadata']
+    })).mockImplementationOnce(async request => answer(request, {
+      attachSequence: 2, coldCount: 1, coldDatabases: ['last'], isIncomplete: true, reasons: ['incompleteMetadata']
+    }))
+    const { model } = f.query('SELECT 1', 'sqlserver', connectionId)
+    await tick()
+    f.hints.indexChanged({ reason: 'attached', connectionId, generation: 1, sequence: 2, databases: names })
+    await tick()
+    expect(f.hints.get(model)?.coldDatabases).toEqual(['last'])
+    f.hints.indexChanged({ reason: 'attached', connectionId, generation: 1, sequence: 3, databases: ['last'] })
+    await tick()
+    expect(f.send).toHaveBeenCalledTimes(3)
+    expect(f.hints.get(model)?.coldDatabases).toBeUndefined()
+  })
+
+  it.each(['during', 'after'])('rechecks a different unit attached %s a failed refresh', async when => {
+    const f = await fixture(), connectionId = f.connect('sqlserver')
+    const cold: Partial<QueryHintsResult> = {
+      attachSequence: 1, coldCount: 2, coldDatabases: ['A', 'B'], isIncomplete: true, reasons: ['incompleteMetadata']
+    }
+    const refresh = deferred<ApiResult<QueryHintsResult>>()
+    f.send.mockImplementationOnce(async request => answer(request, cold)).mockReturnValueOnce(refresh.promise)
+    const { model } = f.query('SELECT 1', 'sqlserver', connectionId)
+    await tick()
+    f.hints.indexChanged({ reason: 'attached', connectionId, generation: 1, sequence: 2, databases: ['A'] })
+    await tick()
+    const attach = () => f.hints.indexChanged({ reason: 'attached', connectionId, generation: 1, sequence: 3, databases: ['B'] })
+    if (when === 'during') attach()
+    refresh.resolve({ ok: false, error: 'unavailable', code: 'BACKEND_ERROR' })
+    await tick(when === 'during' ? 0 : 5000)
+    expect(f.send).toHaveBeenCalledTimes(2)
+    if (when === 'after') attach()
+    await tick()
+    expect(f.send).toHaveBeenCalledTimes(3)
+    expect(f.hints.get(model)?.coldDatabases).toBeUndefined()
   })
 
   it('rechecks separately attached names and children in the same database, with a per-unit bound', async () => {

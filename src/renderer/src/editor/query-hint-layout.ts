@@ -53,7 +53,14 @@ export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'ge
   return labels.sort(byPosition)
 }
 
-export const hintColumn = (text: string, item: QueryHintLabel) => item.column + (text[item.column - 1] === ',' ? 1 : 0)
+export function hintColumn(text: string, item: QueryHintLabel) {
+  let offset = item.column - 1
+  while (text[offset] === ' ' || text[offset] === '\t') offset++
+  return text[offset] === ',' ? offset + 2 : item.column
+}
+
+/** Preserve AA contrast on the editor and its selection in both built-in themes. */
+export const hintOpacity = (percent: number) => Math.max(70, percent)
 
 interface Viewport {
   readonly ranges: readonly { startLineNumber: number, endLineNumber: number }[]

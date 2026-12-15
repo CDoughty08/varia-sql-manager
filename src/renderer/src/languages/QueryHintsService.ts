@@ -2,6 +2,7 @@ import type { editor } from 'monaco-editor/editor/editor.api.js'
 import type { IndexChangedEvent } from '../../../shared/contracts'
 import { languageLimits } from '../../../shared/language-service'
 import { queryHintCatalog, type QueryHintId } from '../../../shared/query-hints/catalog'
+import { queryHintLimits } from '../../../shared/query-hints/facts'
 import { hintAnalysisLimits, type QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
@@ -34,7 +35,7 @@ interface Plan {
 // A single database can attach names and children in separate waves. Charge one recheck per
 // snapshot and unit, with a separate bounded allowance for events that omit some unit names.
 function attachHistory() {
-  return { names: new Map<string, { sequence: number, attempts: number }>(), pending: false, lastSequence: 0, truncated: 0, limit: 0 }
+  return { names: new Map<string, { sequence: number, attempts: number }>(), bytes: 0, pending: false, lastSequence: 0, truncated: 0, limit: 0 }
 }
 
 interface Entry {
@@ -55,7 +56,8 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
   private readonly ready = new Set<Entry>()
   private readonly cache = new Map<Entry, { result: QueryHintsResult; bytes: number }>()
   private bytes = 0
-  private running = 0
+  // A view can be parked and reacquired while its last cancelled request still occupies a slot.
+  private readonly running = new Set<string>()
   private disposed = false
   private readonly unsubscribe: (() => void)[]
   constructor(private readonly language: SqlLanguageService, private readonly documents: DocumentService,
@@ -141,7 +143,14 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     let newlyReady = false
     for (const key of matched) {
       const previous = history.names.get(key)
-      if (previous ? previous.sequence > result.attachSequence || previous.attempts >= 3 : history.names.size >= languageLimits.coldDatabases) continue
+      if (previous) {
+        if (previous.sequence > result.attachSequence || previous.attempts >= 3) continue
+      } else {
+        // A later snapshot can reveal dependencies that didn't fit the first cold list.
+        const bytes = new TextEncoder().encode(key).length
+        if (history.names.size >= queryHintLimits.items || history.bytes + bytes > queryHintLimits.metadataBytes) continue
+        history.bytes += bytes
+      }
       history.names.set(key, { sequence: event.sequence, attempts: (previous?.attempts ?? 0) + 1 })
       newlyReady = true
     }
@@ -207,15 +216,17 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
 
   private drain(): void {
     for (const entry of this.ready) {
-      if (this.running >= hintAnalysisLimits.concurrent) return
+      if (this.running.size >= hintAnalysisLimits.concurrent) return
       const plan = entry.plan
-      if (!plan || entry.active || this.language.isForegroundBusy(plan.binding.documentId)) continue
+      if (!plan || entry.active || this.running.has(plan.binding.documentId) || this.language.isForegroundBusy(plan.binding.documentId)) continue
       this.ready.delete(entry)
       if (this.plan(entry.model)?.key !== plan.key) { this.reconcile(entry); continue }
       const text = entry.model.getValue()
       if (!text.trim() || isWelcomeQuery(text)) continue
       const controller = entry.active = new AbortController()
-      this.running++
+      // Attachments are buffered while active. A failed pass must not block later cold units.
+      entry.rechecked.pending = false
+      this.running.add(plan.binding.documentId)
       void this.run(entry, plan, controller)
     }
   }
@@ -225,11 +236,7 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
       const result = await this.language.queryHints(entry.model, plan.families, controller.signal)
       if (controller.signal.aborted || !result || entry.plan !== plan || this.plan(entry.model)?.key !== plan.key) return
       if (result === 'preempted') { this.retry(entry); return }
-      entry.rechecked.pending = false
       entry.rechecked.limit = Math.max(entry.rechecked.limit, Math.min(result.coldCount ?? 0, languageLimits.coldDatabases))
-      let rerun = false
-      for (const event of entry.attached) if (this.matched(entry, result, event)) rerun = true
-      if (rerun) this.schedule(entry)
       this.drop(entry)
       const bytes = new TextEncoder().encode(JSON.stringify(result)).length
       if (bytes > hintAnalysisLimits.cacheBytes) return
@@ -240,7 +247,13 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     } catch {
       // Passive analysis is best effort. A failure neither raises a toast nor starts a retry loop.
     } finally {
-      this.running--
+      this.running.delete(plan.binding.documentId)
+      // A failed recheck leaves a partial snapshot. Match events that raced the worker
+      // against whichever snapshot is current, without polling or reviving a retired plan.
+      const cached = entry.plan === plan && this.cache.get(entry)
+      if (cached) {
+        for (const event of entry.attached) if (this.matched(entry, cached.result, event)) this.schedule(entry)
+      }
       entry.attached.length = 0
       entry.active = undefined
       this.drain()

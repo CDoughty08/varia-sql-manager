@@ -155,6 +155,17 @@ internal sealed class BigQueryLookup
     /// <summary>Whether a project's datasets were read by name only (no columns, view text or signatures).</summary>
     public bool NamesOnly(string project) => namesOnly.Contains(project);
 
+    /// <summary>Background hints require an exact held dataset. Do not apply the completion fallback to a
+    /// different case, touch foreground recency or promote a skipped dataset's previous read.</summary>
+    internal DatabaseIndex? ExactHintDataset(string project, string dataset)
+    {
+        if (building || namesOnly.Contains(project) || HasPendingOverlay(project, dataset) ||
+            !reads.TryGetValue(project, out var datasets) || !datasets.TryGetValue(dataset, out var read) ||
+            datasetSkips.ContainsKey((project, dataset)) ||
+            skips.Any(skip => skip.Project == project && skip.Database == dataset)) return null;
+        return read;
+    }
+
     /// <summary>Whether a discovered project was recently queried in this connection.</summary>
     public bool IsRecent(string project) => recent.Contains(project);
 

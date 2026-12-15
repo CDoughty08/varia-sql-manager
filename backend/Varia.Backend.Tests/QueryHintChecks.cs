@@ -50,6 +50,7 @@ internal static class QueryHintChecks
         var bq = (ConnectionInfo)await Invoke(new { provider = "bigquery", project = "varia-emulator", authentication = "gcloud",
             credential = new { source = "anonymous" } }, "connections.connect");
         var seen = fake.Seen.Count;
+        GoogleSqlQueryHintChecks.Run(check, service.BigQuery.Find(bq.Id)!);
         check(service.Methods.Contains("language.queryHints") && service.LaneOf("language.queryHints") == RequestLane.Metadata &&
             ((LanguageStatus)await Invoke(new { }, "language.status")).Providers is [{ Id: Providers.SqlServer }],
             "HELLO advertises background hints for both providers without advertising GoogleSQL IntelliSense");
@@ -86,9 +87,9 @@ internal static class QueryHintChecks
         {
             var local = Request(provider) with { Text = "SELECT 1" };
             var result = (QueryHintResult)await Invoke(local);
-            check(result.AttachSequence is null && (provider == Providers.SqlServer
-                    ? result is { IsIncomplete: false, Items: [{ Kind: "scope" }, { Type.Value.Base: "int" }] }
-                    : result is { IsIncomplete: true, Reasons: ["unsupported"], Items.Count: 0 }) &&
+            check(result is { AttachSequence: null, IsIncomplete: false, Items: [{ Kind: "scope", ReturnsRows: true },
+                    { Kind: "output", Type.Value.Base: var type, Nullable.Value: false }] } &&
+                type == (provider == Providers.SqlServer ? "int" : "INT64") &&
                 await Invoke(new { local.DocumentId }, "language.close") is LanguageCloseResult { Closed: true },
                 "disconnected hints need no index and release the shared document");
             var connected = Request(provider, id);

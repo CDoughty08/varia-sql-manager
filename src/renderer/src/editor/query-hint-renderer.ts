@@ -4,7 +4,7 @@ import { minimumFontSize, spaceScale } from '../../../shared/theme/metrics'
 import type { Disposable } from '../core/types'
 import { monoFontFamily } from '../fonts'
 import type { QuickInputService } from '../quickinput/QuickInputService'
-import { hintColumn, hintRows, inlineLabel, prepareHints, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
+import { hintColumn, hintOpacity, hintRows, inlineLabel, prepareHints, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
 import { queryHintTag, queryHintViews } from './query-hint-target'
 
 export interface QueryHintView extends Disposable {
@@ -137,18 +137,24 @@ export function renderQueryHints(
     if (context) context.font = `${size}px ${monoFontFamily}`
     const measure = (value: string) => context?.measureText(value).width ?? value.length * spaceWidth
     const decorations: Monaco.editor.IModelDeltaDecoration[] = []
-    const css = [`.monaco-editor .${id}.query-hint-inline { display: inline; font-size: ${size}px; opacity: ${appearance.opacity / 100}; }`]
+    const css = [`.monaco-editor .${id}.query-hint-inline { display: inline; font-size: ${size}px; opacity: ${hintOpacity(appearance.opacity) / 100}; }`]
     hover = new Map()
     for (const row of rows) {
       const line = row.line, text = model!.getLineContent(line)
       // A projection on a wrapping line may only spend the remaining cells. Avoid creating new visual lines.
       let cells = wrappingColumn < 0 ? Infinity : wrappingColumn - editor.getVisibleColumnFromPosition({ lineNumber: line, column: text.length + 1 })
+      const lastTab = wrappingColumn < 0 ? -1 : text.lastIndexOf('\t')
       for (const item of row.labels) {
         const column = hintColumn(text, item)
         const content = '\u00a0' + inlineLabel(item.label, appearance, measure).replaceAll(' ', '\u00a0')
-        const cost = Math.max(content.length, Math.ceil(measure(content) / spaceWidth))
-        if (cost > cells) { row.overflow.push(item); continue }
-        cells -= cost
+        if (wrappingColumn >= 0) {
+          // Monaco wraps injected text at the editor font's cell widths. A later tab can advance to the next stop.
+          const columns = /[^\u0000-\u00ff]/.test(content) ? content.length * 2 : content.length
+          const tab = lastTab >= column - 1 ? model!.getOptions().tabSize - 1 : 0
+          const cost = Math.max(columns, Math.ceil(measure(content) / spaceWidth)) + tab
+          if (cost > cells) { row.overflow.push(item); continue }
+          cells -= cost
+        }
         const key = `${id}-${decorations.length}`
         // An independent spacer leaves the original caret at the left edge, even when remeasuring after scroll.
         const tag = { cursorStops: monaco.editor.InjectedTextCursorStops.None, attachedData: queryHintTag, inlineClassNameAffectsLetterSpacing: true }

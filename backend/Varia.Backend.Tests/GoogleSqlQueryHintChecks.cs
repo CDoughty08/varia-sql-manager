@@ -1,0 +1,274 @@
+using System.Text.Json;
+using Varia.Backend.BigQuery;
+using Varia.Backend.Language;
+using Varia.Backend.Search;
+
+namespace Varia.Backend.Tests;
+
+internal static class GoogleSqlQueryHintChecks
+{
+    private const string Project = "varia-emulator";
+    private const string Dataset = "Sales";
+    private static readonly string Document = Guid.NewGuid().ToString();
+    private static readonly string[] Both = ["outputType", "nullability"];
+
+    private static QueryHintResult Bind(string sql, string[]? families = null, BigQueryLookup? lookup = null,
+        string? connection = null, Func<string, BigQueryTabSession?>? find = null, string? dataset = Dataset,
+        Func<DatabaseIndex, bool>? current = null, QueryHintSpan? focus = null, CancellationToken token = default)
+    {
+        var context = new LanguageContext(Providers.BigQuery, connection, Project: Project, Dataset: dataset);
+        var request = new QueryHintRequest(Guid.NewGuid().ToString(), Document, 1, sql, context, families ?? Both, focus);
+        request.Validate();
+        var facts = new QueryHintBuilder(request, connection is null ? null : 0);
+        using var leases = lookup?.LeaseScope();
+        GoogleSqlQueryHints.Bind(request, lookup, facts, token, () =>
+            GoogleSqlHintContext.Capture(context, connection is null ? null : Project, find?.Invoke(Document)), current ?? (_ => false));
+        return facts.Build();
+    }
+
+    internal static void Run(Action<bool, string> check, BigQueryConnection connection)
+    {
+        Fixtures(check);
+        Expressions(check);
+        ProjectionSites(check);
+        Limits(check);
+        Metadata(check, connection);
+    }
+
+    private sealed record Fixture(string Id, string Provider, string Text, Output[] Outputs);
+    private sealed record Output(string Expression, string? Name, string? Type, bool? Nullable, int? Ordinal);
+
+    private static void Fixtures(Action<bool, string> check)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "query-hints", "projections.json");
+        var fixtures = JsonSerializer.Deserialize<Fixture[]>(File.ReadAllText(path), JsonSerializerOptions.Web)!
+            .Where(f => f.Provider == Providers.BigQuery).ToArray();
+        check(fixtures.Length >= 4, "shared GoogleSQL projection fixtures are present");
+        foreach (var fixture in fixtures)
+        {
+            var result = Bind(fixture.Text);
+            var actual = result.Items.Skip(1).Select(item => new Output(fixture.Text[item.Span.Start..item.Span.End],
+                item.Name?.Value, item.Type?.Value?.Base, item.Nullable?.Value, item.Ordinal));
+            check(result.Items.FirstOrDefault() is { Id: 0, Kind: "scope", Span.Start: 0, ReturnsRows: true } scope &&
+                scope.Span.End == fixture.Text.Length && result.Items.Skip(1).All(i => i.Scope == 0) &&
+                result.Edges.Count == 0 && actual.SequenceEqual(fixture.Outputs) &&
+                result.IsIncomplete == fixture.Outputs.Any(output => output.Type is null),
+                fixture.Id + " has exact UTF-16 expression spans, syntax names, ordinals and known facets");
+        }
+    }
+
+    private static void Expressions(Action<bool, string> check)
+    {
+        var result = Bind("SELECT 1");
+        check(result is { IsIncomplete: false, Items: [{ Id: 0, ReturnsRows: true },
+            { Id: 1, Scope: 0, Span.Start: 7, Span.End: 8, Ordinal: 1, Type.Value.Base: "INT64", Type.Evidence: "inferred",
+                Nullable.Value: false, Nullable.Evidence: "inferred" }] }, "GoogleSQL literal does not need a connection");
+        check(Bind("SELECT TRUE", ["outputType"]).Items is [_, { Type.Value.Base: "BOOL", Nullable: null }] &&
+            Bind("SELECT NULL", ["nullability"]) is { IsIncomplete: false, Items: [_, { Type: null, Nullable.Value: true }] } &&
+            Bind("SELECT mystery FROM Orders", ["ordinal"]) is { IsIncomplete: false, Items: [_, { Ordinal: 1, Type: null, Nullable: null }] } &&
+            Bind("SELECT 1", ["trace"]) is { Items.Count: 0, Reasons: ["unsupported"] } &&
+            Bind("SELECT 1", ["outputType", "trace"]) is { Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "INT64" }] },
+            "GoogleSQL supports independent families and marks partial family coverage");
+        const string focused = "DECLARE x INT64; SELECT 1; SELECT x; SELECT 2;";
+        var at = focused.IndexOf("SELECT x", StringComparison.Ordinal);
+        check(Bind(focused, ["outputType"], focus: new(at, at + 6)) is { IsIncomplete: false,
+            Items: [{ Kind: "scope", Id: 0 }, { Name.Value: "x", Type.Value.Base: "INT64", Ordinal: 1 }] },
+            "GoogleSQL limits projections to the requested scope while retaining earlier declarations");
+        var literals = Bind("SELECT -7, 2.5, 3e2, FALSE, 'text', b'bytes', DATE '2025-01-01', NUMERIC '1.25'");
+        check(!literals.IsIncomplete && literals.Items.Skip(1).Select(i => i.Type?.Value?.Base)
+            .SequenceEqual(["INT64", "FLOAT64", "FLOAT64", "BOOL", "STRING", "BYTES", "DATE", "NUMERIC"]) &&
+            literals.Items.Skip(1).All(i => i.Nullable?.Value == false), "GoogleSQL literals use canonical native type names");
+        check(Bind("SELECT SAFE_CAST('x' AS INT64), CAST((TRUE) AS STRING), CAST(NULL AS BOOLEAN)").Items is
+            [_, { Type.Value.Base: "INT64", Nullable.Value: true }, { Type.Value.Base: "STRING", Nullable.Value: false },
+                { Type.Value.Base: "BOOL", Nullable.Value: true }], "SAFE_CAST allows failure and CAST propagates proven nullability");
+        check(Bind("DECLARE a, b STRING(20); DECLARE c DEFAULT 4; SELECT A AS x, b, c; SELECT c;").Items is
+            [{ Kind: "scope" }, { Name.Value: "x", Type.Value.Base: "STRING", Type.Value.Capacity: null, Nullable: null },
+                { Type.Value.Base: "STRING" }, { Type.Value.Base: "INT64", Nullable: null }, { Kind: "scope", Id: 4 },
+                { Scope: 4, Ordinal: 1, Type.Value.Base: "INT64" }], "local declaration order, case and target-only parameters");
+        check(Bind("DECLARE a INT64; DECLARE A STRING; SELECT a;") is { Items.Count: 0, Reasons: ["ambiguous"] } &&
+            Bind("SELECT a; DECLARE a INT64; SELECT a;").Items is [_, { Type: null }],
+            "duplicate and later declarations cannot rewrite earlier references");
+        check(Bind("SELECT s.*, 7 FROM Sales.Orders AS s;") is { Items: [_, { Kind: "star", Span.Start: 7, Span.End: 10 },
+            { Type.Value.Base: "INT64", Ordinal: null }], Reasons: ["unknownWidth"] }, "qualified star leaves an ordinal gap");
+        foreach (var query in new[] { "SELECT @p", "SELECT 18446744073709551616", "SELECT foo(7)", "SELECT [1,2]",
+            "SELECT STRUCT(7 AS x)", "SELECT 1 + 2", "SELECT CAST([1] AS ARRAY<INT64>)" })
+            check(Bind(query) is { IsIncomplete: true } partial && partial.Items.All(i => i.Type is null && i.Nullable is null),
+                "GoogleSQL avoids guessing unsupported expression types for " + query);
+        foreach (var query in new[] { "SELECT 1 UNION ALL BY NAME SELECT 2", "SELECT 1 FROM (SELECT 2) AS t",
+            "SELECT 1 FROM UNNEST([1]) AS x", "SELECT 1 FROM a LEFT JOIN b ON a.id=b.id", "SELECT 1 GROUP BY 1",
+            "WITH c AS (SELECT 1) SELECT 1 FROM c", "SET @@dataset_id='other'; SELECT 1", "SELECT AS STRUCT 1 AS x",
+            "SELECT CAST(7 AS", "SELECT 'open" })
+            check(Bind(query) is { IsIncomplete: true, Items.Count: 0 }, "GoogleSQL suppresses unproven scope " + query);
+    }
+
+    private static void ProjectionSites(Action<bool, string> check)
+    {
+        const string forms = "DECLARE n INT64;\r\nSELECT /* 🧭 */ -3 AS `first label`, SAFE_CAST('7' AS INT64) score, n, n + 1;";
+        var output = Bind(forms).Items;
+        check(output is [_, { Form: "literal", Name.Value: "first label" }, { Form: "cast", Name.Value: "score" },
+            { Form: "local", AliasEnd: null }, { Form: "expression", AliasEnd: null }] &&
+            forms[output[1].Span.Start..output[1].Span.End] == "-3" &&
+            output[1].AliasEnd == forms.IndexOf(',') &&
+            output[2].AliasEnd == forms.IndexOf(", n", StringComparison.Ordinal) &&
+            forms[output[2].Span.Start..output[2].Span.End] == "SAFE_CAST('7' AS INT64)",
+            "GoogleSQL reports syntax forms and keeps alias placement separate from UTF-16 expression spans");
+
+        const string grouped = "SELECT s.Id AS a, s.Label AS b FROM Sales.Orders AS s\r\nGROUP BY 2, 1 ORDER BY 1 DESC NULLS LAST, 2;";
+        var result = Bind(grouped, ["ordinal"]);
+        var sites = result.Items.Where(i => i.Kind == "ordinal").ToArray();
+        check(!result.IsIncomplete && result.Items is [{ Id: 0 }, { Id: 1, Form: "column" }, { Id: 2, Form: "column" },
+                { Output: 2, Clause: "groupBy" }, { Output: 1, Clause: "groupBy" },
+                { Output: 1, Clause: "orderBy" }, { Output: 2, Clause: "orderBy" }] &&
+            sites.All(site => site.Scope == 0 && site.Span.End == site.Span.Start + 1 && grouped[site.Span.Start] - '0' == site.Output) &&
+            sites.Select(site => site.Span.Start).SequenceEqual(new[] {
+                grouped.IndexOf("2,", StringComparison.Ordinal), grouped.IndexOf("1 ORDER", StringComparison.Ordinal),
+                grouped.IndexOf("1 DESC", StringComparison.Ordinal), grouped.LastIndexOf('2') }),
+            "GoogleSQL links bare GROUP BY and ORDER BY positions in source order with digits-only spans");
+        check(Bind("SELECT 1 AS n GROUP BY 1", ["ordinal", "outputType", "nullability"]) is
+            { IsIncomplete: true, Items: [_, { Form: "literal", Type: null, Nullable: null }, { Clause: "groupBy", Output: 1 }] },
+            "grouped slots support ordinal references without assuming grouped result facets");
+        check(Bind("SELECT 10 AS n ORDER BY 1").Items is [_, { Form: "literal", Type.Value.Base: "INT64" }] &&
+            Bind("SELECT s.Id FROM Sales.Orders s ORDER BY 1", ["ordinal"]).Items is
+                [_, { Form: "column", AliasEnd: null, Type: null }, { Clause: "orderBy", Output: 1 }],
+            "ordering sites require the ordinal family and never require type inference");
+        check(Bind("SELECT 1 AS n, 2 AS n ORDER BY 2; SELECT 3 ORDER BY 1", ["ordinal"]).Items is
+            [{ Id: 0 }, { Id: 1 }, { Id: 2 }, { Scope: 0, Output: 2 }, { Id: 4 }, { Id: 5 }, { Scope: 4, Output: 5 }],
+            "ordinal targets are output IDs within each scope, independent of duplicate aliases");
+        check(Bind("SELECT 1 AS head, *, 2 AS tail FROM Sales.Orders ORDER BY 1, 2, 3", ["ordinal"]) is
+            { Reasons: ["unknownWidth"], Items: [_, { Ordinal: 1 }, { Kind: "star" }, { Ordinal: null }, { Output: 1 }] },
+            "only positions before the first star have proven output IDs");
+        check(Bind("SELECT 1 ORDER BY 01, 0, +1, -1, 1.0, (1), 1+1, 2, 1 DESC", ["ordinal"]).Items is
+            [_, { Id: 1 }, { Clause: "orderBy", Output: 1 }], "skip noncanonical, nested, computed and out-of-range sort positions");
+        check(Bind("SELECT ROW_NUMBER() OVER (ORDER BY 1) AS n ORDER BY 1", ["ordinal"]).Items is
+            [_, { Form: "expression" }, { Clause: "orderBy", Output: 1 }], "window-local ordering is not a projection reference");
+        foreach (var grouping in new[] { "ROLLUP(1)", "CUBE(1)", "GROUPING SETS ((1))", "ALL" })
+            check(Bind("SELECT Id FROM Sales.Orders GROUP BY " + grouping, ["ordinal"]) is { IsIncomplete: true, Items.Count: 0 },
+                "do not map positions inside unsupported grouping forms");
+        var repeated = "SELECT 1 ORDER BY " + string.Join(',', Enumerable.Repeat("1", QueryHintBuilder.MaxItems));
+        check(Bind(repeated, ["ordinal"]) is { Reasons: ["budget"], Items.Count: 0 },
+            "ordinal references share the graph limit and cannot leave a truncated projection");
+    }
+
+    private static void Limits(Action<bool, string> check)
+    {
+        var deep = "SELECT " + new string('(', 256) + "1" + new string(')', 256);
+        var wide = "SELECT " + string.Join(',', Enumerable.Repeat("1", QueryHintBuilder.MaxItems));
+        check(Bind(deep) is { IsIncomplete: true, Items.Count: 0 } && Bind(wide) is { Reasons: ["budget"], Items.Count: 0 },
+            "GoogleSQL parser depth and graph limits fail closed");
+        check(Bind("SELECT 1 AS `x\u202ey`") is { IsIncomplete: true, Items: [_, { Name: null, Type.Value.Base: "INT64" }] },
+            "unsafe alias is never emitted as metadata");
+        try { Bind("SELECT 1", token: new CancellationToken(true)); check(false, "cancelled GoogleSQL analysis returned"); }
+        catch (OperationCanceledException) { check(true, "GoogleSQL analysis observes cancellation before parsing"); }
+    }
+
+    private static void Metadata(Action<bool, string> check, BigQueryConnection connection)
+    {
+        using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost()) { EvictionEnabled = true };
+        search.TrackBigQuery(connection.Id);
+        var index = search.IndexForChecks(connection.Id);
+        var detail = new BigQueryDetail(null, null, null, [
+            new("Id", false, "INT64", false, null), new("Label", false, "STRING(12)", true, null),
+            new("address", true, "STRUCT", true, null), new("address.zip", false, "STRING", true, null),
+            new("tags", false, "ARRAY<STRING>", true, null), new("price", false, "NUMERIC(10,2)", false, null),
+            new("Dup", false, "STRING", true, null), new("dup", false, "INT64", false, null)
+        ]);
+        BigQueryEntry Entry(string name, BigQueryDetail? value) => new("bqTable", "bqTables", null, name, 1, null, Detail: value);
+        var read = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, Dataset, [
+            Entry("Orders", detail), Entry("Listed", null), Entry("Bulk", detail with { Bulk = true }),
+            Entry("Prior", detail with { Carried = true, Stale = true }), Entry("Cut", detail with { ColumnsCut = true })
+        ], children: true, definitions: true)!;
+        index.Put(read);
+        read.MarkStored(1);
+        var lookup = new BigQueryLookup(Project, [], [read], null, [], false, true, search.Budget,
+            arraysBuilt: () => throw new Exception("hint requests must not build lookup arrays"),
+            onUsed: _ => throw new Exception("hint requests must not touch recency"), ledger: search.Ledger);
+        BigQueryTabSession? session = null;
+        bool Current(DatabaseIndex held) => search.BigQueryHintsCurrent(connection.Id, held);
+        QueryHintResult Local(string sql, string? dataset = Dataset, string[]? families = null) =>
+            Bind(sql, families ?? ["outputType"], lookup, connection.Id, _ => session, dataset, Current);
+        bool Known(string sql) => Local(sql) is { IsIncomplete: false, Items: [_, { Type.Value.Base: "INT64", Type.Evidence: "index" }] };
+        bool Unknown(string sql) => Local(sql) is { IsIncomplete: true } result && result.Items.All(i => i.Type is null && i.Nullable is null);
+        foreach (var path in new[] { "Orders", "Sales.Orders", "`varia-emulator.Sales.Orders`", "`varia-emulator`.Sales.Orders",
+            "varia-emulator.Sales.Orders" })
+            check(Known($"SELECT S.iD FROM {path} AS s"), "exact GoogleSQL table and case-insensitive alias/column for " + path);
+        check(Local("SELECT Id, Label, price FROM Orders", families: Both) is
+            { IsIncomplete: true, Items: [_, { Type.Value.Base: "INT64", Nullable: null },
+                { Type.Value.Base: "STRING", Type.Value.Capacity: null, Nullable: null },
+                { Type.Value.Base: "NUMERIC", Type.Value.Precision: null, Nullable: null }] },
+            "indexed expressions drop target parameters, and flattened nullability does not prove mode");
+        check(Local("SELECT Id FROM Orders", null).Items.All(i => i.Type is null) &&
+            Local("SELECT Id FROM Sales.Orders", null) is { IsIncomplete: false },
+            "one-part paths need a dataset while two-part paths only need the billing project");
+        check(Known("DECLARE id STRING; SELECT id FROM Sales.Orders") &&
+            Unknown("DECLARE id STRING; SELECT id FROM Sales.Listed"), "a missing column does not prove a variable binding");
+        check(Unknown("SELECT Id FROM Orders; SET @@dataset_project_id = 'other-project';") &&
+            Unknown("CREATE TEMP TABLE Orders AS SELECT 's' AS Id; SELECT Id FROM Orders"),
+            "job-wide project changes and temporary DDL suppress persistent bindings across the script");
+        foreach (var source in new[] { "sales.Orders", "Sales.orders", "_SESSION.Orders", "Sales.Listed",
+            "Sales.Bulk", "Sales.Prior", "Sales.Cut", "`varia-emulator.Sales.Orders*`" })
+            check(Unknown("SELECT Id FROM " + source), "GoogleSQL refuses uncertain metadata at " + source);
+        foreach (var expression in new[] { "s.address", "s.address.zip", "s.tags", "s.zip", "s.missing", "other.Id", "Orders.Id", "dup" })
+            check(Unknown("SELECT " + expression + " FROM Sales.Orders AS s"), "GoogleSQL does not guess " + expression);
+        check(Local("SELECT dup FROM Sales.Orders").Reasons.Contains("ambiguous"), "duplicate folded column names are ambiguous");
+
+        session = new BigQueryTabSession(Document, connection);
+        check(Known("SELECT Id FROM Orders"), "a tab with no server session uses the configured dataset");
+        session.Id = "adopted";
+        check(Unknown("SELECT Id FROM Orders") && Unknown("SELECT Id FROM Sales.Orders") &&
+            Known("SELECT Id FROM `varia-emulator.Sales.Orders`"), "an adopted session has no proven defaults or temp history");
+        session.SetDefaults(Project, Dataset, true);
+        check(Unknown("SELECT Id FROM Orders") && Known("SELECT Id FROM Sales.Orders"),
+            "a defaults read proves the project but cannot recover missing temp history");
+        session.TrackTempTable("orders", "CREATE");
+        check(Unknown("SELECT Id FROM Orders") && Known("SELECT Id FROM Sales.Orders"), "session temp shadows one-part names");
+        session.TrackTempTable("orders", "DROP");
+        for (int at = 0; at <= BigQuerySessionInfo.MaxNames; at++) session.TrackTempTable("tmp" + at, "CREATE");
+        check(Unknown("SELECT Id FROM Orders"), "a capped temp list cannot rule out shadowing");
+        session.Id = "changed";
+        session.SetDefaults(Project, "Other", true);
+        check(Unknown("SELECT Id FROM Orders"), "mismatched session dataset suppresses a one-part reference");
+        session.SetDefaults("other-project", Dataset, true);
+        check(Unknown("SELECT Id FROM Sales.Orders") && Known("SELECT Id FROM `varia-emulator.Sales.Orders`"),
+            "a changed default project only admits fully qualified paths");
+        session.SetDefaults(Project, Dataset, true);
+        session.MarkDefaultsStale(true);
+        check(Unknown("SELECT Id FROM Orders"), "stale session defaults suppress persistent binding");
+        session.DefaultsRead();
+        var calls = 0;
+        try
+        {
+            Bind("SELECT Id FROM Sales.Orders", ["outputType"], lookup, connection.Id, _ =>
+            {
+                if (++calls == 2) session.SetDefaults("foreign-project", null, true);
+                return session;
+            }, current: Current);
+            check(false, "a concurrent session change returned a stale hint");
+        }
+        catch (RequestException error) { check(error.Code == "STALE", "session changes retire dependent GoogleSQL facts"); }
+
+        session = null;
+        index.Evict(read, IndexLedgerTier.Children);
+        check(Local("SELECT Id FROM Orders") is { IsIncomplete: true, ColdDatabases: ["varia-emulator.Sales"], ColdCount: 1,
+            Reasons: ["incompleteMetadata"], Items: [_, { Type: null }] } && read.Table.ChildrenCold,
+            "a cold BigQuery tier records its exact attach key without loading columns");
+        var fresh = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, Dataset,
+            [Entry("Orders", detail)], children: true, definitions: true)!;
+        index.Put(fresh);
+        check(!Current(read) && Local("SELECT Id FROM Orders") is { ColdDatabases: null, Items: [_, { Type: null }] },
+            "a replaced dataset cannot publish facts or cold notifications through an old lookup");
+        lookup = search.LookupBigQuery(connection.Id, Project);
+        check(Known("SELECT Id FROM Orders"), "a new lookup observes the replacement dataset");
+        calls = 0;
+        try
+        {
+            Bind("SELECT Id FROM Sales.Orders", ["outputType"], lookup, connection.Id, current: held =>
+            {
+                if (++calls == 2) search.MarkStale(connection.Id, Project, Dataset);
+                return Current(held);
+            });
+            check(false, "a concurrent DDL change returned a stale hint");
+        }
+        catch (RequestException error) { check(error.Code == "STALE", "DDL between lookup and publication retires GoogleSQL hints"); }
+        check(Unknown("SELECT Id FROM Sales.Orders"), "a still-hot dataset invalidated by DDL cannot supply types");
+    }
+}
