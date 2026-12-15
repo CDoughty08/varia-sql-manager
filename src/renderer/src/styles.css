@@ -4396,7 +4396,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .activity-kill-warning, .activity-kill-refusal { display: flex; align-items: flex-start; gap: var(--varia-space-1); margin: 0; }
 .activity-kill-warning > .codicon { color: var(--varia-banner-warningForeground); }
 .activity-kill-refusal { color: var(--varia-errorForeground); }
-.activity-kill button.danger, .activity-kill button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); font-weight: 600; }
+.sub-dialog button.danger, .sub-dialog button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); font-weight: 600; }
 .activity-report { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2) var(--varia-space-1) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); font-size: var(--varia-size-sm); }
 .activity-report > p { flex: 1; min-width: 0; margin: 0; }
 .activity-report[data-tone="success"] > .codicon { color: var(--varia-successForeground); }
@@ -5733,8 +5733,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-ssisdb-overlay-dismiss:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 
 /* Open Package in SSIS Studio missing-package dialog */
-.ssis-studio-link-modal { width: 520px; max-width: calc(100vw - 32px); }
-.ssis-studio-link-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); margin-top: var(--varia-space-3); }
+.ssis-studio-link-modal { width: min(520px, calc(100vw - 40px)); }
+.ssis-studio-link-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); }
+.ssis-studio-link-actions > .ui-button { white-space: normal; overflow-wrap: anywhere; }
 
 /* Execute Package document tab */
 .ssis-exec-launch { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--varia-space-1) var(--varia-space-2); width: fit-content; margin: var(--varia-space-2); padding: var(--varia-space-2); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
@@ -6570,10 +6571,12 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-suspend-diff-counts > div { display: flex; justify-content: space-between; align-items: baseline; gap: var(--varia-space-1); }
 .agent-suspend-diff-counts dt { color: var(--varia-descriptionForeground); }
 .agent-suspend-diff-counts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
-.agent-suspend-modal { max-width: 460px; width: min(460px, calc(100vw - 32px)); }
-.agent-suspend-modal-desc { margin: 0 0 var(--varia-space-2); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); color: var(--varia-descriptionForeground); }
-.agent-suspend-label-field { display: flex; flex-direction: column; gap: 4px; margin-top: var(--varia-space-2); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.agent-suspend-label-field > input { padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); }
+.connection-modal.sub-dialog.agent-confirm { width: min(460px, calc(100vw - 48px)); }
+.agent-confirm .sub-dialog-body { gap: var(--varia-space-2); overflow-y: auto; overflow-wrap: anywhere; }
+.agent-confirm .sub-dialog-body > * { flex: none; }
+.agent-confirm .agent-suspend-diff-counts { grid-template-columns: 1fr; }
+.agent-suspend-modal-desc { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); color: var(--varia-descriptionForeground); }
+.agent-suspend-label-field { display: flex; flex-direction: column; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .fleet-server-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .fleet-server-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); max-width: 260px; }
 .fleet-server-chip:hover:not(:disabled) { border-color: var(--varia-chip-activeBorder); transition: border-color var(--varia-motion-fast) var(--varia-motion-ease); }
@@ -6585,7 +6588,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .fleet-outcome-select { height: 24px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); }
 .fleet-config-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .fleet-config-row > select { padding: 2px var(--varia-space-1); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
-.fleet-confirm-servers { margin: var(--varia-space-2) 0 0; padding: var(--varia-space-1) var(--varia-space-2); list-style: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); max-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 4px; font-size: var(--varia-size-xs); }
+.fleet-confirm-servers { margin: 0; padding: var(--varia-space-1) var(--varia-space-2); list-style: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); max-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 4px; font-size: var(--varia-size-xs); }
 .fleet-confirm-servers > li { display: flex; align-items: center; gap: var(--varia-space-1); }
 .fleet-confirm-count { margin-left: auto; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .fleet-snapshots-popover { width: 380px; }
@@ -6975,7 +6978,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 /* Center Start Surface */
 .ssis-start-page { height: 100%; min-height: 0; overflow: auto; background: var(--varia-editor-background); color: var(--varia-foreground); padding: var(--varia-space-5) var(--varia-space-6) var(--varia-space-6); display: flex; flex-direction: column; align-items: center; }
-.ssis-start-inner { width: 100%; max-width: 920px; display: flex; flex-direction: column; gap: var(--varia-space-5); }
+.ssis-start-inner { container: ssis-start / inline-size; width: 100%; max-width: 920px; display: flex; flex-direction: column; gap: var(--varia-space-5); }
 .ssis-start-hero { display: flex; align-items: flex-start; gap: var(--varia-space-3); }
 .ssis-start-hero-icon { width: 40px; height: 40px; flex: none; border-radius: var(--varia-radius-lg); background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); border: 1px solid var(--varia-editorWidget-border); display: grid; place-items: center; }
 .ssis-start-hero-icon > .icon { font-size: var(--varia-glyph-lg); }
@@ -6987,8 +6990,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-notice-dismiss { margin-left: auto; color: inherit; }
 
 .ssis-start-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--varia-space-3); }
-@media (max-width: 1120px) { .ssis-start-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.ssis-start-card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-3); border-radius: var(--varia-radius-lg); background: var(--varia-tile-background); border: 1px solid var(--varia-editorWidget-border); text-align: left; white-space: normal; }
+/* The explorer and properties panes can both resize without changing the window width. */
+@container ssis-start (width < 800px) { .ssis-start-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container ssis-start (width < 400px) { .ssis-start-actions { grid-template-columns: minmax(0, 1fr); } }
+.ssis-start-card { display: flex; overflow-wrap: anywhere; flex-direction: column; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-3); border-radius: var(--varia-radius-lg); background: var(--varia-tile-background); border: 1px solid var(--varia-editorWidget-border); text-align: left; white-space: normal; }
 .ssis-start-card:hover:not(:disabled) { border-color: var(--varia-focusBorder); background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .ssis-start-card-icon { width: 28px; height: 28px; border-radius: var(--varia-radius-sm); display: grid; place-items: center; flex: none; }
 .ssis-start-card-icon.tone-accent { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
@@ -6996,13 +7001,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-start-card-icon.tone-info { background: var(--varia-memoryPanel-rawBackground); color: var(--varia-memoryPanel-rawForeground); }
 .ssis-start-card-icon.tone-purple { background: var(--varia-memoryPanel-packedBackground); color: var(--varia-memoryPanel-packedForeground); }
 /* Two lines reserved, so a title that wraps to two leaves every card's description on the same line. */
-.ssis-start-card-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; min-height: calc(2 * var(--varia-line-md)); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
+.ssis-start-card-title { min-height: calc(2 * var(--varia-line-md)); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .ssis-start-card-desc { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .ssis-start-card-foot { margin-top: auto; padding-top: var(--varia-space-1); display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); font-weight: 500; color: var(--varia-statusPill-runningForeground); }
 .ssis-start-card-foot > .codicon { font-size: var(--varia-glyph-sm); }
 
 .ssis-start-section { display: flex; flex-direction: column; gap: var(--varia-space-2); }
-.ssis-section-header { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.ssis-section-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
 .ssis-section-header h2 { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--varia-descriptionForeground); }
 .ssis-section-action { font-size: var(--varia-size-xs); }
 .ssis-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-0) var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; white-space: nowrap; }
@@ -7105,8 +7110,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-modal > .dialog-footer button { height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-3); }
 
 .ssis-env-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--varia-space-3); }
-@media (max-width: 960px) { .ssis-env-strip { grid-template-columns: 1fr; } }
-.ssis-env-card { padding: var(--varia-space-3); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); border: 1px solid var(--varia-tile-border); display: flex; flex-direction: column; gap: var(--varia-space-1); }
+@container ssis-start (width < 600px) { .ssis-env-strip { grid-template-columns: minmax(0, 1fr); } }
+.ssis-env-card { overflow-wrap: anywhere; padding: var(--varia-space-3); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); border: 1px solid var(--varia-tile-border); display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .ssis-env-card-top { display: flex; align-items: center; gap: var(--varia-space-2); }
 .ssis-env-card-top h3 { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .ssis-env-card-sub { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }

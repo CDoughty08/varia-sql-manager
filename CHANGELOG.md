@@ -47,6 +47,7 @@
 
 #### SQL Server Agent
 
+- **Job confirmations.** Suspend Jobs and Production confirmations have an opaque background and a separate action bar, so the grid stays out of the way.
 - **Inspect SSIS messages from an Agent step.** Choose the catalog server and compare a read-only snapshot beside the job. Ambiguous execution references open a manual lookup in Operations.
 - **Review starts.** Agent and SSIS share a window limit for unresolved requests. They take priority over displaced watch links. Review starts opens the relevant workload when the limit is reached.
 - **Inspect Agent runs.** Switch between Current run and Last run in Job Activity Monitor. Open a recorded run from the drawer or History in a separate tab, or compare two runs side by side. Fleet links to the selected job’s activity.
@@ -78,6 +79,7 @@
 
 #### SSIS Studio
 
+- **Start Page and execution links.** Action cards fit the editor pane as you resize Solution Explorer. The package link dialog keeps the title, execution number and close button together.
 - **Data Viewer.** Sorting and exporting signed and unsigned 64-bit integers keeps their exact order. Large exports write in chunks, and transposed exports read fewer cells.
 - **Local .NET execution.** Independent Merge inputs now wait for buffer space. Grouped MIN and MAX operations account for retained text and binary values when deciding to spill, except when combined with SUM or AVG.
 - **SSISDB monitoring.** Unchanged message lists can stay in place between polls.

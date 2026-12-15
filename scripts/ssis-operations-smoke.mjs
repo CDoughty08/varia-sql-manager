@@ -263,6 +263,21 @@ try {
   await expect(execution).toContainText('Failed at Load facts')
   const messages = localGrid(page, 'Messages')
   await expect(messages).toHaveAttribute('aria-label', /^Messages, 6 rows, 7 columns$/)
+  // The package link's title, execution number and close button share a padded row.
+  await execution.getByRole('button', { name: 'Open in SSIS Studio', exact: true }).first().click()
+  const linkDialog = page.getByRole('dialog', { name: 'Open Package in SSIS Studio' })
+  await expect(linkDialog).toBeVisible()
+  const [linkBox, linkTitleBox, badgeBox, closeBox] = await Promise.all([
+    linkDialog.boundingBox(), linkDialog.getByRole('heading').boundingBox(),
+    linkDialog.getByText('Execution #103', { exact: true }).boundingBox(),
+    linkDialog.getByRole('button', { name: 'Close Open in SSIS Studio' }).boundingBox()
+  ])
+  const titleCenter = linkTitleBox.y + linkTitleBox.height / 2
+  expect(linkTitleBox.x - linkBox.x).toBeGreaterThanOrEqual(8)
+  for (const box of [badgeBox, closeBox]) expect(Math.abs(box.y + box.height / 2 - titleCenter)).toBeLessThanOrEqual(1)
+  expect(closeBox.x).toBeGreaterThan(badgeBox.x + badgeBox.width)
+  await page.keyboard.press('Escape')
+  await expect(linkDialog).toHaveCount(0)
   const execReadsAfterOpen = (await calls('ssis.execution')).length
   expect((await calls('ssis.execution')).at(-1)).toMatchObject({ executionId: 103 })
   const events = execution.getByRole('group', { name: 'Message events', exact: true })

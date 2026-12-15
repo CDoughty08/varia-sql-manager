@@ -3,6 +3,8 @@ import { pagePath, settingDef } from '../../../shared/settings/catalog'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
+import { DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
 const ssisStudioSetting = settingDef('ssisStudio.enabled')
@@ -65,7 +67,7 @@ export default function SsisStudioLinkDialog() {
   return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) close() }}>
     <div
       ref={dialogRef}
-      className="connection-modal ssis-modal ssis-studio-link-modal"
+      className="connection-modal ssis-studio-link-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-studio-link-title"
@@ -73,16 +75,9 @@ export default function SsisStudioLinkDialog() {
       tabIndex={-1}
       onKeyDown={onKeyDown}
     >
-      <div className="modal-header">
-        <div className="ssis-modal-title-group">
-          <Icon name="ssis-package" />
-          <h2 id="ssis-studio-link-title">Open Package in SSIS Studio</h2>
-          <span className="ssis-pill info">Execution #{target.executionId}</span>
-        </div>
-        <button type="button" className="icon-button" aria-label="Close Open in SSIS Studio" disabled={busy} onClick={close}>
-          <Icon name="close" />
-        </button>
-      </div>
+      <DialogHeading id="ssis-studio-link-title" title="Open Package in SSIS Studio" icon="ssis-package"
+        badges={<span className="ssis-pill info">Execution #{target.executionId}</span>}
+        closeLabel="Close Open in SSIS Studio" disabled={busy} onClose={close} />
       <div className="connection-scroll ssis-modal-body">
         {reason === 'studio-disabled' ? <>
           <p id="ssis-studio-link-desc" className="field-note">
@@ -157,14 +152,11 @@ export default function SsisStudioLinkDialog() {
           </div>
         </>}
       </div>
-      <div className="ssis-deploy-footer">
-        <div className="ssis-deploy-footer-left" />
-        <div className="ssis-deploy-footer-right">
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
-            {reason === 'studio-disabled' ? 'Close' : 'Cancel'}
-          </button>
-        </div>
-      </div>
+      <DialogFooter trailing={
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
+          {reason === 'studio-disabled' ? 'Close' : 'Cancel'}
+        </button>
+      } />
     </div>
   </div>
 }

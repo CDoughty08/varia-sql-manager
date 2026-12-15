@@ -144,6 +144,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   listing all active snapshots across servers, and safe per-server bulk Start, Stop, Enable, Disable (and single-server Maintenance Suspend)
   through `ActionService` with Production confirmation.
 - **Maintenance Suspend & Restore Snapshots** (`src/shared/agent/suspend-snapshot.ts`, `src/main/suspend-snapshot.ts`, `SuspendSnapshotChip.tsx`).
+  The confirmation shows enabled and already disabled counts separately. On a Production server, **Cancel** takes focus and Enter in the snapshot label field cannot suspend jobs.
   **Suspend Jobs…** in Job Activity Monitor (or for a single-server selection in Fleet Job Activity Monitor) validates the label, re-reads fresh
   live enabled state (treating unknown state as disabled), writes a pending non-secret snapshot to `<userData>/agent-suspend-snapshots.json`
   (compact JSON, strict Zod validation, atomic writes, bounded to 20 active snapshots and 512 KiB with corrupt files quarantined) *before*

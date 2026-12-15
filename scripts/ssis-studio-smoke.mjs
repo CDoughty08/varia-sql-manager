@@ -589,6 +589,18 @@ try {
   await expect(startPage.getByRole('button', { name: /Import from SSISDB/ })).toBeVisible()
   await expect(startPage.getByRole('button', { name: /Open Standalone \.dtsx/ })).toBeVisible()
 
+  // Size just the docked page, keeping the wide window unchanged as when resizing Solution Explorer.
+  const startActions = startPage.getByRole('region', { name: 'Get started actions' }).getByRole('button')
+  for (const [width, columns] of [[396, 1], [620, 2], [1000, 4]]) {
+    await startPage.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
+    const layout = await startActions.evaluateAll(cards => ({
+      columns: new Set(cards.map(card => card.offsetLeft)).size,
+      overflow: cards.some(card => card.scrollWidth > card.clientWidth || card.scrollHeight > card.clientHeight)
+    }))
+    expect(layout).toEqual({ columns, overflow: false })
+  }
+  await startPage.evaluate(node => { node.style.removeProperty('width') })
+
   // Switch back to SQL Workbench and verify the query text survived losslessly, then undo atomic insert so close exits cleanly.
   await switcher.getByRole('tab', { name: /SQL Workbench/ }).click()
   await expect.poll(() => editorText(page)).toContain('SsisSwitchCheck')

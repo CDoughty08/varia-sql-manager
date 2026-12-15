@@ -145,7 +145,7 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     const onConfirm = vi.fn(async (label: string) => { receivedLabels.push(label) })
     const onCancel = vi.fn()
 
-    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(SuspendJobsDialog, {
+    await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(SuspendJobsDialog, {
       open: true,
       serverLabel: 'PROD-01',
       isProduction: true,
@@ -159,15 +159,23 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     }))
 
     // Only 1 enabled job (Job Unknown with enabled: undefined defaults to disabled = 2 already disabled!).
-    const dialog = host.querySelector('[role="dialog"]') as HTMLElement
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement
     expect(dialog).toBeTruthy()
     expect(dialog.textContent).toContain('Production server')
+    const cancel = [...dialog.querySelectorAll('button')].find(button => button.textContent === 'Cancel')!
+    expect(document.activeElement).toBe(cancel)
     const confirmBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent?.includes('Suspend 1 job')) as HTMLButtonElement
     expect(confirmBtn).toBeTruthy()
     expect(confirmBtn.disabled).toBe(false)
 
-    // Paste label with two hidden zero-width spaces and RTL bidi marks -> sanitized cleanly without throwing!
     const input = dialog.querySelector('input[type="text"]') as HTMLInputElement
+    input.focus()
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    await act(async () => { input.dispatchEvent(enter) })
+    expect(enter.defaultPrevented).toBe(true)
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    // Paste label with two hidden zero-width spaces and RTL bidi marks -> sanitized cleanly without throwing!
     await act(async () => { setInputValue(input, '\u202ePatch\u200b window\u200b\u202c') })
     await act(async () => { confirmBtn.click() })
     expect(receivedLabels).toEqual(['Patch window'])
@@ -181,6 +189,19 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     await act(async () => { setInputValue(input, 'Retry window') })
     await act(async () => { confirmBtn.click(); await settled() })
     expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Disk full')
+
+    // Escape and the backdrop follow the Cancel button while a submission is pending.
+    let finish!: () => void
+    onConfirm.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    await act(async () => { confirmBtn.click() })
+    expect(cancel.disabled).toBe(true)
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    dialog.parentElement!.click()
+    expect(onCancel).not.toHaveBeenCalled()
+    await act(async () => { finish() })
+    expect(cancel.disabled).toBe(false)
+    dialog.parentElement!.click()
+    expect(onCancel).toHaveBeenCalledOnce()
   })
 
   it('SuspendSnapshotChip shows Suspended (N), blocks Restore while filtered, clears filters & re-checks, and restores cleanly', async () => {

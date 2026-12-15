@@ -2,7 +2,7 @@
 // live state, Start/Stop split button, Vitals toggle, Reload, Save, Hero KPI strip, Ctrl+1..N tabs (optional Changes from source,
 // General, Steps, Schedules, Notifications & Alerts, History), STALE compare banner, New Job start panel, Create several full-height
 // table, FieldHints overlay and Script drawer. JobDocumentService keeps every state; this only draws it.
-import { useEffect, useId, useRef } from 'react'
+import { useRef } from 'react'
 import {
   agentJobFieldLabels, agentJobFieldSection, agentJobFields, agentJobText, changedAgentJobFields, gateClosedText, initialAgentJobDraft, notificationGates, uncategorizedCategory,
   type AgentJobDocumentModel, type AgentJobDraft, type AgentJobField, type AgentJobProblem, type AgentNotifyLevel
@@ -16,6 +16,7 @@ import { removedDestinationSteps } from '../../../shared/agent/job-promote.ts'
 import { formatRun, freq, momentSeconds, nextRuns, type AgentMoment } from '../../../shared/agent/schedule.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import SubDialog from '../dialogs/SubDialog'
 import DocumentFrame, { type Verb } from '../kit/DocumentFrame'
 import { resizeScript, selectSection, setScriptOpen } from '../kit/document-frame'
 import FactGrid, { type FactItem } from '../kit/FactGrid'
@@ -331,53 +332,29 @@ function StartTools({ state, service }: { readonly state: JobDocumentState; read
 
 /** Confirmation modal when creating or updating a cross-server promoted job on a Production server. */
 function PromoteProductionModal({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
-  const titleId = useId()
-  const cancelRef = useRef<HTMLButtonElement>(null)
-  const confirmRef = useRef<HTMLButtonElement>(null)
-  const open = !!state.pendingProdConfirm && !!state.promote && !!state.draft
-  useEffect(() => { if (open) cancelRef.current?.focus({ preventScroll: true }) }, [open])
-  if (!open) return null
+  if (!state.pendingProdConfirm || !state.promote || !state.draft) return null
   const preflight = service.promotePreflight(state.id)
   const warnings = preflight?.warningCount ?? 0
-  const isUpdate = state.promote!.mode === 'update' || !!state.model?.job
-  const removedSteps = isUpdate && state.model ? removedDestinationSteps(state.model, state.draft!) : []
+  const isUpdate = state.promote.mode === 'update' || !!state.model?.job
+  const removedSteps = isUpdate && state.model ? removedDestinationSteps(state.model, state.draft) : []
   const proxyChanges = (preflight?.findings ?? []).filter(finding => finding.id.startsWith('proxy:changed:'))
-  return <div className="modal-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget) service.cancelProductionSave(state.id) }}>
-    <div className="modal agent-suspend-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}
-      onKeyDown={event => {
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          service.cancelProductionSave(state.id)
-        } else if (event.key === 'Tab') {
-          event.preventDefault()
-          if (document.activeElement === cancelRef.current) confirmRef.current?.focus({ preventScroll: true })
-          else cancelRef.current?.focus({ preventScroll: true })
-        }
-      }}>
-      <div className="modal-header">
-        <h2 id={titleId}>{isUpdate ? 'Update Job on Production' : 'Create Job on Production'}</h2>
-      </div>
-      <div className="modal-body">
-        <p className="agent-suspend-prod-warn" role="note">
-          <Icon name="warning" /><strong>Production destination:</strong> {isUpdate ? 'Updating existing job' : 'Creating job'} <strong>{state.draft!.name.trim()}</strong> on <strong>{state.server}</strong> ({isUpdate ? `from ${state.promote!.sourceServer}` : `copied from ${state.promote!.sourceServer}`}).
-        </p>
-        {removedSteps.length > 0 && <p className="agent-suspend-prod-warn" role="note">
-          <Icon name="warning" /><strong>{removedSteps.length === 1 ? 'Destination step to be deleted:' : `${removedSteps.length} destination steps to be deleted:`}</strong> {removedSteps.map(step => `${step.id} · ${step.name}`).join(', ')}.
-        </p>}
-        {proxyChanges.length > 0 && <p className="agent-suspend-prod-warn" role="note">
-          <Icon name="info" /><strong>{proxyChanges.length === 1 ? 'Step proxy change:' : `${proxyChanges.length} step proxy changes:`}</strong> {proxyChanges.map(item => item.title).join('; ')}.
-        </p>}
-        <p className="field-note">
-          State {isUpdate ? 'after save' : 'on creation'}: <strong>{state.draft!.enabled ? 'Enabled' : 'Disabled'}</strong> · {state.draft!.steps.steps.length} {state.draft!.steps.steps.length === 1 ? 'step' : 'steps'} · {state.draft!.schedules.filter(s => !s.remove).length} {state.draft!.schedules.filter(s => !s.remove).length === 1 ? 'schedule' : 'schedules'}.
-          {warnings > 0 && ` Destination preflight reported ${warnings} ${warnings === 1 ? 'warning' : 'warnings'}.`}
-        </p>
-      </div>
-      <div className="modal-footer">
-        <button ref={cancelRef} type="button" onClick={() => service.cancelProductionSave(state.id)}>Cancel</button>
-        <button ref={confirmRef} type="button" className="danger" onClick={() => void service.confirmProductionSave(state.id)}>{isUpdate ? 'Update on Production' : 'Create on Production'}</button>
-      </div>
-    </div>
-  </div>
+  return <SubDialog title={isUpdate ? 'Update Job on Production' : 'Create Job on Production'} className="agent-confirm" destructive
+    okLabel={isUpdate ? 'Update on Production' : 'Create on Production'} onOk={() => void service.confirmProductionSave(state.id)}
+    onCancel={() => service.cancelProductionSave(state.id)} dismissOnBackdrop>
+    <p className="agent-suspend-prod-warn" role="note">
+      <Icon name="warning" /><span><strong>Production destination:</strong> {isUpdate ? 'Updating existing job' : 'Creating job'} <strong>{state.draft.name.trim()}</strong> on <strong>{state.server}</strong> ({isUpdate ? `from ${state.promote.sourceServer}` : `copied from ${state.promote.sourceServer}`}).</span>
+    </p>
+    {removedSteps.length > 0 && <p className="agent-suspend-prod-warn" role="note">
+      <Icon name="warning" /><span><strong>{removedSteps.length === 1 ? 'Destination step to be deleted:' : `${removedSteps.length} destination steps to be deleted:`}</strong> {removedSteps.map(step => `${step.id} · ${step.name}`).join(', ')}.</span>
+    </p>}
+    {proxyChanges.length > 0 && <p className="agent-suspend-prod-warn" role="note">
+      <Icon name="info" /><span><strong>{proxyChanges.length === 1 ? 'Step proxy change:' : `${proxyChanges.length} step proxy changes:`}</strong> {proxyChanges.map(item => item.title).join('; ')}.</span>
+    </p>}
+    <p className="field-note">
+      State {isUpdate ? 'after save' : 'on creation'}: <strong>{state.draft.enabled ? 'Enabled' : 'Disabled'}</strong> · {state.draft.steps.steps.length} {state.draft.steps.steps.length === 1 ? 'step' : 'steps'} · {state.draft.schedules.filter(s => !s.remove).length} {state.draft.schedules.filter(s => !s.remove).length === 1 ? 'schedule' : 'schedules'}.
+      {warnings > 0 && ` Destination preflight reported ${warnings} ${warnings === 1 ? 'warning' : 'warnings'}.`}
+    </p>
+  </SubDialog>
 }
 
 /** Vitals right rail: Live Status, Identity (Job ID, Start step, Created, Modified), and active Problems. */
