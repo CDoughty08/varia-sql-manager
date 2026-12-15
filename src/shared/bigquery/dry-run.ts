@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { bigQueryDatasetSchema } from '../connections'
+import { bigQueryFieldDepth, isBigQueryName } from './names'
 import { formatBytes, formatDollars } from './cost'
 import { bigQueryQueryParametersSchema, type BigQueryQueryParameter } from './parameters'
 import { remoteDryRunSchema, type RemoteDryRun } from './remote-view'
@@ -9,18 +10,26 @@ import { lineMapSchema, maxStatementLineNumber, type LineMapSegment } from '../s
  * bigquery.dryRun (docs/bigquery.md, Cost): the free estimate a BigQuery query tab shows beside Execute, the prompts before
  * Execute, and the editor's dry-run diagnostics. BigQueryService.DryRunQueryAsync (C#) checks the same limits.
  */
-export const dryRunLimits = { characters: 1_000_000 } as const
+export const dryRunLimits = { characters: 1_000_000, hintCharacters: 250_000 } as const
 
 /** Why an estimate may be lower than what the query will process. */
 export const incompleteReasons = ['script', 'lowerBound', 'unknown', 'zeroBytes'] as const
 export type IncompleteReason = typeof incompleteReasons[number]
+
+export type BigQueryHintRequest = 'estimate' | 'schema'
+export interface BigQueryEstimateField {
+  readonly name: string
+  readonly type: string
+  readonly mode: 'REQUIRED' | 'NULLABLE' | 'REPEATED'
+  readonly fields?: readonly BigQueryEstimateField[]
+}
 
 /**
  * Editor text with the tab's dataset, or a results.remoteQuery request to estimate (docs/bigquery.md, Sort and filter in BigQuery).
  * `sessionId` is the tab's (query.execute's): when the tab already has a BigQuery session the text is dry-run in it, so its
  * temp tables and variables resolve. The backend never creates a session for an estimate.
  */
-export type BigQueryDryRunRequest = { connectionId: string; sql: string; dataset?: string; noDefaultDataset?: true; sessionId?: string; lineMap?: LineMapSegment[]; startColumn?: number; parameters?: BigQueryQueryParameter[] } | { connectionId: string; remote: RemoteDryRun }
+export type BigQueryDryRunRequest = { connectionId: string; sql: string; dataset?: string; noDefaultDataset?: true; sessionId?: string; lineMap?: LineMapSegment[]; startColumn?: number; parameters?: BigQueryQueryParameter[]; hintEvidence?: BigQueryHintRequest } | { connectionId: string; remote: RemoteDryRun }
 export interface BigQueryDryRunResult {
   bytesProcessed: number
   incomplete?: IncompleteReason
@@ -29,10 +38,18 @@ export interface BigQueryDryRunResult {
   faked?: boolean
   /** A remote estimate whose result table expired: the figure is the original query's, run again with the clauses around it. */
   fallback?: true
+  /** Optional, editor-only proof. A missing count is distinct from zero. Session retry is unrelated to remote fallback. */
+  bytesPresent?: boolean
+  sessionFallback?: true
+  contextEpoch?: string
+  inSession?: boolean
+  schemaComplete?: boolean
+  schema?: readonly BigQueryEstimateField[]
 }
 
 export const bigQueryDryRunRequestSchema = z.union([
-  z.object({ connectionId: z.uuid(), sql: z.string().min(1).max(dryRunLimits.characters), dataset: bigQueryDatasetSchema.optional(), noDefaultDataset: z.literal(true).optional(), sessionId: z.uuid().optional(), lineMap: lineMapSchema.optional(), startColumn: z.number().int().min(1).max(maxStatementLineNumber).optional(), parameters: bigQueryQueryParametersSchema.optional() }).strict()
+  z.object({ connectionId: z.uuid(), sql: z.string().min(1).max(dryRunLimits.characters), dataset: bigQueryDatasetSchema.optional(), noDefaultDataset: z.literal(true).optional(), sessionId: z.uuid().optional(), lineMap: lineMapSchema.optional(), startColumn: z.number().int().min(1).max(maxStatementLineNumber).optional(), parameters: bigQueryQueryParametersSchema.optional(), hintEvidence: z.enum(['estimate', 'schema']).optional() }).strict()
+    .refine(p => !p.hintEvidence || p.sql.length <= dryRunLimits.hintCharacters && !p.parameters && (p.lineMap?.length ?? 0) <= 1)
     .refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A dry run cannot name both a dataset and no default dataset.'),
   z.object({ connectionId: z.uuid(), remote: remoteDryRunSchema }).strict()
 ])
@@ -40,6 +57,54 @@ export const bigQueryDryRunResultSchema = z.object({
   bytesProcessed: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), incomplete: z.enum(incompleteReasons).optional(),
   statementType: z.string().max(64).regex(/^[A-Z_]+$/).optional(), faked: z.boolean().optional(), fallback: z.literal(true).optional()
 }).strict()
+
+const fieldTypes = new Set(['INT64', 'FLOAT64', 'BOOL', 'NUMERIC', 'BIGNUMERIC', 'STRING', 'BYTES', 'DATE', 'TIME', 'TIMESTAMP', 'DATETIME', 'GEOGRAPHY', 'JSON', 'INTERVAL', 'STRUCT'])
+
+/** Match BigQueryService.EstimateSchema. Check depth and the aggregate budgets before descending. A bad
+ *  field invalidates the whole optional projection, leaving a valid cost estimate usable. */
+function validatedFields(value: unknown): readonly BigQueryEstimateField[] | undefined {
+  let remaining = 1024, bytes = 256 * 1024
+  function read(input: unknown, depth: number): readonly BigQueryEstimateField[] | undefined {
+    if (depth > bigQueryFieldDepth || !Array.isArray(input) || !input.length || input.length > remaining) return
+    remaining -= input.length
+    const result: BigQueryEstimateField[] = []
+    for (const field of input) {
+      if (!field || typeof field !== 'object' || Array.isArray(field)) return
+      const { name, type, mode, fields } = field as Record<string, unknown>
+      if (typeof name !== 'string' || !isBigQueryName('column', name) || !name.trim() ||
+        (bytes -= 96 + 6 * name.length) < 0 || typeof type !== 'string' || type.length > 16 || !fieldTypes.has(type) ||
+        mode !== 'NULLABLE' && mode !== 'REQUIRED' && mode !== 'REPEATED') return
+      if (Object.keys(field).length !== (type === 'STRUCT' ? 4 : 3)) return
+      if (type === 'STRUCT') {
+        const nested = read(fields, depth + 1)
+        if (!nested) return
+        result.push({ name, type, mode, fields: nested })
+      } else {
+        if (fields !== undefined) return
+        result.push({ name, type, mode })
+      }
+    }
+    return result
+  }
+  return read(value, 1)
+}
+
+const withEvidence = bigQueryDryRunResultSchema.extend({
+  bytesPresent: z.boolean().optional().catch(undefined), sessionFallback: z.boolean().optional().catch(true),
+  contextEpoch: z.string().max(64).regex(/^(?:[0-9a-f]{32}|[0-9a-f]{64})$/).optional().catch(undefined),
+  inSession: z.boolean().optional().catch(undefined), schemaComplete: z.unknown().optional(), schema: z.unknown().optional()
+})
+
+/** Remote requests and ordinary estimates keep the original strict answer shape. Only validate a nested
+ *  projection when requested and backed by a successful, attested single-query estimate. */
+export function editorEstimateSchema(request: BigQueryHintRequest) {
+  return withEvidence.transform(({ schema, schemaComplete, sessionFallback, ...answer }): BigQueryDryRunResult => {
+    if (sessionFallback) return { ...answer, sessionFallback: true }
+    if (request !== 'schema' || !answer.contextEpoch || answer.faked || answer.fallback || answer.statementType !== 'SELECT' || answer.incomplete === 'script') return answer
+    const valid = schemaComplete === true ? validatedFields(schema) : undefined
+    return valid ? { ...answer, schemaComplete: true, schema: valid } : { ...answer, schemaComplete: false }
+  })
+}
 
 /** Why the figure may be low, for the incomplete-estimate prompt and the chip's tooltip. */
 export const incompleteText: Readonly<Record<IncompleteReason, string>> = {

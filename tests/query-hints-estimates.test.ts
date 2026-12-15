@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest'
+import { estimateLabels, estimateOverlay, estimateStatement, type EstimatePresentation } from '../src/renderer/src/editor/query-hint-estimates'
+import type { BigQueryEstimateEvidence } from '../src/renderer/src/services/bigquery-estimate-evidence'
+import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
+import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
+
+const sql = '/* note */ SELECT a FROM T; -- end'
+const span = { start: sql.indexOf('SELECT'), end: sql.indexOf(';') }
+const full = { start: 0, end: sql.length }
+const facts: QueryHintsResult = {
+  provider: 'bigquery', version: 1, isIncomplete: false, edges: [], reasons: [],
+  items: [
+    { kind: 'scope', id: 0, span, returnsRows: true },
+    { kind: 'output', scope: 0, ordinal: 1, id: 1, form: 'column', name: { value: 'a', evidence: 'syntax' },
+      span: { start: 18, end: 19 } }
+  ]
+}
+const estimate: BigQueryEstimateEvidence = { id: 1, contextEpoch: 'e'.repeat(32), kind: 'document', span: full, bytesProcessed: 5 * 2 ** 30 }
+function render(prefs: Partial<SettingsValues> = {}, change: Partial<BigQueryEstimateEvidence> = {}, context: Partial<EstimatePresentation> = {}) {
+  let details: readonly string[] | undefined
+  const items = estimateLabels({ ...estimate, ...change }, {
+    anchor: { lineNumber: 1, column: 12 }, caret: 12, span, view: { provider: 'bigquery' }, selections: [], thresholdGiB: 4,
+    settings: {
+      ...defaultSettings, 'textEditor.googleSql.dryRunDiagnostics': true, 'textEditor.queryHints.defaultMode': 'always',
+      ...prefs
+    }, inspect: rows => { details = rows; return 0 }, ...context
+  })
+  return { items, labels: items.map(item => item.label), details }
+}
+
+describe('BigQuery estimate labels', () => {
+  it('filters bytes and price separately, even in accessible details', () => {
+    expect(render().labels).toEqual(['Estimated 5.00 GiB', 'Estimated $0.03', 'View estimate'])
+    const price = render({ 'textEditor.queryHints.scanBytes.mode': 'off', 'textEditor.queryHints.estimateDetails.mode': 'off' })
+    expect(price.labels).toEqual(['Estimated $0.03'])
+    expect(JSON.stringify(price)).not.toMatch(/5\.00|GiB|5368709120/)
+    const bytes = render({ 'queryExecution.bigQuery.showCost': 'bytes', 'textEditor.queryHints.scanBytes.unit': 'mib' })
+    expect(bytes.labels).toEqual(['Estimated 5,120 MiB', 'View estimate'])
+    expect(JSON.stringify(bytes)).not.toMatch(/\$|pricing/)
+    const details = render({ 'textEditor.queryHints.scanBytes.mode': 'off', 'textEditor.queryHints.scanCost.mode': 'off' })
+    expect(details.labels).toEqual(['View estimate'])
+    expect(details.details).toHaveLength(2)
+    expect(JSON.stringify(details)).not.toMatch(/\$|GiB|5368709120|pricing/)
+    expect(render({ 'textEditor.queryHints.appearance.icons': false }).items.at(-1)?.icon).toBeUndefined()
+  })
+
+  it('requires reported values and the correct scope', () => {
+    for (const change of [{ bytesProcessed: undefined }, { faked: true as const }]) {
+      const result = render({}, change)
+      expect(result.labels).toEqual(['View estimate'])
+      expect(JSON.stringify(result)).not.toMatch(/\$|GiB|5368709120/)
+    }
+    expect(render({}, { incomplete: 'script' }).items).toEqual([])
+    expect(render({ 'textEditor.googleSql.dryRunDiagnostics': false }).items).toEqual([])
+    expect(render({ 'textEditor.queryHints.enabled': false }).items).toEqual([])
+    expect(render({}, {}, { view: { provider: 'sqlserver' } }).items).toEqual([])
+    expect(render({}, {}, { view: { provider: 'bigquery', muted: true } }).items).toEqual([])
+    expect(render({ 'textEditor.queryHints.defaultMode': 'statement' }, {}, { caret: 0 }).items).toEqual([])
+    expect(render({ 'textEditor.queryHints.scanBytes.scope': 'selection' }).labels).toEqual(['Estimated $0.03', 'View estimate'])
+    expect(render({ 'textEditor.queryHints.scanBytes.scope': 'selection' }, {}, { selections: [span] }).items).toHaveLength(3)
+  })
+
+  it('does not downplay bounds and applies threshold and completeness per row', () => {
+    const partial = render({ 'textEditor.queryHints.scanCost.incomplete': false }, { incomplete: 'lowerBound' })
+    expect(partial.labels).toEqual(['At least 5.00 GiB', 'View estimate'])
+    expect(JSON.stringify(partial)).not.toContain('$')
+    expect(render({ 'textEditor.queryHints.scanCost.thresholdOnly': true, 'textEditor.queryHints.estimateDetails.thresholdOnly': true },
+      {}, { thresholdGiB: 5 }).labels).toEqual(['Estimated 5.00 GiB'])
+    expect(render({ 'textEditor.queryHints.scanBytes.unit': 'tib' }, { bytesProcessed: 1 }).labels[0]).toBe('Estimated < 0.01 TiB')
+  })
+
+  it('rejects siblings, unrelated trivia, incompletely covered inputs and a non-SELECT root', () => {
+    expect(estimateStatement(facts, full, sql)?.id).toBe(0)
+    expect(estimateStatement(facts, { ...full, start: 13 }, sql)).toBeUndefined()
+    expect(estimateStatement(facts, full, sql.replace('/* note */', 'DELETE t; '))).toBeUndefined()
+    expect(estimateStatement(facts, full, sql.replace('-- end', 'DROP t'))).toBeUndefined()
+    expect(estimateStatement({ ...facts, items: [{ kind: 'scope', span, id: 0 }] }, full, sql)).toBeUndefined()
+    expect(estimateStatement({ ...facts, items: [...facts.items, { kind: 'scope', span: { start: 27, end: 30 }, id: 2 }] }, full, sql)).toBeUndefined()
+  })
+
+  it('requires a complete shape and keeps repeated fields and nullability distinct', () => {
+    const column = { name: 'a', type: 'STRUCT', mode: 'REPEATED', fields: [{ name: 'b', type: 'BOOL', mode: 'NULLABLE' }] } as const
+    const reports = { ...estimate, schema: [column] }
+    expect(estimateOverlay(facts, 0, reports, 2)?.get(1)).toMatchObject({ type: { value: { base: 'ARRAY<STRUCT<BOOL>>' }, evidence: 'estimated' } })
+    expect(estimateOverlay(facts, 0, reports, 0)?.get(1)?.nullable).toBeUndefined()
+    for (const schema of [[], [column, column], [{ ...column, name: 'other' }]]) {
+      expect(estimateOverlay(facts, 0, { ...estimate, schema }, 2)).toBeUndefined()
+    }
+    expect(estimateOverlay({ ...facts, items: [...facts.items, { id: 2, kind: 'star', scope: 0, span }] }, 0, reports, 1)).toBeUndefined()
+  })
+})

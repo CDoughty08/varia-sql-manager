@@ -20,6 +20,8 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
       <p>Override a choice by engine, or use <CommandRef id="editor.setQueryHintMode" context="queryEditor" /> for one tab. Silence that tab with <CommandRef id="editor.toggleQueryHints" context="queryEditor" />.</p>
     </>,
     inspect: <>
+      <p>In BigQuery, <SettingRef id="textEditor.queryHints.scanBytes.mode" />, <SettingRef id="textEditor.queryHints.scanCost.mode" /> and <SettingRef id="textEditor.queryHints.estimateDetails.mode" /> reuse a matching editor estimate. Choose View estimate for its scope and any caveats. Bytes only also hides prices in details.</p>
+      <p>Use <SettingRef id="textEditor.queryHints.estimatedSchema" /> to include verified dry-run output metadata in type and nullability hints. Enabling it waits for the next ordinary estimate.</p>
       <p>In the editor, use <CommandRef id="editor.showQueryHints" context="queryEditor" /> to reveal on-demand labels. Hints set to Off stay off.</p>
       <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to find a label or see its source when space is tight. Choose a result to move the caret there.</p>
     </>

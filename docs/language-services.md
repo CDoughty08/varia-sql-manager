@@ -39,6 +39,22 @@ to move to the expression.
 | Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
 
+### Read a BigQuery estimate
+
+With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,
+**Estimated scan cost** and **Estimate details** reuse a matching dry run. Turning on a hint or opening
+**View estimate** never requests another dry run. A price uses the existing US on-demand rate and can differ
+from actual charges. **Query Execution › BigQuery › Cost › Bytes only** hides prices, including in details.
+
+Choose units for the scan size. For each hint, decide whether to require an estimate above the warning
+threshold or include incomplete estimates. Lower bounds are labelled. A missing or simulated estimate never
+appears as a numeric zero. These choices leave execution prompts and billing limits unchanged.
+
+**Use BigQuery dry-run schemas** can supplement type and nullability hints when the returned schema matches
+every output. It takes effect on a subsequent ordinary dry run. An edit, target change, session change or
+unverifiable statement removes stale evidence. Scripts, remote result estimates and ambiguous output lists
+cannot establish a schema for an individual SELECT.
+
 ### Control what appears
 
 Right-click in the editor and open **Query Hints**. **Show Hints Now** temporarily reveals eligible hints

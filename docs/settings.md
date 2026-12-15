@@ -34,6 +34,7 @@ those declarations.
   - Query Hints
     - General (`textEditor.queryHints.general`)
     - Inline (`textEditor.queryHints.inline`)
+    - Statements (`textEditor.queryHints.statement`)
     - Appearance (`textEditor.queryHints.appearance`)
     - SQL Server overrides (`textEditor.queryHints.sqlserver`)
     - BigQuery overrides (`textEditor.queryHints.bigquery`)
@@ -346,6 +347,7 @@ Show information alongside SQL without changing the query. Hints use local analy
 | `textEditor.queryHints.hold` | Hold to reveal | One of `none` (Use the command only), `altShift` (Alt + Shift), `ctrlAlt` (Ctrl + Alt) | Use the command only | All | At once | Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture. |
 | `textEditor.queryHints.maxItems` | Maximum items to display | Integer 100–2,000 | 2,000 | All | At once | Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels. |
 | `textEditor.queryHints.localInference` | Use local type inference | Boolean | True | All | At once | Infer types locally from the SQL and metadata already available to the editor. |
+| `textEditor.queryHints.estimatedSchema` | Use BigQuery dry-run schemas | Boolean | True | All | At once | Use BigQuery dry-run schemas in the query editor. |
 
 ### Text Editor › Query Hints › Inline
 
@@ -363,6 +365,7 @@ Choose what to show beside each expression. Complex expressions can have unknown
 | `textEditor.queryHints.outputType.numericFacets` | Output type · Show precision and scale | Boolean | True | All | At once | Show numeric precision and scale when known. The editor can show [tinyint]. |
 | `textEditor.queryHints.outputType.length` | Output type · Show length | Boolean | True | All | At once | Include known lengths, such as varchar(64). The editor can show [tinyint]. |
 | `textEditor.queryHints.outputType.casing` | Output type · Type casing | One of `dialect` (Dialect default), `upper` (Uppercase), `lower` (Lowercase) | Dialect default | All | At once | Use the dialect’s type names or force uppercase or lowercase. The editor can show [tinyint]. |
+| `textEditor.queryHints.outputType.depth` | Output type · Nested type depth | Integer 0–8 | 2 | All | At once | Output type · Nested type depth in the query editor. The editor can show [tinyint]. |
 | `textEditor.queryHints.nullability.mode` | Nullability · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show [nullable]. |
 | `textEditor.queryHints.nullability.scope` | Nullability · Limit to | One of `all` (All eligible sites), `statement` (Current statement), `selection` (Selection) | All eligible sites | All | At once | Narrow the eligible sites. Selection shows nothing when there is no selection. The editor can show [nullable]. |
 | `textEditor.queryHints.nullability.detail` | Nullability · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show [nullable]. |
@@ -378,6 +381,30 @@ Choose what to show beside each expression. Complex expressions can have unknown
 | `textEditor.queryHints.ordinal.expression` | Ordinal column references · Display | One of `alias` (Prefer alias), `expression` (Source expression) | Prefer alias | All | At once | Choose the source expression or prefer its alias when available. The editor can show [Revenue]. |
 | `textEditor.queryHints.ordinal.maxLength` | Ordinal column references · Maximum expression length | Integer 8–256 | 48 | All | At once | Limit how much of the source expression appears in a label. The editor can show [Revenue]. |
 
+### Text Editor › Query Hints › Statements
+
+| Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `textEditor.queryHints.scanBytes.mode` | Estimated bytes scanned · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show Estimated 5 GiB. |
+| `textEditor.queryHints.scanBytes.scope` | Estimated bytes scanned · Limit to | One of `all` (All eligible sites), `statement` (Current statement), `selection` (Selection) | All eligible sites | All | At once | Narrow the eligible sites. Selection shows nothing when there is no selection. The editor can show Estimated 5 GiB. |
+| `textEditor.queryHints.scanBytes.detail` | Estimated bytes scanned · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show Estimated 5 GiB. |
+| `textEditor.queryHints.scanBytes.priority` | Estimated bytes scanned · Display priority | Integer 0–100 | 50 | All | At once | Higher values take precedence when labels compete for space. The editor can show Estimated 5 GiB. |
+| `textEditor.queryHints.scanBytes.thresholdOnly` | Estimated bytes scanned · Only above the warning threshold | Boolean | False | All | At once | Estimated bytes scanned · Only above the warning threshold in the query editor. The editor can show Estimated 5 GiB. |
+| `textEditor.queryHints.scanBytes.incomplete` | Estimated bytes scanned · Include incomplete estimates | Boolean | True | All | At once | Estimated bytes scanned · Include incomplete estimates in the query editor. The editor can show Estimated 5 GiB. |
+| `textEditor.queryHints.scanBytes.unit` | Estimated bytes scanned · Units | One of `auto` (Automatic), `bytes` (Bytes), `mib` (MiB), `gib` (GiB), `tib` (TiB) | Automatic | All | At once | Estimated bytes scanned · Units in the query editor. The editor can show Estimated 5 GiB. |
+| `textEditor.queryHints.scanCost.mode` | Estimated scan cost · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show Estimated $0.03. |
+| `textEditor.queryHints.scanCost.scope` | Estimated scan cost · Limit to | One of `all` (All eligible sites), `statement` (Current statement), `selection` (Selection) | All eligible sites | All | At once | Narrow the eligible sites. Selection shows nothing when there is no selection. The editor can show Estimated $0.03. |
+| `textEditor.queryHints.scanCost.detail` | Estimated scan cost · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show Estimated $0.03. |
+| `textEditor.queryHints.scanCost.priority` | Estimated scan cost · Display priority | Integer 0–100 | 50 | All | At once | Higher values take precedence when labels compete for space. The editor can show Estimated $0.03. |
+| `textEditor.queryHints.scanCost.thresholdOnly` | Estimated scan cost · Only above the warning threshold | Boolean | False | All | At once | Estimated scan cost · Only above the warning threshold in the query editor. The editor can show Estimated $0.03. |
+| `textEditor.queryHints.scanCost.incomplete` | Estimated scan cost · Include incomplete estimates | Boolean | True | All | At once | Estimated scan cost · Include incomplete estimates in the query editor. The editor can show Estimated $0.03. |
+| `textEditor.queryHints.estimateDetails.mode` | Estimate details · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show View estimate. |
+| `textEditor.queryHints.estimateDetails.scope` | Estimate details · Limit to | One of `all` (All eligible sites), `statement` (Current statement), `selection` (Selection) | All eligible sites | All | At once | Narrow the eligible sites. Selection shows nothing when there is no selection. The editor can show View estimate. |
+| `textEditor.queryHints.estimateDetails.detail` | Estimate details · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show View estimate. |
+| `textEditor.queryHints.estimateDetails.priority` | Estimate details · Display priority | Integer 0–100 | 50 | All | At once | Higher values take precedence when labels compete for space. The editor can show View estimate. |
+| `textEditor.queryHints.estimateDetails.thresholdOnly` | Estimate details · Only above the warning threshold | Boolean | False | All | At once | Estimate details · Only above the warning threshold in the query editor. The editor can show View estimate. |
+| `textEditor.queryHints.estimateDetails.incomplete` | Estimate details · Include incomplete estimates | Boolean | True | All | At once | Estimate details · Include incomplete estimates in the query editor. The editor can show View estimate. |
+
 ### Text Editor › Query Hints › Appearance
 
 Adjust label spacing, readability and visibility while you work.
@@ -385,6 +412,7 @@ Adjust label spacing, readability and visibility while you work.
 | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `textEditor.queryHints.appearance.inlineDensity` | Inline density | One of `compact` (Compact), `full` (Full) | Compact | All | At once | Choose how much space inline labels use. |
+| `textEditor.queryHints.appearance.statementDensity` | Statement density | One of `compact` (Compact), `full` (Full) | Compact | All | At once | Statement density in the query editor. |
 | `textEditor.queryHints.appearance.compactNames` | Use short names | Boolean | True | All | At once | Shorten names in labels where possible. |
 | `textEditor.queryHints.appearance.brackets` | Show brackets | Boolean | True | All | At once | Enclose labels in square brackets, such as [tinyint]. |
 | `textEditor.queryHints.appearance.align` | Align consecutive projections | Boolean | False | All | At once | Line up labels on consecutive projections where space allows. |
@@ -395,6 +423,8 @@ Adjust label spacing, readability and visibility while you work.
 | `textEditor.queryHints.appearance.opacity` | Text opacity | Integer 70–100 % | 85 % | All | At once | Adjust label opacity while preserving readable contrast. |
 | `textEditor.queryHints.appearance.hover` | Show details on hover | Boolean | True | All | At once | Show details when the pointer rests on a hint. |
 | `textEditor.queryHints.appearance.hideCaret` | Hide on the caret line | Boolean | False | All | At once | Keep the line containing the text cursor clear of hints. |
+| `textEditor.queryHints.appearance.icons` | Show action icons | Boolean | True | All | At once | Show action icons in the query editor. |
+| `textEditor.queryHints.appearance.actionCap` | Actions per statement row | Integer 1–12 | 4 | All | At once | Actions per statement row in the query editor. |
 
 ### Text Editor › Query Hints › SQL Server overrides
 
@@ -415,6 +445,9 @@ Override visibility for BigQuery. Inherit follows each inline setting, then the 
 | `textEditor.queryHints.outputType.bigquery.mode` | Output type · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show [tinyint]. Named "BigQuery overrides · Output type · Visibility" outside its section. |
 | `textEditor.queryHints.nullability.bigquery.mode` | Nullability · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show [nullable]. Named "BigQuery overrides · Nullability · Visibility" outside its section. |
 | `textEditor.queryHints.ordinal.bigquery.mode` | Ordinal column references · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show [Revenue]. Named "BigQuery overrides · Ordinal column references · Visibility" outside its section. |
+| `textEditor.queryHints.scanBytes.bigquery.mode` | Estimated bytes scanned · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show Estimated 5 GiB. Named "BigQuery overrides · Estimated bytes scanned · Visibility" outside its section. |
+| `textEditor.queryHints.scanCost.bigquery.mode` | Estimated scan cost · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show Estimated $0.03. Named "BigQuery overrides · Estimated scan cost · Visibility" outside its section. |
+| `textEditor.queryHints.estimateDetails.bigquery.mode` | Estimate details · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show View estimate. Named "BigQuery overrides · Estimate details · Visibility" outside its section. |
 
 ### Query Execution › General
 
@@ -664,4 +697,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (299 today).
+A patch holds at most one entry per setting (326 today).

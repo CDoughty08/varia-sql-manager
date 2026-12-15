@@ -25,10 +25,10 @@ const size = 'textEditor.sql.tabSize'
 it('registers the working projection controls and no future settings', () => {
   expectTypeOf<Extract<SettingKey, `textEditor.queryHints.${string}`>>().toEqualTypeOf<ActiveHintKey>()
   expectTypeOf<SettingsValues[typeof output]>().toEqualTypeOf<'inherit' | 'off' | 'smart' | 'onDemand' | 'statement' | 'always'>()
-  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.outputType.depth' | 'textEditor.queryHints.run.mode'>>().toBeNever()
-  expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal'])
+  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.outputType.windows' | 'textEditor.queryHints.run.mode'>>().toBeNever()
+  expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'scanBytes', 'scanCost', 'estimateDetails'])
   expect(settingKeys.filter(key => key.startsWith('textEditor.queryHints.'))).toEqual(activeHintSettings.definitions.map(def => def.key))
-  for (const key of ['outputType.computed', 'outputType.depth', 'outputType.aggregates', 'outputType.windows', 'outputType.ctes', 'nullability.origin', 'appearance.statementDensity', 'run.mode']) {
+  for (const key of ['outputType.computed', 'outputType.aggregates', 'outputType.windows', 'outputType.ctes', 'nullability.origin', 'run.mode']) {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(false)
     expect(Object.hasOwn(defaultSettings, 'textEditor.queryHints.' + key)).toBe(false)
   }
@@ -112,15 +112,16 @@ describe('Query Hints in Tools › Options', () => {
     expect(preview()?.textContent).toContain('Always (provider override)')
     expect(preview()?.textContent).not.toContain('Ordinal column references')
     await click(button('Use preset'))
-    expect(button('Modified (2)')).toBeDefined()
+    const modes = activeHintIds.map(id => `textEditor.queryHints.${id}.mode` as const).filter(key => defaultSettings[key] !== 'onDemand')
+    expect(button(`Modified (${modes.length - 1})`)).toBeDefined()
     await click(button('Undo preset'))
     expect(button('Modified (0)')).toBeDefined()
     expect(update).not.toHaveBeenCalled()
     await click(host.querySelector<HTMLInputElement>('#hint-customized')!)
     await click(button('Use preset'))
     await click(button('Apply'))
-    expect(update).toHaveBeenCalledExactlyOnceWith({ [output]: 'onDemand', [nulls]: 'onDemand', [ordinal]: 'onDemand' },
-      { [output]: 'inherit', [nulls]: 'inherit', [ordinal]: 'off' })
+    expect(update).toHaveBeenCalledExactlyOnceWith(Object.fromEntries(modes.map(key => [key, 'onDemand'])),
+      Object.fromEntries(modes.map(key => [key, key === ordinal ? 'off' : defaultSettings[key]])))
     expect(button('Undo preset').disabled).toBe(true)
     expect(button('Modified (0)')).toBeDefined()
   })

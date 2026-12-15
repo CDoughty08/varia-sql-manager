@@ -259,6 +259,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     limits concurrent requests to two across windows. The backend separately holds two reservations at most
     until the actual workers finish, even when cancellation releases a caller first. Validate responses against
     the originating text and binding. A missing dialect binder yields incomplete analysis with no fabricated facts.
+  - Editor-only BigQuery estimates can opt into bounded evidence on an existing dry run. The cost service
+    owns live request identity, model revision, connection, session and parameter eligibility. Keep evidence
+    out of the execution approval cache, drop it on invalidation and share the in-memory limit with local
+    hint analysis. Render only validated fields from the exact source span. The visible labels, inspector and
+    accessibility text share per-kind filters. Provider errors and raw chip tooltips never supply hint text.
   - `TsqlQueryHints` uses guarded ScriptDom parsing to keep source spans and ordered projection slots. Resolve
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index

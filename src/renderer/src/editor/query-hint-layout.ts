@@ -1,4 +1,5 @@
 import type { editor } from 'monaco-editor'
+import { iconSpec, type CodiconId } from '../../../shared/icons'
 import { queryHintLimits } from '../../../shared/query-hints/facts'
 import type { HintValues } from '../../../shared/settings/query-hints'
 import { spaceScale } from '../../../shared/theme/metrics'
@@ -12,6 +13,9 @@ export interface QueryHintLabel {
   readonly evidence: string
   readonly projection?: number
   readonly statement?: boolean
+  readonly icon?: CodiconId
+  /** Index into this editor revision's local actions. The language service cannot send an action. */
+  readonly action?: number
   readonly priority?: number
 }
 
@@ -38,17 +42,19 @@ export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'ge
   const labels: QueryHintLabel[] = []
   for (const item of items) {
     if (!item) continue
-    const { line, column, label, evidence, projection, statement, priority } = item
+    const { line, column, label, evidence, projection, statement, priority, action } = item
     if (!safe(label, quickInputLimits.label) || !safe(evidence, quickInputLimits.description - 40)
       || !Number.isInteger(line) || line < 1 || line > model.getLineCount() || !Number.isInteger(column) || column < 1
       || (priority !== undefined && (!Number.isInteger(priority) || priority < 0 || priority > 100))
       || (projection !== undefined && !Number.isSafeInteger(projection))
+      || (action !== undefined && (!Number.isSafeInteger(action) || action < 0 || action >= queryHintLimits.items))
       || (statement !== undefined && typeof statement !== 'boolean')) continue
     const text = model.getLineContent(line)
     if (column > text.length + 1 || /[\uDC00-\uDFFF]/.test(text.charAt(column - 1))) continue
     bytes += encoder.encode(label).length + encoder.encode(evidence).length
     if (bytes > queryHintLimits.metadataBytes) return []
-    labels.push({ line, column, label, evidence, projection, statement, priority })
+    const icon = statement && item.icon && iconSpec(item.icon)?.source === 'codicon' ? item.icon : undefined
+    labels.push({ line, column, label, evidence, projection, statement, priority, action, icon })
   }
   return labels.sort(byPosition)
 }
