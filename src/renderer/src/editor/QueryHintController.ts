@@ -88,7 +88,7 @@ function hintEscapeFree(editor: Editor): boolean {
   const keys = (editor as unknown as { contextKeyService?: { getContextKeyValue(key: string): unknown } }).contextKeyService
   const selections = editor.getSelections()
   return !!keys && selections?.length === 1 && selections[0].isEmpty() && !keys.getContextKeyValue(peekCardContextKey)
-    && !monacoEscapeContextKeys.some(key => keys.getContextKeyValue(key))
+    && !keys.getContextKeyValue('editorHoverVisible') && !monacoEscapeContextKeys.some(key => keys.getContextKeyValue(key))
 }
 
 /** The scheduler shares facts by model. A view owns its reveal state and its Monaco decorations. */

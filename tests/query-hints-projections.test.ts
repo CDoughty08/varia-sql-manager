@@ -28,6 +28,31 @@ function labels(prefs: HintOverrides = {}, context: Partial<Omit<ProjectionConte
 const always = { 'textEditor.queryHints.defaultMode': 'always' } as const
 
 describe('inline query projection labels', () => {
+  it.each(['\n', '\r\n'])('keeps the exact end boundary active before %j without spanning whitespace', nl => {
+    const input = text + nl + '  '
+    for (const prefs of [
+      { 'textEditor.queryHints.outputType.mode': 'statement' },
+      { ...always, 'textEditor.queryHints.outputType.scope': 'statement' }
+    ] as const) {
+      const types = (caret: number) => labels(prefs, { caret, text: input }).filter(x => x.id === 'outputType')
+      expect(types(text.length)).toHaveLength(2)
+      expect(types(text.length + nl.length)).toHaveLength(0)
+    }
+  })
+
+  it('prefers the next statement when two scopes touch', () => {
+    const input = 'SELECT a;SELECT b'
+    const items = [0, 9].flatMap((start, index) => [
+      { kind: 'scope', id: index * 2, span: { start, end: index ? input.length : 9 }, returnsRows: true },
+      { ...graph.items[1], id: index * 2 + 1, scope: index * 2, span: { start: start + 7, end: start + 8 } }
+    ])
+    const result = projectionLabels(queryHintGraphSchema(input).parse({ ...graph, items }), {
+      settings: { ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'statement' },
+      text: input, caret: 9, selections: [], view: { provider: 'sqlserver' }
+    })
+    expect(result.filter(x => x.id === 'outputType').map(x => x.anchor)).toEqual([input.length])
+  })
+
   it('retains the source expression but displays the type after the alias and before the next clause', () => {
     expect(labels().map(item => item.label)).toEqual(['varchar(64)', 'nullable', 'name'])
     expect(labels()[0]).toMatchObject({ anchor: aliasEnd, projection: 0, span: { start, end: aliasEnd } })
