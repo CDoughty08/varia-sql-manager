@@ -418,9 +418,14 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     const zoomInBtn = planHost.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!
     expect(zoomInBtn.disabled).toBe(true)
 
+    // After clicking a 0-stage DECLARE child, focusTargetOnReadyRef must be cleared so focusing the dropdown
+    // and picking a staged child keeps focus on the dropdown instead of hijacking it onto the canvas.
+    await act(async () => { picker.focus() })
+    expect(document.activeElement).toBe(picker)
     await act(async () => { setInputValue(picker, 'child_2') })
     await flush()
     expect(planHost.textContent).toContain('22.7 s')
+    expect(document.activeElement).toBe(picker)
     await act(async () => { setInputValue(picker, 'child_3') })
     expect(planHost.textContent).not.toContain('22.7 s')
     expect(zoomInBtn.disabled).toBe(true)
@@ -1847,6 +1852,83 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       await flush()
       expect(view6Remounted.host.textContent).toContain('Columns: 2')
       expect(view6Remounted.host.querySelector('[role="alert"]')).toBeNull()
+
+      // Part 7 (Low #2): Billed run failure when columns changed mid-run (mounted OR remounted on different columns)
+      // must NOT show inline on the new columns and MUST notify via NotificationService instead of swallowing silently.
+      await act(async () => { clearWindowedProfileCache() })
+      notify.mockClear()
+      let resolveChanged!: (v: unknown) => void
+      const changedColsRpc = vi.fn((params: { dryRun: boolean; columns?: number[] }) => {
+        if (params.dryRun) {
+          const count = params.columns?.length ?? 1
+          return Promise.resolve({
+            ok: true as const,
+            value: { dryRun: true, bytesProcessed: 1024 * count, totalRows: 100, profiledColumns: count, skippedColumns: 0, skippedStatsColumns: [] }
+          })
+        }
+        return new Promise(resolve => { resolveChanged = resolve }) as never
+      })
+      const view7 = await mount(createElement(WindowedProfileView, {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        resultId: 16, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+        api: { bigQueryWindowedProfile: changedColsRpc, cancelBigQueryWindowedProfile: cancelSpy }
+      }), { notifications: { notify } as never })
+      await flush()
+      await act(async () => { ([...view7.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      // Widen columns mid-run on the same mounted view, then fail the [0] run
+      await act(async () => {
+        view7.root.render(createElement(WorkbenchProvider, {
+          workbench: view7.wb,
+          children: createElement(WindowedProfileView, {
+            connectionId: '00000000-0000-4000-8000-000000000001',
+            resultId: 16, generation: 1, columns: [0, 1], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+            api: { bigQueryWindowedProfile: changedColsRpc, cancelBigQueryWindowedProfile: cancelSpy }
+          })
+        }))
+      })
+      await flush()
+      resolveChanged({ ok: false, error: 'Backend 503 on column 0' })
+      await flush()
+      expect(view7.host.querySelector('[role="alert"]')).toBeNull()
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+        severity: 'error',
+        message: expect.stringContaining('Backend 503 on column 0')
+      }))
+
+      // Same check when unmounted and remounted on different columns [0, 1] mid-run
+      notify.mockClear()
+      let resolveRemountDiff!: (v: unknown) => void
+      const remountDiffRpc = vi.fn((params: { dryRun: boolean; columns?: number[] }) => {
+        if (params.dryRun) {
+          const count = params.columns?.length ?? 1
+          return Promise.resolve({
+            ok: true as const,
+            value: { dryRun: true, bytesProcessed: 1024 * count, totalRows: 100, profiledColumns: count, skippedColumns: 0, skippedStatsColumns: [] }
+          })
+        }
+        return new Promise(resolve => { resolveRemountDiff = resolve }) as never
+      })
+      const view8 = await mount(createElement(WindowedProfileView, {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        resultId: 17, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+        api: { bigQueryWindowedProfile: remountDiffRpc, cancelBigQueryWindowedProfile: cancelSpy }
+      }), { notifications: { notify } as never })
+      await flush()
+      await act(async () => { ([...view8.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      cleanups.pop()!()
+      const view8Remounted = await mount(createElement(WindowedProfileView, {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        resultId: 17, generation: 1, columns: [0, 1], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+        api: { bigQueryWindowedProfile: remountDiffRpc, cancelBigQueryWindowedProfile: cancelSpy }
+      }), { notifications: { notify } as never })
+      await flush()
+      resolveRemountDiff({ ok: false, error: 'Remounted diff columns failure' })
+      await flush()
+      expect(view8Remounted.host.querySelector('[role="alert"]')).toBeNull()
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+        severity: 'error',
+        message: expect.stringContaining('Remounted diff columns failure')
+      }))
     } finally {
       ;(window as unknown as { varia?: unknown }).varia = prevVaria
     }

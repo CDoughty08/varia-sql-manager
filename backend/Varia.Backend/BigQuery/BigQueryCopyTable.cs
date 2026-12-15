@@ -203,7 +203,7 @@ internal sealed partial class BigQueryService
         };
 
         var budgetLeft = pollBudget - watch.Elapsed;
-        if (remaining is not null && budgetLeft <= TimeSpan.Zero)
+        if (budgetLeft <= TimeSpan.Zero)
         {
             throw new RequestException("TIMEOUT",
                 "Not enough time remained in the request budget to start the BigQuery copy job. No copy job was created; try again.");
@@ -216,10 +216,7 @@ internal sealed partial class BigQueryService
         // CopyDeadlineMargin) so this handler always settles with a detailed TIMEOUT naming copyJobId before
         // ProtocolHost.Cancelled can answer with a generic time-limit error.
         using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-        if (budgetLeft > TimeSpan.Zero)
-            budgetCts.CancelAfter(budgetLeft);
-        else
-            budgetCts.Cancel();
+        budgetCts.CancelAfter(budgetLeft);
         var opToken = budgetCts.Token;
         // Cancel the copy job ONLY on explicit user/disconnect cancellation — never on a deadline timeout, because BigQuery
         // copy jobs are free and atomic and may finish cleanly in Job History.
@@ -255,8 +252,8 @@ internal sealed partial class BigQueryService
         {
             if (token.IsCancellationRequested && HasNestedCancellation(error))
             {
-                if (isDeadlineCancel?.Invoke() == true && Volatile.Read(ref insertedOk))
-                    throw CopyPollTimeout(copyJobId);
+                if (isDeadlineCancel?.Invoke() == true)
+                    throw Volatile.Read(ref insertedOk) ? CopyPollTimeout(copyJobId) : CopyInsertTimeout(copyJobId);
                 throw new OperationCanceledException("The BigQuery copy job was cancelled.", error, token);
             }
             if (budgetCts.IsCancellationRequested && HasNestedCancellation(error))

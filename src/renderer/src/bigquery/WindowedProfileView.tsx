@@ -19,7 +19,7 @@ import { formatCount, plural } from '../results/status'
 import type { SpendJobInput } from './BigQuerySpendService'
 import {
   clearInFlightWindowedProfile, clearWindowedProfileCache, getInFlightWindowedProfile, hasInFlightWindowedProfile,
-  markInFlightWindowedProfileStopping, mountedWindowedProfileCount, readWindowedProfileCache, releaseWindowedProfiles,
+  hasMountedWindowedProfile, markInFlightWindowedProfileStopping, readWindowedProfileCache, releaseWindowedProfiles,
   setInFlightWindowedProfile, subscribeWindowedProfileInFlight, windowedProfileCacheKey, writeWindowedProfileCache,
   type InFlightWindowedProfile, type WindowedProfileCacheEntry
 } from './WindowedProfileCache'
@@ -134,7 +134,7 @@ export default function WindowedProfileView({
         }
       }
     }
-    const unsubscribe = subscribeWindowedProfileInFlight(cacheKey, syncInFlight)
+    const unsubscribe = subscribeWindowedProfileInFlight(cacheKey, () => cappedKeyRef.current, syncInFlight)
     // Re-read immediately after subscribing to close any render-to-effect tear or cacheKey transition.
     syncInFlight()
     return () => {
@@ -313,11 +313,9 @@ export default function WindowedProfileView({
     } finally {
       if (failureMessage !== undefined && !flightEntry.released) {
         writeWindowedProfileCache(cacheKey, { error: { columnsKey: runColumnsKey, message: failureMessage } })
-        if (mountedRef.current) {
-          if (cappedKeyRef.current === runColumnsKey) {
-            setError(failureMessage)
-          }
-        } else if (mountedWindowedProfileCount(cacheKey) === 0) {
+        if (mountedRef.current && cappedKeyRef.current === runColumnsKey) {
+          setError(failureMessage)
+        } else if (!hasMountedWindowedProfile(cacheKey, runColumnsKey)) {
           const isCancelled = /cancel/i.test(failureMessage)
           workbench?.notifications?.notify({
             severity: isCancelled ? 'warning' : 'error',

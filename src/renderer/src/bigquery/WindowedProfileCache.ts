@@ -20,7 +20,7 @@ const MAX_CACHE_ENTRIES = 32
 const profileCache = new Map<string, WindowedProfileCacheEntry>()
 const inFlightBilled = new Map<string, InFlightWindowedProfile>()
 const inFlightListeners = new Set<() => void>()
-const mountedSubscribers = new Map<string, number>()
+const mountedSubscribers = new Map<string, Set<() => string>>()
 
 export function windowedProfileCacheKey(generation: number, resultId: number): string {
   return `${generation}:${resultId}`
@@ -73,19 +73,28 @@ export function clearInFlightWindowedProfile(key: string, requestId: string): vo
   }
 }
 
-export function subscribeWindowedProfileInFlight(key: string, listener: () => void): () => void {
-  mountedSubscribers.set(key, (mountedSubscribers.get(key) ?? 0) + 1)
+export function subscribeWindowedProfileInFlight(key: string, getColumnsKey: () => string, listener: () => void): () => void {
+  let getters = mountedSubscribers.get(key)
+  if (!getters) {
+    getters = new Set()
+    mountedSubscribers.set(key, getters)
+  }
+  getters.add(getColumnsKey)
   inFlightListeners.add(listener)
   return () => {
-    const remaining = (mountedSubscribers.get(key) ?? 1) - 1
-    if (remaining <= 0) mountedSubscribers.delete(key)
-    else mountedSubscribers.set(key, remaining)
+    getters.delete(getColumnsKey)
+    if (getters.size === 0) mountedSubscribers.delete(key)
     inFlightListeners.delete(listener)
   }
 }
 
-export function mountedWindowedProfileCount(key: string): number {
-  return mountedSubscribers.get(key) ?? 0
+export function hasMountedWindowedProfile(key: string, columnsKey: string): boolean {
+  const getters = mountedSubscribers.get(key)
+  if (!getters) return false
+  for (const getCols of getters) {
+    if (getCols() === columnsKey) return true
+  }
+  return false
 }
 
 function notifyWindowedProfileListeners(): void {

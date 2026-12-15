@@ -699,6 +699,40 @@ internal static class BigQueryCopyChecks
             && cancel503Hit
             && settled503 is not null && settled503.JobId == job503 && settled503.BytesBilled == 10_485_760,
             "windowedProfile cancels and reports JobSettled (with bytesBilled) and names jobId when getQueryResults fails with 503 after jobs.insert");
+
+        // Step 6: RequestException thrown after jobs.insert (e.g., SendRawAsync RESPONSE_TOO_LARGE) also dispatches CancelJob + JobSettled and names jobId
+        var prevMaxPageBytes = service.MaxPageBytes;
+        service.MaxPageBytes = 16;
+        string? tooLargeCode = null;
+        string? tooLargeMessage = null;
+        try
+        {
+            await service.WindowedProfileAsync(conn, table, "US", fields, 1000,
+                new(connInfo.Id, 1, 1, DryRun: false, RequestId: Guid.NewGuid().ToString(), ApprovedMaxBytesBilled: 50_000_000), CancellationToken.None);
+        }
+        catch (RequestException ex)
+        {
+            tooLargeCode = ex.Code;
+            tooLargeMessage = ex.Message;
+        }
+        finally
+        {
+            service.MaxPageBytes = prevMaxPageBytes;
+        }
+        var jobTooLarge = lastProfileJobId;
+        var cancelTooLargeTask = jobTooLarge is not null ? ProfileCancelWaiter(jobTooLarge).Task : Task.FromResult("");
+        var cancelTooLargeHit = jobTooLarge is not null && await Task.WhenAny(cancelTooLargeTask, Task.Delay(5000)) == cancelTooLargeTask;
+        var settledTooLargeTask = jobTooLarge is not null ? SettledWaiter(jobTooLarge).Task : Task.FromResult<BigQueryJobSummary>(null!);
+        var settledTooLargeHit = jobTooLarge is not null && await Task.WhenAny(settledTooLargeTask, Task.Delay(5000)) == settledTooLargeTask;
+        var settledTooLarge = settledTooLargeHit ? await settledTooLargeTask : null;
+        check(jobTooLarge is not null && jobTooLarge != job503
+            && tooLargeCode == "BACKEND_ERROR"
+            && tooLargeMessage is not null
+            && tooLargeMessage.Contains("result page larger than", StringComparison.OrdinalIgnoreCase)
+            && tooLargeMessage.Contains(jobTooLarge, StringComparison.Ordinal)
+            && cancelTooLargeHit
+            && settledTooLarge is not null && settledTooLarge.JobId == jobTooLarge && settledTooLarge.BytesBilled == 10_485_760,
+            "windowedProfile cancels, reports JobSettled, and names jobId when a RequestException (TooLarge) is thrown after jobs.insert");
     }
 
     /// <summary>Should Fix 1: SqlService.DispatchAsync checks for BigQueryCopyToTableAsync and BigQueryWindowedProfileAsync

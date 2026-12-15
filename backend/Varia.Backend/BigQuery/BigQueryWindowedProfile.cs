@@ -305,7 +305,7 @@ internal sealed partial class BigQueryService
         {
             throw BigQueryErrors.Job(jobEx.Result, jobEx.Errors, billingProject, cap, prices);
         }
-        catch (Exception error) when (error is not RequestException)
+        catch (Exception error)
         {
             if (token.IsCancellationRequested && HasNestedCancellation(error))
                 throw new OperationCanceledException("The push-down profile query was cancelled.", error, token);

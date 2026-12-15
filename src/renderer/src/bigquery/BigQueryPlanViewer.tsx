@@ -361,17 +361,20 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   // Declared BEFORE the canvas-creation effect so a synchronous WebGL failed() callback sees the focused canvas host
   // and preserves focusTargetOnReadyRef for the fallback render.
   useEffect(() => {
-    if (loading || error || !activePlan) return
+    if (error) {
+      focusTargetOnReadyRef.current = false
+      return
+    }
+    if (loading || !activePlan) return
     const root = viewerRootRef.current
     if (!root) return
     const active = root.ownerDocument.activeElement
-    if (active !== root && !focusTargetOnReadyRef.current) return
+    const shouldFocus = active === root || focusTargetOnReadyRef.current
+    focusTargetOnReadyRef.current = false
+    if (!shouldFocus) return
     const target = canvasHostRef.current
       ?? root.querySelector<HTMLElement>('.bq-plan-script-chooser button, .bq-plan-fallback-card')
-    if (target) {
-      focusTargetOnReadyRef.current = false
-      target.focus()
-    }
+    target?.focus()
   }, [loading, error, activePlan, activeJob.jobId, webglFailed, stages.length, childJobs.length])
 
   useEffect(() => {
@@ -433,6 +436,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
           aria-label="Select script child statement"
           value={activeJob.jobId}
           onChange={event => {
+            focusTargetOnReadyRef.current = false
             const nextId = event.target.value
             if (nextId === jobId) {
               setSelectedChild(undefined)
