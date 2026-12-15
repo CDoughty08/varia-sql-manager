@@ -40,6 +40,7 @@ import { agentCounterValuesResultSchema, agentCounterValuesSchema } from '../sha
 import { agentErrorLogsResultSchema, agentErrorLogsSchema } from '../shared/agent/error-log.ts'
 import { languageParseResultSchema, languageParseSchema } from '../shared/agent/parse.ts'
 import { languageCloseSchema, languageRequestSchema, languageCompleteRequestSchema, languageHoverRequestSchema, languageDiagnosticsRequestSchema, languageCompletionsSchema, languageHoverSchema, languageStatusSchema, languageRefreshRequestSchema, languageRefreshResultSchema, languageDiagnosticResultSchema, languageDefinitionSchema } from '../shared/language-service'
+import { matchesQueryHintsRequest, queryHintsRequestSchema, queryHintsResultSchema, type QueryHintsResult } from '../shared/query-hints/ipc'
 export {
   queryHistoryClearSchema,
   queryHistoryDeleteSchema,
@@ -124,6 +125,7 @@ export const requestSchemas = {
   'language.complete': languageCompleteRequestSchema,
   'language.hover': languageHoverRequestSchema,
   'language.diagnostics': languageDiagnosticsRequestSchema,
+  'language.queryHints': queryHintsRequestSchema,
   'language.refresh': languageRefreshRequestSchema,
   'language.close': languageCloseSchema,
   'language.definition': languageRequestSchema,
@@ -282,6 +284,7 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'language.complete': languageCompletionsSchema,
   'language.hover': languageHoverSchema,
   'language.diagnostics': languageDiagnosticResultSchema,
+  'language.queryHints': queryHintsResultSchema,
   'language.refresh': languageRefreshResultSchema,
   'language.close': z.object({ closed: z.boolean() }).strict(),
   'language.definition': languageDefinitionSchema,
@@ -352,11 +355,15 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   }).strict()
 }
 
-export function validateResult(method: RpcMethod, value: unknown): unknown {
+export function validateResult(method: RpcMethod, value: unknown, params?: unknown): unknown {
   const schema = resultSchemas[method]
   if (!schema) return value
   const parsed = schema.safeParse(value)
   if (!parsed.success) throw new Error('The backend sent an invalid answer.')
+  if (method === 'language.queryHints') {
+    const request = queryHintsRequestSchema.safeParse(params)
+    if (!request.success || !matchesQueryHintsRequest(parsed.data as QueryHintsResult, request.data)) throw new Error('The backend sent an invalid answer.')
+  }
   return parsed.data
 }
 

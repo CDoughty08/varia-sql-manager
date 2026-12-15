@@ -65,6 +65,7 @@ import type { PlanDocument } from './plans'
 import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
+import type { QueryHintsRequest, QueryHintsResult } from './query-hints/ipc'
 import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardrails'
 import type { LineMapSegment, ResolveStatementParams, ResolveStatementResult } from './statement-scope'
 import type { DeleteProfileRequest, FolderFormatResolution, FormatSqlParams, FormatSqlResult, SetScopedDefaultRequest, SqlFormatProfile, SqlFormatProfilesState, SqlTrustedFolderEntry } from './formatting'
@@ -1260,6 +1261,7 @@ export interface RpcMethods {
   'language.complete': { params: LanguageCompleteRequest; result: LanguageCompletions }
   'language.hover': { params: LanguageHoverRequest; result: LanguageHover }
   'language.diagnostics': { params: LanguageDiagnosticsRequest; result: LanguageDiagnosticResult }
+  'language.queryHints': { params: QueryHintsRequest; result: QueryHintsResult }
   'language.refresh': { params: LanguageRefreshRequest; result: LanguageRefreshResult }
   'language.close': { params: { documentId: string }; result: { closed: boolean } }
   'language.definition': { params: LanguageRequest; result: LanguageDefinition }
@@ -1582,6 +1584,7 @@ export interface VariaApi {
   languageComplete(request: LanguageCompleteRequest): Promise<ApiResult<LanguageCompletions>>
   languageHover(request: LanguageHoverRequest): Promise<ApiResult<LanguageHover>>
   languageDiagnostics(request: LanguageDiagnosticsRequest): Promise<ApiResult<LanguageDiagnosticResult>>
+  languageQueryHints(request: QueryHintsRequest): Promise<ApiResult<QueryHintsResult>>
   languageRefresh(request: LanguageRefreshRequest): Promise<ApiResult<LanguageRefreshResult>>
   languageDefinition(request: LanguageRequest): Promise<ApiResult<LanguageDefinition>>
   languageCancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>

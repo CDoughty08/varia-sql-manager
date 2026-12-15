@@ -1,0 +1,127 @@
+using System.Text;
+using Varia.Backend.BigQuery;
+using Varia.Backend.Protocol;
+
+namespace Varia.Backend.Language;
+
+// Only local evidence can originate here. Provider and execution supplements belong to the renderer.
+internal sealed record QueryHintFacet<T>(T? Value, string? Evidence = null, string? Unknown = null);
+internal sealed record QueryHintCapacity(object Size, string Unit);
+internal sealed record QueryHintType(string Base, QueryHintCapacity? Capacity = null, byte? Precision = null, byte? Scale = null, string? Collation = null);
+internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, int? Parent = null, bool? ReturnsRows = null,
+    int? Scope = null, int? Source = null, int? Ordinal = null, QueryHintFacet<string>? Name = null,
+    QueryHintFacet<QueryHintType>? Type = null, QueryHintFacet<bool?>? Nullable = null);
+internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
+internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
+    bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,
+    int? ColdCount = null, long? AttachSequence = null) : IBoundedResponse
+{
+    int IBoundedResponse.MaxFrameBytes => 1024 * 1024;
+    object IBoundedResponse.Truncated() => Budget(Version, Provider, AttachSequence);
+
+    internal static QueryHintResult Budget(int version, string provider, long? sequence) =>
+        new(version, provider, [], [], true, ["budget"], AttachSequence: sequence);
+}
+
+/// <summary>Enforce the shared bounds while emitting facts. On overflow drop the whole graph, never a tail
+/// that could leave a misleading ordinal, list length or dangling reference. Main rechecks the graph against
+/// the original source, including the semantic constraints on routes between scopes.</summary>
+internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
+{
+    internal const int MaxItems = 2_000, MaxEdges = 4_000, MaxMetadataBytes = 256 * 1024;
+    private const int MaxCold = TsqlDiagnosticService.MaxColdDatabases;
+    private readonly Dictionary<int, QueryHintItem> items = [];
+    private readonly List<QueryHintEdge> edges = [];
+    private readonly HashSet<string> reasons = new(StringComparer.Ordinal);
+    private readonly HashSet<string> cold = new(StringComparer.Ordinal);
+    private int metadata;
+    private bool exhausted;
+
+    internal void Incomplete(string reason)
+    {
+        if (!Reason(reason)) throw Invalid();
+        reasons.Add(reason);
+    }
+
+    internal void Cold(string databaseOrProject, string? dataset = null)
+    {
+        if (exhausted) return;
+        if (sequence is null || (request.Context.ProviderId == Providers.SqlServer
+            ? dataset is not null || !QueryHintRequest.SafeLabel(databaseOrProject, 128)
+            : !BqNames.IsProject(databaseOrProject) || !BqNames.IsDataset(dataset))) throw Invalid();
+        var key = dataset is null ? databaseOrProject : databaseOrProject + "." + dataset;
+        if (cold.Contains(key)) return;
+        if (cold.Count >= MaxItems || !Fits(Encoding.UTF8.GetByteCount(key))) { exhausted = true; return; }
+        cold.Add(key);
+        Incomplete("incompleteMetadata");
+    }
+
+    internal bool Add(QueryHintItem item)
+    {
+        if (exhausted || items.Count >= MaxItems) { exhausted = true; return false; }
+        if (item.Id < 0 || !item.Span.Valid(request.Text) || items.ContainsKey(item.Id) ||
+            !Facet(item.Name) || !Facet(item.Type) || !Facet(item.Nullable)) throw Invalid();
+        var owner = item.Kind == "scope" ? item.Parent : item.Scope;
+        if (owner is { } id && (!items.TryGetValue(id, out var parent) || parent.Kind != "scope" ||
+                item.Span.Start < parent.Span.Start || item.Span.End > parent.Span.End)) throw Invalid();
+        if (item.Kind == "scope")
+        {
+            if (item.ReturnsRows is false || item.Parent is not null && item.ReturnsRows is true ||
+                item.Scope is not null || item.Name is not null || item.Type is not null || item.Nullable is not null) throw Invalid();
+        }
+        else if (item.Kind is not ("output" or "expression" or "target" or "source" or "star") ||
+            item.Parent is not null || item.ReturnsRows is not null || item.Scope is null ||
+            item.Kind is "source" or "star" && (item.Type is not null || item.Nullable is not null) ||
+            item.Kind == "star" && item.Name is not null) throw Invalid();
+        if (item.Kind != "star" && item.Source is not null ||
+            item.Kind is not ("output" or "target") && item.Ordinal is not null ||
+            item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();
+        var bytes = item.Name?.Value is { } name ? LabelBytes(name) : 0;
+        if (item.Type?.Value is { } type)
+        {
+            if (type.Precision == 0 || type.Scale > type.Precision || type.Capacity is { } capacity &&
+                (capacity.Size is not ("max" or int and > 0) || capacity.Unit is not ("bytes" or "characters" or "utf16")))
+                throw Invalid();
+            bytes += LabelBytes(type.Base) + (type.Collation is null ? 0 : LabelBytes(type.Collation));
+        }
+        if (!Fits(bytes)) return false;
+        if (item.Kind == "star") Incomplete("unknownWidth");
+        items.Add(item.Id, item);
+        return true;
+    }
+
+    internal bool Add(QueryHintEdge edge)
+    {
+        if (exhausted || edges.Count >= MaxEdges) { exhausted = true; return false; }
+        if (edge.From == edge.To || !items.ContainsKey(edge.From) || !items.ContainsKey(edge.To) ||
+            edge.Kind is not ("contributes" or "branch" or "branchByName" or "assigns") ||
+            edge.Kind == "branchByName" && request.Context.ProviderId != Providers.BigQuery || !Evidence(edge.Evidence)) throw Invalid();
+        edges.Add(edge);
+        return true;
+    }
+
+    internal QueryHintResult Build()
+    {
+        if (exhausted) return QueryHintResult.Budget(request.Version, request.Context.ProviderId, sequence);
+        foreach (var item in items.Values)
+            if (item.Source is { } id && (!items.TryGetValue(id, out var source) || source.Kind != "source" || source.Scope != item.Scope))
+                throw Invalid();
+        return new(request.Version, request.Context.ProviderId, [.. items.Values], edges, reasons.Count != 0, [.. reasons],
+            cold.Count == 0 ? null : [.. cold.Take(MaxCold)], cold.Count > MaxCold ? true : null, cold.Count > 0 ? cold.Count : null, sequence);
+    }
+
+    private bool Fits(int bytes)
+    {
+        metadata += bytes;
+        if (metadata <= MaxMetadataBytes) return true;
+        exhausted = true;
+        return false;
+    }
+
+    private static int LabelBytes(string value) => QueryHintRequest.SafeLabel(value) ? Encoding.UTF8.GetByteCount(value) : throw Invalid();
+    private static bool Reason(string? reason) => reason is "ambiguous" or "unresolved" or "unsupported" or "incompleteMetadata" or "unknownWidth" or "budget";
+    private bool Evidence(string? evidence) => evidence is "syntax" or "inferred" || evidence == "index" && sequence is not null;
+    private bool Facet<T>(QueryHintFacet<T>? facet) => facet is null ||
+        (facet.Value is null ? facet.Evidence is null && Reason(facet.Unknown) : facet.Unknown is null && Evidence(facet.Evidence));
+    private static RequestException Invalid() => new("BACKEND_ERROR", "Invalid query analysis result.");
+}

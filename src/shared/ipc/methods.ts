@@ -80,6 +80,7 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'language.complete': { kind: 'unary', lane: 'lookup', deadlineMs: 30_000 },
   'language.hover': { kind: 'unary', lane: 'lookup', deadlineMs: 30_000 },
   'language.diagnostics': { kind: 'unary', lane: 'metadata', deadlineMs: 30_000 },
+  'language.queryHints': { kind: 'unary', lane: 'metadata', deadlineMs: 5_000, ...both },
   // Refresh cancels obsolete language work before rebuilding metadata, so it must reach an occupied metadata lane.
   'language.refresh': { kind: 'unary', lane: 'control', deadlineMs: 30_000 },
   'language.close': control,
@@ -473,6 +474,10 @@ export function methodAllows(method: BackendMethod, provider: ProviderId | undef
  *  error, actual and live plans, client statistics) are not BigQuery's, and a dataset is not SQL Server's. C# checks again
  *  (SqlService.ExecuteAsync). */
 export function optionsAllow(method: BackendMethod, provider: ProviderId | undefined, params: unknown): boolean {
+  if (method === 'language.queryHints') {
+    const context = (params as BackendMethods['language.queryHints']['params'])?.context
+    return !!context && (!context.connectionId || context.providerId === provider)
+  }
   if (provider === undefined || typeof params !== 'object' || params === null) return true
   // A live source serves only the engines it names (absent: SQL Server).
   if (method === 'live.subscribe') {

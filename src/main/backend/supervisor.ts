@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { BackendMethod, BackendMethods, BackendResultDescriptor, BackendState, LossReason, LostSummary, MultiQueryOptions, QueryEvent, ResultDescriptor } from '../../shared/contracts'
 import { deadlineFor, methodAllows, optionsAllow, requestProvider } from '../../shared/ipc/methods'
 import type { ProviderId } from '../../shared/providers'
+import { hintAnalysisLimits } from '../../shared/query-hints/ipc'
 import { endIdleResultSchema, jobLimits } from '../../shared/bigquery/jobs'
 import { jobProgressSchema, operationProgressSchema, queryEventSchema, queryMultiResultSchema, queryResultSchema, sessionCloseResultSchema, type JobProgressEvent, type OperationProgressEvent } from '../../shared/ipc/port-messages'
 import { actionProgressEventSchema, type ActionProgressEvent } from '../../shared/actions/schema.ts'
@@ -107,6 +108,7 @@ export class BackendSupervisor {
   private draining?: BackendConnection
   /** Each live connection's provider, from the options its connect sent (absent: SQL Server). */
   private readonly providers = new Map<string, ProviderId>()
+  private hintRequests = 0
   private readonly lost = new Set<string>()
   /** Query session ids by the generation their last script ran on. */
   private readonly sessions = new Map<string, number>()
@@ -186,7 +188,15 @@ export class BackendSupervisor {
   /** The generation whose results can be read now: the current one while it is ready. */
   get readyGeneration(): number | undefined { return this.connection?.isReady ? this.connection.generation : undefined }
 
-  async request<M extends BackendMethod>(method: M, params: BackendMethods[M]['params'], o: RequestOptions = {}): Promise<BackendMethods[M]['result']> {
+  request<M extends BackendMethod>(method: M, params: BackendMethods[M]['params'], o: RequestOptions = {}): Promise<BackendMethods[M]['result']> {
+    // One supervisor owns all windows. Count startup waits too, and keep admission until settlement even after CANCEL.
+    if (method !== 'language.queryHints') return this.dispatch(method, params, o)
+    if (this.hintRequests >= hintAnalysisLimits.concurrent) return Promise.reject(new BackendError('TOO_MANY_REQUESTS', sentences.tooMany))
+    this.hintRequests++
+    return this.dispatch(method, params, o).finally(() => { this.hintRequests-- })
+  }
+
+  private async dispatch<M extends BackendMethod>(method: M, params: BackendMethods[M]['params'], o: RequestOptions): Promise<BackendMethods[M]['result']> {
     // A connection of another engine never reaches a method that does not serve it, nor starts a backend for it; C# checks
     // again (DispatchAsync).
     const provider = requestProvider(method, params, id => this.providers.get(id))

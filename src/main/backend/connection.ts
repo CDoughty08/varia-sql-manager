@@ -1,6 +1,7 @@
 import { spawn as spawnProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { z } from 'zod'
-import { FrameKind, FrameParser, ProtocolError, encodeFrame, type ParsedFrame } from '../../shared/ipc/wire/frames'
+import { FrameKind, FrameParser, HEADER_BYTES, ProtocolError, encodeFrame, type ParsedFrame } from '../../shared/ipc/wire/frames'
+import { queryHintLimits } from '../../shared/query-hints/facts'
 import { decodeControl, encodeControl, encodeSensitiveControl } from '../../shared/ipc/wire/msgpack'
 import { PROTOCOL_VERSION, cancelReasons, errorCodes, errorReasons, limits as wire, type CancelReason, type ErrorCode } from '../../shared/ipc/wire/protocol'
 import { backendMethods, methodPolicies } from '../../shared/ipc/methods'
@@ -361,6 +362,7 @@ export class BackendConnection {
       if (id === 0 || id >= this.nextId) return this.fatal(`${frameNames[frame.kind]} for unissued id ${id}`)
       if (this.abandoned.has(id)) { this.lateFrames++; return }
       if (!pending || frame.oversize) return this.contained(pending)
+      if (pending.method === 'language.queryHints' && frame.body.length + HEADER_BYTES > queryHintLimits.responseBytes) return this.contained(pending)
       if (frame.kind === FrameKind.DATA) {
         if (!pending.stream || frame.arg !== pending.seq + 1 || pending.granted - pending.received <= 0) return this.contained(pending)
         pending.seq = frame.arg

@@ -1,0 +1,291 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using Varia.Backend.BigQuery;
+using Varia.Backend.Explorer;
+using Varia.Backend.Language;
+using Varia.Backend.Protocol;
+using Varia.Backend.Search;
+
+namespace Varia.Backend.Tests;
+
+internal static class QueryHintChecks
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
+    private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
+    private static string Id() => Guid.NewGuid().ToString();
+    private static QueryHintRequest Request(string provider = Providers.SqlServer, string? id = null) =>
+        new(Id(), Id(), 1, "SELECT x", new(provider, id), ["outputType", "nullability"], new(7, 8));
+
+    private static async Task<string> Code(Func<Task> run)
+    {
+        try { await run().WaitAsync(Limit); return "ok"; }
+        catch (RequestException error) { return error.Code; }
+        catch (OperationCanceledException) { return "CANCELLED"; }
+    }
+
+    public static async Task RunAsync(Action<bool, string> check)
+    {
+        await Dispatch(check);
+        await Adapters(check);
+        await Cancellation(check);
+        Bounds(check);
+    }
+
+    private static async Task Dispatch(Action<bool, string> check)
+    {
+        var fake = new BigQueryFake().On("GET", @"http://localhost:9050/bigquery/v2/projects",
+            new BigQueryFake.Reply(200, "{\"projects\":[{\"id\":\"varia-emulator\"}]}"));
+        using var service = new SqlService(CheckStores.Unprobed(), bigQuery:
+            new BigQueryEnvironment(new Uri("http://localhost:9050/"), fake.Factory, new SubjectTokens([])));
+        Task<object> Invoke(object value, string method = "language.queryHints") =>
+            service.DispatchAsync(method, JsonSerializer.SerializeToElement(value, Wire), Wire);
+        var sqlId = service.Register("Server=unused", ServerProfile.Fallback("16.0") with { Contained = true }, "One");
+        var bq = (ConnectionInfo)await Invoke(new { provider = "bigquery", project = "varia-emulator", authentication = "gcloud",
+            credential = new { source = "anonymous" } }, "connections.connect");
+        var seen = fake.Seen.Count;
+        check(service.Methods.Contains("language.queryHints") && service.LaneOf("language.queryHints") == RequestLane.Metadata &&
+            ((LanguageStatus)await Invoke(new { }, "language.status")).Providers is [{ Id: Providers.SqlServer }],
+            "HELLO advertises background hints for both providers without advertising GoogleSQL IntelliSense");
+
+        var request = Request();
+        foreach (var invalid in new QueryHintRequest[]
+        {
+            request with { RequestId = "bad" }, request with { DocumentId = "bad" }, request with { Version = 0 },
+            request with { Text = new string('x', 250_001) }, request with { Text = "a🙂", Focus = new(1, 2) },
+            request with { Text = "a\r\n", Focus = new(2, 3) }, request with { Focus = new(7, 7) }, request with { Focus = new(7, 9) },
+            request with { Families = [] }, request with { Families = ["lineage", "lineage"] }, request with { Families = ["typo"] },
+            request with { Families = ["viewJob"] }, Request("bigquery") with { Families = ["objectIndexes"] },
+            request with { Context = new("postgresql") }, request with { Context = new("sqlserver", "bad") },
+            request with { Context = new("sqlserver", Database: new string('x', 129)) },
+            request with { Context = new("sqlserver", Database: "a\u202Eb") }, request with { Context = new("sqlserver", Dataset: "d") },
+            request with { Context = new("bigquery", Database: "One") }, request with { Context = new("bigquery", Project: "x") },
+            request with { Context = new("bigquery", Dataset: new string('x', 1025)) }
+        })
+            check(await Code(() => Invoke(invalid)) == "INVALID_PARAMS", "reject malformed hint identity, scope, family or UTF-16 span");
+        foreach (var edit in new Action<JsonObject>[] { o => o.Remove("requestId"), o => o["version"] = "1",
+            o => o["extra"] = true, o => o["context"]!["database"] = null, o => o["focus"]!.AsObject().Remove("start") })
+        {
+            var json = JsonSerializer.SerializeToNode(request, Wire)!.AsObject();
+            edit(json);
+            check(await Code(() => Invoke(json)) == "INVALID_PARAMS", "strict hint request includes required nested members");
+        }
+
+        check(await Code(() => Invoke(Request("sqlserver", bq.Id))) == "UNSUPPORTED_PROVIDER" &&
+            await Code(() => Invoke(Request("bigquery", sqlId))) == "UNSUPPORTED_PROVIDER" &&
+            await Code(() => Invoke(request with { Context = new("sqlserver", sqlId, "Other") })) == "INVALID_PARAMS" &&
+            await Code(() => Invoke(request with { Context = new("bigquery", bq.Id, Project: "foreign-project") })) == "INVALID_PARAMS",
+            "check live handle, provider, contained database and billing project independently");
+        foreach (var (provider, id) in new[] { ("sqlserver", sqlId), ("bigquery", bq.Id) })
+        {
+            var local = Request(provider);
+            check(await Invoke(local) is QueryHintResult { AttachSequence: null, IsIncomplete: true, Reasons: ["unsupported"], Items.Count: 0 } &&
+                await Invoke(new { local.DocumentId }, "language.close") is LanguageCloseResult { Closed: true },
+                "disconnected hints need no index and release the shared document");
+            var connected = Request(provider, id);
+            check(await Invoke(connected) is QueryHintResult { AttachSequence: 0 } &&
+                await Code(() => Invoke(connected with { Text = "SELECT y" })) == "STALE" &&
+                await Code(() => Invoke(connected with { Context = new(provider) })) == "STALE",
+                "same-version text and binding mismatches cannot replace an accepted hint document");
+            await Invoke(new { connectionId = id }, "connections.disconnect");
+            check(await Invoke(new { connected.DocumentId }, "language.close") is LanguageCloseResult { Closed: false } &&
+                await Code(() => Invoke(connected)) == "NOT_CONNECTED", "disconnect closes the document and rejects its retired handle");
+        }
+        check(fake.Seen.Count == seen && fake.Unmatched.IsEmpty, "hint calls and teardown start no BigQuery requests");
+    }
+
+    private static async Task Adapters(Action<bool, string> check)
+    {
+        var budget = new IndexBudget(1 << 20);
+        var index = new ConnectionIndex(budget);
+        var db = new DatabaseIndex("One", ObjectTable.Of([new IndexedObject("table", "tables", "dbo", "T")]), 0, 0, 0);
+        index.Put(db);
+        var ds = new DatabaseIndex("varia-alpha", ObjectTable.Of([new IndexedObject("table", "tables", null, "T")]), 0, 0, 0) { Dataset = "sales" };
+        using var changes = new IndexChangedNotifier(_ => true, () => 0);
+        var invalidate = false;
+        void Bind(QueryHintRequest request, QueryHintBuilder facts)
+        {
+            var sql = request.Context.ProviderId == Providers.SqlServer;
+            var id = request.Context.ConnectionId!;
+            changes.Attached(id, sql ? ["One"] : null, sql ? null : [("varia-alpha", "sales")]);
+            if (invalidate) changes.Invalidated(id);
+            facts.Add(new QueryHintItem(0, "scope", new(0, 8), ReturnsRows: true));
+            facts.Add(new QueryHintItem(1, "expression", new(7, 8), Scope: 0));
+            facts.Add(new QueryHintItem(2, "output", new(7, 8), Scope: 0, Ordinal: 1,
+                Name: new("x", "syntax"), Type: new(new(sql ? "int" : "INT64"), "index"), Nullable: new(false, "inferred")));
+            facts.Add(new QueryHintEdge("contributes", 1, 2, "syntax"));
+            for (int i = 0; i < 18; i++)
+                if (sql) facts.Cold("cold" + i);
+                else facts.Cold("varia-alpha", "cold" + i);
+        }
+        var hints = new QueryHintService(ctx => ctx.ProviderId == Providers.SqlServer ? "One" : "varia-alpha", changes,
+            _ => new IndexLookup(index, budget, false, new LookupLedger().Snapshot()),
+            (_, billing) => new BigQueryLookup(billing, [], [ds], null, [], false, true, budget),
+            (request, target, lookup, facts, _) =>
+            {
+                lookup!.LeaseDatabase(target!, IndexLedgerTier.Names);
+                if (!db.Leased(IndexLedgerTier.Names)) throw new Exception("SQL hot tier not leased.");
+                Bind(request, facts);
+            },
+            (request, target, lookup, facts, _) =>
+            {
+                lookup!.LeaseDataset(lookup.Dataset(target!, "sales"), IndexLedgerTier.Names);
+                if (!ds.Leased(IndexLedgerTier.Names)) throw new Exception("BigQuery hot tier not leased.");
+                Bind(request, facts);
+            });
+        using var broker = new LanguageServiceBroker([], hints);
+        foreach (var provider in new[] { Providers.SqlServer, Providers.BigQuery })
+        {
+            var request = Request(provider, Id());
+            invalidate = false;
+            var result = await broker.QueryHintsAsync(request, default);
+            check(result is { AttachSequence: 0, IsIncomplete: true, ColdDatabases.Count: 16, ColdCount: 18, ColdTruncated: true,
+                Reasons: ["incompleteMetadata"], Items.Count: 3, Edges.Count: 1 } && result.Provider == provider &&
+                result.ColdDatabases[0] == (provider == Providers.SqlServer ? "cold0" : "varia-alpha.cold0") &&
+                changes.Sequence(request.Context.ConnectionId!) == 1,
+                "both adapters preserve test facts, pre-snapshot sequence and bounded cold units");
+            invalidate = true;
+            check(await Code(() => broker.QueryHintsAsync(request, default)) == "STALE" &&
+                !db.Leased(IndexLedgerTier.Names) && !ds.Leased(IndexLedgerTier.Names),
+                "concurrent invalidation discards the result and releases every lease");
+        }
+        index.Dispose();
+    }
+
+    private static async Task Cancellation(Action<bool, string> check)
+    {
+        using var changes = new IndexChangedNotifier(_ => true);
+        using var release = new ManualResetEventSlim();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int lookups = 0;
+        var hints = new QueryHintService(_ => null, changes, _ => { Interlocked.Increment(ref lookups); return null; },
+            (_, _) => throw new Exception("Unexpected lookup."), (_, _, _, _, _) =>
+            {
+                started.SetResult();
+                if (!release.Wait(Limit)) throw new TimeoutException();
+            });
+        using var broker = new LanguageServiceBroker([new TsqlLanguageService()], hints);
+        using var cancel = new CancellationTokenSource();
+        var request = Request();
+        try
+        {
+            var running = broker.QueryHintsAsync(request, default);
+            await started.Task.WaitAsync(Limit);
+            var queued = broker.QueryHintsAsync(Request("sqlserver", Id()), cancel.Token);
+            cancel.Cancel();
+            check(await Code(() => queued) == "CANCELLED" && await Code(() => broker.QueryHintsAsync(Request(), cancel.Token)) == "CANCELLED",
+                "caller cancellation settles a queued hint immediately and suppresses pre-cancelled work");
+            var foreground = new LanguageRequest(request.DocumentId, request.Version, request.Text, request.Context, new(0, 8));
+            await broker.CompleteAsync(foreground, default).WaitAsync(Limit);
+            check(await Code(() => running) == "STALE", "foreground completion overtakes an uninterruptible background parse");
+            for (int i = 0; i < 20; i++)
+                check(await Code(() => broker.QueryHintsAsync(Request(i % 2 == 0 ? "sqlserver" : "bigquery"), default)) == "BUSY",
+                    "a cancellation storm cannot retain more than two running and queued hint requests");
+        }
+        finally { release.Set(); }
+        await TsqlScopeReader.RunOnBackgroundParseThreadAsync(() => true, default).WaitAsync(Limit);
+        check(lookups == 0, "a queued cancelled parse never acquires an index snapshot or lease");
+
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource<IndexLookup?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sql = new TsqlLanguageService(waitForLookup: (_, _, token) =>
+        {
+            waiting.SetResult();
+            return resume.Task.WaitAsync(token);
+        });
+        using (var owner = new LanguageServiceBroker([sql], new QueryHintService(_ => null, changes, _ => null, (_, _) => throw new Exception())))
+        {
+            var first = Request("sqlserver", Id()) with { Text = "SELECT * FROM dbo.Peop" };
+            var foreground = owner.CompleteAsync(new(first.DocumentId, 1, first.Text, first.Context, new(0, first.Text.Length)), default);
+            await waiting.Task.WaitAsync(Limit);
+            try
+            {
+                check(await Code(() => owner.QueryHintsAsync(first with { Version = 2 }, default)) == "STALE",
+                    "a hint cannot claim a newer version while foreground completion waits in its prepass");
+            }
+            finally { resume.SetResult(null); }
+            await foreground.WaitAsync(Limit);
+        }
+
+        foreach (var mode in new[] { "close", "reset", "suspend", "disconnect", "dispose" })
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var service = new QueryHintService(_ => "varia-alpha", changes, _ => null,
+                (_, billing) => new(billing, [], [], null, [], false, false, new IndexBudget(1 << 20)), bigQuery: (_, _, _, _, token) =>
+            {
+                using var released = new ManualResetEventSlim();
+                using var signal = token.Register(released.Set);
+                entered.SetResult();
+                try
+                {
+                    if (!released.Wait(Limit)) throw new TimeoutException();
+                }
+                finally { drained.SetResult(); }
+            });
+            using var owner = new LanguageServiceBroker([], service);
+            var active = Request("bigquery", Id());
+            var pending = owner.QueryHintsAsync(active, default);
+            await entered.Task.WaitAsync(Limit);
+            using var suspension = mode == "suspend" ? owner.Suspend() : null;
+            if (mode == "close") await owner.CloseAsync(active.DocumentId, default);
+            if (mode == "disconnect") await owner.ForgetConnectionAsync(active.Context.ConnectionId!);
+            if (mode == "reset") owner.Reset();
+            if (mode == "dispose") owner.Dispose();
+            var code = await Code(() => pending);
+            await drained.Task.WaitAsync(Limit);
+            check(code == (mode == "suspend" ? "BUSY" : "STALE"),
+                "BigQuery teardown discards a late background response on " + mode);
+        }
+    }
+
+    private static void Bounds(Action<bool, string> check)
+    {
+        var request = Request();
+        QueryHintBuilder NewFacts()
+        {
+            var facts = new QueryHintBuilder(request, null);
+            facts.Add(new QueryHintItem(0, "scope", new(0, 8)));
+            return facts;
+        }
+        var items = NewFacts();
+        for (int i = 1; i <= 2_000; i++) items.Add(new QueryHintItem(i, "expression", new(7, 8), Scope: 0));
+        var edges = NewFacts();
+        for (int i = 1; i <= 65; i++) edges.Add(new QueryHintItem(i, "expression", new(7, 8), Scope: 0));
+        for (int i = 1; i <= 65; i++)
+            for (int j = 1; j <= 65; j++)
+                if (i != j) edges.Add(new QueryHintEdge("contributes", i, j, "syntax"));
+        var metadata = NewFacts();
+        var name = new string('界', 1024);
+        for (int i = 1; i <= 86; i++) metadata.Add(new QueryHintItem(i, "source", new(7, 8), Scope: 0, Name: new(name, "syntax")));
+        check(new[] { items, edges, metadata }.All(f => f.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"], IsIncomplete: true }),
+            "item, edge and UTF-8 metadata budgets drop whole graphs");
+        foreach (var invalid in new QueryHintItem[]
+        {
+            new(1, "source", new(7, 8), Scope: 0, Name: new("a\u202eb", "syntax")),
+            new(1, "source", new(7, 8), Scope: 0, Name: new("x", "index")),
+            new(1, "output", new(7, 8), Scope: 0, Ordinal: 1, Type: new(new("int"), "observed")),
+            new(1, "output", new(7, 9), Scope: 0), new(1, "expression", new(7, 8), Scope: 9)
+        })
+        {
+            try { NewFacts().Add(invalid); check(false, "unsafe hint escaped"); }
+            catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "unsafe hint labels, evidence, spans and scopes fail closed"); }
+        }
+
+        var host = new ProtocolHost(Stream.Null, Stream.Null, () => throw new InvalidOperationException(), Wire);
+        var result = NewFacts().Build();
+        var max = ((IBoundedResponse)result).MaxFrameBytes;
+        byte[] Frame(int size) => host.Result(1, result with { Reasons = [new string('x', size)] });
+        var exact = max - (Frame(70_000).Length - 70_000);
+        var oversized = Frame(exact + 1);
+        check(Frame(exact).Length == max && oversized.Length < 256 &&
+            JsonBridge.ParseControl(oversized.AsSpan(FrameHeader.Size)).GetProperty("result").GetProperty("reasons")[0].GetString() == "budget" &&
+            host.Result(1, new { value = new string('x', max) }).Length > max,
+            "the 1 MiB hint limit counts both frame header and result wrapper without changing unrelated RPCs");
+    }
+}

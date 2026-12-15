@@ -254,6 +254,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   (`BigQueryFormatter` over `GoogleSqlParser`) formats inline on the `lookup` lane with an execution-stack guard, across SQL Login, Windows, Microsoft Entra ID, and
   disconnected tabs, with zero external language-server child processes. Stale responses are discarded, management
   actions pause language requests and mark Search Objects stale, and analysis never executes the buffer.
+  - Query hints share the model's language document lifetime. A request selects local fact families and may
+    use short-lived index leases. It cannot run queries, request hydration or initiate a remote refresh. Main
+    limits concurrent requests to two across windows. The backend separately holds two reservations at most
+    until the actual workers finish, even when cancellation releases a caller first. Validate responses against
+    the originating text and binding. A missing dialect binder yields incomplete analysis with no fabricated facts.
   - Diagnostics carry their model version and a dedicated marker owner; edits, context changes and backend loss clear
     obsolete markers at once. Diagnostics never block waiting for an index build (running syntax-only immediately while
     building, and re-running automatically when `indexStateStore` signals completion/refresh), and never wait in the

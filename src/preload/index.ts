@@ -30,6 +30,7 @@ const api: VariaApi = {
   languageComplete: params => request('language.complete', params),
   languageHover: params => request('language.hover', params),
   languageDiagnostics: params => request('language.diagnostics', params),
+  languageQueryHints: params => request('language.queryHints', params),
   languageRefresh: params => request('language.refresh', params),
   languageClose: documentId => request('language.close', { documentId }),
   languageDefinition: params => request('language.definition', params),
