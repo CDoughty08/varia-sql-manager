@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { bindDefinitionPointer } from '../src/renderer/src/editor/create-editor'
-import { hintColumn, hintRows, inlineLabel, prepareHints, type QueryHintAppearance, type QueryHintLabel } from '../src/renderer/src/editor/query-hint-layout'
+import { hintColumn, hintOpacity, hintRows, inlineLabel, prepareHints, type QueryHintAppearance, type QueryHintLabel } from '../src/renderer/src/editor/query-hint-layout'
 import { queryHintTag, queryHintViews } from '../src/renderer/src/editor/query-hint-target'
 import { renderQueryHints } from '../src/renderer/src/editor/query-hint-renderer'
 import { queryHintTestHook } from '../src/renderer/src/editor/query-hint-test'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
+import { alpha, composite, contrast, hexColor } from '../src/shared/theme/color'
+import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
 
 const appearance: QueryHintAppearance = {
@@ -24,6 +26,9 @@ describe('query hint layout', () => {
   it('uses measured positions after a trailing comma, stays before comments and keeps leading commas with their own expression', () => {
     const items = [label(1), label(2, 9), label(3, 4)]
     expect(items.map(item => hintColumn(viewport.text(item.line), item))).toEqual([3, 10, 4])
+    expect(hintColumn('a \t, -- note', items[0])).toBe(5)
+    expect(hintColumn('a -- ,', items[0])).toBe(2)
+    expect(hintColumn('a /* , */', items[0])).toBe(2)
     const view = { ...viewport, offset: (line: number, column: number) => viewport.offset(line, column) + (line === 2 ? 8 : 0) }
     expect(hintRows(items, appearance, view).map(row => row.gap)).toEqual([64, 0, 56])
     for (const override of [{ width: 160 }, { wrappingColumn: 60 }, { text: () => '\titem' }]) {
@@ -32,6 +37,18 @@ describe('query hint layout', () => {
     expect(hintRows(items, { ...appearance, maxGap: 3 }, view).map(row => row.gap)).toEqual([0, 0, 0])
     expect(hintRows([items[0], { ...items[1], projection: 2 }, items[2]], appearance, view).map(row => row.gap)).toEqual([0, 0, 0])
     expect(hintRows([items[0], label(2), ...items.slice(1)], appearance, view).map(row => row.gap)).toEqual([0, 0, 0])
+  })
+
+  it.each(['light', 'dark'] as const)('keeps muted text readable over the %s editor, current line and selection', type => {
+    const { colors } = resolveBuiltin(type)
+    const editor = hexColor(colors['editor.background'])
+    for (const background of ['editor.background', 'editor.lineHighlightBackground', 'editor.selectionBackground'] as const) {
+      const surface = composite(hexColor(colors[background]), editor)
+      for (const percent of [60, appearance.opacity, 100]) {
+        expect(contrast(alpha(hexColor(colors.foreground), hintOpacity(percent)), surface)).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+    expect(hintOpacity(appearance.opacity)).toBe(appearance.opacity)
   })
 
   it('limits paint to visible lines, skipping folds, the hidden caret line and rows beyond the cap', () => {
@@ -93,6 +110,29 @@ function fixture() {
 }
 
 describe('pinned Monaco hint rendering', () => {
+  it.each([
+    ['SELECT abc,\t123456789012345678901', 'int'],
+    ['SELECT abc, 123456789012345678901', '文字列']
+  ])('preserves a wrapped viewport when an injection would change the line width of %s', (line, type) => {
+    const { model, editor, input, owner } = fixture()
+    model.setValue(line + '\nFROM t')
+    model.updateOptions({ tabSize: 4 })
+    editor.updateOptions({ wordWrap: 'wordWrapColumn', wordWrapColumn: 40, fontSize: 16 })
+    editor.render(true)
+    const top = editor.getTopForLineNumber(2), height = editor.getContentHeight()
+    const view = renderQueryHints(monaco, editor, input, owner, [label(1, 11, type)], appearance)!
+    editor.render(true)
+    expect(model.getAllDecorations().some(item => item.options.after?.attachedData === queryHintTag)).toBe(false)
+    expect(editor.getTopForLineNumber(2)).toBe(top)
+    expect(editor.getContentHeight()).toBe(height)
+    expect(view.inspect()).toBe(true)
+    expect(input.getSnapshot().rows[0].item.label).toBe(type)
+    view.dispose()
+    editor.updateOptions({ wordWrapColumn: 60 })
+    renderQueryHints(monaco, editor, input, owner, [label(1, 11, type)], appearance)
+    expect(model.getAllDecorations().some(item => item.options.after?.attachedData === queryHintTag)).toBe(true)
+  })
+
   it('isolates shared-model views, leaves the text and undo stack clean and retires only the hidden owner', () => {
     const { model, editor, sibling, input, owner, retire } = fixture()
     const version = model.getVersionId(), text = model.getValue(), selections = editor.getSelections()
