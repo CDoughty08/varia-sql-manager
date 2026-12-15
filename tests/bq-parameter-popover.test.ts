@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { BigQueryParameterService } from '../src/renderer/src/bigquery/BigQueryParameterService'
 import ParameterPopover from '../src/renderer/src/bigquery/ParameterPopover'
+import BigQueryCostChip from '../src/renderer/src/BigQueryCostChip'
+import { defaultSettings } from '../src/shared/settings/catalog'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -112,5 +114,92 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     expect(built.ok).toBe(true)
     if (built.ok) expect(built.parameters).toEqual([{ name: 'ids', type: 'STRING', isArray: true, arrayValues: [] }])
     params.dispose()
+  })
+
+  it('ignores empty array draft on Add click and Enter key so the parameter remains unset', async () => {
+    const { params, root: r } = mountPopover('DELETE FROM ds.t WHERE id NOT IN UNNEST(@keep_ids)', 'tab-arr-empty')
+    params.updateBinding('tab-arr-empty', 'named:keep_ids', { isArray: true })
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-arr-empty' })
+      }))
+    })
+    await act(async () => { params.requestOpen('tab-arr-empty') })
+    const addInput = document.querySelector<HTMLInputElement>('input[aria-label="Add item to @keep_ids"]')
+    const addBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Add to @keep_ids"]')
+    expect(addInput).not.toBeNull()
+    expect(addBtn).not.toBeNull()
+    expect(document.activeElement).toBe(addInput)
+
+    // Pressing Enter or clicking Add with an empty draft leaves @keep_ids unset.
+    await act(async () => {
+      addInput!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      addBtn!.click()
+    })
+    expect(params.stateFor('tab-arr-empty')?.rows[0].unset).toBe(true)
+    expect(params.stateFor('tab-arr-empty')?.rows[0].binding.arrayValues).toEqual([])
+    expect(params.buildForSql('tab-arr-empty', 'SELECT @keep_ids')).toEqual({ ok: false, error: 'Parameter @keep_ids has no value', reason: 'unset' })
+    params.dispose()
+  })
+
+  it('prioritizes focusing the first invalid parameter row over an earlier valid parameter', async () => {
+    const { params, root: r } = mountPopover('SELECT @a, @b FROM ds.t', 'tab-invalid-focus')
+    params.updateBinding('tab-invalid-focus', 'named:a', { type: 'STRING', value: 'valid-val' })
+    params.updateBinding('tab-invalid-focus', 'named:b', { type: 'DATE', value: '2026-1-5' })
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-invalid-focus' })
+      }))
+    })
+    await act(async () => { params.requestOpen('tab-invalid-focus') })
+    const inputB = document.querySelector<HTMLInputElement>('input[aria-label="Value for @b"]')
+    expect(inputB).not.toBeNull()
+    expect(document.activeElement).toBe(inputB)
+    params.dispose()
+  })
+
+  it('renders truncated cost-hygiene notice in BigQueryCostChip popover when totalHints exceeds capped hints', async () => {
+    const cappedHints = Array.from({ length: 200 }, (_, i) => ({
+      code: 'unfiltered-partition' as const,
+      severity: 'info' as const,
+      message: `Hint ${i}`,
+      detail: 'Add WHERE',
+      span: { start: i * 10, end: i * 10 + 5 },
+      tableName: 'ds.t0'
+    }))
+    const emptyEstimates = new Map()
+    const settingsSnap = { values: defaultSettings }
+    const hygieneMap = new Map([['tab-trunc', { hints: cappedHints, totalHints: 4000, truncated: true }]])
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: {
+          bigQueryCost: {
+            subscribe: () => () => {},
+            getSnapshot: () => emptyEstimates,
+            asksAboveThreshold: () => true,
+            thresholdFor: () => 1
+          },
+          bigQueryCostHygiene: {
+            subscribe: () => () => {},
+            getSnapshot: () => hygieneMap
+          },
+          settings: {
+            subscribe: () => () => {},
+            getSnapshot: () => settingsSnap
+          }
+        } as never,
+        children: createElement(BigQueryCostChip, { tabId: 'tab-trunc' })
+      }))
+    })
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="Cost hygiene: 4000 hints"]')
+    expect(trigger).not.toBeNull()
+    await act(async () => { trigger!.click() })
+    expect(document.body.textContent).toContain('Showing first 200 of 4000 hints.')
+    expect(document.querySelectorAll('.bigquery-hygiene-item')).toHaveLength(200)
   })
 })

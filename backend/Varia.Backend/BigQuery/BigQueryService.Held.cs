@@ -44,6 +44,10 @@ internal sealed partial class BigQueryService
     private readonly HashSet<string> detachedWatchers = new(StringComparer.Ordinal);
     /// <summary>Test seam: active detached non-session job watchers.</summary>
     internal int DetachedWatcherCount { get { lock (detachedGate) return detachedWatchers.Count; } }
+    /// <summary>Test seam: invoked when a detached watcher starts for a jobId.</summary>
+    internal Action<string>? DetachedWatcherStarted { get; set; }
+    /// <summary>Test seam: invoked after a detached watcher exits and removes its tracking entry.</summary>
+    internal Action<string>? DetachedWatcherExited { get; set; }
 
     /// <summary>Polls a detached non-session job (Fresh each run, slow cancel settle, or post-complete fetch interruption) with
     /// exponential backoff on both RUNNING and transient errors until DONE, then emits <see cref="JobSettled"/>. Exits cleanly
@@ -63,6 +67,7 @@ internal sealed partial class BigQueryService
             lock (detachedGate) detachedWatchers.Remove(key);
             return;
         }
+        DetachedWatcherStarted?.Invoke(jobId);
         _ = Task.Run(async () =>
         {
             try
@@ -104,6 +109,7 @@ internal sealed partial class BigQueryService
             finally
             {
                 lock (detachedGate) detachedWatchers.Remove(key);
+                DetachedWatcherExited?.Invoke(jobId);
             }
         });
     }

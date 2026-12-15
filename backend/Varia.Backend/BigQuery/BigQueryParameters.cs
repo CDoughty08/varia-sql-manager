@@ -112,7 +112,7 @@ internal static class BigQueryParameters
                 {
                     var elem = item.ArrayValues[j] ?? throw Invalid($"Parameter {label}: an ARRAY query parameter cannot contain a null element.");
                     ValidateScalar(item.Type, elem, ref totalChars, validateScalarFormats, label);
-                    arrayValues.Add(new QueryParameterValue { Value = validateScalarFormats ? NormalizeScalar(item.Type, elem) : elem });
+                    arrayValues.Add(new QueryParameterValue { Value = NormalizeScalar(item.Type, elem) });
                 }
                 parameterValue = new QueryParameterValue { ArrayValues = arrayValues };
             }
@@ -121,7 +121,7 @@ internal static class BigQueryParameters
                 if (item.ArrayValues is not null || item.Value is null)
                     throw Invalid($"Parameter {label}: a scalar query parameter must specify a value and no arrayValues.");
                 ValidateScalar(item.Type, item.Value, ref totalChars, validateScalarFormats, label);
-                parameterValue = new QueryParameterValue { Value = validateScalarFormats ? NormalizeScalar(item.Type, item.Value) : item.Value };
+                parameterValue = new QueryParameterValue { Value = NormalizeScalar(item.Type, item.Value) };
             }
 
             list.Add(new QueryParameter

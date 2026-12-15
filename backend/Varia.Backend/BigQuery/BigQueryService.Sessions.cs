@@ -597,9 +597,12 @@ internal sealed partial class BigQueryService
                         WatchDetachedJob(connection, project, jobId, location);
                 }
                 catch (Exception) { /* Best-effort: the next execution and the close wait for DONE either way. */ }
+                finally { CancelJobCompleted?.Invoke(jobId); }
             }
         });
     }
+    /// <summary>Test seam: invoked when a fire-and-forget CancelJob task finishes (after any settle publish or watcher hand-off).</summary>
+    internal Action<string>? CancelJobCompleted { get; set; }
     /// <summary>How long CancelJob polls WaitDoneAsync before handing a slow-to-cancel job off to WatchDetachedJob.</summary>
     internal TimeSpan CancelSettleLimit { get; set; } = TimeSpan.FromSeconds(30);
     /// <summary>How long a cancel of a job whose insert was cut off keeps asking while jobs.cancel answers 404, and how often.</summary>

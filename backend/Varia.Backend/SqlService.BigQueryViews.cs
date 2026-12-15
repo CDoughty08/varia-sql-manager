@@ -466,6 +466,17 @@ internal sealed partial class SqlService
                 if (store.Release([derived.ResultId]) > 0) ReportMemory();
                 derived = null;
             }
+            // Mirror ExecuteBigQueryAsync: if the remote job completed before GetJobAsync returned its billing summary,
+            // or failed on a transport error while polling after reaching BigQuery, hand off to WatchDetachedJob so
+            // Today's Spend still receives final bytesBilled.
+            if (summary is null)
+            {
+                if (complete && created)
+                    bigQuery.WatchDetachedJob(connection, project, jobId, location);
+                else if (!complete && !token.IsCancellationRequested && !set.IsReleased && sent
+                    && !(created && error is BigQueryJobException) && (created || error is BigQueryJobMayExist { Exists: true }))
+                    bigQuery.WatchDetachedJob(connection, project, jobId, location);
+            }
             if (!token.IsCancellationRequested && bigQuery.Find(connection.Id) != connection) running.Cancel();
             if (set.IsReleased)
             {

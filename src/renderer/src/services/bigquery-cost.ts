@@ -875,6 +875,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     if (!state) return undefined
     if (state.phase === 'checking') return { label: 'Checking with BigQuery', detail: 'A free dry run is checking this query. It sends the query text to Google; nothing runs.' }
     if (state.phase === 'refused') return { label: 'BigQuery: 1 error', detail: 'From a free dry run. Alt+F8 goes to the error.' }
+    if (state.phase === 'parameters') return state.unset
+      ? { label: 'BigQuery: parameters needed', detail: state.message }
+      : { label: 'BigQuery: invalid parameters', detail: state.message }
     if (state.phase === 'unavailable') return { label: 'Dry run unavailable', detail: state.message }
     return { label: 'BigQuery: no issues', detail: 'From a free dry run, which runs nothing and bills nothing.' }
   }

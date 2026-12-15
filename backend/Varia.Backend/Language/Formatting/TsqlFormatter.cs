@@ -2807,14 +2807,30 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
             if (errs.Count > 0 || frag is not TSqlScript script)
             {
+                var sliceLineOffset = 0;
+                var sliceColOffset = 0;
+                if (parseAbsStart > segStart)
+                {
+                    var lastNl = -1;
+                    for (var k = segStart; k < parseAbsStart; k++)
+                    {
+                        if (fullSql[k] == '\n')
+                        {
+                            sliceLineOffset++;
+                            lastNl = k;
+                        }
+                    }
+                    sliceColOffset = lastNl >= 0 ? parseAbsStart - (lastNl + 1) : parseAbsStart - segStart;
+                }
                 if (errs.Count > 0)
                 {
-                    parseErrorLine = seg.StartLine + Math.Max(0, errs[0].Line - 1);
-                    parseErrorMessage = FormatParseErrorMessage(parseErrorLine, errs[0].Column, errs[0].Message);
+                    parseErrorLine = seg.StartLine + sliceLineOffset + Math.Max(0, errs[0].Line - 1);
+                    var errCol = errs[0].Line <= 1 ? errs[0].Column + sliceColOffset : errs[0].Column;
+                    parseErrorMessage = FormatParseErrorMessage(parseErrorLine, errCol, errs[0].Message);
                 }
                 else
                 {
-                    parseErrorLine = seg.StartLine;
+                    parseErrorLine = seg.StartLine + sliceLineOffset;
                     parseErrorMessage = "Syntax error prevents formatting this range.";
                 }
                 return StatementRangeStatus.ParseError;
@@ -2846,7 +2862,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
     /// Returns <see langword="true"/> when heuristic (in-block or statement-starter) narrowing was used so
     /// the caller can safely fall back to full-batch parsing on any parse error.
     /// </summary>
-    private static bool TryNarrowToEnclosingStatementWindow(
+    internal static bool TryNarrowToEnclosingStatementWindow(
         IReadOnlyList<SqlFormatToken> fullTokens,
         int segTokStart,
         int segStart,
@@ -2854,7 +2870,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         int relAbsStart,
         int relAbsEnd,
         out int windowStart,
-        out int windowEnd)
+        out int windowEnd,
+        bool keepTopLevelBlocks = false)
     {
         windowStart = segStart;
         windowEnd = segEnd;
@@ -2892,6 +2909,11 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var matchingStarterEnd = segEnd;
         var foundMatchingStarterEnd = false;
 
+        // Depth-0 top-level starter window for keepTopLevelBlocks (works even when caret is inside (...), CASE, or BEGIN...END)
+        var topStarterStart = segStart;
+        var topStarterEnd = segEnd;
+        var foundTopStarterEnd = false;
+
         SqlFormatToken? prevSig = null;
 
         for (var i = segTokStart; i < fullTokens.Count; i++)
@@ -2906,6 +2928,12 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 targetParenDepth = parenDepth;
                 targetBeginDepth = beginDepth;
                 targetCaseDepth = caseDepth;
+
+                // Always capture depth-0 top-level starter boundaries (1 statement earlier) for keepTopLevelBlocks,
+                // regardless of whether relAbsStart sits inside (...), CASE, or BEGIN...END.
+                var topPrev2 = lastStarter2ByBegin.GetValueOrDefault(0, segStart);
+                var topPrev1 = lastStarter1ByBegin.GetValueOrDefault(0, segStart);
+                topStarterStart = Math.Max(segStart, topPrev2 >= segStart ? topPrev2 : topPrev1);
 
                 if (targetParenDepth == 0 && targetCaseDepth == 0)
                 {
@@ -2999,10 +3027,18 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                                 lastStarter1ByBegin[beginDepth] = t.Start;
                             }
                         }
-                        else if (sawRelStart && !foundMatchingStarterEnd && beginDepth == targetBeginDepth && t.Start >= relAbsEnd)
+                        else if (sawRelStart && t.Start >= relAbsEnd)
                         {
-                            matchingStarterEnd = t.Start;
-                            foundMatchingStarterEnd = true;
+                            if (!foundMatchingStarterEnd && beginDepth == targetBeginDepth)
+                            {
+                                matchingStarterEnd = t.Start;
+                                foundMatchingStarterEnd = true;
+                            }
+                            if (!foundTopStarterEnd && beginDepth == 0)
+                            {
+                                topStarterEnd = t.Start;
+                                foundTopStarterEnd = true;
+                            }
                         }
                         lastStmtStarterWordByBegin[beginDepth] = t.Text;
                     }
@@ -3079,7 +3115,14 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 }
             }
 
-            if (foundTopEnd && (foundMatchingSemiEnd || targetBeginDepth == 0) && (foundMatchingStarterEnd || (topWindowEnd - topWindowStart) <= 8_192))
+            if (keepTopLevelBlocks)
+            {
+                if (foundTopEnd && (topWindowEnd - topWindowStart) <= 8_192)
+                    break;
+                if (foundTopStarterEnd)
+                    break;
+            }
+            else if (foundTopEnd && (foundMatchingSemiEnd || targetBeginDepth == 0) && (foundMatchingStarterEnd || (topWindowEnd - topWindowStart) <= 8_192))
             {
                 if (targetBeginDepth == 0 && foundTopEnd && (topWindowEnd - topWindowStart) <= 8_192)
                     break;
@@ -3104,8 +3147,18 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             return false;
         }
 
-        // 2. Inside BEGIN...END or in a no-semicolon batch: pick the tightest safe matching-depth window.
-        if (sawRelStart && targetParenDepth == 0 && targetCaseDepth == 0 && !selectionDropsBelowTargetBegin)
+        // 2. Inside BEGIN...END or in a no-semicolon batch: pick the tightest safe window.
+        if (keepTopLevelBlocks)
+        {
+            if (sawRelStart && topStarterStart <= relAbsStart && topStarterEnd >= relAbsEnd
+                && (topStarterEnd - topStarterStart) < topLen)
+            {
+                windowStart = topStarterStart;
+                windowEnd = topStarterEnd;
+                return true;
+            }
+        }
+        else if (sawRelStart && targetParenDepth == 0 && targetCaseDepth == 0 && !selectionDropsBelowTargetBegin)
         {
             var semiLen = matchingSemiEnd - matchingSemiStart;
             var starterLen = matchingStarterEnd - matchingStarterStart;

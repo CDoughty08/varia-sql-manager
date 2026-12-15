@@ -1043,6 +1043,143 @@ static class StatementScopeChecks
             new ResolveStatementArgs(betweenSql, Line: 3, Column: 1, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
         check(!tsqlGapComment.Found && !tsqlGapBlank.Found && !bqGapComment.Found && !bqGapBlank.Found,
             "PR1001 R2 Nit: caret on comment or blank line between statements returns Found=false in format mode for both dialects");
+
+        // PR #1001 R3 SF3: caret in leading indentation of a statement picks that statement in format mode (with & without semicolons, both dialects)
+        const string tsqlIndentedSemi = "SELECT a b FROM t x;\n    SELECT c d FROM u y;";
+        const string tsqlIndentedNoSemi = "SELECT a b FROM t x\n    SELECT c d FROM u y";
+        const string bqIndentedSemi = "SELECT a b FROM t x;\n    SELECT c d FROM u y;";
+        const string bqIndentedNoTrailingSemi = "SELECT a b FROM t x;\n    SELECT c d FROM u y";
+        const string bqIndentedAfterComment = "-- header\n    SELECT c d FROM u y";
+
+        foreach (var col in new[] { 1, 3 })
+        {
+            var rTsqlSemi = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(tsqlIndentedSemi, Line: 2, Column: col, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+            check(rTsqlSemi.Found && rTsqlSemi.PrimaryRange is { StartLine: 2, StartColumn: 5, EndLine: 2, EndColumn: 25 },
+                $"PR1001 R3 SF3 tsql (semi, col={col}): leading whitespace picks statement on line 2 (got found={rTsqlSemi.Found}, range={rTsqlSemi.PrimaryRange})");
+
+            var rTsqlNoSemi = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(tsqlIndentedNoSemi, Line: 2, Column: col, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+            check(rTsqlNoSemi.Found && rTsqlNoSemi.PrimaryRange is { StartLine: 2, StartColumn: 5, EndLine: 2, EndColumn: 24 },
+                $"PR1001 R3 SF3 tsql (no-semi, col={col}): leading whitespace picks statement on line 2 (got found={rTsqlNoSemi.Found}, range={rTsqlNoSemi.PrimaryRange})");
+
+            var rBqSemi = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(bqIndentedSemi, Line: 2, Column: col, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+            check(rBqSemi.Found && rBqSemi.PrimaryRange is { StartLine: 2, StartColumn: 5, EndLine: 2, EndColumn: 25 },
+                $"PR1001 R3 SF3 bq (semi, col={col}): leading whitespace picks statement on line 2 (got found={rBqSemi.Found}, range={rBqSemi.PrimaryRange})");
+
+            var rBqNoSemi = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(bqIndentedNoTrailingSemi, Line: 2, Column: col, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+            check(rBqNoSemi.Found && rBqNoSemi.PrimaryRange is { StartLine: 2, StartColumn: 5, EndLine: 2, EndColumn: 24 },
+                $"PR1001 R3 SF3 bq (no trailing semi, col={col}): leading whitespace picks statement on line 2 (got found={rBqNoSemi.Found}, range={rBqNoSemi.PrimaryRange})");
+
+            var rBqCommentNoSemi = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(bqIndentedAfterComment, Line: 2, Column: col, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+            check(rBqCommentNoSemi.Found && rBqCommentNoSemi.PrimaryRange is { StartLine: 2, StartColumn: 5, EndLine: 2, EndColumn: 24 },
+                $"PR1001 R3 SF3 bq (comment + no semi, col={col}): leading whitespace picks statement on line 2 (got found={rBqCommentNoSemi.Found}, range={rBqCommentNoSemi.PrimaryRange})");
+        }
+
+        // Indented comment line still returns Found=false in both dialects
+        const string indentedCommentBetween = "SELECT 1;\n    -- comment\n    SELECT 2;";
+        var tsqlIndentedComment = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(indentedCommentBetween, Line: 2, Column: 1, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        var bqIndentedComment = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(indentedCommentBetween, Line: 2, Column: 1, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+        check(!tsqlIndentedComment.Found && !bqIndentedComment.Found,
+            "PR1001 R3 SF3: indented comment-only line still returns Found=false in format mode for both dialects");
+
+        // PR #1001 R3 SF5: oversized GO-less T-SQL format fallback without semicolons AND with semicolon-less neighbor
+        var noSemi300k = string.Concat(Enumerable.Repeat("SELECT Total t FROM dbo.Orders o WHERE OrderId > 1\n", 5_883));
+        check(noSemi300k.Length == 300_033, $"PR1001 R3 SF5 setup: no-semicolon script length is {noSemi300k.Length}");
+        var noSemi300kFmt = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(noSemi300k, Line: 2, Column: 8, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(noSemi300kFmt.Found && noSemi300kFmt.PrimaryRange is { StartLine: 2, StartColumn: 1, EndLine: 2, EndColumn: 51 },
+            $"PR1001 R3 SF5a: 300K GO-less T-SQL script with NO semicolons resolves line 2 cleanly (found={noSemi300kFmt.Found}, range={noSemi300kFmt.PrimaryRange})");
+
+        var filler10k = string.Concat(Enumerable.Repeat("SELECT 1234567890 AS col_value;\n", 10_000));
+        foreach (var (label, head) in new[]
+        {
+            ("EXEC", "EXEC dbo.p"),
+            ("IF BEGIN END", "IF @x = 1 BEGIN SELECT 1 one; END"),
+            ("SELECT", "SELECT a b FROM dbo.T x"),
+            ("BEGIN TRAN", "BEGIN TRAN t1")
+        })
+        {
+            var neighborSql = head + "\nSELECT  c   d FROM dbo.U y;\n" + filler10k;
+            var neighborFmt = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(neighborSql, Line: 2, Column: 8, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+            check(neighborFmt.Found && neighborFmt.PrimaryRange is { StartLine: 2, StartColumn: 1, EndLine: 2, EndColumn: 28 },
+                $"PR1001 R3 SF5b ({label}): semicolon-less neighbor does not merge into line 2 in oversized batch (found={neighborFmt.Found}, range={neighborFmt.PrimaryRange})");
+        }
+
+        // PR #1001 R3 Cert High #1: leading-whitespace override must NOT hijack a multi-line statement sharing its closing line with a 2nd statement
+        const string sharedLineFrom = "SELECT 1\nFROM dbo.T; SELECT 2;";
+        const string sharedLineIndent = "SELECT\n    1; SELECT 2;";
+
+        // Normal T-SQL, Oversized T-SQL, and BigQuery
+        var sharedFromTsql = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(sharedLineFrom, Line: 2, Column: 1, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(sharedFromTsql.Found && sharedFromTsql.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 12 },
+            $"PR1001 R3 H1 tsql normal: SELECT 1\\nFROM dbo.T; SELECT 2; at (2,1) keeps stmt 0 (range={sharedFromTsql.PrimaryRange})");
+
+        var sharedFromTsqlBig = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(sharedLineFrom + "\n" + filler10k, Line: 2, Column: 1, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(sharedFromTsqlBig.Found && sharedFromTsqlBig.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 12 },
+            $"PR1001 R3 H1 tsql oversized: SELECT 1\\nFROM dbo.T; SELECT 2; at (2,1) keeps stmt 0 (range={sharedFromTsqlBig.PrimaryRange})");
+
+        var sharedFromBq = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(sharedLineFrom, Line: 2, Column: 1, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+        check(sharedFromBq.Found && sharedFromBq.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 12 },
+            $"PR1001 R3 H1 bq: SELECT 1\\nFROM dbo.T; SELECT 2; at (2,1) keeps stmt 0 (range={sharedFromBq.PrimaryRange})");
+
+        foreach (var col in new[] { 1, 3 })
+        {
+            var siTsql = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(sharedLineIndent, Line: 2, Column: col, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+            check(siTsql.Found && siTsql.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 7 },
+                $"PR1001 R3 H1 tsql normal: SELECT\\n    1; SELECT 2; at (2,{col}) keeps stmt 0 (range={siTsql.PrimaryRange})");
+
+            var siTsqlBig = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(sharedLineIndent + "\n" + filler10k, Line: 2, Column: col, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+            check(siTsqlBig.Found && siTsqlBig.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 7 },
+                $"PR1001 R3 H1 tsql oversized: SELECT\\n    1; SELECT 2; at (2,{col}) keeps stmt 0 (range={siTsqlBig.PrimaryRange})");
+
+            var siBq = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(sharedLineIndent, Line: 2, Column: col, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+            check(siBq.Found && siBq.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 7 },
+                $"PR1001 R3 H1 bq: SELECT\\n    1; SELECT 2; at (2,{col}) keeps stmt 0 (range={siBq.PrimaryRange})");
+        }
+
+        // PR #1001 R3 Cert Medium #3: oversized no-semicolon T-SQL with caret inside WITH CTE, parenthesized WHERE/CASE, and IF ... BEGIN ... END
+        var noSemiTail = string.Concat(Enumerable.Repeat("SELECT Total t FROM dbo.Orders o WHERE OrderId > 1\n", 5_883));
+        var noSemiWithCte = "WITH cte AS (\n    SELECT Total t FROM dbo.Orders o\n)\nSELECT * FROM cte\n" + noSemiTail;
+        var cteRes = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(noSemiWithCte, Line: 2, Column: 12, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(cteRes.Found && cteRes.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 4, EndColumn: 18 },
+            $"PR1001 R3 M3a: >262K no-semi T-SQL resolves caret inside WITH CTE body (found={cteRes.Found}, range={cteRes.PrimaryRange})");
+
+        var noSemiParenWhere = "SELECT 1 FROM dbo.A\nSELECT Total t\nFROM dbo.Orders o\nWHERE (OrderId > 1 AND CASE WHEN Total > 0 THEN 1 ELSE 0 END = 1)\n" + noSemiTail;
+        var parenRes = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(noSemiParenWhere, Line: 4, Column: 36, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(parenRes.Found && parenRes.PrimaryRange is { StartLine: 2, StartColumn: 1, EndLine: 4, EndColumn: 66 },
+            $"PR1001 R3 M3b: >262K no-semi T-SQL resolves caret inside parenthesized WHERE + CASE (found={parenRes.Found}, range={parenRes.PrimaryRange})");
+
+        var noSemiIfBegin = "SELECT 1 FROM dbo.A\nIF @x = 1\nBEGIN\n    SELECT Total t FROM dbo.Orders o\nEND\n" + noSemiTail;
+        var ifBeginRes = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(noSemiIfBegin, Line: 4, Column: 12, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(ifBeginRes.Found && ifBeginRes.PrimaryRange is { StartLine: 2, StartColumn: 1, EndLine: 5, EndColumn: 4 },
+            $"PR1001 R3 M3c: >262K no-semi T-SQL resolves caret inside IF ... BEGIN ... END block (found={ifBeginRes.Found}, range={ifBeginRes.PrimaryRange})");
+
+        // PR #1001 R3 Cert Low #8: caret inside leading inline block comment on line 2 returns Found=false in oversized T-SQL (matching normal T-SQL & BigQuery)
+        const string inlineBlockComment = "SELECT 1;\n    /* comment */ SELECT 2;";
+        var inlineNormal = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(inlineBlockComment, Line: 2, Column: 8, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        var inlineOversized = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(inlineBlockComment + "\n" + filler10k, Line: 2, Column: 8, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        var inlineBq = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(inlineBlockComment, Line: 2, Column: 8, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+        check(!inlineNormal.Found && !inlineOversized.Found && !inlineBq.Found,
+            $"PR1001 R3 L8: caret inside leading /* comment */ returns Found=false across normal/oversized T-SQL and BigQuery (n={inlineNormal.Found}, o={inlineOversized.Found}, bq={inlineBq.Found})");
     }
 
     private static async Task RpcDispatchAndValidationAsync(Action<bool, string> check)
@@ -1076,5 +1213,45 @@ static class StatementScopeChecks
             catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { modeRejected = true; }
             check(modeRejected, $"PR1001 R2 SF5: rejects invalid resolveStatement.mode (len={badMode.Length}) with INVALID_PARAMS");
         }
+
+        // PR #1001 R3 SF7: validate language.formatSql database parameter via RPC dispatch & FormatSqlAsync
+        // (empty, blank, >1024, control, format, lone surrogate) and verify 1,024 chars succeeds
+        var badFormatDbs = new (string Label, string Value, string ExpectedSubstr)[]
+        {
+            ("empty", "", "1,024"),
+            ("whitespace", "   ", "1,024"),
+            ("1025 chars", new string('a', 1_025), "1,024"),
+            ("BEL control", "a\u0007b", "control or format"),
+            ("LRM format", "a\u200Eb", "control or format")
+        };
+        foreach (var (label, badDb, expectedSubstr) in badFormatDbs)
+        {
+            var req = JsonSerializer.SerializeToElement(new { sql = "SELECT 1;", dialect = "sqlserver", database = badDb }, Json);
+            var dbRejected = false;
+            var msgMatched = false;
+            try { await service.DispatchAsync("language.formatSql", req, Json); }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                dbRejected = true;
+                msgMatched = ex.Message.Contains(expectedSubstr, StringComparison.OrdinalIgnoreCase);
+            }
+            check(dbRejected && msgMatched, $"PR1001 R3 SF7: language.formatSql rejects {label} database with INVALID_PARAMS");
+        }
+
+        // System.Text.Json rejects lone surrogates at JSON deserialize time; test FormatSqlAsync directly to cover the
+        // MessagePack / C# surrogate guard (SqlService.Language.cs:227-228) as well.
+        var surrogateRejected = false;
+        var surrogateMsgMatched = false;
+        try { await service.FormatSqlAsync(new FormatSqlArgs(Sql: "SELECT 1;", Dialect: Providers.SqlServer, Database: "\uD800"), CancellationToken.None); }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+        {
+            surrogateRejected = true;
+            surrogateMsgMatched = ex.Message.Contains("surrogate", StringComparison.OrdinalIgnoreCase);
+        }
+        check(surrogateRejected && surrogateMsgMatched, "PR1001 R3 SF7: language.formatSql rejects lone surrogate database with INVALID_PARAMS");
+
+        var maxLenDbReq = JsonSerializer.SerializeToElement(new { sql = "SELECT 1;", dialect = "sqlserver", database = new string('a', 1_024) }, Json);
+        var maxLenDbRes = (FormatSqlResult)await service.DispatchAsync("language.formatSql", maxLenDbReq, Json);
+        check(!maxLenDbRes.Aborted, "PR1001 R3 SF7: language.formatSql accepts 1,024-char database");
     }
 }

@@ -1,10 +1,11 @@
 namespace Varia.Backend.BigQuery;
 
 /// <summary>
-/// Bounded, non-dropping sender for global <c>bigquery.jobSettled</c> events.
+/// Bounded sender for global <c>bigquery.jobSettled</c> events.
 /// <c>ProtocolHost.Publish</c> returns <c>false</c> when the control lane is full; settled spend summaries are
-/// queued (deduplicated by <c>(project, jobId)</c>, capped at <see cref="MaxPending"/>) and retried on <see cref="Tick"/>
-/// (driven by <see cref="SqlService"/>'s 1 s memory timer) so billed jobs are never silently lost on a busy lane.
+/// queued (deduplicated by <c>(project, jobId)</c>, bounded at <see cref="MaxPending"/> with the oldest pending event
+/// dropped past the cap, and the newest dropped if full during re-queue) and retried on <see cref="Tick"/>
+/// (driven by <see cref="SqlService"/>'s 1 s memory timer).
 /// Lock order: <c>gate</c> is a leaf guarding only the queue; <c>publish</c> always runs outside it by one sender at a time.
 /// </summary>
 internal sealed class BigQueryJobSettledNotifier(Func<object, bool> publish)

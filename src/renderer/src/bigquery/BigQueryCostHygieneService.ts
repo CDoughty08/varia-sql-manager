@@ -3,7 +3,7 @@ import type { VariaApi } from '../../../shared/contracts'
 import { DEFAULT_EXPAND_STAR_CAP, expandStarTarget, findStarsInQuery } from '../../../shared/completion/expand-star'
 import { LookupCache } from '../../../shared/completion/lookup-cache'
 import type { IndexLookup } from '../../../shared/completion/model'
-import { analyzeBigQueryCostHygiene, type CostHygieneHint } from '../../../shared/googlesql/cost-hygiene'
+import { analyzeBigQueryCostHygieneResult, type CostHygieneAnalysisResult, type CostHygieneHint } from '../../../shared/googlesql/cost-hygiene'
 import type { LanguageLookupPath } from '../../../shared/language-lookup'
 import { languageLimits } from '../../../shared/language-service'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
@@ -19,7 +19,8 @@ import type { DocumentService } from '../services/documents'
 export const costHygieneMarkerOwner = 'varia.googlesql.costHygiene'
 export const costHygieneDebounceMs = 500
 
-export type CostHygieneSnapshot = ReadonlyMap<string, readonly CostHygieneHint[]>
+export type TabCostHygieneState = CostHygieneAnalysisResult
+export type CostHygieneSnapshot = ReadonlyMap<string, TabCostHygieneState>
 
 type Settings = { get<K extends SettingKey>(key: K): SettingValue<K>; subscribe(listener: () => void): () => void }
 type HygieneMonaco = Pick<typeof Monaco, 'MarkerSeverity'> & QuickFixMonaco & {
@@ -48,13 +49,14 @@ interface Entry {
   lastMarkersSig: string
 }
 
-function hintsEqual(a: readonly CostHygieneHint[] | undefined, b: readonly CostHygieneHint[] | undefined): boolean {
-  const lenA = a?.length ?? 0
-  const lenB = b?.length ?? 0
+function statesEqual(a: TabCostHygieneState | undefined, b: TabCostHygieneState | undefined): boolean {
+  const lenA = a?.hints.length ?? 0
+  const lenB = b?.hints.length ?? 0
   if (lenA !== lenB) return false
+  if ((a?.totalHints ?? 0) !== (b?.totalHints ?? 0)) return false
   if (lenA === 0) return true
   for (let i = 0; i < lenA; i++) {
-    const x = a![i], y = b![i]
+    const x = a!.hints[i], y = b!.hints[i]
     if (x.code !== y.code || x.severity !== y.severity || x.span.start !== y.span.start || x.span.end !== y.span.end
       || x.message !== y.message || x.detail !== y.detail || x.tableName !== y.tableName
       || x.column !== y.column || x.leadingColumn !== y.leadingColumn || x.starLabel !== y.starLabel) {
@@ -243,18 +245,18 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     const revision = entry.revision
     const version = entry.model.getVersionId()
     const lookup = this.lookupFor(target.connection)
-    let hints: readonly CostHygieneHint[]
+    let result: CostHygieneAnalysisResult
     try {
-      hints = await analyzeBigQueryCostHygiene(sql, { project: target.project, dataset: target.dataset }, lookup)
+      result = await analyzeBigQueryCostHygieneResult(sql, { project: target.project, dataset: target.dataset }, lookup)
     } catch {
       return []
     }
     if (this.disposed || this.entries.get(entry.id) !== entry || entry.model.isDisposed() || entry.revision !== revision || entry.model.getVersionId() !== version) {
       return []
     }
-    this.applyMarkers(entry, hints, version)
-    this.put(entry.id, hints)
-    return hints
+    this.applyMarkers(entry, result.hints, version)
+    this.put(entry.id, result)
+    return result.hints
   }
 
   private applyMarkers(entry: Entry, hints: readonly CostHygieneHint[], version: number): void {
@@ -382,13 +384,13 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     this.put(entry.id, undefined)
   }
 
-  private put(id: string, hints: readonly CostHygieneHint[] | undefined): void {
+  private put(id: string, state: TabCostHygieneState | undefined): void {
     if (this.disposed) return
     const current = this.getSnapshot()
     const prev = current.get(id)
-    if (hintsEqual(prev, hints)) return
+    if (statesEqual(prev, state)) return
     const next = new Map(current)
-    if (hints && hints.length > 0) next.set(id, hints)
+    if (state && state.hints.length > 0) next.set(id, state)
     else next.delete(id)
     this.publish(next)
   }

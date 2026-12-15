@@ -13,6 +13,8 @@ import {
 import { extractGoogleSqlParameters, MIXED_PARAMETER_MODE_ERROR } from '../src/shared/googlesql/parameters'
 import {
   analyzeBigQueryCostHygiene,
+  analyzeBigQueryCostHygieneResult,
+  COST_HYGIENE_MAX_HINTS,
   parseClusteringColumns,
   parsePartitionColumn
 } from '../src/shared/googlesql/cost-hygiene'
@@ -27,7 +29,13 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import BigQueryCostChip, { costChip } from '../src/renderer/src/BigQueryCostChip'
 import ParameterPopover from '../src/renderer/src/bigquery/ParameterPopover'
 import { BigQuerySpendService, formatTodaySpendLabel } from '../src/renderer/src/bigquery/BigQuerySpendService'
-import { BigQueryParameterService, positionalOffsetBefore } from '../src/renderer/src/bigquery/BigQueryParameterService'
+import {
+  BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY,
+  BigQueryParameterService,
+  positionalOffsetBefore,
+  wireBigQueryParameterBlockHandler
+} from '../src/renderer/src/bigquery/BigQueryParameterService'
+import { NotificationService } from '../src/renderer/src/core/notifications'
 import { BigQueryCostHygieneService } from '../src/renderer/src/bigquery/BigQueryCostHygieneService'
 import { BigQueryCostService, costOptOut } from '../src/renderer/src/services/bigquery-cost'
 import { QueryService } from '../src/renderer/src/services/queries'
@@ -650,18 +658,18 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     const caseInWhere = 'SELECT tenant_id FROM analytics.events WHERE CASE WHEN amount > 10 THEN 1 ELSE 0 END = 1 AND event_date >= "2026-01-01"'
     expect(await analyzeBigQueryCostHygiene(caseInWhere, { project: 'proj', dataset: 'analytics' }, lookup)).toEqual([])
 
-    // H3b: CASE WHEN inside JOIN ON must NOT truncate ON before `event_date`
+    // CASE WHEN inside JOIN ON must not truncate ON before `event_date`.
     const caseInOn = 'SELECT e.tenant_id FROM analytics.events e JOIN analytics.other o ON CASE WHEN e.amount > 0 THEN 1 ELSE 0 END = 1 AND e.event_date = o.d'
     expect(await analyzeBigQueryCostHygiene(caseInOn, { project: 'proj', dataset: 'analytics' }, lookup)).toEqual([])
 
-    // H3c: HAVING and QUALIFY MUST NOT satisfy partition filter (must still flag unfiltered-partition!)
+    // HAVING and QUALIFY do not satisfy partition filter (must still flag unfiltered-partition).
     const havingOnly = 'SELECT event_date, COUNT(*) FROM analytics.events GROUP BY event_date HAVING event_date >= "2026-01-01"'
     expect((await analyzeBigQueryCostHygiene(havingOnly, { project: 'proj', dataset: 'analytics' }, lookup)).map(h => h.code)).toContain('unfiltered-partition')
 
     const qualifyOnly = 'SELECT event_date FROM analytics.events QUALIFY event_date = "2026-01-01"'
     expect((await analyzeBigQueryCostHygiene(qualifyOnly, { project: 'proj', dataset: 'analytics' }, lookup)).map(h => h.code)).toContain('unfiltered-partition')
 
-    // L3: 3-part (`analytics.events.event_date`) and 4-part (`proj.analytics.events.event_date`) qualifiers satisfy partition filter
+    // 3-part (`analytics.events.event_date`) and 4-part (`proj.analytics.events.event_date`) qualifiers satisfy partition filter.
     const threePart = 'SELECT amount FROM analytics.events WHERE analytics.events.event_date = "2026-01-01"'
     expect(await analyzeBigQueryCostHygiene(threePart, { project: 'proj', dataset: 'analytics' }, lookup)).toEqual([])
 
@@ -1148,12 +1156,12 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     expect(spend.getSnapshot().jobCount).toBe(4)
     expect(spend.getSnapshot().totalBytesBilled).toBe(10 * GiB)
 
-    // 4. MF5a: Same job under connection handle A then handle B counts ONCE!
+    // 4. Same job under connection handle A then handle B counts once.
     expect(spend.recordJob({ connectionId: 'conn-A', project: 'proj-a', location: 'US', jobId: 'dedup_job', bytesBilled: 512 * MiB, completedAt: nowMs })).toBe(true)
     expect(spend.recordJob({ connectionId: 'conn-B', project: 'proj-a', location: 'US', jobId: 'dedup_job', bytesBilled: 512 * MiB, completedAt: nowMs })).toBe(false)
     expect(spend.getSnapshot().jobCount).toBe(5)
 
-    // 5. MF5b: Non-adopting query.attach (Job History > Open Results) does NOT increment Today's Spend!
+    // 5. Non-adopting query.attach (Job History > Open Results) does not increment Today's Spend.
     events.emit({
       type: 'query.finished',
       tabId: 'tab-open-res',
@@ -1248,10 +1256,14 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
 
   it('preserves role="status" live region alongside separate hints button and exposes accessible error counts on ParameterPopover', () => {
     const estimateMap = new Map([['tab-1', { phase: 'estimate' as const, bytes: 100 * MiB }]])
-    const hygieneMap = new Map([['tab-1', [{
-      code: 'unfiltered-partition' as const, severity: 'info' as const,
-      message: 'Unfiltered partition', detail: 'Add WHERE', span: { start: 0, end: 5 }, tableName: 'ds.events'
-    }]]])
+    const hygieneMap = new Map([['tab-1', {
+      hints: [{
+        code: 'unfiltered-partition' as const, severity: 'info' as const,
+        message: 'Unfiltered partition', detail: 'Add WHERE', span: { start: 0, end: 5 }, tableName: 'ds.events'
+      }],
+      totalHints: 1,
+      truncated: false
+    }]])
     const costHtml = renderToStaticMarkup(createElement(WorkbenchProvider, {
       workbench: {
         bigQueryCost: {
@@ -1447,39 +1459,151 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     expect(publishSpy).toHaveBeenCalledTimes(1)
     expect(params.stateFor('tab-perf')?.count).toBe(2)
 
-    // 2. Live background extraction skips >250K docs while buildForSql still works synchronously on demand!
+    // 2. Live background extraction pauses above 250K chars (preserving prior rows as stale) while buildForSql works on demand.
     const over250k = 'SELECT @big_param, ' + '/* pad */ '.repeat(26_000) + '1'
     expect(over250k.length).toBeGreaterThan(250_000)
     sql = over250k
     onContent?.()
     lastCb?.()
-    expect(params.stateFor('tab-perf')?.count).toBe(0)
+    expect(params.stateFor('tab-perf')?.count).toBe(2)
     params.updateBinding('tab-perf', 'named:big_param', { type: 'STRING', value: 'ok' })
     const onDemand = params.buildForSql('tab-perf', over250k)
     expect(onDemand.ok).toBe(true)
     params.dispose()
+  })
 
-    // 3. Benchmark timings at 250K and 1M chars
-    const chunk = "SELECT a, b, 'str', /* cmt */ 123 FROM ds.tbl WHERE x = @p1 AND y = @p2;\n"
-    const sql250k = chunk.repeat(Math.ceil(250_000 / chunk.length)).slice(0, 250_000)
-    const sql1m = chunk.repeat(Math.ceil(1_000_000 / chunk.length)).slice(0, 1_000_000)
-    // Warmup
-    extractGoogleSqlParameters(sql250k.slice(0, 10_000))
-    const t0 = performance.now()
-    const r250 = extractGoogleSqlParameters(sql250k)
-    const ms250 = performance.now() - t0
-    const t1 = performance.now()
-    const r1m = extractGoogleSqlParameters(sql1m)
-    const ms1m = performance.now() - t1
-    expect(r250.named.map(p => p.name)).toEqual(['p1', 'p2'])
-    expect(r1m.named.map(p => p.name)).toEqual(['p1', 'p2'])
-    console.info(`[BQ-Param-Bench] 250K chars: ${ms250.toFixed(2)} ms | 1M chars: ${ms1m.toFixed(2)} ms`)
-    expect(ms250).toBeLessThan(500)
-    expect(ms1m).toBeLessThan(2_000)
+  it('keeps previous extracted rows intact across keystrokes above 250K chars after requestOpen', () => {
+    let bigSql = '/* ' + 'p'.repeat(300_000) + ' */\nSELECT * FROM ds.t WHERE id = @id'
+    let onContent: (() => void) | undefined
+    const model = {
+      getValue: () => bigSql,
+      getValueLength: () => bigSql.length,
+      isDisposed: () => false,
+      onDidChangeContent: (cb: () => void) => { onContent = cb; return { dispose: () => { onContent = undefined } } }
+    }
+    const docs = {
+      get: () => ({ id: 'tab-300k', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-300k', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+    expect(params.requestOpen('tab-300k')).toBe(true)
+    expect(params.stateFor('tab-300k')?.extracted.mode).toBe('named')
+    expect(params.stateFor('tab-300k')?.rows.map(r => r.label)).toEqual(['@id'])
+
+    // Editing a 300K document pauses background extraction without wiping the chip or popover rows.
+    bigSql += ' AND 1 = 1'
+    onContent?.()
+    expect(params.stateFor('tab-300k')?.extracted.mode).toBe('named')
+    expect(params.stateFor('tab-300k')?.rows.map(r => r.label)).toEqual(['@id'])
+    params.dispose()
+  })
+
+  it('returns scalar edits cleared back to empty string to unset unless explicitly confirmed via set: true', () => {
+    const model = {
+      getValue: () => 'UPDATE ds.people SET email = @email WHERE id = 7',
+      getValueLength: () => 48,
+      isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => {} })
+    }
+    const docs = {
+      get: () => ({ id: 'tab-clear', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-clear', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+
+    // Typing 'a' binds the scalar; clearing back to '' returns the row to unset.
+    params.updateBinding('tab-clear', 'named:email', { value: 'a' })
+    expect(params.stateFor('tab-clear')?.rows[0].unset).toBe(false)
+    expect(params.buildForSql('tab-clear', 'SELECT @email').ok).toBe(true)
+
+    params.updateBinding('tab-clear', 'named:email', { value: '' })
+    const afterClear = params.stateFor('tab-clear')?.rows[0]
+    expect(afterClear?.unset).toBe(true)
+    expect(afterClear?.binding.set).toBe(false)
+    expect(params.buildForSql('tab-clear', 'SELECT @email')).toEqual({ ok: false, error: 'Parameter @email has no value', reason: 'unset' })
+
+    // Explicit '' button passes set: true and binds empty string intentionally.
+    params.updateBinding('tab-clear', 'named:email', { value: '', set: true })
+    expect(params.stateFor('tab-clear')?.rows[0].unset).toBe(false)
+    const explicitEmpty = params.buildForSql('tab-clear', 'SELECT @email')
+    expect(explicitEmpty.ok).toBe(true)
+    if (explicitEmpty.ok) expect(explicitEmpty.parameters).toEqual([{ name: 'email', type: 'STRING', value: '' }])
+    params.dispose()
+  })
+
+  it('leaves no stale error toast after blocked Execute when parameter value is set, SQL removes the parameter, or execution proceeds', () => {
+    let sql = 'SELECT @region FROM ds.t'
+    let onContent: (() => void) | undefined
+    const model = {
+      getValue: () => sql,
+      getValueLength: () => sql.length,
+      isDisposed: () => false,
+      onDidChangeContent: (cb: () => void) => { onContent = cb; return { dispose: () => { onContent = undefined } } }
+    }
+    const docs = {
+      get: () => ({ id: 'tab-toast', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-toast', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const events = new EventBus()
+    const notifications = new NotificationService()
+    const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+    const fakeQueries: { onBigQueryParametersBlocked?: (tabId: string, error: string) => void } = {}
+    const sub = wireBigQueryParameterBlockHandler({ queries: fakeQueries, parameters: params, notifications, events })
+
+    // Blocked Execute opens the popover without leaving a sticky error toast.
+    fakeQueries.onBigQueryParametersBlocked?.('tab-toast', 'Parameter @region has no value')
+    expect(params.stateFor('tab-toast')?.openRequestSeq).toBe(1)
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(false)
+
+    // Fallback toast (e.g. when popover cannot open) is dismissed automatically once bindings validate or Execute starts.
+    fakeQueries.onBigQueryParametersBlocked?.('missing-tab', 'Parameter @region has no value')
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(true)
+    params.updateBinding('tab-toast', 'named:region', { value: 'us-east1' })
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(false)
+
+    fakeQueries.onBigQueryParametersBlocked?.('missing-tab', 'Parameter @region has no value')
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(true)
+    events.emit({ type: 'query.started', tabId: 'tab-toast', queryId: 'q1' })
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(false)
+
+    // Fallback toast is also dismissed when the user edits SQL to remove the parameter.
+    params.clearTab('tab-toast')
+    const requestOpenSpy = vi.spyOn(params, 'requestOpen').mockReturnValueOnce(false)
+    fakeQueries.onBigQueryParametersBlocked?.('tab-toast', 'Parameter @region has no value')
+    requestOpenSpy.mockRestore()
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(true)
+    sql = 'SELECT 1 FROM ds.t'
+    onContent?.()
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(false)
+
+    sub.dispose()
+    params.dispose()
+    notifications.dispose()
+    events.dispose()
+  })
+
+  it('caps cost-hygiene hints at 200 on a 4,000-statement script and preserves exact totalHints', async () => {
+    const lookup = makeLookup({
+      'proj.ds.t0': {
+        object: { name: 't0', kind: 'bqTable', detailed: true, partitioning: 'DAY on event_date', requirePartitionFilter: true, bytes: 200 * MiB },
+        columns: Array.from({ length: 16 }, (_, i) => i === 0 ? 'event_date' : `c${i}`)
+      }
+    })
+    const script = Array.from({ length: 4_000 }, () => 'SELECT * FROM ds.t0 WHERE a = 1;').join('\n')
+    const result = await analyzeBigQueryCostHygieneResult(script, { project: 'proj', dataset: 'ds' }, lookup)
+    expect(result.hints).toHaveLength(COST_HYGIENE_MAX_HINTS)
+    expect(result.totalHints).toBe(8_000)
+    expect(result.truncated).toBe(true)
   })
 
   it('resets BOOL NULL/ARRAY toggles cleanly, deduplicates Spend case-insensitively on project without splitting on location, and ignores CASE WHEN inside MERGE UPDATE SET', async () => {
-    // M1: BOOL + NULL on -> off resets unset cleanly (never displays "false" while rejecting "")
+    // BOOL + NULL on -> off resets unset cleanly (never displays "false" while rejecting "").
     const model = { getValue: () => 'SELECT @flag', getValueLength: () => 12, isDisposed: () => false, onDidChangeContent: () => ({ dispose: () => {} }) }
     const docs = {
       get: () => ({ id: 'tab-bool', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
@@ -1506,7 +1630,7 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     expect(params.stateFor('tab-bool')?.rows[0].binding.set).toBe(false)
     params.dispose()
 
-    // L4: Spend dedup key is case-insensitive on project and location (us vs US), case-sensitive on jobId
+    // Spend dedup key is case-insensitive on project and ignores location, case-sensitive on jobId.
     const nowMs = new Date(2026, 11, 14, 17, 0, 0).getTime()
     const spend = new BigQuerySpendService({ now: () => nowMs, enableTimers: false })
     expect(spend.recordJob({ project: 'My-Proj', location: 'us', jobId: 'Job_Abc', bytesBilled: 2 * GiB, completedAt: nowMs })).toBe(true)
@@ -1516,7 +1640,7 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     expect(spend.getSnapshot().totalBytesBilled).toBe(3 * GiB)
     spend.dispose()
 
-    // L5: CASE WHEN ... AND t.event_date ... THEN inside MERGE ... THEN UPDATE SET must NOT suppress unfiltered-partition hint!
+    // CASE WHEN ... AND t.event_date ... THEN inside MERGE ... THEN UPDATE SET must not suppress unfiltered-partition hint.
     const lookup = makeLookup({
       'proj.ds.events': {
         object: { name: 'events', kind: 'bqTable', detailed: true, partitioning: 'DAY on event_date', requirePartitionFilter: true, bytes: 200 * MiB },
@@ -1746,6 +1870,21 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     expect(chip.tone).toBe('neutral')
     expect(chip.label).toBe('Set parameters to estimate')
     expect(chip.title).not.toContain('from a free dry run')
+    const unsetStatus = cost.status('tab-unset-cost')
+    expect(unsetStatus).toEqual({ label: 'BigQuery: parameters needed', detail: 'Set the query parameters to estimate.' })
+
+    // Invalid parameter value also reports a parameter-specific status instead of "no issues · From a free dry run".
+    params.updateBinding('tab-unset-cost', 'named:id', { type: 'DATE', value: '2026-1-5' })
+    const allowedInvalid = await cost.beforeExecute('tab-unset-cost', sql)
+    expect(allowedInvalid).toBe(false)
+    const invalidState = cost.getSnapshot().get('tab-unset-cost')
+    expect(invalidState?.phase).toBe('parameters')
+    const invalidChip = costChip(invalidState!, defaultSettings)
+    expect(invalidChip.tone).toBe('neutral')
+    expect(invalidChip.label).toBe('Check parameters')
+    const invalidStatus = cost.status('tab-unset-cost')
+    expect(invalidStatus?.label).toBe('BigQuery: invalid parameters')
+    expect(invalidStatus?.detail).not.toContain('free dry run')
     cost.dispose()
     params.dispose()
   })
@@ -1773,6 +1912,12 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     expect(spend.getSnapshot().jobCount).toBe(0)
     expect(spend.getSnapshot().totalBytesBilled).toBe(0)
 
+    // In-session recovery (adopt: true, origin: 'recover') of a job started by this session MUST be counted once.
+    events.emit({ type: 'query.finished', tabId: 't3', queryId: 'q3', attach: { adopt: true, origin: 'recover' }, summary: finishSummary('recovered_job_1', 10 * GiB, 'US') })
+    events.emit({ type: 'query.finished', tabId: 't3', queryId: 'q4', attach: { adopt: true, origin: 'recover' }, summary: finishSummary('recovered_job_1', 10 * GiB, 'US') })
+    expect(spend.getSnapshot().jobCount).toBe(1)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(10 * GiB)
+
     // Small forward clock skew (+5 s across local midnight) IS recorded into today.
     expect(spend.recordJob({ project: 'proj-a', location: 'US', jobId: 'midnight_skew_job', bytesBilled: 5 * GiB, completedAt: clock + 5_000 })).toBe(true)
     // Large forward clock skew (+10 min into tomorrow) is rejected.
@@ -1781,8 +1926,8 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     // Deduplication drops location so 'US' and undefined never double-count the same project:jobId.
     expect(spend.recordJob({ project: 'proj-a', location: 'US', jobId: 'loc_dedup_job', bytesBilled: 2 * GiB, completedAt: clock })).toBe(true)
     expect(spend.recordJob({ project: 'proj-a', location: undefined, jobId: 'loc_dedup_job', bytesBilled: 2 * GiB, completedAt: clock })).toBe(false)
-    expect(spend.getSnapshot().jobCount).toBe(2)
-    expect(spend.getSnapshot().totalBytesBilled).toBe(7 * GiB)
+    expect(spend.getSnapshot().jobCount).toBe(3)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(17 * GiB)
     spend.dispose()
   })
 

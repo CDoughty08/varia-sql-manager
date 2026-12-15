@@ -288,6 +288,18 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   private readonly attachTried = new Map<string, Map<string, number>>()
   // A Job History request belongs to one tab and attach key. Held jobs and retries never carry it.
   private readonly requestedAttach = new Map<string, string>()
+  /** Bounded window-lifetime set of BigQuery jobs (`lower(project):jobId`) started by this renderer, so in-session recoveries count once while Hot Exit restores do not. */
+  private readonly startedBigQueryJobs = new Set<string>()
+  private rememberStartedBigQueryJob(project: string, jobId: string): void {
+    if (!project || !jobId) return
+    const key = `${project.toLowerCase()}:${jobId}`
+    if (this.startedBigQueryJobs.has(key)) return
+    this.startedBigQueryJobs.add(key)
+    if (this.startedBigQueryJobs.size > 10_000) {
+      const oldest = this.startedBigQueryJobs.values().next().value
+      if (oldest !== undefined) this.startedBigQueryJobs.delete(oldest)
+    }
+  }
   private readonly reattachWaiting = new Set<string>()
   /** Each tab's job key as last seen, so its records go when it closes (the document is gone by then). */
   private readonly jobKeys = new Map<string, string>()
@@ -549,7 +561,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       tried.set(this.attachKey(job, connection), job.createdAt)
       this.attachTried.set(tabId, tried)
       this.executionVersions.set(tabId, (this.executionVersions.get(tabId) ?? 0) + 1)
-      const run = this.run(tabId, undefined, job, requested === this.attachKey(job, connection) ? 'jobHistory' : 'restore')
+      const attachOrigin: 'jobHistory' | 'recover' | 'restore' = requested === this.attachKey(job, connection)
+        ? 'jobHistory'
+        : this.startedBigQueryJobs.has(`${job.project.toLowerCase()}:${job.jobId}`)
+          ? 'recover'
+          : 'restore'
+      const run = this.run(tabId, undefined, job, attachOrigin)
       this.runs.set(tabId, run)
       void run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })
     }
@@ -1504,7 +1521,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   }
   /** Runs the tab's text, or re-attaches it to one of its BigQuery jobs (`attach`, query.attach): the same lifecycle, events
    *  and results, without the text, its cost gate or plans. */
-  private async run(tabId: string, preview?: BigQueryPreviewTarget, attach?: TabJob, origin?: 'restore' | 'jobHistory', rerunOf?: string, override?: StatementExecuteOverride): Promise<void> {
+  private async run(tabId: string, preview?: BigQueryPreviewTarget, attach?: TabJob, origin?: 'restore' | 'recover' | 'jobHistory', rerunOf?: string, override?: StatementExecuteOverride): Promise<void> {
     const document = this.documents.get(tabId)
     if (!document || document.multiMode || !document.connectionId) return
     const connection = this.getConnection(document.connectionId)
@@ -1629,6 +1646,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         if (state?.running?.queryId === queryId && this.documents.get(tabId)?.connectionId === connection.id && this.connected(tabId))
           this.update(tabId, { ...state, session: { connectionId: connection.id, spid, login } })
       }, { discard: options.discardResults === true, ...cellCaps ? { cellCaps } : {}, ...bigQuery ? { onJob: (job: Extract<QueryEvent, { type: 'query.job' }>) => {
+        if (!attach) this.rememberStartedBigQueryJob(job.project, job.jobId)
         const state = this.getSnapshot()[tabId]
         if (state?.running?.queryId === queryId && !state.running.jobId) this.update(tabId, { ...state, running: { ...state.running, jobId: job.jobId, jobProject: job.project } })
         reported.set(job.jobId, { jobId: job.jobId, project: job.project, ...job.location ? { location: job.location } : {}, state: job.state, transaction: job.transaction, createdAt: reported.get(job.jobId)?.createdAt ?? this.now() }) } } : {} })
@@ -2089,7 +2107,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (strict && prepared.stopping.some(tab => this.getSnapshot()[tab.id]?.running?.queryId === tab.queryId))
       throw new Error('A cancelled query has not reported completion. Its outcome may be unknown; no tabs were closed. Review its state before trying again.')
   }
-  dispose(): void { this.disposed = true; this.requestedAttach.clear(); for (const timer of this.txnWarningTimers.values()) clearTimeout(timer); this.txnWarningTimers.clear(); this.txnWarnedOpenedAt.clear(); for (const gated of this.gated.values()) gated.stop.abort(); this.gated.clear(); this.subscription.dispose(); this.statistics.dispose(); this.sources.clear(); this.executionVersions.clear(); this.clearListeners(); this.publish({}) }
+  dispose(): void { this.disposed = true; this.requestedAttach.clear(); this.startedBigQueryJobs.clear(); for (const timer of this.txnWarningTimers.values()) clearTimeout(timer); this.txnWarningTimers.clear(); this.txnWarnedOpenedAt.clear(); for (const gated of this.gated.values()) gated.stop.abort(); this.gated.clear(); this.subscription.dispose(); this.statistics.dispose(); this.sources.clear(); this.executionVersions.clear(); this.clearListeners(); this.publish({}) }
 }
 
 /** Captures non-default per-cell storage caps for a run so truncation labels reflect the run's actual limits. */

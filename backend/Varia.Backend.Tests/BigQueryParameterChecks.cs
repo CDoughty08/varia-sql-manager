@@ -129,12 +129,12 @@ internal static class BigQueryParameterChecks
         ExpectInvalid(check, () => BigQueryParameters.Build([new("arr", "INT64", IsArray: true, ArrayValues: Enumerable.Range(0, BigQueryParameterLimits.MaxArrayItems + 1).Select(_ => "1").ToList())]),
             "more than MaxArrayItems array elements rejected");
 
-        // Nit 1: Non-ASCII digits (e.g., Arabic-Indic) MUST be rejected by Decimal/Date/Timestamp patterns.
+        // Non-ASCII digits (e.g., Arabic-Indic) MUST be rejected by Decimal/Date/Timestamp patterns.
         ExpectInvalid(check, () => BigQueryParameters.Build([new("n", "NUMERIC", Value: "١٢٣.٤٥")]), "non-ASCII digits rejected for NUMERIC");
         ExpectInvalid(check, () => BigQueryParameters.Build([new("d", "DATE", Value: "٢٠٢٦-٠١-٠١")]), "non-ASCII digits rejected for DATE");
         ExpectInvalid(check, () => BigQueryParameters.Build([new("t", "TIMESTAMP", Value: "٢٠٢٦-٠١-٠١T00:00:00Z")]), "non-ASCII digits rejected for TIMESTAMP");
 
-        // Should Fix 2: BigQueryParameters.FromJobQuery round-trips NAMED, POSITIONAL, ARRAY, NULL, and rejects STRUCT / over-limit.
+        // BigQueryParameters.FromJobQuery round-trips NAMED, POSITIONAL, ARRAY, NULL, and rejects STRUCT / over-limit.
         var fromNamed = BigQueryParameters.FromJobQuery(new JobConfigurationQuery
         {
             ParameterMode = "NAMED",
@@ -223,6 +223,10 @@ internal static class BigQueryParameterChecks
         var key = BigQueryCredentialChecks.Key(rsa.ExportPkcs8PrivateKeyPem());
         var seenBodies = new List<JsonNode>();
         var insertedQueryByJobId = new System.Collections.Concurrent.ConcurrentDictionary<string, JsonObject>(StringComparer.Ordinal);
+        var scenarioByJobId = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        var scenarioGetJobPolls = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var nextInsertScenario = (string?)null;
+        var lastInsertedJobId = (string?)null;
         var fake = BigQueryFake.Google();
         fake.On("GET", Base + "/datasets/varia_fixture", new BigQueryFake.Reply(200, "{\"datasetReference\":{\"projectId\":\"varia-alpha\",\"datasetId\":\"varia_fixture\"}}"));
         fake.On("POST", Base + "/jobs", request =>
@@ -231,11 +235,17 @@ internal static class BigQueryParameterChecks
             seenBodies.Add(parsed);
             var isDryRun = parsed["configuration"]?["dryRun"]?.GetValue<bool>() == true;
             var jobId = parsed["jobReference"]?["jobId"]?.GetValue<string>() ?? "dry_job_1";
-            if (!isDryRun && parsed["configuration"]?["query"] is JsonObject qObj)
+            if (!isDryRun)
             {
-                var cloned = JsonNode.Parse(qObj.ToJsonString())!.AsObject();
-                cloned["destinationTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_anon_fake", ["tableId"] = "res_1" };
-                insertedQueryByJobId[jobId] = cloned;
+                Volatile.Write(ref lastInsertedJobId, jobId);
+                if (Interlocked.Exchange(ref nextInsertScenario, null) is { } tag)
+                    scenarioByJobId[jobId] = tag;
+                if (parsed["configuration"]?["query"] is JsonObject qObj)
+                {
+                    var cloned = JsonNode.Parse(qObj.ToJsonString())!.AsObject();
+                    cloned["destinationTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_anon_fake", ["tableId"] = "res_1" };
+                    insertedQueryByJobId[jobId] = cloned;
+                }
             }
             var reply = new JsonObject
             {
@@ -269,12 +279,45 @@ internal static class BigQueryParameterChecks
         var cancelSeenForAdoptedExternal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelSeenForCloseNonReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var closeNonReportPolls = 0;
+        var scenarioHoldEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scenarioHoldRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Fault = request =>
+        {
+            if (request.Method == "GET" && request.Url.Contains("/queries/", StringComparison.Ordinal))
+            {
+                var qJobId = request.Url[(request.Url.LastIndexOf('/') + 1)..];
+                if (scenarioByJobId.TryGetValue(qJobId, out var sc) && (sc == "exec_fresh_fault" || sc == "remote_poll_fault"))
+                    return new HttpRequestException("simulated transport failure during query poll");
+            }
+            return null;
+        };
         fake.Hold = async (request, token) =>
         {
             if (holdAttachJobId is not null && request.Url.Contains("/queries/" + holdAttachJobId, StringComparison.Ordinal))
             {
                 heldQueryEntered.TrySetResult();
                 await heldQueryRelease.Task.WaitAsync(token);
+                return;
+            }
+            if (request.Method == "GET" && request.Url.Contains("/queries/", StringComparison.Ordinal))
+            {
+                var qJobId = request.Url[(request.Url.LastIndexOf('/') + 1)..];
+                if (scenarioByJobId.TryGetValue(qJobId, out var sc) && sc == "exec_fresh_detach")
+                {
+                    scenarioHoldEntered.TrySetResult();
+                    await scenarioHoldRelease.Task.WaitAsync(token);
+                }
+            }
+            else if (request.Method == "GET" && request.Url.Contains("/jobs/", StringComparison.Ordinal))
+            {
+                var gJobId = request.Url[(request.Url.LastIndexOf('/') + 1)..];
+                if (scenarioByJobId.TryGetValue(gJobId, out var sc)
+                    && (sc == "exec_complete_cancel" || sc == "remote_complete_cancel")
+                    && scenarioGetJobPolls.AddOrUpdate(gJobId, 1, (_, c) => c + 1) == 1)
+                {
+                    scenarioHoldEntered.TrySetResult();
+                    await scenarioHoldRelease.Task.WaitAsync(token);
+                }
             }
         };
         fake.On("GET", Base + "/queries/[^/]+", request =>
@@ -382,6 +425,34 @@ internal static class BigQueryParameterChecks
                 if (Interlocked.Increment(ref closeNonReportPolls) == 1) state = "RUNNING";
                 bytesBilled = 62914560L;
             }
+            else if (scenarioByJobId.TryGetValue(jobId, out var scenario))
+            {
+                if (scenario == "exec_complete_cancel")
+                {
+                    state = "DONE";
+                    bytesBilled = 83886080L;
+                }
+                else if (scenario == "exec_fresh_fault")
+                {
+                    if (scenarioGetJobPolls.AddOrUpdate(jobId, 1, (_, c) => c + 1) == 1) state = "RUNNING";
+                    bytesBilled = 94371840L;
+                }
+                else if (scenario == "exec_fresh_detach")
+                {
+                    if (scenarioGetJobPolls.AddOrUpdate(jobId, 1, (_, c) => c + 1) == 1) state = "RUNNING";
+                    bytesBilled = 104857600L;
+                }
+                else if (scenario == "remote_complete_cancel")
+                {
+                    state = "DONE";
+                    bytesBilled = 115343360L;
+                }
+                else if (scenario == "remote_poll_fault")
+                {
+                    if (scenarioGetJobPolls.AddOrUpdate(jobId, 1, (_, c) => c + 1) == 1) state = "RUNNING";
+                    bytesBilled = 125829120L;
+                }
+            }
             JsonObject queryConfig;
             if (jobId == "attached_console_job_1")
             {
@@ -485,8 +556,20 @@ internal static class BigQueryParameterChecks
         var published = new System.Collections.Concurrent.ConcurrentQueue<object>();
         var settledSignals = new System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource<BigQueryJobSettledEvent>>(StringComparer.Ordinal);
         var settledCounts = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var cancelDoneSignals = new System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource>(StringComparer.Ordinal);
+        var watcherStartedSignals = new System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource>(StringComparer.Ordinal);
+        var watcherExitedSignals = new System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource>(StringComparer.Ordinal);
         Task<BigQueryJobSettledEvent> WaitSettledAsync(string targetJobId) =>
             settledSignals.GetOrAdd(targetJobId, _ => new TaskCompletionSource<BigQueryJobSettledEvent>(TaskCreationOptions.RunContinuationsAsynchronously))
+                .Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Task WaitCancelDoneAsync(string targetJobId) =>
+            cancelDoneSignals.GetOrAdd(targetJobId, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                .Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Task WaitWatcherStartedAsync(string targetJobId) =>
+            watcherStartedSignals.GetOrAdd(targetJobId, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                .Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Task WaitWatcherExitedAsync(string targetJobId) =>
+            watcherExitedSignals.GetOrAdd(targetJobId, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
                 .Task.WaitAsync(TimeSpan.FromSeconds(5));
         var env = new BigQueryEnvironment(null, fake.Factory, new SubjectTokens([]));
         using var service = new SqlService(store: CheckStores.Unprobed(), publish: ev =>
@@ -500,6 +583,12 @@ internal static class BigQueryParameterChecks
             }
             return true;
         }, bigQuery: env);
+        service.BigQuery.CancelJobCompleted = id =>
+            cancelDoneSignals.GetOrAdd(id, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+        service.BigQuery.DetachedWatcherStarted = id =>
+            watcherStartedSignals.GetOrAdd(id, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+        service.BigQuery.DetachedWatcherExited = id =>
+            watcherExitedSignals.GetOrAdd(id, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
         service.BigQuery.RetryDelay = TimeSpan.FromMilliseconds(1);
         service.BigQuery.DonePoll = TimeSpan.FromMilliseconds(10);
         service.BigQuery.HeldPoll = TimeSpan.FromMilliseconds(10);
@@ -588,7 +677,7 @@ internal static class BigQueryParameterChecks
         });
         check(sqlCode == "UNSUPPORTED_PROVIDER", $"SQL Server ExecuteAsync rejects BigQuery Parameters with UNSUPPORTED_PROVIDER (got '{sqlCode}')");
 
-        // 5. L2: RemoteDryRunAsync rejects `remote` + `parameters` together, and windowed `rerun` dryRun & execute forward window.Args.Parameters.
+        // 5. RemoteDryRunAsync rejects `remote` + `parameters` together, and windowed `rerun` dryRun & execute forward normalized window.Args.Parameters.
         var (badRemoteCode, _, _) = await Dispatch("bigquery.dryRun", new JsonObject
         {
             ["connectionId"] = connId,
@@ -645,7 +734,53 @@ internal static class BigQueryParameterChecks
                 $"windowed rerun execute forwards window.Args.Parameters ({rerunExecCode}: {rerunExecMsg})");
         }
 
-        // 6. Should Fix 2: Rerun of a re-attached parameterized windowed result recovers parameters from jobs.get!
+        // 5b. Windowed Re-run (and its dry run) normalizes raw renderer scalar DTOs (INT64 with spaces, BOOL uppercase, BYTES with newline) identically to initial jobs.insert.
+        var (normWinCode, normWinObj, normWinMsg) = await Dispatch("query.execute", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = Guid.NewGuid().ToString("D"),
+            ["sql"] = "SELECT @n, @flag, @bin",
+            ["maxRows"] = 0,
+            ["timeoutSeconds"] = 30,
+            ["noSession"] = true,
+            ["residence"] = "windowed",
+            ["parameters"] = new JsonArray
+            {
+                new JsonObject { ["name"] = "n", ["type"] = "INT64", ["value"] = " 42 " },
+                new JsonObject { ["name"] = "flag", ["type"] = "BOOL", ["value"] = " TRUE" },
+                new JsonObject { ["name"] = "bin", ["type"] = "BYTES", ["value"] = "SGVs\nbG8=" }
+            }
+        });
+        var firstInsertParamsJson = seenBodies[^1]["configuration"]?["query"]?["queryParameters"]?.ToJsonString();
+        var normWinResultId = (normWinObj as QueryResult)?.ResultSets.FirstOrDefault()?.ResultId ?? 0;
+        check(normWinCode == "ok" && normWinResultId > 0
+            && seenBodies[^1]["configuration"]?["query"]?["queryParameters"]?[0]?["parameterValue"]?["value"]?.GetValue<string>() == "42"
+            && seenBodies[^1]["configuration"]?["query"]?["queryParameters"]?[1]?["parameterValue"]?["value"]?.GetValue<string>() == "true"
+            && seenBodies[^1]["configuration"]?["query"]?["queryParameters"]?[2]?["parameterValue"]?["value"]?.GetValue<string>() == "SGVsbG8=",
+            $"initial windowed execute normalizes INT64, BOOL, and multiline BYTES ({normWinCode}: {normWinMsg})");
+        if (normWinResultId > 0)
+        {
+            var (normDryCode, _, normDryMsg) = await Dispatch("bigquery.dryRun", new JsonObject
+            {
+                ["connectionId"] = connId,
+                ["remote"] = new JsonObject { ["resultId"] = normWinResultId, ["kind"] = "rerun" }
+            });
+            var rerunDryParamsJson = seenBodies[^1]["configuration"]?["query"]?["queryParameters"]?.ToJsonString();
+            var (normRerunCode, _, normRerunMsg) = await Dispatch("results.remoteQuery", new JsonObject
+            {
+                ["resultId"] = normWinResultId,
+                ["kind"] = "rerun",
+                ["queryId"] = Guid.NewGuid().ToString("D")
+            });
+            var rerunExecParamsJson = seenBodies[^1]["configuration"]?["query"]?["queryParameters"]?.ToJsonString();
+            check(normDryCode == "ok" && normRerunCode == "ok"
+                && rerunDryParamsJson == firstInsertParamsJson
+                && rerunExecParamsJson == firstInsertParamsJson,
+                $"rerun dryRun and execute send identical normalized queryParameters to initial jobs.insert (dry={normDryCode}: {normDryMsg}, exec={normRerunCode}: {normRerunMsg})");
+        }
+
+        // 6. Rerun of a re-attached parameterized windowed result recovers parameters from jobs.get.
         var (attachCode, attachObj, attachMsg) = await Dispatch("query.attach", new JsonObject
         {
             ["connectionId"] = connId,
@@ -743,30 +878,25 @@ internal static class BigQueryParameterChecks
         heldQueryRelease.TrySetResult();
         await stopOpenTask;
         await cancelSeenForOpenResults.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitCancelDoneAsync("open_results_stop_job");
         holdAttachJobId = null;
         check(service.BigQuery.DetachedWatcherCount == 0 && settledCounts.GetValueOrDefault("open_results_stop_job") == 0,
             $"Open Results attach early Stop never emits jobSettled (watchers={service.BigQuery.DetachedWatcherCount}, count={settledCounts.GetValueOrDefault("open_results_stop_job")})");
 
         // 10. Slow-to-cancel job stays RUNNING past CancelSettleLimit, hands off to WatchDetachedJob, then turns DONE and emits jobSettled with final bytesBilled.
         service.BigQuery.CancelJob(bqConn, "varia-alpha", "slow_cancel_job_1", "US");
-        var handoffDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < handoffDeadline && service.BigQuery.DetachedWatcherCount == 0)
-            await Task.Delay(5);
+        await WaitWatcherStartedAsync("slow_cancel_job_1");
         var handedOff = service.BigQuery.DetachedWatcherCount > 0;
         slowCancelAllowDone.TrySetResult();
         var slowSettled = await WaitSettledAsync("slow_cancel_job_1");
-        var drainDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < drainDeadline && service.BigQuery.DetachedWatcherCount > 0)
-            await Task.Delay(5);
+        await WaitWatcherExitedAsync("slow_cancel_job_1");
         check(handedOff && slowSettled.Job.BytesBilled == 73400320L && settledCounts.GetValueOrDefault("slow_cancel_job_1") == 1 && service.BigQuery.DetachedWatcherCount == 0,
             $"slow-to-cancel job hands off to WatchDetachedJob after settle limit and emits exact bytesBilled once DONE (handedOff={handedOff}, bytes={slowSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault("slow_cancel_job_1")})");
 
         // 11. Positive WatchDetachedJob check (Fresh detach): emits exactly one jobSettled with final bytesBilled once DONE.
         service.BigQuery.WatchDetachedJob(bqConn, "varia-alpha", "fresh_detached_job_1", "US");
         var freshSettled = await WaitSettledAsync("fresh_detached_job_1");
-        drainDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < drainDeadline && service.BigQuery.DetachedWatcherCount > 0)
-            await Task.Delay(5);
+        await WaitWatcherExitedAsync("fresh_detached_job_1");
         check(freshSettled.Job.BytesBilled == 31457280L && settledCounts.GetValueOrDefault("fresh_detached_job_1") == 1 && service.BigQuery.DetachedWatcherCount == 0,
             $"WatchDetachedJob emits exact bytesBilled once DONE and clears watcher (bytes={freshSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault("fresh_detached_job_1")})");
 
@@ -802,9 +932,7 @@ internal static class BigQueryParameterChecks
         service.BigQuery.WatchDetachedJob(bqConn2, "varia-alpha", "disconnect_watch_job", "US");
         await disconnectWatcherPolled.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await Dispatch("connections.disconnect", new JsonObject { ["connectionId"] = connId2 });
-        drainDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < drainDeadline && service.BigQuery.DetachedWatcherCount > 0)
-            await Task.Delay(5);
+        await WaitWatcherExitedAsync("disconnect_watch_job");
         check(conn2Code == "ok" && service.BigQuery.DetachedWatcherCount == 0,
             $"WatchDetachedJob exits cleanly when connection disconnects (watchers={service.BigQuery.DetachedWatcherCount})");
 
@@ -830,6 +958,7 @@ internal static class BigQueryParameterChecks
         heldQueryRelease.TrySetResult();
         await adoptedCancelTask;
         await cancelSeenForAdoptedExternal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitCancelDoneAsync("adopted_external_cancel_job");
         holdAttachJobId = null;
         check(service.BigQuery.DetachedWatcherCount == 0 && settledCounts.GetValueOrDefault("adopted_external_cancel_job") == 0,
             $"cancelling an adopting attach of an external/restored job never emits jobSettled (watchers={service.BigQuery.DetachedWatcherCount}, count={settledCounts.GetValueOrDefault("adopted_external_cancel_job")})");
@@ -871,6 +1000,7 @@ internal static class BigQueryParameterChecks
         closeSession.Tail = new BigQueryTail("close_non_report_tail_job", "US", cancelled: false, created: true, reportSettled: false);
         await service.BigQuery.CloseAsync(closeSessionId, transaction: null, abortOnRefusedCommit: false, token: CancellationToken.None, cancelJob: true);
         await cancelSeenForCloseNonReport.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitCancelDoneAsync("close_non_report_tail_job");
         check(service.BigQuery.DetachedWatcherCount == 0 && settledCounts.GetValueOrDefault("close_non_report_tail_job") == 0,
             $"CloseAsync(cancelJob: true) on a non-reporting tail cancels without emitting jobSettled or spawning WatchDetachedJob (watchers={service.BigQuery.DetachedWatcherCount}, count={settledCounts.GetValueOrDefault("close_non_report_tail_job")})");
 
@@ -924,6 +1054,129 @@ internal static class BigQueryParameterChecks
                     && rr2Params?[1]?["parameterValue"]?["value"]?.GetValue<string>() == "2026-01-05 10:00:00 America/New_York",
                     $"second rerun dryRun and execute of re-attached Console job succeed without strict regex rejection (dry={rr2DryCode}: {rr2DryMsg}, exec={rr2Code}: {rr2Msg})");
             }
+        }
+
+        // 17. Fake-backed query.execute hand-offs to WatchDetachedJob:
+        // (a) final jobs.get blocks until cancel (complete without summary) -> exactly one jobSettled with fake's bytesBilled.
+        scenarioHoldEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        scenarioHoldRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        nextInsertScenario = "exec_complete_cancel";
+        var execCompleteQid = Guid.NewGuid().ToString("D");
+        var execCompleteTask = Dispatch("query.execute", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = execCompleteQid,
+            ["sql"] = "SELECT 1",
+            ["maxRows"] = 100,
+            ["timeoutSeconds"] = 30,
+            ["noSession"] = true
+        });
+        await scenarioHoldEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var execCompleteJobId = Volatile.Read(ref lastInsertedJobId)!;
+        await Dispatch("query.cancel", new JsonObject { ["queryId"] = execCompleteQid });
+        scenarioHoldRelease.TrySetResult();
+        var (ecCode, ecObj, _) = await execCompleteTask;
+        var ecSettled = await WaitSettledAsync(execCompleteJobId);
+        await WaitWatcherExitedAsync(execCompleteJobId);
+        check(ecCode == "ok" && (ecObj as QueryResult)?.Status == "cancelled"
+            && ecSettled.Job.BytesBilled == 83886080L
+            && settledCounts.GetValueOrDefault(execCompleteJobId) == 1
+            && service.BigQuery.DetachedWatcherCount == 0,
+            $"query.execute cancelled during final jobs.get hands off to WatchDetachedJob and emits exact bytesBilled once (bytes={ecSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault(execCompleteJobId)})");
+
+        // (b) noSession execute where poll throws transport error after insert and job later turns DONE -> WatchDetachedJob emits exact bytesBilled.
+        nextInsertScenario = "exec_fresh_fault";
+        var (efCode, efObj, _) = await Dispatch("query.execute", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = Guid.NewGuid().ToString("D"),
+            ["sql"] = "SELECT 2",
+            ["maxRows"] = 100,
+            ["timeoutSeconds"] = 30,
+            ["noSession"] = true
+        });
+        var execFaultJobId = Volatile.Read(ref lastInsertedJobId)!;
+        var efSettled = await WaitSettledAsync(execFaultJobId);
+        await WaitWatcherExitedAsync(execFaultJobId);
+        check(efCode == "ok" && (efObj as QueryResult)?.Status == "failed"
+            && efSettled.Job.BytesBilled == 94371840L
+            && settledCounts.GetValueOrDefault(execFaultJobId) == 1
+            && service.BigQuery.DetachedWatcherCount == 0,
+            $"noSession query.execute poll transport failure hands off to WatchDetachedJob and emits exact bytesBilled once (bytes={efSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault(execFaultJobId)})");
+
+        // (c) noSession execute detached while RUNNING -> WatchDetachedJob emits exact bytesBilled once DONE.
+        scenarioHoldEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        scenarioHoldRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        nextInsertScenario = "exec_fresh_detach";
+        var execDetachQid = Guid.NewGuid().ToString("D");
+        var execDetachTask = Dispatch("query.execute", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = execDetachQid,
+            ["sql"] = "SELECT 3",
+            ["maxRows"] = 100,
+            ["timeoutSeconds"] = 30,
+            ["noSession"] = true
+        });
+        await scenarioHoldEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var execDetachJobId = Volatile.Read(ref lastInsertedJobId)!;
+        await Dispatch("query.cancel", new JsonObject { ["queryId"] = execDetachQid, ["detach"] = true });
+        scenarioHoldRelease.TrySetResult();
+        var (edCode, edObj, _) = await execDetachTask;
+        var edSettled = await WaitSettledAsync(execDetachJobId);
+        await WaitWatcherExitedAsync(execDetachJobId);
+        check(edCode == "ok" && (edObj as QueryResult)?.Status == "detached"
+            && edSettled.Job.BytesBilled == 104857600L
+            && settledCounts.GetValueOrDefault(execDetachJobId) == 1
+            && service.BigQuery.DetachedWatcherCount == 0,
+            $"noSession query.execute detach while RUNNING hands off to WatchDetachedJob and emits exact bytesBilled once (bytes={edSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault(execDetachJobId)})");
+
+        // 18. Fake-backed results.remoteQuery hand-offs to WatchDetachedJob:
+        // (a) final jobs.get blocks until cancel (complete without summary) -> exactly one jobSettled with fake's bytesBilled.
+        if (winResultId > 0)
+        {
+            scenarioHoldEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            scenarioHoldRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            nextInsertScenario = "remote_complete_cancel";
+            var remCompleteQid = Guid.NewGuid().ToString("D");
+            var remCompleteTask = Dispatch("results.remoteQuery", new JsonObject
+            {
+                ["resultId"] = winResultId,
+                ["kind"] = "rerun",
+                ["queryId"] = remCompleteQid
+            });
+            await scenarioHoldEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var remCompleteJobId = Volatile.Read(ref lastInsertedJobId)!;
+            await Dispatch("query.cancel", new JsonObject { ["queryId"] = remCompleteQid });
+            scenarioHoldRelease.TrySetResult();
+            var (rcCode, rcObj, _) = await remCompleteTask;
+            var rcSettled = await WaitSettledAsync(remCompleteJobId);
+            await WaitWatcherExitedAsync(remCompleteJobId);
+            check(rcCode == "ok" && (rcObj as QueryResult)?.Status == "cancelled"
+                && rcSettled.Job.BytesBilled == 115343360L
+                && settledCounts.GetValueOrDefault(remCompleteJobId) == 1
+                && service.BigQuery.DetachedWatcherCount == 0,
+                $"results.remoteQuery cancelled during final jobs.get hands off to WatchDetachedJob and emits exact bytesBilled once (bytes={rcSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault(remCompleteJobId)})");
+
+            // (b) results.remoteQuery poll transport error after insert -> WatchDetachedJob emits exact bytesBilled once DONE.
+            nextInsertScenario = "remote_poll_fault";
+            var (rfCode, rfObj, _) = await Dispatch("results.remoteQuery", new JsonObject
+            {
+                ["resultId"] = winResultId,
+                ["kind"] = "rerun",
+                ["queryId"] = Guid.NewGuid().ToString("D")
+            });
+            var remFaultJobId = Volatile.Read(ref lastInsertedJobId)!;
+            var rfSettled = await WaitSettledAsync(remFaultJobId);
+            await WaitWatcherExitedAsync(remFaultJobId);
+            check(rfCode == "ok" && (rfObj as QueryResult)?.Status == "failed"
+                && rfSettled.Job.BytesBilled == 125829120L
+                && settledCounts.GetValueOrDefault(remFaultJobId) == 1
+                && service.BigQuery.DetachedWatcherCount == 0,
+                $"results.remoteQuery poll transport failure hands off to WatchDetachedJob and emits exact bytesBilled once (bytes={rfSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault(remFaultJobId)})");
         }
     }
 
@@ -1024,8 +1277,8 @@ internal static class BigQueryParameterChecks
             && namesLoaded.Facts?.Of(fullPlainIdx)?.RequirePartitionFilter == false,
             "IndexUnitCodec.DecodeNames preserves RequirePartitionFilter across round-trip");
 
-        // 4b. Must Fix 1: ALL THREE cold stub readers (InSlotStubNames.Parse, StubNamesStreamer, StubNamesScanFilter)
-        // must cleanly parse encoded BigQuery dataset units with Flag.FactExtraFlags set!
+        // 4b. All three cold stub readers (InSlotStubNames.Parse, StubNamesStreamer, StubNamesScanFilter)
+        // must cleanly parse encoded BigQuery dataset units with Flag.FactExtraFlags set.
         var rawNamesForCold = blocks.Raw(IndexSection.Names, 0);
         var inSlot = InSlotStubNames.Parse(rawNamesForCold, 0, rawNamesForCold.Length, summary);
         check(inSlot is not null

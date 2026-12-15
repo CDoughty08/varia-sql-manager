@@ -1,6 +1,7 @@
 import { useEffect, useState, type PointerEvent } from 'react'
 import { gibibytes, incompleteText, pricedBytes } from '../../shared/bigquery/dry-run'
 import type { CostHygieneHint } from '../../shared/googlesql/cost-hygiene'
+import type { TabCostHygieneState } from './bigquery/BigQueryCostHygieneService'
 import type { IconId } from '../../shared/icons'
 import type { SettingsValues } from '../../shared/settings/catalog'
 import type { StatusTone } from '../../shared/theme/tones'
@@ -41,13 +42,13 @@ export function costChip(state: EstimateState, settings: Pick<SettingsValues, 'q
   }
 }
 
-function hintBadgeTitle(hints: readonly CostHygieneHint[]): string {
-  return `${hints.length} free cost-hygiene ${hints.length === 1 ? 'hint' : 'hints'} (0 bytes billed). Click to inspect.`
+function hintBadgeTitle(totalHints: number): string {
+  return `${totalHints} free cost-hygiene ${totalHints === 1 ? 'hint' : 'hints'} (0 bytes billed). Click to inspect.`
 }
 
 const EMPTY_HYGIENE_STORE = {
   subscribe: () => () => {},
-  getSnapshot: () => new Map<string, readonly CostHygieneHint[]>()
+  getSnapshot: () => new Map<string, TabCostHygieneState>()
 }
 
 /** The estimate beside Execute on a BigQuery query tab: neutral, amber above the cost-prompt threshold, and after a run
@@ -65,9 +66,11 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
   }, [tabId])
 
   const state = tabId ? estimates.get(tabId) : undefined
-  const hints: readonly CostHygieneHint[] = tabId && values['textEditor.googleSql.costHygieneHints'] !== false
-    ? (hygieneMap.get(tabId) ?? [])
-    : []
+  const tabHygiene = tabId && values['textEditor.googleSql.costHygieneHints'] !== false
+    ? hygieneMap.get(tabId)
+    : undefined
+  const hints: readonly CostHygieneHint[] = tabHygiene?.hints ?? []
+  const totalHints = tabHygiene?.totalHints ?? hints.length
 
   if (!state && hints.length === 0) return null
 
@@ -84,7 +87,7 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
   if (hints.length === 0) return estimateNode
 
   const popoverTone: StateChipTone = hints.some(h => h.severity === 'info') ? 'warning' : 'info'
-  const triggerAria = `Cost hygiene: ${hints.length} ${hints.length === 1 ? 'hint' : 'hints'}`
+  const triggerAria = `Cost hygiene: ${totalHints} ${totalHints === 1 ? 'hint' : 'hints'}`
 
   return (
     <span className="bigquery-cost-group">
@@ -99,14 +102,14 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
         dismissOnModal
         autoFocusOnKeyboard
         triggerClassName="bigquery-hygiene-trigger"
-        triggerTitle={hintBadgeTitle(hints)}
+        triggerTitle={hintBadgeTitle(totalHints)}
         triggerAriaLabel={triggerAria}
-        triggerDataAttributes={{ 'data-hygiene-count': String(hints.length) }}
+        triggerDataAttributes={{ 'data-hygiene-count': String(totalHints) }}
         triggerOnPointerDown={keepFocus}
         triggerContent={
           <span className="bigquery-hygiene-badge" aria-hidden="true">
             <Icon name="info" />
-            <span>{hints.length}</span>
+            <span>{totalHints}</span>
           </span>
         }
         popoverClassName="bigquery-hygiene-popover"
@@ -114,9 +117,14 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
         popoverAriaLabel="BigQuery Cost Hygiene Hints"
       >
         <div className="bigquery-hygiene-head">
-          <strong>Cost Hygiene ({hints.length})</strong>
+          <strong>Cost Hygiene ({totalHints})</strong>
           <span>Free metadata check · 0 B billed</span>
         </div>
+        {totalHints > hints.length && (
+          <div className="bigquery-params-session-note">
+            Showing first {hints.length} of {totalHints} hints.
+          </div>
+        )}
         {chip && (
           <div className="bigquery-hygiene-estimate">
             <StatusPill tone={chip.tone} label={chip.label} size="small" />

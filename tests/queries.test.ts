@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { estimatedPlanCacheCharacters, estimatedPlanLimits } from '../src/shared/estimated-plans'
 import type { ApiResult, BigQuerySessionInfo, ConnectionInfo, QueryResult, VariaApi } from '../src/shared/contracts'
 import { bigQueryLostSessionMessage, cancelSettleMs, lostSessionMessage, newSessionMessage, QueryService, sessionRequests, stateBudgetMs, type QueryApi } from '../src/renderer/src/services/queries'
+import { BigQuerySpendService } from '../src/renderer/src/bigquery/BigQuerySpendService'
 import { CommandService } from '../src/renderer/src/core/commands'
 import type { WorkbenchEvent } from '../src/renderer/src/core/types'
 import type { ResultsService } from '../src/renderer/src/results/ResultsService'
@@ -1335,5 +1336,53 @@ describe('BigQuery session state (docs/bigquery.md, Session defaults)', () => {
     } as never)
     const multiEv = f.events.find(e => e.type === 'query.finished' && e.tabId === multiTab.id)
     expect(multiEv).toMatchObject({ type: 'query.finished', multiSummary })
+  })
+  it('tags in-session BACKEND_LOST recovery attaches as origin recover and counts them exactly once in BigQuerySpendService', async () => {
+    const nowMs = new Date(2026, 11, 14, 12, 0, 0).getTime()
+    const f = bigQuery()
+    const spend = new BigQuerySpendService({ events: f.bus, now: () => nowMs, enableTimers: false })
+
+    const billed = 15 * 1024 * 1024
+    let onJobCb: ((job: { type: 'query.job'; jobId: string; project: string; location?: string; state: 'running' | 'done'; transaction: 'none' | 'open' | 'unknown' }) => void) | undefined
+    const origBegin = f.results.begin.bind(f.results)
+    f.results.begin = vi.fn(((tabId: string, queryId: string, onSession: unknown, options: { onJob?: typeof onJobCb } | undefined) => {
+      onJobCb = options?.onJob
+      return origBegin(tabId, queryId, onSession as never, options as never)
+    }) as ResultsService['begin'])
+
+    f.queryApi.execute.mockImplementationOnce(async () => {
+      onJobCb?.({ type: 'query.job', jobId: 'job_rec_1', project: 'acme', location: 'US', state: 'running', transaction: 'none' })
+      f.connection.lost = true
+      return { ok: false as const, code: 'BACKEND_LOST' as const, error: 'The SQL backend restarted.' }
+    })
+    const attachMock = vi.fn<NonNullable<QueryApi['attach']>>(async () => ({
+      ok: true as const,
+      value: output({
+        job: { project: 'acme', jobId: 'job_rec_1', location: 'US', bytesBilled: billed, endedAt: nowMs, cacheHit: false }
+      })
+    }))
+    Object.assign(f.queryApi, { attach: attachMock })
+
+    // 1. Run fails mid-job with BACKEND_LOST after reporting the job id; spend is still 0.
+    await f.queries.execute(f.tab.id)
+    expect(spend.getSnapshot().jobCount).toBe(0)
+
+    // 2. Connection reconnects on a new generation -> reattach() recovers the job with origin 'recover' and counts it once.
+    f.connection.lost = undefined
+    f.connection.generation += 1
+    f.queries.reattach()
+    await vi.waitFor(() => {
+      expect(f.events.some(e => e.type === 'query.finished' && e.attach?.origin === 'recover')).toBe(true)
+    })
+    const recoverEv = f.events.find(e => e.type === 'query.finished' && e.attach?.origin === 'recover')
+    expect(recoverEv).toMatchObject({ type: 'query.finished', attach: { adopt: true, origin: 'recover' } })
+    expect(spend.getSnapshot().jobCount).toBe(1)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(billed)
+
+    // 3. A duplicate settled notification for the same job does not double-count.
+    expect(spend.recordSummaryJob({ project: 'acme', jobId: 'job_rec_1', location: 'US', bytesBilled: billed, endedAt: nowMs, cacheHit: false })).toBe(false)
+    expect(spend.getSnapshot().jobCount).toBe(1)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(billed)
+    spend.dispose()
   })
 })
