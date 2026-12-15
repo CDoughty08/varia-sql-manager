@@ -306,6 +306,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   Closed Query, hot exit and AutoRecover. Nothing runs or is sent on a switch or restore. SQL Server's language services
   serve only `sql` models; GoogleSQL's tokens use the `.sql` colour scopes, and its signature help reads the generated
   catalogue (`src/shared/googlesql/catalog.ts`) through `shared/googlesql/lexer.ts`. docs/googlesql.md has the behaviour.
+- **GoogleSQL query hints.** Bind projection expressions to exact source spans. Local literals, casts and
+  declarations need no data access. Verify session defaults before using an unqualified path. Preserve case
+  in dataset and table lookups and suppress unproved facts for repeated or nested fields, temporary shadows,
+  incomplete metadata and ambiguous names. Never initiate a dry run to resolve an inline label.
 - **GoogleSQL CST/AST parser (`GoogleSqlParser`).** `backend/Varia.Backend/BigQuery/GoogleSqlParser.cs` and
   `GoogleSqlAst.cs` provide an in-memory, zero-dependency, trivia-preserving, fail-closed recursive-descent GoogleSQL
   CST/AST parser bounded at `1,000,000` characters (`DefaultMaxInputLength`), nesting depth `128`

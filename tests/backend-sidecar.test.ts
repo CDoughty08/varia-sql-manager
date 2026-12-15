@@ -110,7 +110,7 @@ function header(kind: number, length: number, id = 1, arg = 0, flags = 0, magic 
 const requestFrame = (id: number, value: unknown) => encodeFrame(FrameKind.REQUEST, id, 0, encodeControl(value))
 
 describe('real .NET sidecar over protocol v2', () => {
-  it.each(['sqlserver'] as const)('binds disconnected %s projections and validates exact offsets through the real query hint wire', async providerId => {
+  it.each(['sqlserver', 'bigquery'] as const)('binds disconnected %s projections and validates exact offsets through the real query hint wire', async providerId => {
     const connection = sharedBackend(), documentId = crypto.randomUUID()
     let version = 0
     try {
@@ -141,8 +141,7 @@ describe('real .NET sidecar over protocol v2', () => {
       expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
     }
   })
-  it('reports unsupported projections without a bigquery binder', async () => {
-    const providerId = 'bigquery' as const
+  it.each(['sqlserver', 'bigquery'] as const)('supports a focused %s projection with source-relative spans', async providerId => {
     const connection = sharedBackend(), documentId = crypto.randomUUID()
     const request: BackendMethods['language.queryHints']['params'] = {
       documentId, requestId: crypto.randomUUID(), context: { providerId }, families: ['outputType'],
@@ -150,8 +149,10 @@ describe('real .NET sidecar over protocol v2', () => {
     }
     expect(validateRequest('language.queryHints', request)).toEqual(request)
     const response = await call(connection, 'language.queryHints', request)
-    expect(validateResult('language.queryHints', response, request)).toEqual({
-      version: 1, provider: providerId, isIncomplete: true, reasons: ['unsupported'], items: [], edges: []
+    expect(validateResult('language.queryHints', response, request)).toMatchObject({
+      version: 1, provider: providerId, isIncomplete: false, reasons: [], edges: [],
+      items: [{ kind: 'scope', returnsRows: true }, { kind: 'output', span: request.focus,
+        type: { value: { base: providerId === 'sqlserver' ? 'int' : 'INT64' } } }]
     })
     expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
   })

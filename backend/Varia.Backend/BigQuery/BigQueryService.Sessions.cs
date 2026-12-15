@@ -119,6 +119,8 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     public string? DefaultDataset => Volatile.Read(ref defaults) is { } read && read.Session == Id ? read.Dataset : null;
     /// <summary>Whether the session's <c>@@dataset_project_id</c> is set, even to a value too long or oddly shaped to show.</summary>
     public bool DefaultProjectSet => Volatile.Read(ref defaults) is { } read && read.Session == Id && read.ProjectSet;
+    /// <summary>Distinguish a project known to be unset from an adopted session with no defaults read.</summary>
+    internal bool HasKnownDefaults => Volatile.Read(ref defaults) is { } read && read.Session == Id;
     public void SetDefaults(string? project, string? dataset, bool projectSet) =>
         Volatile.Write(ref defaults, Id is { } currentId ? new SessionDefaults(currentId, project, dataset, projectSet) : null);
     private StaleState? stale;
