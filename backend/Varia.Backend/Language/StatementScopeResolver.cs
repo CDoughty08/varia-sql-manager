@@ -803,118 +803,173 @@ internal static class StatementScopeResolver
         if (winEnd - winStart > ResultNames.MaxParseChars)
         {
             return Refused(Providers.SqlServer, "Statement exceeds formatting parse limit",
-                [$"Cannot isolate statement for formatting: batch exceeds the {ResultNames.MaxParseChars.ToString("N0", CultureInfo.InvariantCulture)}-character parse limit. Select the statement to format."]);
+                [$"Cannot isolate statement for formatting: statement exceeds the {ResultNames.MaxParseChars.ToString("N0", CultureInfo.InvariantCulture)}-character parse limit. Select the statement to format."]);
         }
 
-        var windowSql = batchSql[winStart..winEnd];
-        var winStartRelLine = LineOfOffset(lineStarts, winStart);
+        var lastCodeEnd = 0;
+        for (var i = tokens.Count - 1; i >= 0; i--)
+        {
+            var t = tokens[i];
+            if (t.IsTrivia || t.IsComment) continue;
+            lastCodeEnd = t.Start + t.Length;
+            break;
+        }
 
         return await ResultNames.OnParseThreadAsync(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var parser = new TSql180Parser(initialQuotedIdentifiers: true);
-            TSqlFragment fragment;
-            IList<ParseError> parseErrors;
-            using (var reader = new StringReader(windowSql))
-                fragment = parser.Parse(reader, out parseErrors);
 
-            var statements = new List<TSqlStatement>();
-            if (fragment is TSqlScript script)
+            bool TryParseWindow(int wStart, int wEnd, out ResolveStatementResult result, out bool retryable)
             {
-                foreach (var parsedBatch in script.Batches)
-                    statements.AddRange(parsedBatch.Statements);
-            }
+                retryable = false;
+                var windowSql = batchSql[wStart..wEnd];
+                var winStartRelLine = LineOfOffset(lineStarts, wStart);
+                var parser = new TSql180Parser(initialQuotedIdentifiers: true);
+                TSqlFragment fragment;
+                IList<ParseError> parseErrors;
+                using (var reader = new StringReader(windowSql))
+                    fragment = parser.Parse(reader, out parseErrors);
 
-            if (statements.Count == 0)
-            {
-                if (parseErrors.Count > 0)
-                    return Empty(Providers.SqlServer, "No statement at the caret", ["Syntax error prevents locating the statement at the caret."]);
-                return Empty(Providers.SqlServer, "No statement in this batch");
-            }
-
-            var spans = new List<TsqlStmtSpan>(statements.Count);
-            var minTokenIdx = 0;
-            var prevRawEndLine = 0;
-            for (var i = 0; i < statements.Count; i++)
-            {
-                var (rawSpan, lastTokIdx) = ComputeTsqlSpan(statements[i], windowSql, batchStartLine: 1, minTokenIdx, prevRawEndLine);
-                if (lastTokIdx >= minTokenIdx) minTokenIdx = lastTokIdx + 1;
-                prevRawEndLine = rawSpan.EndLine;
-
-                var absStart = Math.Clamp(winStart + rawSpan.StartOffset, 0, batchSql.Length);
-                var absEnd = Math.Clamp(winStart + rawSpan.EndOffset, absStart, batchSql.Length);
-                var sRelLine = LineOfOffset(lineStarts, absStart);
-                var eRelLine = LineOfOffset(lineStarts, Math.Max(absStart, absEnd - 1));
-                var sCol = Math.Max(1, absStart - lineStarts[sRelLine - 1] + 1);
-                var eCol = Math.Max(1, absEnd - lineStarts[eRelLine - 1] + 1);
-                spans.Add(new TsqlStmtSpan(
-                    absStart,
-                    absEnd,
-                    batch.StartLine + sRelLine - 1,
-                    sCol,
-                    batch.StartLine + eRelLine - 1,
-                    eCol));
-            }
-
-            var primaryIndex = FindCaretTsqlStatementIndex(spans, clampedRelLine, docColumn, batch.StartLine);
-            var initialSpan = spans[primaryIndex];
-            var caretOutsideInitial = ComparePos(docLine, docColumn, initialSpan.StartLine, initialSpan.StartColumn) < 0
-                || ComparePos(docLine, docColumn, initialSpan.EndLine, initialSpan.EndColumn) > 0;
-            if (caretOutsideInitial && onlyWsBeforeCaret)
-            {
-                for (var i = 0; i < spans.Count; i++)
+                var statements = new List<TSqlStatement>();
+                if (fragment is TSqlScript script)
                 {
-                    if (spans[i].StartLine == docLine && spans[i].StartColumn >= docColumn)
+                    foreach (var parsedBatch in script.Batches)
+                        statements.AddRange(parsedBatch.Statements);
+                }
+
+                if (statements.Count == 0)
+                {
+                    if (parseErrors.Count > 0)
                     {
-                        primaryIndex = i;
-                        break;
+                        retryable = true;
+                        result = Empty(Providers.SqlServer, "No statement at the caret", ["Syntax error prevents locating the statement at the caret."]);
+                        return false;
+                    }
+                    result = Empty(Providers.SqlServer, "No statement in this batch");
+                    return false;
+                }
+
+                var spans = new List<TsqlStmtSpan>(statements.Count);
+                var minTokenIdx = 0;
+                var prevRawEndLine = 0;
+                for (var i = 0; i < statements.Count; i++)
+                {
+                    var (rawSpan, lastTokIdx) = ComputeTsqlSpan(statements[i], windowSql, batchStartLine: 1, minTokenIdx, prevRawEndLine);
+                    if (lastTokIdx >= minTokenIdx) minTokenIdx = lastTokIdx + 1;
+                    prevRawEndLine = rawSpan.EndLine;
+
+                    var absStart = Math.Clamp(wStart + rawSpan.StartOffset, 0, batchSql.Length);
+                    var absEnd = Math.Clamp(wStart + rawSpan.EndOffset, absStart, batchSql.Length);
+                    var sRelLine = LineOfOffset(lineStarts, absStart);
+                    var eRelLine = LineOfOffset(lineStarts, Math.Max(absStart, absEnd - 1));
+                    var sCol = Math.Max(1, absStart - lineStarts[sRelLine - 1] + 1);
+                    var eCol = Math.Max(1, absEnd - lineStarts[eRelLine - 1] + 1);
+                    spans.Add(new TsqlStmtSpan(
+                        absStart,
+                        absEnd,
+                        batch.StartLine + sRelLine - 1,
+                        sCol,
+                        batch.StartLine + eRelLine - 1,
+                        eCol));
+                }
+
+                var primaryIndex = FindCaretTsqlStatementIndex(spans, clampedRelLine, docColumn, batch.StartLine);
+                var initialSpan = spans[primaryIndex];
+                var caretOutsideInitial = ComparePos(docLine, docColumn, initialSpan.StartLine, initialSpan.StartColumn) < 0
+                    || ComparePos(docLine, docColumn, initialSpan.EndLine, initialSpan.EndColumn) > 0;
+                if (caretOutsideInitial && onlyWsBeforeCaret)
+                {
+                    for (var i = 0; i < spans.Count; i++)
+                    {
+                        if (spans[i].StartLine == docLine && spans[i].StartColumn >= docColumn)
+                        {
+                            primaryIndex = i;
+                            break;
+                        }
                     }
                 }
-            }
-            var primaryStmt = statements[primaryIndex];
-            var primarySpan = spans[primaryIndex];
+                var primaryStmt = statements[primaryIndex];
+                var primarySpan = spans[primaryIndex];
 
-            if (parseErrors.Count > 0)
-            {
-                var minCheck = Math.Min(primarySpan.StartLine, docLine);
-                var maxCheck = Math.Max(primarySpan.EndLine, docLine);
-                var caretInsidePrimary = ComparePos(docLine, docColumn, primarySpan.StartLine, primarySpan.StartColumn) >= 0
-                    && ComparePos(docLine, docColumn, primarySpan.EndLine, primarySpan.EndColumn) <= 0;
-                var winStartDocLine = batch.StartLine + winStartRelLine - 1;
-                var gapStart = docLine < primarySpan.StartLine ? winStartDocLine : primarySpan.EndLine;
-                var gapEnd = docLine < primarySpan.StartLine
-                    ? primarySpan.StartLine
-                    : (primaryIndex + 1 < spans.Count ? spans[primaryIndex + 1].StartLine : batchRange.EndLine);
-
-                var blocksIsolation = parseErrors.Any(e =>
+                if (parseErrors.Count > 0)
                 {
-                    var errDocLine = winStartDocLine + Math.Max(1, e.Line) - 1;
-                    if (errDocLine == docLine) return true;
-                    if (errDocLine >= minCheck && errDocLine <= maxCheck) return true;
-                    if (!caretInsidePrimary && errDocLine >= gapStart && errDocLine <= gapEnd) return true;
+                    var minCheck = Math.Min(primarySpan.StartLine, docLine);
+                    var maxCheck = Math.Max(primarySpan.EndLine, docLine);
+                    var caretInsidePrimary = ComparePos(docLine, docColumn, primarySpan.StartLine, primarySpan.StartColumn) >= 0
+                        && ComparePos(docLine, docColumn, primarySpan.EndLine, primarySpan.EndColumn) <= 0;
+                    var winStartDocLine = batch.StartLine + winStartRelLine - 1;
+                    var gapStart = docLine < primarySpan.StartLine ? winStartDocLine : primarySpan.EndLine;
+                    var gapEnd = docLine < primarySpan.StartLine
+                        ? primarySpan.StartLine
+                        : (primaryIndex + 1 < spans.Count ? spans[primaryIndex + 1].StartLine : batchRange.EndLine);
+
+                    var blocksIsolation = parseErrors.Any(e =>
+                    {
+                        var errDocLine = winStartDocLine + Math.Max(1, e.Line) - 1;
+                        if (errDocLine == docLine) return true;
+                        if (errDocLine >= minCheck && errDocLine <= maxCheck) return true;
+                        if (!caretInsidePrimary && errDocLine >= gapStart && errDocLine <= gapEnd) return true;
+                        return false;
+                    });
+                    if (blocksIsolation)
+                    {
+                        retryable = true;
+                        result = Empty(Providers.SqlServer, "No statement at the caret", ["Syntax error near caret prevents locating the statement."]);
+                        return false;
+                    }
+                }
+
+                // Routine/view definitions (CREATE/ALTER PROCEDURE, FUNCTION, TRIGGER, VIEW) span the full batch;
+                // refuse instead of returning a truncated fragment when the narrowed window stopped before batch end.
+                if (IsRoutineOrViewDefinition(primaryStmt)
+                    && wEnd < lastCodeEnd
+                    && primaryIndex == statements.Count - 1)
+                {
+                    result = Refused(Providers.SqlServer, "Statement exceeds formatting parse limit",
+                        [$"Cannot isolate statement for formatting: statement exceeds the {ResultNames.MaxParseChars.ToString("N0", CultureInfo.InvariantCulture)}-character parse limit. Select the statement to format."]);
+                    return true;
+                }
+
+                if (docLine < primarySpan.StartLine || docLine > primarySpan.EndLine
+                    || (docLine == primarySpan.StartLine && docColumn < primarySpan.StartColumn && !onlyWsBeforeCaret))
+                {
+                    result = Empty(Providers.SqlServer, "No statement at the caret", ["No statement at the caret."]);
                     return false;
-                });
-                if (blocksIsolation)
-                    return Empty(Providers.SqlServer, "No statement at the caret", ["Syntax error near caret prevents locating the statement."]);
+                }
+
+                var fmtRange = new StatementRange(primarySpan.StartLine, primarySpan.StartColumn, primarySpan.EndLine, primarySpan.EndColumn, StatementKindLabel(primaryStmt));
+                result = new ResolveStatementResult(
+                    Providers.SqlServer,
+                    Found: true,
+                    PrimaryRange: fmtRange,
+                    PreambleRanges: [],
+                    BatchRange: batchRange,
+                    EffectiveSql: "",
+                    LineMap: [],
+                    Summary: FormatSummary(fmtRange, 0, 0, 0, 0, 0),
+                    Notes: [],
+                    IsSingleQuery: primaryStmt is SelectStatement { Into: null },
+                    FallbackToBatch: false);
+                return true;
             }
 
-            if (docLine < primarySpan.StartLine || docLine > primarySpan.EndLine
-                || (docLine == primarySpan.StartLine && docColumn < primarySpan.StartColumn && !onlyWsBeforeCaret))
-                return Empty(Providers.SqlServer, "No statement at the caret", ["No statement at the caret."]);
+            if (TryParseWindow(winStart, winEnd, out var firstResult, out var retryable))
+                return firstResult;
 
-            var fmtRange = new StatementRange(primarySpan.StartLine, primarySpan.StartColumn, primarySpan.EndLine, primarySpan.EndColumn, StatementKindLabel(primaryStmt));
-            return new ResolveStatementResult(
-                Providers.SqlServer,
-                Found: true,
-                PrimaryRange: fmtRange,
-                PreambleRanges: [],
-                BatchRange: batchRange,
-                EffectiveSql: "",
-                LineMap: [],
-                Summary: FormatSummary(fmtRange, 0, 0, 0, 0, 0),
-                Notes: [],
-                IsSingleQuery: primaryStmt is SelectStatement { Into: null },
-                FallbackToBatch: false);
+            if (retryable
+                && TsqlFormatter.TryWidenStatementWindowEnd(
+                    tokens,
+                    batchSql.Length,
+                    winStart,
+                    winEnd,
+                    ResultNames.MaxParseChars,
+                    out var widerEnd))
+            {
+                TryParseWindow(winStart, widerEnd, out var retryResult, out _);
+                return retryResult;
+            }
+
+            return firstResult;
         }, cancellationToken).ConfigureAwait(false);
     }
 
