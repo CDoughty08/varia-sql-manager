@@ -792,7 +792,7 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
 
       // Wheel zoom updates only ZoomButton via its external store subscriber (zero DeadlockViewer/LockMatrix render).
       const host = container.querySelector<HTMLDivElement>('.deadlock-canvas-host')!
-      const zoomBtn = container.querySelector<HTMLButtonElement>('.deadlock-zoom-btn')!
+      const zoomBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Reset zoom to 100%"]')!
       const tZoom = performance.now()
       await act(async () => {
         host.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, clientX: 100, clientY: 100, bubbles: true }))
@@ -848,7 +848,7 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
       const matrixEl = container.querySelector('.deadlock-matrix')!
       expect(matrixEl).not.toBeNull()
 
-      const zoomBtn = container.querySelector<HTMLButtonElement>('.deadlock-zoom-btn')!
+      const zoomBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Reset zoom to 100%"]')!
       expect(zoomBtn.textContent).toBe('100%')
 
       const host = container.querySelector<HTMLDivElement>('.deadlock-canvas-host')

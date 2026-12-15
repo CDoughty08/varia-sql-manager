@@ -463,7 +463,9 @@ export default function WindowedProfileView({
         <div className="bq-windowed-profile-summary">
           <span>
             {result.totalRows !== undefined ? `${formatCount(result.totalRows)} ${plural(result.totalRows, 'row')} · ` : ''}
-            Scanned {bytesLabel(result.bytesBilled ?? result.bytesProcessed)} · {visibleProfiles.length} {plural(visibleProfiles.length, 'column')}
+            Scanned {formatBytes(result.bytesProcessed)}
+            {result.bytesBilled !== undefined && ` · Billed ${bytesLabel(result.bytesBilled)}`}
+            {' · '}{visibleProfiles.length} {plural(visibleProfiles.length, 'column')}
             {omittedPastCap > 0 ? ` (${omittedPastCap} omitted past cap)` : ''}
           </span>
           <button type="button" className="profile-strip-action" disabled={billedRunning || !connectionId} onClick={handleRerun}>Re-run</button>

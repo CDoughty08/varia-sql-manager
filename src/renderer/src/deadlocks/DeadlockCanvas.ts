@@ -16,7 +16,7 @@ import {
   snapWorldPosition
 } from '../core/pixi-canvas'
 import { uiFontFamily } from '../fonts'
-import { SpatialIndex, fit, intersects, viewport, zoomAt, type Camera } from '../plans/geometry'
+import { SpatialIndex, fit, intersects, resizeCamera, viewport, zoomAt, type Camera } from '../plans/geometry'
 import type { LabelPool } from '../plans/labels'
 import type { DeadlockLayout, DeadlockLayoutNode } from './layout'
 
@@ -183,6 +183,7 @@ export class DeadlockCanvas {
 
     this.host = new PixiCanvasHost({
       root: options.root,
+      onBeforeResize: (width, height) => { this.camera = resizeCamera(this.camera, this.host, width, height) },
       onReady: app => {
         this.world = new Container()
         this.grid = new Graphics()

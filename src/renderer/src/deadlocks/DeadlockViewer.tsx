@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
 import { formatDeadlockSummary, resourceKindLabel } from '../../../shared/deadlocks/parser'
 import type { DeadlockGraph, DeadlockProcess, DeadlockResource } from '../../../shared/deadlocks/schema'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
@@ -7,6 +7,7 @@ import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
+import { ZoomButton, ZoomStore } from '../kit/GraphZoom'
 import { DeadlockCanvas, deadlockCanvasColors, type DeadlockCanvasColors } from './DeadlockCanvas'
 import { layoutDeadlockGraph } from './layout'
 
@@ -20,44 +21,9 @@ export interface DeadlockViewerProps {
 
 const fallbackColors: DeadlockCanvasColors = deadlockCanvasColors(resolveBuiltin('dark').colors)
 
-function formatZoom(scale: number): string {
-  const pct = scale * 100
-  return pct > 0 && pct < 1 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`
-}
-
 function formatProcessTitle(proc: DeadlockProcess): string {
   return proc.spid !== undefined ? `SPID ${proc.spid}` : proc.id
 }
-
-class ZoomStore {
-  private scale = 1
-  private readonly listeners = new Set<() => void>()
-  readonly subscribe = (listener: () => void) => {
-    this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
-  }
-  readonly getSnapshot = () => this.scale
-  set(scale: number): void {
-    if (this.scale === scale) return
-    this.scale = scale
-    for (const listener of this.listeners) listener()
-  }
-}
-
-const ZoomButton = memo(function ZoomButton({
-  store,
-  disabled,
-  onReset
-}: {
-  readonly store: ZoomStore
-  readonly disabled: boolean
-  readonly onReset: () => void
-}) {
-  const scale = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
-  return <button type="button" className="deadlock-zoom-btn" aria-label="Reset zoom to 100%" title="Reset zoom to 100%" disabled={disabled} onClick={onReset}>
-    {formatZoom(scale)}
-  </button>
-})
 
 export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpenXml, onSaveXdl }: DeadlockViewerProps) {
   const workbench = useOptionalWorkbench()

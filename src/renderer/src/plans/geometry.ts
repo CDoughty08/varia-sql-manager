@@ -18,6 +18,11 @@ export function fit(rect: Rect, width: number, height: number): Camera {
   const scale = Math.max(0.00001, Math.min(1, usable(width) / Math.max(1, rect.width), usable(height) / Math.max(1, rect.height)))
   return { scale, x: (width - rect.width * scale) / 2 - rect.x * scale, y: (height - rect.height * scale) / 2 - rect.y * scale }
 }
+/** Keep the same world point at the center after a pane resize, including after a manual pan or zoom. */
+export function resizeCamera(camera: Camera, previous: Pick<Rect, 'width' | 'height'>, width: number, height: number): Camera {
+  if (previous.width <= 1 || previous.height <= 1 || width <= 1 || height <= 1) return camera
+  return { ...camera, x: camera.x + (width - previous.width) / 2, y: camera.y + (height - previous.height) / 2 }
+}
 export function zoomAt(camera: Camera, x: number, y: number, factor: number): Camera {
   const scale = Math.max(0.00001, Math.min(3, camera.scale * factor)), ratio = scale / camera.scale
   return { scale, x: x - (x - camera.x) * ratio, y: y - (y - camera.y) * ratio }

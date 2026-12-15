@@ -16,6 +16,7 @@ import {
 import { requestSchemas } from '../src/main/validation'
 import { baselineRequestFor, ownedBigQueryResultFor } from '../src/main/backend/results-port'
 import { cancellableRequests } from '../src/main/backend/renderer-requests'
+import { bigQueryPlanCanvasColors } from '../src/renderer/src/bigquery/BigQueryPlanCanvas'
 import { buildTimelineRing, layoutBigQueryPlan } from '../src/renderer/src/bigquery/BigQueryPlanLayout'
 import BigQueryPlanViewer, {
   bigQueryPlanCacheLimits, clearBigQueryPlanCache, clearBigQueryPlanCacheForConnection,
@@ -217,6 +218,61 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(mixedShares.read).toBe(0)
     expect(mixedShares.compute).toBeCloseTo(0.75, 5)
     expect(mixedShares.write).toBe(0)
+  })
+
+  it('keeps the last sample distinct from the padded timeline domain and renders that time in the header', async () => {
+    expect(buildTimelineRing([])).toMatchObject({ lastSampleMs: undefined, spanMs: 1000 })
+    const short = [{ elapsedMs: 200 }, { elapsedMs: 50 }]
+    expect(buildTimelineRing(short)).toMatchObject({ lastSampleMs: 200, spanMs: 1000, endMs: 1000 })
+    expect(buildTimelineRing(samplePlan.timeline)).toMatchObject({ lastSampleMs: 42000, spanMs: 42000 })
+    const { host } = await mount(createElement(BigQueryPlanViewer, {
+      jobId: samplePlan.jobId, initialPlan: { ...samplePlan, timeline: short }
+    }))
+    expect(host.textContent).toContain('Last sample: 200 ms')
+    expect(host.querySelector('button[aria-label="Reset zoom to 100%"]')?.classList.contains('graph-zoom')).toBe(true)
+  })
+
+  it('returns focus to the disclosure when resizing automatically hides a focused timeline', async () => {
+    let measure: (() => void) | undefined
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly resized: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains('bq-plan-main')) measure = this.resized
+      }
+      disconnect() {}
+    })
+    cleanups.push(() => vi.unstubAllGlobals())
+    const { host } = await mount(createElement(BigQueryPlanViewer, { jobId: samplePlan.jobId, initialPlan: samplePlan }))
+    const pane = host.querySelector<HTMLElement>('.bq-plan-main')!
+    const toggle = host.querySelector<HTMLButtonElement>('.bq-plan-timeline-toggle')!
+    const resize = (height: number) => act(() => {
+      Object.defineProperty(pane, 'clientHeight', { value: height, configurable: true })
+      measure!()
+    })
+    await resize(420)
+    const chart = host.querySelector<HTMLCanvasElement>('.bq-plan-timeline-canvas')!
+    chart.focus()
+    expect(document.activeElement).toBe(chart)
+    await resize(300)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(toggle)
+    await act(async () => toggle.click())
+    const reopened = host.querySelector<HTMLCanvasElement>('.bq-plan-timeline-canvas')!
+    reopened.focus()
+    await resize(260)
+    expect(document.activeElement).toBe(reopened)
+  })
+
+  it.each(['light', 'dark'] as const)('shares four distinct stage colors with the legend and inspector in %s', async mode => {
+    const colors = resolveBuiltin(mode).colors
+    const { phaseWait, phaseRead, phaseCompute, phaseWrite } = bigQueryPlanCanvasColors(colors)
+    const phases = [phaseWait, phaseRead, phaseCompute, phaseWrite]
+    expect(new Set(phases).size).toBe(4)
+    const { host } = await mount(createElement(BigQueryPlanViewer, {
+      jobId: samplePlan.jobId, initialPlan: samplePlan
+    }), { theme: { getSnapshot: () => ({ active: { colors } }) } as never })
+    const viewer = host.querySelector<HTMLElement>('.bq-plan-viewer')!
+    expect(['wait', 'read', 'compute', 'write'].map(phase => viewer.style.getPropertyValue(`--bq-phase-${phase}`))).toEqual(phases)
   })
 
   it('builds a zero-anchored MetricRing and renders ChartView Slot Timeline with elapsed seconds (never wall-clock HH:MM:SS)', () => {
@@ -1531,6 +1587,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     }))
     expect(host.textContent).toContain('order_id')
     expect(host.textContent).toContain('Complex type (JSON): null count only')
+    expect(host.textContent).toContain('Scanned 19.07 MiB · Billed 20.00 MiB (')
     // Today's Spend incremented by billed profile job!
     expect(spend.getSnapshot().totalBytesBilled).toBe(20_971_520)
     expect(spend.getSnapshot().jobCount).toBe(1)
@@ -1563,7 +1620,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       value: params.dryRun
         ? { dryRun: true, bytesProcessed: 4096, totalRows: 100, profiledColumns: params.columns?.length ?? 2, skippedColumns: 0, skippedStatsColumns: [] }
         : {
-            dryRun: false, jobId: `prof_rr_${Math.random()}`, location: 'US', bytesProcessed: 4096, bytesBilled: 10_485_760,
+            dryRun: false, jobId: `prof_rr_${Math.random()}`, location: 'US', bytesProcessed: 4096,
             totalRows: 100, profiledColumns: 2, skippedColumns: 0, skippedStatsColumns: [],
             columns: [
               { column: 0, name: 'id', type: 'INT64', nullCount: 0, nonNullCount: 100, distinctApprox: 100, min: '1', max: '100' },
@@ -1596,6 +1653,8 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     // Execute, click Re-run, re-execute, then narrow to [1] -> MUST reuse paid cache with 0 extra calls!
     const runBtn1 = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
     await act(async () => { runBtn1.click() })
+    expect(mounted.host.textContent).toContain('Scanned 4.00 KiB · 2 columns')
+    expect(mounted.host.textContent).not.toContain('Billed')
     const rerunBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Re-run')!
     await act(async () => { rerunBtn.click() })
     await act(async () => { vi.advanceTimersByTime(360); await Promise.resolve() })

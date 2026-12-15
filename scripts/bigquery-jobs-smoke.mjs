@@ -9,6 +9,7 @@ import { createServer } from 'node:http'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
+import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, gridCell, gridPart,
@@ -483,6 +484,34 @@ try {
   await outputView(page, 'Execution plan').click()
   await expect(page.getByRole('toolbar', { name: 'BigQuery query plan toolbar', exact: true })).toBeVisible({ timeout: 15000 })
   await expect(page.getByRole('complementary', { name: 'Stage inspector', exact: true })).toContainText('S00: Input', { timeout: 15000 })
+  const timeline = page.getByRole('region', { name: 'Slot timeline', exact: true })
+  const timelineToggle = timeline.getByRole('button', { name: 'Slot Timeline', exact: true })
+  await expect(timelineToggle).toBeInViewport({ ratio: 1 })
+  await expect(timeline).toContainText('Last sample: 200 ms')
+  await expect(timelineToggle).toHaveAttribute('aria-expanded', 'false')
+  // At minimum size the plan toolbar wraps. The full toggle must remain above the status bar.
+  const initialSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(app, page, 1024, 700)
+  await expect(timelineToggle).toBeInViewport({ ratio: 1 })
+  await timelineToggle.click()
+  const chart = timeline.getByRole('img', { name: /^BigQuery Slot Timeline/ })
+  await expect(chart).toBeInViewport()
+  await timelineToggle.press('Tab')
+  await expect(chart).toBeFocused()
+  const sample = timeline.getByRole('status')
+  await chart.press('Home')
+  await expect(sample).toContainText('Active units 0') // job start, before the first reported point
+  await chart.press('ArrowRight')
+  await expect(sample).toContainText('Active units 1')
+  await chart.press('End')
+  await expect(sample).toContainText('Completed units 1')
+  await chart.press('Escape')
+  await expect(sample).toBeEmpty()
+  await timelineToggle.click()
+  await resizeContent(app, page, ...initialSize)
+  const zoomReset = planToolbar.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
+  await expect(zoomReset).toBeVisible()
+  expect((await zoomReset.boundingBox()).height).toBe((await planToolbar.getByRole('button', { name: 'Zoom in', exact: true }).boundingBox()).height)
   console.log('Output Execution plan passed: running a query renders BigQueryPlanViewer toolbar and inspector in OutputPane.')
 
   step = 'save to table'
@@ -499,10 +528,18 @@ try {
   await saveDialog.getByLabel('Write mode', { exact: true }).selectOption('WRITE_TRUNCATE')
   const overwriteBtn = saveDialog.getByRole('button', { name: 'Overwrite Table', exact: true })
   await expect(overwriteBtn).toBeDisabled()
+  const longName = 'saved_orders_'.repeat(28) + 'verified_suffix'
+  await saveDialog.getByLabel('Table', { exact: true }).fill(longName)
+  const warning = saveDialog.getByRole('alert').filter({ hasText: longName })
+  await expect(warning).toBeVisible()
+  expect(await warning.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  await saveDialog.getByLabel('Table', { exact: true }).fill('saved_orders')
   await saveDialog.getByRole('checkbox').check()
   await expect(overwriteBtn).toBeEnabled()
   await overwriteBtn.click()
   await copyStarted.promise
+  // The emulator can see the request before React disables the submit button and restores focus to the form.
+  await expect(saveDialog).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(saveDialog).toHaveCount(0)
   allowCopyDone = true
@@ -526,6 +563,7 @@ try {
   await outputView(page, /^Results/).click()
   await expect(profileCard(page, 'order_id')).toBeVisible({ timeout: 20000 })
   await expect(profileCard(page, 'order_id')).toContainText('999')
+  await expect(profilePanel).toContainText('Scanned 4.00 KiB · Billed 10.00 MiB')
   await expect(profileCard(page, 'region')).toContainText('APAC')
   expect(requests.some(r => r.method === 'POST' && r.path.endsWith(`/jobs/${profileJobId}/cancel`))).toBe(false)
   console.log('Windowed profile passed: billed push-down profile survived switching to Messages mid-run and rendered cards on return.')

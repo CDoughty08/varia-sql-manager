@@ -32,7 +32,7 @@ export interface PixiCanvasHostOptions {
   /** Called if WebGL init fails, context is lost unexpectedly, or the drawing buffer cannot be allocated. */
   readonly onFailed: () => void
   /** Optional hook called right before resize applies new dimensions. */
-  readonly onBeforeResize?: () => void
+  readonly onBeforeResize?: (width: number, height: number) => void
   /** Optional hook called after resize succeeds with the new CSS dimensions. Return false to skip automatic invalidate(). */
   readonly onResize?: (width: number, height: number) => boolean | void
   /** Optional hook called once after the first successful resize completes. */
@@ -521,7 +521,7 @@ export class PixiCanvasHost {
     const clientH = this.options.root.clientHeight
     if (this.options.ignoreZeroSize && (clientW <= 0 || clientH <= 0)) return
     const app = this._app
-    this.options.onBeforeResize?.()
+    this.options.onBeforeResize?.(clientW, clientH)
     this.width = Math.max(1, clientW)
     this.height = Math.max(1, clientH)
 

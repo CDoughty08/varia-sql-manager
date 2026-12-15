@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { preparePlan } from '../src/main/plan-request'
 import { validateRequest, validateResult } from '../src/main/validation'
 import { maxQueryPlanDocuments, planLimits, type PlanStatement, type PlanNode } from '../src/shared/plans'
-import { card, SpatialIndex, fit, intersects, union, viewport, zoomAt } from '../src/renderer/src/plans/geometry'
+import { card, SpatialIndex, fit, intersects, resizeCamera, union, viewport, zoomAt } from '../src/renderer/src/plans/geometry'
 import { layoutPlans } from '../src/renderer/src/plans/layout'
 import { findOperators } from '../src/renderer/src/plans/PlanViewer'
 import { recoveryWriteSchema } from '../src/main/recovery-store'
@@ -89,6 +89,14 @@ describe('execution plans', () => {
       expect(camera.y + (plan.y + plan.height / 2) * camera.scale).toBeCloseTo(height / 2)
     }
     expect(fit(plan, 400, 300).scale).toBeCloseTo((400 - 48) / 400)
+  })
+  it('preserves the zoomed center when a large graph shrinks to a short output pane', () => {
+    const before = { x: -42, y: 84, scale: 1.2 }
+    const after = resizeCamera(before, { width: 840, height: 460 }, 680, 80)
+    expect(after.scale).toBe(before.scale)
+    expect((340 - after.x) / after.scale).toBeCloseTo((420 - before.x) / before.scale)
+    expect((40 - after.y) / after.scale).toBeCloseTo((230 - before.y) / before.scale)
+    expect(resizeCamera(after, { width: 680, height: 80 }, 840, 460)).toEqual(before)
   })
   it('zooms about the pointer, clamps extremes and fits bounds on both axes', () => {
     const before = { x: -10, y: 35, scale: 0.8 }, after = zoomAt(before, 130, 200, 2)
