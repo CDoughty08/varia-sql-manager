@@ -263,7 +263,8 @@ when the bookmark takes the lightbulb’s place in the margin.
   names; BigQuery `JOIN ... USING (...)` emits coalesced join keys once, unqualified and first (failing closed if a
   later `ON`-joined table exposes a colliding column name); BigQuery `* EXCEPT (...)`
   exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
-  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded; sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
+  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded. SQL Server expansion requires known hidden and
+  column-set status for every indexed column. Sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
   after `JOIN ... ON` or `CROSS JOIN`), ambiguous multi-schema 1-part names, CTE/derived-table nesting deeper than 16
   levels (a CTE wrapping a derived table counts as two levels), and queries exceeding the 64-path lookup or 4,096-source
   traversal cap fail closed with a non-refreshable advisory; identifiers are quoted per dialect (`[col]` on SQL Server,

@@ -182,7 +182,7 @@ describe('SqlQuickFixService live Release backend integration (T-SQL & BigQuery)
           { name: 'Total', kind: 'column', type: 'decimal' }
         ],
         truncated: false,
-        object: { name: 'Orders', kind: 'table', detailed: true }
+        object: { name: 'Orders', kind: 'table', detailed: true, starVisibilityKnown: true }
       }
     })
 
