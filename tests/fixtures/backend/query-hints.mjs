@@ -7,6 +7,7 @@ export const hintSamples = {
 // The caret ends on FROM, outside the existing Quick Fix's automatic wildcard trigger.
 export const starSample = 'SELECT *\nFROM dbo.Orders o'
 export const starMappingSample = 'INSERT INTO Archive (OrderKey, BuyerKey)\nSELECT *\nFROM dbo.OrderKeys o'
+export const googleStarSample = 'SELECT *\nFROM `varia-fake.sales.orders` o'
 export const wideStarSample = 'SELECT *\nFROM dbo.DailyMetrics o'
 export const wideStarColumns = Array.from({ length: 201 }, (_, i) => 'Metric' + String(i + 1).padStart(3, '0'))
 export const inferenceSample = 'SELECT\n' +
@@ -290,6 +291,20 @@ export function queryHintReply({ context, version, text, families }) {
       { id: 5, kind: 'source', scope: 3, path, span: span('dbo.OrderKeys'), name: name('o') }
     )
     return { ...result, isIncomplete: true, reasons: ['unknownWidth'], projections: [{ path, columns: ['OrderId', 'CustomerId'] }] }
+  }
+  if (provider === 'bigquery' && sample === googleStarSample && context.connectionId &&
+    families.some(id => ['starCount', 'starAction', 'starPreview'].includes(id))) {
+    const path = ['varia-fake', 'sales', 'orders']
+    const start = text.indexOf('`'), end = text.lastIndexOf('`') + 1
+    items.push(
+      { id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true },
+      { id: 1, kind: 'source', scope: 0, path, span: { start, end }, name: { value: 'o', evidence: 'syntax' } },
+      { id: 2, kind: 'star', scope: 0, span: { start: 7, end: 8 }, source: 1 }
+    )
+    return { ...result, isIncomplete: true, reasons: ['unknownWidth'], projections: [{
+      path, columns: ['id', 'customer', 'tags', 'order_total'],
+      ...families.includes('starPreview') ? { types: ['INT64', 'STRING', 'ARRAY<STRING>', 'NUMERIC'] } : {}
+    }] }
   }
   if (provider === 'sqlserver' && (sample === starSample || sample === wideStarSample) && context.connectionId && context.database === 'AppData' &&
     families.some(id => ['starCount', 'starAction', 'starPreview'].includes(id))) {

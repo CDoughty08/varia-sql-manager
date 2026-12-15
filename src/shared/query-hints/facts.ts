@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isBigQueryName } from '../bigquery/names'
 import { languageLimits } from '../language-service'
 import { providerIds, type ProviderId } from '../providers'
 
@@ -146,7 +147,7 @@ function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['
       to.relation === undefined || left.end > right.start) return false
     const declaration = items.get(from.scope), use = items.get(to.relation)
     return declaration?.kind === 'scope' && (declaration.declarationKind === 'temp' || declaration.declarationKind === 'tableVariable') &&
-      use?.kind === 'source' && use.definitionId === declaration.id && use.usage !== 'write'
+      use?.kind === 'source' && use.definitionId === declaration.id && use.usage === 'read'
   }
   switch (kind) {
     case 'assigns':
@@ -194,11 +195,19 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   let projected = 0
   const paths = new Set<string>()
   const referenced = new Set<string>()
-  if (value.projections && (value.provider !== 'sqlserver' || passive && !passive.connected)) return false
+  if (value.projections && passive && !passive.connected) return false
   for (const projection of value.projections ?? []) {
     const key = JSON.stringify(projection.path)
     projected += projection.columns.length
     if (paths.has(key) || projected > queryHintLimits.items) return false
+    if (value.provider === 'bigquery') {
+      const [project, dataset, table] = projection.path
+      if (!isBigQueryName('project', project) || !isBigQueryName('dataset', dataset) || !isBigQueryName('table', table) ||
+        /^(?:_SESSION|INFORMATION_SCHEMA)$/i.test(dataset) ||
+        projection.columns.some(name => !isBigQueryName('column', name) ||
+          /^_(?:PARTITIONTIME|PARTITIONDATE|TABLE_SUFFIX|FILE_NAME|CHANGE_TYPE|CHANGE_TIMESTAMP|CHANGE_SEQUENCE_NUMBER|ROW_TIMESTAMP)$/i.test(name)) ||
+        new Set(projection.columns.map(name => name.toLowerCase())).size !== projection.columns.length) return false
+    }
     paths.add(key)
     for (const part of projection.path) metadataBytes += encoder.encode(part).length
     for (const name of projection.columns) metadataBytes += encoder.encode(name).length
@@ -278,7 +287,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         if (node.implicit) {
           const owner = items.get(node.scope)
           if (owner?.kind !== 'scope' || !owner.destination || !node.name || !('value' in node.name) ||
-            node.name.evidence !== 'syntax' && (value.provider !== 'sqlserver' || node.name.evidence !== 'index') ||
+            !['index', 'syntax'].includes(node.name.evidence) || value.provider === 'bigquery' && node.name.evidence !== 'syntax' ||
             passive && !passive.families.some(id => id === 'trace' || id === 'insertTarget' ||
               id === 'implicitConversion' || id === 'narrowing')) return false
           if (node.ordinal === 1) scope.implicit = { start, evidence: node.name.evidence, names: new Set() }
@@ -352,7 +361,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   for (const node of items.values()) {
     if ((node.kind === 'expression' || node.kind === 'output') && node.relation !== undefined) {
       const relation = items.get(node.relation)
-      if (relation?.kind !== 'source' || relation.scope !== node.scope) return false
+      if (relation?.kind !== 'source' || relation.scope !== node.scope || relation.usage === 'write') return false
     }
     if (node.kind === 'source' && node.definitionId !== undefined) {
       if (node.path) return false

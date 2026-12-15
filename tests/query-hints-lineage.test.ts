@@ -106,6 +106,36 @@ describe('column source evidence', () => {
     const chain: QueryHintGraph = { ...multi, edges: [graph.edges[0], { ...multi.edges[1], to: 3 }] }
     expect(labels({ 'textEditor.queryHints.lineage.maxHops': 1 }, chain)).toEqual(['← Terms.tax'])
   })
+  it.each(['sqlserver', 'bigquery'] as const)('requires a proven read and stops at an explicit %s temporary column declaration', provider => {
+    const text = provider === 'sqlserver'
+      ? 'CREATE TABLE #t(n int); SELECT n AS total FROM #t'
+      : 'CREATE TEMP TABLE t(n INT64); SELECT n AS total FROM t'
+    const name = provider === 'sqlserver' ? '#t' : 't'
+    const at = (start: number, length: number) => ({ start, end: start + length })
+    const column = text.indexOf('n AS')
+    const input: QueryHintGraph = {
+      provider, isIncomplete: false, reasons: [],
+      items: [
+        { kind: 'scope', id: 0, declarationKind: 'temp', declaration: name,
+          identifier: at(text.indexOf('(') - name.length, name.length), span: at(0, text.indexOf(';')) },
+        { kind: 'output', id: 1, scope: 0, span: at(text.indexOf('(') + 1, 1), ordinal: 1, name: { value: 'n', evidence: 'syntax' } },
+        { kind: 'scope', id: 2, span: { start: text.indexOf('SELECT'), end: text.length }, returnsRows: true },
+        { kind: 'output', id: 3, scope: 2, ordinal: 1, form: 'column', span: at(column, 1), aliasEnd: column + 'n AS total'.length,
+          origin: [name, 'n'], relation: 4 },
+        { kind: 'source', id: 4, scope: 2, usage: 'read', definitionId: 0, span: at(text.lastIndexOf(name), name.length) }
+      ],
+      edges: [1, 4].map(from => ({ kind: 'contributes', from, to: 3, evidence: 'syntax' }))
+    }
+    const verified = queryHintGraphSchema(text)
+    const result = projectionLabels(verified.parse(input), {
+      settings: { ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'off',
+        'textEditor.queryHints.lineage.mode': 'always', 'textEditor.queryHints.lineage.source': 'base' },
+      text, caret: column, selections: [], view: { provider }
+    })
+    expect(result.map(item => item.label)).toEqual(['← ' + name + '.n'])
+    for (const usage of ['write', undefined]) expect(verified.safeParse(change(4, { usage }, input)).success).toBe(false)
+    expect(verified.safeParse(change(4, { definitionId: undefined }, input)).success).toBe(false)
+  })
   it('rejects invalid references and unverifiable scope metadata', () => {
     for (const invalid of [
       change(1, { identifier: span('amount') }), change(1, { declaration: undefined }), change(3, { sourceFree: true }),

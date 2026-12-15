@@ -15,11 +15,11 @@ export interface QueryHintStar {
   readonly invoke?: () => Promise<void>
 }
 
-function answer(projection: QueryHintProjection): LanguageLookupAnswer {
+function answer(projection: QueryHintProjection, big: boolean): LanguageLookupAnswer {
   return {
     state: 'ready', path: projection.path, truncated: false,
-    object: { name: projection.path[2], kind: 'table', detailed: true, starVisibilityKnown: true },
-    items: projection.columns.map(name => ({ kind: 'column', name }))
+    object: { name: projection.path[2], kind: big ? 'bqTable' : 'table', detailed: true, ...!big && { starVisibilityKnown: true as const } },
+    items: projection.columns.map(name => ({ kind: big ? 'bqColumn' : 'column', name }))
   }
 }
 
@@ -51,18 +51,22 @@ export async function resolveHotStars(
         source.span.start !== node.span.start || source.span.end !== node.span.end ||
         (node.name && 'value' in node.name ? node.name.value : undefined) !== source.refName) return false
       if (node.local) return isDirectStarSource(target, source)
-      if (source.kind !== 'object' || !node.path || graph.provider !== 'sqlserver') return false
+      if (source.kind !== 'object' || !node.path) return false
       const key = starPathKey(node.path), projection = projections.get(key)
       if (!projection || !source.parts.length || source.parts.length > 3 ||
         source.parts.some((part, i) => part && part !== node.path![3 - source.parts.length + i])) return false
-      if (source.parts.length < 3 && (source.databaseOverride ?? defaults.database) !== node.path[0]) return false
-      if (!answers.has(key)) answers.set(key, answer(projection))
+      const big = graph.provider === 'bigquery'
+      if (big) {
+        if (source.parts.some(part => !part) || source.parts.length < 3 && defaults.project !== node.path[0] ||
+          source.parts.length < 2 && defaults.dataset !== node.path[1]) return false
+      } else if (source.parts.length < 3 && (source.databaseOverride ?? defaults.database) !== node.path[0]) return false
+      if (!answers.has(key)) answers.set(key, answer(projection, big))
       bound.set(source, projection)
       return true
     })
     if (!proven) continue
 
-    // Canonical paths include the backend's verified USE and default schema. Preserve the original alias.
+    // Canonical paths use the verified project and dataset or database and schema. Preserve the original alias.
     const sources = target.sources.map(source => {
       const projection = bound.get(source)
       return source.kind === 'object' && projection ? { ...source, parts: projection.path } : source
@@ -85,10 +89,11 @@ export async function resolveHotStars(
       !expanded.replacement || !expanded.columns?.length || expanded.columns.length !== expanded.columnCount) continue
     characters += expanded.replacement.length
     if (characters > languageLimits.documentCharacters) break
-    // Types are safe for exact SQL Server concatenations only. No name-based join across duplicate columns,
-    // local expressions, REPLACE substitutions or USING contributors.
+    // Use positional type evidence only for exact concatenations. EXCEPT can shift an ordinal,
+    // REPLACE can change its type and USING can merge several inputs into one output.
     let columns: QueryHintStar['columns'] = expanded.columns
-    if (bound.size === selected.length) {
+    if (bound.size === selected.length && !target.exceptColumns.length && !target.replaceItems.length &&
+      (target.qualifier || !target.block.usingJoins?.length)) {
       const flattened = selected.flatMap(source => {
         const { columns, types } = bound.get(source)!
         return columns.map((name, i) => ({ name, type: types?.[i] }))
