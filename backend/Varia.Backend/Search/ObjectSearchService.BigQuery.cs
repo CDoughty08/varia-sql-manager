@@ -295,9 +295,11 @@ internal sealed partial class ObjectSearchService
     {
         if (read.Dataset is not { } dataset || !states.TryGetValue(connectionId, out var state)) return false;
         var project = read.Database;
-        var scope = ScopeHexOf(state);
+        var scope = state.Index.Sink?.Scope;
         lock (pendingDetailsGate)
-            if (pendingDatasets.TryGetValue((scope, project, dataset), out var pending) && pending.Items.Count > 0) return false;
+            if (pendingDatasets.TryGetValue((scope?.SeedHex ?? "", project, dataset), out var pending) && pending.Items.Count > 0) return false;
+        // A newer detail dropped for space has left the overlay. Check both the slot and this copy outside the locks.
+        if (Store.GetEffectiveDroppedAt(scope, IndexUnitKind.Dataset, read) > 0) return false;
         lock (state.Gate)
             return state.BigQuery && !state.Closed && !state.Building && !read.FailedPart &&
                 ReferenceEquals(state.Index.Get(read.Key), read) && !state.Stale.ContainsKey((project, dataset)) &&
