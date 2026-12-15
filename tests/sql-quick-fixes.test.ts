@@ -4,6 +4,7 @@ import {
   expandStarAtOffset,
   findStarAtRange,
   findStarsInQuery,
+  hasBigQueryPivotOperator,
   quoteSqlIdentifier,
   type ExpandStarOptions
 } from '../src/shared/completion/expand-star'
@@ -2493,5 +2494,421 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(expandInExists).toBeDefined()
     expect(expandInExists?.isPreferred).toBeFalsy()
     existsSetup.service.dispose()
+  })
+
+  it('PR1001 R3 MF2: bounds collectNeededObjectSources and memoizes diamond CTE graphs under 50 ms on Auto trigger', async () => {
+    const buildDiamondCtes = (levels: number, width: number, leafSelect: string) => {
+      const defs = [`k1 AS (${leafSelect})`]
+      for (let lvl = 2; lvl <= levels; lvl++) {
+        const refs = Array.from({ length: width }, (_, i) => `k${lvl - 1} a${i}`).join(', ')
+        defs.push(`k${lvl} AS (SELECT * FROM ${refs})`)
+      }
+      return `WITH ${defs.join(', ')}\nSELECT * FROM k${levels}`
+    }
+
+    const { token } = makeToken()
+
+    // 1. 8 levels x w=12 with a table leaf through provideCodeActions trigger 2 (< 50 ms)
+    const sql8x12 = buildDiamondCtes(8, 12, 'SELECT * FROM dbo.t')
+    const setup8x12 = setupService({
+      text: sql8x12,
+      tables: {
+        'AppData.dbo.t': makeAnswer(['AppData', 'dbo', 't'], [sqlCol('id'), sqlCol('name'), sqlCol('total')])
+      }
+    })
+    const line8x12 = setup8x12.model.getLineCount()
+    const t0 = performance.now()
+    const actions8x12 = await setup8x12.service.provideCodeActions(
+      setup8x12.model as never,
+      { startLineNumber: line8x12, startColumn: 8, endLineNumber: line8x12, endColumn: 9 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    const dt8x12 = performance.now() - t0
+    expect(dt8x12).toBeLessThan(50)
+    expect(actions8x12.actions).toHaveLength(1)
+    expect(actions8x12.actions[0].command?.id).toBe(quickFixExpandStarAdvisoryCommand)
+    setup8x12.service.dispose()
+
+    // 2. 9 levels x w=10 with a literal leaf while disconnected (lookup: undefined, indexState: 'disconnected') through provideCodeActions trigger 2 (< 50 ms)
+    for (const leaf of ['SELECT 1', 'SELECT 1 AS x']) {
+      const sql9x10 = buildDiamondCtes(9, 10, leaf)
+      const tDirect = performance.now()
+      const directRes = await expandStarAtOffset(sql9x10, sql9x10.lastIndexOf('*'), {
+        dialect: 'sqlserver',
+        defaults: { database: 'AppData' },
+        lookup: undefined,
+        indexState: 'disconnected'
+      })
+      expect(performance.now() - tDirect).toBeLessThan(50)
+      expect(['unresolvedSource', 'capExceeded']).toContain(directRes.status)
+      expect(directRes.replacement).toBeUndefined()
+
+      const setup9x10 = setupService({ text: sql9x10, connected: false })
+      const line9x10 = setup9x10.model.getLineCount()
+      const tAuto = performance.now()
+      const actions9x10 = await setup9x10.service.provideCodeActions(
+        setup9x10.model as never,
+        { startLineNumber: line9x10, startColumn: 8, endLineNumber: line9x10, endColumn: 9 },
+        { trigger: 2 } as never,
+        token as never
+      )
+      const dt9x10 = performance.now() - tAuto
+      expect(dt9x10).toBeLessThan(50)
+      expect(actions9x10.actions).toHaveLength(1)
+      expect(actions9x10.actions[0].command?.id).toBe(quickFixExpandStarAdvisoryCommand)
+      setup9x10.service.dispose()
+    }
+
+    // 3. Adversarial 8 levels x w=32 with a table leaf must never throw RangeError and must stay under 50 ms
+    const sql8x32 = buildDiamondCtes(8, 32, 'SELECT * FROM dbo.t')
+    const { lookup } = makeTableLookup({
+      'AppData.dbo.t': makeAnswer(['AppData', 'dbo', 't'], [sqlCol('id'), sqlCol('val')])
+    })
+    const t8x32 = performance.now()
+    const res8x32 = await expandStarAtOffset(sql8x32, sql8x32.lastIndexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppData' },
+      lookup,
+      indexState: 'ready'
+    })
+    expect(performance.now() - t8x32).toBeLessThan(50)
+    expect(res8x32.status).toBe('capExceeded')
+    expect(res8x32.budgetExceeded).toBe(true)
+    expect(res8x32.replacement).toBeUndefined()
+  })
+
+  it('PR1001 R3 SF1: treats BigQuery non-reserved pivot/unpivot column names in ON conditions as identifiers, not operators', async () => {
+    const { lookup } = makeTableLookup({
+      'proj.ds.a': makeAnswer(['proj', 'ds', 'a'], [bqCol('id'), bqCol('pivot'), bqCol('unpivot')]),
+      'proj.ds.b': makeAnswer(['proj', 'ds', 'b'], [bqCol('id'), bqCol('pivot'), bqCol('unpivot'), bqCol('y')]),
+      'proj.ds.c': makeAnswer(['proj', 'ds', 'c'], [bqCol('id'), bqCol('z')])
+    })
+    const opts = { dialect: 'bigquery' as const, defaults: { project: 'proj', dataset: 'ds' }, lookup, indexState: 'ready' as const }
+
+    const sql1 = 'SELECT * FROM ds.a JOIN ds.b ON a.pivot = b.pivot'
+    const res1 = await expandStarAtOffset(sql1, sql1.indexOf('*'), opts)
+    expect(res1.status).toBe('ok')
+    expect(res1.replacement).toBe('a.id, a.pivot, a.unpivot, b.id, b.pivot, b.unpivot, b.y')
+
+    const sql2 = 'SELECT * FROM ds.a JOIN ds.b ON a.pivot = b.id JOIN ds.c ON c.id = a.id'
+    const res2 = await expandStarAtOffset(sql2, sql2.indexOf('*'), opts)
+    expect(res2.status).toBe('ok')
+    expect(res2.replacement).toBe('a.id, a.pivot, a.unpivot, b.id, b.pivot, b.unpivot, b.y, c.id, c.z')
+
+    const sql3 = 'SELECT * FROM ds.a JOIN ds.b ON a.id = b.id AND b.pivot > 0'
+    const res3 = await expandStarAtOffset(sql3, sql3.indexOf('*'), opts)
+    expect(res3.status).toBe('ok')
+    expect(res3.replacement).toBe('a.id, a.pivot, a.unpivot, b.id, b.pivot, b.unpivot, b.y')
+
+    const sql4 = 'SELECT * FROM ds.a JOIN ds.b ON a.unpivot = b.unpivot'
+    const res4 = await expandStarAtOffset(sql4, sql4.indexOf('*'), opts)
+    expect(res4.status).toBe('ok')
+    expect(res4.replacement).toBe('a.id, a.pivot, a.unpivot, b.id, b.pivot, b.unpivot, b.y')
+  })
+
+  it('PR1001 R3 SF2: PIVOT in a comma-separated FROM list collapses only its own comma item, preserving earlier comma sources', async () => {
+    const { lookup } = makeTableLookup({
+      'AppData.dbo.a': makeAnswer(['AppData', 'dbo', 'a'], [sqlCol('x'), sqlCol('y')]),
+      'AppData.dbo.orders': makeAnswer(['AppData', 'dbo', 'orders'], [sqlCol('id'), sqlCol('cid'), sqlCol('region'), sqlCol('amount')]),
+      'AppData.dbo.cs': makeAnswer(['AppData', 'dbo', 'cs'], [sqlCol('id'), sqlCol('name')])
+    })
+    const opts = { dialect: 'sqlserver' as const, defaults: { database: 'AppData', defaultSchema: 'dbo' }, lookup, indexState: 'ready' as const }
+
+    const sql1 = "SELECT a.* FROM a, orders o PIVOT (SUM(amount) FOR region IN ([E])) p"
+    const res1 = await expandStarAtOffset(sql1, sql1.indexOf('*'), opts)
+    expect(res1.status).toBe('ok')
+    expect(res1.replacement).toBe('a.x, a.y')
+
+    const sql2 = "SELECT z.* FROM cs z, orders o JOIN cs c ON c.id = o.cid PIVOT (SUM(amount) FOR region IN ([E])) p"
+    const res2 = await expandStarAtOffset(sql2, sql2.indexOf('*'), opts)
+    expect(res2.status).toBe('ok')
+    expect(res2.replacement).toBe('z.id, z.name')
+
+    // Unqualified `*` and collapsed `o.*` still fail closed on the pivoted comma item
+    const sqlAll = "SELECT * FROM a, orders o PIVOT (SUM(amount) FOR region IN ([E])) p"
+    const resAll = await expandStarAtOffset(sqlAll, sqlAll.indexOf('*'), opts)
+    expect(resAll.status).toBe('unresolvedSource')
+    expect(resAll.canRefresh).toBe(false)
+
+    const sqlCollapsed = "SELECT o.* FROM cs z, orders o JOIN cs c ON c.id = o.cid PIVOT (SUM(amount) FOR region IN ([E])) p"
+    const resCollapsed = await expandStarAtOffset(sqlCollapsed, sqlCollapsed.indexOf('*'), opts)
+    expect(resCollapsed.status).toBe('unresolvedSource')
+    expect(resCollapsed.canRefresh).toBe(false)
+  })
+
+  it('PR1001 R3 SF3 & SF4: handles leading indentation at caret and accurate BigQuery PIVOT / unsupported syntax toast', async () => {
+    // SF3: caret in leading indentation of line 2 (col 1 and col 3) applies Format Statement & Normalize AS cleanly
+    const indentedSql = 'SELECT a b FROM t x;\n    SELECT c d FROM u y;'
+    const seenResolveCalls: { line: number; column: number; mode?: string }[] = []
+    const indentSetup = setupService({
+      text: indentedSql,
+      resolveStatement: async params => {
+        seenResolveCalls.push({ line: params.line, column: params.column, mode: params.mode })
+        return {
+          ok: true,
+          value: {
+            dialect: 'sqlserver',
+            found: true,
+            primaryRange: { startLine: 2, startColumn: 5, endLine: 2, endColumn: 25 },
+            preambleRanges: [],
+            effectiveSql: '',
+            lineMap: [],
+            summary: '',
+            notes: []
+          }
+        }
+      },
+      formatSql: async () => ({
+        ok: true,
+        value: {
+          dialect: 'sqlserver',
+          formattedSql: 'SELECT a b FROM t x;\n    SELECT c AS d FROM u AS y;',
+          changed: true,
+          wouldChange: true,
+          aborted: false,
+          report: {
+            verified: true, idempotent: true, changed: true, wouldChange: true, lintOnly: false, aborted: false,
+            linesOverWidth: 0, changedTokensByClass: { layout: 0, casing: 0, normalize: 2, rewrite: 0 },
+            inactiveRules: [], conflicts: [], skippedSpans: [], ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
+          }
+        }
+      })
+    })
+    const indentOutcome = await indentSetup.service.runFormatStatement({
+      uri: indentSetup.model.uri.toString(),
+      version: 1,
+      line: 2,
+      column: 1
+    })
+    expect(indentOutcome).toBe('applied')
+    expect(seenResolveCalls[0]).toEqual({ line: 2, column: 1, mode: 'format' })
+    expect(indentSetup.model.getValue()).toBe('SELECT a b FROM t x;\n    SELECT c AS d FROM u AS y;')
+    indentSetup.service.dispose()
+
+    // SF4: BigQuery valid PIVOT statement reports accurate unsupported-syntax wording (never 'syntax error' or 'batch')
+    const bqPivotSql = "SELECT * FROM t x PIVOT (SUM(a) FOR b IN ('x')) p;\nSELECT c d FROM u y;"
+    const bqPivotSetup = setupService({
+      text: bqPivotSql,
+      languageId: 'googlesql',
+      providerId: 'bigquery',
+      resolveStatement: async () => ({
+        ok: true,
+        value: {
+          dialect: 'bigquery',
+          found: true,
+          primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 51 },
+          preambleRanges: [],
+          effectiveSql: '',
+          lineMap: [],
+          summary: '',
+          notes: []
+        }
+      }),
+      formatSql: async () => ({
+        ok: true,
+        value: {
+          dialect: 'bigquery',
+          formattedSql: bqPivotSql,
+          changed: false,
+          wouldChange: false,
+          aborted: false,
+          report: {
+            verified: true, idempotent: true, changed: false, wouldChange: false, lintOnly: false, aborted: false,
+            linesOverWidth: 0, changedTokensByClass: { layout: 0, casing: 0, normalize: 0, rewrite: 0 },
+            inactiveRules: [], conflicts: [],
+            skippedSpans: [{ kind: 'parseError', startLine: 1, endLine: 1, reason: 'Unexpected keyword or identifier after statement.' }],
+            ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
+          }
+        }
+      })
+    })
+    const caretLine1 = { startLineNumber: 1, startColumn: 5, endLineNumber: 1, endColumn: 5 }
+    expect(await bqPivotSetup.service.runNormalizeAs({ uri: bqPivotSetup.model.uri.toString(), version: 1, range: caretLine1 })).toBe('unchanged')
+    const normMsg = bqPivotSetup.notifications.at(-1)?.message ?? ''
+    expect(normMsg).toBe("Varia can't rewrite this statement (unsupported syntax such as PIVOT).")
+    expect(normMsg.toLowerCase()).not.toContain('batch')
+    expect(normMsg.toLowerCase()).not.toContain('syntax error')
+
+    expect(await bqPivotSetup.service.runFormatStatement({ uri: bqPivotSetup.model.uri.toString(), version: 1, line: 1, column: 5 })).toBe('unchanged')
+    expect(bqPivotSetup.notifications.at(-1)?.message).toBe("Varia can't rewrite this statement (unsupported syntax such as PIVOT).")
+    bqPivotSetup.service.dispose()
+
+    // SF4: BigQuery non-PIVOT parseError passes span reason cleanly and never says 'batch'
+    const bqErrSql = 'SELEC oops FROM;'
+    const bqErrSetup = setupService({
+      text: bqErrSql,
+      languageId: 'googlesql',
+      providerId: 'bigquery',
+      resolveStatement: async () => ({
+        ok: true,
+        value: {
+          dialect: 'bigquery',
+          found: true,
+          primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 17 },
+          preambleRanges: [],
+          effectiveSql: '',
+          lineMap: [],
+          summary: '',
+          notes: []
+        }
+      }),
+      formatSql: async () => ({
+        ok: true,
+        value: {
+          dialect: 'bigquery',
+          formattedSql: bqErrSql,
+          changed: false,
+          wouldChange: false,
+          aborted: false,
+          report: {
+            verified: true, idempotent: true, changed: false, wouldChange: false, lintOnly: false, aborted: false,
+            linesOverWidth: 0, changedTokensByClass: { layout: 0, casing: 0, normalize: 0, rewrite: 0 },
+            inactiveRules: [], conflicts: [],
+            skippedSpans: [{ kind: 'parseError', startLine: 1, endLine: 1, reason: 'Unexpected keyword or identifier after statement.' }],
+            ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
+          }
+        }
+      })
+    })
+    expect(await bqErrSetup.service.runNormalizeAs({ uri: bqErrSetup.model.uri.toString(), version: 1, range: caretLine1 })).toBe('unchanged')
+    const bqErrMsg = bqErrSetup.notifications.at(-1)?.message ?? ''
+    expect(bqErrMsg).toBe("Varia can't rewrite this statement (Unexpected keyword or identifier after statement).")
+    expect(bqErrMsg.toLowerCase()).not.toContain('batch')
+    bqErrSetup.service.dispose()
+  })
+
+  it('PR1001 R3 SF6 & Nit: counts 1 depth unit per CTE level up to 16, names limit at 17, and reports exact character limit without inventing column count', async () => {
+    const buildChain = (levels: number) => {
+      const defs = ['k1 AS (SELECT * FROM dbo.t)']
+      for (let i = 2; i <= levels; i++) defs.push(`k${i} AS (SELECT * FROM k${i - 1})`)
+      return `WITH ${defs.join(', ')} SELECT * FROM k${levels}`
+    }
+
+    const { lookup } = makeTableLookup({
+      'AppData.dbo.t': makeAnswer(['AppData', 'dbo', 't'], [sqlCol('Id'), sqlCol('Name')])
+    })
+    const opts = { dialect: 'sqlserver' as const, defaults: { database: 'AppData', defaultSchema: 'dbo' }, lookup, indexState: 'ready' as const }
+
+    // 5-level chain (previously failed due to double counting at MAX_CTE_DEPTH=8) now succeeds
+    const chain5 = buildChain(5)
+    const res5 = await expandStarAtOffset(chain5, chain5.lastIndexOf('*'), opts)
+    expect(res5.status).toBe('ok')
+    expect(res5.replacement).toBe('Id, Name')
+
+    // 16-level chain (at exact MAX_CTE_DEPTH=16) succeeds
+    const chain16 = buildChain(16)
+    const res16 = await expandStarAtOffset(chain16, chain16.lastIndexOf('*'), opts)
+    expect(res16.status).toBe('ok')
+    expect(res16.replacement).toBe('Id, Name')
+
+    // 17-level chain (MAX_CTE_DEPTH + 1) stops cleanly and names the 16-level limit in the advisory
+    const chain17 = buildChain(17)
+    const res17 = await expandStarAtOffset(chain17, chain17.lastIndexOf('*'), opts)
+    expect(res17.status).toBe('unresolvedSource')
+    expect(res17.canRefresh).toBe(false)
+    expect(res17.message).toContain('16-level')
+
+    // Nit (expand-star.ts:2366): maxReplacementCharacters limit reports editor character limit without inventing maxColumns+1
+    const cols20 = Array.from({ length: 20 }, (_, i) => sqlCol(`ColumnName_${i}`))
+    const { lookup: wideLookup } = makeTableLookup({
+      'AppData.dbo.Wide': makeAnswer(['AppData', 'dbo', 'Wide'], cols20)
+    })
+    const wideSql = 'SELECT * FROM dbo.Wide'
+    const charLimitRes = await expandStarAtOffset(wideSql, wideSql.indexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppData', defaultSchema: 'dbo' },
+      lookup: wideLookup,
+      indexState: 'ready',
+      maxReplacementCharacters: 50
+    })
+    expect(charLimitRes.status).toBe('capExceeded')
+    expect(charLimitRes.budgetExceeded).toBe(true)
+    expect(charLimitRes.columnCount).toBeLessThan(20)
+    expect(charLimitRes.columnCount).not.toBe(201)
+    expect(charLimitRes.message).toContain('250,000-character editor limit')
+    expect(charLimitRes.message).not.toContain('10,000 columns')
+  })
+
+  it('PR1001 R3 Cert M2/L4/L5/L6/L7: BFS prevents depth poisoning, token-aware PIVOT checks, order-independent CTE depth memo, and exact emitColumn overflow count', async () => {
+    const { lookup } = makeTableLookup({
+      'AppData.dbo.t': makeAnswer(['AppData', 'dbo', 't'], [sqlCol('Id'), sqlCol('Name')])
+    })
+    const tsqlOpts = { dialect: 'sqlserver' as const, defaults: { database: 'AppData', defaultSchema: 'dbo' }, lookup, indexState: 'ready' as const }
+
+    // M2: BFS collects `mid -> leaf -> dbo.t` at shallowest depth (depth 1) even when `holder -> c14..c1 -> mid` appears first
+    const m2Defs = [
+      'leaf AS (SELECT * FROM dbo.t)',
+      'mid AS (SELECT * FROM leaf)',
+      'c1 AS (SELECT * FROM mid)'
+    ]
+    for (let i = 2; i <= 14; i++) m2Defs.push(`c${i} AS (SELECT * FROM c${i - 1})`)
+    m2Defs.push('holder AS (SELECT k.* FROM c14, (SELECT 1 AS x) k)')
+    const m2Sql = `WITH ${m2Defs.join(', ')} SELECT * FROM holder, mid`
+    const m2Res = await expandStarAtOffset(m2Sql, m2Sql.lastIndexOf('*'), tsqlOpts)
+    expect(m2Res.status).toBe('ok')
+    expect(m2Res.replacement).toBe('holder.x, mid.Id, mid.Name')
+
+    // L4: `ON pivot(a.x) = b.x` and `UNPIVOT INCLUDE x` are not mistaken for relational PIVOT/UNPIVOT operators
+    const { lookup: bqLookup } = makeTableLookup({
+      'proj.ds.a': makeAnswer(['proj', 'ds', 'a'], [bqCol('id'), bqCol('x')]),
+      'proj.ds.b': makeAnswer(['proj', 'ds', 'b'], [bqCol('id'), bqCol('x')])
+    })
+    const bqOpts = { dialect: 'bigquery' as const, defaults: { project: 'proj', dataset: 'ds' }, lookup: bqLookup, indexState: 'ready' as const }
+    const fnCallSql = 'SELECT * FROM ds.a JOIN ds.b ON pivot(a.x) = b.x'
+    const fnCallRes = await expandStarAtOffset(fnCallSql, fnCallSql.indexOf('*'), bqOpts)
+    expect(fnCallRes.status).toBe('ok')
+    expect(fnCallRes.replacement).toBe('a.id, a.x, b.id, b.x')
+
+    // L5: token-aware BigQuery PIVOT check ignores strings, comments, and qualified function calls, while matching commented PIVOT/UNPIVOT
+    expect(hasBigQueryPivotOperator("SELECT 'PIVOT (a)'")).toBe(false)
+    expect(hasBigQueryPivotOperator('SELECT /* PIVOT (a) */ 1')).toBe(false)
+    expect(hasBigQueryPivotOperator('SELECT a.pivot(1) FROM ds.a')).toBe(false)
+    expect(hasBigQueryPivotOperator('SELECT * FROM ds.a JOIN ds.b ON pivot(a.x) = b.x')).toBe(false)
+    expect(hasBigQueryPivotOperator("SELECT * FROM ds.t PIVOT /* comment */ (SUM(a) FOR b IN ('x')) p")).toBe(true)
+    expect(hasBigQueryPivotOperator('SELECT * FROM ds.t UNPIVOT INCLUDE /* c */ NULLS (v FOR k IN (a, b))')).toBe(true)
+
+    // L6: cteMemo tracks subtreeHeight so `SELECT * FROM a9, k8` and `SELECT * FROM k8, a9` behave identically at MAX_CTE_DEPTH=16
+    const buildJoinedChain = (aDepth: number, kDepth: number, order: 'aFirst' | 'kFirst') => {
+      const defs = ['a1 AS (SELECT * FROM dbo.t)']
+      for (let i = 2; i <= aDepth; i++) defs.push(`a${i} AS (SELECT * FROM a${i - 1})`)
+      defs.push(`k1 AS (SELECT * FROM a${aDepth})`)
+      for (let i = 2; i <= kDepth; i++) defs.push(`k${i} AS (SELECT * FROM k${i - 1})`)
+      const from = order === 'aFirst' ? `a${aDepth}, k${kDepth}` : `k${kDepth}, a${aDepth}`
+      return `WITH ${defs.join(', ')} SELECT * FROM ${from}`
+    }
+    // 16 levels total (a8 + k8) succeeds in BOTH orders
+    const okAF = buildJoinedChain(8, 8, 'aFirst')
+    const okKF = buildJoinedChain(8, 8, 'kFirst')
+    expect((await expandStarAtOffset(okAF, okAF.lastIndexOf('*'), tsqlOpts)).status).toBe('ok')
+    expect((await expandStarAtOffset(okKF, okKF.lastIndexOf('*'), tsqlOpts)).status).toBe('ok')
+    // 17 levels total (a9 + k8) fails with 16-level limit in BOTH orders (no memo bypass!)
+    const failAF = buildJoinedChain(9, 8, 'aFirst')
+    const failKF = buildJoinedChain(9, 8, 'kFirst')
+    const resFailAF = await expandStarAtOffset(failAF, failAF.lastIndexOf('*'), tsqlOpts)
+    const resFailKF = await expandStarAtOffset(failKF, failKF.lastIndexOf('*'), tsqlOpts)
+    expect(resFailAF.status).toBe('unresolvedSource')
+    expect(resFailAF.message).toContain('16-level')
+    expect(resFailKF.status).toBe('unresolvedSource')
+    expect(resFailKF.message).toContain('16-level')
+
+    // L7: emitColumn hitting 10,000-column budget reports columnCount = 10,001 (never 10,000)
+    const cols1000 = Array.from({ length: 1_000 }, (_, i) => bqCol(`c${i}`))
+    const { lookup: bigLookup } = makeTableLookup({
+      'proj.ds.wide': makeAnswer(['proj', 'ds', 'wide'], cols1000)
+    })
+    // 11 copies joined with `EXCEPT (x)` bypasses the pre-emit source count check so `emitColumn` trips at 10,001
+    const joins11 = Array.from({ length: 11 }, (_, i) => `ds.wide w${i}`).join(', ')
+    const emitOverflowSql = `SELECT * EXCEPT (nonexistent) FROM ${joins11}`
+    const emitOverflowRes = await expandStarAtOffset(emitOverflowSql, emitOverflowSql.indexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'proj', dataset: 'ds' },
+      lookup: bigLookup,
+      indexState: 'ready'
+    })
+    expect(emitOverflowRes.status).toBe('capExceeded')
+    expect(emitOverflowRes.budgetExceeded).toBe(true)
+    expect(emitOverflowRes.columnCount).toBe(10_001)
+    expect(emitOverflowRes.message).toContain('more than 10,000 columns')
   })
 })

@@ -4040,6 +4040,37 @@ internal static class TsqlFormatterChecks
         check(!bigRes.Aborted && bigRes.Changed && bigRes.FormattedSql.StartsWith("SELECT a AS b FROM dbo.T AS o;\n", StringComparison.Ordinal)
             && sw.ElapsedMilliseconds < 5_000,
             $"PR1001 Perf3: 250K-char Layout-OFF Normalize AS applies {repeatCount * 2} edits in {sw.ElapsedMilliseconds} ms (< 5000 ms)");
+
+        // PR #1001 R3 Nit (TsqlFormatter.cs:2812): parseError skipped-span line & column are document-relative when narrowed
+        var big30kPrefix = string.Concat(Enumerable.Repeat("SELECT 1;\n", 30_000));
+        var big30kBroken = big30kPrefix + "SELECT a b FROM t x WHERE;";
+        var big30kErrRes = service.Format(new FormatSqlArgs(
+            Sql: big30kBroken,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(30_001, 1, 30_001, 27),
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", colAliasAs = "always", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)));
+        var errSpan30k = big30kErrRes.Report.SkippedSpans.FirstOrDefault(s => s.Kind == "parseError");
+        check(!big30kErrRes.Aborted && !big30kErrRes.Changed
+            && errSpan30k is { StartLine: 30_001 }
+            && errSpan30k.Reason.Contains("Line 30001, column 26", StringComparison.Ordinal),
+            $"PR1001 R3 Nit: narrowed 30K-line parseError reports line 30001 col 26 (got startLine={errSpan30k?.StartLine}, reason={errSpan30k?.Reason})");
+
+        var midLinePrefix = string.Concat(Enumerable.Repeat("SELECT 1;\n", 500));
+        var midLineBroken = midLinePrefix + "SELECT 1; SELECT a b FROM t x WHERE;";
+        var midLineErrRes = service.Format(new FormatSqlArgs(
+            Sql: midLineBroken,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(501, 11, 501, 37),
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", colAliasAs = "always", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)));
+        var errSpanMid = midLineErrRes.Report.SkippedSpans.FirstOrDefault(s => s.Kind == "parseError");
+        check(!midLineErrRes.Aborted && !midLineErrRes.Changed
+            && errSpanMid is { StartLine: 501 }
+            && errSpanMid.Reason.Contains("Line 501, column 36", StringComparison.Ordinal),
+            $"PR1001 R3 Nit: mid-line narrowed parseError adjusts column to 36 on line 501 (got startLine={errSpanMid?.StartLine}, reason={errSpanMid?.Reason})");
     }
 
     /// <summary>
