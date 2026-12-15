@@ -96,7 +96,7 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
   const siblings = settings['textEditor.queryHints.trace.siblings']
   const limit = settings['textEditor.queryHints.trace.maxHops']
   const hops: TraceHop[] = []
-  const spans = new Set<string>()
+  const spans = new Map<string, { id: number, hop: TraceHop }>()
   type Walk = 'inputs' | 'outputs'
   const visited = { inputs: new Set<number>(), outputs: new Set<number>() }
   const routed = new Set<number>()
@@ -108,10 +108,15 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
     if (depth > limit) { truncated = true; return }
     const { span, node } = vertex
     const key = span.start + ':' + span.end
-    if (!spans.has(key)) {
+    const existing = spans.get(key)
+    if (!existing) {
       if (hops.length >= maxSites) { truncated = true; return }
-      spans.add(key)
-      hops.push({ span, label: label(node), depth, evidence: edge?.evidence })
+      const hop = { span, label: label(node), depth, evidence: edge?.evidence }
+      spans.set(key, { id, hop })
+      hops.push(hop)
+    } else if (existing.id !== id && node.kind === 'output' && wildcardDetails(node)) {
+      // A source can reach several columns at one star, a destination only one.
+      existing.hop.label = 'Wildcard columns'
     }
     visited[walk].add(id)
     queue.push({ vertex, direction: walk, depth })

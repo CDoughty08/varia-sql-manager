@@ -6,6 +6,9 @@ import { queryHintViews } from '../src/renderer/src/editor/query-hint-target'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../src/renderer/src/languages/EditorPeekService'
 import { MenuController } from '../src/renderer/src/menus/MenuController'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
+import { resolveHotStars, type QueryHintStar } from '../src/renderer/src/editor/query-hint-stars'
+import { findStarsInQuery } from '../src/shared/completion/expand-star'
+import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
 import type { QueryHintId } from '../src/shared/query-hints/catalog'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
@@ -79,7 +82,11 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
     ...signal(), queryHints, isForegroundBusy: () => false, onForegroundChange: () => () => {},
     hintBinding: () => ({ documentId: tab, context: { providerId: doc.provider }, key: doc.provider, epoch: 1 })
   }
+  const resolveStars = vi.fn((source: typeof model, graph: QueryHintsResult, _editor: typeof editor, current: () => boolean,
+    eligible: (star: QueryHintStar['star']) => boolean) =>
+    resolveHotStars(graph, findStarsInQuery(source.getValue(), graph.provider), {}, source.getValueLength(), 200, current, undefined, eligible))
   const controller = new QueryHintController({
+    sqlQuickFixes: { resolveQueryHintStars: resolveStars },
     monaco, quickInput, settings, documents, events, queries, workspace, sqlLanguage,
     editorGroups: { ...signal(), groupOf: () => group }, panes: { ...signal(), getSnapshot: () => ({ editor: true }) },
     backend: { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }, connections: signal(),
@@ -97,7 +104,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
     vi.restoreAllMocks()
     vi.useRealTimers()
   })
-  return { controller, slot, editor, other, focus, model, queries, queryHints, settings, doc, group, documents, workspace, events, quickInput }
+  return { controller, slot, editor, other, focus, model, queries, queryHints, resolveStars, settings, doc, group, documents, workspace, events, quickInput }
 }
 
 const insert = 'INSERT INTO t(a) SELECT b'
@@ -176,6 +183,87 @@ describe('column trace in Monaco', () => {
     expect(controller.returnTrace(tab)).toBe(true)
     expect(editor.getSelection()).toEqual(origin)
     expect(queryHints).toHaveBeenCalledOnce()
+  })
+
+  it('re-proves a pinned origin and hop when a different wildcard enters or leaves the viewport', async () => {
+    const sql = insert + ';\nSELECT * FROM (SELECT 1 AS x) d'
+    const start = sql.indexOf('(SELECT')
+    const star = sql.indexOf('*')
+    const graph = queryHintGraphSchema(sql).parse({
+      ...traceGraph, isIncomplete: true, reasons: ['unknownWidth'], items: [
+        ...traceGraph.items,
+        { kind: 'scope', id: 3, span: { start: insert.length + 2, end: sql.length }, returnsRows: true },
+        { kind: 'star', id: 4, scope: 3, source: 5, span: { start: star, end: star + 1 } },
+        { kind: 'source', id: 5, scope: 3, name: { value: 'd', evidence: 'syntax' }, local: true, span: { start, end: sql.length } }
+      ]
+    })
+    const { editor, controller, slot, model, queryHints, resolveStars } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'onDemand',
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+    }, 1, { text: sql, graph })
+    const origin = new monaco.Selection(1, 16, 1, 15)
+    const ranges = vi.spyOn(editor, 'getVisibleRanges').mockReturnValue([new monaco.Range(1, 1, 1, 26)])
+    editor.setSelection(origin)
+    slot.setVisible(true)
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    expect(resolveStars).not.toHaveBeenCalled()
+    ranges.mockReturnValue([new monaco.Range(1, 1, 2, 30)])
+    await tick()
+    expect(resolveStars).toHaveBeenCalledOnce()
+    expect(controller.stepTrace(tab, -1)).toBe(true)
+    expect(editor.getSelection()).toEqual(origin)
+    ranges.mockReturnValue([new monaco.Range(1, 1, 1, 26)])
+    await tick()
+    expect(controller.hasTrace(tab)).toBe(true)
+    expect(queryHints).toHaveBeenCalledOnce()
+    let finish!: (sites: readonly QueryHintStar[]) => void
+    resolveStars.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    ranges.mockReturnValue([new monaco.Range(1, 1, 2, 30)])
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    await tick()
+    expect(controller.hasTrace(tab)).toBe(false)
+    expect(resolveStars).toHaveBeenCalledTimes(2)
+    model.setValue(sql + ' ')
+    finish([])
+    await tick()
+    expect(controller.returnTrace(tab)).toBe(false)
+  })
+
+  it('does not revive a pinned route after the wildcard hop loses its visible proof', async () => {
+    const sql = 'INSERT INTO t(a) SELECT * FROM (SELECT 1 AS x) d'
+    const star = sql.indexOf('*')
+    const graph = queryHintGraphSchema(sql).parse({
+      provider: 'sqlserver', isIncomplete: true, reasons: ['unknownWidth'], edges: [], items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: sql.length }, destination: ['t'] },
+        traceGraph.items[1],
+        { kind: 'scope', id: 2, parent: 0, span: { start: sql.indexOf('SELECT'), end: sql.length }, wildcardMatch: 'position' },
+        { kind: 'star', id: 3, scope: 2, source: 4, span: { start: star, end: star + 1 } },
+        { kind: 'source', id: 4, scope: 2, name: { value: 'd', evidence: 'syntax' }, local: true,
+          span: { start: sql.indexOf('(SELECT'), end: sql.length } }
+      ]
+    })
+    const { editor, controller, slot, resolveStars } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'onDemand',
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+    }, 1, { text: sql, graph })
+    const visible = [new monaco.Range(1, 1, 1, sql.length + 1)]
+    const ranges = vi.spyOn(editor, 'getVisibleRanges').mockReturnValue(visible)
+    editor.setPosition({ lineNumber: 1, column: 15 })
+    slot.setVisible(true)
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    expect(editor.getPosition()?.column).toBe(star + 1)
+    ranges.mockReturnValue([])
+    await tick()
+    expect(controller.hasTrace(tab)).toBe(false)
+    ranges.mockReturnValue(visible)
+    editor.setPosition({ lineNumber: 1, column: 15 })
+    await tick()
+    expect(resolveStars).toHaveBeenCalledTimes(2)
+    expect(controller.returnTrace(tab)).toBe(false)
   })
 
   it('pins until edit and leaves Escape to Peek, selections and the current picker', async () => {

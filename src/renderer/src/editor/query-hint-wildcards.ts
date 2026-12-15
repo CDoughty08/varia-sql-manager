@@ -17,6 +17,7 @@ interface Context {
   resolver: Pick<SqlQuickFixService, 'resolveQueryHintStars'>
   quickInput: QuickInputService
   current(): boolean
+  beforeRefresh?(): void
   repaint(): void
 }
 
@@ -71,6 +72,7 @@ export class WildcardHints {
     let range = 0
     const stars = facts.items.filter(node => node.kind === 'star').sort((a, b) => a.span.start - b.span.start)
     for (const node of stars) {
+      if (node.source === undefined && !node.sources) continue
       const line = model.getPositionAt(node.span.start).lineNumber
       while (ranges[range]?.endLineNumber < line) range++
       if (!ranges[range]) break
@@ -78,6 +80,7 @@ export class WildcardHints {
     }
     const key = [mappingLimit, ...visible].join(',')
     if (key === this.visible) { this.context.budget.touch(this); return }
+    if (this.visible !== undefined) this.context.beforeRefresh?.()
     this.visible = key
     const generation = ++this.generation
     this.context.budget.release(this)

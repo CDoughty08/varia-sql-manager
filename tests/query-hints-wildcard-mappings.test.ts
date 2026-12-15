@@ -94,6 +94,53 @@ describe('wildcard mappings', () => {
     expect(lineage(graph, star, { 'textEditor.queryHints.lineage.aliasesOnly': true })).toEqual([])
   })
 
+  it('walks one physical SQL Server read through explicit and expanded outputs without merging target traces', async () => {
+    const sql = 'INSERT dst(a,b,c) SELECT o.*, o.Id FROM dbo.Orders o'
+    const at = locate(sql)
+    const path = ['db', 'dbo', 'Orders']
+    const items: QueryHintItem[] = [
+      { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
+      ...['a', 'b', 'c'].map((column, i) => ({
+        id: i + 1, kind: 'target' as const, span: at(column), scope: 0, name: name(column), ordinal: i + 1
+      })),
+      { id: 4, kind: 'scope', parent: 0, span: at('SELECT o.*, o.Id FROM dbo.Orders o'), wildcardMatch: 'position' },
+      { id: 5, kind: 'star', scope: 4, span: at('o.*'), source: 8 },
+      { id: 6, kind: 'output', scope: 4, span: at('o.Id'), name: name('Id'), relation: 7, origin: ['dbo', 'Orders', 'Id'] },
+      { id: 7, kind: 'source', scope: 4, span: at('dbo.Orders'), name: name('Orders'), usage: 'read' },
+      { id: 8, kind: 'source', scope: 4, span: at('dbo.Orders'), name: name('o'), path }
+    ]
+    const graph = await resolve(sql, { provider: 'sqlserver', version: 1, items, edges: [link(7, 6)],
+      projections: [{ path, columns: ['Id', 'Name'] }], reasons: ['unknownWidth'], isIncomplete: true })
+    const labels = (token: string) => trace(graph, at(token).start)?.hops.map(h => h.label)
+    expect(labels('dbo.Orders')).toEqual(['Source · Orders', 'Output 3 · Id', 'Wildcard columns',
+      'Destination 3 · c', 'Destination 1 · a', 'Destination 2 · b'])
+    expect(labels('b')).toEqual(['Destination 2 · b', 'Output 2 · Name', 'Source · Orders'])
+    expect(labels('o.Id')).toEqual(['Output 3 · Id', 'Source · Orders', 'Destination 3 · c'])
+  })
+
+  it('uses the unique unaliased GoogleSQL subquery at the exact span for base and trace evidence', async () => {
+    const body = '(SELECT a.x FROM ds.A a)'
+    const sql = 'SELECT * FROM ' + body
+    const at = locate(sql)
+    const items: QueryHintItem[] = [
+      { id: 0, kind: 'scope', span: at(sql), returnsRows: true },
+      { id: 1, kind: 'scope', span: at(body), parent: 0 },
+      { id: 2, kind: 'output', span: at('a.x'), scope: 1, ordinal: 1, name: name('x'), origin: ['ds', 'A', 'x'], relation: 3 },
+      { id: 3, kind: 'source', span: at('ds.A'), scope: 1, name: name('A'), usage: 'read' },
+      { id: 4, kind: 'star', span: at('*'), scope: 0, source: 5 },
+      { id: 5, kind: 'source', span: at(body), scope: 0, local: true, usage: 'read' }
+    ]
+    const render = () => resolve(sql, { provider: 'bigquery', version: 1, items, edges: [link(3, 2)],
+      reasons: ['unknownWidth'], isIncomplete: true })
+    const graph = await render()
+    const star = at('*').start
+    expect(lineage(graph, star)).toEqual(['x ← A.x'])
+    expect(trace(graph, star)?.hops.map(h => h.span.start)).toEqual([star, at('a.x').start, at('ds.A').start])
+    items.push({ id: 6, kind: 'scope', span: at(body), parent: 0 })
+    expect(lineage(await render(), star)).toEqual([])
+    expect(trace(await render(), star)).toBeUndefined()
+  })
+
   it('keeps both USING relations and requires complete evidence for the base label', async () => {
     const left = '(SELECT a.id FROM ds.A a) l', right = '(SELECT 2 AS id) r'
     const sql = 'SELECT * FROM ' + left + ' JOIN ' + right + ' USING (id)'

@@ -205,9 +205,9 @@ export class QueryHintController implements Disposable {
     }
     const slot: Slot = {
       editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false,
-      trace: new QueryHintTrace(instance, this.deps.quickInput, graph => !!slot.binding &&
+      trace: new QueryHintTrace(instance, this.deps.quickInput, (graph, ownerOnly) => !!slot.binding &&
         this.deps.documents.getSnapshot().activeId === slot.binding.id && this.target(slot.binding.id) === slot &&
-        slot.binding.model.getVersionId() === graph.version && (slot.stars
+        slot.binding.model.getVersionId() === graph.version && (slot.stars && !ownerOnly
           ? slot.stars.current(graph, this.service.get(slot.binding.model))
           : this.service.get(slot.binding.model) === graph))
     }
@@ -373,6 +373,8 @@ export class QueryHintController implements Disposable {
   private present(slot: Slot) {
     const graph = slot.binding && slot.demand && slot.watch && this.service.get(slot.binding.model)
     if (slot.facts === graph || graph && slot.frame !== undefined && !slot.facts) return
+    // Only an attachment recheck can replace a cached graph without an intervening invalidation.
+    if (slot.facts && graph) slot.trace.suspendPin({ previous: slot.facts, next: graph })
     this.clearView(slot)
     if (graph) this.queue(slot)
   }
@@ -408,6 +410,7 @@ export class QueryHintController implements Disposable {
           editor, model, facts, resolver: this.deps.sqlQuickFixes, quickInput, budget: this.hintBudget,
           current: () => slot.stars === stars && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
             this.service.get(model) === facts && model.getVersionId() === facts.version,
+          beforeRefresh: () => slot.trace.suspendPin({ previous: facts, next: facts }),
           repaint: () => { slot.cursor = undefined; this.queue(slot) }
         })
         slot.stars = stars
@@ -417,7 +420,7 @@ export class QueryHintController implements Disposable {
     const graph = slot.stars?.graph ?? facts
     // Keep a command waiting for the same snapshot's visible wildcard resolutions.
     if (slot.stars?.resolving) slot.trace.retire()
-    else if (slot.demand.families.includes('trace')) slot.trace.update(graph, values, view)
+    else if (slot.demand.families.includes('trace')) slot.trace.update(graph, values, view, facts)
     if (slot.facts === facts && slot.cursor === cursor) return
     slot.cursor = cursor
     const actions: QueryHintAction[] = []

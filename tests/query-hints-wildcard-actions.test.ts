@@ -51,7 +51,7 @@ describe('actions from a query hint', () => {
 
 function fixture(budget = new HintCacheBudget()) {
   type Context = ConstructorParameters<typeof WildcardHints>[0]
-  const star: QueryHintStar['star'] = { id: 1, scope: 0, kind: 'star', span: { start: 7, end: 8 } }
+  const star: QueryHintStar['star'] = { id: 1, scope: 0, kind: 'star', source: 2, span: { start: 7, end: 8 } }
   const invoke = vi.fn(async () => {})
   const site = { star, qualified: false, columns: [{ name: 'a', sql: 't.a', type: 'int' }, { name: 'a', sql: 'u.a' }], invoke }
   const resolve = vi.fn(async () => [site])
@@ -63,8 +63,9 @@ function fixture(budget = new HintCacheBudget()) {
     editor: { getVisibleRanges: () => visible ? [{ startLineNumber: 1, endLineNumber: 1 }] : [], focus: vi.fn() } as unknown as Context['editor'],
     model: { getPositionAt: (offset: number) => ({ column: offset + 1, lineNumber: 1 }), getValueLength: () => 16 } as Context['model'],
     facts: {
-      version: 1, provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [],
-      items: [{ kind: 'scope', id: 0, span: { start: 0, end: 15 } }, star]
+      version: 1, provider: 'sqlserver', isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+      items: [{ kind: 'scope', id: 0, span: { start: 0, end: 15 } }, star,
+        { kind: 'source', id: 2, scope: 0, span: { start: 14, end: 15 }, local: true }]
     },
     resolver: { resolveQueryHintStars: resolve }, quickInput, current: () => live, repaint
   })
@@ -79,6 +80,14 @@ function fixture(budget = new HintCacheBudget()) {
 }
 
 describe('wildcard hint lifetimes', () => {
+  it('does not suspend a trace for a wildcard without a source binding', () => {
+    const f = fixture()
+    delete f.site.star.source
+    f.owner.refresh(100)
+    expect(f.owner.resolving).toBe(false)
+    expect(f.resolve).not.toHaveBeenCalled()
+  })
+
   it('filters each surface independently, bounds the preview and clears it when scrolled away', async () => {
     const f = fixture()
     f.owner.refresh()
@@ -146,7 +155,7 @@ describe('wildcard hint lifetimes', () => {
     expect(f.owner.resolving).toBe(true)
     await Promise.resolve()
     const derived = f.owner.graph
-    expect(derived.items.map(item => item.kind)).toEqual(['scope', 'output', 'output'])
+    expect(derived.items.map(item => item.kind)).toEqual(['scope', 'output', 'output', 'source'])
     expect(f.owner.current(derived, original)).toBe(true)
     expect(f.owner.current(derived, undefined)).toBe(false)
     expect(budget.retain({}, { text: 'x'.repeat(1950) }, () => {})).toBe(true)
