@@ -20,6 +20,7 @@
   <Import Project="../Varia.Ssis.Engine.DtsFacade/DtsFacadeShims.targets" />
   <ItemGroup>
     <None Include="Fixtures/*.sql" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../tests/fixtures/query-hints/projections.json" Link="Fixtures/query-hints/projections.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures/BigQuery/*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures/IndexFile/*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../tests/fixtures/query-hints/projections.json" Link="Fixtures/query-hints/projections.json" CopyToOutputDirectory="PreserveNewest" />

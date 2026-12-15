@@ -354,6 +354,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             completionWaitBudget: () => search.CompletionWaitBudget,
             clampWaitBudget: search.ClampWaitBudget)],
             new QueryHintService(QueryHintTarget, IndexChanges, search.Lookup, (id, billing) => search.LookupBigQuery(id, billing),
+                sql: BindTsqlQueryHints,
                 bigQuery: (request, project, lookup, facts, token) =>
                     GoogleSqlQueryHints.Bind(request, lookup, facts, token,
                         () => GoogleSqlHintContext.Capture(request.Context, project, this.bigQuery.FindSession(request.DocumentId)),
