@@ -1,6 +1,6 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
-import { checkQueryHintEditor, checkQueryHintIsolation } from './fixtures/query-hints.mjs'
+import { checkQueryHintEditor, checkQueryHintHover, checkQueryHintIsolation } from './fixtures/query-hints.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -149,6 +149,7 @@ try {
   await expect.poll(async () => (await languageCalls('language.complete')).length).toBeGreaterThan(0)
   console.log('Language checks: missing provider is explained, a failed availability check recovers through Ctrl+Space in the same backend generation, and Tab accepts real suggestions.')
 
+  await checkQueryHintHover(page, languageCalls)
   await hover(page, page, 'Customer table (fake language service).')
   await expect.poll(async () => (await languageCalls('language.hover')).length).toBeGreaterThan(0)
 
