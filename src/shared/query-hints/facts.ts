@@ -34,7 +34,8 @@ const named = { ...site, name: facet(label).optional() }
 const typed = { ...named, type: facet(dataType).optional(), nullable: facet(z.boolean()).optional() }
 const ordinal = z.int().positive().max(languageLimits.documentCharacters)
 const item = z.discriminatedUnion('kind', [
-  z.strictObject({ ...anchor, kind: z.literal('scope'), parent: id.optional() }),
+  // The adapter must positively identify a returned projection. A root INSERT ... SELECT also has outputs.
+  z.strictObject({ ...anchor, kind: z.literal('scope'), parent: id.optional(), returnsRows: z.literal(true).optional() }),
   z.strictObject({ ...named, kind: z.literal('source') }),
   z.strictObject({ ...typed, kind: z.literal('expression') }),
   z.strictObject({ ...typed, kind: z.literal('target'), ordinal }),
@@ -62,6 +63,7 @@ export type QueryHintGraph = z.infer<typeof graph>
 
 interface ScopeState {
   root: number
+  returnsRows: boolean
   start: number
   end: number
   projectionEnd: number
@@ -79,7 +81,8 @@ function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['
   if (from.id === to.id || from.kind === 'scope' || to.kind === 'scope') return false
   const left = scopes.get(from.scope)
   const right = scopes.get(to.scope)
-  if (!left || !right || (kind !== 'contributes' && left.root !== right.root)) return false
+  // Cross-statement flow needs separate proof of a script-local declaration and its lifetime.
+  if (!left || !right || left.root !== right.root) return false
   switch (kind) {
     case 'assigns':
       return from.kind === 'output' && to.kind === 'target' && from.ordinal === to.ordinal && left.next === right.target
@@ -98,9 +101,11 @@ function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['
   }
 }
 
+const localEvidence = (origin: z.infer<typeof evidence>) => origin === 'syntax' || origin === 'index' || origin === 'inferred'
+
 function validEvidence(provider: ProviderId, node: QueryHintItem, scope: ScopeState, origin: z.infer<typeof evidence>): boolean {
-  if (origin === 'syntax' || origin === 'index' || origin === 'inferred') return true
-  if (node.kind !== 'output' || node.scope !== scope.root || node.ordinal === undefined) return false
+  if (localEvidence(origin)) return true
+  if (node.kind !== 'output' || !scope.returnsRows || node.ordinal === undefined) return false
   return origin === 'observed' || (provider === 'sqlserver' ? origin === 'described' : origin === 'estimated')
 }
 
@@ -114,6 +119,7 @@ function validGraph(value: QueryHintGraph, text: string): boolean {
   const encoder = new TextEncoder()
   let metadataBytes = 0
   let unknownWidth = false
+  let statementEnd = 0
 
   // Owners precede children. Within each scope the projection and target lists are complete,
   // even if unrelated scopes are omitted. A gap blocks ordinal claims but leaves later type facts intact.
@@ -124,10 +130,19 @@ function validGraph(value: QueryHintGraph, text: string): boolean {
     const scope = parent === undefined ? undefined : scopes.get(parent)
     if (parent !== undefined && (!scope || start < scope.start || end > scope.end)) return false
     if (node.kind === 'scope') {
-      scopes.set(node.id, { root: scope?.root ?? node.id, start, end, projectionEnd: start, next: 1, targetEnd: start, target: 1, names: new Map() })
+      if (scope && node.returnsRows) return false
+      if (!scope) {
+        if (start < statementEnd) return false
+        statementEnd = end
+      }
+      scopes.set(node.id, {
+        root: scope?.root ?? node.id, returnsRows: node.returnsRows === true, start, end,
+        projectionEnd: start, next: 1, targetEnd: start, target: 1, names: new Map()
+      })
     } else if (scope) {
       if (node.kind === 'target') {
-        if (node.ordinal !== scope.target || start < scope.targetEnd) return false
+        // DML result projections would need their own identity, separate from the value inputs.
+        if (scopes.get(scope.root)?.returnsRows || node.ordinal !== scope.target || start < scope.targetEnd) return false
         scope.targetEnd = end
         scope.target++
       }
@@ -140,7 +155,7 @@ function validGraph(value: QueryHintGraph, text: string): boolean {
         } else {
           if (node.ordinal !== scope.next) return false
           if (scope.next !== undefined) scope.next++
-          if (node.name && 'value' in node.name) {
+          if (node.name && 'value' in node.name && localEvidence(node.name.evidence)) {
             const key = nameKey(node.name.value)
             scope.names.set(key, scope.names.has(key) ? -1 : node.id)
           }
@@ -165,26 +180,44 @@ function validGraph(value: QueryHintGraph, text: string): boolean {
       if (source?.kind !== 'source' || source.scope !== node.scope) return false
     }
   }
+  return validLinks(value, items, scopes)
+}
+
+function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, scopes: Map<number, ScopeState>): boolean {
   const seen = new Set<string>()
-  const branchModes = new Map<string, QueryHintEdge['kind']>()
-  const assigned = new Set<number>()
+  // Each projection is either the input to a set operation or the source for one target list.
+  // A VALUES row owns its own projection, so different rows can share one destination.
+  const routes = new Map<number, { kind: QueryHintEdge['kind'], destination: number }>()
   for (const link of value.edges) {
     const from = items.get(link.from)
     const to = items.get(link.to)
-    const branch = link.kind === 'branch' || link.kind === 'branchByName'
-    const key = branch && link.from > link.to ? [link.kind, link.to, link.from].join('/') : [link.kind, link.from, link.to].join('/')
+    const key = [link.kind, link.from, link.to].join('/')
     if (link.kind === 'branchByName' && value.provider !== 'bigquery') return false
     if (!from || !to || !legalEdge(from, to, link.kind, scopes) || seen.has(key)) return false
-    if (link.kind === 'assigns') {
-      if (assigned.has(link.from)) return false
-      assigned.add(link.from)
-    }
-    if (branch && from.kind === 'output' && to.kind === 'output') {
-      const pair = [Math.min(from.scope, to.scope), Math.max(from.scope, to.scope)].join('/')
-      if (branchModes.has(pair) && branchModes.get(pair) !== link.kind) return false
-      branchModes.set(pair, link.kind)
-    }
     seen.add(key)
+    if (link.kind === 'contributes') continue
+    if (from.kind !== 'output' || (to.kind !== 'target' && to.kind !== 'output')) return false
+    if (scopes.get(from.scope)?.returnsRows) return false
+    const route = routes.get(from.scope)
+    if (route && (route.kind !== link.kind || route.destination !== to.scope)) return false
+    routes.set(from.scope, { kind: link.kind, destination: to.scope })
+  }
+
+  // Within a scope each ordinal or proven name is unique. Following a set chain must lead to a
+  // single result scope, never back to another slot on the same input. Visit each route once.
+  const complete = new Set<number>()
+  for (const scope of routes.keys()) {
+    if (complete.has(scope)) continue
+    const path = new Set<number>()
+    let current = scope
+    while (!complete.has(current)) {
+      if (path.has(current)) return false
+      path.add(current)
+      const route = routes.get(current)
+      if (!route || route.kind === 'assigns') break
+      current = route.destination
+    }
+    for (const id of path) complete.add(id)
   }
   return true
 }

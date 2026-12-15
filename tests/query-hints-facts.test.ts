@@ -5,7 +5,7 @@ import projections from './fixtures/query-hints/projections.json'
 
 const complete = { isIncomplete: false, reasons: [], edges: [] }
 const sql = 'SELECT\r\n /* 🧭 */ 7;'
-const root = { kind: 'scope', span: { start: 0, end: sql.length }, id: 0 }
+const root = { kind: 'scope', span: { start: 0, end: sql.length }, id: 0, returnsRows: true }
 const output = { kind: 'output', id: 1, scope: 0, ordinal: 1, span: { start: sql.indexOf('7'), end: sql.indexOf(';') } }
 const schema = queryHintGraphSchema(sql)
 const valid = { ...complete, provider: 'sqlserver', items: [root, output] }
@@ -62,10 +62,22 @@ describe('query hint projection contract', () => {
       for (const provider of ['sqlserver', 'bigquery']) {
         const supported = evidence === 'observed' || (provider === 'sqlserver' ? evidence === 'described' : evidence === 'estimated')
         expect(schema.safeParse({ ...valid, provider, items: [root, { ...slot, nullable }] }).success).toBe(supported)
+        expect(schema.safeParse({ ...valid, provider, items: [{ ...root, returnsRows: undefined }, { ...slot, nullable }] }).success).toBe(false)
         const expr = { kind: 'expression', id: 2, scope: 0, span: output.span, nullable }
         expect(schema.safeParse({ ...valid, provider, items: [root, expr] }).success).toBe(false)
       }
     }
+  })
+
+  it('requires non-overlapping statement roots in source order', () => {
+    const text = 'SELECT 1; SELECT 2;'
+    const first = { ...root, span: { start: 0, end: 9 } }
+    const last = { ...root, id: 1, span: { start: 10, end: text.length } }
+    const accepts = (items: unknown[]) => queryHintGraphSchema(text).safeParse({ ...valid, items }).success
+    expect(accepts([first, last])).toBe(true)
+    expect(accepts([last, first])).toBe(false)
+    expect(accepts([first, { ...last, span: { start: 7, end: text.length } }])).toBe(false)
+    expect(accepts([first, { ...first, id: 1, parent: 0 }])).toBe(false)
   })
 
   it.each([
