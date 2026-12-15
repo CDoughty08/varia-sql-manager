@@ -4171,12 +4171,13 @@ internal static class TsqlFormatterChecks
                 $"PR1000-BE1s (2-uncovered-starter orphan-ELSE wipe bypass N={reps}): fails closed at 128 cap (aborted={bypassRes.Aborted}, reason={bypassRes.AbortReason})");
         }
 
-        // ── PR1000-BE1s (Round 5 SF3): 200-copy protocol siblings that genuinely build and release orphan-ELSE debt ──
+        // ── PR1000-BE1s (Round 5 SF3): 200-copy protocol siblings that genuinely build and release orphan-ELSE debt (plus FOR UPDATE control) ──
         foreach (var (debtLabel, debtStmt) in new[]
         {
             ("RECONFIGURE WITH OVERRIDE", "IF @a = 1 IF @b = 1 RECONFIGURE WITH OVERRIDE ELSE PRINT 1;\n"),
             ("ALTER TABLE ON DELETE CASCADE", "IF @a = 1 IF @b = 1 ALTER TABLE dbo.t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES dbo.u(a) ON DELETE CASCADE ELSE PRINT 1;\n"),
-            ("DECLARE CURSOR FOR UPDATE OF", "IF @a = 1 IF @b = 1 DECLARE c CURSOR FOR SELECT a FROM dbo.t FOR UPDATE OF a ELSE PRINT 1;\n")
+            ("ALTER TABLE ON UPDATE CASCADE", "IF @a = 1 IF @b = 1 ALTER TABLE dbo.t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES dbo.u(a) ON UPDATE CASCADE ELSE PRINT 1;\n"),
+            ("DECLARE CURSOR FOR UPDATE OF (control)", "IF @a = 1 IF @b = 1 DECLARE c CURSOR FOR SELECT a FROM dbo.t FOR UPDATE OF a ELSE PRINT 1;\n")
         })
         {
             var sbDebt = new StringBuilder(200 * debtStmt.Length);

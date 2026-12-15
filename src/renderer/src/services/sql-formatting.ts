@@ -405,6 +405,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       readonly isAutomatic?: boolean
       readonly placeCaretAtEditEnd?: boolean
       readonly abortIfSelectionNonEmpty?: boolean
+      readonly onPriorSelections?: (selections: readonly TextSelection[] | null) => void
     }
   ): Promise<FormatDocumentOutcome> {
     if (!this.api.formatSql) {
@@ -705,6 +706,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     try {
       if (target) {
         const priorSelections = target.getSelections()
+        opts.onPriorSelections?.(priorSelections ?? null)
         if (eolNeedsChange) {
           target.pushUndoStop()
           if (typeof model.pushEOL === 'function') model.pushEOL(targetMonacoEol!)
@@ -877,23 +879,28 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     if (this.modelExceedsAutoFormatSize(model)) return undefined
     const mountedTarget = target && target.getModel() === model ? target : undefined
     if (isReadOnlyEditor(mountedTarget, this.readOnlyOptionId)) return undefined
-    const priorSelections = mountedTarget?.getSelections() ?? null
+    let priorSelections: readonly TextSelection[] | null = null
     const outcome = await this.runFormat(mountedTarget, model, doc, {
       sourceLabel: 'varia.formatOnSave',
       silentNoChange: true,
       skipLintOnly: true,
-      isAutomatic: true
+      isAutomatic: true,
+      onPriorSelections: selections => { priorSelections = selections }
     }).catch(() => ({ status: 'unchanged' as const, message: '' }))
     if (outcome.status !== 'applied' || model.isDisposed()) return undefined
     const appliedVersion = model.getVersionId()
     return () => {
       if (model.isDisposed() || model.getVersionId() !== appliedVersion) return
       const undoable = model as editor.ITextModel & { undo?: () => void }
-      if (mountedTarget && mountedTarget.getModel() === model && typeof mountedTarget.trigger === 'function') {
+      if (typeof undoable.undo === 'function') {
+        // Undo directly on the model (`TextModel.prototype.undo`) so focus in another editor/input never redirects rollback.
+        undoable.undo()
+        if (mountedTarget && mountedTarget.getModel() === model && priorSelections?.length) {
+          mountedTarget.setSelections(priorSelections)
+        }
+      } else if (mountedTarget && mountedTarget.getModel() === model && typeof mountedTarget.trigger === 'function') {
         mountedTarget.trigger('varia.formatOnSave.rollback', 'undo', null)
         if (priorSelections?.length) mountedTarget.setSelections(priorSelections)
-      } else if (typeof undoable.undo === 'function') {
-        undoable.undo()
       }
     }
   }

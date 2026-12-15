@@ -1411,6 +1411,111 @@ describe('FileService beforeSave hook (formatOnSave)', () => {
     expect(f.model(roDoc.id).getValue()).toBe('select 2 -- typed during prompt')
   })
 
+  it('mounted-editor rollback calls model.undo() directly (never global editor.trigger undo) and restores pre-apply selections (SF2)', async () => {
+    const settingsValues = { ...defaultSettings, 'textEditor.sqlFormatting.formatOnSave': true }
+    const formatReply = deferred<{
+      ok: true
+      value: {
+        formattedSql: string
+        changed: boolean
+        aborted: boolean
+        wouldChange: boolean
+        report: {
+          dialect: 'tsql'
+          durationMs: number
+          verified: boolean
+          idempotent: boolean
+          wouldChange: boolean
+          changedTokensByClass: { layout: number; casing: number; normalize: number; rewrite: number }
+          inactiveRules: []
+          skippedSpans: []
+          conflicts: []
+        }
+      }
+    }>()
+    const fmtApi = {
+      formatSql: vi.fn(() => formatReply.promise)
+    }
+    const fmtService = new SqlFormattingService(
+      fmtApi as unknown as ConstructorParameters<typeof SqlFormattingService>[0],
+      {
+        getSnapshot: () => ({ revision: 1, loaded: true, values: settingsValues }),
+        subscribe: () => () => {}
+      } as unknown as ConstructorParameters<typeof SqlFormattingService>[1]
+    )
+    cleanups.push(() => fmtService.dispose())
+
+    let mountedEditor: editor.IStandaloneCodeEditor | undefined
+    let f!: ReturnType<typeof fixture>
+    f = fixture({
+      beforeSave: createFormatOnSaveGate({
+        settings: { getSnapshot: () => ({ revision: 1, loaded: true, values: settingsValues }) },
+        documents: {
+          get: id => f.documents.get(id),
+          getModel: id => f.documents.getModel(id),
+          editorOf: () => mountedEditor
+        },
+        sqlFormatting: fmtService
+      })
+    })
+
+    const roFile: OpenSqlFile = { ...openedFile('mounted-ro', 'C:/mounted-ro.sql'), content: 'select 1', readOnly: true }
+    const doc = f.documents.create(roFile.name, roFile.content, 'master', 'server-a', false, roFile)
+    const testModel = f.model(doc.id)
+    const undoSpy = vi.spyOn(testModel, 'undo')
+
+    const initialSelection = { selectionStartLineNumber: 1, selectionStartColumn: 1, positionLineNumber: 1, positionColumn: 1 }
+    const movedSelection = { selectionStartLineNumber: 1, selectionStartColumn: 8, positionLineNumber: 1, positionColumn: 9 }
+    let currentSelections = [initialSelection]
+    const triggerSpy = vi.fn()
+    const setSelectionsSpy = vi.fn((next: typeof currentSelections) => { currentSelections = [...next] })
+    mountedEditor = {
+      getModel: () => testModel.asModel(),
+      getSelections: () => currentSelections,
+      setSelections: setSelectionsSpy,
+      pushUndoStop: () => { testModel.pushStackElement(); return true },
+      executeEdits: (_source: string, edits: { range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }; text: string }[]) => {
+        testModel.pushEditOperations([], edits)
+        return true
+      },
+      trigger: triggerSpy
+    } as unknown as editor.IStandaloneCodeEditor
+
+    f.api.saveSqlFile.mockResolvedValueOnce({ ok: true, value: null })
+    const saveTask = f.files.save(doc.id)
+    await vi.waitFor(() => { expect(fmtApi.formatSql).toHaveBeenCalledTimes(1) })
+    // User moves caret while formatSql IPC is in flight; rollback must restore this pre-apply selection, not the stale pre-IPC one.
+    currentSelections = [movedSelection]
+    formatReply.resolve({
+      ok: true,
+      value: {
+        formattedSql: 'SELECT 1',
+        changed: true,
+        aborted: false,
+        wouldChange: true,
+        report: {
+          dialect: 'tsql',
+          durationMs: 1,
+          verified: true,
+          idempotent: true,
+          wouldChange: true,
+          changedTokensByClass: { layout: 0, casing: 1, normalize: 0, rewrite: 0 },
+          inactiveRules: [],
+          skippedSpans: [],
+          conflicts: []
+        }
+      }
+    })
+    await saveTask
+
+    expect(undoSpy).toHaveBeenCalledTimes(1)
+    expect(triggerSpy).not.toHaveBeenCalled()
+    expect(testModel.getValue()).toBe('select 1')
+    expect(f.documents.get(doc.id)?.dirty).toBe(false)
+    expect(setSelectionsSpy).toHaveBeenLastCalledWith([movedSelection])
+    expect(currentSelections).toEqual([movedSelection])
+  })
+
   it('createFormatOnSaveGate calls maybeFormatOnSave only when textEditor.sqlFormatting.formatOnSave is enabled (SF10)', async () => {
     const f = fixture()
     const doc = f.documents.create('gate.sql', 'select 1', 'master', 'server-a')
