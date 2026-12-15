@@ -75,6 +75,7 @@ describe('query hint layout', () => {
     expect(prepareHints(model, Array(2001).fill(valid))).toEqual([])
     expect(prepareHints(model, Array(600).fill(label(1, 1, '列'.repeat(200))))).toEqual([])
     expect(inlineLabel('A😀BCDE', { ...appearance, maxWidth: 40 }, text => Array.from(text).length * 8)).toBe('[A😀…]')
+    expect(inlineLabel('smallint', { ...appearance, maxWidth: 40 }, text => text.length * 19)).toBe('')
   })
 })
 
@@ -111,6 +112,7 @@ function fixture() {
 
 describe('pinned Monaco hint rendering', () => {
   it.each([
+    ["SELECT abc, N'" + 'e\u0301'.repeat(12) + "'", 'int'],
     ['SELECT abc,\t123456789012345678901', 'int'],
     ['SELECT abc, 123456789012345678901', '文字列']
   ])('preserves a wrapped viewport when an injection would change the line width of %s', (line, type) => {
@@ -131,6 +133,21 @@ describe('pinned Monaco hint rendering', () => {
     editor.updateOptions({ wordWrapColumn: 60 })
     renderQueryHints(monaco, editor, input, owner, [label(1, 11, type)], appearance)
     expect(model.getAllDecorations().some(item => item.options.after?.attachedData === queryHintTag)).toBe(true)
+  })
+
+  it('recalculates wrapped line space when the model tab size changes in place', async () => {
+    const { model, editor, input, owner } = fixture()
+    const line = 'SELECT\t' + 'x'.repeat(25)
+    model.setValue(line + '\nFROM t')
+    model.updateOptions({ tabSize: 4 })
+    editor.updateOptions({ wordWrap: 'wordWrapColumn', wordWrapColumn: 40, fontSize: 16 })
+    editor.render(true)
+    const view = renderQueryHints(monaco, editor, input, owner, [label(1, line.length + 1)], appearance)!
+    const injected = () => model.getAllDecorations().some(item => item.options.after?.attachedData === queryHintTag)
+    expect(injected()).toBe(true)
+    model.updateOptions({ tabSize: 12 })
+    await vi.waitFor(() => expect(injected()).toBe(false))
+    expect(view.inspect()).toBe(true)
   })
 
   it('isolates shared-model views, leaves the text and undo stack clean and retires only the hidden owner', () => {
@@ -213,6 +230,23 @@ describe('pinned Monaco hint rendering', () => {
     editor.trigger('keyboard', 'type', { text: '0' })
     expect(model.getValue()).toBe('SELECT 10; SELECT 20')
     expect(fresh.rendered).toBe(0)
+  })
+
+  it('keeps keyboard focus, accessible descriptions and disabled tooltips on layout changes', async () => {
+    const { editor, input, owner, root } = fixture()
+    const items = [label(1, 1, 'First'), label(1, 11, 'Second')].map(item => ({ ...item, statement: true }))
+    renderQueryHints(monaco, editor, input, owner, items, { ...appearance, actionCap: 1, hover: false })
+    const button = () => root.querySelector<HTMLButtonElement>('.query-hint-overflow')!
+    const old = button()
+    expect(old.title).toBe('')
+    expect(old.getAttribute('aria-label')).toBe('Inspect 1 more hint')
+    const action = root.querySelector<HTMLButtonElement>('.query-hint-action')!
+    expect(action.title).toBe('')
+    expect(action.getAttribute('aria-description')).toContain('Declared type')
+    old.focus()
+    editor.layout({ width: 620, height: 210 })
+    await vi.waitFor(() => expect(button()).not.toBe(old))
+    expect(document.activeElement).toBe(button())
   })
 
   it('uses inert text for the action and takes the exact second statement from overflow', () => {
