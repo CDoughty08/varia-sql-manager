@@ -129,7 +129,9 @@ internal sealed class BigQueryMetadata : IEquatable<BigQueryMetadata>
         internal int Add(int parent, string path, TableFieldSchema field)
         {
             if (!seen.Add(path)) Gaps |= BigQueryPathGaps.Ambiguous;
-            fields.Add(new(parent, field.Name, Facet(field.Type), Mode(field.Mode), field.MaxLength, field.Precision,
+            var type = Facet(field.Type);
+            if (type is null) Gaps |= BigQueryPathGaps.Missing;
+            fields.Add(new(parent, field.Name, type, Mode(field.Mode), field.MaxLength, field.Precision,
                 field.Scale, field.TimestampPrecision, Facet(field.RangeElementType?.Type), Facet(field.Collation), field.GeneratedColumn is null ? null : true));
             return fields.Count - 1;
         }
@@ -227,11 +229,31 @@ internal sealed class BigQueryMetadata : IEquatable<BigQueryMetadata>
         try
         {
             var raw = value.Unpack();
-            if (JsonSerializer.Deserialize<BigQuerySchema>(raw, Options) is { } schema && Valid(schema, owner)
+            if (FitsGraph(raw) && JsonSerializer.Deserialize<BigQuerySchema>(raw, Options) is { } schema && Valid(schema, owner)
                 && raw.SequenceEqual(Serialize(schema))) return value;
         }
         catch (JsonException) { }
         throw IndexFileContainer.Refused(IndexFileProblem.Corrupt);
+    }
+
+    // Validate allocation bounds before deserialization. Both the table and routine writers
+    // have a shared column budget. Keys and arguments have separate, bounded arrays.
+    private static bool FitsGraph(ReadOnlySpan<byte> raw)
+    {
+        var reader = new Utf8JsonReader(raw, new JsonReaderOptions { MaxDepth = Options.MaxDepth });
+        Span<int> arrays = stackalloc int[Options.MaxDepth + 1];
+        arrays.Fill(-1);
+        var records = BigQueryIndexLimits.Columns + MaxKeys * (MaxPairs + 1) + MaxArguments + MaxPairs + 1;
+        while (reader.Read())
+        {
+            var depth = reader.CurrentDepth;
+            if (reader.TokenType == JsonTokenType.EndArray) { arrays[depth + 1] = -1; continue; }
+            if (reader.TokenType is JsonTokenType.EndObject or JsonTokenType.PropertyName) continue;
+            if (arrays[depth] >= 0 && ++arrays[depth] > BigQueryIndexLimits.Columns) return false;
+            if (reader.TokenType == JsonTokenType.StartArray) arrays[depth + 1] = 0;
+            if ((reader.TokenType == JsonTokenType.StartObject || arrays[depth] >= 0) && --records < 0) return false;
+        }
+        return true;
     }
 
     private static bool Valid(BigQuerySchema schema, string owner)
@@ -259,16 +281,19 @@ internal sealed class BigQueryMetadata : IEquatable<BigQueryMetadata>
                 || key.Pairs is not { Length: > 0 and <= MaxPairs } || key.Pairs.Any(pair => pair is null)
                 || !Unique(key.Pairs.Select(pair => pair.Column)) || !Unique(key.Pairs.Select(pair => pair.ReferencedColumn))))) return false;
 
-        var seen = new HashSet<(int Parent, string Name)>();
+        var siblings = new Dictionary<int, HashSet<string>>();
         var ancestors = new List<int> { -1 };
         for (var i = 0; i < schema.Fields.Length; i++)
         {
             var field = schema.Fields[i];
-            if (field is null || !BqNames.IsColumn(field.Name) || Mode(field.Mode) != field.Mode || Facet(field.Type) != field.Type
-                || Facet(field.RangeElement) != field.RangeElement || Facet(field.Collation) != field.Collation
-                || !seen.Add((field.Parent, field.Name.ToUpperInvariant())) && !schema.Gaps.HasFlag(BigQueryPathGaps.Ambiguous)) return false;
+            if (field is null || field.Generated == false || !BqNames.IsColumn(field.Name) || Mode(field.Mode) != field.Mode || Facet(field.Type) != field.Type
+                || Facet(field.RangeElement) != field.RangeElement || Facet(field.Collation) != field.Collation) return false;
+            if (field.Type is null && !schema.Gaps.HasFlag(BigQueryPathGaps.Missing)) return false;
             while (ancestors.Count > 0 && ancestors[^1] != field.Parent) ancestors.RemoveAt(ancestors.Count - 1);
             if (ancestors.Count is 0 or > BqNames.FieldDepth) return false;
+            if (!siblings.TryGetValue(field.Parent, out var names))
+                siblings.Add(field.Parent, names = new(StringComparer.OrdinalIgnoreCase));
+            if (!names.Add(field.Name) && !schema.Gaps.HasFlag(BigQueryPathGaps.Ambiguous)) return false;
             if (field.Type is "RECORD" or "STRUCT") ancestors.Add(i);
         }
         return true;

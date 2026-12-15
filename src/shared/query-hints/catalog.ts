@@ -1,4 +1,4 @@
-import { bothProviders, defaultProviders, type ProviderId } from '../providers'
+import { bothProviders, type ProviderId } from '../providers'
 
 interface QueryHintDescriptor {
   readonly label: string
@@ -14,6 +14,7 @@ const inline = { surface: 'inline', providers: bothProviders, defaultMode: 'inhe
 const statement = { surface: 'statement', providers: bothProviders, defaultMode: 'inherit' } as const
 const explicit = { ...statement, defaultMode: 'onDemand', topic: null } as const
 const bigQueryOnly = ['bigquery'] as const
+const sqlServerOnly = ['sqlserver'] as const
 
 /** Stable IDs and planned engine support. An entry alone never enables a hint. */
 export const queryHintCatalog = {
@@ -34,7 +35,7 @@ export const queryHintCatalog = {
   trace: { ...inline, topic: 'reviewImports', label: 'Trace column references', sample: 'Orders.Total → Revenue' },
 
   run: { ...explicit, label: 'Run statement', sample: 'Run this statement' },
-  describeSchema: { ...explicit, providers: defaultProviders, label: 'Describe output schema', sample: 'Describe output schema' },
+  describeSchema: { ...explicit, providers: sqlServerOnly, label: 'Describe output schema', sample: 'Describe output schema' },
   lastRun: { ...statement, topic: 'reviewExecution', label: 'Last run', sample: 'Ran 2 minutes ago' },
   duration: { ...statement, topic: 'reviewExecution', label: 'Execution duration', sample: '42 ms' },
   rowCount: { ...statement, topic: 'reviewExecution', label: 'Row count', sample: '120 rows returned' },
@@ -52,7 +53,7 @@ export const queryHintCatalog = {
   tempSchema: { ...statement, topic: 'exploreSchema', label: 'Temporary table schema', sample: 'View table schema' },
   objectKind: { ...statement, topic: 'exploreSchema', label: 'Object kind', sample: 'Table' },
   objectColumns: { ...statement, topic: 'exploreSchema', label: 'Object column count', sample: '8 columns' },
-  objectIndexes: { ...statement, topic: 'exploreSchema', providers: defaultProviders, label: 'Object index count', sample: '2 indexes' },
+  objectIndexes: { ...statement, topic: 'exploreSchema', providers: sqlServerOnly, label: 'Object index count', sample: '2 indexes' },
   objectPeek: { ...statement, topic: 'exploreSchema', label: 'Peek at object', sample: 'Peek at Orders' },
   scanBytes: { ...statement, topic: 'reviewExecution', providers: bigQueryOnly, label: 'Estimated bytes scanned', sample: 'Estimated 5 GiB' },
   scanCost: { ...statement, topic: 'reviewExecution', providers: bigQueryOnly, label: 'Estimated scan cost', sample: 'Estimated $0.03' },

@@ -34,6 +34,7 @@ internal static class QueryHintChecks
         await Dispatch(check);
         await Adapters(check);
         await Cancellation(check);
+        await ResetDuringCancellation(check);
         Bounds(check);
     }
 
@@ -245,6 +246,54 @@ internal static class QueryHintChecks
             await drained.Task.WaitAsync(Limit);
             check(code == (mode == "suspend" ? "BUSY" : "STALE"),
                 "BigQuery teardown discards a late background response on " + mode);
+        }
+    }
+
+    private static async Task ResetDuringCancellation(Action<bool, string> check)
+    {
+        // Reset marks all bindings under the broker lock, but delivers cancellation outside it. Stall the
+        // first callback, then let the other worker finish before its own token can be signalled.
+        var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelling = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bothDrained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        int started = 0, drained = 0;
+        using var changes = new IndexChangedNotifier(_ => true);
+        var service = new QueryHintService(_ => null, changes, _ => null, (_, _) => throw new Exception(),
+            bigQuery: (request, _, _, _, token) =>
+            {
+                try
+                {
+                    using var signal = token.Register(() =>
+                    {
+                        cancelling.TrySetResult(request.DocumentId);
+                        if (!resume.Wait(Limit)) throw new TimeoutException();
+                    });
+                    if (Interlocked.Increment(ref started) == 2) bothStarted.SetResult();
+                    if (!finish.Wait(Limit)) throw new TimeoutException();
+                }
+                finally { if (Interlocked.Increment(ref drained) == 2) bothDrained.SetResult(); }
+            });
+        using var broker = new LanguageServiceBroker([], service);
+        var work = new[] { Request("bigquery"), Request("bigquery") }
+            .ToDictionary(request => request.DocumentId, request => broker.QueryHintsAsync(request, default));
+        await bothStarted.Task.WaitAsync(Limit);
+        var reset = Task.Run(broker.Reset);
+        try
+        {
+            var blocked = await cancelling.Task.WaitAsync(Limit);
+            finish.Set();
+            check(await Code(() => work.Single(entry => entry.Key != blocked).Value) == "STALE",
+                "an unsignalled worker cannot publish a successful result after the broker was reset");
+        }
+        finally
+        {
+            finish.Set();
+            resume.Set();
+            await reset.WaitAsync(Limit);
+            await bothDrained.Task.WaitAsync(Limit);
+            foreach (var pending in work.Values) await Code(() => pending);
         }
     }
 

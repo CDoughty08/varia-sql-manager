@@ -1,0 +1,281 @@
+import { describe, expect, expectTypeOf, it } from 'vitest'
+import { QueryHintDraft } from '../src/renderer/src/settings/query-hint-draft'
+import { providerIds } from '../src/shared/providers'
+import { queryHintCatalog, queryHintIds } from '../src/shared/query-hints/catalog'
+import { requestsHint, resolveHintMode, showsHint, type HintSite } from '../src/shared/query-hints/visibility'
+import { settingDefs, settingKeyPattern, settingsLimits, type SettingDef } from '../src/shared/settings/catalog'
+import { hintModeKey, makeHintSettings, supportsHint, type HintMode, type HintValues } from '../src/shared/settings/query-hints'
+import { parseStoredSettings, storedSettings, valueSchema } from '../src/shared/settings/schema'
+
+const fixtures = makeHintSettings(queryHintIds)
+const defaults = fixtures.defaults
+const output = 'textEditor.queryHints.outputType.mode'
+const engine = 'textEditor.queryHints.outputType.bigquery.mode'
+const view = { provider: 'bigquery' } as const
+const focused: HintSite = { smart: true, current: true, selected: false, hasSelection: false }
+const distant = { ...focused, smart: false, current: false }
+
+describe('independent query hint settings', () => {
+  it('disambiguates conflict titles across providers and can filter indexed views independently', () => {
+    const titles = fixtures.rows.filter(row => row.id === 'outputType' && row.def.key.endsWith('.mode'))
+      .map(({ def }) => def.title ?? def.label)
+    expect(titles).toEqual(['Output type · Visibility', 'SQL Server overrides · Output type · Visibility', 'BigQuery overrides · Output type · Visibility'])
+    const draft = new QueryHintDraft(fixtures, {})
+    draft.set('textEditor.queryHints.objectIndexes.views', false)
+    expect(draft.values['textEditor.queryHints.objectIndexes.tables']).toBe(true)
+    expect(draft.pending()?.patch).toEqual({ 'textEditor.queryHints.objectIndexes.views': false })
+  })
+
+  it('keeps literal keys, per-option value types, and only the requested features', () => {
+    expectTypeOf<HintValues[typeof output]>().toEqualTypeOf<HintMode>()
+    expectTypeOf<HintValues['textEditor.queryHints.run.scope']>().toEqualTypeOf<'all' | 'statement'>()
+    expectTypeOf<HintValues['textEditor.queryHints.outputType.length']>().toEqualTypeOf<boolean>()
+    expectTypeOf<HintValues['textEditor.queryHints.outputType.depth']>().toEqualTypeOf<number>()
+    const partial = makeHintSettings(['outputType', 'outputType'])
+    expect(makeHintSettings([]).pages).toEqual([])
+    expect(Object.keys(partial.defaults)).not.toContain('textEditor.queryHints.resultSchema')
+    expect(Object.keys(partial.defaults)).not.toContain('textEditor.queryHints.appearance.actionCap')
+    expectTypeOf<'textEditor.queryHints.describeSchema.bigquery.mode' extends keyof HintValues ? true : false>().toEqualTypeOf<false>()
+    expectTypeOf<'textEditor.queryHints.objectIndexes.bigquery.mode' extends keyof HintValues ? true : false>().toEqualTypeOf<false>()
+    expect(new Set(partial.rows.map(row => row.id))).toEqual(new Set([undefined, 'outputType']))
+    expect(partial.pages.some(page => page.title === 'Statements')).toBe(false)
+    expect(resolveHintMode(partial.defaults, 'run', { ...view, modes: { run: 'always' } }).source).toBe('unavailable')
+    expect(resolveHintMode({}, 'outputType', view).mode).toBe('off')
+    expect(() => hintModeKey('describeSchema', 'bigquery')).toThrow()
+  })
+
+  it('keeps withheld per-provider modes unavailable even under a tab override', () => {
+    const early = makeHintSettings(['viewPlan'], [
+      'textEditor.queryHints.viewPlan.bigquery.mode', 'textEditor.queryHints.viewPlan.children', 'textEditor.queryHints.viewPlan.showJobId'
+    ])
+    expectTypeOf<'textEditor.queryHints.viewPlan.bigquery.mode' extends typeof early.definitions[number]['key'] ? true : false>().toEqualTypeOf<false>()
+    expect(early.rows.some(row => row.provider === 'bigquery')).toBe(false)
+    expect(early.pages.some(page => page.title === 'BigQuery overrides')).toBe(false)
+    expect(resolveHintMode(early.defaults, 'viewPlan', { ...view, modes: { viewPlan: 'always' } }).source).toBe('unavailable')
+    expect(resolveHintMode(early.defaults, 'viewPlan', { provider: 'sqlserver' }).mode).toBe('smart')
+  })
+
+  it('omits inline controls from statement-only catalogs, including their literal keys', () => {
+    const statements = makeHintSettings(['viewPlan'])
+    type InlineSetting = `textEditor.queryHints.appearance.${'inlineDensity' | 'brackets' | 'align' | 'maxGap' | 'labels'}`
+    expectTypeOf<Extract<typeof statements.definitions[number]['key'], InlineSetting>>().toEqualTypeOf<never>()
+    for (const name of ['inlineDensity', 'brackets', 'align', 'maxGap', 'labels']) {
+      const key = `textEditor.queryHints.appearance.${name}`
+      expect(statements.rows.some(row => row.def.key === key)).toBe(false)
+      expect(Object.hasOwn(statements.defaults, key)).toBe(false)
+    }
+    expect(statements.defaults['textEditor.queryHints.appearance.actionCap']).toBe(4)
+  })
+
+  it('gives each valid row one bounded key and one searchable label on its page', () => {
+    const ids = new Set(fixtures.pages.filter(page => page.layout).map(page => page.id))
+    const keys = new Set<string>()
+    const labels = new Set<string>()
+    for (const { def, provider, id } of fixtures.rows) {
+      expect(def.key).toMatch(settingKeyPattern)
+      expect(def.key.length).toBeLessThanOrEqual(settingsLimits.keyChars)
+      expect(keys.has(def.key), def.key).toBe(false)
+      keys.add(def.key)
+      const label = def.page + '/' + def.label.toLowerCase()
+      expect(labels.has(label), label).toBe(false)
+      labels.add(label)
+      expect(ids.has(def.page)).toBe(true)
+      expect(valueSchema(def).safeParse(def.default).success, def.key).toBe(true)
+      if (provider && id) expect(supportsHint(id, provider)).toBe(true)
+    }
+    expect(keys.size).toEqual(Object.keys(defaults).length)
+    expect(new QueryHintDraft(fixtures, {}).visible({ search: '  CODElens ' }).length).toBeGreaterThan(queryHintIds.length)
+  })
+
+  for (const provider of providerIds) {
+    it.each(queryHintIds)(provider + ' isolates %s with every sibling on or off', id => {
+      const active = queryHintIds.filter(key => supportsHint(key, provider))
+      const supported = active.includes(id)
+      for (const inverted of [false, true]) {
+        const values = { ...defaults }
+        for (const key of queryHintIds) values[hintModeKey(key)] = (key === id) !== inverted ? 'always' : 'off'
+        const shown = queryHintIds.filter(key => showsHint(values, key, { provider, reveal: true }, focused))
+        expect(shown).toEqual(active.filter(key => (key === id) !== inverted))
+      }
+      if (!supported) {
+        expect(resolveHintMode(defaults, id, { provider, modes: { [id]: 'always' } }).source).toBe('unsupported')
+        return
+      }
+      const stored = { ...defaults, [hintModeKey(id)]: 'always' as const, [hintModeKey(id, provider)]: 'off' as const }
+      expect(resolveHintMode(stored, id, { provider })).toEqual({ mode: 'off', source: 'provider' })
+      const tab = { provider, modes: { [id]: 'smart' as const } }
+      expect(resolveHintMode(stored, id, tab)).toEqual({ mode: 'smart', source: 'tab' })
+      expect(resolveHintMode(stored, id, { ...tab, muted: true }).source).toBe('mute')
+      expect(resolveHintMode({ ...stored, 'textEditor.queryHints.enabled': false }, id, tab).source).toBe('master')
+    })
+  }
+
+  it('reveals on demand without bypassing scope or selection restrictions', () => {
+    const reveal = { ...view, reveal: true }
+    expect(resolveHintMode(defaults, 'outputType', view)).toEqual({ mode: 'smart', source: 'general' })
+    expect(showsHint(defaults, 'outputType', view, distant)).toBe(false)
+    expect(showsHint(defaults, 'outputType', reveal, distant)).toBe(true)
+    expect(requestsHint('onDemand')).toBe(false)
+    expect(requestsHint('onDemand', true)).toBe(true)
+    expect(showsHint(defaults, 'run', view, focused)).toBe(false)
+    expect(showsHint(defaults, 'run', reveal, focused)).toBe(true)
+    const selection = { ...focused, hasSelection: true, selected: true }
+    expect(showsHint(defaults, 'run', reveal, selection)).toBe(false)
+    const restricted = { ...defaults, 'textEditor.queryHints.outputType.scope': 'selection' as const }
+    expect(showsHint(restricted, 'outputType', reveal, focused)).toBe(false)
+    expect(showsHint(restricted, 'outputType', reveal, selection)).toBe(true)
+    expect(showsHint({ ...restricted, 'textEditor.queryHints.outputType.scope': 'statement' }, 'outputType', reveal, distant)).toBe(false)
+    expect(showsHint({ ...defaults, [output]: 'statement' }, 'outputType', view, { ...distant, current: true })).toBe(true)
+  })
+})
+
+describe('query hint draft', () => {
+  it('undoes only remaining preset changes after edits and resets to individual rows', () => {
+    const draft = new QueryHintDraft(fixtures, {})
+    draft.applyPreset('all')
+    draft.set('textEditor.queryHints.appearance.fontSize', 16)
+    draft.set(output, 'off')
+    draft.reset({ id: 'ordinal' })
+    draft.undoPreset()
+    expect(draft.pending()?.patch).toEqual({ 'textEditor.queryHints.appearance.fontSize': 16, [output]: 'off' })
+    draft.applyPreset('quiet', { includeCustomized: true })
+    draft.reset({ key: output })
+    draft.undoPreset()
+    expect(draft.pending()?.patch).toEqual({ 'textEditor.queryHints.appearance.fontSize': 16 })
+  })
+
+  it('previews without mutating, excludes customizations by default and leaves unrelated options alone', () => {
+    const draft = new QueryHintDraft(fixtures, { [output]: 'off', [engine]: 'always' })
+    draft.set('textEditor.queryHints.trace.mode', 'off')
+    const before = draft.values
+    const suggestions = draft.preview('reviewImports')
+    expect(draft.values).toEqual(before)
+    expect(suggestions.every(row => row.key.endsWith('.mode'))).toBe(true)
+    draft.applyPreset('reviewImports')
+    expect(draft.values[output]).toBe('off')
+    expect(draft.values['textEditor.queryHints.trace.mode']).toBe('off')
+    expect(draft.values['textEditor.queryHints.insertTarget.mode']).toBe('statement')
+    expect(draft.effective('outputType', 'bigquery')).toEqual({ mode: 'always', source: 'provider' })
+    draft.undoPreset()
+    expect(draft.values).toEqual(before)
+    draft.applyPreset('quiet', { includeCustomized: true })
+    expect(draft.values[output]).toBe('onDemand')
+    expect(draft.values[engine]).toBe('always')
+    draft.applyPreset('all', { provider: 'sqlserver' })
+    expect(draft.effective('outputType', 'sqlserver')).toEqual({ mode: 'always', source: 'provider' })
+    draft.cancel()
+    expect(draft.pending()).toBeUndefined()
+  })
+
+  it('never resurrects excluded edits after a concurrent save and reset during a preset', () => {
+    const draft = new QueryHintDraft(fixtures, {})
+    draft.set(output, 'always')
+    draft.applyPreset('quiet')
+    expect(draft.pending()!.patch).toHaveProperty(['textEditor.queryHints.ordinal.mode'], 'onDemand')
+    draft.reconcile({ [output]: 'always' })
+    draft.reconcile({ [output]: 'inherit' })
+    draft.undoPreset()
+    expect(draft.values[output]).toBe('inherit')
+    expect(draft.pending()).toBeUndefined()
+  })
+
+  it('restores included edits with their original guard when undoing a preset', () => {
+    const draft = new QueryHintDraft(fixtures, {})
+    draft.set(output, 'always')
+    draft.applyPreset('quiet', { includeCustomized: true })
+    draft.reconcile({ [output]: 'statement' })
+    draft.undoPreset()
+    expect(draft.conflicts).toEqual([output])
+    expect(draft.pending()).toEqual({ patch: { [output]: 'always' }, expected: { [output]: 'inherit' } })
+  })
+
+  it('promotes only the requested preset topics, leaving other families on demand', () => {
+    for (const topic of ['reviewImports', 'exploreSchema', 'reviewExecution'] as const) {
+      const draft = new QueryHintDraft(fixtures, {})
+      draft.applyPreset(topic)
+      for (const id of queryHintIds) {
+        expect(draft.values[hintModeKey(id)]).toBe(queryHintCatalog[id].topic === topic ? 'statement' : 'onDemand')
+      }
+    }
+  })
+
+  it('resets one key, hint, page or provider without clearing siblings', () => {
+    const draft = new QueryHintDraft(fixtures, { [output]: 'off', [engine]: 'always', 'textEditor.queryHints.nullability.mode': 'always' })
+    expect(draft.visible({ modified: true })).toHaveLength(0)
+    draft.reset({ key: output })
+    expect(draft.visible({ modified: true }).map(row => row.def.key)).toEqual([output])
+    expectTypeOf(draft.pending()!.patch[output]).toEqualTypeOf<HintMode | null | undefined>()
+    expectTypeOf(draft.pending()!.expected[output]).toEqualTypeOf<HintMode | undefined>()
+    expect(draft.pending()).toEqual({ patch: { [output]: null }, expected: { [output]: 'off' } })
+    draft.reset({ id: 'outputType' })
+    expect(Object.keys(draft.pending()!.patch).sort()).toEqual([output, engine].sort())
+    draft.cancel()
+    draft.reset({ provider: 'bigquery' })
+    expect(draft.pending()!.patch).toEqual({ [engine]: null })
+    draft.reset({ page: 'textEditor.queryHints.inline' })
+    expect(Object.keys(draft.pending()!.patch)).toHaveLength(3)
+  })
+
+  it('preserves the original base of a dirty value as other windows change their settings', () => {
+    const draft = new QueryHintDraft(fixtures, {})
+    draft.set(output, 'always')
+    draft.reconcile({ [engine]: 'off' })
+    expect(draft.conflicts).toEqual([])
+    draft.reconcile({ [engine]: 'off', [output]: 'statement' })
+    expect(draft.conflicts).toEqual([output])
+    expect(draft.pending()).toEqual({ patch: { [output]: 'always' }, expected: { [output]: 'inherit' } })
+    expect(draft.values[engine]).toBe('off')
+    draft.set(output, 'statement')
+    expect(draft.pending()).toBeUndefined()
+  })
+
+  it('keeps dependencies consistent across search and modified rows', () => {
+    const draft = new QueryHintDraft(fixtures, {})
+    const inline = 'textEditor.queryHints.describeSchema.inline'
+    const length = 'textEditor.queryHints.ordinal.maxLength'
+    draft.set(inline, true)
+    draft.set(length, 32)
+    draft.set('textEditor.queryHints.describedSchema', false)
+    for (const filter of [{}, { search: 'codelens' }, { modified: true }]) {
+      for (const key of [inline, length] as const) expect(draft.visible({ key, ...filter })).toHaveLength(0)
+    }
+    draft.set('textEditor.queryHints.describedSchema', true)
+    draft.set('textEditor.queryHints.ordinal.expression', 'expression')
+    for (const filter of [{}, { search: 'codelens' }, { modified: true }]) {
+      for (const key of [inline, length] as const) expect(draft.visible({ key, ...filter })).toHaveLength(1)
+    }
+    const gap = 'textEditor.queryHints.appearance.maxGap'
+    draft.set(gap, 12)
+    for (const filter of [{}, { search: 'alignment' }, { modified: true }]) expect(draft.visible({ key: gap, ...filter })).toHaveLength(0)
+    draft.set('textEditor.queryHints.appearance.align', true)
+    for (const filter of [{}, { search: 'alignment' }, { modified: true }]) expect(draft.visible({ key: gap, ...filter })).toHaveLength(1)
+    expect(() => draft.set(gap, 10000)).toThrow()
+    expect(() => new QueryHintDraft(makeHintSettings(['outputType']), {}).set('textEditor.queryHints.run.mode', 'always')).toThrow()
+  })
+})
+
+function longestOverride(def: SettingDef) {
+  if (def.type === 'boolean') return !def.default
+  if (def.type === 'integer') return def.max === def.default ? def.max - 1 : def.max
+  if (def.type === 'enum') return def.values.map(row => row.value).filter(v => v !== def.default).sort((a, b) => b.length - a.length)[0]
+  return def.default
+}
+
+it('fits the longest hint overrides alongside unrelated preferences and preserves a bounded downgrade', () => {
+  const overrides = Object.fromEntries(fixtures.rows.map(({ def }) => [def.key, longestOverride(def)]))
+  const existing = Object.fromEntries(settingDefs.filter(def => def.type !== 'text').map(def => [def.key, longestOverride(def)]))
+  const unknown = Object.fromEntries(Array.from({ length: settingsLimits.unknownKeys }, (_, i) => ['future.label' + i, 'Résumé'.repeat(16)]))
+  const file = storedSettings({ ...existing, ...overrides, 'environment.network.proxyServer': 'http://proxy.example.com:8080' }, unknown)
+  expect(Buffer.byteLength(JSON.stringify(file, null, 2) + '\n')).toBeLessThanOrEqual(settingsLimits.fileBytes)
+  // Until registration this build models a down-level reader for the new keys.
+  const downgraded = parseStoredSettings(storedSettings(overrides))!
+  const retained = Object.entries(downgraded.unknown)
+  expect(retained).toHaveLength(settingsLimits.unknownKeys)
+  const rewritten = JSON.parse(JSON.stringify(storedSettings({ 'textEditor.sql.tabSize': 2 }, downgraded.unknown)))
+  const upgraded = new QueryHintDraft(fixtures, rewritten.values)
+  for (const [key, value] of retained) expect(upgraded.values[key as keyof HintValues]).toBe(value)
+  const discarded = Object.keys(overrides).filter(key => key.endsWith('.mode') && !Object.hasOwn(rewritten.values, key)) as (keyof HintValues)[]
+  expect(discarded.length).toBeGreaterThan(0)
+  for (const key of discarded) expect(upgraded.values[key]).toBe(defaults[key])
+  expect(upgraded.values).not.toHaveProperty(['textEditor.sql.tabSize'])
+})

@@ -84,6 +84,7 @@ internal static class BigQueryMetadataChecks
             && BigQueryEntries.DetailsDigest(changed, false) != BigQueryEntries.DetailsDigest(missingMode, false),
             "NULLABLE and a missing mode are distinct even when search renders identical columns");
         CheckGaps(check);
+        CheckRestore(check);
         CheckReads(check, table, routine);
     }
 
@@ -120,6 +121,55 @@ internal static class BigQueryMetadataChecks
         check(bulk.Count > 1 && bulk.All(entry => entry.Detail!.Metadata!.Read() is
             { Gaps: BigQueryPathGaps.Bulk, Fields: null, Arguments: null, PrimaryKey: null, ForeignKeys: null }),
             "partial bulk rows prove no REST facets, including arguments and keys");
+    }
+
+    private static void CheckRestore(Action<bool, string> check)
+    {
+        var builder = new BigQueryMetadata.TableBuilder();
+        foreach (var label in new[] { "S", "ſ" })
+            builder.Add(-1, label, new TableFieldSchema { Name = label, Type = "STRING" });
+        var written = builder.Finish(null);
+        check(BigQueryMetadata.Restore(written.Encoded.ToArray(), "bqTable").Read().Gaps == written.Read().Gaps,
+            "writer and reader use the same ordinal comparison for Unicode sibling names");
+
+        static (bool Refused, long Allocated) Attempt(string json, string owner)
+        {
+            byte[] scratch = [];
+            var frame = IndexUnitCodec.Frame(System.Text.Encoding.UTF8.GetBytes(json), true, ref scratch).ToArray();
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            try { _ = BigQueryMetadata.Restore(frame, owner); }
+            catch (IndexFileRefused failure) when (failure.Problem == IndexFileProblem.Corrupt)
+            {
+                return (true, GC.GetAllocatedBytesForCurrentThread() - before);
+            }
+            return (false, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        // A compact frame can contain far more records than a provider could produce.
+        // Refuse it before materializing the array or its entries, including nested routine shapes.
+        var entries = string.Join(',', Enumerable.Repeat("{}", 100_000));
+        foreach (var (owner, json) in new[]
+        {
+            ("bqTable", "{\"Gaps\":0,\"Fields\":[" + entries + "]}"),
+            ("bqRoutine", "{\"Gaps\":1,\"ReturnType\":{\"Kind\":\"STRUCT\",\"Fields\":[" + entries + "]}}")
+        })
+        {
+            var (refused, bytes) = Attempt(json, owner);
+            check(refused && bytes < 2L * BigQueryMetadata.MaxBytes,
+                $"reject excessive {owner} metadata before constructing the graph ({bytes} bytes allocated)");
+        }
+        check(Attempt("""{"Gaps":0,"Fields":[{"Parent":-1,"Name":"id","Type":"INT64","Generated":false}]}""", "bqTable").Refused,
+            "a saved schema cannot invent a negative generated-column marker");
+        check(Attempt("""{"Gaps":0,"Fields":[{"Parent":-1,"Name":"x"}]}""", "bqTable").Refused,
+            "missing field types prevent a saved schema from claiming complete paths");
+        foreach (var invalid in new[] { "\r", new string('X', 129) })
+        {
+            var raw = new BigQueryMetadata.TableBuilder();
+            raw.Add(-1, "x", new TableFieldSchema { Name = "x", Type = invalid });
+            var payload = raw.Finish(null);
+            check(BigQueryMetadata.Restore(payload.Encoded.ToArray(), "bqTable").Read().Gaps == BigQueryPathGaps.Missing,
+                "an unsupported field type remains unknown through restore");
+        }
     }
 
     private static void CheckReads(Action<bool, string> check, BigQueryDetail table, BigQueryDetail routine)
