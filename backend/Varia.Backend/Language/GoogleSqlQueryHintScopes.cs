@@ -6,8 +6,8 @@ internal sealed partial class GoogleSqlQueryHints
 {
     private readonly bool lineage = request.Families.Contains("lineage");
     private bool Follow => lineage || trace;
-    private Dictionary<string, Definition> ctes = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Definition?> temporary = new(StringComparer.Ordinal);
+    private Dictionary<string, Definition> ctes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Definition?> temporary = new(StringComparer.OrdinalIgnoreCase);
 
     // A declaration becomes visible only after its entire body. A null temporary entry is a tombstone:
     // a DROP does not prove the absence or shape of a permanent object or an earlier session table.
@@ -56,10 +56,17 @@ internal sealed partial class GoogleSqlQueryHints
                     var alias = table.Alias is { } a ? Identifier(a.Alias) : null;
                     if (alias is null && table.Alias is not null) return Reject("unsupported");
                     Definition? definition = null;
-                    if (path.Length == 1) ctes.TryGetValue(Key(path[0]), out definition);
-                    // A single quoted identifier can also be a dotted table path. A matching local
-                    // declaration prevents treating the same token as a verified permanent object.
-                    else if (Single(table.Name) is { } quoted && ctes.ContainsKey(Key(quoted))) return Reject("ambiguous");
+                    if (path.Length == 1)
+                    {
+                        // A possible Unicode case collision can rule out a permanent table without
+                        // proving an exact (or ASCII-insensitive) reference to the declaration.
+                        if (ctes.TryGetValue(Key(path[0]), out definition) && Key(definition.Name!) != Key(path[0]))
+                            return Reject("ambiguous");
+                    }
+                    // A single quoted name can also spell a dotted table path. A local match
+                    // rules out proving the permanent object, even for a wildcard-only request.
+                    else if (Single(table.Name) is { } quoted && ctes.ContainsKey(Key(quoted)))
+                        return Reject("ambiguous");
                     if (definition is null && TempPath(path))
                     {
                         if (temporary.TryGetValue(Key(path[^1]), out definition))
@@ -163,7 +170,7 @@ internal sealed partial class GoogleSqlQueryHints
         var temp = new Definition("temp", path[^1], new(id.Start, id.End));
         if (!Follow && !Projects)
         {
-            // Wildcards only need the shadow and its lifetime. Do not publish the declaration's outputs.
+            // Mapping and wildcard requests only need the shadow and its lifetime.
             if (temporary.Count >= QueryHintBuilder.MaxItems && !temporary.ContainsKey(key)) return Reject("budget");
             temp.Unknown = true;
             temporary[key] = temp;

@@ -140,6 +140,9 @@ type ParsedSelectItem =
 export interface StarTarget {
   /** Exact character range `[start, end)` to replace (includes qualifier and BigQuery `EXCEPT`/`REPLACE`). */
   readonly span: TextSpan
+  /** A wildcard can separate adjacent SQL words by itself. An expanded column name cannot. */
+  readonly spaceBefore?: true
+  readonly spaceAfter?: true
   /** Character range of the enclosing `SELECT ... FROM` list. */
   readonly selectClauseSpan: TextSpan
   /** Character range of the enclosing `SELECT` query block. */
@@ -1538,6 +1541,7 @@ function parseQueryRange(
 
   let ctes: CteScope = outerCtes
   let firstBlock: ParsedSelectBlock | undefined
+  let unknownOutput = false
   let pipeSources: StarFromSource[] | undefined
   let pipeUsingJoins: StarUsingJoin[] | undefined
 
@@ -1606,6 +1610,8 @@ function parseQueryRange(
     if (isPipeOp(tokens, i, end, dialect)) {
       i += 2
       if (i >= end) break
+      // An outer query cannot assume that the first SELECT still describes the final pipe result.
+      if (firstBlock && !isWord(tokens[i], 'WHERE', 'ORDER', 'LIMIT', 'OFFSET', 'TABLESAMPLE', 'ASSERT', 'AS')) unknownOutput = true
       if (isWord(tokens[i], 'SELECT')) continue
       if (isWord(tokens[i], 'WHERE', 'ORDER', 'LIMIT', 'OFFSET', 'TABLESAMPLE', 'ASSERT')) {
         i = skipPipeStage(i + 1)
@@ -1644,6 +1650,9 @@ function parseQueryRange(
     }
 
     if (!isWord(tokens[i], 'SELECT')) {
+      // A name-based set can reorder, drop or add columns to the first branch.
+      if (firstBlock && dialect === 'bigquery' && (isWord(tokens[i], 'CORRESPONDING') ||
+        isWord(tokens[i], 'BY') && i + 1 < end && isWord(tokens[i + 1], 'NAME'))) unknownOutput = true
       if (SET_OP_WORDS.has(tokens[i].upper)) { pipeSources = undefined; pipeUsingJoins = undefined }
       i++
       continue
@@ -1651,6 +1660,8 @@ function parseQueryRange(
 
     const selectIdx = i
     const listStart = skipSelectModifiers(tokens, selectIdx + 1, end, match, dialect)
+    // SELECT AS VALUE discards the single output's alias and can expose STRUCT fields instead.
+    const valueTable = dialect === 'bigquery' && listStart >= selectIdx + 3 && isWord(tokens[listStart - 1], 'VALUE')
 
     // Find end of SELECT list and boundaries of FROM and the full SELECT block (tracking CASE...END depth).
     let listEnd = end
@@ -1767,7 +1778,7 @@ function parseQueryRange(
       selectClauseSpan: { start: blockStartOffset, end: selectClauseEndOffset },
       sources,
       ...usingJoins.length > 0 ? { usingJoins } : {},
-      selectItems,
+      selectItems: valueTable ? [{ kind: 'column' }] : selectItems,
       cteScope: ctes
     }
     if (!firstBlock) {
@@ -1780,6 +1791,8 @@ function parseQueryRange(
       const label = item.qualifierRaw ? `${item.qualifierRaw}.*` : '*'
       collectedStars.push({
         span: item.span,
+        .../[\w#$@\u0080-\uffff]/.test(sql.charAt(item.span.start - 1)) ? { spaceBefore: true } : {},
+        .../[\w#$@\u0080-\uffff]/.test(sql.charAt(item.span.end)) ? { spaceAfter: true } : {},
         selectClauseSpan: block.selectClauseSpan,
         blockSpan: block.blockSpan,
         qualifier: item.qualifier,
@@ -1794,7 +1807,7 @@ function parseQueryRange(
     }
 
     if (blockEnd < end && isPipeOp(tokens, blockEnd, end, dialect)) {
-      const passthroughStar = selectItems.length === 1
+      const passthroughStar = !valueTable && selectItems.length === 1
         && selectItems[0].kind === 'star'
         && !selectItems[0].qualifier && !selectItems[0].invalidModifiers
         && selectItems[0].exceptColumns.length === 0
@@ -1816,7 +1829,7 @@ function parseQueryRange(
     }
   }
 
-  return firstBlock
+  return unknownOutput ? undefined : firstBlock
 }
 
 /** Finds every `SELECT *` / `SELECT qualifier.*` target in `sql` (reused by QOL-23 BigQuery cost-hygiene). */
@@ -2872,7 +2885,9 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   const replaceMap = new Map(target.replaceItems.map(item => [item.alias.toLowerCase(), item]))
 
   const maxColumnsBudget = Math.max(maxColumns * 10, MAX_EXPAND_STAR_BUDGET_COLUMNS)
-  const maxCharsBudget = Math.max(0, options.maxReplacementCharacters ?? languageLimits.documentCharacters)
+  const before = target.spaceBefore ? ' ' : ''
+  const after = target.spaceAfter ? ' ' : ''
+  const maxCharsBudget = Math.max(0, (options.maxReplacementCharacters ?? languageLimits.documentCharacters) - before.length - after.length)
   const budget: ExpansionBudget = {
     maxColumns: maxColumnsBudget,
     maxChars: maxCharsBudget,
@@ -3058,7 +3073,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     }
   }
 
-  const replacement = entries.map(entry => entry.sql).join(separator)
+  const replacement = before + entries.map(entry => entry.sql).join(separator) + after
   if (entries.length > maxColumns && !options.allowOverCap) {
     return {
       status: 'capExceeded',

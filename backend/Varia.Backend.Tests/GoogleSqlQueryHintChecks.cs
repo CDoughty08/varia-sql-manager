@@ -582,6 +582,27 @@ internal static class GoogleSqlQueryHintChecks
             [{ Origin: ["ds", "A", "id"] }, { Origin: ["ds", "B", "id"] }],
             "a source-free scalar subquery resolves through the enclosing aliases");
 
+        const string mappingDdl = "CREATE TEMP TABLE d (x INT64); ";
+        const string joinedInput = "SELECT a.id FROM A a JOIN B b ON a.id=b.id";
+        foreach (var lineage in new[] { false, true })
+        {
+            var joinedWrite = Bind("INSERT INTO Contacts (id) " + joinedInput,
+                lineage ? ["insertTarget", "lineage"] : ["insertTarget"]);
+            var joinedSet = Bind(joinedInput + " UNION ALL SELECT 1",
+                lineage ? ["setMapping", "lineage"] : ["setMapping"]);
+            check(joinedWrite.Edges.Count(e => e.Kind == "assigns") == 1 &&
+                joinedSet.Edges.Count(e => e.Kind == "branch") == 1 &&
+                joinedWrite.Items.Any(item => item.Origin is not null) == lineage,
+                "GoogleSQL joined inputs preserve target and set mappings independently of lineage");
+        }
+        var destinationOnly = Bind(mappingDdl + "INSERT d(x) SELECT 1; DROP TABLE d;", ["insertTarget"]);
+        var branchesOnly = Bind(mappingDdl + "DROP TABLE d; SELECT 1 UNION ALL SELECT 2;", ["setMapping"]);
+        check(destinationOnly.Edges is [{ Kind: "assigns" }] && branchesOnly.Edges is [{ Kind: "branch" }] &&
+            destinationOnly.Items.Concat(branchesOnly.Items).All(item => item.DeclarationKind is null && item.Origin is null),
+            "GoogleSQL explicit targets and positional sets survive temporary DDL without unrelated hints");
+        check(Bind("DROP TABLE real_table; SELECT 1 UNION ALL SELECT 2;", ["setMapping"]).Edges.Count == 0 &&
+            Bind("CREATE TABLE real_table (x INT64); INSERT real_table(x) SELECT 1;", ["insertTarget"]).Edges.Count == 0,
+            "unsupported DDL still stops mapping-only requests");
         const string temp = "CREATE TEMP TABLE t AS SELECT s.id FROM ds.Source s; INSERT t (id) VALUES (1); " +
             "SELECT id FROM _SESSION.t; DROP TABLE IF EXISTS _SESSION.t; CREATE TEMP TABLE t (v INT64); SELECT v FROM t;";
         var script = Bind(temp, ["lineage", "trace"]);
@@ -663,6 +684,7 @@ internal static class GoogleSqlQueryHintChecks
         var other = Schema(Field("Id"), Field("number"));
         var read = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, Dataset, [
             Entry("Orders", complete), Entry("orders", other), Entry("Legacy", complete with { Metadata = null }),
+            Entry("té", complete),
             Entry("Unconfirmed", complete with { Unconfirmed = true }), Entry("PutBack", complete with { PutBack = true }),
             Entry("Prior", complete with { Carried = true, Stale = true }), Entry("Cut", complete with { ColumnsCut = true }),
             Entry("Bulk", complete with { Metadata = BigQueryMetadata.Bulk, Bulk = true }),
@@ -730,6 +752,20 @@ internal static class GoogleSqlQueryHintChecks
             mixed.Items.Single(i => i.Origin is not null) is { Origin: ["c", "Id"], Relation: { } relation } &&
             mixed.Items[relation] is { Usage: "read", DefinitionId: { } declaration } && mixed.Items[declaration].Declaration == "c",
             "closing a CTE over an explicit name preserves local edges beside independent catalog and local stars");
+
+        const string mixedTemp = "CREATE TEMP TABLE `Té` AS SELECT 'x' AS Id; ";
+        foreach (var prefix in new[] { "WITH `Té` AS (SELECT 'x' AS Id) ", mixedTemp, mixedTemp + "DROP TABLE `Té`; " })
+        {
+            var scalar = Stars(prefix + "SELECT Id FROM `té`", "outputType", "lineage");
+            var combined = Stars(prefix + "SELECT Id, * FROM `té`", "outputType", "lineage", "starAction");
+            check(scalar.IsIncomplete && scalar.Items.All(i => i.Type?.Evidence != "index" && i.Origin is null) &&
+                combined.Projections is null && combined.Items.All(i => i.Type?.Evidence != "index" && i.Source is null) &&
+                Stars(prefix + "SELECT * FROM `té`").Projections is null,
+                "an uncertain mixed-case Unicode local name never falls back to an indexed table");
+        }
+        check(Stars("SELECT Id FROM `té`", "outputType").Items.Any(i => i.Type?.Evidence == "index") &&
+            Stars(mixedTemp + "SELECT * FROM Sales.`té`").Projections is [{ Path: [Project, Dataset, "té"] }],
+            "a mixed-case local guard does not hide independent exact catalog paths");
 
         const string create = "CREATE TEMP TABLE Orders AS SELECT 1 AS Id; ";
         foreach (var script in new[] { create + "SELECT * FROM Orders", create + "SELECT * FROM orders",

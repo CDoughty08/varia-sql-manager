@@ -27,8 +27,8 @@ internal sealed partial class GoogleSqlQueryHints
                 else if (!facts.Add(new QueryHintItem(next++, "scope", span, Parent: parent,
                     ReturnsRows: parent is null && definition is null ? true : null))) return false;
                 parent = owner;
-                ctes = new(enclosing, StringComparer.Ordinal);
-                var names = new HashSet<string>(StringComparer.Ordinal);
+                ctes = new(enclosing, StringComparer.OrdinalIgnoreCase);
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var cte in with.WithClause.Ctes)
                 {
                     token.ThrowIfCancellationRequested();
@@ -205,7 +205,9 @@ internal sealed partial class GoogleSqlQueryHints
             switch (node)
             {
                 case GoogleSqlSelectExpression select when Flat(select) || SimpleProjection(select) &&
-                    (Follow || select.FromClause?.Source is GoogleSqlSubqueryTableExpression || stars && (local || select.Items.Any(Star))):
+                    (Follow || select.FromClause?.Source is GoogleSqlSubqueryTableExpression ||
+                     (inserts || sets) && select.FromClause?.Source is GoogleSqlJoinTableExpression ||
+                     stars && (local || select.Items.Any(Star))):
                     if (!allowTail && (select.OrderByClause is not null || select.LimitClause is not null)) return false;
                     if (HasInvalidOperand(select)) return false;
                     branches.Add(new(select, operation));

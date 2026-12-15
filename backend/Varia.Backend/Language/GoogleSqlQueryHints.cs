@@ -48,7 +48,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         // SET can change the job's default dataset for the entire script, including preceding statements.
         // Only explicit, unconditional temporary DDL belongs in the lexical environment.
         if (script.Statements.Any(s => s is not (GoogleSqlEmptyStatement or GoogleSqlDeclareStatement or
-            GoogleSqlQueryStatement or GoogleSqlInsertStatement) && !((Follow || Projects || stars) && s is GoogleSqlCreateStatement or GoogleSqlUtilityStatement)))
+            GoogleSqlQueryStatement or GoogleSqlInsertStatement or GoogleSqlCreateStatement or GoogleSqlUtilityStatement)))
         {
             facts.Incomplete("unsupported");
             return;
@@ -238,6 +238,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         List<Relation> sources = [];
         var source = select.FromClause?.Source as GoogleSqlTableReference;
         if (Follow || ctes.Count > 0 ||
+            (inserts || sets) && select.FromClause?.Source is GoogleSqlJoinTableExpression ||
             (inputs is null || Projects) && (temporary.Count > 0 || select.FromClause?.Source is GoogleSqlSubqueryTableExpression))
         {
             if (!ReadSources(select.FromClause?.Source, scope, sources)) return false;
