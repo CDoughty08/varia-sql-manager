@@ -1,7 +1,7 @@
 import { expect } from './smoke.mjs'
 import { hintSamples, importSample, namedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
-  clickToClose, dialogClosed, dialogWindow, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
+  clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   quickInput, quickInputActive, quickInputBox, quickInputRows
 } from './ui.mjs'
@@ -87,6 +87,32 @@ export async function checkQueryHintEditor(page, mod, application) {
   await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(sql)
   await dispose(page)
   console.log('Query hints preserve SQL, selection and scroll and support aligned and compact layouts, inspection and overflow.')
+}
+
+export async function checkQueryHintHover(page, languageCalls) {
+  const word = await editorWordPoint(page, 'Customer')
+  expect(await mount(page, [anchor(1, 9, 'varchar(64)')])).toBe(true)
+  const label = queryHintLabels(page)
+  await expect(label).toBeVisible()
+  const point = await editorWordPoint(page, 'varchar')
+  const widget = editorHover(page, 'Customer table (fake language service).')
+  const calls = async () => (await languageCalls('language.hover')).length
+  // Cross the adjacent identifier before its delayed hover opens. The pointer then rests on the hint
+  // through a complete Monaco hover delay. Neither SQL nor a previously scheduled hover should win.
+  const { hoverDelay } = await snapshot(page)
+  const before = await calls()
+  await page.mouse.move(word.x, word.y)
+  await page.mouse.move(point.x, point.y)
+  await expect(label).toHaveAttribute('title', /Indexed column/)
+  await page.evaluate(delay => new Promise(resolve => setTimeout(resolve, delay * 2)), hoverDelay)
+  await expect(widget).toBeHidden()
+  expect(await calls()).toBe(before)
+  await page.mouse.move(word.x, word.y)
+  await expect(widget).toBeVisible()
+  await page.mouse.move(point.x, point.y)
+  await expect(widget).toBeHidden()
+  await page.mouse.move(0, 0)
+  await dispose(page)
 }
 
 export async function checkQueryHintIsolation(page, owner, sibling, setText) {

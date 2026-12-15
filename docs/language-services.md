@@ -75,6 +75,22 @@ Undo a preset in the draft, or cancel to discard pending changes. **Appearance**
 spacing, font size, opacity and label limits. See [the settings reference](settings.md) for individual controls.
 The existing **Expand `*`** Quick Fix remains available independently.
 
+### Review INSERT and set operations
+
+Use **INSERT destination** to see the name of the target beside each SELECT expression or VALUES item.
+For example, `INSERT INTO T (city, state) SELECT state, city FROM Staging` puts `state` into `city`.
+Add target numbers or table names, hide exact matches and choose whether to label the first VALUES row
+or all rows. **Set operation mapping** compares each branch with the first one. Choose which operators
+and branches to include, or show only mismatched names. A type on a branch describes that expression
+before the set operation combines inputs. An unknown wildcard width, a missing target list or unequal
+column counts can leave positions blank.
+
+Under **Query Hints › Tracing**, choose caret, selection or command activation. **Trace Query Column**
+follows the focused column through proven inputs, set branches and destinations. Use **Inspect Column Trace**
+to choose a location, or use **Next Trace Hop** and **Previous Trace Hop**. **Return to Trace Origin**
+restores the starting selection. You can pin the highlight, limit the walk, hide sibling branches and
+change the highlight style. Escape, **Clear Column Trace** or an edit clears a pinned trace.
+
 ## Using IntelliSense
 
 - **Completion.** **Ctrl+Space**, or a provider trigger character such as `.` (and `` ` `` in GoogleSQL). Suggestions use the query tab's
