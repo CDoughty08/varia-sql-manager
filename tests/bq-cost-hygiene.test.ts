@@ -1492,11 +1492,16 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     expect(params.stateFor('tab-300k')?.extracted.mode).toBe('named')
     expect(params.stateFor('tab-300k')?.rows.map(r => r.label)).toEqual(['@id'])
 
-    // Editing a 300K document pauses background extraction without wiping the chip or popover rows.
+    // Editing a 300K document pauses background extraction, keeps existing rows, and marks the snapshot stale.
     bigSql += ' AND 1 = 1'
     onContent?.()
     expect(params.stateFor('tab-300k')?.extracted.mode).toBe('named')
     expect(params.stateFor('tab-300k')?.rows.map(r => r.label)).toEqual(['@id'])
+    expect(params.stateFor('tab-300k')?.stale).toBe(true)
+
+    // On-demand extraction clears the stale flag and refreshes rows.
+    params.extractOnDemand('tab-300k')
+    expect(params.stateFor('tab-300k')?.stale).toBeUndefined()
     params.dispose()
   })
 
@@ -1561,22 +1566,32 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     expect(params.stateFor('tab-toast')?.openRequestSeq).toBe(1)
     expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(false)
 
-    // Fallback toast (e.g. when popover cannot open) is dismissed automatically once bindings validate or Execute starts.
+    // Fallback toast (e.g. when popover cannot open) is scoped strictly to fallbackTabId:
+    // edits or query.started on a DIFFERENT tab do NOT dismiss fallbackTabId's toast.
     fakeQueries.onBigQueryParametersBlocked?.('missing-tab', 'Parameter @region has no value')
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(true)
+    params.updateBinding('tab-toast', 'named:region', { value: 'us-east1' })
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(true)
+    events.emit({ type: 'query.started', tabId: 'tab-toast', queryId: 'q1' })
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(true)
+    // Starting execution on the SAME fallbackTabId dismisses its toast.
+    events.emit({ type: 'query.started', tabId: 'missing-tab', queryId: 'q2' })
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(false)
+
+    // Same-tab parameter fix dismisses that tab's fallback toast.
+    params.clearTab('tab-toast')
+    const requestOpenSpy1 = vi.spyOn(params, 'requestOpen').mockReturnValueOnce(false)
+    fakeQueries.onBigQueryParametersBlocked?.('tab-toast', 'Parameter @region has no value')
+    requestOpenSpy1.mockRestore()
     expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(true)
     params.updateBinding('tab-toast', 'named:region', { value: 'us-east1' })
     expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(false)
 
-    fakeQueries.onBigQueryParametersBlocked?.('missing-tab', 'Parameter @region has no value')
-    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(true)
-    events.emit({ type: 'query.started', tabId: 'tab-toast', queryId: 'q1' })
-    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(false)
-
-    // Fallback toast is also dismissed when the user edits SQL to remove the parameter.
+    // Fallback toast is also dismissed when the user edits SQL on the SAME tab to remove the parameter.
     params.clearTab('tab-toast')
-    const requestOpenSpy = vi.spyOn(params, 'requestOpen').mockReturnValueOnce(false)
+    const requestOpenSpy2 = vi.spyOn(params, 'requestOpen').mockReturnValueOnce(false)
     fakeQueries.onBigQueryParametersBlocked?.('tab-toast', 'Parameter @region has no value')
-    requestOpenSpy.mockRestore()
+    requestOpenSpy2.mockRestore()
     expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(true)
     sql = 'SELECT 1 FROM ds.t'
     onContent?.()
@@ -1953,5 +1968,102 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
 
     // Unrelated event returns false so caller continues to other global handlers.
     expect(forwardBigQueryJobSettled({ type: 'memory', bytes: 123 }, liveTarget)).toBe(false)
+  })
+
+  it('rejects cleared empty ARRAY items instead of binding [""] in BigQueryParameterService', () => {
+    const sql = 'DELETE FROM ds.t WHERE id NOT IN UNNEST(@keep_ids)'
+    const model = {
+      getValue: () => sql,
+      getValueLength: () => sql.length,
+      isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => {} })
+    }
+    const docs = {
+      get: () => ({ id: 'tab-arr-clear', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-arr-clear', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+
+    // Tick ARRAY, add 'abc', then clear item 1 to ''.
+    params.updateBinding('tab-arr-clear', 'named:keep_ids', { isArray: true })
+    params.updateBinding('tab-arr-clear', 'named:keep_ids', { arrayValues: ['abc'] })
+    expect(params.stateFor('tab-arr-clear')?.hasErrors).toBe(false)
+    expect(params.buildForSql('tab-arr-clear', sql).ok).toBe(true)
+
+    params.updateBinding('tab-arr-clear', 'named:keep_ids', { arrayValues: [''] })
+    const st = params.stateFor('tab-arr-clear')
+    expect(st?.hasErrors).toBe(true)
+    expect(st?.rows[0].error).toContain('Item 1 is empty')
+    const built = params.buildForSql('tab-arr-clear', sql)
+    expect(built.ok).toBe(false)
+    if (!built.ok) {
+      expect(built.reason).toBe('invalid')
+      expect(built.error).toContain('Item 1 is empty')
+    }
+    params.dispose()
+  })
+
+  it('extracts positional SQL only once in buildForSql when no lineMap is provided (even above 250K chars)', () => {
+    const bigPosSql = '/* ' + 'p'.repeat(260_000) + ' */\nSELECT ?, ? FROM ds.t'
+    const model = {
+      getValue: () => bigPosSql,
+      getValueLength: () => bigPosSql.length,
+      isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => {} })
+    }
+    const docs = {
+      get: () => ({ id: 'tab-pos-once', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-pos-once', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const extractSpy = vi.fn(extractGoogleSqlParameters)
+    const params = new BigQueryParameterService(docs, { debounceMs: 0, extract: extractSpy })
+    params.updateBinding('tab-pos-once', 'pos:0', { type: 'STRING', value: 'a' })
+    params.updateBinding('tab-pos-once', 'pos:1', { type: 'STRING', value: 'b' })
+    extractSpy.mockClear()
+
+    const built = params.buildForSql('tab-pos-once', bigPosSql)
+    expect(built.ok).toBe(true)
+    expect(extractSpy).toHaveBeenCalledTimes(1)
+
+    extractSpy.mockClear()
+    const builtSliceNoLineMap = params.buildForSql('tab-pos-once', bigPosSql, { startLine: 1, startColumn: 1 })
+    expect(builtSliceNoLineMap.ok).toBe(true)
+    expect(extractSpy).toHaveBeenCalledTimes(1)
+    params.dispose()
+  })
+
+  it('propagates >64 outer CTE predicates, intersects predicates across multiple CTE references, and caps nesting depth at 256 without throwing', async () => {
+    const lookup = makeLookup({
+      'proj.ds.events': {
+        object: { name: 'events', kind: 'bqTable', detailed: true, partitioning: 'DAY on event_date', requirePartitionFilter: true, bytes: 200 * MiB },
+        columns: ['event_date', ...Array.from({ length: 70 }, (_, i) => `c${i}`)]
+      }
+    })
+
+    // 70 predicates before event_date must not silently drop event_date.
+    const preds70 = Array.from({ length: 70 }, (_, i) => `c${i} = 1`).join(' AND ')
+    const sql70 = `WITH c AS (SELECT * FROM ds.events) SELECT * FROM c WHERE ${preds70} AND event_date = '2026-01-01'`
+    const res70 = await analyzeBigQueryCostHygieneResult(sql70, { project: 'proj', dataset: 'ds' }, lookup)
+    expect(res70.hints.filter(h => h.code === 'unfiltered-partition')).toHaveLength(0)
+
+    // CTE referenced twice where only one branch filters event_date MUST flag unfiltered-partition.
+    const sqlUnionUnfiltered = `WITH c AS (SELECT * FROM ds.events) SELECT * FROM c WHERE event_date = '2026-01-01' UNION ALL SELECT * FROM c`
+    const resUnionUnfiltered = await analyzeBigQueryCostHygieneResult(sqlUnionUnfiltered, { project: 'proj', dataset: 'ds' }, lookup)
+    expect(resUnionUnfiltered.hints.some(h => h.code === 'unfiltered-partition')).toBe(true)
+
+    // CTE referenced twice where BOTH branches filter event_date produces no unfiltered-partition hint.
+    const sqlUnionBothFiltered = `WITH c AS (SELECT * FROM ds.events) SELECT * FROM c WHERE event_date = '2026-01-01' UNION ALL SELECT * FROM c WHERE event_date = '2026-01-02'`
+    const resUnionBothFiltered = await analyzeBigQueryCostHygieneResult(sqlUnionBothFiltered, { project: 'proj', dataset: 'ds' }, lookup)
+    expect(resUnionBothFiltered.hints.filter(h => h.code === 'unfiltered-partition')).toHaveLength(0)
+
+    // 1,100-deep nested subquery must NOT throw RangeError.
+    const depth = 1_100
+    const nestedSubqueries = 'SELECT * FROM ('.repeat(depth) + 'SELECT * FROM ds.events' + ')'.repeat(depth)
+    const deepRes = await analyzeBigQueryCostHygieneResult(nestedSubqueries, { project: 'proj', dataset: 'ds' }, lookup)
+    expect(deepRes).toBeDefined()
   })
 })

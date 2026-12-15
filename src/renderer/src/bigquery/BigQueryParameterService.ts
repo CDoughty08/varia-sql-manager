@@ -58,8 +58,12 @@ export interface TabBigQueryParametersState {
   readonly error?: string
   /** Tab-level error (mixed mode, >128 parameters, or >262,144 total value chars) shown in the popover banner. */
   readonly globalError?: string
+  /** True when live background extraction paused above 250K chars after an edit; opening the chip or executing re-extracts on demand. */
+  readonly stale?: boolean
   /** Monotonic counter bumped when execution is blocked due to invalid/mixed parameters so the popover opens cleanly. */
   readonly openRequestSeq: number
+  /** Highest `openRequestSeq` acknowledged by a mounted `ParameterPopover` for this tab. */
+  readonly consumedOpenSeq: number
 }
 
 export type TabParametersSnapshot = ReadonlyMap<string, TabBigQueryParametersState>
@@ -79,6 +83,7 @@ export interface BigQueryParameterServiceDeps {
   readonly connections?: Pick<ConnectionService, 'get' | 'subscribe'>
   readonly debounceMs?: number
   readonly schedule?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
+  readonly extract?: (sql: string) => ExtractedGoogleSqlParameters
 }
 
 interface TabModel {
@@ -97,11 +102,14 @@ interface TabEntry {
   content?: Disposable
   timer?: ReturnType<typeof setTimeout>
   dirty: boolean
+  /** True when live background extraction paused above 250K chars after an edit, so snapshot rows may be out of date. */
+  stale: boolean
   /** Session-only value cache keyed by parameter key (lowercased name for named, `'pos:0'` for positional). */
   readonly bindings: Map<string, BigQueryParameterBinding>
   extracted: ExtractedGoogleSqlParameters
   shapeSig: string
   openRequestSeq: number
+  consumedOpenSeq: number
 }
 
 const EMPTY_EXTRACTED: ExtractedGoogleSqlParameters = {
@@ -117,7 +125,10 @@ function shapeSignature(ext: ExtractedGoogleSqlParameters): string {
   return `${ext.mode}|${names}|${ext.positional.length}`
 }
 
-function extractLive(model: TabModel): ExtractedGoogleSqlParameters | undefined {
+function extractLive(
+  model: TabModel,
+  extract: (sql: string) => ExtractedGoogleSqlParameters = extractGoogleSqlParameters
+): ExtractedGoogleSqlParameters | undefined {
   if (typeof model.getValueLength === 'function' && model.getValueLength() > languageLimits.documentCharacters) {
     return undefined
   }
@@ -125,7 +136,7 @@ function extractLive(model: TabModel): ExtractedGoogleSqlParameters | undefined 
   if (sql.length > languageLimits.documentCharacters) {
     return undefined
   }
-  return extractGoogleSqlParameters(sql)
+  return extract(sql)
 }
 
 /** Builds a 0-based start-offset table for each 1-based line in `text` (one O(n) pass per call). */
@@ -170,13 +181,19 @@ function offsetAtLineColumn(text: string, line: number, column: number): number 
 }
 
 /** Counts how many GoogleSQL positional `?` parameters appear in `fullSql` strictly before 1-based `(startLine, startColumn)`. */
-export function positionalOffsetBefore(fullSql: string, startLine: number, startColumn: number, fullLineStarts?: readonly number[]): number {
+export function positionalOffsetBefore(
+  fullSql: string,
+  startLine: number,
+  startColumn: number,
+  fullLineStarts?: readonly number[],
+  extract: (sql: string) => ExtractedGoogleSqlParameters = extractGoogleSqlParameters
+): number {
   if (!fullSql || (startLine <= 1 && startColumn <= 1)) return 0
   const cut = fullLineStarts
     ? offsetAtLineColumnTable(fullSql.length, fullLineStarts, startLine, startColumn)
     : offsetAtLineColumn(fullSql, startLine, startColumn)
   if (cut <= 0) return 0
-  return extractGoogleSqlParameters(fullSql.slice(0, cut)).positional.length
+  return extract(fullSql.slice(0, cut)).positional.length
 }
 
 function mapEffectiveOffsetToDocument(
@@ -245,6 +262,21 @@ function toWireParameter(row: Pick<TabParameterRow, 'name' | 'binding'>): BigQue
   }
 }
 
+function validateRowParameter(param: BigQueryQueryParameter): string | undefined {
+  if (!param.isNull && param.isArray) {
+    const items = param.arrayValues ?? []
+    if (items.length > bigQueryParameterLimits.maxArrayItems) {
+      return validateBigQueryParameter(param)
+    }
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].length === 0) {
+        return `Item ${i + 1} is empty: enter a value or remove it.`
+      }
+    }
+  }
+  return validateBigQueryParameter(param)
+}
+
 function buildState(entry: TabEntry): TabBigQueryParametersState {
   const { extracted } = entry
   const rows: TabParameterRow[] = []
@@ -263,7 +295,7 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
       const nameError = item.name.length > bigQueryParameterLimits.maxNameChars
         ? `Parameter name exceeds ${bigQueryParameterLimits.maxNameChars} characters.`
         : undefined
-      const error = nameError ?? (unset ? `Parameter @${item.name} has no value` : validateBigQueryParameter(wire))
+      const error = nameError ?? (unset ? `Parameter @${item.name} has no value` : validateRowParameter(wire))
       rows.push({ key, label: `@${item.name}`, name: item.name, binding, unset, ...error ? { error } : {} })
     }
   }
@@ -276,7 +308,7 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
       const unset = !isBigQueryBindingSet(binding)
       const wire = toWireParameter({ binding })
       if (!unset) totalValueChars += wireValueChars(wire)
-      const error = unset ? `Positional parameter #${item.index + 1} has no value` : validateBigQueryParameter(wire)
+      const error = unset ? `Positional parameter #${item.index + 1} has no value` : validateRowParameter(wire)
       rows.push({ key, label: item.label, index: item.index, binding, unset, ...error ? { error } : {} })
     }
   }
@@ -297,7 +329,9 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
     hasErrors: Boolean(error),
     ...error ? { error } : {},
     ...globalError ? { globalError } : {},
-    openRequestSeq: entry.openRequestSeq
+    ...entry.stale ? { stale: true } : {},
+    openRequestSeq: entry.openRequestSeq,
+    consumedOpenSeq: entry.consumedOpenSeq
   }
 }
 
@@ -310,6 +344,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
   private readonly stopSubscriptions: (() => void)[] = []
   private readonly changeListeners = new Set<(tabId: string) => void>()
   private readonly debounceMs: number
+  private readonly extract: (sql: string) => ExtractedGoogleSqlParameters
   private disposed = false
 
   constructor(
@@ -318,6 +353,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
   ) {
     super(new Map())
     this.debounceMs = deps?.debounceMs ?? parameterExtractDebounceMs
+    this.extract = deps?.extract ?? extractGoogleSqlParameters
     this.stopSubscriptions.push(documents.subscribe(() => this.reconcile()))
     if (deps?.connections) {
       this.stopSubscriptions.push(deps.connections.subscribe(() => this.reconcile()))
@@ -368,17 +404,23 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
 
   private runExtraction(entry: TabEntry): void {
     if (this.disposed || this.entries.get(entry.id) !== entry || !entry.model || entry.model.isDisposed()) return
-    const nextExtracted = extractLive(entry.model)
+    const nextExtracted = extractLive(entry.model, this.extract)
     if (nextExtracted === undefined) {
       // Live background extraction pauses above 250K chars: keep the previous extracted rows/shape marked stale
-      // instead of clearing the chip/popover; requestOpen and buildForSql extract on demand.
+      // instead of clearing the chip/popover; opening the chip, requestOpen, and buildForSql extract on demand.
       entry.dirty = true
+      if (!entry.stale) {
+        entry.stale = true
+        this.publishEntry(entry)
+      }
       return
     }
     const nextSig = shapeSignature(nextExtracted)
+    const wasStale = entry.stale
     entry.extracted = nextExtracted
     entry.dirty = false
-    if (nextSig !== entry.shapeSig) {
+    entry.stale = false
+    if (nextSig !== entry.shapeSig || wasStale) {
       entry.shapeSig = nextSig
       this.publishEntry(entry)
     }
@@ -407,11 +449,13 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
       entry.timer = undefined
     }
     if (!entry.model || entry.model.isDisposed()) return entry.extracted
-    const nextExtracted = extractGoogleSqlParameters(entry.model.getValue())
+    const nextExtracted = this.extract(entry.model.getValue())
     const nextSig = shapeSignature(nextExtracted)
+    const wasStale = entry.stale
     entry.extracted = nextExtracted
     entry.dirty = false
-    if (nextSig !== entry.shapeSig) {
+    entry.stale = false
+    if (nextSig !== entry.shapeSig || wasStale) {
       entry.shapeSig = nextSig
       if (publishIfChanged) this.publishEntry(entry)
     }
@@ -432,17 +476,19 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
       const nextTargetKey = this.targetKeyFor(doc.connectionId, doc.targetId)
       let entry = this.entries.get(doc.id)
       if (!entry) {
-        const live = extractLive(model)
+        const live = extractLive(model, this.extract)
         const extracted = live ?? EMPTY_EXTRACTED
         entry = {
           id: doc.id,
           connectionId: doc.connectionId,
           targetKey: nextTargetKey,
           dirty: live === undefined,
+          stale: live === undefined,
           bindings: new Map(),
           extracted,
           shapeSig: shapeSignature(extracted),
-          openRequestSeq: 0
+          openRequestSeq: 0,
+          consumedOpenSeq: 0
         }
         this.entries.set(doc.id, entry)
         changed = true
@@ -476,11 +522,12 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
           if (!cur || cur.model !== model || model.isDisposed()) return
           this.scheduleExtraction(cur)
         })
-        const live = extractLive(model)
+        const live = extractLive(model, this.extract)
         const extracted = live ?? EMPTY_EXTRACTED
         entry.extracted = extracted
         entry.shapeSig = shapeSignature(extracted)
         entry.dirty = live === undefined
+        entry.stale = live === undefined
         changed = true
       }
     }
@@ -583,6 +630,14 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     return true
   }
 
+  /** Marks `openRequestSeq` through `seq` as handled by a mounted `ParameterPopover` so remounts do not re-open it. */
+  acknowledgeOpenRequest(tabId: string, seq: number): void {
+    const entry = this.entries.get(tabId)
+    if (!entry || seq <= entry.consumedOpenSeq) return
+    entry.consumedOpenSeq = Math.min(seq, entry.openRequestSeq)
+    this.publishEntry(entry)
+  }
+
   /**
    * Builds the bounded wire payload for `sql` (e.g. full document, selection, or statement-at-caret slice) using the
    * tab's in-memory bindings. Always extracts synchronously on demand even for large documents or pending keystroke
@@ -590,7 +645,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
    * values before any dry-run or execution leaves the renderer.
    */
   buildForSql(tabId: string, sql: string, slice?: BigQueryParameterSliceContext): BuiltParametersResult {
-    const extracted = extractGoogleSqlParameters(sql)
+    const extracted = this.extract(sql)
     if (extracted.mode === 'none') {
       return { ok: true, signature: '' }
     }
@@ -616,22 +671,24 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
           return { ok: false, error: `Parameter @${item.name} has no value`, reason: 'unset' }
         }
         const param = toWireParameter({ name: item.name, binding: binding! })
-        const err = validateBigQueryParameter(param)
+        const err = validateRowParameter(param)
         if (err) return { ok: false, error: `Parameter @${item.name}: ${err}`, reason: 'invalid' }
         totalValueChars += wireValueChars(param)
         wire.push(param)
       }
     } else {
       const fullSql = entry?.model && !entry.model.isDisposed() ? entry.model.getValue() : undefined
-      let docExtracted = entry?.extracted
-      if (fullSql !== undefined && (entry?.dirty || (slice?.lineMap?.length && docExtracted?.mode === 'none'))) {
-        docExtracted = extractGoogleSqlParameters(fullSql)
+      const hasLineMap = Boolean(slice?.lineMap?.length)
+      const wantLineMap = slice?.positionalOffset === undefined && hasLineMap
+      let docExtracted = wantLineMap ? entry?.extracted : undefined
+      if (wantLineMap && fullSql !== undefined && (entry?.dirty || docExtracted?.mode === 'none')) {
+        docExtracted = this.extract(fullSql)
       }
-      const docPosByStart = docExtracted?.positional.length
+      const docPosByStart = wantLineMap && docExtracted?.positional.length
         ? new Map(docExtracted.positional.map(p => [p.span.start, p.index]))
         : undefined
-      const needsLineMap = slice?.positionalOffset === undefined && fullSql !== undefined && !!slice?.lineMap?.length && !!docPosByStart
-      const fullLineStarts = fullSql !== undefined && (needsLineMap || slice?.lineMap?.length || (slice?.startLine ?? 1) > 1 || (slice?.startColumn ?? 1) > 1)
+      const needsLineMap = wantLineMap && fullSql !== undefined && !!docPosByStart
+      const fullLineStarts = fullSql !== undefined && (needsLineMap || hasLineMap || (slice?.startLine ?? 1) > 1 || (slice?.startColumn ?? 1) > 1)
         ? buildLineStarts(fullSql)
         : undefined
       const sliceLineStarts = needsLineMap ? buildLineStarts(sql) : undefined
@@ -641,9 +698,9 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
       } else if (fullSql !== undefined) {
         if (slice?.lineMap?.length) {
           const firstSeg = slice.lineMap[0]
-          fallbackOffset = positionalOffsetBefore(fullSql, firstSeg.sourceStartLine, firstSeg.sourceStartColumn ?? slice.startColumn ?? 1, fullLineStarts)
+          fallbackOffset = positionalOffsetBefore(fullSql, firstSeg.sourceStartLine, firstSeg.sourceStartColumn ?? slice.startColumn ?? 1, fullLineStarts, this.extract)
         } else if ((slice?.startLine ?? 1) > 1 || (slice?.startColumn ?? 1) > 1) {
-          fallbackOffset = positionalOffsetBefore(fullSql, slice?.startLine ?? 1, slice?.startColumn ?? 1, fullLineStarts)
+          fallbackOffset = positionalOffsetBefore(fullSql, slice?.startLine ?? 1, slice?.startColumn ?? 1, fullLineStarts, this.extract)
         }
       }
       for (const item of extracted.positional) {
@@ -661,7 +718,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
           return { ok: false, error: `Positional parameter #${docIndex + 1} has no value`, reason: 'unset' }
         }
         const param = toWireParameter({ binding: binding! })
-        const err = validateBigQueryParameter(param)
+        const err = validateRowParameter(param)
         if (err) return { ok: false, error: `Parameter ${label}: ${err}`, reason: 'invalid' }
         totalValueChars += wireValueChars(param)
         wire.push(param)
@@ -708,8 +765,10 @@ export function wireBigQueryParameterBlockHandler(deps: {
   readonly events?: Pick<EventBus, 'subscribe'>
 }): Disposable {
   let fallbackTabId: string | undefined
+  let fallbackHadState = false
   const dismiss = () => {
     fallbackTabId = undefined
+    fallbackHadState = false
     deps.notifications.dismissByKey(BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY, { silent: true })
   }
   deps.queries.onBigQueryParametersBlocked = (tabId, error) => {
@@ -717,20 +776,23 @@ export function wireBigQueryParameterBlockHandler(deps: {
       dismiss()
     } else {
       fallbackTabId = tabId
+      fallbackHadState = Boolean(deps.parameters.stateFor(tabId))
       deps.notifications.notify({ severity: 'error', key: BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY, message: error })
     }
   }
   const stopParam = deps.parameters.onDidChangeParameters(tabId => {
+    if (!fallbackTabId || tabId !== fallbackTabId) return
     const state = deps.parameters.stateFor(tabId)
     if (!state || !state.hasErrors) dismiss()
   })
   const stopSnapshot = deps.parameters.subscribe?.(() => {
     if (!fallbackTabId) return
     const state = deps.parameters.stateFor(fallbackTabId)
-    if (!state || !state.hasErrors || state.count === 0) dismiss()
+    if (state ? (!state.hasErrors || state.count === 0) : fallbackHadState) dismiss()
   })
   const stopEvents = deps.events?.subscribe(event => {
-    if (event.type === 'query.started' || event.type === 'documents.closed') dismiss()
+    if (!fallbackTabId) return
+    if ((event.type === 'query.started' || event.type === 'documents.closed') && event.tabId === fallbackTabId) dismiss()
   })
   return {
     dispose: () => {

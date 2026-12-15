@@ -382,6 +382,12 @@ internal static class BigQueryParameterChecks
                         ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "attached_console_job_1", ["location"] = "US" },
                         ["user_email"] = key["client_email"]!.GetValue<string>(),
                         ["status"] = new JsonObject { ["state"] = "DONE" }
+                    },
+                    new JsonObject
+                    {
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "owned_recovered_stop_job", ["location"] = "US" },
+                        ["user_email"] = key["client_email"]!.GetValue<string>(),
+                        ["status"] = new JsonObject { ["state"] = "RUNNING" }
                     }
                 }
             }.ToJsonString()));
@@ -390,7 +396,7 @@ internal static class BigQueryParameterChecks
             var jobId = request.Url[(request.Url.LastIndexOf('/') + 1)..];
             var state = "DONE";
             long bytesBilled = 10485760L;
-            if ((jobId == "non_adopting_detach_job" || jobId == "open_results_stop_job" || jobId == "adopted_external_cancel_job" || jobId == "adopted_external_detach_job") && holdAttachJobId == jobId)
+            if ((jobId == "non_adopting_detach_job" || jobId == "open_results_stop_job" || jobId == "adopted_external_cancel_job" || jobId == "adopted_external_detach_job" || jobId == "owned_recovered_stop_job") && holdAttachJobId == jobId)
             {
                 state = "RUNNING";
             }
@@ -535,6 +541,7 @@ internal static class BigQueryParameterChecks
             if (jobId == "adopted_external_cancel_job") cancelSeenForAdoptedExternal.TrySetResult();
             if (jobId == "close_non_report_tail_job") cancelSeenForCloseNonReport.TrySetResult();
             var isSlow = jobId == "slow_cancel_job_1";
+            var cancelBilled = jobId == "owned_recovered_stop_job" ? "136314880" : "5368709120";
             var reply = new JsonObject
             {
                 ["kind"] = "bigquery#jobCancelResponse",
@@ -545,8 +552,8 @@ internal static class BigQueryParameterChecks
                     ["statistics"] = new JsonObject
                     {
                         ["endTime"] = "1700000005000",
-                        ["totalBytesProcessed"] = "5368709120",
-                        ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = "5368709120", ["totalBytesBilled"] = "5368709120", ["cacheHit"] = false }
+                        ["totalBytesProcessed"] = cancelBilled,
+                        ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = cancelBilled, ["totalBytesBilled"] = cancelBilled, ["cacheHit"] = false }
                     }
                 }
             };
@@ -1178,6 +1185,37 @@ internal static class BigQueryParameterChecks
                 && service.BigQuery.DetachedWatcherCount == 0,
                 $"results.remoteQuery poll transport failure hands off to WatchDetachedJob and emits exact bytesBilled once (bytes={rfSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault(remFaultJobId)})");
         }
+
+        // 19. In-session recovered query.attach with owned: true stopped while RUNNING emits exactly one bigquery.jobSettled with the fake's bytesBilled.
+        heldQueryEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        heldQueryRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        holdAttachJobId = "owned_recovered_stop_job";
+        var ownedStopQid = Guid.NewGuid().ToString("D");
+        var ownedStopTask = Dispatch("query.attach", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = ownedStopQid,
+            ["jobKey"] = Guid.NewGuid().ToString("D"),
+            ["project"] = "varia-alpha",
+            ["jobId"] = "owned_recovered_stop_job",
+            ["location"] = "US",
+            ["adoptSession"] = true,
+            ["owned"] = true,
+            ["maxRows"] = 0
+        });
+        await heldQueryEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Dispatch("query.cancel", new JsonObject { ["queryId"] = ownedStopQid });
+        heldQueryRelease.TrySetResult();
+        var (osCode, osObj, osMsg) = await ownedStopTask;
+        var ownedSettled = await WaitSettledAsync("owned_recovered_stop_job");
+        await WaitCancelDoneAsync("owned_recovered_stop_job");
+        holdAttachJobId = null;
+        check(osCode == "ok" && (osObj as QueryResult)?.Status == "cancelled"
+            && ownedSettled.Job.BytesBilled == 136314880L
+            && settledCounts.GetValueOrDefault("owned_recovered_stop_job") == 1
+            && service.BigQuery.DetachedWatcherCount == 0,
+            $"owned recovered query.attach stopped while RUNNING emits exactly one jobSettled with fake bytesBilled ({osCode}: {osMsg}, bytes={ownedSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault("owned_recovered_stop_job")})");
     }
 
     private static void FactSlotSizeAndCodec(Action<bool, string> check)

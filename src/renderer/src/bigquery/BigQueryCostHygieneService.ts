@@ -249,6 +249,9 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     try {
       result = await analyzeBigQueryCostHygieneResult(sql, { project: target.project, dataset: target.dataset }, lookup)
     } catch {
+      if (!this.disposed && this.entries.get(entry.id) === entry && !entry.model.isDisposed() && entry.revision === revision && entry.model.getVersionId() === version) {
+        this.clearTab(entry.id, entry.model)
+      }
       return []
     }
     if (this.disposed || this.entries.get(entry.id) !== entry || entry.model.isDisposed() || entry.revision !== revision || entry.model.getVersionId() !== version) {

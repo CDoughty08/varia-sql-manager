@@ -14481,6 +14481,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .state-chip-popover.bigquery-hygiene-popover { width: min(440px, calc(100vw - 16px)); max-width: min(440px, calc(100vw - 16px)); gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .bigquery-hygiene-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--varia-space-2); padding-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-menu-separatorBackground); }
 .bigquery-hygiene-head > span { color: var(--varia-descriptionForeground); }
+.bigquery-hygiene-truncated-note { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .bigquery-hygiene-estimate { display: flex; align-items: center; }
 .bigquery-hygiene-list { display: flex; flex-direction: column; gap: var(--varia-space-2); max-height: 360px; overflow-y: auto; }
 .bigquery-hygiene-item { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }

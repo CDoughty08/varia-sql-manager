@@ -28,12 +28,13 @@ export const jobReferenceSchema = z.object({ jobId: jobIdSchema, location: jobLo
 export type JobReference = z.infer<typeof jobReferenceSchema>
 
 /** query.attach's parameters (docs/ipc.md): the tab, its job key and the job; `adoptSession` takes over the job's session
- *  with the record's `transaction`; `detached` only holds the session's queue until DONE and reads no results. */
+ *  with the record's `transaction`; `detached` only holds the session's queue until DONE and reads no results; `owned`
+ *  marks an in-session recovery of a job this window started so Stop/timeout/detach still reports `bigquery.jobSettled`. */
 export const queryAttachParamsSchema = z.object({
   connectionId: z.uuid(), sessionId: z.uuid(), queryId: z.uuid(), jobKey: jobKeySchema, jobId: jobIdSchema, project: jobProjectSchema, location: jobLocationSchema.optional(),
   maxRows: z.number().int().min(0).max(2_147_483_647), maxResultSets: z.number().int().min(1).max(1000), adoptSession: z.boolean(),
   transaction: jobTransactionSchema.optional(), detached: z.boolean().optional(), residence: z.enum(['automatic', 'memory', 'windowed']).optional(),
-  windowCacheMiB: z.number().int().min(16).max(4096).optional(), prices: z.boolean().optional()
+  windowCacheMiB: z.number().int().min(16).max(4096).optional(), prices: z.boolean().optional(), owned: z.boolean().optional()
 }).strict()
 export type QueryAttachParams = z.infer<typeof queryAttachParamsSchema>
 
