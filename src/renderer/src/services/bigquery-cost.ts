@@ -772,7 +772,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   /** Approval is returned only to the owner of this invocation. No cached boolean, skipped
    * check or background estimate can approve an editor action. */
   async approveStatement(id: string, sql: string, kind: string, fresh: boolean, reuse: boolean,
-    signal: AbortSignal, current: () => boolean, lineMap?: readonly LineMapSegment[]) {
+    signal: AbortSignal, current: () => boolean, lineMap?: readonly LineMapSegment[], generated = false) {
     const entry = this.entries.get(id), connection = this.connection(id), dataset = this.dataset(id)
     if (!entry || !connection || !current() || signal.aborted || this.disposed || sql.length > dryRunLimits.hintCharacters ||
       (lineMap?.length ?? 0) > 1 || this.deps.documents.get(id)?.multiMode) return
@@ -798,8 +798,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       result.statementType !== kind.toUpperCase() || result.incomplete === 'script' ||
       !result.bytesPresent && !result.incomplete) return
     if (!await this.prompts(connection, result, entry, signal) || !owned()) return
-    entry.estimated = { sql, dataset, paramSig: '', result: costOnly(result) }
-    return { epoch: result.contextEpoch, current: owned }
+    // Never place transient preview text into the editor's estimate cache.
+    if (!generated) entry.estimated = { sql, dataset, paramSig: '', result: costOnly(result) }
+    return { epoch: result.contextEpoch, current: owned, ...generated && { bytes: result.bytesProcessed } }
   }
 
   /** Free dry-run estimate for a resolved statement-at-caret slice while holding Ctrl+Shift (restored on release). */

@@ -48,6 +48,41 @@ internal static class QueryCtePreviewChecks
             check(await Verified(generated) && !await Verified(generated, 11) &&
                 await Invoke("language.classifySafety", new { sql = generated, dialect, connectionId }) is ClassifySafetyResult { VerifiedCteRead: null },
                 $"{dialect} explicit provider reparse verifies only matching previews, preserving ordinary safety");
+            var direct = generated.Replace("SELECT fruit FROM bridge", "SELECT b.fruit FROM bridge AS b");
+            check(await Verified(direct) &&
+                await Analyze(direct) is { CtePreviews: [_, _, { VerifiedDependencies: true }] },
+                $"{dialect} an exact local alias remains a proven input");
+            foreach (var uncertain in new[] {
+                generated.Replace("'🍐'", "session_value"),
+                generated.Replace("SELECT fruit FROM bridge", "SELECT missing FROM bridge"),
+                generated.Replace("SELECT fruit FROM bridge", "SELECT fruit FROM bridge WHERE missing = 1"),
+                generated.Replace("SELECT fruit FROM bridge", "SELECT bridge.fruit FROM bridge AS b"),
+                generated.Replace("SELECT fruit FROM bridge", "SELECT b.missing FROM bridge AS b"),
+                generated.Replace("SELECT fruit FROM bridge", "SELECT fruit FROM bridge AS b JOIN base_cte AS f ON b.fruit = f.fruit"),
+                generated.Replace("'🍐' AS fruit", "'🍐' AS fruit, '🍎' AS fruit")
+            })
+                check(await Analyze(uncertain) is { CtePreviews: [_, _, { VerifiedDependencies: false }] } &&
+                    !await Verified(uncertain), $"{dialect} unresolved or ambiguous column names are inspection only");
+            if (bq)
+            {
+                var hidden = generated.Replace("AS fruit\r\n)", "AS `CURRENT_DATE`\r\n)")
+                    .Replace("SELECT fruit FROM (SELECT", "SELECT CURRENT_DATE AS fruit FROM (SELECT");
+                check(!await Verified(hidden), "A niladic GoogleSQL function does not bind to a same-named local output");
+            }
+            else
+            {
+                foreach (var consumer in new[] {
+                    "DELETE FROM changes WHERE fruit IN (SELECT fruit FROM [picked]);",
+                    "UPDATE changes SET fruit = (SELECT fruit FROM [picked]);"
+                })
+                {
+                    var writeSource = clause + " " + consumer;
+                    var plan = await Analyze(writeSource);
+                    check(plan.CtePreviews is [_, _, _, { VerifiedDependencies: true } selected] &&
+                        selected.Definitions.Select(d => writeSource[d.Start..d.End]).SequenceEqual(parts),
+                        "SQL Server write consumers cannot enter the generated read");
+                }
+            }
             foreach (var altered in new[] {
                 generated + " DELETE FROM changes;", generated + " SELECT 2;", generated + "\n-- trailing material",
                 generated.Replace(suffix, "SELECT * FROM picked; -- " + suffix),

@@ -93,7 +93,7 @@ export function verifiedCteRead(request: ClassifySafetyParams, result: ClassifyS
   if (!request.connectionId || !dialect || !rows || result.dialect !== dialect || !result.verifiedCteRead ||
       result.hasSyntaxErrors || !result.readOnlySafe || result.statements.length !== 1 || statement.category !== 'readOnly' ||
       !statement.readOnlyAllowed || statement.tempOnly || statement.readOnlyReason !== undefined || statement.targetName !== undefined ||
-      statement.batchNumber !== 1 || !sql.startsWith('WITH\n')) return false
+      statement.batchNumber !== 1 || statement.startLine !== 1 || statement.startColumn !== 1 || !sql.startsWith('WITH\n')) return false
   if (dialect === 'sqlserver') {
     const match = /\)\nSELECT TOP \((\d{1,4})\) \* FROM \[[A-Za-z_][A-Za-z0-9_]{0,127}\];$/.exec(sql)
     return statement.kind === 'SELECT' && match?.[1] === String(rows)

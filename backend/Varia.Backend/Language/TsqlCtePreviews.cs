@@ -44,6 +44,11 @@ internal static partial class QueryCtePreviews
                 continue;
             }
             ctes[i].Accept(new TsqlDependencies(chain, d, i, token));
+            if (isolated && d.Valid && d.Verified)
+            {
+                d.Output = TsqlOutput(ctes[i].QueryExpression, ctes[i].Columns, chain, token, 0);
+                d.Verified = d.Output is { Named: true };
+            }
             if (chain.Anchor(i, statement, isolated) is { } anchor) yield return anchor;
         }
     }
@@ -82,6 +87,76 @@ internal static partial class QueryCtePreviews
                     break;
             }
         }
+    }
+
+    // Only a single local input has unambiguous resolution here. Keep joins, set operations,
+    // correlations and unsupported output shapes available for inspection without execution.
+    private static LocalColumns? TsqlOutput(QueryExpression expression, IList<Identifier>? renamed,
+        Chain chain, CancellationToken token, int depth)
+    {
+        token.ThrowIfCancellationRequested();
+        if (depth > MaxDefinitions || expression is not QuerySpecification query) return null;
+        LocalColumns? source = null;
+        string? qualifier = null;
+        switch (query.FromClause?.TableReferences)
+        {
+            case null: break;
+            case [NamedTableReference table]:
+                var name = table.SchemaObject.BaseIdentifier.Value;
+                source = chain.Local(name);
+                qualifier = table.Alias?.Value ?? name;
+                break;
+            case [QueryDerivedTable { Alias: { } alias } derived]:
+                source = TsqlOutput(derived.QueryExpression, derived.Columns, chain, token, depth + 1);
+                qualifier = alias.Value;
+                break;
+            default: return null;
+        }
+        if (query.FromClause is not null && source is not { Named: true }) return null;
+        var binding = new TsqlBindings(source, qualifier, chain, token, depth);
+        var result = new LocalColumns();
+        foreach (var item in query.SelectElements)
+        {
+            token.ThrowIfCancellationRequested();
+            if (item is SelectStarExpression star)
+            {
+                if (star.Qualifier is not null && (star.Qualifier.Identifiers is not [var q] || q.Value != qualifier) ||
+                    !result.Expand(source)) return null;
+                continue;
+            }
+            if (item is not SelectScalarExpression scalar) return null;
+            scalar.Expression.Accept(binding);
+            var column = scalar.Expression as ColumnReferenceExpression;
+            if (!binding.Valid || !result.Add(scalar.ColumnName?.Value ?? column?.MultiPartIdentifier?.Identifiers.LastOrDefault()?.Value))
+                return null;
+        }
+        query.WhereClause?.Accept(binding);
+        if (!binding.Valid || result.Width == 0) return null;
+        if (renamed is not { Count: > 0 }) return result;
+        if (renamed.Count != result.Width) return null;
+        var output = new LocalColumns();
+        foreach (var field in renamed)
+            if (!output.Add(field.Value)) return null;
+        return output;
+    }
+
+    private sealed class TsqlBindings(LocalColumns? source, string? qualifier, Chain chain,
+        CancellationToken token, int depth) : TSqlFragmentVisitor
+    {
+        internal bool Valid = true;
+        public override void ExplicitVisit(ColumnReferenceExpression node)
+        {
+            token.ThrowIfCancellationRequested();
+            Valid &= node.MultiPartIdentifier?.Identifiers switch
+            {
+                [var name] => source?.Contains(name.Value) == true,
+                [var q, var name] => q.Value == qualifier && source?.Contains(name.Value) == true,
+                _ => false
+            };
+        }
+
+        public override void ExplicitVisit(ScalarSubquery node) =>
+            Valid &= TsqlOutput(node.QueryExpression, null, chain, token, depth + 1) is { Width: 1 };
     }
 
     private static bool VerifyTsql(string sql, int rows, CancellationToken token)

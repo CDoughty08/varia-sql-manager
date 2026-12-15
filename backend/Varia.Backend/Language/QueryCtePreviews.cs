@@ -18,7 +18,29 @@ internal static partial class QueryCtePreviews
         internal QueryHintSpan Span => span;
         internal bool Valid = true;
         internal bool Verified = true;
+        internal LocalColumns? Output;
         internal readonly HashSet<int> Uses = [];
+    }
+
+    // A closed set of tables does not prove that a bare identifier is a column. In particular,
+    // GoogleSQL can resolve a missing column as a variable in a persistent session.
+    private sealed class LocalColumns
+    {
+        private readonly HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
+        internal int Width { get; private set; }
+        internal bool Named => Width == names.Count;
+        internal bool Contains(string? name) => name is not null && names.TryGetValue(name, out var exact) && exact == name;
+
+        internal bool Add(string? name) => ++Width <= 256 &&
+            (name is null || QueryHintRequest.SafeLabel(name, 128) && names.Add(name));
+
+        internal bool Expand(LocalColumns? source)
+        {
+            if (source is null || !source.Named) return false;
+            foreach (var name in source.names)
+                if (!Add(name)) return false;
+            return true;
+        }
     }
 
     private sealed class Chain(Definition[] definitions)
@@ -41,6 +63,9 @@ internal static partial class QueryCtePreviews
             }
             return true;
         }
+
+        internal LocalColumns? Local(string? name) =>
+            name is not null && names.TryGetValue(name, out var i) && definitions[i].Name == name ? definitions[i].Output : null;
 
         // Reject ambiguous, self and forward references. Never reinterpret a missing dependency as a local read.
         internal void Source(int at, string name)

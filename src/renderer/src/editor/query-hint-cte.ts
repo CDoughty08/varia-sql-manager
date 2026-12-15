@@ -22,10 +22,13 @@ export async function reviewCte(owner: Owner, tools: RunTools, review: Statement
   const live = connectionId && connections.isLive(connectionId) ? connections.get(connectionId) : undefined
   const big = provider === 'bigquery'
   const namespace = live && (big ? 'project' in live.options && live.options.project : live.server)
-  const target = (big ? 'BigQuery' : 'SQL Server') + ' · ' + (namespace
+  const safeTarget = namespace && namespace.trim() && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(namespace + (doc?.database ?? ''))
+  const target = (big ? 'BigQuery' : 'SQL Server') + ' · ' + (safeTarget
     ? namespace + ' / ' + (doc?.database || (big ? 'No default dataset' : 'Unknown database'))
     : 'No verified connection')
-  const session = generated.verifiedDependencies && namespace && queries.canRunCte(id) && (!big || tools.parameters)
+  // A hidden control must never change how a target or the approved statement reads.
+  const safeText = !/[\p{Cf}\p{Cs}\p{Zl}\p{Zp}\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/u.test(generated.sql)
+  const session = generated.verifiedDependencies && safeText && safeTarget && queries.canRunCte(id) && (!big || tools.parameters)
     ? runs.executionContext(id) : undefined
   const execution = queries.executionVersion(id), version = model.getVersionId()
   const emptySelection = () => {
@@ -37,22 +40,28 @@ export async function reviewCte(owner: Owner, tools: RunTools, review: Statement
   const detail = 'Up to ' + amount + (expanded ? ' · ' + anchor.definitions.length +
     (anchor.definitions.length === 1 ? ' definition' : ' definitions') : '')
   const request = { title: 'Preview CTE ' + anchor.name, target, sql: generated.sql, expanded }
-  if (!session || !connectionId || !emptySelection() || !session.current()) {
+  if (!session || !live || !connectionId || !emptySelection() || !session.current()) {
     await review.ask({ ...request, detail: detail + '. Inspection only. A verified read needs a connected tab, a known session, local dependencies and an empty selection.' })
     return
   }
 
   let stale = false
   const selection = editor.onDidChangeCursorSelection(() => { stale = true })
-  const stop = documents.subscribe(() => {
-    if (documents.getSnapshot().activeId !== id || documents.get(id)?.connectionId !== connectionId ||
-      documents.get(id)?.readOnlyLock !== doc?.readOnlyLock || !session.current()) stale = true
-  })
+  const swap = editor.onWillChangeModel(() => { stale = true })
+  const stillBound = () => {
+    const selected = documents.get(id), current = connections.get(connectionId)
+    return !!current && connections.isLive(connectionId) && current.generation === live.generation &&
+      current.targetId === live.targetId && current.providerId === live.providerId && current.environment === live.environment &&
+      (big ? 'project' in current.options && current.options.project : current.server) === namespace &&
+      documents.getSnapshot().activeId === id && !documents.getSnapshot().busy && documents.getModel(id) === model &&
+      selected?.connectionId === connectionId && selected.readOnlyLock === doc?.readOnlyLock &&
+      (selected.provider ?? 'sqlserver') === provider && !queries.getSnapshot()[id]?.transaction?.tranCount && session.current()
+  }
+  const stops = [documents, connections, queries].map(service => service.subscribe(() => { if (!stillBound()) stale = true }))
   const parameters = big ? tools.parameters?.onDidChangeParameters(tabId => { if (tabId === id) stale = true }) : undefined
   const current = (dispatch = false) => !stale && editor.getModel() === model && !model.isDisposed() &&
-    model.getVersionId() === version && emptySelection() && documents.getSnapshot().activeId === id &&
-    documents.get(id)?.readOnlyLock === doc?.readOnlyLock && settings.getSnapshot().revision === revision &&
-    queries.executionVersion(id) === execution + Number(dispatch) && owned(execution) && session.current()
+    model.getVersionId() === version && emptySelection() && stillBound() && settings.getSnapshot().revision === revision &&
+    queries.executionVersion(id) === execution + Number(dispatch) && owned(execution)
   const refuse = () => notifications.notify({ severity: 'info',
     message: 'The CTE preview or its target could not be verified. Review it again before running.' })
   try {
@@ -75,7 +84,8 @@ export async function reviewCte(owner: Owner, tools: RunTools, review: Statement
   } catch {
     if (current()) refuse()
   } finally {
-    stop()
+    for (const stop of stops) stop()
+    swap.dispose()
     parameters?.dispose()
     selection.dispose()
   }

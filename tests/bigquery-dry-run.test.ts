@@ -157,6 +157,16 @@ describe('matching BigQuery query hint evidence', () => {
     f.service.dispose()
   })
 
+  it('returns preview bytes without caching generated SQL for normal execution', async () => {
+    const f = fixture()
+    const sql = 'WITH c AS (SELECT 1 AS n) SELECT * FROM c LIMIT 7'
+    f.replies.push(ok())
+    const receipt = await f.service.approveStatement(f.tab.id, sql, 'select', true, false, new AbortController().signal, () => true, undefined, true)
+    expect(receipt?.bytes).toBe(GiB)
+    expect(f.service.estimateFor(f.tab.id, sql)).toBeUndefined()
+    f.service.dispose()
+  })
+
   it('rejects failed, stale, incompatible or incomplete execution evidence without an approval', async () => {
     const f = fixture()
     const stop = new AbortController()

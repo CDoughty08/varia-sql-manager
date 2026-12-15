@@ -46,7 +46,7 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
     </>,
     preview: <>
       <p>Try <code>WITH prices AS (SELECT 5 AS price) SELECT * FROM prices</code>. Use <CommandRef id="editor.showQueryHints" context="queryEditor" /> and choose the preview beside <code>prices</code>. With the caret in that definition, you can also use <CommandRef id="editor.previewQueryCte" context="queryEditor" />.</p>
-      <p>Check the destination and the generated SELECT. The review includes only the definitions needed by the selected CTE. Opening it runs no SQL. A disconnected tab or an unverified dependency can limit you to inspection.</p>
+      <p>Check the destination and the generated SELECT. The review includes only the definitions needed by the selected CTE. Opening it runs no SQL. A disconnected tab, a join or an unresolved column can limit you to inspection.</p>
       <p>Choose <SettingRef id="textEditor.queryHints.ctePreview.mode" />, <SettingRef id="textEditor.queryHints.ctePreview.rows" /> and <SettingRef id="textEditor.queryHints.ctePreview.review" /> independently. A row limit does not cap BigQuery charges.</p>
       <p>Choose <strong>Run preview</strong> for a verified read. It replaces the source tab’s results and uses its usual safety, cost and history settings. Error lines open the generated SQL.</p>
     </>

@@ -42,6 +42,11 @@ internal static partial class QueryCtePreviews
             var d = definitions[i];
             if (d.Span.End - d.Span.Start > MaxCharacters) { d.Valid = false; continue; }
             GoogleSqlDependencies(clause.Ctes[i].Query, chain, d, i, token);
+            if (isolated && d.Valid && d.Verified)
+            {
+                d.Output = GoogleSqlOutput(clause.Ctes[i].Query, chain, token, 0);
+                d.Verified = d.Output is not null;
+            }
             if (chain.Anchor(i, statement, isolated) is { } anchor) yield return anchor;
         }
     }
@@ -91,6 +96,82 @@ internal static partial class QueryCtePreviews
             node.CollectChildren(children);
             foreach (var item in children) pending.Push(item);
         }
+    }
+
+    private static LocalColumns? GoogleSqlOutput(GoogleSqlQueryExpression expression, Chain chain,
+        CancellationToken token, int depth)
+    {
+        token.ThrowIfCancellationRequested();
+        if (depth > MaxDefinitions || expression is not GoogleSqlSelectExpression query) return null;
+        LocalColumns? source = null;
+        string? qualifier = null;
+        switch (query.FromClause?.Source)
+        {
+            case null: break;
+            case GoogleSqlTableReference { Name.Segments: [{ Tokens: [var first] }] } table:
+                var name = GoogleSqlQueryHints.Identifier(first);
+                source = chain.Local(name);
+                qualifier = table.Alias is null ? name : GoogleSqlQueryHints.Identifier(table.Alias.Alias);
+                break;
+            case GoogleSqlSubqueryTableExpression derived:
+                source = GoogleSqlOutput(derived.Query, chain, token, depth + 1);
+                if (derived.Alias is not null) qualifier = GoogleSqlQueryHints.Identifier(derived.Alias.Alias);
+                break;
+            default: return null;
+        }
+        if (query.FromClause is not null && source is null) return null;
+        var output = new LocalColumns();
+        var pending = new Stack<GoogleSqlNode>();
+        if (query.WhereClause is not null) pending.Push(query.WhereClause);
+        foreach (var item in query.Items)
+        {
+            token.ThrowIfCancellationRequested();
+            if (item is GoogleSqlStarSelectItem star)
+            {
+                if (star.Qualifier is not null && (star.Qualifier.Segments is not [{ Tokens: [var q] }] ||
+                    qualifier is null || GoogleSqlQueryHints.Identifier(q) != qualifier) || !output.Expand(source)) return null;
+                continue;
+            }
+            if (item is not GoogleSqlExpressionSelectItem scalar) return null;
+            pending.Push(scalar.Expression);
+            var field = scalar.Alias?.Alias ?? (scalar.Expression switch
+            {
+                GoogleSqlIdentifierExpression column => column.Identifier,
+                GoogleSqlMemberAccessExpression path => path.Member,
+                _ => null
+            });
+            var label = field is null ? null : GoogleSqlQueryHints.Identifier(field);
+            if (field is not null && label is null || !output.Add(label)) return null;
+        }
+        var children = new List<object>();
+        while (pending.TryPop(out var node))
+        {
+            token.ThrowIfCancellationRequested();
+            switch (node)
+            {
+                case GoogleSqlIdentifierExpression identifier:
+                    if (identifier.Identifier.Role != GoogleSqlTokenRole.ColumnIdentifier ||
+                        source?.Contains(GoogleSqlQueryHints.Identifier(identifier.Identifier)) != true) return null;
+                    continue;
+                case GoogleSqlMemberAccessExpression member:
+                    if (member.Target is not GoogleSqlIdentifierExpression { Identifier.Role: GoogleSqlTokenRole.ColumnIdentifier } prefix ||
+                        qualifier is null ||
+                        GoogleSqlQueryHints.Identifier(prefix.Identifier) != qualifier ||
+                        source?.Contains(GoogleSqlQueryHints.Identifier(member.Member)) != true) return null;
+                    continue;
+                case GoogleSqlSubqueryExpression subquery:
+                    if (GoogleSqlOutput(subquery.Query, chain, token, depth + 1) is not { Width: 1 }) return null;
+                    continue;
+                case GoogleSqlExistsExpression exists:
+                    if (GoogleSqlOutput(exists.Query, chain, token, depth + 1) is null) return null;
+                    continue;
+            }
+            children.Clear();
+            node.CollectChildren(children);
+            foreach (var child in children)
+                if (child is GoogleSqlNode part) pending.Push(part);
+        }
+        return output.Width == 0 ? null : output;
     }
 
     private static bool VerifyGoogleSql(string sql, int rows, CancellationToken token)

@@ -121,11 +121,18 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
   const sql = 'WITH\n' + definition + '\n' + (big ? 'SELECT * FROM `prices` LIMIT 7;' : 'SELECT TOP (7) * FROM [prices];')
 
   function arrange(change = '') {
-    const f = fixture(source, big)
+    const f = fixture(change === 'bidi' ? source.replace('5 AS price', '5 AS pr\u202Ece') : source, big)
     const { queries, documents, id } = f
-    let revision = 1, select = () => {}, parameters = (_id: string) => {}, current = true
+    let revision = 1, select = () => {}, swap = () => {}, parameters = (_id: string) => {}, current = true, connected = true
+    const changed = new Set<() => void>()
     const next = (phase: string) => {
       if (change === 'selection-' + phase) select()
+      if (change === 'swap-' + phase) swap()
+      if (change === 'reconnect-' + phase) {
+        connected = false
+        for (const notify of changed) notify()
+        connected = true
+      }
       if (change === 'settings-' + phase) revision++
       if (change === 'edit-' + phase) f.model.edit('SELECT 0')
       if (change === 'target-' + phase) documents.update(id, { database: 'other' })
@@ -149,23 +156,28 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
         next('proof')
         return { ok: true, value: {
           dialect: provider, verifiedCteRead: change !== 'no-proof', readOnlySafe: true, hasSyntaxErrors: false,
-          statements: [{ category: 'readOnly', readOnlyAllowed: true, kind: big ? 'WITH ... SELECT' : 'SELECT', batchNumber: 1 }]
+          statements: [{ category: 'readOnly', readOnlyAllowed: true, kind: big ? 'WITH ... SELECT' : 'SELECT', batchNumber: 1,
+            startLine: 1, startColumn: 1 }]
         } }
       }) },
       parameters: { onDidChangeParameters: (fn: typeof parameters) => { parameters = fn; return { dispose } } }
     }
     const owner = {
       documents, queries, settings: { getSnapshot: () => ({ revision, values: { 'textEditor.queryHints.ctePreview.rows': 7 } }) },
-      connections: { get: () => f.connection, isLive: () => true }, notifications: { notify: vi.fn() }
+      connections: {
+        get: () => change === 'target-bidi' ? { ...f.connection, server: 'demo\u202E', options: { project: 'demo\u202E' } } : f.connection,
+        isLive: () => connected, subscribe: (fn: () => void) => { changed.add(fn); return () => changed.delete(fn) }
+      }, notifications: { notify: vi.fn() }
     }
     const editor = {
       onDidChangeCursorSelection: (fn: () => void) => { select = fn; return { dispose } },
+      onWillChangeModel: (fn: () => void) => { swap = fn; return { dispose } },
       getSelections: () => [{ isEmpty: () => change !== 'selected' }], getModel: () => f.model.asModel()
     }
     const ask = vi.fn(async (_request: unknown) => { next('review'); return change !== 'cancel' })
     const args = [owner, tools, { ask }, f.service, id, provider, editor, f.model.asModel(),
       { ...anchor, verifiedDependencies: change !== 'unverified' }, () => current] as unknown as Parameters<typeof reviewCte>
-    return { ...f, run: () => reviewCte(...args), proof: tools.api.classifySafety, safety, history, show, ask, estimate, dispose }
+    return { ...f, run: () => reviewCte(...args), proof: tools.api.classifySafety, safety, history, show, ask, estimate, dispose, changed }
   }
 
   it('submits exactly the displayed bounded read to the source tab with its own coordinates, history and output', async () => {
@@ -176,6 +188,9 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     expect(f.proof).toHaveBeenCalledExactlyOnceWith({ sql, dialect: provider, connectionId: f.connection.id, startLine: 1, ctePreviewRows: 7 })
     expect(f.safety).toHaveBeenCalledExactlyOnceWith(f.id, sql, { line: 1, column: 1 }, expect.any(AbortSignal))
     expect(f.estimate).toHaveBeenCalledTimes(big ? 1 : 0)
+    if (big) expect(f.estimate).toHaveBeenCalledWith(f.id, sql, 'select', true, false, expect.any(AbortSignal), expect.any(Function), undefined, true)
+    expect(f.changed.size).toBe(0)
+    expect(f.dispose).toHaveBeenCalledTimes(big ? 3 : 2)
     expect(f.api.execute).toHaveBeenCalledOnce()
     const submitted = f.api.execute.mock.calls[0][0]
     expect(submitted).toMatchObject({
@@ -201,7 +216,7 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     expect(f.show).toHaveBeenCalledOnce()
   })
 
-  it.each(['cancel', 'selected', 'unverified', 'no-gate', ...big ? ['no-estimate'] : []])('inspection has no side effects (%s)', async change => {
+  it.each(['cancel', 'selected', 'unverified', 'bidi', 'target-bidi', 'no-gate', ...big ? ['no-estimate'] : []])('inspection has no side effects (%s)', async change => {
     const f = arrange(change)
     await f.run()
     expect(f.ask).toHaveBeenCalledOnce()
@@ -209,13 +224,14 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     for (const spy of [f.proof, f.safety, f.estimate, f.api.execute, f.history, f.results.begin]) expect(spy).not.toHaveBeenCalled()
   })
 
-  it.each(['no-proof', 'blocked', 'selection-review', 'settings-review', 'target-review', 'edit-proof', 'owner-proof',
+  it.each(['no-proof', 'blocked', 'swap-review', 'reconnect-proof', 'swap-safety', 'reconnect-safety', 'selection-review', 'settings-review', 'target-review', 'edit-proof', 'owner-proof',
     'selection-safety', 'settings-safety', 'edit-safety', 'target-safety', ...big ? ['parameters-review', 'parameters-estimate',
       'no-estimate', 'stale', 'denied', 'target-estimate', 'edit-estimate'] : []])('never dispatches after %s', async change => {
     const f = arrange(change)
     await f.run()
     expect(f.api.execute).not.toHaveBeenCalled()
     expect(f.history).not.toHaveBeenCalled()
+    expect(f.changed.size).toBe(0)
     expect(f.results.begin).not.toHaveBeenCalled()
     expect(f.queries.getSnapshot()[f.id]?.running).toBeUndefined()
   })

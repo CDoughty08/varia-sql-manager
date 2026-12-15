@@ -2,6 +2,7 @@
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Emitter, EventBus } from '../src/renderer/src/core/events'
 import { QueryHintController } from '../src/renderer/src/editor/QueryHintController'
+import * as previewActions from '../src/renderer/src/editor/query-hint-cte'
 import { queryHintViews } from '../src/renderer/src/editor/query-hint-target'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
@@ -142,10 +143,17 @@ it('offers CTE inspection only at a visible definition and revokes its keyboard 
   await tick()
   expect(queryHints.mock.calls[0][1]).toEqual(['ctePreview'])
   expect(controller.canPreviewCte(tab)).toBe(true)
+  const preview = vi.spyOn(previewActions, 'reviewCte')
   const ask = vi.spyOn(controller.runReview, 'ask').mockResolvedValue(false)
   await controller.previewCte(tab)
   expect(ask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Preview CTE c', sql: 'WITH\nc AS (SELECT 1 AS n)\nSELECT TOP (13) * FROM [c];' }))
   expect(ask.mock.calls[0][0].action).toBeUndefined()
+  const owns = preview.mock.calls[0][9]
+  expect(owns(0)).toBe(true)
+  controller.setMode(tab, 'ctePreview', 'off')
+  controller.restoreModes(tab)
+  await tick()
+  expect(owns(0)).toBe(false)
   editor.setPosition({ lineNumber: 1, column: text.length })
   await tick()
   expect(controller.canPreviewCte(tab)).toBe(false)

@@ -1564,7 +1564,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const lens = override?.lens
     const cte = lens?.cte
     if (lens && (preview || attach || rerunOf || !this.safetyGate || !lens.current())) return
-    let approved: { epoch: string, current(): boolean } | undefined
+    let approved: { epoch: string, current(): boolean, bytes?: number } | undefined
     const document = this.documents.get(tabId)
     if (!document || document.multiMode || !document.connectionId) return
     const connection = this.getConnection(document.connectionId)
@@ -1663,7 +1663,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       try {
         const gateCall = lens
           ? this.statementEstimate!(tabId, sql, lens.kind, lens.request.session === 'fresh', lens.request.session === 'reuse',
-            stop.signal, lens.current, lineMap).then(receipt => { approved = receipt; return !!receipt?.current() })
+            stop.signal, lens.current, lineMap, !!cte).then(receipt => { approved = receipt; return !!receipt?.current() })
           : builtParams !== undefined
           ? this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf, lineMap, builtParams)
           : lineMap !== undefined
@@ -1682,7 +1682,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // earlier text's.
     // The mode as it is now: the user may have switched it while the cost prompt waited (the switch ended the session then).
     const fresh = bigQuery && !attach && runsFresh(this.documents.get(tabId), this.settings()['queryExecution.bigQuery.queryMode'])
-    const estimateBytes = bigQuery && !attach && !preview ? this.estimateOf?.(tabId, sql, paramSlice, builtParams) : undefined
+    const estimateBytes = cte ? approved?.bytes : bigQuery && !attach && !preview ? this.estimateOf?.(tabId, sql, paramSlice, builtParams) : undefined
     if (estimateBytes !== undefined || this.getSnapshot()[tabId]?.estimated) {
       const current = this.getSnapshot()[tabId]
       if (current?.running?.queryId === queryId)

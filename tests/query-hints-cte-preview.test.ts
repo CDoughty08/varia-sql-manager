@@ -83,7 +83,7 @@ describe.each(['sqlserver', 'bigquery'] as const)('CTE preview for %s', provider
     for (const patch of [
       { verifiedCteRead: false }, { readOnlySafe: false }, { hasSyntaxErrors: true }, { statements: [] },
       { statements: [statementProof, statementProof] },
-      ...[{ kind: 'EXEC' }, { category: 'otherWrite' }, { readOnlyAllowed: false }, { tempOnly: true }, { batchNumber: 2 },
+      ...[{ kind: 'EXEC' }, { category: 'otherWrite' }, { readOnlyAllowed: false }, { tempOnly: true }, { batchNumber: 2 }, { startLine: 2 }, { startColumn: 2 },
         { readOnlyReason: 'unknown' }, { targetName: 'T' }].map(fields => ({ statements: [{ ...statementProof, ...fields }] }))
     ]) expect(() => validateResult(safety, { ...proof, ...patch }, request)).toThrow('invalid answer')
     expect(verifiedCteRead(request, { ...proof, verifiedCteRead: undefined })).toBe(false)

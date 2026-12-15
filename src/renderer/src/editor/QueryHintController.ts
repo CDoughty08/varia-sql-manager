@@ -37,6 +37,7 @@ interface Tab {
   readonly provider: ProviderId
   readonly modes: Partial<Record<ActiveHintId, HintMode>>
   muted: boolean
+  cteRevision?: number
 }
 
 interface Binding {
@@ -501,7 +502,7 @@ export class QueryHintController implements Disposable {
     }
     let atCaret: QueryHintLabel | undefined
     if (tools && runs && facts?.ctePreviews && facts.items.length <= limit) {
-      const mode = this.mode(id, 'ctePreview')
+      const mode = this.mode(id, 'ctePreview'), revision = this.tabs.get(id)?.cteRevision
       const hasSelection = selections.some(s => s.start !== s.end)
       for (const anchor of facts.ctePreviews) {
         const { start, end } = anchor.span
@@ -519,7 +520,8 @@ export class QueryHintController implements Disposable {
           icon: values['textEditor.queryHints.appearance.icons'] ? 'eye' : undefined,
           action: actions.push(() => reviewCte(this.deps, tools, this.runReview, runs, id, binding.provider, editor, model,
             anchor, execution => sameBinding(binding, this.binding(slot, execution)) &&
-              this.mode(id, 'ctePreview') === mode && (!this.disposed && !this.isMuted(id)))) - 1
+              this.mode(id, 'ctePreview') === mode && this.tabs.get(id)?.cteRevision === revision &&
+              !this.disposed && !this.isMuted(id))) - 1
         }
         if (inside) atCaret = label
         items.push(label)
@@ -595,6 +597,7 @@ export class QueryHintController implements Disposable {
     if (!slot?.binding) return false
     const tab = this.tab(slot.binding)
     tab.muted = !tab.muted
+    tab.cteRevision = (tab.cteRevision ?? 0) + 1
     for (const other of this.slots.values()) if (other.binding?.id === id) {
       this.release(other)
       other.reveal = false
@@ -674,6 +677,7 @@ export class QueryHintController implements Disposable {
     const slot = this.target(id)
     if (!slot?.binding || !activeHintIds.includes(hint) || !supportsHint(hint, slot.binding.provider) || !Object.hasOwn(hintModeLabels, mode)) return false
     const tab = this.tab(slot.binding)
+    if (hint === 'ctePreview' && mode !== this.mode(id, hint)) tab.cteRevision = (tab.cteRevision ?? 0) + 1
     if (mode === 'inherit') delete tab.modes[hint]
     else tab.modes[hint] = mode
     this.deps.runs?.optionsChanged(id)
@@ -685,6 +689,7 @@ export class QueryHintController implements Disposable {
     const slot = this.target(id)
     if (!slot?.binding) return false
     const tab = this.tab(slot.binding)
+    if (tab.modes.ctePreview) tab.cteRevision = (tab.cteRevision ?? 0) + 1
     for (const hint of activeHintIds) delete tab.modes[hint]
     this.deps.runs?.optionsChanged(id)
     this.sync(id)
