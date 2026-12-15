@@ -53,10 +53,32 @@ internal static class SearchDetailChecks
         // PR #1001 Should Fix #1: SQL Server column metadata includes is_hidden (band >= 13) and is_column_set.
         check(with.Contains("c.is_hidden", StringComparison.Ordinal) && with.Contains("c.is_column_set", StringComparison.Ordinal),
             "PR1001 SF1: typed column query selects c.is_hidden and c.is_column_set on SQL Server 2016+");
-        var pre2016 = ObjectSearchSql.Batch(new SqlRender(12), false, children: true);
+        var sql2014 = new ServerProfile(12, "12.0", 3, null, false, false, false);
+        var pre2016 = ObjectSearchSql.Batch(ObjectSearchService.IndexRender(sql2014), false, children: true);
         check(!pre2016.Contains("c.is_hidden", StringComparison.Ordinal) && pre2016.Contains("CONVERT(bit, 0)", StringComparison.Ordinal)
             && pre2016.Contains("c.is_column_set", StringComparison.Ordinal),
             "PR1001 SF1: pre-2016 band falls back to CONVERT(bit, 0) for is_hidden while keeping c.is_column_set");
+        string[] status = ["c.is_sparse", "c.collation_name", "i.is_unique", "i.is_disabled", "i.has_filter", "f.is_not_trusted", "f.is_disabled", "f.is_not_for_replication"];
+        check(status.All(field => with.Contains(field, StringComparison.Ordinal) && pre2016.Contains(field, StringComparison.Ordinal)
+                && !without.Contains(field, StringComparison.Ordinal))
+            && !pre2016.Contains("generated_always_type", StringComparison.Ordinal)
+            && pre2016.Contains("c.is_column_set, CONVERT(tinyint, 0), c.is_sparse", StringComparison.Ordinal)
+            && ObjectSearchSql.Batch(new SqlRender(13), true, only: true).Contains("c.is_hidden, c.is_column_set, c.generated_always_type", StringComparison.Ordinal),
+            "both column shapes preserve generation on supported versions and report zero before 2016, including selective reads");
+        check(!ObjectSearchSql.ResourceObjects(false, 12).Contains("generated_always_type", StringComparison.Ordinal)
+            && ObjectSearchSql.ResourceObjects(false, 13).Contains("CONVERT(bit, NULL), c.is_column_set, c.generated_always_type, c.is_sparse, c.collation_name", StringComparison.Ordinal),
+            "system columns report unknown visibility where sys.all_columns makes no promise");
+        const string unknown = "CONVERT(bit, NULL), c.is_column_set, CONVERT(tinyint, NULL)";
+        foreach (var profile in new[] { ServerProfile.Fallback(null), ServerProfile.Fallback("12.0"), sql2014 with { EngineEdition = 5 }, sql2014 with { EngineEdition = 8 } })
+        {
+            var unverified = ObjectSearchService.IndexRender(profile);
+            check(ObjectSearchSql.Batch(unverified, false).Contains(unknown, StringComparison.Ordinal)
+                && ObjectSearchSql.ResourceObjects(false, unverified.Band).Contains(unknown, StringComparison.Ordinal),
+                "an unverified or cloud version 12 cannot establish pre-2016 visibility or generation");
+        }
+        check(ObjectSearchSql.Batch(ObjectSearchService.IndexRender(sql2014 with { EngineEdition = 5, CatalogBand = 16 }), false)
+            .Contains("c.is_hidden, c.is_column_set, c.generated_always_type", StringComparison.Ordinal),
+            "a successful cloud probe uses its reported catalog capabilities");
     }
 
     private static readonly DateTime At = DateTime.UnixEpoch;
@@ -123,6 +145,8 @@ internal static class SearchDetailChecks
         int Key(string name) => Enumerable.Range(0, table.Count).Single(at => table.Name(at) == name && table.Kind(at) == "key");
         string Text(int at) => table.Typed(at)?.TypeText ?? "none";
 
+        check(table.Typed(Find("id", "Orders")) is { Hidden: null, ColumnSet: null, GeneratedAlwaysType: null, Sparse: null }
+            && table.Details?.KeyFlags(Find("ix_orders_customer")) == SqlKeyFlags.Unknown, "legacy layouts prove no visibility, generation or uniqueness");
         check(table.Details is { } details && table.Typed(Find("id", "Orders")) is { TypeName: "int", Ordinal: 1, Flags: TypedFlags.Identity, UserDefinedType: false },
             "a column keeps its type, ordinal and flags (an identity column that is not nullable)");
         check(Text(Find("name")) == "nvarchar(50)" && Text(Find("note")) == "nvarchar(max)" && Text(Find("total")) == "decimal(18,2)" && Text(Find("customer_id")) == "int"
@@ -220,21 +244,24 @@ internal static class SearchDetailChecks
                 [-100, "sys", "objects", "V", At], [-200, "sys", "fn_hash", "FN", At], [-300, "sys", "sp_who", "P", At]),
             Rows([("id", typeof(int)), ("schema", typeof(string)), ("name", typeof(string)), ("system", typeof(byte)), ("user", typeof(bool)), ("table", typeof(bool))], SearchChecks.SystemTypes),
             Rows([("id", typeof(int)), ("name", typeof(string)), ("column", typeof(int)), ("type", typeof(int)), ("length", typeof(short)), ("precision", typeof(byte)), ("scale", typeof(byte)),
-                ("nullable", typeof(bool)), ("identity", typeof(bool)), ("computed", typeof(bool)), ("default", typeof(bool)), ("dimensions", typeof(int))],
-                [-100, "name", 1, 256, (short)256, (byte)0, (byte)0, false, false, false, false, null], [-100, "object_id", 2, 56, (short)4, (byte)10, (byte)0, false, false, false, false, null]),
+                ("nullable", typeof(bool)), ("identity", typeof(bool)), ("computed", typeof(bool)), ("default", typeof(bool)), ("dimensions", typeof(int)),
+                ("hidden", typeof(bool)), ("column_set", typeof(bool)), ("generated", typeof(byte)), ("sparse", typeof(bool)), ("collation", typeof(string))],
+                [-100, "name", 1, 256, (short)256, (byte)0, (byte)0, false, false, false, false, null, null, false, (byte)0, false, "Latin1_General_100_BIN2"],
+                [-100, "object_id", 2, 56, (short)4, (byte)10, (byte)0, false, false, false, false, null, null, null, null, null, null]),
             Rows([("id", typeof(int)), ("name", typeof(string)), ("output", typeof(bool)), ("parameter", typeof(int)), ("type", typeof(int)), ("length", typeof(short)), ("precision", typeof(byte)),
                 ("scale", typeof(byte)), ("readonly", typeof(bool)), ("dimensions", typeof(int))], [-300, "@loginame", false, 1, 256, (short)256, (byte)0, (byte)0, false, null])
         ]);
         var objects = await DatabaseReader.ReadResourceAsync(reader, false, new ObjectIndexLimits(), CancellationToken.None);
         int Find(string name) => Enumerable.Range(0, objects.Count).Single(at => objects.Name(at) == name);
-        check(objects.Typed(Find("name")) is { TypeName: "sysname", Ordinal: 1 } && objects.Typed(Find("object_id"))?.TypeText == "int" && objects.Typed(Find("@loginame"))?.TypeText == "sysname",
+        check(objects.Typed(Find("name")) is { TypeName: "sysname", Ordinal: 1, Hidden: null, ColumnSet: false, GeneratedAlwaysType: 0, Collation: "Latin1_General_100_BIN2" }
+            && objects.Typed(Find("object_id")) is { TypeText: "int", ColumnSet: null, GeneratedAlwaysType: null, Sparse: null } && objects.Typed(Find("@loginame"))?.TypeText == "sysname",
             "the system objects' columns and parameters keep their types");
         var budget = new IndexBudget(1 << 24);
         var pool = new StringPool(budget);
         var catalog = new ResourceCatalog(pool);
         var set = await catalog.AcquireAsync(new ResourceKey("16.0.4135.4", 3, 2, At, 42, false), _ => Task.FromResult(objects));
         check(set.Bytes == objects.Count * IndexMemory.RecordBytes + objects.Details!.Bytes && budget.Used == set.Bytes + set.Table.Texts.OfType<object>().Sum(StringPool.Cost)
-            && set.Table.Typed(Find("name")) is { TypeName: "sysname" }, "a shared system object set is charged its details, and its type names are the pool's");
+            && set.Table.Typed(Find("name")) is { TypeName: "sysname", Collation: "Latin1_General_100_BIN2" }, "a shared system object set is charged its details, and its type names are the pool's");
         catalog.Release(set);
         check(budget.Used == 0 && pool.Count == 0, "letting the set go gives its details back");
     }

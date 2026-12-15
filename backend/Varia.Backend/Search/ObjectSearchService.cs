@@ -973,8 +973,15 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// <summary>A connection's index, made if it has none (the checks hold reads in it).</summary>
     internal ConnectionIndex Held(string connectionId) => GetOrAddState(connectionId).Index;
 
-    /// <summary>How the index's batches are written for a server: its catalog band, and vector dimensions where it has them.</summary>
-    internal static SqlRender IndexRender(ServerProfile profile) => new(profile.Explorer(ExplorerCatalog.Current).Band, profile.VectorDimensions);
+    /// <summary>Azure can report version 12 on a modern engine. A failed catalog probe or a cloud engine's
+    /// version alone cannot prove that hidden and generated columns do not exist.</summary>
+    internal static SqlRender IndexRender(ServerProfile profile)
+    {
+        var band = profile.Explorer(ExplorerCatalog.Current).Band;
+        if (band < 13 && profile is not { Major: 12, ProductVersion.Length: > 0, EngineEdition: 1 or 2 or 3 or 4 })
+            band = ObjectSearchSql.UnverifiedBand;
+        return new(band, profile.VectorDimensions);
+    }
 
     /// <summary>The editor's lookup into a connection's index (<see cref="IndexLookup"/>), or null when it has none: a snapshot of
     /// its build's state and the reads held now.</summary>
@@ -2128,6 +2135,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         {
             await using var connection = host.Connection(connectionId, null);
             await host.OpenAsync(connection, budgetSource.Token);
+            var band = IndexRender(profile).Band;
             ResourceKey key;
             await using (var command = connection.CreateCommand())
             {
@@ -2135,8 +2143,8 @@ internal sealed partial class ObjectSearchService : IDisposable
                 command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.ResourceFingerprint;
                 await using var rows = await command.ExecuteReaderAsync(budgetSource.Token);
                 await rows.ReadAsync(budgetSource.Token);
-                // The summed SHA-256 halves fold into the key's checksum, so the key (and the files it names) keeps its shape.
-                var folded = SqlFingerprint.DigestOf([rows.IsDBNull(2) ? null : rows.GetInt64(2), rows.IsDBNull(3) ? null : rows.GetInt64(3)]);
+                // Include the catalog shape in the resource key too. A resource has no database Sync to reject.
+                var folded = SqlFingerprint.DigestOf([rows.IsDBNull(2) ? null : rows.GetInt64(2), rows.IsDBNull(3) ? null : rows.GetInt64(3), (long)SqlSync.Version, band]);
                 key = new(profile.ProductVersion ?? profile.Major.ToString(CultureInfo.InvariantCulture), profile.EngineEdition, rows.GetInt64(0),
                     rows.IsDBNull(1) ? null : rows.GetDateTime(1), System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(folded), definitions);
             }
@@ -2163,7 +2171,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 await host.OpenAsync(own, readToken);
                 await using var command = own.CreateCommand();
                 command.CommandTimeout = 0;
-                command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.ResourceObjects(definitions);
+                command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.ResourceObjects(definitions, band);
                 await using var rows = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, readToken);
                 return await DatabaseReader.ReadResourceAsync(rows, definitions, Limits, readToken);
             }
@@ -2637,7 +2645,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             }
         }
         if (table.Typed(from) is not null) merge!.Typed.Add((at, from));
-        if (table.KeyColumns(from).Length > 0) merge!.Keys.Add((at, from));
+        if (table.KeyColumns(from).Length > 0 || table.Details?.KeyFlags(from) is > 0) merge!.Keys.Add((at, from));
         return at;
     }
 
@@ -2649,8 +2657,9 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         foreach (var (to, from) in merge.Typed)
         {
             if (merge.Table.Typed(from) is not { } typed || !types.TryGetValue(typed.UserTypeId, out var type)) continue;
-            Charge(IndexMemory.TypedBytes);
-            objects.Details.SetTyped(to, type, typed.MaxLength, typed.Precision, typed.Scale, typed.Ordinal, typed.Flags);
+            Charge(objects.Details.TypedBytes);
+            objects.Details.SetTyped(to, type, typed.MaxLength, typed.Precision, typed.Scale, typed.Ordinal, typed.Flags,
+                typed.ColumnFlags, typed.GeneratedAlwaysType, typed.Collation is null ? -1 : objects.Id(Intern(typed.Collation)));
         }
     }
 
@@ -2664,8 +2673,8 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             var referenced = merge.Table.Referenced(from);
             var id = referenced >= 0 && referenced < merge.SavedIdByEntry.Length ? merge.SavedIdByEntry[referenced] : 0;
             var target = id != 0 && TryGetId(byId, id, out var at) && !objects.Removed(at) && objects.Kind(at) == "table" ? at : -1;
-            Charge(IndexMemory.KeyBytes);
-            objects.Details.StartKey(to, target);
+            Charge(objects.Details.KeyBytes);
+            objects.Details.StartKey(to, target, merge.Table.Details!.KeyFlags(from));
             foreach (var column in merge.Table.KeyColumns(from))
             {
                 Charge(IndexMemory.KeyColumnBytes);
@@ -2754,7 +2763,6 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             {
                 await reader.NextResultAsync(token);
                 var types = await ReadTypes(reader, objects, Intern, Charge, token);
-                CarryTyped(types);
                 await Columns(reader, byId, types, definitions, token);
                 var indexes = await Indexes(reader, byId, token);
                 await Children(reader, byId, "statistic", "statistics", false, token);
@@ -2871,9 +2879,21 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         return types;
     }
 
-    /// <summary>A typed row's type and flags from <paramref name="from"/> on (<see cref="ObjectSearchSql.TypedColumns"/>, or with
-    /// <paramref name="parameter"/> <see cref="ObjectSearchSql.TypedParameters"/>), in column order as sequential access reads them.</summary>
-    internal static (int Type, short Length, byte Precision, byte Scale, short Ordinal, TypedFlags Flags) ReadTyped(DbDataReader reader, bool parameter, bool readColumnFlags = false)
+    private readonly record struct TypedRow(int Type, short Length, byte Precision, byte Scale, short Ordinal, TypedFlags Flags,
+        SqlColumnFlags ColumnFlags = 0, byte? GeneratedAlwaysType = null, string? Collation = null);
+
+    /// <summary>Size of the fixed part of a column row, before optional computed text. Older rows may lack
+    /// visibility, generation and collation. Never interpret a definition or its length as a catalog flag.</summary>
+    private static int ColumnFields(DbDataReader reader)
+    {
+        if (reader.FieldCount < 14 || reader.GetFieldType(12) != typeof(bool) || reader.GetFieldType(13) != typeof(bool)) return 12;
+        return reader.FieldCount >= 17 && reader.GetFieldType(14) == typeof(byte) && reader.GetFieldType(15) == typeof(bool)
+            && reader.GetFieldType(16) == typeof(string) ? 17 : 14;
+    }
+
+    /// <summary>Read <see cref="ObjectSearchSql.TypedColumns"/> or <see cref="ObjectSearchSql.TypedParameters"/>
+    /// in sequential order. Unknown bits stay distinct from known false values.</summary>
+    private static TypedRow ReadTyped(DbDataReader reader, bool parameter, int columnFields = 0)
     {
         if (parameter)
         {
@@ -2884,29 +2904,55 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             var readOnly = !reader.IsDBNull(8) && reader.GetBoolean(8);
             var parameterFlags = (output ? TypedFlags.Output : 0) | (readOnly ? TypedFlags.ReadOnly : 0);
             if (!reader.IsDBNull(9)) (length, parameterFlags) = (Short(reader.GetInt32(9)), parameterFlags | TypedFlags.Dimensions);
-            return (type, length, precision, scale, ordinal, parameterFlags);
+            return new(type, length, precision, scale, ordinal, parameterFlags);
         }
         var column = Short(reader.GetInt32(2));
         var columnType = reader.GetInt32(3);
         var (columnLength, columnPrecision, columnScale) = (reader.GetInt16(4), reader.GetByte(5), reader.GetByte(6));
-        var flags = (!reader.IsDBNull(7) && reader.GetBoolean(7) ? TypedFlags.Nullable : 0) | (reader.GetBoolean(8) ? TypedFlags.Identity : 0)
+        var known = reader.IsDBNull(7) ? SqlColumnFlags.None : SqlColumnFlags.NullableKnown;
+        var flags = (known != 0 && reader.GetBoolean(7) ? TypedFlags.Nullable : 0) | (reader.GetBoolean(8) ? TypedFlags.Identity : 0)
             | (reader.GetBoolean(9) ? TypedFlags.Computed : 0) | (reader.GetBoolean(10) ? TypedFlags.Default : 0);
         // A vector column's length is its dimensions (TypedDetail.MaxLength): its bytes depend on its base type.
         if (!reader.IsDBNull(11)) (columnLength, flags) = (Short(reader.GetInt32(11)), flags | TypedFlags.Dimensions);
-        if (readColumnFlags)
+        if (columnFields >= 14)
         {
-            if (!reader.IsDBNull(12) && reader.GetBoolean(12)) flags |= TypedFlags.Hidden;
-            if (!reader.IsDBNull(13) && reader.GetBoolean(13)) flags |= TypedFlags.ColumnSet;
+            if (!reader.IsDBNull(12))
+            {
+                known |= SqlColumnFlags.HiddenKnown;
+                if (reader.GetBoolean(12)) flags |= TypedFlags.Hidden;
+            }
+            if (!reader.IsDBNull(13))
+            {
+                known |= SqlColumnFlags.ColumnSetKnown;
+                if (reader.GetBoolean(13)) flags |= TypedFlags.ColumnSet;
+            }
         }
-        return (columnType, columnLength, columnPrecision, columnScale, column, flags);
+        byte? generated = null;
+        string? collation = null;
+        if (columnFields >= 17)
+        {
+            if (!reader.IsDBNull(14))
+            {
+                known |= SqlColumnFlags.GeneratedKnown;
+                generated = reader.GetByte(14);
+            }
+            if (!reader.IsDBNull(15))
+            {
+                known |= SqlColumnFlags.SparseKnown;
+                if (reader.GetBoolean(15)) known |= SqlColumnFlags.Sparse;
+            }
+            if (!reader.IsDBNull(16)) collation = reader.GetString(16);
+        }
+        return new(columnType, columnLength, columnPrecision, columnScale, column, flags, known, generated, collation);
     }
 
     /// <summary>Gives the entry at <paramref name="at"/> its type, when the types result set listed it.</summary>
-    private void SetTyped(int at, Dictionary<int, ushort> types, (int Type, short Length, byte Precision, byte Scale, short Ordinal, TypedFlags Flags) typed)
+    private void SetTyped(int at, Dictionary<int, ushort> types, TypedRow typed)
     {
         if (!types.TryGetValue(typed.Type, out var type)) return;
-        Charge(IndexMemory.TypedBytes);
-        objects.Details.SetTyped(at, type, typed.Length, typed.Precision, typed.Scale, typed.Ordinal, typed.Flags);
+        Charge(objects.Details.TypedBytes);
+        objects.Details.SetTyped(at, type, typed.Length, typed.Precision, typed.Scale, typed.Ordinal, typed.Flags,
+            typed.ColumnFlags, typed.GeneratedAlwaysType, typed.Collation is null ? -1 : objects.Id(Intern(typed.Collation)));
     }
 
     /// <summary>The columns result set: each column Object Explorer lists kept under its parent with its type (and a computed
@@ -2916,10 +2962,11 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         await reader.NextResultAsync(token);
         var last = int.MinValue;
         var parent = -1;
-        var hasColFlags = reader.FieldCount >= 14
-            && reader.GetFieldType(12) == typeof(bool)
-            && reader.GetFieldType(13) == typeof(bool);
-        var baseCols = hasColFlags ? 14 : 12;
+        var baseCols = ColumnFields(reader);
+        // A pre-visibility row has no column proofs or accompanying status fields. Preserve that layout when
+        // reading legacy batches, including their memory charge. A selective read must retain any carried facts.
+        objects.Details.IncludeSqlMetadata = baseCols >= 14 || merge?.Table.Details?.HasSqlMetadata == true;
+        CarryTyped(types);
         var hasLength = definition && reader.FieldCount > baseCols + 1;
         var expression = hasLength ? baseCols + 1 : baseCols;
         while (await reader.ReadAsync(token))
@@ -2927,7 +2974,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             Counts.Columns++;
             var id = reader.GetInt32(0);
             var name = reader.GetString(1);
-            var typed = ReadTyped(reader, parameter: false, readColumnFlags: hasColFlags);
+            var typed = ReadTyped(reader, parameter: false, baseCols);
             // Read before any row is skipped, so the sum never depends on the read's own filtering.
             if (hasLength) Counts.ColumnBytes += Length(reader, baseCols);
             if (id != last) { last = id; parent = TryGetId(byId, id, out var at) && !objects.Removed(at) ? at : -1; }
@@ -2942,11 +2989,25 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         }
     }
 
+    private static SqlKeyFlags ReadStatus(DbDataReader reader, bool foreign)
+    {
+        // Each status needs all three fields. A missing parent in the FK join must not imply a trusted key.
+        if (reader.FieldCount < 7 || reader.IsDBNull(4)) return SqlKeyFlags.Unknown;
+        var first = reader.GetBoolean(4);
+        if (reader.IsDBNull(5)) return SqlKeyFlags.Unknown;
+        var disabled = reader.GetBoolean(5);
+        if (reader.IsDBNull(6)) return SqlKeyFlags.Unknown;
+        var last = reader.GetBoolean(6);
+        return (disabled ? SqlKeyFlags.Disabled : 0) | (foreign
+            ? SqlKeyFlags.ForeignKey | (first ? SqlKeyFlags.NotTrusted : 0) | (last ? SqlKeyFlags.NotForReplication : 0)
+            : SqlKeyFlags.Index | (first ? SqlKeyFlags.Unique : 0) | (last ? SqlKeyFlags.Filtered : 0));
+    }
+
     /// <summary>The indexes result set: each index kept under its parent, by (object id, index_id) for its columns.</summary>
-    private async Task<Dictionary<(int, int), int>> Indexes(DbDataReader reader, Dictionary<int, int> byId, CancellationToken token)
+    private async Task<Dictionary<(int, int), (int At, SqlKeyFlags Status)>> Indexes(DbDataReader reader, Dictionary<int, int> byId, CancellationToken token)
     {
         await reader.NextResultAsync(token);
-        var indexes = new Dictionary<(int, int), int>();
+        var indexes = new Dictionary<(int, int), (int At, SqlKeyFlags Status)>();
         var last = int.MinValue;
         var parent = -1;
         while (await reader.ReadAsync(token))
@@ -2962,7 +3023,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             if (!Lists("index", parent)) continue;
             var child = Add(new("index", "indexes", null, held, Subtype: subtype));
             objects.Attach(child, parent, objects.System(parent));
-            indexes[(id, indexId)] = child;
+            indexes[(id, indexId)] = (child, ReadStatus(reader, foreign: false));
         }
         return indexes;
     }
@@ -2998,7 +3059,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
 
     /// <summary>The key metadata result sets: each kept index's columns in key order (included ones last), each primary or unique
     /// key's index (whose columns it shares), and each foreign key's column pairs with the table it references.</summary>
-    private async Task Keys(DbDataReader reader, Dictionary<int, int> byId, Dictionary<(int, int), int> indexes, CancellationToken token)
+    private async Task Keys(DbDataReader reader, Dictionary<int, int> byId, Dictionary<(int, int), (int At, SqlKeyFlags Status)> indexes, CancellationToken token)
     {
         int Kept(int id) => TryGetId(byId, id, out var at) && !objects.Removed(at) ? at : -1;
         await reader.NextResultAsync(token);
@@ -3014,24 +3075,31 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             if (index != last)
             {
                 last = index;
-                open = indexes.TryGetValue(index, out var at) && !objects.Removed(at);
+                open = indexes.TryGetValue(index, out var entry) && !objects.Removed(entry.At);
                 if (open)
                 {
-                    Charge(IndexMemory.KeyBytes);
-                    items[at] = objects.Details.StartKey(at, -1);
+                    Charge(objects.Details.KeyBytes);
+                    items[entry.At] = objects.Details.StartKey(entry.At, -1, entry.Status);
                 }
             }
             if (!open) continue;
             Charge(IndexMemory.KeyColumnBytes);
             objects.Details.AddKeyColumn(column, 0, flags);
         }
+        // An index with no visible columns can report status, but cannot prove a key shape.
+        foreach (var (at, status) in indexes.Values)
+        {
+            if (status == SqlKeyFlags.Unknown || objects.Removed(at) || items.ContainsKey(at)) continue;
+            Charge(objects.Details.KeyBytes);
+            items[at] = objects.Details.StartKey(at, -1, status);
+        }
         await reader.NextResultAsync(token);
         while (await reader.ReadAsync(token))
         {
             var key = Kept(reader.GetInt32(0));
             var index = (reader.GetInt32(1), reader.IsDBNull(2) ? -1 : reader.GetInt32(2));
-            if (key < 0 || !indexes.TryGetValue(index, out var at) || !items.TryGetValue(at, out var item)) continue;
-            Charge(IndexMemory.KeyBytes);
+            if (key < 0 || !indexes.TryGetValue(index, out var entry) || !items.TryGetValue(entry.At, out var item)) continue;
+            Charge(objects.Details.KeyBytes);
             objects.Details.ShareKey(key, item);
         }
         await reader.NextResultAsync(token);
@@ -3051,8 +3119,8 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
                 open = key >= 0 && objects.Kind(key) == "key";
                 if (open)
                 {
-                    Charge(IndexMemory.KeyBytes);
-                    objects.Details.StartKey(key, Kept(referenced));
+                    Charge(objects.Details.KeyBytes);
+                    objects.Details.StartKey(key, Kept(referenced), ReadStatus(reader, foreign: true));
                 }
             }
             if (!open) continue;
@@ -3518,21 +3586,22 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         }
         await reader.NextResultAsync(token);
         var types = await ReadTypes(reader, objects, value => { objects.Text(value); return value; }, _ => { }, token);
-        void Typed(int at, (int Type, short Length, byte Precision, byte Scale, short Ordinal, TypedFlags Flags) typed)
+        void Typed(int at, TypedRow typed)
         {
-            if (types.TryGetValue(typed.Type, out var type)) objects.Details.SetTyped(at, type, typed.Length, typed.Precision, typed.Scale, typed.Ordinal, typed.Flags);
+            if (types.TryGetValue(typed.Type, out var type))
+                objects.Details.SetTyped(at, type, typed.Length, typed.Precision, typed.Scale, typed.Ordinal, typed.Flags,
+                    typed.ColumnFlags, typed.GeneratedAlwaysType, typed.Collation is null ? -1 : objects.Text(typed.Collation));
         }
         foreach (var (kind, folder) in new[] { ("column", "columns"), ("parameter", "parameters") })
         {
             await reader.NextResultAsync(token);
-            var hasColFlags = kind == "column" && reader.FieldCount >= 14
-                && reader.GetFieldType(12) == typeof(bool)
-                && reader.GetFieldType(13) == typeof(bool);
+            var columnFields = kind == "column" ? ColumnFields(reader) : 0;
+            if (columnFields >= 14) objects.Details.IncludeSqlMetadata = true;
             while (await reader.ReadAsync(token))
             {
                 var id = reader.GetInt32(0);
                 var name = reader.GetString(1);
-                var typed = ReadTyped(reader, parameter: kind == "parameter", readColumnFlags: hasColFlags);
+                var typed = ReadTyped(reader, parameter: kind == "parameter", columnFields);
                 if (!byId.TryGetValue(id, out var at) || !(objects.HasSchema(at) && objects.Folder(at) != "functions" && Lists(kind, objects.Kind(at), objects.Subtype(at)))) continue;
                 if (kind == "parameter" && typed.Ordinal == 0)
                 {

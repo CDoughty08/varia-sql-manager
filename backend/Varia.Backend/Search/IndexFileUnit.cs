@@ -61,6 +61,7 @@ internal sealed record LoadedUnit(string Name, string? Dataset, ObjectTable Tabl
 ///           definition[n] | u32 modified[n]
 /// dates:    i32 n, each i32 entry | i64 ticks and kind
 /// details:  i32 types, typed, keys, key columns | ObjectDetails' arrays in its order
+///           (SqlMetadataFlag: i32 collation[typed] | u8 column flags[typed] | u8 generated[typed] | u8 key flags[keys])
 /// facts:    (BigQuery) i32 n (the Names entries), each u8 flags | i64 created, rows, bytes, listed | u64 digest | i64 detail fetch |
 ///           i32 partitioning, clustering, signature (text ids, -1 for none); then i32 n, each i32 entry | text description (a
 ///           table's or a column's); then i32 n, each i32 entry | text prefix | i32 count | text first | text last
@@ -90,7 +91,7 @@ internal sealed record LoadedUnit(string Name, string? Dataset, ObjectTable Tabl
 internal static class IndexFileUnit
 {
     internal const ushort ChildrenLeftOutFlag = 1, DefinitionsLeftOutFlag = 2, DetailedFlag = 4, FailedPartFlag = 8, CaseKnownFlag = 16, CaseSensitiveFlag = 32, DottedIFlag = 64,
-        FactsFlag = 128, DatasetFlag = 256, FactExtraFlagsFlag = 512, UnitFlags = 1023;
+        FactsFlag = 128, DatasetFlag = 256, FactExtraFlagsFlag = 512, SqlMetadataFlag = 1024, UnitFlags = 2047;
     internal const byte EntryFlags = ObjectTable.SystemFlag | ObjectTable.CutFlag | ObjectTable.ChildFlag;
     internal const ushort ValidFactFlags = 511;
     internal const byte ValidExtraFactFlags = 1;
@@ -102,6 +103,14 @@ internal static class IndexFileUnit
     private static readonly byte[] Zeros = new byte[Batch];
 
     public static IndexProvider ProviderOf(IndexUnitKind kind) => kind == IndexUnitKind.Dataset ? IndexProvider.BigQuery : IndexProvider.SqlServer;
+
+    /// <summary>SQL metadata v1 follows the existing detail arrays in either codec. It costs exactly its
+    /// serialized size, and must be accounted for even when the caller skips the children.</summary>
+    internal static long SqlMetadataBytes(IndexUnitKind kind, bool present, int typed, int keys)
+    {
+        if (present && (kind is not (IndexUnitKind.Database or IndexUnitKind.Resource) || typed == 0 && keys == 0)) throw Corrupt();
+        return IndexMemory.SqlMetadataBytes(present, typed, keys);
+    }
 
     /// <summary>Whether a read without children leaves a child of this kind out: the result sets <see cref="ObjectSearchSql.Batch"/>
     /// drops with them, and a BigQuery table's columns.</summary>
@@ -189,7 +198,8 @@ internal static class IndexFileUnit
     /// <summary>The details index only what the table holds, in the order <see cref="ObjectDetails"/> searches: a type's name
     /// and schema are strings, a typed entry's type exists, each entry is typed once and has one list of key columns, in entry
     /// order, a key's columns lie within the column list and all keys together name it at most twice over, and a key that names a table is a child (its own table is its parent).</summary>
-    public static void CheckDetails<TForms>(ObjectDetails.Parts parts, ReadOnlySpan<ObjectEntry> entries, TForms forms) where TForms : struct, ITextForms
+    public static void CheckDetails<TForms>(ObjectDetails.Parts parts, ReadOnlySpan<ObjectEntry> entries, TForms forms,
+        IReadOnlyList<ObjectShapes.Shape> shapes) where TForms : struct, ITextForms
     {
         var types = parts.TypeName.Length;
         if (types > IndexFileLimits.Types || parts.KeyColumn.Length > IndexFileLimits.KeyColumns || parts.TypedAt.Length > IndexFileLimits.Objects
@@ -200,11 +210,23 @@ internal static class IndexFileUnit
             if (parts.TypeSchema[type] != -1 && forms.Form(parts.TypeSchema[type]) != ITextForms.String) throw Corrupt();
             if ((parts.TypeFlags[type] & ~ObjectDetails.TypeFlagsMask) != 0) throw Corrupt();
         }
+        var sql = parts.Sql;
+        if (sql is not null && (sql.Collation.Length != parts.TypedAt.Length || sql.ColumnFlags.Length != parts.TypedAt.Length
+            || sql.Generated.Length != parts.TypedAt.Length || sql.KeyFlags.Length != parts.KeyAt.Length)) throw Corrupt();
         var last = -1;
         for (var item = 0; item < parts.TypedAt.Length; item++)
         {
             var at = parts.TypedAt[item];
             if (at <= last || at >= entries.Length || parts.TypedType[item] >= types) throw Corrupt();
+            if (sql is not null)
+            {
+                if (sql.Collation[item] != -1 && forms.Form(sql.Collation[item]) != ITextForms.String) throw Corrupt();
+                var flags = (SqlColumnFlags)sql.ColumnFlags[item];
+                const SqlColumnFlags mask = SqlColumnFlags.HiddenKnown | SqlColumnFlags.ColumnSetKnown | SqlColumnFlags.SparseKnown
+                    | SqlColumnFlags.Sparse | SqlColumnFlags.GeneratedKnown | SqlColumnFlags.NullableKnown;
+                if ((flags & ~mask) != 0 || (flags & (SqlColumnFlags.Sparse | SqlColumnFlags.SparseKnown)) == SqlColumnFlags.Sparse
+                    || (flags & SqlColumnFlags.GeneratedKnown) == 0 && sql.Generated[item] != 0) throw Corrupt();
+            }
             last = at;
         }
         last = -1;
@@ -213,6 +235,19 @@ internal static class IndexFileUnit
         {
             var at = parts.KeyAt[item];
             if (at <= last || at >= entries.Length) throw Corrupt();
+            if (sql is not null && sql.KeyFlags[item] != 0)
+            {
+                var flags = (SqlKeyFlags)sql.KeyFlags[item];
+                var allowed = shapes[entries[at].Shape] switch
+                {
+                    { Kind: "index" } or { Kind: "key", Subtype: "primary" or "unique" } when (flags & SqlKeyFlags.Index) != 0 =>
+                        SqlKeyFlags.Index | SqlKeyFlags.Unique | SqlKeyFlags.Disabled | SqlKeyFlags.Filtered,
+                    { Kind: "key", Subtype: "foreign" } when (flags & SqlKeyFlags.ForeignKey) != 0 =>
+                        SqlKeyFlags.ForeignKey | SqlKeyFlags.Disabled | SqlKeyFlags.NotTrusted | SqlKeyFlags.NotForReplication,
+                    _ => SqlKeyFlags.Unknown
+                };
+                if ((flags & ~allowed) != 0) throw Corrupt();
+            }
             last = at;
             var (from, count, referenced) = (parts.KeyFrom[item], parts.KeyCount[item], parts.KeyReferenced[item]);
             if (from < 0 || count < 0 || count > IndexFileLimits.KeyColumnsPerKey || (long)from + count > parts.KeyColumn.Length) throw Corrupt();
@@ -256,7 +291,11 @@ internal static class IndexFileUnit
                 foreach (var id in (ReadOnlySpan<int>)[facts[at].Partitioning, facts[at].Clustering, facts[at].Signature])
                     if (id >= 0) Name(id, detail: false);
             if (entry.Definition >= 0) uses[entry.Definition] |= (byte)(detail ? TextUse.ChildDefinition : TextUse.Definition);
-            if (details is not null && Array.BinarySearch(details.TypedAt, at) is var typed and >= 0) Type(details.TypedType[typed]);
+            if (details is not null && Array.BinarySearch(details.TypedAt, at) is var typed and >= 0)
+            {
+                Type(details.TypedType[typed]);
+                if (details.Sql is { } sql && sql.Collation[typed] >= 0) uses[sql.Collation[typed]] |= (byte)TextUse.ChildName;
+            }
         }
         var names = 0;
         while (names < entries.Length && !((entries[names].Flags & ObjectTable.ChildFlag) != 0 && detailShape[entries[names].Shape])) names++;
@@ -357,7 +396,11 @@ internal static class IndexFileUnit
             var forms = new TableForms(texts);
             CheckEntries(entries, forms, all.Count, detailShape, dataset, !unit.DefinitionsLeftOut);
             var details = table.Details?.ToParts();
-            if (details is not null) CheckDetails(details, entries, forms);
+            if (details is not null)
+            {
+                SqlMetadataBytes(unit.Kind, details.Sql is not null, details.TypedAt.Length, details.KeyAt.Length);
+                CheckDetails(details, entries, forms, all);
+            }
             var detailEntries = 0;
             foreach (ref readonly var entry in entries)
                 if ((entry.Flags & ObjectTable.ChildFlag) != 0 && detailShape[entry.Shape]) detailEntries++;
@@ -448,7 +491,7 @@ internal static class IndexFileUnit
         writer.UInt16((ushort)((unit.ChildrenLeftOut ? ChildrenLeftOutFlag : 0) | (unit.DefinitionsLeftOut ? DefinitionsLeftOutFlag : 0) | (unit.Detailed ? DetailedFlag : 0)
             | (unit.FailedPart ? FailedPartFlag : 0) | (unit.CaseSensitive is not null ? CaseKnownFlag : 0) | (unit.CaseSensitive == true ? CaseSensitiveFlag : 0)
             | (unit.DottedI ? DottedIFlag : 0) | (unit.Facts is not null ? FactsFlag : 0) | (unit.Dataset is not null ? DatasetFlag : 0)
-            | (hasExtraFactFlags ? FactExtraFlagsFlag : 0)));
+            | (hasExtraFactFlags ? FactExtraFlagsFlag : 0) | (plan.Details?.Sql is not null ? SqlMetadataFlag : 0)));
         writer.Text(unit.Name);
         if (unit.Dataset is { } dataset) writer.Text(dataset);
         writer.Int32(unit.Modules);
@@ -534,6 +577,13 @@ internal static class IndexFileUnit
             writer.Int16s(details.KeyColumn);
             writer.Int16s(details.KeyOther);
             writer.Bytes(details.KeyColumnFlags);
+            if (details.Sql is { } sql)
+            {
+                writer.Int32s([.. sql.Collation.Select(Id)]);
+                writer.Bytes(sql.ColumnFlags);
+                writer.Bytes(sql.Generated);
+                writer.Bytes(sql.KeyFlags);
+            }
         }
         token.ThrowIfCancellationRequested();
 
@@ -935,7 +985,7 @@ internal static class IndexFileUnit
         bool Has(ushort flag) => (unitFlags & flag) != 0;
         var dataset = kind == IndexUnitKind.Dataset;
         if (Has(DatasetFlag) != dataset || Has(FactsFlag) != dataset || Has(FactExtraFlagsFlag) && !dataset || Has(DetailedFlag) && (!dataset || Has(ChildrenLeftOutFlag)) || Has(CaseSensitiveFlag) && !Has(CaseKnownFlag)
-            || resource && (unitFlags & ~DefinitionsLeftOutFlag) != 0 || header.Definitions == Has(DefinitionsLeftOutFlag) || header.Children == Has(ChildrenLeftOutFlag)) throw Corrupt();
+            || resource && (unitFlags & ~(DefinitionsLeftOutFlag | SqlMetadataFlag)) != 0 || header.Definitions == Has(DefinitionsLeftOutFlag) || header.Children == Has(ChildrenLeftOutFlag)) throw Corrupt();
         var name = reader.Text(IndexFileLimits.NameChars);
         var datasetName = dataset ? reader.Text(IndexFileLimits.NameChars) : null;
         var (modules, cut, leftOut) = (reader.Int32(), reader.Int32(), reader.Int32());
@@ -1075,10 +1125,11 @@ internal static class IndexFileUnit
         // Details: charged, then read, then checked. A load without children reads past them.
         var (typeCount, typedCount, keyCount, keyColumnCount) = (reader.Count(IndexFileLimits.Types), reader.Count(IndexFileLimits.Objects),
             reader.Count(IndexFileLimits.Objects), reader.Count(IndexFileLimits.KeyColumns));
-        var detailBytes = typeCount * IndexMemory.TypeBytes + typedCount * IndexMemory.TypedBytes + keyCount * IndexMemory.KeyBytes + keyColumnCount * IndexMemory.KeyColumnBytes;
+        var sqlBytes = SqlMetadataBytes(kind, Has(SqlMetadataFlag), typedCount, keyCount);
+        var detailBytes = typeCount * IndexMemory.TypeBytes + typedCount * IndexMemory.TypedBytes + keyCount * IndexMemory.KeyBytes + keyColumnCount * IndexMemory.KeyColumnBytes + sqlBytes;
         ObjectDetails.Parts? parts = null;
         // On disk a type is 14 bytes, a typed entry 13, a key 14 and a key column 5 (the arrays read below).
-        var detailContent = typeCount * 14L + typedCount * 13L + keyCount * 14L + keyColumnCount * 5L;
+        var detailContent = typeCount * 14L + typedCount * 13L + keyCount * 14L + keyColumnCount * 5L + sqlBytes;
         if (Has(ChildrenLeftOutFlag) && detailContent != 0) throw Corrupt();
         reader.Backed(detailContent);
         if (!children) reader.Skip(detailContent);
@@ -1087,7 +1138,8 @@ internal static class IndexFileUnit
             account.Details(detailBytes);
             parts = new(new int[typeCount], new int[typeCount], new int[typeCount], new byte[typeCount], new byte[typeCount], new int[typedCount], new ushort[typedCount],
                 new short[typedCount], new byte[typedCount], new byte[typedCount], new short[typedCount], new byte[typedCount], new int[keyCount], new int[keyCount],
-                new short[keyCount], new int[keyCount], new short[keyColumnCount], new short[keyColumnCount], new byte[keyColumnCount]);
+                new short[keyCount], new int[keyCount], new short[keyColumnCount], new short[keyColumnCount], new byte[keyColumnCount],
+                sqlBytes > 0 ? ObjectDetails.SqlMetadata.Allocate(typedCount, keyCount) : null);
             reader.Int32s(parts.TypeName);
             reader.Int32s(parts.TypeSchema);
             reader.Int32s(parts.TypeId);
@@ -1107,7 +1159,14 @@ internal static class IndexFileUnit
             reader.Int16s(parts.KeyColumn);
             reader.Int16s(parts.KeyOther);
             reader.Bytes(parts.KeyColumnFlags);
-            CheckDetails(parts, entries, forms);
+            if (parts.Sql is { } sql)
+            {
+                reader.Int32s(sql.Collation);
+                reader.Bytes(sql.ColumnFlags);
+                reader.Bytes(sql.Generated);
+                reader.Bytes(sql.KeyFlags);
+            }
+            CheckDetails(parts, entries, forms, shapeList);
         }
         token.ThrowIfCancellationRequested();
 
