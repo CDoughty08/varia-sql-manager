@@ -54,6 +54,7 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
   const themeService = workbench?.theme
   const rootRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const chartRef = useRef<ChartView | null>(null)
   const dockRef = useRef<HTMLElement>(null)
   const [compact, setCompact] = useState(false)
   const [override, setOverride] = useState<boolean>()
@@ -102,8 +103,9 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
       labels: 'axes',
       surface: 'panel.background'
     })
+    chartRef.current = view
     view.invalidate()
-    return () => view.dispose()
+    return () => { chartRef.current = null; view.dispose() }
   }, [collapsed, timeline.length, built, palette])
 
   if (!timeline.length) return null
@@ -123,7 +125,10 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
       </div>
     </div>
     {!collapsed && <div className="bq-plan-timeline-chart" ref={rootRef}>
-      <canvas ref={canvasRef} className="bq-plan-timeline-canvas" aria-label="Slot timeline chart" />
+      <canvas ref={canvasRef} className="bq-plan-timeline-canvas" aria-label="Slot timeline chart" tabIndex={0}
+        onKeyDown={event => {
+          if (chartRef.current?.key(event.nativeEvent)) event.preventDefault()
+        }} />
     </div>}
   </section>
 }
