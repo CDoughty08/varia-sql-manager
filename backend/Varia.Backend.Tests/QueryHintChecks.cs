@@ -330,13 +330,39 @@ internal static class QueryHintChecks
         orphan.Project(new(["db", "schema", "T"], ["x"]));
         try { orphan.Build(); check(false, "unreferenced projection escaped"); }
         catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "only a linked star may carry a complete projection"); }
+        var conflicting = new QueryHintBuilder(request with { Families = ["trace"] }, 0);
+        conflicting.Add(new QueryHintItem(0, "scope", new(0, 8), DeclarationKind: "cte", Declaration: "x", Identifier: new(7, 8)));
+        try
+        {
+            conflicting.Add(new QueryHintItem(1, "source", new(7, 8), Scope: 0, Path: ["db", "dbo", "x"], DefinitionId: 0));
+            check(false, "a local definition claimed an indexed wildcard path");
+        }
+        catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "local and indexed source identities are mutually exclusive"); }
         var links = NewFacts();
         int[] inputs = [.. Enumerable.Range(1, QueryHintBuilder.MaxStarSources)];
         foreach (var id in inputs) links.Add(new QueryHintItem(id, "source", new(7, 8), Scope: 0, Local: true));
         for (int i = 0; i <= QueryHintBuilder.MaxEdges / inputs.Length; i++)
             links.Add(new QueryHintItem(inputs.Length + i + 1, "star", new(7, 8), Scope: 0, Sources: inputs));
         check(links.Build() is { Items.Count: 0, Reasons: ["budget"] },
-            "many stars sharing a small set of sources cannot bypass the separate reference budget");
+            "many stars sharing a small set of sources cannot bypass the reference budget");
+        foreach (var addStar in new[] { true, false })
+        {
+            var combined = NewFacts();
+            foreach (var id in inputs) combined.Add(new QueryHintItem(id, "source", new(7, 8), Scope: 0, Local: true));
+            var target = inputs.Length + 1;
+            combined.Add(new QueryHintItem(target, "output", new(7, 8), Scope: 0));
+            var full = QueryHintBuilder.MaxEdges / inputs.Length;
+            for (var i = 1; i <= full; i++)
+                combined.Add(new QueryHintItem(target + i, "star", new(7, 8), Scope: 0, Sources: inputs));
+            var rest = QueryHintBuilder.MaxEdges % inputs.Length;
+            for (var i = 1; i <= rest; i++) combined.Add(new QueryHintEdge("contributes", i, target, "syntax"));
+            check(combined.Build().Edges.Count == rest, "exact combined source and trace budget is available");
+            var accepted = addStar
+                ? combined.Add(new QueryHintItem(target + full + 1, "star", new(7, 8), Scope: 0, Source: 1))
+                : combined.Add(new QueryHintEdge("contributes", rest + 1, target, "syntax"));
+            check(!accepted && combined.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"] },
+                "one extra wildcard reference or trace edge drops the entire graph");
+        }
         foreach (var invalid in new QueryHintItem[]
         {
             new(1, "source", new(7, 8), Scope: 0, Name: new("a\u202eb", "syntax")),

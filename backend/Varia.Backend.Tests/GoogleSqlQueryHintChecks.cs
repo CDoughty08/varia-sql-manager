@@ -65,6 +65,15 @@ internal static class GoogleSqlQueryHintChecks
 
     private static void Expressions(Action<bool, string> check)
     {
+        foreach (var fn in new[] { "CURRENT_DATE", "CURRENT_DATETIME", "CURRENT_TIME", "CURRENT_TIMESTAMP" })
+        {
+            var query = $"DECLARE `{fn}` STRING; SELECT {fn}, {fn} AS stamp, `{fn}`";
+            check(Bind(query).Items is [_, { Name: null, Type: null, Nullable: null },
+                    { Name.Value: "stamp", Type: null, Nullable: null }, { Type.Value.Base: "STRING" } last] &&
+                last.Name?.Value == fn, "niladic calls cannot bind to an identically named local " + fn);
+        }
+        check(Bind("SELECT t.CURRENT_TIMESTAMP FROM t").Items is [_, { Name.Value: "CURRENT_TIMESTAMP" }],
+            "qualified CURRENT_TIMESTAMP is still a column");
         var result = Bind("SELECT 1");
         check(result is { IsIncomplete: false, Items: [{ Id: 0, ReturnsRows: true },
             { Id: 1, Scope: 0, Span.Start: 7, Span.End: 8, Ordinal: 1, Type.Value.Base: "INT64", Type.Evidence: "inferred",
@@ -102,7 +111,7 @@ internal static class GoogleSqlQueryHintChecks
                 "GoogleSQL avoids guessing unsupported expression types for " + query);
         foreach (var query in new[] { "SELECT 1 UNION ALL BY NAME SELECT 2", "SELECT 1 FROM (SELECT 2) AS t",
             "SELECT 1 FROM UNNEST([1]) AS x", "SELECT 1 FROM a LEFT JOIN b ON a.id=b.id", "SELECT 1 GROUP BY 1",
-            "WITH c AS (SELECT 1) SELECT 1 FROM c", "SET @@dataset_id='other'; SELECT 1", "SELECT AS STRUCT 1 AS x",
+            "WITH RECURSIVE c AS (SELECT 1) SELECT 1 FROM c", "SET @@dataset_id='other'; SELECT 1", "SELECT AS STRUCT 1 AS x",
             "SELECT CAST(7 AS", "SELECT 'open" })
             check(Bind(query) is { IsIncomplete: true, Items.Count: 0 }, "GoogleSQL suppresses unproven scope " + query);
     }
@@ -121,6 +130,23 @@ internal static class GoogleSqlQueryHintChecks
                 sql[slots[0].Span.Start..slots[0].Span.End] == "s.* EXCEPT (note) REPLACE (CAST(2 AS STRING) AS value_col)",
                 family + " keeps the exact GoogleSQL modifier span and one local source, without inferring replacement types");
         }
+        const string mixedSql = "WITH c AS (SELECT 1 AS x) SELECT p.x AS before_star, p.*, p.x AS after_star FROM c p ORDER BY 1, 3";
+        var mixed = Bind(mixedSql, ["starPreview", "lineage", "trace", "ordinal", "outputType"]);
+        var star = mixed.Items.Single(i => i.Kind == "star");
+        var fields = mixed.Items.Where(i => i.Scope == star.Scope && i.Kind == "output").ToArray();
+        check(star.Source is { } source && mixed.Items[source] is { Local: true, Name.Value: "p" } &&
+            mixedSql[star.Span.Start..star.Span.End] == "p.*" &&
+            fields is [{ Ordinal: 1, Origin: ["c", "x"] }, { Ordinal: null, Origin: ["c", "x"] }] &&
+            fields.All(field => field.Relation is { } id && mixed.Items[id].DefinitionId is not null &&
+                mixed.Edges.Any(edge => edge.To == field.Id && mixed.Items[edge.From].Kind == "output")) &&
+            mixed.Edges.All(edge => edge.To != star.Id && edge.From != star.Id) &&
+            mixed.Items.Single(i => i.Kind == "ordinal").Output == fields[0].Id,
+            "local star IDs remain independent of explicit lineage and the proven ordinal prefix");
+        var inherited = Bind(mixedSql, ["starCount", "outputType"]);
+        check(inherited.Items.Where(i => i.Kind is "output" or "star").ToArray() is
+            [{ Type.Value.Base: "INT64" }, { Type.Value.Base: "INT64" }, { Kind: "star", Source: not null },
+                { Type.Value.Base: "INT64", Ordinal: null }] && inherited.Edges.Count == 0,
+            "a wildcard preserves explicit CTE types on both sides of the gap without enabling trace");
         var joined = Bind("SELECT *, r.* FROM (SELECT 1 AS id, 2 AS x) l JOIN (SELECT 3 AS id, 4 AS y) r USING (id)", ["starAction"]);
         check(joined.Projections is null && joined.Items.Where(i => i.Kind == "source").ToArray() is
                 [{ Local: true, Name.Value: "l", Id: var left }, { Local: true, Name.Value: "r", Id: var right }] &&
@@ -257,6 +283,11 @@ internal static class GoogleSqlQueryHintChecks
         check(Bind("SELECT 1 AS n GROUP BY 1", ["ordinal", "outputType", "nullability"]) is
             { IsIncomplete: true, Items: [_, { Form: "literal", Type: null, Nullable: null }, { Clause: "groupBy", Output: 1 }] },
             "grouped slots support ordinal references without assuming grouped result facets");
+        const string afterGroup = "SELECT 1 AS n GROUP BY 1; SELECT 2 AS m;";
+        check(Bind(afterGroup) is { IsIncomplete: true, Items: [_, { Name.Value: "m", Type.Value.Base: "INT64", Nullable.Value: false }] } &&
+            Bind(afterGroup, ["ordinal", "outputType", "nullability"]).Items is
+                [_, { Type: null, Nullable: null }, { Clause: "groupBy" }, _, { Name.Value: "m", Type.Value.Base: "INT64", Nullable.Value: false }],
+            "toggling ordinal references cannot change type or nullability evidence for the next statement");
         check(Bind("SELECT 10 AS n ORDER BY 1").Items is [_, { Form: "literal", Type.Value.Base: "INT64" }] &&
             Bind("SELECT s.Id FROM Sales.Orders s ORDER BY 1", ["ordinal"]).Items is
                 [_, { Form: "column", AliasEnd: null, Type: null }, { Clause: "orderBy", Output: 1 }],
@@ -350,6 +381,16 @@ internal static class GoogleSqlQueryHintChecks
             traced.Edges.Where(e => e.From == source.Id).Select(e => e.To).SequenceEqual([parts[0].Id, parts[1].Id, 5]) &&
             traced.Edges.Count(e => e.Kind == "assigns") == 2,
             "GoogleSQL trace follows only the input leaves and direct column to their own output and target");
+        var absolute = Bind("SELECT s.a + ABS(s.b) FROM Sales.S AS s", ["trace"]);
+        check(absolute.Items.Count(i => i.Origin is not null) == 2, "GoogleSQL traces both operands through ABS");
+        foreach (var rhs in new[] { "SUM(s.b) OVER ()", "unknown_alias.b" })
+        {
+            var partial = Bind($"INSERT Sales.T (x, y) SELECT s.a + {rhs}, s.id FROM Sales.S AS s", ["trace"]);
+            check(partial.IsIncomplete && partial.Items.All(i => i.Kind != "expression") &&
+                partial.Edges.Count(e => e.Kind == "assigns") == 2 &&
+                partial.Edges.Where(e => e.Kind == "contributes").ToArray() is [{ From: 6, To: 5 }],
+                "GoogleSQL withholds an incomplete operand list but keeps unrelated trace and target links for " + rhs);
+        }
         var alias = Bind("DECLARE id INT64; SELECT src.id, id, s, S.code FROM src AS s ORDER BY 4", ["trace", "ordinal"]);
         check(alias.Reasons.Contains("ambiguous") && alias.Reasons.Contains("unresolved") &&
             alias.Items.Any(i => i is { Kind: "ordinal", Output: 4 }) && alias.Edges is [{ Kind: "contributes", To: 4 }],
@@ -377,6 +418,12 @@ internal static class GoogleSqlQueryHintChecks
         check(defaults.Items is [_, _, _, { Kind: "output", Form: "expression", Name: null, Type: null }] &&
             defaults.Edges is [{ Kind: "assigns" }], "a DEFAULT placeholder cannot inherit an unrelated local's name or type");
         const string focus = "SELECT 1 UNION ALL SELECT 2; INSERT T (a) VALUES (3), (4);";
+        check(Bind(focus, ["insertTarget"]) is { IsIncomplete: false, Edges: [{ Kind: "assigns" }, { Kind: "assigns" }] } &&
+            Bind("INSERT T(a) VALUES (3); SELECT 4;", ["outputType"]) is { IsIncomplete: false, Items: [_, { Type.Value.Base: "INT64" }] },
+            "GoogleSQL skips unrelated statements when only one family is requested");
+        check(Bind("SELECT s.id FROM Sales.S AS s GROUP BY 1", ["trace"]) is
+            { IsIncomplete: false, Edges: [{ Kind: "contributes", From: 2, To: 1 }] },
+            "GoogleSQL grouped syntax traces work independently of ordinal labels and type inference");
         var offset = focus.IndexOf("INSERT", StringComparison.Ordinal);
         var focused = Bind(focus, ["setMapping", "insertTarget"], focus: new(offset, offset + 6));
         check(!focused.IsIncomplete && focused.Items[0] is { Destination: ["T"] } &&
@@ -441,6 +488,22 @@ internal static class GoogleSqlQueryHintChecks
 
     private static void Scopes(Action<bool, string> check)
     {
+        var types = Bind("WITH c AS (SELECT 1 AS x) SELECT x FROM c", ["outputType"]);
+        check(!types.IsIncomplete && types.Items.Where(i => i.Kind == "output").ToArray() is
+            [{ Type.Value.Base: "INT64" }, { Type.Value.Base: "INT64", Type.Evidence: "inferred" }] &&
+            types.Items.All(i => i.Origin is null && i.Relation is null) && types.Edges.Count == 0,
+            "GoogleSQL CTE direct types do not require tracing or mappings");
+        var union = Bind("WITH c AS (SELECT 1 AS x UNION ALL SELECT 1.5 AS y) SELECT x FROM c", ["outputType"]);
+        check(union.Items.Last(i => i.Kind == "output").Type is null, "a set cannot inherit its first arm's type");
+        var skipped = Bind("SELECT x FROM UNNEST([1]) AS x; SELECT a.id FROM ds.A a", ["lineage"]);
+        check(skipped.IsIncomplete && skipped.Items.Last(i => i.Kind == "output").Origin is ["ds", "A", "id"],
+            "GoogleSQL unsupported FROM does not suppress a later independent projection");
+        const string values = "DECLARE n INT64 DEFAULT (SELECT MAX(v) FROM ds.T); DECLARE m INT64 DEFAULT n; " +
+            "DECLARE k INT64 DEFAULT CAST(m AS INT64); SELECT n, m, k, k+1, 2";
+        var dependent = Bind(values, ["lineage", "outputType"]);
+        check(dependent.IsIncomplete && dependent.Items.Where(i => i.SourceFree == true).ToArray() is [{ Form: "literal" }] &&
+            dependent.Items.Count(i => i is { Form: "local", Type.Value.Base: "INT64" }) == 3 &&
+            dependent.Items.All(i => i.Kind != "expression"), "a scalar type cannot certify source-free defaults or their dependents");
         const string hops = "WITH c AS (SELECT /* 🧭 */ s.amount AS net FROM Sales.Orders s),\r\n" +
             "d AS (SELECT c.net AS cost FROM c) SELECT t.cost AS final FROM (SELECT d.cost FROM d) t";
         foreach (var family in new[] { "lineage", "trace" })
@@ -545,6 +608,13 @@ internal static class GoogleSqlQueryHintChecks
         var wide = "SELECT " + string.Join(',', Enumerable.Repeat("1", QueryHintBuilder.MaxItems));
         check(Bind(deep) is { IsIncomplete: true, Items.Count: 0 } && Bind(wide) is { Reasons: ["budget"], Items.Count: 0 },
             "GoogleSQL parser depth and graph limits fail closed");
+        // 99 whole-row stars over 40 inputs, 38 qualified stars, and two contributors to t0.x.
+        var columns = string.Join(',', Enumerable.Repeat("*", 99).Concat(Enumerable.Repeat("t0.*", 38)));
+        var sources = string.Join(" CROSS JOIN ", Enumerable.Range(0, 40).Select(i => $"c t{i}"));
+        var sql = $"WITH c AS (SELECT 1 AS x) SELECT t0.x, {columns}";
+        check(Bind($"{sql} FROM {sources}", ["trace"]) is { Reasons: ["unknownWidth"], Edges.Count: 2 } &&
+            Bind($"{sql} REPLACE (2 AS x) FROM {sources}", ["trace"]) is { Reasons: ["budget"], Items.Count: 0, Edges.Count: 0 },
+            "one REPLACE reference above the combined wildcard and trace limit retires the whole GoogleSQL graph");
         check(Bind("SELECT 1 AS `x\u202ey`") is { IsIncomplete: true, Items: [_, { Name: null, Type.Value.Base: "INT64" }] },
             "unsafe alias is never emitted as metadata");
         try { Bind("SELECT 1", token: new CancellationToken(true)); check(false, "cancelled GoogleSQL analysis returned"); }
@@ -593,7 +663,9 @@ internal static class GoogleSqlQueryHintChecks
             "CREATE TEMP TABLE Orders AS SELECT 'a' AS Id; SELECT Id FROM Orders" })
         {
             var result = Local(shadow, families: ["lineage", "outputType"]);
-            check(result.Items.Last(i => i.Kind == "output") is { Type: null, Origin: ["Orders", "Id"] } &&
+            var output = result.Items.Last(i => i.Kind == "output");
+            check(output.Origin is ["Orders", "Id"] &&
+                (shadow.StartsWith("WITH", StringComparison.Ordinal) ? output.Type is { Value.Base: "STRING", Evidence: "inferred" } : output.Type is null) &&
                 result.Items.All(i => i.Type?.Evidence != "index"), "a local definition cannot inherit a permanent table's type");
         }
         check(Local("SELECT Id FROM Orders", null).Items.All(i => i.Type is null) &&

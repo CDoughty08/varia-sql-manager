@@ -48,6 +48,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
   const complete = new Map<number, Output[]>()
   const replacements = new Map<number, Output[]>()
   const edges = [...facts.edges]
+  let edgeLimit: number = queryHintLimits.edges
   const origins: { node: Output, star: QueryHintStar['star'], column: QueryHintStar['columns'][number] }[] = []
   let size = facts.items.length
   const cap = Math.min(queryHintLimits.items, limit)
@@ -64,7 +65,12 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
       }
       const site = resolved.get(slot.id)
       // A gap ends positional claims. Later qualified stars can still have independent origins.
-      if (!site || site.star !== slot || !site.columns.length) { knownWidth = false; continue }
+      if (!site || site.star !== slot || !site.columns.length) {
+        // Unexpanded stars retain their symbolic source and replacement links in the render graph.
+        edgeLimit -= (slot.sources?.length ?? (slot.source === undefined ? 0 : 1)) + (slot.replacements?.length ?? 0)
+        knownWidth = false
+        continue
+      }
       size += site.columns.length - 1
       if (size > cap) return facts
       const expanded: Output[] = []
@@ -135,7 +141,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         expandedNodes.get(node)!.sources = paths
       }
     }
-    if (edges.length > queryHintLimits.edges) return facts
+    if (edges.length > edgeLimit) return facts
   }
   for (const [root, arms] of groups) {
     const first = complete.get(arms[0].id)
@@ -168,8 +174,8 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
     if (!valid) continue
     for (const [from, to] of route) link(from, to, named ? 'branchByName' : 'branch')
     destination?.forEach((target, i) => link(first[i].id, target.id, 'assigns'))
-    if (edges.length > queryHintLimits.edges) return facts
+    if (edges.length > edgeLimit) return facts
   }
-  if (edges.length > queryHintLimits.edges) return facts
+  if (edges.length > edgeLimit) return facts
   return { ...facts, items: facts.items.flatMap(item => replacements.get(item.id) ?? [item]), edges }
 }

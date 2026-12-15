@@ -5,10 +5,12 @@ import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { QuickInputService } from '../quickinput/QuickInputService'
 import type { QueryHintAction } from './query-hint-actions'
 import type { QueryHintLabel } from './query-hint-layout'
-import { stitchWildcardMappings } from './query-hint-wildcard-mappings'
+import { stitchWildcardMappings, wildcardDetails } from './query-hint-wildcard-mappings'
 import type { QueryHintStar, SqlQuickFixService } from './sql-quick-fixes'
+import type { HintCacheBudget } from '../languages/HintCacheBudget'
 
 interface Context {
+  budget: HintCacheBudget
   editor: editor.IStandaloneCodeEditor
   model: editor.ITextModel
   facts: QueryHintsResult
@@ -31,13 +33,12 @@ export class WildcardHints {
   private stitched?: QueryHintsResult
   private pending = false
   get resolving() { return this.pending }
+  get graph() { return this.stitched ?? this.context.facts }
   current(graph: QueryHintsResult, owner: QueryHintsResult | undefined) {
-    return owner === this.context.facts && graph === (this.stitched ?? owner)
+    return owner === this.context.facts && graph === this.graph
   }
-  graph(limit: number) {
-    return this.stitched ??= stitchWildcardMappings(this.context.facts, this.sites, limit)
-  }
-  private sites: readonly QueryHintStar[] = []
+
+  private sites: readonly (Omit<QueryHintStar, 'invoke'> & { writable: boolean })[] = []
   private visible?: string
   private generation = 0
   private picker?: number
@@ -50,6 +51,7 @@ export class WildcardHints {
 
   dispose() {
     this.generation++
+    this.context.budget.release(this)
     this.stitched = undefined
     this.pending = false
     this.sites = []
@@ -62,7 +64,7 @@ export class WildcardHints {
     this.picker = undefined
   }
 
-  refresh() {
+  refresh(mappingLimit?: number) {
     const { model, editor, facts, resolver, current, repaint } = this.context
     const ranges = editor.getVisibleRanges()
     const visible = new Set<number>()
@@ -74,10 +76,11 @@ export class WildcardHints {
       if (!ranges[range]) break
       if (line >= ranges[range].startLineNumber) visible.add(node.id)
     }
-    const key = [...visible].join(',')
-    if (key === this.visible) return
+    const key = [mappingLimit, ...visible].join(',')
+    if (key === this.visible) { this.context.budget.touch(this); return }
     this.visible = key
     const generation = ++this.generation
+    this.context.budget.release(this)
     this.sites = []
     this.stitched = undefined
     this.pending = !!visible.size
@@ -86,9 +89,30 @@ export class WildcardHints {
     const valid = () => generation === this.generation && current()
     void resolver.resolveQueryHintStars(model, facts, editor, valid, site => visible.has(site.id)).then(sites => {
       if (!valid()) return
-      this.sites = sites
-      this.stitched = undefined
-    }).catch(() => { /* Never fall back to foreground lookups. */ }).finally(() => {
+      // Never retain the edit closure. It captures the parsed block, model text and replacement.
+      // A click builds a fresh ticket after rechecking the visible site and binding.
+      const retained = sites.map(({ star, columns, qualified, invoke }) => ({ star, columns, qualified, writable: !!invoke }))
+      if (!retained.length) return
+      const graph = mappingLimit === undefined ? facts : stitchWildcardMappings(facts, retained, mappingLimit)
+      // The scheduler already owns the input nodes. Charge the new outputs, their provenance
+      // and the extra routes with the expansion, so none outlive a workbench cache eviction.
+      const original = new Set(facts.items)
+      const additions = graph === facts ? undefined : {
+        items: graph.items.filter(item => !original.has(item)).map(item =>
+          item.kind === 'output' ? { ...item, wildcard: wildcardDetails(item) } : item),
+        edges: graph.edges.slice(facts.edges.length)
+      }
+      if (!this.context.budget.retain(this, { retained, additions }, () => {
+        this.sites = []
+        this.stitched = undefined
+        this.close()
+        repaint()
+      })) return
+      // The new entry may itself have retired the source graph.
+      if (!valid()) { this.context.budget.release(this); return }
+      this.sites = retained
+      this.stitched = graph
+    }).catch(() => { /* No passive retry or fallback to the foreground lookup path. */ }).finally(() => {
       if (valid()) { this.pending = false; repaint() }
     })
   }
@@ -97,12 +121,14 @@ export class WildcardHints {
     const result: QueryHintLabel[] = []
     const { model, current } = this.context
     const hasSelection = selections.some(s => s.start < s.end)
+    const scopes = Array.from(this.statements.values())
+    const active = scopes.find(span => span.start <= caret && caret < span.end) ?? scopes.find(span => caret === span.end)
     for (const site of this.sites) {
       const { star, columns, qualified } = site
       if (!columns.length) continue
       const { start, end } = star.span
       const scope = this.statements.get(star.scope)
-      const statement = !!scope && scope.start <= caret && (caret < scope.end || caret === scope.end && caret === model.getValueLength())
+      const statement = !!scope && scope === active
       const selected = hasSelection && selections.some(s => s.start < s.end && s.start < end && s.end > start)
       const visible = (id: Family) => settings[`textEditor.queryHints.${id}.${qualified ? 'qualified' : 'bare'}`] &&
         showsHint(settings, id, view, { smart: true, current: statement, selected, hasSelection })
@@ -141,7 +167,7 @@ export class WildcardHints {
           this.picker = quickInput.getSnapshot().session
         })
       }
-      if (site.invoke && visible('starAction')) {
+      if (site.writable && visible('starAction')) {
         const detail = settings['textEditor.queryHints.starAction.detail'] === 'detailed'
         add('starAction', detail ? 'Expand * · ' + count : 'Expand *', 'Replace this wildcard using the Expand * Quick Fix', async () => {
           // Authorize at invocation. The displayed count may outlive the Quick Fix ticket.

@@ -19,10 +19,36 @@ internal sealed partial class TsqlQueryHints
     private readonly Dictionary<int, int> inheritedTypes = [];
     private readonly HashSet<int> incompleteOutputs = [];
     private readonly HashSet<int> written = [];
-    private readonly HashSet<string> sourceFreeLocals = new(StringComparer.Ordinal);
+    // References need exact spelling, but a write through another casing may be the same
+    // variable under the server collation. Invalidate it even outside the requested span.
+    private readonly Dictionary<string, string> sourceFreeLocals = new(StringComparer.OrdinalIgnoreCase);
 
     private bool SourceFree(ScalarExpression? value) => value is IntegerLiteral or NumericLiteral or StringLiteral or NullLiteral
-        or RealLiteral or BinaryLiteral or MoneyLiteral || value is VariableReference variable && sourceFreeLocals.Contains(variable.Name);
+        or RealLiteral or BinaryLiteral or MoneyLiteral ||
+        value is VariableReference variable && sourceFreeLocals.GetValueOrDefault(variable.Name) == variable.Name;
+
+    private void InvalidateAssignments(QueryExpression expression)
+    {
+        if (sourceFreeLocals.Count == 0) return;
+        var pending = new Stack<QueryExpression>();
+        pending.Push(expression);
+        while (pending.TryPop(out var query))
+        {
+            token.ThrowIfCancellationRequested();
+            switch (query)
+            {
+                case QuerySpecification select:
+                    foreach (var item in select.SelectElements)
+                        if (item is SelectSetVariable assignment) sourceFreeLocals.Remove(assignment.Variable.Name);
+                    break;
+                case QueryParenthesisExpression wrapper: pending.Push(wrapper.QueryExpression); break;
+                case BinaryQueryExpression set:
+                    pending.Push(set.FirstQueryExpression);
+                    pending.Push(set.SecondQueryExpression);
+                    break;
+            }
+        }
+    }
 
     private static string Key(string value) => value.TrimEnd(' ');
     private static bool Safe(string? value) => QueryHintRequest.SafeLabel(value, 128);

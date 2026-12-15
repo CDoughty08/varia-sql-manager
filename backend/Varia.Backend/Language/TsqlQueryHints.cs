@@ -11,20 +11,19 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private readonly bool types = request.Families.Contains("outputType");
     private readonly bool nullability = request.Families.Contains("nullability");
     private readonly bool ordinals = request.Families.Contains("ordinal");
+    private readonly bool stars = request.WantsStars;
     private readonly bool inserts = request.Families.Contains("insertTarget");
     private readonly bool sets = request.Families.Contains("setMapping");
     private readonly bool trace = request.Families.Contains("trace");
     private readonly bool lineage = request.Families.Contains("lineage");
     private readonly List<QueryHintEdge> edges = [];
-    private readonly bool stars = request.WantsStars;
     private readonly List<(QueryHintItem Item, TsqlQueryHintCatalog.Column? Column)> slots = [];
     private readonly Dictionary<string, QueryHintType?> variables = new(StringComparer.Ordinal);
     private string? database = target;
     private bool? quotedIdentifiers;
 
     private bool oversized;
-    private bool OverBudget => oversized || slots.Count > QueryHintBuilder.MaxItems ||
-        edges.Count > QueryHintBuilder.MaxEdges || starLinks > QueryHintBuilder.MaxEdges;
+    private bool OverBudget => oversized || slots.Count > QueryHintBuilder.MaxItems || edges.Count > QueryHintBuilder.MaxEdges - starLinks;
 
     internal void Bind()
     {
@@ -108,7 +107,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                             }
                             else if (!variables.TryAdd(name, TsqlQueryHintTypes.Explicit(declaration.DataType, cast: false)))
                                 variables[name] = null;
-                            if (variables[name] is not null && (declaration.Value is null || SourceFree(declaration.Value))) sourceFreeLocals.Add(name);
+                            if (variables[name] is not null && (declaration.Value is null || SourceFree(declaration.Value))) sourceFreeLocals[name] = name;
                             else sourceFreeLocals.Remove(name);
                         }
                         break;
@@ -129,6 +128,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         Into(select);
                         break;
                     case SelectStatement { Into: null } select:
+                        InvalidateAssignments(select.QueryExpression);
                         if (InFocus(select)) Select(select);
                         break;
                     case InsertStatement { InsertSpecification.InsertSource: SelectInsertSource or ValuesInsertSource } insert:
@@ -175,10 +175,12 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             }
             var scope = slots.Count;
             slots.Add((new(scope, "scope", Span(select), ReturnsRows: true), null));
-            var standalone = wildcard && !trace && !lineage;
+            // A wildcard-only request needs just the direct local shape. Keep the full declaration
+            // binder for column type inheritance and for trace, even alongside a wildcard.
+            var standalone = wildcard && !types && !nullability && !ordinals && !trace && !lineage;
             if (!standalone && !With(select.WithCtesAndXmlNamespaces, scope)) return;
-            var first = Project(query, scope, 0, standalone && (!Flat(query) || select.WithCtesAndXmlNamespaces is not null));
-            if (wildcard && first >= 0 && !OverBudget) PlanStars(select.WithCtesAndXmlNamespaces, query, scope, first);
+            var first = Project(query, scope, 0, skipSources: standalone, wildcard: wildcard);
+            if (wildcard && first >= 0 && !OverBudget) PlanStars(select.WithCtesAndXmlNamespaces, query, first);
         }
         else if (sets || trace || lineage || stars) MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
         else facts.Incomplete("unsupported");
@@ -191,10 +193,16 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private static bool Flat(QuerySpecification query) => SimpleProjection(query) &&
         (query.FromClause is null || query.FromClause.TableReferences is [NamedTableReference]);
 
-    private int Project(QuerySpecification query, int scope, int depth, bool skipSources = false)
+    private int Project(QuerySpecification query, int scope, int depth, bool skipSources = false, bool wildcard = false)
     {
         List<Input>? inputs = skipSources ? [] : Sources(query, scope, depth);
-        if (inputs is null) { facts.Incomplete("unresolved"); return -1; }
+        if (inputs is null)
+        {
+            facts.Incomplete("unresolved");
+            if (!wildcard) return -1;
+            // An unsupported join can still have independently verifiable wildcard contributors.
+            inputs = [];
+        }
         var source = inputs.Count == 1 ? inputs[0].Table : null;
         var first = slots.Count;
         int? ordinal = 1;
@@ -328,8 +336,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             return item;
         }
         var type = types ? TsqlQueryHintTypes.Indexed(detail) : null;
-        // A missing is_nullable field and a known false share the same legacy representation.
-        bool? nullable = nullability && (detail.Flags & Search.TypedFlags.Nullable) != 0 ? true : null;
+        var nullable = nullability ? detail.SqlNullable : null;
         if (types && type is null || nullability && nullable is null) facts.Incomplete("incompleteMetadata");
         return item with
         {

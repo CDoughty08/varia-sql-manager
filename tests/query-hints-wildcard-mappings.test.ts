@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { expandStarTarget, findStarsInQuery } from '../src/shared/completion/expand-star'
-import type { QueryHintItem } from '../src/shared/query-hints/facts'
+import { queryHintLimits, type QueryHintItem } from '../src/shared/query-hints/facts'
 import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { stitchWildcardMappings } from '../src/renderer/src/editor/query-hint-wildcard-mappings'
 import { columnTrace } from '../src/renderer/src/editor/query-hint-trace'
@@ -153,6 +153,27 @@ describe('wildcard mappings', () => {
       const graph = stitchWildcardMappings(facts, [site], fault === 'over' ? 9 : 100)
       expect(graph.edges.filter(e => e.kind !== 'contributes'), fault).toEqual([])
     }
+  })
+
+  it('counts an off-screen star’s unresolved source and replacement against the rendered edge limit', () => {
+    const { facts, items, site } = fixture()
+    const operands = Array.from({ length: 65 }, (_, i) => ({
+      kind: 'expression' as const, scope: 10, id: i + 13, span: span(92), name: name('x')
+    }))
+    items.push(
+      { id: 10, kind: 'scope', span: span(90, 10) },
+      { id: 11, kind: 'star', scope: 10, span: span(91, 4), source: 12, replacements: [13] },
+      { id: 12, kind: 'source', scope: 10, span: span(97), local: true },
+      ...operands
+    )
+    const edges = operands.flatMap(a => operands.filter(b => b !== a).map(b => link(a.id, b.id)))
+    // Resolving the visible star adds two contributors, two branch links and two assignments.
+    const stitch = (count: number) => {
+      const original = { ...facts, edges: edges.slice(0, count) }
+      return stitchWildcardMappings(original, [site], 100) !== original
+    }
+    expect(stitch(queryHintLimits.edges - 8)).toBe(true)
+    expect(stitch(queryHintLimits.edges - 7)).toBe(false)
   })
 
   it('links the exact replacement expression and never reuses its previous source on a mismatch', () => {

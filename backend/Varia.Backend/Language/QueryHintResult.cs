@@ -46,6 +46,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     private readonly Dictionary<(string, string, string), QueryHintProjection> projections = [];
     private int metadata, starReferences, projectedColumns;
     private bool exhausted;
+    internal bool Exhausted => exhausted;
 
     internal void Incomplete(string reason)
     {
@@ -109,7 +110,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         if (item.Kind != "star" && (item.Source is not null || item.Sources is not null) ||
             item.Sources is { } ids && (item.Source is not null || ids.Length is < 2 or > MaxStarSources || ids.Distinct().Count() != ids.Length) ||
             item.Kind != "source" && (item.Path is not null || item.Local is not null) || item.Local is false ||
-            item.Path is { } path && (item.Local is not null || path.Length != 3 || sequence is null || request.Context.ProviderId != Providers.SqlServer) ||
+            item.Path is { } path && (item.Local is not null || item.DefinitionId is not null || path.Length != 3 ||
+                sequence is null || request.Context.ProviderId != Providers.SqlServer) ||
             item.Kind is not ("output" or "target") && item.Ordinal is not null ||
             item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();
         var bytes = item.Name?.Value is { } name ? LabelBytes(name) : 0;
@@ -148,7 +150,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         if (item.Path is not null) bytes += item.Path.Sum(LabelBytes);
         starReferences += item.Sources?.Length ?? (item.Source is null ? 0 : 1);
         starReferences += item.Replacements?.Length ?? 0;
-        if (starReferences > MaxEdges) { exhausted = true; return false; }
+        if (starReferences > MaxEdges - edges.Count) { exhausted = true; return false; }
         if (!Fits(bytes)) return false;
         if (item.Kind == "star") Incomplete("unknownWidth");
         items.Add(item.Id, item);
@@ -157,7 +159,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
 
     internal bool Add(QueryHintEdge edge)
     {
-        if (exhausted || edges.Count >= MaxEdges) { exhausted = true; return false; }
+        if (exhausted || edges.Count >= MaxEdges - starReferences) { exhausted = true; return false; }
         if (edge.From == edge.To || !items.ContainsKey(edge.From) || !items.ContainsKey(edge.To) ||
             edge.Kind is not ("contributes" or "branch" or "branchByName" or "assigns") ||
             edge.Kind == "branchByName" && request.Context.ProviderId != Providers.BigQuery || !Evidence(edge.Evidence)) throw Invalid();

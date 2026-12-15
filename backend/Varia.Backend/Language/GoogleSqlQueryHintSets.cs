@@ -15,7 +15,7 @@ internal sealed partial class GoogleSqlQueryHints
         {
             if (query is GoogleSqlWithQueryExpression with)
             {
-                if (!Follow && !sets && !inserts && !stars || with.WithClause.RecursiveKeyword is not null)
+                if (!Follow && !sets && !inserts && !stars && !types || with.WithClause.RecursiveKeyword is not null)
                     return Reject("unsupported");
                 // Each WITH has a distinct namespace. Bind a definition before making its name
                 // visible, so a nested definition can still read an enclosing object of that name.
@@ -85,6 +85,8 @@ internal sealed partial class GoogleSqlQueryHints
         if (definition is not null)
         {
             definition.Unknown = !stable;
+            // A set's result type is not necessarily the type of its first arm.
+            if (types && stable && branches.Count == 1 && definition.Kind is "cte" or "derived") definition.Types = [];
             if (request.WantsStars && stable && branches.Count == 1) definition.StarColumns = Shape(query);
         }
         // Let the renderer stitch only full shapes in the original first-arm order.
@@ -186,8 +188,7 @@ internal sealed partial class GoogleSqlQueryHints
         foreach (var column in query.Items)
         {
             token.ThrowIfCancellationRequested();
-            if (column is not GoogleSqlExpressionSelectItem item ||
-                (item.Alias is { } alias ? Identifier(alias.Alias) : OperandName(item.Expression)) is not { } name ||
+            if (column is not GoogleSqlExpressionSelectItem item || OutputName(item) is not { } name ||
                 !names.TryAdd(Key(name), names.Count)) return null;
         }
         return names;

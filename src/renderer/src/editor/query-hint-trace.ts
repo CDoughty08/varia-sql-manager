@@ -99,6 +99,7 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
   const spans = new Set<string>()
   type Walk = 'inputs' | 'outputs'
   const visited = { inputs: new Set<number>(), outputs: new Set<number>() }
+  const routed = new Set<number>()
   const queue: { vertex: Vertex; direction: Walk; depth: number }[] = []
   let truncated = false
   function visit(id: number, walk: Walk, depth: number, edge?: QueryHintEdge) {
@@ -124,7 +125,19 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
         visit(edge.from, walk, depth + 1, edge)
       }
     } else {
-      for (const edge of vertex.outputs) visit(edge.to, walk, depth + 1, edge)
+      // The first arm can supply several consumers as well as a destination. When it is hidden,
+      // follow all its outgoing edges once without highlighting it or consuming another hop.
+      const routes = siblings ? vertex.outputs : [...vertex.outputs]
+      for (const edge of routes) {
+        if (!siblings && (edge.kind === 'branch' || edge.kind === 'branchByName')) {
+          if (routed.has(edge.to)) continue
+          routed.add(edge.to)
+          const onward = entries.get(edge.to)
+          if (onward) routes.push(...onward.outputs)
+          continue
+        }
+        visit(edge.to, walk, depth + 1, edge)
+      }
       if (siblings && direction === 'both' && depth > 0) {
         for (const edge of vertex.inputs) {
           if (edge.kind !== 'contributes') visit(edge.from, 'inputs', depth + 1, edge)

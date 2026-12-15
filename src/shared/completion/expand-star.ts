@@ -128,6 +128,7 @@ type ParsedSelectItem =
     readonly qualifier?: readonly string[]
     readonly qualifierRaw?: string
     readonly exceptColumns: readonly string[]
+    readonly invalidModifiers?: boolean
     readonly replaceItems: readonly StarReplaceItem[]
   }
   | {
@@ -149,6 +150,8 @@ export interface StarTarget {
   readonly label: string
   /** Column names excluded via BigQuery `* EXCEPT (...)`. */
   readonly exceptColumns: readonly string[]
+  /** Keep a malformed site addressable so caret matching cannot fall through to a different wildcard. */
+  readonly invalidModifiers?: boolean
   /** Substitutions specified via BigQuery `* REPLACE (expr AS col, ...)`. */
   readonly replaceItems: readonly StarReplaceItem[]
   /** Table/CTE/derived sources in this `SELECT`'s `FROM` clause. */
@@ -858,67 +861,57 @@ function parseBigQueryStarModifiers(
   match: Int32Array,
   from: number,
   itemEnd: number
-): { readonly exceptColumns: string[]; readonly replaceItems: StarReplaceItem[]; readonly next: number; readonly endOffset: number } {
+): { readonly exceptColumns: string[]; readonly replaceItems: StarReplaceItem[]; readonly invalidModifiers?: boolean; readonly next: number; readonly endOffset: number } {
   const exceptColumns: string[] = []
   const replaceItems: StarReplaceItem[] = []
+  const used = new Set<string>()
   let i = from
-  let endOffset = tokens[from - 1]?.end ?? 0
+  let endOffset = tokens[from - 1].end
+  const invalid = () => ({ exceptColumns: [], replaceItems: [], invalidModifiers: true,
+    next: itemEnd, endOffset: tokens[itemEnd - 1].end })
 
   while (i < itemEnd) {
-    if (isWord(tokens[i], 'EXCEPT') && i + 1 < itemEnd && isPunct(tokens[i + 1], '(')) {
-      const open = i + 1
-      const close = match[open]
-      if (close < 0 || close >= itemEnd) break
-      for (let k = open + 1; k < close; k++) {
-        if (isIdent(tokens[k])) {
-          exceptColumns.push(tokens[k].parts[tokens[k].parts.length - 1] ?? tokens[k].text)
-        }
-      }
-      endOffset = tokens[close].end
-      i = close + 1
-      continue
-    }
-    if (isWord(tokens[i], 'REPLACE') && i + 1 < itemEnd && isPunct(tokens[i + 1], '(')) {
-      const open = i + 1
-      const close = match[open]
-      if (close < 0 || close >= itemEnd) break
-      // Split items inside `REPLACE (...)` at top-level commas.
-      let partStart = open + 1
-      const processReplacePart = (startIdx: number, endIdx: number) => {
-        if (startIdx >= endIdx) return
-        // Find top-level `AS <alias>` at the end of this replace item.
-        let asIdx = -1
-        for (let p = startIdx; p < endIdx; p++) {
-          if (isPunct(tokens[p], '(')) { p = match[p] >= 0 ? match[p] : endIdx; continue }
-          if (isWord(tokens[p], 'AS') && p + 1 === endIdx - 1 && isIdent(tokens[p + 1])) {
-            asIdx = p
-          }
-        }
-        if (asIdx > startIdx) {
-          // Slice up to the last non-comment token before `AS` so trailing `--` / `#` comments never comment out `AS alias`.
-          const exprText = sql.slice(tokens[startIdx].start, tokens[asIdx - 1].end).trim()
-          const aliasTok = tokens[asIdx + 1]
-          const alias = aliasTok.parts[aliasTok.parts.length - 1] ?? aliasTok.text
-          if (exprText && alias) replaceItems.push({
-            expression: exprText, alias, expressionSpan: { start: tokens[startIdx].start, end: tokens[asIdx - 1].end }
-          })
-        }
-      }
-      for (let k = open + 1; k < close; k++) {
-        if (isPunct(tokens[k], '(')) { k = match[k] >= 0 ? match[k] : close; continue }
-        if (isPunct(tokens[k], ',')) {
-          processReplacePart(partStart, k)
-          partStart = k + 1
-        }
-      }
-      processReplacePart(partStart, close)
-      endOffset = tokens[close].end
-      i = close + 1
-      continue
-    }
-    break
-  }
+    const replace = isWord(tokens[i], 'REPLACE')
+    const open = i + 1, close = match[open]
+    if (replaceItems.length || !replace && (!isWord(tokens[i], 'EXCEPT') || exceptColumns.length) ||
+      open >= itemEnd || !isPunct(tokens[open], '(') || close <= open + 1 || close >= itemEnd) return invalid()
 
+    // A comma separates items only outside calls, arrays and type arguments. Reject the whole
+    // modifier on any unaccounted-for part, so a partial parse can never delete an expression.
+    const closing: string[] = []
+    let start = open + 1
+    for (let k = start; k <= close; k++) {
+      const t = tokens[k]
+      if (k !== close) {
+        if (isPunct(t, '(')) closing.push(')')
+        else if (isPunct(t, '[')) closing.push(']')
+        else if (isPunct(t, '<') && isWord(tokens[k - 1], 'ARRAY', 'STRUCT', 'RANGE') &&
+          !isPunct(tokens[k - 2], '.')) closing.push('>')
+        else if (isPunct(t, ')', ']') || isPunct(t, '>') && closing.at(-1) === '>') {
+          if (closing.pop() !== t.text) return invalid()
+        }
+        if (closing.length > MAX_PARSE_DEPTH || isPunct(t, ';')) return invalid()
+        if (closing.length) continue
+        if (isWord(t, 'AS') && (!replace || !isIdent(tokens[k + 1]) ||
+          !(k + 2 === close || isPunct(tokens[k + 2], ',')))) return invalid()
+        if (!isPunct(t, ',')) continue
+      }
+      if (closing.length || (replace ? k < start + 3 || !isWord(tokens[k - 2], 'AS') : k !== start + 1)) return invalid()
+      const target = tokens[k - 1]
+      if (!isIdent(target) || target.parts.length !== 1 || target.text.includes('\\')) return invalid()
+      const name = target.parts[0], key = name.toLowerCase()
+      if (!name || used.has(key)) return invalid()
+      used.add(key)
+      if (replace) {
+        // Exclude comments before AS so a trailing line comment cannot swallow the new alias.
+        const expressionSpan = { start: tokens[start].start, end: tokens[k - 3].end }
+        replaceItems.push({ expression: sql.slice(expressionSpan.start, expressionSpan.end), alias: name, expressionSpan })
+      } else exceptColumns.push(name)
+      start = k + 1
+    }
+    endOffset = tokens[close].end
+    i = close + 1
+  }
   return { exceptColumns, replaceItems, next: i, endOffset }
 }
 
@@ -958,6 +951,7 @@ function parseSelectItem(
         return {
           kind: 'star',
           span: { start: tokens[start].start, end: mods.endOffset },
+          ...mods.invalidModifiers ? { invalidModifiers: true } : {},
           exceptColumns: mods.exceptColumns,
           replaceItems: mods.replaceItems
         }
@@ -982,6 +976,7 @@ function parseSelectItem(
         return {
           kind: 'star',
           span: { start: qualified.startOffset, end: mods.endOffset },
+          ...mods.invalidModifiers ? { invalidModifiers: true } : {},
           qualifier: qualified.parts,
           qualifierRaw: sql.slice(qualified.startOffset, qualified.endOffset),
           exceptColumns: mods.exceptColumns,
@@ -999,6 +994,10 @@ function parseSelectItem(
       }
     }
   }
+
+  // A quoted output alias is one name. Never reinterpret a path suffix or an escape as that name.
+  const last = tokens[end - 1]
+  if (dialect === 'bigquery' && last.kind === 'quoted' && (last.parts.length !== 1 || last.text.includes('\\'))) return { kind: 'column' }
 
   // Otherwise infer column name for CTE / derived table shape resolution.
   // T-SQL `alias = expr`
@@ -1674,6 +1673,7 @@ function parseQueryRange(
         label,
         exceptColumns: item.exceptColumns,
         replaceItems: item.replaceItems,
+        ...item.invalidModifiers ? { invalidModifiers: true } : {},
         sources,
         block,
         ...inExistsSubquery ? { inExists: true } : {}
@@ -1683,7 +1683,7 @@ function parseQueryRange(
     if (blockEnd < end && isPipeOp(tokens, blockEnd, end, dialect)) {
       const passthroughStar = selectItems.length === 1
         && selectItems[0].kind === 'star'
-        && !selectItems[0].qualifier
+        && !selectItems[0].qualifier && !selectItems[0].invalidModifiers
         && selectItems[0].exceptColumns.length === 0
         && selectItems[0].replaceItems.length === 0
       pipeSources = passthroughStar ? [...sources] : [{ kind: 'derived', selectBlock: block }]
@@ -2001,7 +2001,7 @@ function extractColumnsFromAnswer(
   return { columns: cols, hasColumnSet: false }
 }
 
-type UnresolvedReason = 'loading' | 'absent' | 'noColumns' | 'unindexed' | 'truncated' | 'ambiguous' | 'columnSet' | 'budgetExceeded'
+type UnresolvedReason = 'loading' | 'absent' | 'noColumns' | 'unindexed' | 'truncated' | 'ambiguous' | 'columnSet' | 'visibility' | 'budgetExceeded'
 
 interface ExpansionBudget {
   readonly maxColumns: number
@@ -2093,6 +2093,7 @@ function resolveBlockColumns(
   if (
     block.selectItems.length === 1
     && block.selectItems[0].kind === 'star'
+    && !block.selectItems[0].invalidModifiers && block.selectItems[0].replaceItems.length === 0
     && block.selectItems[0].exceptColumns.length === 0
     && !(!block.selectItems[0].qualifier && block.usingJoins?.length)
   ) {
@@ -2149,7 +2150,8 @@ function resolveBlockColumns(
       ? block.sources.filter(src => matchesQualifier(src, item.qualifier!))
       : block.sources
     if (!matching.length) return { unresolvedReason: 'absent' }
-    if (item.qualifier && matching.length !== 1 || collidingAliases(block.sources)) return { unresolvedReason: 'ambiguous' }
+    if (item.invalidModifiers || item.qualifier && matching.length !== 1 || collidingAliases(block.sources)) return { unresolvedReason: 'ambiguous' }
+    const first = out.length
     const exceptSet = new Set(item.exceptColumns.map(name => name.toLowerCase()))
     const useUsingPlan = !item.qualifier && !!block.usingJoins?.length
     const resolvedList: (readonly string[])[] = []
@@ -2210,6 +2212,7 @@ function resolveBlockColumns(
         }
       }
     }
+    if (item.replaceItems.length && !uniqueReplacements(item.replaceItems, out.slice(first))) return { unresolvedReason: 'ambiguous' }
   }
   return out.length ? { columns: out, subtreeHeight: maxChildHeight } : { unresolvedReason: 'noColumns' }
 }
@@ -2355,6 +2358,14 @@ function resolveSourceColumns(
 
   const isAnswerTruncated = answer.truncated === true
     && (dialect === 'bigquery' || answer.items.length === 0 || answer.items[answer.items.length - 1]?.kind === 'column')
+
+  if (dialect === 'sqlserver' && answer.object?.detailed && answer.object.starVisibilityKnown !== true
+    && !answer.object.columnsCut && !isAnswerTruncated) {
+    return {
+      unresolvedReason: 'visibility',
+      detailMessage: `Cannot verify hidden or column-set status for '${sourceDisplayName(source)}'. Expand manually to preserve SELECT * results.`
+    }
+  }
 
   if (answer.state === 'loading' || answer.state === 'building') {
     if (!answer.object || answer.object.detailed === false) return { unresolvedReason: 'loading' }
@@ -2535,10 +2546,26 @@ export function isDirectStarSource(target: StarTarget, source: StarFromSource): 
     block.selectItems.every((item, i) => item.kind === 'column' && !!(names?.[i] ?? item.name))
 }
 
+function uniqueReplacements(items: readonly StarReplaceItem[], columns: readonly string[]): boolean {
+  const remaining = new Set(items.map(item => item.alias.toLowerCase()))
+  const matched = new Set<string>()
+  for (const column of columns) {
+    const key = column.toLowerCase()
+    if (matched.has(key)) return false
+    if (remaining.delete(key)) matched.add(key)
+  }
+  return matched.size === items.length
+}
+
 /** Expands a wildcard using the supplied index lookup and script-local CTE / derived-table shapes. */
 export async function expandStarTarget(target: StarTarget, options: ExpandStarOptions): Promise<ExpandStarResult> {
   const maxColumns = Math.max(1, options.maxColumns ?? DEFAULT_EXPAND_STAR_CAP)
   const separator = options.separator ?? ', '
+  const unsupportedModifiers = (): ExpandStarResult => ({
+    status: 'unresolvedSource', target, columnCount: 0, maxColumns, canRefresh: false,
+    message: 'Cannot match the wildcard modifiers to the selected columns. Expand manually.'
+  })
+  if (target.invalidModifiers) return unsupportedModifiers()
 
   if (!target.sources.length) {
     return { status: 'noSources', target, columnCount: 0, maxColumns, message: 'No FROM table or CTE found to expand *.' }
@@ -2700,6 +2727,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   }
 
   const exceptSet = new Set(target.exceptColumns.map(name => name.toLowerCase()))
+  const unmatchedExclusions = new Set(exceptSet)
   const replaceMap = new Map(target.replaceItems.map(item => [item.alias.toLowerCase(), item]))
 
   const maxColumnsBudget = Math.max(maxColumns * 10, MAX_EXPAND_STAR_BUDGET_COLUMNS)
@@ -2830,7 +2858,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   let estimatedReplacementLength = 0
   const emitColumn = (colName: string, prefix: string | undefined, inputs: ExpandedColumnInput[]): 'ok' | 'columns' | 'chars' => {
     const lower = colName.toLowerCase()
-    if (exceptSet.has(lower)) return 'ok'
+    if (exceptSet.has(lower)) { unmatchedExclusions.delete(lower); return 'ok' }
     const replacementItem = replaceMap.get(lower)
     const entry: ExpandedColumnEntry = replacementItem
       ? {
@@ -2890,6 +2918,8 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     }
   }
 
+  if (unmatchedExclusions.size || target.replaceItems.length &&
+    !uniqueReplacements(target.replaceItems, entries.map(entry => entry.name))) return unsupportedModifiers()
   if (!entries.length) {
     return {
       status: 'noColumns',

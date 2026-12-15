@@ -54,7 +54,8 @@ const item = z.discriminatedUnion('kind', [
     declarationKind: z.enum(['cte', 'derived', 'temp', 'tableVariable']).optional(),
     declaration: hintLabelSchema.optional(), identifier: hintSpanSchema.optional()
   }),
-  z.strictObject({ ...named, kind: z.literal('source'), path: objectPath.optional(), local: z.literal(true).optional(), definitionId: id.optional(), usage: z.enum(['read', 'write']).optional() }),
+  z.strictObject({ ...named, kind: z.literal('source'), path: objectPath.optional(), local: z.literal(true).optional(),
+    definitionId: id.optional(), usage: z.enum(['read', 'write']).optional() }),
   z.strictObject({ ...operand, kind: z.literal('expression') }),
   z.strictObject({ ...typed, kind: z.literal('target'), ordinal }),
   z.strictObject({
@@ -277,13 +278,14 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
     items.set(node.id, node)
   }
   if (unknownWidth && !value.reasons.includes('unknownWidth')) return false
-  let sourceRefs = 0
+  let sourceRefs = value.edges.length
   for (const node of items.values()) {
     if ((node.kind === 'expression' || node.kind === 'output') && node.relation !== undefined) {
       const relation = items.get(node.relation)
       if (relation?.kind !== 'source' || relation.scope !== node.scope) return false
     }
     if (node.kind === 'source' && node.definitionId !== undefined) {
+      if (node.path) return false
       const definition = items.get(node.definitionId)
       if (definition?.kind !== 'scope' || !definition.declarationKind) return false
       if (scopes.get(definition.id)?.root !== scopes.get(node.scope)?.root &&

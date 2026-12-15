@@ -31,7 +31,7 @@ function graph(columns = names): QueryHintsResult {
 
 const answer = (path: string[], names: string[], big = false): LanguageLookupAnswer => ({
   path, state: 'ready', truncated: false,
-  object: { detailed: true, name: path[2], kind: big ? 'bqTable' : 'table', bytes: 200_000_000 },
+  object: { detailed: true, ...!big && { starVisibilityKnown: true as const }, name: path[2], kind: big ? 'bqTable' : 'table', bytes: 200_000_000 },
   items: names.map(name => ({ kind: big ? 'bqColumn' : 'column', name }))
 })
 
@@ -158,8 +158,8 @@ describe('passive stars and Quick Fix parity', () => {
     fx.fixes.dispose()
   })
 
-  it('allows only proven local GoogleSQL sources, preserving EXCEPT, REPLACE and USING', async () => {
-    const text = 'WITH L AS (SELECT 1 AS id, 2 AS a), R AS (SELECT 1 AS id, 3 AS b) SELECT * EXCEPT (b) REPLACE (true AS a) FROM L JOIN R USING (id)'
+  it.each(['true', '[1, 2]', 'STRUCT<a INT64, b STRING>(1, "b")'])('preserves local GoogleSQL EXCEPT, REPLACE and USING with %s', async expression => {
+    const text = `WITH L AS (SELECT 1 AS id, 2 AS a), R AS (SELECT 1 AS id, 3 AS b) SELECT * EXCEPT (b) REPLACE (${expression} -- keep AS outside this comment\r\n AS a) FROM L JOIN R USING (id)`
     const fx = setup([], text, true)
     const source = (name: string, id: number) => {
       const start = text.lastIndexOf(' ' + name + ' ') + 1
@@ -171,12 +171,14 @@ describe('passive stars and Quick Fix parity', () => {
         { kind: 'star', id: 1, scope: 0, sources: [2, 3], span: { start: text.indexOf('*'), end: text.indexOf(' FROM') } },
         source('L', 2), source('R', 3)]
     })
-    expect(entry.columns.map(c => c.sql)).toEqual(['id', 'true AS a'])
-    expect(entry.columns[1]).toMatchObject({ replaced: true })
+    expect(entry.columns.map(c => c.sql)).toEqual(['id', `${expression} AS a`])
+    const start = text.indexOf(expression, text.indexOf('REPLACE'))
+    expect(entry.columns[1]).toMatchObject({ replaced: true, replacementSpan: { start, end: start + expression.length } })
+    expect(entry.columns[1].inputs).toBeUndefined()
     expect(entry.columns[1].type).toBeUndefined()
     expect(fx.lookup).not.toHaveBeenCalled()
     await entry.invoke!()
-    expect(fx.state.text).toContain('SELECT id, true AS a FROM L')
+    expect(fx.state.text).toContain(`SELECT id, ${expression} AS a FROM L`)
     fx.fixes.dispose()
   })
 

@@ -52,9 +52,8 @@ internal sealed partial class GoogleSqlQueryHints
         foreach (var item in query.Items)
         {
             token.ThrowIfCancellationRequested();
-            if (item is not GoogleSqlExpressionSelectItem output ||
-                output.Expression is GoogleSqlStarExpression or GoogleSqlMemberAccessExpression { Member.Kind: GoogleSqlTokenKind.Star } ||
-                (output.Alias is { } alias ? Identifier(alias.Alias) : OperandName(output.Expression)) is not { } name || !names.Add(name)) return null;
+            if (item is not GoogleSqlExpressionSelectItem output || Star(output.Expression) ||
+                OutputName(output) is not { } name || !names.Add(name)) return null;
         }
         return names;
     }

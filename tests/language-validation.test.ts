@@ -66,6 +66,13 @@ describe('language-service IPC boundary', () => {
     expect(() => validateRequest('language.lookup', { ...lookupValid, requestId: 'not-a-uuid' })).toThrow('Invalid request')
     expect(() => validateRequest('language.lookup', { ...lookupValid, wait: 'yes' })).toThrow('Invalid request')
     expect(languageLookupResultSchema.safeParse({ index: 'ready', answers: [{ state: 'loading', path: ['p', 'd', 't'], items: [], truncated: false }] }).success).toBe(true)
+    const summary = (starVisibilityKnown: unknown) => languageLookupResultSchema.safeParse({ index: 'ready', answers: [{
+      state: 'ready', path: ['Sales', 'dbo', 'Orders'], items: [], truncated: false,
+      object: { name: 'Orders', kind: 'table', detailed: true, starVisibilityKnown }
+    }] }).success
+    expect(summary(true)).toBe(true)
+    expect(summary(undefined)).toBe(true)
+    expect(summary('true')).toBe(false)
 
     const completeValid = { ...request(), requestId: reqId }
     expect(validateRequest('language.complete', completeValid)).toEqual(completeValid)
