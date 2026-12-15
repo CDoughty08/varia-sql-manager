@@ -72,6 +72,28 @@ async function fixture(hintBudget = new HintCacheBudget()) {
 }
 
 describe('QueryHintsService', () => {
+  it('preserves the incoming observation when a shared-cache eviction synchronously reads other entries', () => {
+    const graph = {}, description = {}, estimate = {}, run = {}
+    const evicted: string[] = []
+    const sample = { x: 'a'.repeat(32) }
+    const size = JSON.stringify(sample).length
+    const budget = new HintCacheBudget(3 * size)
+    budget.retain(graph, sample, () => {
+      evicted.push('graph')
+      // A renderer repaints on graph eviction while more space is still needed.
+      budget.touch(description)
+      budget.touch(estimate)
+    })
+    budget.retain(description, sample, () => evicted.push('description'))
+    budget.retain(estimate, sample, () => evicted.push('estimate'))
+    expect(budget.retain(run, { ...sample, schema: sample }, () => evicted.push('run'))).toBe(true)
+    expect(evicted).toEqual(['graph', 'description', 'estimate'])
+    budget.shrink(run, sample)
+    expect(budget.retain(graph, sample, () => evicted.push('graph'))).toBe(true)
+    expect(budget.retain(estimate, sample, () => evicted.push('estimate'))).toBe(true)
+    expect(evicted).not.toContain('run')
+  })
+
   it('charges local analysis and supplemental estimates to the same LRU, releasing a model on hide', async () => {
     const budget = new HintCacheBudget(800), supplement = {}, evicted = vi.fn()
     const f = await fixture(budget)

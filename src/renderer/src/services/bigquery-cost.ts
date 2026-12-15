@@ -361,14 +361,36 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     }
   }
 
-  private currentTicket(entry: Entry, ticket?: EstimateTicket): ticket is EstimateTicket {
+  private currentTicket(entry: Entry, ticket?: EstimateTicket): boolean {
     if (!ticket || entry.ticket !== ticket || this.entries.get(entry.id) !== entry) return false
     const live = this.hintContext(entry, ticket.kind)
-    return live?.key === ticket.key && live.fresh === ticket.fresh && live.session === ticket.session && live.request === ticket.request
+    return live?.key === ticket.key && live.fresh === ticket.fresh && live.session === ticket.session &&
+      (live.request === ticket.request || ticket.request === 'estimate')
+  }
+
+  /** Tab overrides and temporary reveals do not notify the settings store. */
+  reconcileHintOptions(tabId: string): void {
+    const entry = this.entries.get(tabId)
+    if (entry) this.checkHints(entry)
   }
 
   private checkHints(entry: Entry): void {
-    if (entry.ticket && !this.currentTicket(entry, entry.ticket)) this.invalidateHintEvidence(entry.id)
+    const ticket = entry.ticket
+    if (!ticket || this.currentTicket(entry, ticket)) return
+    // A completed estimate stays useful when the user stops consuming its optional
+    // schema. Permanently discard that projection, even on a later re-enable.
+    if (entry.evidence && ticket.request === 'schema') {
+      entry.ticket = { ...ticket, request: 'estimate' }
+      if (this.currentTicket(entry, entry.ticket)) {
+        const { schema: _schema, ...estimate } = entry.evidence
+        if (this.hintBudget.retain(entry, estimate, () => this.invalidateHintEvidence(entry.id))) {
+          entry.evidence = estimate
+          this.hintChanges.emit(entry.id)
+          return
+        }
+      }
+    }
+    this.invalidateHintEvidence(entry.id)
   }
 
   private captureHints(entry: Entry, kind: EstimateTicket['kind'], sql: string, line: number, column: number, lineMap?: readonly LineMapSegment[]): EstimateTicket | undefined {
@@ -382,7 +404,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   }
 
   private publishHints(entry: Entry, ticket: EstimateTicket | undefined, result: BigQueryDryRunResult): void {
-    if (!this.currentTicket(entry, ticket)) return
+    if (!ticket || !this.currentTicket(entry, ticket)) return
     const evidence = estimateEvidence(ticket, result)
     if (!evidence || !this.hintBudget.retain(entry, evidence, () => this.invalidateHintEvidence(entry.id))) return
     entry.evidence = evidence

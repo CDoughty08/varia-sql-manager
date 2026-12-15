@@ -193,9 +193,10 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'scanBytes', 'scanCost', 'estimateDetails', 'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'describeSchema', 'scanBytes', 'scanCost', 'estimateDetails', 'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
+  'textEditor.queryHints.describeSchema.scope',
   'textEditor.queryHints.lastRun.includeBatch', 'textEditor.queryHints.duration.includeBatch',
   'textEditor.queryHints.rowCount.includeBatch', 'textEditor.queryHints.viewResults.includeBatch',
   'textEditor.queryHints.viewJob.children',

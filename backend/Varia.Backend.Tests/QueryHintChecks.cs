@@ -93,13 +93,14 @@ internal static class QueryHintChecks
                 type == (provider == Providers.SqlServer ? "int" : "INT64") &&
                 await Invoke(new { local.DocumentId }, "language.close") is LanguageCloseResult { Closed: true },
                 "disconnected hints need no index and release the shared document");
-            async Task<IReadOnlyList<QueryRunAnchor>?> Anchors(string text)
+            async Task<QueryHintResult> Actions(string text, string[] families, QueryHintSpan? focus = null)
             {
-                var input = Request(provider, id) with { Text = text, Families = ["run"], Focus = new(0, 1) };
+                var input = Request(provider, id) with { Text = text, Families = families, Focus = focus };
                 var answer = (QueryHintResult)await Invoke(input);
                 await Invoke(new { input.DocumentId }, "language.close");
-                return answer.Executions;
+                return answer;
             }
+            async Task<IReadOnlyList<QueryRunAnchor>?> Anchors(string text) => (await Actions(text, ["run"], new(0, 1))).Executions;
             check(await Anchors("DELETE FROM t WHERE id = 1; SELECT 2") is
                     [{ Kind: "delete", VerifiedRead: false }, { Kind: "select", VerifiedRead: true, Span.Start: 28 }] &&
                 await Anchors("SELECT a FROM v") is [{ Kind: "select", VerifiedRead: false }] &&
@@ -114,6 +115,15 @@ internal static class QueryHintChecks
                     await Anchors("SELECT 1 AS a INTO t") is null &&
                     await Anchors("WITH x AS (SELECT 1 AS a) DELETE FROM t") is [{ Kind: "delete", VerifiedRead: false }],
                     "never promote batch, SET, conditional or SELECT INTO execution and name the WITH consumer");
+                string[] both = ["run", "describeSchema"];
+                check(await Actions("SELECT a FROM dbo.T", both) is
+                    { IsIncomplete: false, Items: [{ DescribeCandidate: true }, { Ordinal: 1 }], Executions: [{ VerifiedRead: false }] } &&
+                    await Actions("DECLARE @n int=1; SELECT @n", both) is
+                    { Items: [{ DescribeCandidate: true }, { Ordinal: 1 }], Executions: null } &&
+                    await Actions("DELETE FROM t; SELECT 1", both) is
+                    { Items.Count: 0, Executions: [{ Kind: "delete", VerifiedRead: false }, { Kind: "select", VerifiedRead: true }] } &&
+                    await Actions("SELECT 1", both, new(0, 1)) is { Items.Count: 0, Executions: [{ VerifiedRead: true }] },
+                    "Describe and Run are independent and eligibility for description never proves a read");
             }
             else
             {

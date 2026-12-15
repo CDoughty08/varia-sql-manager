@@ -44,7 +44,7 @@ export const guideCatalog = {
   'query-hints': {
     title: 'Read query hints and revisit results',
     summary: 'Inspect SQL Server and BigQuery types and sort positions, check row counts and reopen results.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'last run', 'duration', 'view results', 'view job', 'result metadata'],
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'describe output schema', 'dry run', 'scan cost', 'scan size'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
@@ -58,6 +58,7 @@ export const guideCatalog = {
       { id: 'query.execute', context: 'queryEditor' },
       { id: 'editor.setQueryHintMode', context: 'queryEditor' },
       { id: 'editor.toggleQueryHints', context: 'queryEditor' },
+      { id: 'editor.describeOutputSchema', context: 'queryEditor' },
       { id: 'editor.inspectQueryHints', context: 'queryEditor' }
     ],
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
@@ -65,10 +66,12 @@ export const guideCatalog = {
       'textEditor.queryHints.run.mode', 'textEditor.queryHints.run.readsOnly',
       'textEditor.queryHints.lastRun.mode', 'textEditor.queryHints.duration.mode', 'textEditor.queryHints.rowCount.mode',
       'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode',
+      'textEditor.queryHints.describeSchema.mode', 'textEditor.queryHints.describeSchema.inline', 'textEditor.queryHints.describedSchema',
       'textEditor.queryHints.scanBytes.mode', 'textEditor.queryHints.scanCost.mode', 'textEditor.queryHints.estimateDetails.mode',
       'textEditor.queryHints.estimatedSchema'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
+      'src/renderer/src/languages/DescribeOutputService.ts', 'src/renderer/src/editor/query-hint-estimates.ts',
       'src/renderer/src/editor/query-hint-runs.ts', 'src/renderer/src/services/query-run-evidence.ts', 'backend/Varia.Backend/QueryRunEvidence.cs',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
   },

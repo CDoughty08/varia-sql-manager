@@ -1,7 +1,14 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Emitter, EventBus } from '../src/renderer/src/core/events'
+import type { VariaApi } from '../src/shared/contracts'
+import { DescribeOutputService } from '../src/renderer/src/languages/DescribeOutputService'
 import { QueryHintController } from '../src/renderer/src/editor/QueryHintController'
+import { queryHintActions } from '../src/renderer/src/editor/query-hint-actions'
+import type { CommandArgs } from '../src/renderer/src/core/types'
+import type { QueryRunEvidence } from '../src/renderer/src/services/query-run-evidence'
+import type { BigQueryEstimateEvidence } from '../src/renderer/src/services/bigquery-estimate-evidence'
+import { HintCacheBudget } from '../src/renderer/src/languages/HintCacheBudget'
 import { queryHintViews } from '../src/renderer/src/editor/query-hint-target'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../src/renderer/src/languages/EditorPeekService'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
@@ -13,7 +20,7 @@ import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
 let monaco: LoadedMonaco['monaco']
 beforeAll(async () => { monaco = (await loadMonaco()).monaco }, 120_000)
 
-const text = 'SELECT a FROM t'
+const text = 'SELECT a FROM dbo.t'
 const graph = queryHintGraphSchema(text).parse({
   provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [],
   items: [
@@ -22,7 +29,7 @@ const graph = queryHintGraphSchema(text).parse({
       type: { value: { base: 'tinyint' }, evidence: 'index' } }
   ]
 })
-const tab = 'query'
+const tab: string = crypto.randomUUID()
 const tick = (ms = 150) => vi.advanceTimersByTimeAsync(ms)
 const onDemand = { 'textEditor.queryHints.defaultMode': 'onDemand' } as const
 
@@ -37,7 +44,7 @@ function signal() {
   }
 }
 
-function fixture(prefs: Partial<SettingsValues> = {}, revision = 1) {
+function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, connected = false, limit?: number) {
   const root = document.createElement('div')
   document.body.append(root)
   const model = monaco.editor.createModel(text, 'sql')
@@ -54,16 +61,18 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1) {
   vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => window.clearTimeout(id))
 
   const quickInput = new QuickInputService({ capture: () => null, restore: vi.fn() })
-  const doc = { id: tab, provider: 'sqlserver', multiMode: undefined as string | undefined, kind: undefined as string | undefined }
+  const connectionId = connected ? crypto.randomUUID() : undefined
+  const doc = { id: tab, connectionId, provider: 'sqlserver', multiMode: undefined as string | undefined, kind: undefined as string | undefined }
   const group = { id: 'group', active: tab, hidden: false }
   const workspace = { ...signal(), hidden: false, sqlHidden: { hidden: (): boolean => workspace.hidden } }
   const documents = {
     ...signal(), getSnapshot: () => ({ activeId: group.active }),
-    get: (id: string) => id === tab ? doc : undefined, activeEditors: () => [editor, other]
+    get: (id: string) => id === tab ? doc : undefined, getModel: () => model, activeEditors: () => [editor, other]
   }
   const queries = {
     ...signal(), running: undefined as string | undefined, version: 0, sessionLocation: () => undefined,
-    getSnapshot: () => ({ [tab]: { running: { kind: queries.running } } }), executionVersion: (): number => queries.version
+    canExecute: () => !!connectionId, execute: vi.fn(),
+    getSnapshot: () => ({ [tab]: { running: queries.running && { kind: queries.running } } }), executionVersion: (): number => queries.version
   }
   const events = new EventBus()
   let values: SettingsValues = { ...defaultSettings, 'textEditor.queryHints.typingPause': 100, ...prefs }
@@ -73,20 +82,85 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1) {
     set(changes: Partial<SettingsValues>) { revision++; values = { ...values, ...changes }; settings.notify() }
   }
   const queryHints = vi.fn(async (source: typeof model, _ids: readonly QueryHintId[], _signal: AbortSignal) =>
-    ({ ...graph, version: source.getVersionId() }))
+    ({
+      ..._ids.includes('run') && { attachSequence: 1, executions: [{ kind: 'select' as const, verifiedRead: false, span: { start: 0, end: text.length } }] },
+      ...graph, provider: doc.provider === 'bigquery' ? 'bigquery' as const : 'sqlserver' as const, version: source.getVersionId(),
+      items: graph.items.map(item => {
+        if (item.kind === 'scope' && _ids.includes('describeSchema')) return { ...item, describeCandidate: true as const }
+        if (item.kind === 'output' && doc.provider === 'bigquery') return { ...item, type: { value: { base: 'NUMERIC' }, evidence: 'index' as const } }
+        return item
+      })
+    }))
   const sqlLanguage = {
     ...signal(), queryHints, isForegroundBusy: () => false, onForegroundChange: () => () => {},
-    hintBinding: () => ({ documentId: tab, context: { providerId: doc.provider }, key: doc.provider, epoch: 1 })
+    hintBinding: () => ({ documentId: tab, context: { providerId: doc.provider, connectionId }, generation: 1, key: doc.provider, epoch: 1 })
+  }
+  const evidenceChanged = new Emitter<string>()
+  const runChanged = signal()
+  let run: QueryRunEvidence | undefined
+  const runs = {
+    evidence: () => run, optionsChanged: vi.fn(),
+    executionContext: () => connectionId && { current: () => true, request: { session: 'initial', schema: false } },
+    subscribe: (listener: (id: string) => void) => runChanged.subscribe(() => listener(tab))
+  }
+  const publishRun = (next?: QueryRunEvidence) => { run = next; runChanged.notify() }
+  let evidence: BigQueryEstimateEvidence = { id: 1, kind: 'document', span: { start: 0, end: text.length },
+    bytesProcessed: 5 * 2 ** 30, contextEpoch: 'e'.repeat(32) }
+  const publishSchema = (schema: BigQueryEstimateEvidence['schema']) => {
+    evidence = { ...evidence, schema }
+    evidenceChanged.emit(tab)
+  }
+  const bigQueryCost = {
+    hintBudget: new HintCacheBudget(limit), hintEvidence: () => evidence, thresholdFor: () => 1,
+    invalidateHintEvidence: vi.fn(), reconcileHintOptions: vi.fn(),
+    subscribeHintEvidence: (listener: (id: string) => void) => {
+      const sub = evidenceChanged.subscribe(listener)
+      return () => sub.dispose()
+    }
+  }
+  const backend = { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }
+  const connections = {
+    ...signal(), isLiveSqlServer: () => connected,
+    get: () => ({ id: connectionId, database: 'Sales', server: 'Example', generation: 1, options: { project: 'sales-demo' } })
+  }
+  const send = vi.fn<VariaApi['languageDescribeOutput']>(async request => ({ ok: true, value: {
+    version: request.version, status: 'available', statement: { start: 0, end: text.length },
+    columns: [{ ordinal: 1, name: 'a', span: { start: 7, end: 8 }, type: { base: 'varchar', capacity: { size: 64, unit: 'bytes' } } }]
+  } }))
+  const objectSearch = { ...signal(), getSnapshot: () => ({ indexes: {} }) }
+  const describeOutput = new DescribeOutputService({
+    documents, queries, connections, settings, sqlLanguage, backend, objectSearch, quickInput,
+    notifications: { notify: vi.fn() }, api: { languageDescribeOutput: send, languageCancel: vi.fn() }
+  } as unknown as ConstructorParameters<typeof DescribeOutputService>[0], bigQueryCost.hintBudget)
+  const execute = vi.fn(async (_id: string, args: CommandArgs) => {
+    if (queryHintActions.valid(args)) await queryHintActions.accept(args)
+  })
+  const resolvePositioned = vi.fn(async () => ({
+    dialect: doc.provider, found: true, effectiveSql: text, preambleRanges: [], notes: [], summary: '',
+    primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: text.length + 1 },
+    lineMap: [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 }]
+  }))
+  const execution = {
+    statementPreview: () => ({ resolvePositioned }),
+    sqlFormatting: { maybeFormatOnExecute: async () => 'unchanged' },
+    api: { classifySafety: async () => ({ ok: true, value: {
+      dialect: doc.provider, readOnlySafe: true, hasSyntaxErrors: false, statements: [
+        { readOnlyAllowed: true, category: 'readOnly', kind: 'SELECT', batchNumber: 1, startLine: 1, startColumn: 1 }
+      ]
+    } }) }
   }
   const controller = new QueryHintController({
+    execution, notifications: { notify: vi.fn() },
+    bigQueryCost, describeOutput, runs, commands: () => ({ execute }),
     monaco, quickInput, settings, documents, events, queries, workspace, sqlLanguage,
     editorGroups: { ...signal(), groupOf: () => group }, panes: { ...signal(), getSnapshot: () => ({ editor: true }) },
-    backend: { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }, connections: signal(),
-    objectSearch: { ...signal(), getSnapshot: () => ({ indexes: {} }) }, editorPeek: { cancelHover: vi.fn() }
+    backend, connections,
+    objectSearch, editorPeek: { cancelHover: vi.fn() }
   } as unknown as ConstructorParameters<typeof QueryHintController>[0])
   const slot = controller.bindEditor(editor)
   onTestFinished(() => {
     controller.dispose()
+    evidenceChanged.dispose()
     events.dispose()
     quickInput.dispose()
     editor.dispose()
@@ -96,10 +170,292 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1) {
     vi.restoreAllMocks()
     vi.useRealTimers()
   })
-  return { controller, slot, editor, other, focus, model, queries, queryHints, settings, doc, group, documents, workspace, events, quickInput }
+  return { controller, slot, editor, other, focus, model, queries, queryHints, settings, doc, group, documents, workspace, events, quickInput,
+    bigQueryCost, evidenceChanged, execute, send, publishRun, publishSchema, resolvePositioned }
 }
 
 describe('editor query hints', () => {
+  it.each(['sqlserver', 'bigquery'] as const)('keeps %s Run review distinct from metadata actions and checks the live selection', async provider => {
+    const { slot, controller, doc, documents, editor, quickInput, queryHints, send, queries, execute, resolvePositioned } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.run.mode': 'always',
+      'textEditor.queryHints.run.readsOnly': false, 'textEditor.queryHints.describeSchema.mode': 'always',
+      'textEditor.queryHints.estimateDetails.mode': 'always', 'textEditor.googleSql.dryRunDiagnostics': true
+    }, 1, true)
+    doc.provider = provider
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints.mock.calls[0][1]).toEqual(provider === 'sqlserver' ? ['describeSchema', 'run'] : ['ordinal', 'run'])
+    const chooseRun = () => {
+      expect(controller.inspect(tab)).toBe(true)
+      const labels = quickInput.getSnapshot().rows.map(row => row.item.label)
+      expect(labels).toContain(provider === 'sqlserver' ? 'Describe schema…' : 'View estimate')
+      const run = labels.indexOf('Run this statement')
+      expect(run).toBeGreaterThanOrEqual(0)
+      // An availability refresh can be queued even when the document hasn't changed.
+      documents.notify()
+      quickInput.accept(run)
+    }
+    chooseRun()
+    await tick()
+    expect(controller.runReview.getSnapshot()).toMatchObject({ sql: text, title: 'Review SELECT' })
+    controller.runReview.cancel()
+    await tick()
+    execute.mockImplementationOnce(async (_id, args) => {
+      editor.setPosition({ lineNumber: 1, column: 4 })
+      await queryHintActions.accept(args)
+    })
+    chooseRun()
+    await tick()
+    expect(resolvePositioned).toHaveBeenCalledOnce()
+    expect(controller.runReview.getSnapshot()).toBeUndefined()
+    expect(send).not.toHaveBeenCalled()
+    expect(queries.execute).not.toHaveBeenCalled()
+  })
+
+  it('prefers exact run metadata while preserving independent BigQuery estimates and timing', async () => {
+    const { slot, controller, doc, settings, quickInput, publishRun, publishSchema, queryHints, send } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.duration.mode': 'always', 'textEditor.queryHints.estimateDetails.mode': 'always',
+      'textEditor.queryHints.resultSchema': true, 'textEditor.queryHints.estimatedSchema': true,
+      'textEditor.googleSql.dryRunDiagnostics': true
+    }, 1, true)
+    doc.provider = 'bigquery'
+    slot.setVisible(true)
+    const labels = async () => {
+      await tick()
+      expect(controller.inspect(tab)).toBe(true)
+      const items = quickInput.getSnapshot().rows.map(row => row.item.label)
+      quickInput.hide('cancel')
+      return items.sort()
+    }
+    publishSchema([{ name: 'a', type: 'STRING', mode: 'REQUIRED' }])
+    expect(await labels()).toEqual(['STRING', 'View estimate'])
+    const run: QueryRunEvidence = {
+      queryId: 'one', provider: 'bigquery', kind: 'select', span: { start: 0, end: text.length },
+      completedAt: Date.now(), elapsedMs: 42, truncated: false, schema: [{ name: 'a', type: 'INT64' }]
+    }
+    publishRun(run)
+    expect(await labels()).toEqual(['42 ms', 'INT64', 'View estimate'])
+    publishRun({ ...run, schema: [{ type: 'INT64' }, { type: 'DATE' }] })
+    expect(await labels()).toEqual(['42 ms', 'STRING', 'View estimate'])
+    publishRun(run)
+    settings.set({ 'textEditor.queryHints.resultSchema': false })
+    expect(await labels()).toEqual(['42 ms', 'STRING', 'View estimate'])
+    settings.set({ 'textEditor.queryHints.estimatedSchema': false })
+    expect(await labels()).toEqual(['42 ms', 'NUMERIC', 'View estimate'])
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('keeps cost-only grouping support and an owned estimate action across unrelated preferences', async () => {
+    const { controller, slot, doc, settings, quickInput, queryHints, evidenceChanged, bigQueryCost, execute } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.estimateDetails.mode': 'always', 'textEditor.queryHints.estimatedSchema': false,
+      'textEditor.googleSql.dryRunDiagnostics': true
+    }, 1, true)
+    doc.provider = 'bigquery'
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints.mock.calls[0][1]).toEqual(['ordinal', 'outputType'])
+    expect(controller.estimateOptions(tab)).toEqual({ enabled: true, schema: false })
+    expect(controller.chooseMode(tab)).toBe(true)
+    const picker = quickInput.getSnapshot().session
+    evidenceChanged.emit(tab)
+    await tick()
+    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session: picker })
+    quickInput.hide('cancel')
+    controller.indexChanged({ generation: 1, connectionId: doc.connectionId!, sequence: 1, reason: 'attached', datasets: [] })
+    controller.indexChanged({ generation: 2, connectionId: doc.connectionId!, sequence: 2, reason: 'invalidated' })
+    expect(bigQueryCost.invalidateHintEvidence).not.toHaveBeenCalled()
+    settings.set({ 'queryExecution.bigQuery.costPrompt': false })
+    expect(controller.inspect(tab)).toBe(true)
+    const index = quickInput.getSnapshot().rows.findIndex(r => r.item.label === 'View estimate')
+    expect(index).toBeGreaterThanOrEqual(0)
+    quickInput.accept(index)
+    await tick()
+    expect(execute).toHaveBeenCalledWith('editor.activateQueryHint', { tabId: tab }, 'toolbar')
+    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, title: 'BigQuery estimate' })
+    expect(quickInput.getSnapshot().rows).toHaveLength(2)
+    expect(queryHintActions.valid(execute.mock.calls[0][1])).toBe(false)
+    controller.indexChanged({ generation: 1, connectionId: doc.connectionId!, sequence: 2, reason: 'invalidated' })
+    expect(bigQueryCost.invalidateHintEvidence).toHaveBeenCalledWith(tab)
+    controller.setMode(tab, 'estimateDetails', 'off')
+    expect(quickInput.visible).toBe(false)
+    await tick()
+    expect(queryHints.mock.calls[1][1]).toEqual(['outputType'])
+  })
+
+  it('rejects a stale estimate action as soon as its selection scope is lost', async () => {
+    const { slot, controller, doc, editor, quickInput, execute } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.estimateDetails.mode': 'always',
+      'textEditor.queryHints.estimateDetails.scope': 'selection', 'textEditor.googleSql.dryRunDiagnostics': true
+    })
+    doc.provider = 'bigquery'
+    slot.setVisible(true)
+    editor.setSelection({ startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 })
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    editor.setPosition({ lineNumber: 1, column: 2 })
+    quickInput.accept(0)
+    expect(execute).not.toHaveBeenCalled()
+    expect(quickInput.visible).toBe(false)
+  })
+
+  it('keeps Describe dormant until explicitly approved, then reconciles inline evidence only with the owning editor', async () => {
+    const { slot, controller, queryHints, execute, send, quickInput, settings, editor, model } = fixture({
+      'textEditor.queryHints.defaultMode': 'always', 'textEditor.queryHints.describeSchema.inline': true
+    }, 1, true)
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints.mock.calls[0][1]).not.toContain('describeSchema')
+    expect(controller.canDescribe(tab)).toBe(true)
+    controller.toggleReveal(tab)
+    await tick()
+    expect(queryHints.mock.calls[1][1]).toContain('describeSchema')
+    expect(send).not.toHaveBeenCalled()
+    expect(controller.inspect(tab)).toBe(true)
+    const labels = () => quickInput.getSnapshot().rows.map(row => row.item.label)
+    const pick = labels().indexOf('Describe schema…')
+    expect(pick).toBeGreaterThanOrEqual(0)
+    quickInput.accept(pick)
+    expect(execute).toHaveBeenCalledWith('editor.activateQueryHint', { tabId: tab }, 'toolbar')
+    expect(quickInput.getSnapshot().title).toBe('Describe output schema')
+    expect(send).not.toHaveBeenCalled()
+    quickInput.accept(1)
+    await tick()
+    expect(send).toHaveBeenCalledOnce()
+    expect(quickInput.getSnapshot().title).toBe('SQL Server output schema')
+    quickInput.accept()
+    expect(editor.getPosition()?.column).toBe(8)
+    expect(controller.inspect(tab)).toBe(true)
+    expect(labels()).toContain('varchar(64)')
+    expect(labels()).not.toContain('tinyint')
+    quickInput.hide('cancel')
+    expect(model.getValue()).toBe(text)
+    settings.set({ 'textEditor.queryHints.describedSchema': false })
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(labels()).toContain('tinyint')
+    expect(labels()).not.toContain('varchar(64)')
+    quickInput.hide('cancel')
+    expect(controller.canDescribe(tab)).toBe(true)
+    const explicit = controller.describe(tab)
+    quickInput.accept(1)
+    await explicit
+    quickInput.hide('cancel')
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(labels()).toContain('tinyint')
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('presents an approved schema across display changes without sending again, and drops it on Off', async () => {
+    const { slot, controller, send, quickInput, settings } = fixture({
+      'textEditor.queryHints.defaultMode': 'always', 'textEditor.queryHints.describeSchema.inline': false
+    }, 1, true)
+    slot.setVisible(true)
+    await tick()
+    const pending = controller.describe(tab)
+    quickInput.accept(1)
+    await pending
+    quickInput.hide('cancel')
+    const labels = async () => {
+      await tick()
+      expect(controller.inspect(tab)).toBe(true)
+      const labels = quickInput.getSnapshot().rows.map(row => row.item.label)
+      quickInput.hide('cancel')
+      return labels
+    }
+    expect(await labels()).toContain('tinyint')
+    settings.set({ 'textEditor.queryHints.describeSchema.inline': true })
+    expect(await labels()).toContain('varchar(64)')
+    settings.set({ 'textEditor.queryHints.outputType.casing': 'upper' })
+    expect(await labels()).toContain('VARCHAR(64)')
+    settings.set({ 'textEditor.queryHints.describedSchema': false })
+    expect(await labels()).toContain('TINYINT')
+    settings.set({ 'textEditor.queryHints.describedSchema': true })
+    expect(await labels()).toContain('VARCHAR(64)')
+    controller.setMode(tab, 'describeSchema', 'off')
+    controller.restoreModes(tab)
+    expect(await labels()).toContain('TINYINT')
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('shares one cache budget across local graphs, approved descriptions and estimates', async () => {
+    const { slot, controller, quickInput, send, queryHints, bigQueryCost, editor } = fixture({
+      'textEditor.queryHints.defaultMode': 'always', 'textEditor.queryHints.describeSchema.inline': true
+    }, 1, true, 1024)
+    const retain = vi.spyOn(bigQueryCost.hintBudget, 'retain')
+    slot.setVisible(true)
+    await tick()
+    expect(retain.mock.calls[0][1]).toMatchObject({ provider: 'sqlserver' })
+    const pending = controller.describe(tab)
+    quickInput.accept(1)
+    await pending
+    await tick()
+    expect(retain.mock.calls[1][1]).toMatchObject({ status: 'available' })
+    expect(quickInput.getSnapshot().title).toBe('SQL Server output schema')
+    expect(queryHintViews.has(editor)).toBe(true)
+    // Another tab's estimate displaces both the graph and the schema inspector.
+    expect(bigQueryCost.hintBudget.retain({}, { fields: 'x'.repeat(980) }, vi.fn())).toBe(true)
+    await tick()
+    expect(quickInput.visible).toBe(false)
+    expect(queryHintViews.has(editor)).toBe(false)
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('offers Describe at the end of a SELECT before a newline and leaves the following blank line alone', async () => {
+    const { slot, controller, editor, model, quickInput, send } = fixture({
+      'textEditor.queryHints.defaultMode': 'statement', 'textEditor.queryHints.describeSchema.mode': 'statement'
+    }, 1, true)
+    model.setValue(text + '\n')
+    editor.setPosition({ lineNumber: 1, column: text.length + 1 })
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(expect.arrayContaining(['Describe schema…', 'tinyint']))
+    quickInput.hide('cancel')
+    editor.setPosition({ lineNumber: 2, column: 1 })
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('does not schedule a provider call from mode changes or selection and revokes a pending consent on mute or hide', async () => {
+    const { slot, controller, queryHints, send, quickInput, editor, settings } = fixture(onDemand, 1, true)
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints).not.toHaveBeenCalled()
+    const pending = controller.describe(tab)
+    const session = quickInput.getSnapshot().session
+    expect(quickInput.visible).toBe(true)
+    controller.toggleMute(tab)
+    expect(quickInput.visible).toBe(false)
+    quickInput.accept(1, session)
+    await pending
+    expect(controller.canDescribe(tab)).toBe(false)
+    controller.toggleMute(tab)
+    const second = controller.describe(tab)
+    slot.setVisible(false)
+    await second
+    expect(quickInput.visible).toBe(false)
+    slot.setVisible(true)
+    editor.setSelection(new monaco.Selection(1, 1, 1, 8))
+    expect(controller.canDescribe(tab)).toBe(false)
+    editor.setPosition({ lineNumber: 1, column: 1 })
+    expect(controller.canDescribe(tab)).toBe(true)
+    controller.setMode(tab, 'describeSchema', 'off')
+    expect(controller.canDescribe(tab)).toBe(false)
+    await controller.describe(tab)
+    controller.restoreModes(tab)
+    settings.set({ 'textEditor.queryHints.enabled': false })
+    expect(controller.canDescribe(tab)).toBe(false)
+    await tick()
+    expect(send).not.toHaveBeenCalled()
+    expect(queryHints).not.toHaveBeenCalled()
+  })
+
   it('requires loaded settings and an ordinary visible editor, and revokes the proof fixture and preview owners', async () => {
     const { slot, controller, doc, group, documents, model, queryHints, queries, settings, workspace } = fixture({}, 0)
     slot.setVisible(true)
@@ -275,7 +631,10 @@ describe('editor query hints', () => {
   it('keeps mode picks scoped to the current tab and revision and drops temporary choices on dialect change', () => {
     const { controller, slot, quickInput, doc, model, settings, documents } = fixture(onDemand)
     slot.setVisible(true)
+    expect(controller.configure(tab, 'scanBytes')).toBe(false)
+    expect(controller.setMode(tab, 'scanCost', 'always')).toBe(false)
     expect(controller.chooseMode(tab, 'off')).toBe(true)
+    expect(quickInput.getSnapshot().rows.map(row => row.item.id)).not.toContain('estimateDetails')
     quickInput.accept(0)
     expect(controller.mode(tab, 'outputType')).toBe('off')
     expect(controller.restoreModes(tab)).toBe(true)
@@ -296,6 +655,7 @@ describe('editor query hints', () => {
     expect(controller.mode(tab, 'outputType')).toBe('inherit')
     expect(controller.isMuted(tab)).toBe(false)
     expect(controller.configure(tab)).toBe(true)
+    expect(quickInput.getSnapshot().rows.map(row => row.item.id)).toContain('estimateDetails')
     expect(quickInput.getSnapshot().rows[0].item.description).toBe('[INT64]')
   })
 

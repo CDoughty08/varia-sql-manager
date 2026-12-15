@@ -39,6 +39,25 @@ to move to the expression or an action to open its grid or job details.
 | Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
 
+### Ask SQL Server for the output schema
+
+Open a new connected SQL Server tab with a simple SELECT and clear any selection. Choose **Describe Output
+Schema…** from the Command Palette or reveal the statement action. Check the server, database and full text
+before choosing **Send to SQL Server**. Cancel is the default. For a supported query, Varia sends the
+**entire document**, including literals. SQL Server compiles it for metadata. Varia never runs the query
+to discover its schema.
+
+The action supports one restricted SELECT, optionally preceded by simple local declarations, in a document
+of at most 32,768 characters. Omit comments and wildcards. An active query session, a transaction or an
+unverified table can prevent a description. For a table, use the schema and table name and a login with
+database **VIEW DEFINITION**. The inspector lists up to 128 verified outputs. Choose one to return to its
+expression. **May be null** means SQL Server could not guarantee a non-null value.
+
+Under **Query Hints › Statements**, turn on **Use verified output facts inline** to apply the response to
+matching output types and nullability. Keep **Use SQL Server described schemas** enabled in General.
+An inspection identifies conflicts with local inference. Editing, reconnecting, changing the target or
+rebuilding its index discards the response. Revealing hints and turning on either setting never send a
+description request.
 ### Read a BigQuery estimate
 
 With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,
@@ -51,9 +70,11 @@ threshold or include incomplete estimates. Lower bounds are labelled. A missing 
 appears as a numeric zero. These choices leave execution prompts and billing limits unchanged.
 
 **Use BigQuery dry-run schemas** can supplement type and nullability hints when the returned schema matches
-every output. It takes effect on a subsequent ordinary dry run. An edit, target change, session change or
-unverifiable statement removes stale evidence. Scripts, remote result estimates and ambiguous output lists
-cannot establish a schema for an individual SELECT.
+every output. Turning it off drops the schema and keeps any matching scan estimate. Turning it back on
+waits for the next ordinary dry run. A single statement preview can supply a schema for that SELECT alone.
+An edit, target change, session change or unverifiable statement removes stale evidence. The hints stay
+hidden when the session defaults are unknown. Script estimates, remote result estimates and ambiguous
+output lists cannot establish a schema for an individual SELECT.
 
 ### Review a statement before running it
 

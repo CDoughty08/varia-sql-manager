@@ -26,7 +26,7 @@ it('registers the working projection controls and no future settings', () => {
   expectTypeOf<Extract<SettingKey, `textEditor.queryHints.${string}`>>().toEqualTypeOf<ActiveHintKey>()
   expectTypeOf<SettingsValues[typeof output]>().toEqualTypeOf<'inherit' | 'off' | 'smart' | 'onDemand' | 'statement' | 'always'>()
   expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.outputType.windows' | 'textEditor.queryHints.ctePreview.mode'>>().toBeNever()
-  expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'scanBytes', 'scanCost', 'estimateDetails', 'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'])
+  expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'describeSchema', 'scanBytes', 'scanCost', 'estimateDetails', 'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'])
   expect(settingKeys.filter(key => key.startsWith('textEditor.queryHints.'))).toEqual(activeHintSettings.definitions.map(def => def.key))
   for (const key of ['outputType.computed', 'outputType.aggregates', 'outputType.windows', 'outputType.ctes', 'nullability.origin', 'ctePreview.mode']) {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(false)

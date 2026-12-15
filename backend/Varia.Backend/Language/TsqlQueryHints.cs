@@ -15,12 +15,16 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
     private readonly Dictionary<string, QueryHintType?> variables = new(StringComparer.Ordinal);
     private string? database = target;
     private bool? quotedIdentifiers;
+    private QueryHintSpan? describeCandidate;
 
     internal void Bind()
     {
+        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "run" or "describeSchema")))
+            facts.Incomplete("unsupported");
         var run = request.Families.Contains("run");
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "run"))) facts.Incomplete("unsupported");
-        if (!types && !nullability && !ordinals && !run) return;
+        var describe = request.Families.Contains("describeSchema") && request.Context.ConnectionId is not null &&
+            request.Focus is null && request.Text.Length <= DescribeOutputRequest.MaxText && !request.Text.Contains('\0');
+        if (!types && !nullability && !ordinals && !run && !describe) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -32,7 +36,8 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
             return;
         }
         if (run) QueryRunAnchors.Plan(facts, script, token);
-        if (!types && !nullability && !ordinals) return;
+        if (describe) describeCandidate = DescribeRead.Match(script, tokens, token)?.Statement;
+        if (!types && !nullability && !ordinals && describeCandidate is null) return;
         Plan(script);
         if (slots.Count > QueryHintBuilder.MaxItems || catalog?.Resolve() == false)
         {
@@ -118,7 +123,7 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
         }
         var source = query.FromClause?.TableReferences[0] as NamedTableReference;
         var scope = slots.Count;
-        slots.Add((new(scope, "scope", span, ReturnsRows: true), null));
+        slots.Add((new(scope, "scope", span, ReturnsRows: true, DescribeCandidate: describeCandidate == span ? true : null), null));
         int? ordinal = 1;
         foreach (var element in query.SelectElements)
         {

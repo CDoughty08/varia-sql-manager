@@ -69,6 +69,8 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
   }
   if (result.version !== request.version || result.provider !== request.context.providerId ||
     (!connected && result.attachSequence !== undefined)) return false
+  if ((request.focus || !request.families.includes('describeSchema')) &&
+      result.items.some(item => item.kind === 'scope' && item.describeCandidate)) return false
   const encoder = new TextEncoder()
   const metadataBytes = result.coldDatabases?.reduce((size, key) => size + encoder.encode(key).length, 0) ?? 0
   return validHintGraph(result, request.text, { connected, metadataBytes })
