@@ -7,8 +7,8 @@ export const queryHintLimits = { items: 2_000, edges: 4_000, metadataBytes: 256 
 // All references are local to one analysis revision. Zero-based half-open offsets count UTF-16 code units.
 const id = z.int().min(0).max(2 ** 31 - 1)
 const offset = z.int().min(0).max(languageLimits.documentCharacters)
-const span = z.strictObject({ start: offset, end: offset }).refine(s => s.start < s.end)
-const label = z.string().min(1).max(1024).refine(s => s.trim().length > 0 && !/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(s))
+export const hintSpanSchema = z.strictObject({ start: offset, end: offset }).refine(s => s.start < s.end)
+export const hintLabelSchema = z.string().min(1).max(1024).refine(s => s.trim().length > 0 && !/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(s))
 const evidence = z.enum(['syntax', 'index', 'inferred', 'described', 'estimated', 'observed'])
 const reason = z.enum(['ambiguous', 'unresolved', 'unsupported', 'incompleteMetadata', 'unknownWidth', 'budget'])
 const facet = <T extends z.ZodType>(value: T) => z.union([
@@ -18,19 +18,19 @@ const facet = <T extends z.ZodType>(value: T) => z.union([
 
 // Storage capacity and expression type parameters are separate from the formatted type label.
 const dataType = z.strictObject({
-  base: label,
+  base: hintLabelSchema,
   capacity: z.strictObject({
     size: z.union([z.int().positive(), z.literal('max')]),
     unit: z.enum(['bytes', 'characters', 'utf16'])
   }).optional(),
   precision: z.int().min(1).max(255).optional(),
   scale: z.int().min(0).max(255).optional(),
-  collation: label.optional()
+  collation: hintLabelSchema.optional()
 }).refine(t => t.precision === undefined || t.scale === undefined || t.scale <= t.precision)
 
-const anchor = { id, span }
+const anchor = { id, span: hintSpanSchema }
 const site = { ...anchor, scope: id }
-const named = { ...site, name: facet(label).optional() }
+const named = { ...site, name: facet(hintLabelSchema).optional() }
 const typed = { ...named, type: facet(dataType).optional(), nullable: facet(z.boolean()).optional() }
 const ordinal = z.int().positive().max(languageLimits.documentCharacters)
 const item = z.discriminatedUnion('kind', [
@@ -58,14 +58,15 @@ export type QueryHintItem = z.infer<typeof item>
 export type QueryHintEdge = z.infer<typeof edge>
 export type QueryHintDataType = z.infer<typeof dataType>
 
-const graph = z.strictObject({
+/** Shape only. A response must also pass validHintGraph against the original request. */
+export const hintGraphShape = z.strictObject({
   provider: z.enum(providerIds),
   items: z.array(item).max(queryHintLimits.items),
   edges: z.array(edge).max(queryHintLimits.edges),
   isIncomplete: z.boolean(),
   reasons: z.array(reason).max(reason.options.length)
 })
-export type QueryHintGraph = z.infer<typeof graph>
+export type QueryHintGraph = z.infer<typeof hintGraphShape>
 
 interface ScopeState {
   root: number
@@ -116,15 +117,20 @@ function validEvidence(provider: ProviderId, node: QueryHintItem, scope: ScopeSt
   return origin === 'observed' || (provider === 'sqlserver' ? origin === 'described' : origin === 'estimated')
 }
 
-function validGraph(value: QueryHintGraph, text: string): boolean {
-  if (value.isIncomplete !== (value.reasons.length > 0) || new Set(value.reasons).size !== value.reasons.length) return false
-  const boundary = (at: number) => at <= text.length && !(at > 0 && at < text.length &&
+export function hintBoundary(text: string, at: number): boolean {
+  return at <= text.length && !(at > 0 && at < text.length &&
     ((text.charCodeAt(at - 1) & 0xfc00) === 0xd800 && (text.charCodeAt(at) & 0xfc00) === 0xdc00
       || text[at - 1] === '\r' && text[at] === '\n'))
+}
+
+/** Passive analysis cannot claim provider evidence. Index evidence requires a live binding. */
+export function validHintGraph(value: QueryHintGraph, text: string, passive?: { connected: boolean; metadataBytes: number }): boolean {
+  if (value.isIncomplete !== (value.reasons.length > 0) || new Set(value.reasons).size !== value.reasons.length) return false
+  if (passive && !passive.connected && value.edges.some(edge => edge.evidence === 'index')) return false
   const items = new Map<number, QueryHintItem>()
   const scopes = new Map<number, ScopeState>()
   const encoder = new TextEncoder()
-  let metadataBytes = 0
+  let metadataBytes = passive?.metadataBytes ?? 0
   let unknownWidth = false
   let statementEnd = 0
 
@@ -132,7 +138,7 @@ function validGraph(value: QueryHintGraph, text: string): boolean {
   // even if unrelated scopes are omitted. A gap blocks ordinal claims but leaves later type facts intact.
   for (const node of value.items) {
     const { start, end } = node.span
-    if (items.has(node.id) || !boundary(start) || !boundary(end)) return false
+    if (items.has(node.id) || !hintBoundary(text, start) || !hintBoundary(text, end)) return false
     const parent = node.kind === 'scope' ? node.parent : node.scope
     const scope = parent === undefined ? undefined : scopes.get(parent)
     if (parent !== undefined && (!scope || start < scope.start || end > scope.end)) return false
@@ -165,7 +171,7 @@ function validGraph(value: QueryHintGraph, text: string): boolean {
         if (start < scope.projectionEnd || scope.ordinalEnd !== undefined) return false
         scope.projectionEnd = end
         if (node.kind === 'output' && node.aliasEnd !== undefined) {
-          if (!boundary(node.aliasEnd) || node.aliasEnd <= end || node.aliasEnd > scope.end) return false
+          if (!hintBoundary(text, node.aliasEnd) || node.aliasEnd <= end || node.aliasEnd > scope.end) return false
           scope.projectionEnd = node.aliasEnd
         }
         if (node.kind === 'star') {
@@ -182,6 +188,7 @@ function validGraph(value: QueryHintGraph, text: string): boolean {
       }
       for (const fact of ['name' in node && node.name, 'type' in node && node.type, 'nullable' in node && node.nullable]) {
         if (fact && 'evidence' in fact && !validEvidence(value.provider, node, scope, fact.evidence)) return false
+        if (passive && fact && 'evidence' in fact && (!localEvidence(fact.evidence) || !passive.connected && fact.evidence === 'index')) return false
       }
       if ('name' in node && node.name && 'value' in node.name) metadataBytes += encoder.encode(node.name.value).length
       if ('type' in node && node.type && 'value' in node.type) {
@@ -243,5 +250,5 @@ function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, sc
 
 /** Validate against the exact source snapshot before accepting any spans or traversing links. */
 export function queryHintGraphSchema(text: string) {
-  return graph.refine(value => text.length <= languageLimits.documentCharacters && validGraph(value, text), 'Invalid query hint graph.')
+  return hintGraphShape.refine(value => text.length <= languageLimits.documentCharacters && validHintGraph(value, text), 'Invalid query hint graph.')
 }
