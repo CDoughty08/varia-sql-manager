@@ -978,7 +978,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     internal static SqlRender IndexRender(ServerProfile profile)
     {
         var band = profile.Explorer(ExplorerCatalog.Current).Band;
-        if (band < 13 && profile is not { Major: 12, ProductVersion.Length: > 0, EngineEdition: 1 or 2 or 3 or 4 })
+        if (band < 13 && profile is not { Major: 12, ProductVersion.Length: > 0, EngineEditionKnown: true, EngineEdition: 1 or 2 or 3 or 4 })
             band = ObjectSearchSql.UnverifiedBand;
         return new(band, profile.VectorDimensions);
     }

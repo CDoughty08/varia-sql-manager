@@ -2,6 +2,7 @@ using System.Data;
 using System.Globalization;
 using System.Text;
 using Varia.Backend.Explorer;
+using Varia.Backend.Language;
 using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
@@ -404,6 +405,8 @@ internal static class SqlReloadChecks
         sets[12].Rows[1]["untrusted"] = DBNull.Value;
         sets[6].Select("name = 'period'").Single()["nullable"] = DBNull.Value;
         sets[6].Select("id = 10 AND name = 'id'").Single()["nullable"] = false;
+        sets[6].Select("id = 70 AND name = 'id'").Single()["hidden"] = DBNull.Value;
+        sets[6].Select("id = 12 AND name = 'rate'").Single()["columnSet"] = DBNull.Value;
         var read = (await new DatabaseReader("Sales", world.Limits, world.Pool)
             .ReadAsync(new SearchCostChecks.Batch([.. sets]), true, CancellationToken.None))!;
         var details = read.Table.Details!;
@@ -417,6 +420,39 @@ internal static class SqlReloadChecks
             && customers.Columns.Single(column => column.Name == "label").Type is { Hidden: false, ColumnSet: false, GeneratedAlwaysType: 0, Sparse: true, Collation: "Latin1_General_100_BIN2", SqlNullable: true }
             && orders.Columns.Single(column => column.Name == "id").Type is { SqlNullable: false },
             "the index retains generation and storage facts, and separates missing nullability from true or false");
+        var answers = EditorLookup.Answer(lookup, new LanguageLookupArgs("11111111-1111-4111-8111-111111111111",
+            [new(["Sales", "dbo", "Customers"], Details: true), new(["Sales", "dbo", "Lines"], Details: true),
+             new(["Sales", "dbo", "Prices"], Details: true), new(["Sales", "dbo", "Customers"], Prefix: "label")])).Answers;
+        check(answers[0].Object?.StarVisibilityKnown == true &&
+            answers[0].Items.Single(i => i.Name == "period").Detail?.Contains("HIDDEN", StringComparison.Ordinal) == true &&
+            answers.Skip(1).All(a => a.Object is { Detailed: true, StarVisibilityKnown: null }),
+            "wildcard expansion needs a complete object with both visibility flags even when every returned column is unmarked");
+        var columnFacts = EditorLookup.Answer(lookup, new LanguageLookupArgs("11111111-1111-4111-8111-111111111111",
+            [new(["Sales", "dbo", "Orders"], Details: true), new(["Sales", "dbo", "usp_get"], Details: true)])).Answers;
+        check(answers[0].Items.Single(i => i.Name == "period").Nullable is null &&
+            answers[0].Items.Single(i => i.Name == "label").Nullable == true &&
+            columnFacts[0].Items.Single(i => i.Name == "id").Nullable == false &&
+            columnFacts[1].Items.Single(i => i.Name == "@id").Nullable is null,
+            "editor lookup preserves three-state column nullability and omits unverified parameter nullability");
+        var columns = TsqlCompletionService.ResolveSourceColumns(
+            new("c", "c", true, "table", new("Sales", "dbo", "Customers")), lookup, "Sales", 0).Columns;
+        check(columns.Single(c => c.Name == "period").Nullable is null && columns.Single(c => c.Name == "label").Nullable == true,
+            "completion keeps unknown nullability separate from known nullable columns");
+        string? Hover(string marked)
+        {
+            var cursor = marked.IndexOf('|');
+            var text = marked.Remove(cursor, 1);
+            var request = new LanguageRequest(Guid.NewGuid().ToString(), 1, text, new("sqlserver", Guid.NewGuid().ToString(), "Sales"),
+                TsqlLanguageService.EndPosition(text[..cursor]));
+            return TsqlHoverService.Hover(request, lookup, "Sales")?.Contents;
+        }
+        var tableHover = Hover("SELECT * FROM dbo.Cust|omers");
+        var columnHover = Hover("SELECT c.per|iod FROM dbo.Customers c");
+        check(tableHover?.Contains("period", StringComparison.Ordinal) == true && !tableHover.Contains("NOT NULL", StringComparison.Ordinal) &&
+            columnHover?.Contains("period", StringComparison.Ordinal) == true && !columnHover.Contains("NOT NULL", StringComparison.Ordinal) &&
+            Hover("SELECT * FROM dbo.Ord|ers")?.Contains("NOT NULL", StringComparison.Ordinal) == true &&
+            Hover("SELECT o.i|d FROM dbo.Orders o")?.Contains("NOT NULL", StringComparison.Ordinal) == true,
+            "object and column hovers only claim NOT NULL with a known false nullable bit");
         var primary = orders.Indexes.Where(index => index.Entry.Name == "pk_orders").ToArray();
         check(primary.Length == 2 && primary.All(index => index.Status == (SqlKeyFlags.Index | SqlKeyFlags.Unique))
             && orders.Indexes.Single(index => index.Entry.Name == "ix_orders_customer").Status ==
@@ -453,6 +489,19 @@ internal static class SqlReloadChecks
             check(decoded.Problem == IndexFileProblem.Corrupt && decoded.Value is null && target.Empty, description);
         }
         Refused("out-of-range collation id", (raw, start) => System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(raw.AsSpan(start), int.MaxValue));
+        var typedAt = details.ToParts().TypedAt;
+        var parameter = Array.FindIndex(typedAt, at => read.Table.Kind(at) == "parameter");
+        var function = Array.FindIndex(typedAt, at => read.Table.Kind(at) == "function");
+        Refused("generation on a parameter", (raw, start) =>
+        {
+            raw[start + 4 * details.TypedCount + parameter] = (byte)SqlColumnFlags.GeneratedKnown;
+            raw[start + 5 * details.TypedCount + parameter] = 1;
+        });
+        Refused("visibility on a function return", (raw, start) =>
+            raw[start + 4 * details.TypedCount + function] = (byte)SqlColumnFlags.HiddenKnown);
+        Refused("collation on a parameter", (raw, start) =>
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(raw.AsSpan(start + 4 * parameter),
+                details.ToParts().Sql!.Collation.First(id => id >= 0)));
         Refused("unknown column status", (raw, start) => raw[start + 4 * details.TypedCount] = 128);
         Refused("generation without a reported value", (raw, start) =>
         {

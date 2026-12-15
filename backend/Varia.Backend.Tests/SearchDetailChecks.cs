@@ -69,7 +69,16 @@ internal static class SearchDetailChecks
             && ObjectSearchSql.ResourceObjects(false, 13).Contains("CONVERT(bit, NULL), c.is_column_set, c.generated_always_type, c.is_sparse, c.collation_name", StringComparison.Ordinal),
             "system columns report unknown visibility where sys.all_columns makes no promise");
         const string unknown = "CONVERT(bit, NULL), c.is_column_set, CONVERT(tinyint, NULL)";
-        foreach (var profile in new[] { ServerProfile.Fallback(null), ServerProfile.Fallback("12.0"), sql2014 with { EngineEdition = 5 }, sql2014 with { EngineEdition = 8 } })
+        using var probe = Rows([("major", typeof(int)), ("version", typeof(string)), ("edition", typeof(int)), ("login", typeof(string)),
+            ("hadr", typeof(int)), ("view", typeof(int)), ("vector", typeof(bool)), ("band", typeof(int)), ("linux", typeof(bool)),
+            ("server", typeof(string)), ("contained", typeof(bool)), ("schema", typeof(string)), ("sid", typeof(byte[]))],
+            [12, "12.0", null, null, 0, 0, false, 12, false, null, false, null, null]).CreateDataReader();
+        probe.Read();
+        var noEdition = ServerProfile.ReadProbe(probe);
+        check(noEdition is { EngineEdition: 3, EngineEditionKnown: false } && !ServerProfile.Fallback("12.0").EngineEditionKnown,
+            "an absent engine edition keeps the display fallback without treating it as proof of a boxed engine");
+        foreach (var profile in new[] { ServerProfile.Fallback(null), ServerProfile.Fallback("12.0"), noEdition,
+            sql2014 with { EngineEdition = 5 }, sql2014 with { EngineEdition = 8 } })
         {
             var unverified = ObjectSearchService.IndexRender(profile);
             check(ObjectSearchSql.Batch(unverified, false).Contains(unknown, StringComparison.Ordinal)

@@ -118,10 +118,12 @@ column-wise beside the entries, found by binary search on the entry):
 - SQL Server columns retain the existing Quick Fix hidden and column-set flags. An additional status byte records
   whether those values were actually present, along with sparse storage, nullable metadata availability and
   generation availability. The index keeps the raw `generated_always_type` code and pools column collation names.
-  A verified SQL Server 2014 engine has no generated-always or hidden columns. If a probe fails, version 12
-  alone cannot establish either fact because Azure SQL can report that version on a newer engine. The shared
+  A verified SQL Server 2014 engine has no generated-always or hidden columns. If the probe fails or omits
+  the engine edition, version 12 alone cannot establish either fact because Azure SQL can report that version
+  on a newer engine. The shared
   system views on later versions leave visibility unknown because `sys.all_columns` does not guarantee the
-  hidden field. Query hints can still show a column's type when its nullability is unknown.
+  hidden field. Editor lookups, completion, hover and query hints keep a column's type when its nullability is unknown.
+  Only an explicit non-nullable catalog value supports a `NOT NULL` label.
 - Each index's key columns in key order (descending marked) and then its included columns (not a partitioning column SQL
   Server adds to an aligned index); a primary or unique key
   shares its index's list; each foreign key's column pairs and the table it references (none when that table is not
