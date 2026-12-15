@@ -449,7 +449,7 @@ describe('editor query hints', () => {
     escape()
     expect(controller.isRevealed(tab)).toBe(true)
     editor.setPosition({ lineNumber: 1, column: 1 })
-    for (const key of [peekCardContextKey, ...monacoEscapeContextKeys]) {
+    for (const key of [peekCardContextKey, 'editorHoverVisible', ...monacoEscapeContextKeys]) {
       const context = editor.createContextKey<boolean>(key, false)
       context.set(true)
       escape()
