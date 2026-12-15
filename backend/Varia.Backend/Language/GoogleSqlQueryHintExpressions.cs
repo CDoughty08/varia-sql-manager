@@ -44,7 +44,7 @@ internal sealed partial class GoogleSqlQueryHints
                 return PathValue(expression, sources, scope, depth);
             case GoogleSqlSubscriptExpression access:
                 var sequence = Read(access.Target);
-                if (sequence.Element is not { } element) return Unsupported;
+                if (ElementOf(sequence) is not { } element) return Unsupported;
                 var safe = false;
                 var index = access.Index;
                 if (index is GoogleSqlFunctionCallExpression { Arguments: [var position] } function)
@@ -56,7 +56,7 @@ internal sealed partial class GoogleSqlQueryHints
                 }
                 var numberIndex = Read(index);
                 return numberIndex.Type == "INT64" ? element with
-                    { Nullable = safe ? true : MayBeNull(MayBeNull(sequence.Nullable, numberIndex.Nullable), element.Nullable) } : Unsupported;
+                    { Evidence = "inferred", Nullable = safe ? true : MayBeNull(MayBeNull(sequence.Nullable, numberIndex.Nullable), element.Nullable) } : Unsupported;
             case GoogleSqlArrayConstructorExpression array:
                 if (array.Elements.Count > QueryHintBuilder.MaxItems) return TooDeep;
                 var members = array.Elements.Select(e => e.Expression).ToArray();

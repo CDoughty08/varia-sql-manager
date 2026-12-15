@@ -124,6 +124,9 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     if (node.kind === 'scope') roots.set(node.id, node.parent === undefined ? node.id : roots.get(node.parent) ?? node.id)
   }
   const current = activeScope(graph.items.filter((node): node is Scope => node.kind === 'scope' && node.parent === undefined), caret, text.length)
+  // A set's later branches can be siblings of the declaring scope. The CTE range covers all of them.
+  const hiddenCtes = settings['textEditor.queryHints.outputType.ctes'] ? undefined : selectionState(
+    graph.items.filter(node => node.kind === 'scope' && node.declarationKind === 'cte').map(node => node.span))
   const mappings = mappingLabels(graph, byId, settings)
   const lineage = lineageLabels(graph, byId, settings)
   const selection = selectionState(context.selections)
@@ -170,9 +173,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       caret >= span.start && caret <= span.end
     const local = settings['textEditor.queryHints.localInference']
     const type = item.type
-    const owner = byId.get(item.scope)
-    const showScope = owner?.kind !== 'scope' || owner.declarationKind !== 'cte' || settings['textEditor.queryHints.outputType.ctes']
-    if (showScope && type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
+    if (!hiddenCtes?.selected(item.span) && type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
       && accept('outputType', item, smart, span)) {
       const label = formatType(type.value, settings, graph.provider)
       add('outputType', span, detailed('outputType') ? `Type ${label}` : label, source[type.evidence], item.scope)

@@ -45,6 +45,29 @@ describe('inline query projection labels', () => {
     expect(nested(8, 'ARRAY<STRUCT<INT64>')).toBe('array')
     expect(nested(0, 'INT64')).toBe('int64')
   })
+  it('hides every branch of a CTE when CTE output types are disabled', () => {
+    const text = 'WITH c AS (SELECT 1 AS n UNION ALL SELECT 2) SELECT c.n FROM c'
+    const slot = (name: string) => ({ start: text.indexOf(name), end: text.indexOf(name) + name.length })
+    const type = { value: { base: 'INT64' }, evidence: 'inferred' } as const
+    const graph = queryHintGraphSchema(text).parse({
+      provider: 'bigquery', isIncomplete: false, reasons: [], items: [
+        { id: 0, kind: 'scope', span: slot(text), returnsRows: true },
+        { id: 1, kind: 'scope', parent: 0, span: slot('c AS (SELECT 1 AS n UNION ALL SELECT 2)'), declarationKind: 'cte',
+          declaration: 'c', identifier: slot('c') },
+        { id: 2, kind: 'output', scope: 1, form: 'literal', ordinal: 1, span: slot('1'), type },
+        { id: 3, kind: 'scope', parent: 0, span: slot('SELECT 2'), setOperator: 'union' },
+        { id: 4, kind: 'output', scope: 3, form: 'literal', ordinal: 1, span: slot('2'), type },
+        { id: 5, kind: 'scope', parent: 0, span: slot('SELECT c.n FROM c') },
+        { id: 6, kind: 'output', scope: 5, form: 'column', ordinal: 1, span: slot('c.n'), type }
+      ], edges: [{ kind: 'branch', from: 4, to: 2, evidence: 'syntax' }]
+    })
+    const outputs = (ctes: boolean) => projectionLabels(graph, {
+      text, caret: 0, selections: [], view: { provider: 'bigquery' },
+      settings: { ...activeHintSettings.defaults, ...always, 'textEditor.queryHints.outputType.ctes': ctes }
+    }).filter(item => item.id === 'outputType').map(item => item.span)
+    expect(outputs(true)).toEqual([slot('1'), slot('2'), slot('c.n')])
+    expect(outputs(false)).toEqual([slot('c.n')])
+  })
   it('separates computed expressions, aggregates, windows and source nullability', () => {
     const values = (prefs: HintOverrides) => projectionLabels({
       ...graph, items: [

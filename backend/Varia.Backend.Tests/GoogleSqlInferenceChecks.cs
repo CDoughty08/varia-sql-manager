@@ -34,6 +34,11 @@ internal static partial class GoogleSqlQueryHintChecks
             [_, { Type.Value.Base: "ARRAY<STRUCT<INT64, ARRAY<STRUCT<STRING>>>>" }, { Type.Value.Base: "STRUCT" }] &&
             Bind("SELECT STRUCT(" + string.Join(',', Enumerable.Range(1, 64).Select(i => $"1 AS col{i}")) + ")").Items is
             [_, { Type.Value.Base: "STRUCT" }], "nested labels omit field names and fall back as a unit for unknown or wide shapes");
+        static string Nested(int count) => Enumerable.Range(0, count).Aggregate("1", (value, _) => $"STRUCT({value} AS x)");
+        var deep = Bind($"SELECT {Nested(8)}, {Nested(9)}, {Nested(9)}{string.Concat(Enumerable.Repeat(".x", 9))}");
+        check(deep.Items is [_, { Type.Value.Base: { } full }, { Type.Value.Base: "STRUCT" }, { Type.Value.Base: "INT64" }] &&
+            full.Count(c => c == '<') == 8 && full.Count(c => c == '>') == 8,
+            "the eight-level display budget collapses a deeper label without dropping a provable field path");
         check(Bind("SELECT item.x, idx FROM UNNEST([STRUCT(7 AS x)]) AS item WITH OFFSET AS idx").Items is
             [_, { Type.Value.Base: "INT64", Nullable.Value: false }, { Type.Value.Base: "INT64", Nullable.Value: false }],
             "UNNEST exposes struct fields and an independent INT64 offset");
@@ -62,10 +67,33 @@ internal static partial class GoogleSqlQueryHintChecks
             Bind("CREATE TEMP TABLE x (t STRING(10)); INSERT x(t) VALUES ('a')", ["insertTarget"]).Items
                 .Single(i => i.Kind == "target").Type?.Value?.Capacity is { Size: 10, Unit: "characters" },
             "insertTarget can bind declared and inferred temporary table shapes in isolation");
+        const string afterWrite = "CREATE TEMP TABLE t AS SELECT [STRUCT(1 AS id)] AS items; " +
+            "INSERT t(items) VALUES ([STRUCT(CAST(NULL AS INT64) AS id)]); " +
+            "SELECT i.id, t.items[OFFSET(0)].id FROM t CROSS JOIN UNNEST(t.items) i";
+        foreach (var families in new string[][] { Both, ["outputType", "nullability", "insertTarget"] })
+            check(Bind(afterWrite, families).Items.TakeLast(2).ToArray() is [{ Type.Value.Base: "INT64", Nullable: null },
+                { Type.Value.Base: "INT64", Nullable: null }],
+                "a temporary write preserves nested types and retires field nullability independently of target hints");
+        check(Bind("SELECT id FROM UNNEST([STRUCT('s' AS id)]) AS r WITH OFFSET AS id").Items is
+            [_, { Type: null, Nullable: null }], "an offset cannot override a same-named UNNEST field");
+        var widths = Bind("CREATE TEMP TABLE t (a STRING(2), b BYTES(2)); " +
+            "INSERT t (a,b) VALUES ('a😀',b'xy'), ('éy',b'xyz'), ('😀😀😀',b'\\x41')", ["narrowing"]);
+        check(widths.Items.Where(i => i.Kind == "conversion").Select(i => i.Conversion?.CertainLoss)
+            .SequenceEqual([null, null, true, true, true, null]),
+            "STRING counts Unicode code points, BYTES counts literal bytes, and escape sequences are unproven");
+        var limits = Bind("CREATE TEMP TABLE t (a NUMERIC(38,9), b BIGNUMERIC(76,38), c NUMERIC(29)); " +
+            "INSERT t (a,b,c) VALUES (1,2,3)", ["insertTarget"]);
+        check(limits.Items.Where(i => i.Kind == "target").ToArray() is
+            [{ Type.Value: { Precision: 38, Scale: 9 } }, { Type.Value: { Precision: 76, Scale: 38 } },
+                { Type.Value: { Precision: 29, Scale: 0 } }],
+            "numeric bounds include the fractional digits, with an omitted declared scale defaulting to zero");
         var named = Bind(byName, ["outputType", "implicitConversion"]);
         check(named.Items.Where(i => i.SetType is not null).Select(i => i.SetType?.Value?.Base).SequenceEqual(["FLOAT64", "STRING"]) &&
             named.Items.Where(i => i.Kind == "conversion").ToArray() is [{ Conversion: { Context: "set", From.Base: "INT64", To.Base: "FLOAT64" },
                 Span: { Start: 7, End: 8 } }], "name-based set conversions attach to their original output and first result slot");
+        var unproved = Bind("SELECT 1 AS x, 'a' AS y LEFT OUTER UNION ALL BY NAME SELECT 2.0 AS x", ["outputType", "implicitConversion"]);
+        check(unproved.Edges is [{ Kind: "branchByName" }] && unproved.Items.All(i => i.Conversion is null && i.SetType is null),
+            "a name-padded set cannot supply an invented supertype or conversion");
         const string arithmetic = "SELECT /* 😀 */ 1 + CAST(2 AS FLOAT64)";
         var implicitOnly = Bind(arithmetic, ["implicitConversion"]);
         check(implicitOnly.Items is [_, { Type: null, Nullable: null }, { Conversion: { Explicit: false, Context: "expression",
@@ -75,7 +103,9 @@ internal static partial class GoogleSqlQueryHintChecks
         foreach (var unsupported in new[] { "SELECT @unknown + 1", "SELECT IF(TRUE, '1', 2)", "SELECT [1, TRUE]",
             "SELECT x FROM UNNEST(@items) x", "SELECT a.x FROM UNNEST([STRUCT(1 AS y)]) a",
             "SELECT 1 UNION ALL SELECT TRUE", "SELECT 1 UNION ALL SELECT *, 2 FROM f", "SELECT [1,2].value",
-            "DECLARE a NUMERIC(40, 2); SELECT a", "DECLARE b STRING(0); SELECT b" })
+            "DECLARE a NUMERIC(40, 2); SELECT a", "DECLARE b STRING(0); SELECT b",
+            "DECLARE x BIGNUMERIC(77,38); SELECT x", "DECLARE x NUMERIC(2,3); SELECT x",
+            "DECLARE x BYTES(1,2); SELECT x", "DECLARE x BIGNUMERIC(76,39); SELECT x" })
         {
             var result = Bind(unsupported, ["outputType", "implicitConversion"]);
             check(result.IsIncomplete && result.Items.All(i => i.SetType is null && i.Conversion is null) &&
@@ -125,7 +155,12 @@ internal static partial class GoogleSqlQueryHintChecks
         check(bind("SELECT i.sku FROM Sales.Catalog c LEFT JOIN UNNEST(c.items) i ON TRUE", Both).Items is
             [_, { NullExtended: null, Nullable.Value: true }], "already nullable fields do not imply a required source");
         check(bind("SELECT c.items[SAFE_OFFSET(2)].price FROM Sales.Catalog c", Both).Items is
-            [_, { Type.Value.Base: "NUMERIC", Nullable.Value: true }], "safe indexing propagates through a required nested field");
+            [_, { Type: { Value.Base: "NUMERIC", Evidence: "inferred" }, Nullable: { Value: true, Evidence: "inferred" } }],
+            "safe indexing infers nullability without claiming an indexed nullable field");
+        check(bind("SELECT c.ids[SAFE_OFFSET(2)], STRUCT(c.id AS n).n FROM Sales.Catalog c", Both).Items is
+            [_, { Type.Evidence: "inferred", Nullable: { Value: true, Evidence: "inferred" } },
+                { Type.Evidence: "inferred", Nullable: { Value: false, Evidence: "inferred" } }],
+            "computed reads of indexed values stay under local inference controls");
         check(bind("SELECT Sales.asFloat(c.id) FROM Sales.Catalog c", ["outputType"]).Items is
             [_, { Type: { Value.Base: "FLOAT64", Evidence: "index" } }], "one verified scalar routine signature supplies its return type");
         const string insert = "INSERT Sales.Catalog (title, code, total) VALUES ('four', b'a', 1)";

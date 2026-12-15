@@ -83,9 +83,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     declarations = false;
                     if (!MapSelect(query.Query, Span(query))) return;
                     break;
-                case GoogleSqlInsertStatement insert when inserts || sets || Follow || Conversions:
+                case GoogleSqlInsertStatement insert:
                     declarations = false;
-                    if (!Insert(insert)) return;
+                    if ((inserts || sets || Follow || Conversions) && !Insert(insert)) return;
                     break;
                 default:
                     facts.Incomplete("unsupported");
@@ -489,7 +489,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     // The expression type never inherits a declared target's width, precision or scale.
     internal sealed record Value(string? Type, bool? Nullable, string Evidence = "inferred", string Reason = "unsupported",
         QueryHintType? Target = null, Value? Element = null, Dictionary<string, Value>? Fields = null,
-        bool UntypedNull = false, string? LiteralKind = null, string? Computation = null, bool Extended = false, bool Column = false);
+        bool UntypedNull = false, string? LiteralKind = null, string? Computation = null, bool Extended = false, bool Column = false,
+        bool TypeOnly = false);
     internal static readonly Value Unsupported = new(null, null);
     internal static readonly Value Unresolved = new(null, null, Reason: "unresolved");
 

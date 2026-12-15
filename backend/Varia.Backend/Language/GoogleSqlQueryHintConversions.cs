@@ -89,8 +89,10 @@ internal sealed partial class GoogleSqlQueryHints
                 facts.Incomplete("unsupported");
                 continue;
             }
-            var element = left.Element ?? right.Element;
-            if (element is not null) element = element with { Nullable = MayBeNull(left.Element?.Nullable, right.Element?.Nullable) };
+            var a = ElementOf(left);
+            var b = ElementOf(right);
+            var element = a ?? b;
+            if (element is not null) element = element with { Nullable = MayBeNull(a?.Nullable, b?.Nullable) };
             values[id] = new(type, MayBeNull(left.Nullable, right.Nullable), Target: new(type), Element: element);
             if (types || sets) slots[id] = slots[id] with { SetType = new(new(type), "inferred") };
             if (!Conversions) continue;
@@ -136,8 +138,19 @@ internal sealed partial class GoogleSqlQueryHints
             var text = request.Text.AsSpan(site.Start, site.End - site.Start);
             if (from == "BYTES" && text.Length > 0 && text[0] is 'b' or 'B') text = text[1..];
             if (text.Length >= 2 && text[0] is '\'' or '"' && text[^1] == text[0] &&
-                !text[1..^1].ContainsAny('\\', text[0]) && !text.ContainsAnyExceptInRange(' ', '~'))
-                loss = text.Length > capacity + 2;
+                !text[1..^1].ContainsAny('\\', text[0]))
+            {
+                var contents = text[1..^1];
+                if (from == "BYTES")
+                    loss = !contents.ContainsAnyExceptInRange(' ', '~') && contents.Length > capacity;
+                else if (contents.Length > capacity)
+                {
+                    // STRING limits count Unicode code points. An astral character occupies two UTF-16 units.
+                    var length = 0;
+                    foreach (var _ in contents.EnumerateRunes()) length++;
+                    loss = length > capacity;
+                }
+            }
         }
         changes.Add(new(0, "conversion", site, Scope: scope, Conversion: new(new(from), target, context, column,
             explicitCast, loss ? true : null)));

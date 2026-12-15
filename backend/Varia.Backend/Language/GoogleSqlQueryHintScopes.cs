@@ -70,7 +70,7 @@ internal sealed partial class GoogleSqlQueryHints
                     var array = Infer(unnest.Expression, sources, scope);
                     if (array.Element is null) facts.Incomplete(array.Reason);
                     sources.Add(new([], elementAlias, Span(unnest), null, null)
-                        { Element = array.Element ?? Unresolved, Offset = offset is null ? null : Key(offset) });
+                        { Element = ElementOf(array) ?? Unresolved, Offset = offset is null ? null : Key(offset) });
                     break;
                 case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table
                     when TablePath(table.Name) is { } path:
@@ -89,7 +89,7 @@ internal sealed partial class GoogleSqlQueryHints
                     // A path rooted in a preceding alias can denote an implicit correlated UNNEST.
                     if (path.Length > 1 && names.Contains(Key(path[0])))
                     {
-                        if (!Evaluate || Reference(path, sources).Element is not { } element) return Reject("ambiguous");
+                        if (!Evaluate || ElementOf(Reference(path, sources)) is not { } element) return Reject("ambiguous");
                         sources.Add(new([], alias ?? path[^1], Span(table.Name), null, null) { Element = element });
                         break;
                     }
