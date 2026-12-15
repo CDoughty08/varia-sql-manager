@@ -9,6 +9,7 @@ import type { Disposable } from '../core/types'
 import type { BackendStateService } from '../services/backend'
 import type { ConnectionService } from '../services/connections'
 import { isWelcomeQuery, type DocumentService } from '../services/documents'
+import { HintCacheBudget } from './HintCacheBudget'
 import type { IndexStateStore } from './IndexCompletionService'
 import type { HintBinding, SqlLanguageService } from './SqlLanguageService'
 
@@ -43,6 +44,7 @@ interface Entry {
   readonly subscriptions: Disposable[]
   views: number
   plan?: Plan
+  result?: QueryHintsResult
   timer?: ReturnType<typeof setTimeout>
   active?: AbortController
   retried: boolean
@@ -54,16 +56,16 @@ interface Entry {
 export class QueryHintsService extends SnapshotStore<number> implements Disposable {
   private readonly entries = new Map<Model, Entry>()
   private readonly ready = new Set<Entry>()
-  private readonly cache = new Map<Entry, { result: QueryHintsResult; bytes: number }>()
-  private bytes = 0
+  private readonly budget: HintCacheBudget
   // A view can be parked and reacquired while its last cancelled request still occupies a slot.
   private readonly running = new Set<string>()
   private disposed = false
   private readonly unsubscribe: (() => void)[]
   constructor(private readonly language: SqlLanguageService, private readonly documents: DocumentService,
     connections: ConnectionService, private readonly backend: Pick<BackendStateService, 'getSnapshot' | 'subscribe'>,
-    private readonly demand: QueryHintDemand, private readonly indexes?: IndexStateStore) {
+    private readonly demand: QueryHintDemand, private readonly indexes?: IndexStateStore, supplements?: { readonly hintBudget: HintCacheBudget }) {
     super(0)
+    this.budget = supplements?.hintBudget ?? new HintCacheBudget()
     const reconcile = () => {
       for (const entry of this.entries.values()) this.reconcile(entry)
     }
@@ -104,11 +106,8 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
   get(model: Model): QueryHintsResult | undefined {
     const entry = this.entries.get(model)
     if (!entry) return
-    const hit = this.cache.get(entry)
-    if (!hit) return
-    this.cache.delete(entry)
-    this.cache.set(entry, hit)
-    return hit.result
+    if (entry.result) this.budget.touch(entry)
+    return entry.result
   }
 
   /** The existing, generation-checked index event fanout calls this once for each change. */
@@ -126,8 +125,7 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
         }
         continue
       }
-      const cached = this.cache.get(entry)
-      if (cached && this.matched(entry, cached.result, event)) this.schedule(entry)
+      if (entry.result && this.matched(entry, entry.result, event)) this.schedule(entry)
     }
   }
 
@@ -238,11 +236,11 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
       if (result === 'preempted') { this.retry(entry); return }
       entry.rechecked.limit = Math.max(entry.rechecked.limit, Math.min(result.coldCount ?? 0, languageLimits.coldDatabases))
       this.drop(entry)
-      const bytes = new TextEncoder().encode(JSON.stringify(result)).length
-      if (bytes > hintAnalysisLimits.cacheBytes) return
-      while (this.bytes + bytes > hintAnalysisLimits.cacheBytes) this.drop(this.cache.keys().next().value!)
-      this.cache.set(entry, { result, bytes })
-      this.bytes += bytes
+      if (!this.budget.retain(entry, result, () => {
+        entry.result = undefined
+        this.publish(this.getSnapshot() + 1)
+      })) return
+      entry.result = result
       this.publish(this.getSnapshot() + 1)
     } catch {
       // Passive analysis is best effort. A failure neither raises a toast nor starts a retry loop.
@@ -250,9 +248,9 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
       this.running.delete(plan.binding.documentId)
       // A failed recheck leaves a partial snapshot. Match events that raced the worker
       // against whichever snapshot is current, without polling or reviving a retired plan.
-      const cached = entry.plan === plan && this.cache.get(entry)
+      const cached = entry.plan === plan && entry.result
       if (cached) {
-        for (const event of entry.attached) if (this.matched(entry, cached.result, event)) this.schedule(entry)
+        for (const event of entry.attached) if (this.matched(entry, cached, event)) this.schedule(entry)
       }
       entry.attached.length = 0
       entry.active = undefined
@@ -261,10 +259,9 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
   }
 
   private drop(entry: Entry): boolean {
-    const cached = this.cache.get(entry)
-    if (!cached) return false
-    this.cache.delete(entry)
-    this.bytes -= cached.bytes
+    this.budget.release(entry)
+    if (!entry.result) return false
+    entry.result = undefined
     return true
   }
 

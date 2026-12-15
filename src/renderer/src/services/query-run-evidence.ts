@@ -1,0 +1,367 @@
+import type { editor } from 'monaco-editor'
+import type { QueryResult, ResultDescriptor } from '../../../shared/contracts'
+import { jobIdSchema, jobLocationSchema, jobProjectSchema } from '../../../shared/bigquery/jobs'
+import { scanGoogleSql } from '../../../shared/googlesql/lexer'
+import { lexSql } from '../../../shared/sql/lexer'
+import { validatedRunProof, type QueryRunHints, type QueryRunProof } from '../../../shared/query-hints/run-evidence'
+import type { LineMapSegment } from '../../../shared/statement-scope'
+import type { EventBus } from '../core/events'
+import type { Disposable } from '../core/types'
+import { isQueryDocument, runsFresh } from '../documents'
+import { HintCacheBudget } from '../languages/HintCacheBudget'
+import type { ResultsService, ResultSetEntry } from '../results/ResultsService'
+import type { SettingsService } from '../settings/SettingsService'
+import type { DocumentService } from './documents'
+import type { QueryService, QueryState } from './queries'
+import type { ConnectionService } from './connections'
+
+type Model = editor.ITextModel
+type Provider = 'sqlserver' | 'bigquery'
+export interface QueryRunJob { readonly connectionId: string; readonly project: string; readonly location: string; readonly jobId: string }
+export interface QueryRunEvidence {
+  readonly queryId: string
+  readonly provider: Provider
+  readonly kind: 'select' | 'dml'
+  readonly span: { readonly start: number; readonly end: number }
+  readonly completedAt: number
+  readonly elapsedMs: number
+  readonly returnedRows?: number
+  readonly retainedRows?: number
+  readonly remoteRows?: number
+  readonly affectedRows?: number
+  readonly truncated: boolean
+  readonly grid?: { readonly entryKey: string; readonly generation: number; readonly resultId: number }
+  readonly job?: QueryRunJob
+  readonly schema?: readonly { readonly name?: string; readonly type?: string; readonly nullable?: boolean }[]
+}
+
+interface Dependencies {
+  documents: Pick<DocumentService, 'get' | 'getModel' | 'subscribe'>
+  connections: Pick<ConnectionService, 'get' | 'isLive' | 'bindingRevision' | 'subscribe'>
+  queries: Pick<QueryService, 'getSnapshot' | 'executionVersion' | 'sessionLocation' | 'runEvidence' | 'subscribe'>
+  results: Pick<ResultsService, 'getSnapshot' | 'currentEntry' | 'subscribe'>
+  events: Pick<EventBus, 'subscribe'>
+  settings: Pick<SettingsService, 'get' | 'subscribe'>
+  hintOptions(tabId: string): { enabled: boolean; schema: boolean }
+  hintBudget?: HintCacheBudget
+  revealGrid?(tabId: string, entryKey: string, current: () => boolean): boolean
+  openJob?(job: QueryRunJob, current: () => boolean): Promise<boolean>
+}
+
+interface Origin {
+  tabId: string; queryId: string; provider: Provider; connectionId: string; generation: number
+  project?: string; location?: string; mode: boolean; database: string; targetId?: string; connectionTarget?: string
+  binding: number; model: Model; version: number; execution: number; start: number; length: number
+  session?: object; request: QueryRunHints; dispatched?: boolean; omitSchema?: boolean
+  value?: QueryRunEvidence; handle?: ResultSetEntry['handle']
+  stop?: () => void
+}
+
+const count = (n: number | undefined): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0
+const maximum = 262_144
+const tokenize = (provider: Provider, text: string) => provider === 'bigquery' ? scanGoogleSql(text) : lexSql(text)
+
+/** Whitespace or complete, earlier SELECTs may precede a selection. Prove its boundaries in the source.
+ * Never splice together fragments, infer a missing preamble or treat a substring of a token as a statement. */
+function offset(model: Model, provider: Provider, sql: string, line: number, column: number, map?: readonly LineMapSegment[]) {
+  if (!sql.length || model.getValueLength() > maximum || line < 1 || line > model.getLineCount()
+    || column < 1 || column > model.getLineMaxColumn(line)) return
+  if (map?.length && (map.length !== 1 || map[0].effectiveStartLine !== 1 || map[0].sourceStartLine !== line
+    || (map[0].sourceStartColumn ?? 1) !== column || map[0].lineCount !== sql.split(/\r\n|\n|\r/).length)) return
+  const start = model.getOffsetAt({ lineNumber: line, column }), source = model.getValue()
+  if (!source.startsWith(sql, start)) return
+  const prefix = source.slice(0, start), suffix = source.slice(start + sql.length).trimStart()
+  if (prefix.trim()) {
+    let first = true
+    for (const token of tokenize(provider, prefix)) {
+      const word = prefix.slice(token.start, token.end)
+      if (!word.trim()) continue
+      if (word === ';') { first = true; continue }
+      if (first && (token.kind !== 'word' || word.toUpperCase() !== 'SELECT')) return
+      first = false
+      if (token.kind === 'word' && /^(?:SET|DECLARE|USE|GO|INTO|EXEC(?:UTE)?|BEGIN|END|CALL|CREATE|DROP|INSERT|UPDATE|DELETE|MERGE|ALTER)$/i.test(word)) return
+      if (/^(?:variable|temp|parameter|systemVariable|special|sqlcmd|lineComment|comment|blockComment)$/.test(token.kind)) return
+    }
+    if (!first) return
+  }
+  if (suffix && suffix[0] !== ';') {
+    const trimmed = sql.trimEnd(), last = tokenize(provider, trimmed).at(-1)
+    if (!last || trimmed.slice(last.start) !== ';') return
+  }
+  return start
+}
+
+const activeSession = (state: QueryState | undefined, provider: Provider) => provider === 'bigquery' ? state?.bigQuerySession : state?.session
+function knownSession(state: QueryState | undefined) {
+  const info = state?.bigQuerySession?.info
+  return !state?.resettingBigQuery && !state?.transaction?.actionInFlight
+    && (!info || (!info.defaultProjectSet && !info.defaultProject && !info.defaultDataset && !info.tempTableCount
+      && !info.tempTables.length && info.transaction === 'none'))
+}
+
+function boundGrid(summary: QueryResult, proof: QueryRunProof, generation: number): ResultDescriptor | undefined {
+  if (proof.kind !== 'select' || !proof.resultId || summary.discardedResultSets !== 0 || summary.resultSets.length !== 1) return
+  const set = summary.resultSets[0]
+  return set.resultId === proof.resultId && set.generation === generation && set.kind === 'rows' && set.state === 'complete'
+    && set.index === 0 && set.batchNumber === 1 && set.iteration === 1 && set.incomplete === false && set.columns.length ? set : undefined
+}
+
+/** At most one exact run per model. The only text retained is validated metadata, never SQL, messages or parameter values. */
+export class QueryRunEvidenceService implements Disposable {
+  private readonly captures = new Map<string, Origin>()
+  private readonly epochs = new WeakMap<object, string>()
+  private readonly listeners = new Set<(tabId: string) => void>()
+  private readonly stops: (() => void)[]
+  private readonly budget: HintCacheBudget
+
+  constructor(private readonly deps: Dependencies) {
+    this.budget = deps.hintBudget ?? new HintCacheBudget()
+    deps.queries.runEvidence = this
+    const reconcile = () => {
+      for (const id of this.captures.keys()) this.optionsChanged(id)
+    }
+    const event = deps.events.subscribe(e => { if (e.type === 'session.ended') this.invalidate(e.tabId) })
+    this.stops = [deps.documents, deps.connections, deps.settings, deps.queries].map(service => service.subscribe(reconcile))
+    this.stops.push(() => event.dispose(), deps.results.subscribe(() => {
+      for (const o of this.captures.values()) if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o)
+    }))
+  }
+
+  subscribe(listener: (tabId: string) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private emit(id: string) { for (const f of this.listeners) f(id) }
+
+  optionsChanged(id: string) {
+    const o = this.captures.get(id)
+    if (!o) return
+    if (!this.matches(o)) return this.invalidate(id)
+    const options = this.deps.hintOptions(id)
+    if (!options.schema && o.request.schema) {
+      o.omitSchema = true
+      if (!o.dispatched) o.request = { ...o.request, schema: false }
+      if (o.value?.schema) {
+        const { schema: _schema, ...summary } = o.value
+        o.value = summary
+        this.emit(id)
+      }
+    }
+    if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o)
+  }
+
+  invalidate(id: string) {
+    const origin = this.captures.get(id)
+    if (!origin) return
+    this.captures.delete(id)
+    this.budget.release(origin)
+    origin.stop?.()
+    if (origin.value) this.emit(id)
+  }
+
+  /** Session eligibility is independent of whether the last-run labels are displayed. */
+  executionContext(id: string) {
+    const { documents, connections, queries, settings } = this.deps
+    const doc = documents.get(id), state = queries.getSnapshot()[id]
+    if (!doc?.connectionId || !isQueryDocument(doc) || doc.multiMode || !connections.isLive(doc.connectionId) ||
+      !knownSession(state) || state?.jobs?.length || state?.running) return
+    const provider = doc.provider ?? 'sqlserver'
+    const connection = connections.get(doc.connectionId)
+    if (!connection || (connection.providerId ?? 'sqlserver') !== provider ||
+      (provider === 'sqlserver' ? !doc.database : doc.database && !/^\w{1,1024}$/.test(doc.database))) return
+    const session = activeSession(state, provider)
+    const fresh = provider === 'bigquery' && runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode'))
+    const epoch = session && this.epochs.get(session)
+    if (session && (!epoch || fresh)) return
+    const request: QueryRunHints = epoch ? { session: 'reuse', schema: false, contextEpoch: epoch }
+      : { session: fresh ? 'fresh' : 'initial', schema: false }
+    const revision = connections.bindingRevision(connection)
+    const current = () => {
+      const now = queries.getSnapshot()[id], selected = documents.get(id)
+      return !!selected && !selected.multiMode && selected.database === doc.database &&
+        selected.connectionId === connection.id && selected.targetId === doc.targetId &&
+        connections.isLive(connection.id) && connections.get(connection.id)?.generation === connection.generation &&
+        connections.bindingRevision(connection) === revision && knownSession(now) && !now?.jobs?.length &&
+        activeSession(now, provider) === session && (!session || this.epochs.get(session) === epoch) &&
+        (provider !== 'bigquery' || runsFresh(selected, settings.get('queryExecution.bigQuery.queryMode')) === fresh)
+    }
+    return { current, request }
+  }
+
+  capture(tabId: string, queryId: string, sql: string, line: number, column: number, map?: readonly LineMapSegment[]) {
+    this.invalidate(tabId)
+    const { documents, connections, queries, settings } = this.deps
+    const options = this.deps.hintOptions(tabId)
+    if (!options.enabled) return
+    const doc = documents.get(tabId), model = documents.getModel(tabId)
+    if (!doc?.connectionId || !model || model.isDisposed() || !isQueryDocument(doc) || doc.multiMode || !connections.isLive(doc.connectionId)) return
+    const connection = connections.get(doc.connectionId), provider = doc.provider ?? 'sqlserver'
+    if (!connection || (connection.providerId ?? 'sqlserver') !== provider) return
+    const big = provider === 'bigquery'
+    const project = 'project' in connection.options ? connection.options.project : undefined
+    if (big && (!project || (doc.database && !/^\w{1,1024}$/.test(doc.database)))) return
+    const state = queries.getSnapshot()[tabId], session = activeSession(state, provider)
+    const mode = big && runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode'))
+    if (!knownSession(state) || state?.jobs?.length || (mode && session)) return
+    const epoch = session && this.epochs.get(session)
+    if (session && !epoch) return
+    const start = offset(model, provider, sql, line, column, map)
+    if (start === undefined) return
+    const request: QueryRunHints = epoch ? { session: 'reuse', schema: options.schema, contextEpoch: epoch }
+      : { session: mode ? 'fresh' : 'initial', schema: options.schema }
+    this.captures.set(tabId, {
+      tabId, queryId, model, start, length: sql.length, version: model.getVersionId(), execution: queries.executionVersion(tabId),
+      provider, connectionId: connection.id, project, mode, database: doc.database, targetId: doc.targetId,
+      binding: connections.bindingRevision(connection), connectionTarget: connection.targetId, generation: connection.generation,
+      location: big && session ? queries.sessionLocation(tabId) : undefined, session, request
+    })
+  }
+
+  private matches(o: Origin) {
+    const { queries, settings, connections, documents } = this.deps
+    const { tabId: id, model, connectionId, provider } = o
+    const doc = documents.get(id), connection = connections.get(connectionId), state = queries.getSnapshot()[id]
+    const options = this.deps.hintOptions(id)
+    if (!doc || !isQueryDocument(doc) || doc.multiMode || !connection || !connections.isLive(connectionId) || doc.connectionId !== connectionId
+      || doc.targetId !== o.targetId || connection.targetId !== o.connectionTarget || connections.bindingRevision(connection) !== o.binding
+      || connection.generation !== o.generation || doc.database !== o.database || (doc.provider ?? 'sqlserver') !== provider
+      || (connection.providerId ?? 'sqlserver') !== provider || model.isDisposed() || documents.getModel(id) !== model
+      || model.getVersionId() !== o.version || queries.executionVersion(id) !== o.execution || !knownSession(state)
+      || !options.enabled) return false
+    if (provider === 'bigquery' && (runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode')) !== o.mode
+      || !('project' in connection.options) || connection.options.project !== o.project
+      || (o.location !== undefined && queries.sessionLocation(id) !== o.location))) return false
+    if (state?.running && state.running.queryId !== o.queryId) return false
+    if (o.value && (state?.provenance?.queryId !== o.queryId || state.running)) return false
+    return (!o.value && o.dispatched) || activeSession(state, provider) === o.session
+  }
+
+  dispatch(id: string, queryId: string, fresh: boolean) {
+    const o = this.captures.get(id), state = this.deps.queries.getSnapshot()[id]
+    if (!o || queryId !== o.queryId || o.dispatched || state?.running?.queryId !== queryId || o.mode !== fresh || !this.matches(o)) return
+    o.dispatched = true
+    return o.request
+  }
+
+  /** Carry forward only the opaque session proof. Generated SQL has no source statement to annotate. */
+  completePreview(id: string, queryId: string, request: QueryRunHints, length: number, summary?: QueryResult, raw?: QueryRunProof) {
+    const state = this.deps.queries.getSnapshot()[id], provenance = state?.provenance
+    const proof = raw && validatedRunProof(raw, { queryId, length, runHints: request })
+    if (!provenance?.ctePreview || provenance.queryId !== queryId || state.running || !knownSession(state) ||
+      proof?.kind !== 'select' || !summary || summary.status !== 'completed' || summary.error ||
+      summary.database !== provenance.database || state.summary !== summary) return
+    if (state.session && summary.spid && state.session.spid === summary.spid && !summary.job)
+      this.epochs.set(state.session, proof.contextEpoch)
+    if (state.bigQuerySession && summary.bigQuerySession === state.bigQuerySession.info && proof.jobVerified)
+      this.epochs.set(state.bigQuerySession, proof.contextEpoch)
+  }
+
+  complete(id: string, queryId: string, summary?: QueryResult, raw?: QueryRunProof) {
+    const o = this.captures.get(id)
+    if (!o || queryId !== o.queryId || o.value) return
+    const proof = raw && validatedRunProof(raw, { queryId, length: o.length, runHints: o.request })
+    const { queries, results } = this.deps
+    const state = queries.getSnapshot()[id]
+    if (!proof || !o.dispatched || !this.matches(o) || !summary || summary.status !== 'completed' || summary.error
+      || summary.completedBatches !== 1 || summary.totalBatches !== 1 || summary.database !== o.database
+      || state?.provenance?.queryId !== queryId || state.running || !count(summary.elapsedMs)
+      || !count(Date.parse(summary.completedAt))) return this.invalidate(id)
+
+    const session = activeSession(state, o.provider)
+    const job = summary.job
+    const big = o.provider === 'bigquery'
+    if (big) {
+      if (job?.project !== o.project || !job || !jobIdSchema.safeParse(job.jobId).success || !jobProjectSchema.safeParse(job.project).success
+        || (proof.kind === 'select' ? job.statementType !== 'SELECT' : !['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(job.statementType ?? ''))
+        || (o.mode ? session || summary.bigQuerySession : !summary.bigQuerySession || state.bigQuerySession?.info !== summary.bigQuerySession)
+        || (o.location && job.location !== o.location)) return this.invalidate(id)
+      o.location = queries.sessionLocation(id)
+    } else if (job || !summary.spid || !session || summary.spid !== state.session?.spid
+      || (o.session && 'spid' in o.session && o.session.spid !== summary.spid)) return this.invalidate(id)
+    o.session = session
+    if (session) this.epochs.set(session, proof.contextEpoch)
+
+    const set = boundGrid(summary, proof, o.generation)
+    const result = results.getSnapshot()[id]
+    const entry = set && result?.queryId === queryId
+      ? result.sets.find(item => item.descriptor.resultId === set.resultId && item.descriptor.generation === o.generation)
+      : undefined
+    const grid = entry && set && entry.handle.getSnapshot().state === 'complete'
+      ? { entryKey: entry.key, resultId: set.resultId, generation: o.generation } : undefined
+    const value: QueryRunEvidence = {
+      queryId, provider: o.provider, kind: proof.kind, span: { start: o.start + proof.start, end: o.start + proof.end },
+      completedAt: Date.parse(summary.completedAt), elapsedMs: summary.elapsedMs,
+      truncated: !!set && (!!set.truncated || set.truncatedCells > 0),
+      ...grid ? { grid } : {},
+      ...big && job && proof.jobVerified && job.location && jobLocationSchema.safeParse(job.location).success
+        ? { job: { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId } } : {},
+      ...set && set.residence !== 'remote' && count(set.rowsRead) ? { returnedRows: set.rowsRead } : {},
+      ...set && set.residence !== 'remote' && count(set.rowsStored) ? { retainedRows: set.rowsStored } : {},
+      ...big && set && count(set.rowsTotal) ? { remoteRows: set.rowsTotal } : {},
+      ...proof.kind === 'dml' && count(summary.recordsAffected) ? { affectedRows: summary.recordsAffected } : {},
+      ...!o.omitSchema && set && proof.schema?.length === set.columns.length
+        ? { schema: proof.schema.map(({ ordinal: _ordinal, ...facets }) => facets) } : {}
+    }
+    if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
+    o.value = value
+    if (grid && entry) {
+      o.handle = entry.handle
+      o.stop = entry.handle.subscribe(() => { if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o) })
+    }
+    this.emit(id)
+  }
+
+  private gridLive(o: Origin) {
+    const grid = o.value?.grid
+    if (!grid || !o.handle || this.deps.results.getSnapshot()[o.tabId]?.queryId !== o.queryId) return false
+    const entry = this.deps.results.currentEntry(o.tabId, grid.entryKey)
+    return entry?.handle === o.handle && entry.descriptor.resultId === grid.resultId
+      && entry.descriptor.generation === grid.generation && entry.handle.getSnapshot().state === 'complete'
+  }
+
+  private releaseGrid(o: Origin) {
+    if (!o.value?.grid || this.captures.get(o.tabId) !== o) return
+    const { grid: _grid, ...summary } = o.value
+    o.value = summary
+    o.stop?.()
+    o.stop = o.handle = undefined
+    this.emit(o.tabId)
+  }
+
+  evidence(id: string, model: Model): QueryRunEvidence | undefined {
+    const o = this.captures.get(id)
+    if (!o?.value || model !== o.model || !this.matches(o)) return
+    this.budget.touch(o)
+    if (o.value.grid && !this.gridLive(o)) this.releaseGrid(o)
+    return o.value
+  }
+
+  async openGrid(id: string, queryId: string, allowed: () => boolean = () => true): Promise<boolean> {
+    const o = this.captures.get(id)
+    const grid = o?.value?.grid
+    if (!o || !grid || !this.deps.revealGrid) return false
+    const current = () => allowed() && this.current(id, queryId) && this.captures.get(id) === o && o.value?.grid === grid && this.gridLive(o)
+    return current() && this.deps.revealGrid(id, grid.entryKey, current) && current()
+  }
+
+  async openJob(id: string, queryId: string, allowed: () => boolean = () => true): Promise<boolean> {
+    const o = this.captures.get(id)
+    const job = o?.value?.job
+    if (!job || !this.deps.openJob) return false
+    const current = () => allowed() && this.current(id, queryId) && this.captures.get(id)?.value?.job === job
+    return current() && await this.deps.openJob(job, current) && current()
+  }
+
+  current(id: string, queryId: string): boolean {
+    const o = this.captures.get(id)
+    return !!o && o.queryId === queryId && this.evidence(id, o.model) !== undefined
+  }
+
+  dispose() {
+    if (this.deps.queries.runEvidence === this) this.deps.queries.runEvidence = undefined
+    for (const stop of this.stops) stop()
+    this.listeners.clear()
+    for (const id of this.captures.keys()) this.invalidate(id)
+  }
+}

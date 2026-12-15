@@ -765,6 +765,20 @@ describe('smoke-test backends', () => {
 })
 
 describe('BackendSupervisor results', () => {
+  it('preserves checked optional run metadata through the strict execution reply validator', async () => {
+    const value = supervisor('workbench')
+    const info = await value.request('connections.connect', options)
+    const request = {
+      ...query('tab-1'), connectionId: info.id, sql: 'SELECT\n    a,\n    b\nFROM dbo.SampleColumns\nORDER BY 2',
+      runHints: { session: 'initial' as const, schema: true }
+    }
+    const result = await value.request('query.execute', request)
+    expect(result.runProof).toMatchObject({
+      queryId: request.queryId, session: 'initial', kind: 'select', start: 0, end: request.sql.length, resultId: result.resultSets[0].resultId,
+      schema: [{ ordinal: 1, name: 'a', type: 'int' }, { ordinal: 2, name: 'b', type: 'varchar(96)' }]
+    })
+  })
+
   it('stamps the generation on a script\'s results and events, and reads them only from that generation', async () => {
     const value = supervisor('workbench')
     const info = await value.request('connections.connect', options)

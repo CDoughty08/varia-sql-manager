@@ -193,15 +193,18 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'scanBytes', 'scanCost', 'estimateDetails', 'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob', 'ctePreview'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
+  'textEditor.queryHints.lastRun.includeBatch', 'textEditor.queryHints.duration.includeBatch',
+  'textEditor.queryHints.rowCount.includeBatch', 'textEditor.queryHints.viewResults.includeBatch',
+  'textEditor.queryHints.viewJob.children',
   'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.trace.priority',
   'textEditor.queryHints.insertTarget.targetType',
   'textEditor.queryHints.setMapping.typeDetail',
   'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates',
   'textEditor.queryHints.outputType.windows',
-  'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin'
+  'textEditor.queryHints.nullability.origin'
 ])
 export type ActiveHintKey = typeof activeHintSettings.definitions[number]['key']

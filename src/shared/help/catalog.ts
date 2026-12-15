@@ -42,21 +42,26 @@ export const guideCatalog = {
     sourceAreas: ['src/renderer/src/contributions/query.ts', 'src/renderer/src/plans/', 'src/renderer/src/services/queries.ts', 'src/renderer/src/services/documents.ts', 'src/renderer/src/services/targets.ts', 'src/renderer/src/services/session.ts', 'src/renderer/src/editor/create-editor.ts', 'src/renderer/src/editor/statement-preview.ts', 'src/renderer/src/editor/sql-quick-fixes.ts', 'src/shared/completion/expand-star.ts', 'src/renderer/src/editor/FormatProfileWidget.ts', 'src/renderer/src/services/sql-formatting.ts', 'src/renderer/src/settings/SqlFormattingStudio.tsx', 'src/renderer/src/settings/SqlFormattingPreview.tsx', 'src/shared/formatting/', 'src/shared/settings/sql-formatting.ts', 'src/main/sql-format-trust.ts', 'src/main/varia-format-config.ts', 'backend/Varia.Backend/Language/StatementScopeResolver.cs', 'src/renderer/src/OpenTransactionPopover.tsx', 'src/renderer/src/services/safety-guard.ts', 'src/renderer/src/safety/SafetyGuardDialog.tsx', 'src/shared/safety/guardrails.ts', 'src/renderer/src/editor-groups/SqlDocumentTab.tsx', 'src/renderer/src/settings/EditorTabOptionsPreview.tsx', 'src/shared/query-history.ts', 'src/main/query-history-store.ts', 'src/renderer/src/services/query-history.ts', 'src/renderer/src/history/QueryHistoryPanel.tsx']
   },
   'query-hints': {
-    title: 'Read a query without running it',
-    summary: 'See output types, nullability and sort positions. Trace columns through INSERT and set operations in SQL Server and BigQuery.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION'],
+    title: 'Read query hints and revisit results',
+    summary: 'Inspect SQL Server and BigQuery types and sort positions, trace columns, preview CTEs, check row counts and reopen results.',
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'trace', 'INSERT', 'VALUES', 'UNION', 'CTE preview'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
+      { id: 'review', title: 'Review and run one statement' },
+      { id: 'revisit', title: 'Revisit a completed statement' },
       { id: 'inspect', title: 'Inspect labels from the keyboard' },
-      { id: 'trace', title: 'Check the order of imported columns' }
+      { id: 'trace', title: 'Check the order of imported columns' },
+      { id: 'preview', title: 'Preview a common table expression' }
     ],
-    related: ['run-query', 'bigquery'],
+    related: ['run-query', 'query-output', 'bigquery'],
     commands: [
       { id: 'editor.showQueryHints', context: 'queryEditor' },
+      { id: 'query.execute', context: 'queryEditor' },
       { id: 'editor.setQueryHintMode', context: 'queryEditor' },
       { id: 'editor.toggleQueryHints', context: 'queryEditor' },
       { id: 'editor.inspectQueryHints', context: 'queryEditor' },
+      { id: 'editor.previewQueryCte', context: 'queryEditor' },
       { id: 'editor.traceQueryColumn', context: 'queryEditor' },
       { id: 'editor.inspectQueryTrace', context: 'queryEditor' },
       { id: 'editor.nextQueryTrace', context: 'queryEditor' },
@@ -65,12 +70,20 @@ export const guideCatalog = {
       { id: 'editor.clearQueryTrace', context: 'queryEditor' }
     ],
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
-      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.insertTarget.mode',
+      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.resultSchema',
+      'textEditor.queryHints.run.mode', 'textEditor.queryHints.run.readsOnly',
+      'textEditor.queryHints.lastRun.mode', 'textEditor.queryHints.duration.mode', 'textEditor.queryHints.rowCount.mode',
+      'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode',
+      'textEditor.queryHints.scanBytes.mode', 'textEditor.queryHints.scanCost.mode', 'textEditor.queryHints.estimateDetails.mode',
+      'textEditor.queryHints.estimatedSchema', 'textEditor.queryHints.insertTarget.mode',
       'textEditor.queryHints.setMapping.mode', 'textEditor.queryHints.trace.mode', 'textEditor.queryHints.trace.trigger',
-      'textEditor.queryHints.lineage.mode', 'textEditor.queryHints.setMapping.byName'],
+      'textEditor.queryHints.lineage.mode', 'textEditor.queryHints.setMapping.byName',
+      'textEditor.queryHints.ctePreview.mode', 'textEditor.queryHints.ctePreview.rows', 'textEditor.queryHints.ctePreview.review'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
+      'src/renderer/src/editor/query-hint-runs.ts', 'src/renderer/src/services/query-run-evidence.ts', 'backend/Varia.Backend/QueryRunEvidence.cs',
       'src/renderer/src/editor/query-hint-mappings.ts', 'src/renderer/src/editor/query-hint-trace.ts', 'src/renderer/src/editor/query-hint-trace-view.ts',
+      'src/renderer/src/editor/query-hint-cte.ts', 'src/shared/query-hints/cte-preview.ts',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
   },
   'query-output': {

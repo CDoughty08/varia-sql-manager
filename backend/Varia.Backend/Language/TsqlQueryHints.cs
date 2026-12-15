@@ -26,11 +26,12 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
 
     internal void Bind()
     {
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage" or "ctePreview")))
+        var run = request.Families.Contains("run");
+        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage" or "ctePreview" or "run")))
             facts.Incomplete("unsupported");
         var preview = request.Families.Contains("ctePreview");
         var ordinary = types || nullability || ordinals || inserts || sets || trace || lineage;
-        if (!ordinary && !preview) return;
+        if (!ordinary && !preview && !run) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -41,6 +42,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             facts.Incomplete("unsupported");
             return;
         }
+        if (run) QueryRunAnchors.Plan(facts, script, token);
         if (preview) QueryCtePreviews.Plan(request, script, facts, token);
         if (!ordinary) return;
         Plan(script);

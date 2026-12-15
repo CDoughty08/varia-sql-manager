@@ -1,4 +1,5 @@
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
+import { codiconClass } from '../../../shared/icons'
 import { languageLimits } from '../../../shared/language-service'
 import { minimumFontSize, spaceScale } from '../../../shared/theme/metrics'
 import type { Disposable } from '../core/types'
@@ -13,6 +14,7 @@ export interface QueryHintView extends Disposable {
 }
 
 export interface QueryHintOwner {
+  activate?(index: number): void
   current(): boolean
   subscribe(listener: () => void): () => void
   cancelHover(): void
@@ -53,6 +55,11 @@ export function renderQueryHints(
   const current = () => !disposed && !model.isDisposed() && editor.getModel() === model && model.getVersionId() === version
     && !page.hidden && container.isConnected && container.ownerDocument === page && owner.current()
   const hidden = () => appearance.hideCaret ? editor.getPosition()?.lineNumber : undefined
+  const activate = (item: QueryHintLabel) => {
+    if (item.action === undefined || !current() || item.line === hidden()) return
+    editor.focus()
+    if (current()) owner.activate?.(item.action)
+  }
   const inspect = (source: readonly QueryHintLabel[]) => {
     if (!current()) return false
     const omit = hidden()
@@ -67,6 +74,7 @@ export function renderQueryHints(
       items: eligible.map((item, index) => ({ id: String(index), label: item.label, description: describe(item), item })),
       onDidAccept: ({ item }) => {
         if (!current() || item.line === hidden()) return
+        if (item.action !== undefined) { activate(item); return }
         const position = { lineNumber: item.line, column: item.column }
         editor.setPosition(position)
         editor.revealPositionInCenterIfOutsideViewport(position)
@@ -210,6 +218,13 @@ export function renderQueryHints(
         button.type = 'button'
         button.className = more ? 'query-hint-overflow' : 'query-hint-action'
         button.textContent = label
+        if (!more && items[0].icon) {
+          const icon = page.createElement('span')
+          icon.className = codiconClass(items[0].icon)
+          icon.dataset.icon = items[0].icon
+          icon.setAttribute('aria-hidden', 'true')
+          button.prepend(icon)
+        }
         const detail = more ? (items.length === 1 ? 'Inspect 1 more hint' : `Inspect ${items.length} more hints`) : describe(items[0])
         if (appearance.hover) button.title = detail
         button.setAttribute(more ? 'aria-label' : 'aria-description', detail)
@@ -217,7 +232,11 @@ export function renderQueryHints(
         focusKeys.set(button, key)
         if (key === focused) restore = button
         button.onmousedown = event => { event.preventDefault(); event.stopPropagation() }
-        button.onclick = () => { if (button.isConnected) inspect(items) }
+        button.onclick = () => {
+          if (!button.isConnected) return
+          if (!more && items[0].action !== undefined) activate(items[0])
+          else inspect(items)
+        }
         row.append(button)
         rendered++
       }
@@ -225,7 +244,7 @@ export function renderQueryHints(
       const overflowWidth = (count: number) => Math.ceil(measure('+' + count)) + spaceScale[3]
       const reserve = overflowWidth(overflow.length + labels.length)
       for (const item of labels) {
-        const needed = Math.ceil(measure(item.label)) + spaceScale[3]
+        const needed = Math.ceil(measure(item.label)) + spaceScale[3] + (item.icon ? size + spaceScale[1] : 0)
         if (needed > appearance.maxWidth || free - needed < (overflow.length || item !== labels.at(-1) ? reserve : 0)) overflow.push(item)
         else { free -= needed; add([item], item.label, false) }
       }

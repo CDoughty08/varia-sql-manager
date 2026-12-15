@@ -1,8 +1,8 @@
 import { expect } from './smoke.mjs'
-import { hintSamples, importSample, namedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { cteInput, cteOutput, hintInsert, hintJob, hintSamples, importSample, namedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
-  queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
+  hideOutput, outputPane, queryHintActions, queryHintJobDetails, resultGrid, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   quickInput, quickInputActive, quickInputBox, quickInputRows
 } from './ui.mjs'
 
@@ -202,6 +202,12 @@ async function configure(page, application, failures) {
   await capture('ordinal')
   await ui.control('ordinal.expression').selectOption('alias')
 
+  await move('statement', 'Statements')
+  await ui.control('ctePreview.rows').scrollIntoViewIfNeeded()
+  await expect(ui.control('ctePreview.mode')).toHaveValue('onDemand')
+  await expect(ui.control('ctePreview.rows')).toHaveValue('100')
+  await ui.control('ctePreview.rows').focus()
+  await capture('cte-preview')
   await move('appearance', 'Appearance')
   await ui.control('appearance.align').check()
   await expect(ui.control('appearance.maxGap')).toBeEnabled()
@@ -309,6 +315,188 @@ async function checkMappings(page, mod, application) {
   await capture('trace-cte')
   await page.keyboard.press('Escape')
   await settings(page, { enabled: false, 'trace.style': null, 'trace.trigger': null, 'trace.mode': null, defaultMode: 'statement' })
+}
+
+async function checkCtePreview(page, mod, application, languageCalls, provider, connectionId) {
+  const before = await activity(languageCalls)
+  const source = cteInput(provider)
+  await settings(page, { enabled: true, 'ctePreview.mode': 'always', 'ctePreview.rows': 7, 'ctePreview.detail': 'detailed',
+    'ctePreview.review': 'compact' })
+  await pasteScript(page, mod, application, source)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press(`${mod}+Home`)
+  const actions = queryHintActions(page)
+  const chosen = actions.filter({ hasText: 'Preview CTE prices' })
+  await expect(chosen).toHaveText('Preview CTE prices · up to 7 rows')
+  await captureEditor(page, provider + '-cte')
+  const modal = name => page.getByRole('dialog', { name: 'Preview CTE ' + name, exact: true })
+  await actions.filter({ hasText: 'Preview CTE remote_prices' }).click()
+  await expect(modal('remote_prices').getByLabel('SQL preview')).toContainText('store_prices')
+  await expect(modal('remote_prices').getByRole('button', { name: 'Run preview' })).toHaveCount(0)
+  await modal('remote_prices').screenshot({ path: imagePath(provider + '-cte-inspect') })
+  await modal('remote_prices').getByRole('button', { name: 'Close' }).click()
+
+  const dialog = modal('prices')
+  await chosen.click()
+  const submitted = await dialog.getByLabel('SQL to execute').textContent()
+  expect(submitted.replaceAll('\r\n', '\n')).toBe(cteOutput(provider))
+  await dialog.screenshot({ path: imagePath(provider + '-cte-compact') })
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await settings(page, { 'ctePreview.review': 'detailed', 'ctePreview.detail': 'brief' })
+  await expect(chosen).toHaveText('Preview CTE prices')
+  await editorTextbox(page).focus()
+  await page.keyboard.press(`${mod}+Home`)
+  // Inside the SELECT, away from the clickable view zone.
+  const line = source.split('\n').findIndex(value => value.includes('FROM basis'))
+  for (let i = 0; i < line; i++) await page.keyboard.press('ArrowDown')
+  await palette(page, 'Preview CTE at Caret')
+  await expect(dialog.getByLabel('SQL to execute')).toHaveText(cteOutput(provider))
+  await expect(dialog).toContainText('2 definitions')
+  if (provider === 'bigquery') await expect(dialog).toContainText('does not cap BigQuery charges')
+  await dialog.screenshot({ path: imagePath(provider + '-cte-expanded') })
+  expect(await activity(languageCalls)).toEqual(before)
+
+  await dialog.getByRole('button', { name: 'Run preview' }).click()
+  await expect(resultGrid(page)).toBeVisible()
+  const calls = (await languageCalls('query.execute')).slice(before[0])
+  expect(calls).toHaveLength(1)
+  const { params } = calls[0]
+  expect(params).toMatchObject({ connectionId, readOnly: true, startLine: 1, runHints: { guarded: true, schema: false } })
+  expect(params.sql.replaceAll('\r\n', '\n')).toBe(cteOutput(provider))
+  expect(params.preview).toBeUndefined()
+  expect(params.allowDeclareInReadOnly).toBeUndefined()
+  if (provider === 'bigquery') {
+    const estimates = (await languageCalls('bigquery.dryRun')).slice(before[3])
+    expect(estimates).toHaveLength(1)
+    expect(estimates[0].params).toMatchObject({ connectionId, sql: params.sql, hintEvidence: 'execute' })
+    expect(params.runHints.estimateEpoch).toBeTruthy()
+  }
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(source)
+  await page.screenshot({ path: imagePath(provider + '-cte-results') })
+  await hideOutput(page).click()
+  await expect(outputPane(page)).toBeHidden()
+  await settings(page, { enabled: false, 'ctePreview.mode': null, 'ctePreview.rows': null, 'ctePreview.detail': null, 'ctePreview.review': null })
+  await expect(actions).toHaveCount(0)
+  console.log('Query hints: ' + provider + ' CTE inspection and separate read-only execution passed.')
+}
+
+async function checkRunReview(page, mod, application, languageCalls, provider) {
+  const before = await activity(languageCalls)
+  const script = 'DELETE FROM Orders;\nSELECT 42'
+  await settings(page, { enabled: true, 'run.mode': 'always', 'run.label': 'kind', 'run.readsOnly': true })
+  await pasteScript(page, mod, application, script)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press(`${mod}+Home`)
+  const actions = queryHintActions(page)
+  await expect(actions).toHaveText(['Run SELECT'])
+  await settings(page, { 'run.readsOnly': false })
+  await expect(actions).toHaveText(['Run DELETE', 'Run SELECT'])
+  await captureEditor(page, provider + '-run-statement')
+  for (const [mode, kind, statement, line] of [['detailed', 'SELECT', 'SELECT 42', 2], ['compact', 'DELETE', 'DELETE FROM Orders;', 1]]) {
+    await settings(page, { 'run.review': mode })
+    await actions.filter({ hasText: 'Run ' + kind }).click()
+    const dialog = page.getByRole('dialog', { name: 'Review ' + kind })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByLabel('SQL to execute')).toHaveText(statement)
+    expect((await languageCalls('language.resolveStatement')).at(-1).params).toMatchObject({ line, column: 1, mode: 'execute' })
+    await dialog.screenshot({ path: imagePath(provider + '-review-' + mode) })
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+  }
+  await editorTextbox(page).focus()
+  await page.keyboard.press(`${mod}+A`)
+  await expect(actions).toHaveCount(0)
+  expect(await activity(languageCalls)).toEqual(before)
+  await settings(page, { 'run.readsOnly': null, 'run.review': null, 'run.label': null, 'run.mode': null })
+  await pasteScript(page, mod, application, hintSamples[provider])
+  await page.keyboard.press('Escape')
+}
+
+async function checkRunHints(page, mod, application, languageCalls, provider) {
+  await checkRunReview(page, mod, application, languageCalls, provider)
+  const big = provider === 'bigquery', original = hintSamples[provider]
+  const actions = queryHintActions(page)
+  const shows = text => actions.filter({ hasText: text })
+  const runs = async () => (await languageCalls('query.execute')).length
+  const before = await runs(), jobs = (await languageCalls('bigquery.jobs.get')).length
+  const execute = async () => {
+    await editorTextbox(page).focus()
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('F5')
+  }
+  const hide = async () => {
+    await hideOutput(page).click()
+    await expect(outputPane(page)).toBeHidden()
+  }
+  const modes = {
+    'lastRun.mode': 'always', 'duration.mode': 'always', 'rowCount.mode': 'always',
+    'viewResults.mode': 'always', 'viewJob.mode': 'always', 'appearance.actionCap': 8
+  }
+  await settings(page, { enabled: true, resultSchema: true, ...modes })
+  await expect(labels(page).first()).toBeVisible()
+  await expect(actions).toHaveCount(0)
+  expect(await runs()).toBe(before)
+  await execute()
+  await expect(resultGrid(page)).toBeVisible()
+  await expect(shows('Ran just now')).toBeVisible()
+  await expect(shows('42 ms')).toBeVisible()
+  await expect(shows('1 row returned')).toBeVisible()
+  await expect(shows('View results')).toBeVisible()
+  if (big) await expect(shows('View job')).toBeVisible()
+  expect((await languageCalls('query.execute')).at(-1).params.runHints).toMatchObject({ schema: true })
+  await hide()
+  await captureEditor(page, provider + '-last-run')
+  await palette(page, 'Inspect Query Hints')
+  await expect(option(page, big ? 'STRING' : 'varchar(96)')).toContainText('Execution result')
+  await quickInput(page).screenshot({ path: imagePath(provider + '-observed') })
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  await shows('View results').click()
+  await expect(resultGrid(page)).toBeVisible()
+  await page.screenshot({ path: imagePath(provider + '-view-results') })
+  await hide()
+  expect(await languageCalls('bigquery.jobs.get')).toHaveLength(jobs)
+  if (big) {
+    await shows('View job').click()
+    await expect(queryHintJobDetails(page)).toContainText(hintJob.jobId)
+    await expect(queryHintJobDetails(page)).toContainText('orders')
+    await page.screenshot({ path: imagePath('bigquery-view-job') })
+    const lookups = (await languageCalls('bigquery.jobs.get')).slice(jobs)
+    expect(lookups).toHaveLength(1)
+    expect(lookups[0].params).toMatchObject({ jobId: hintJob.jobId, location: hintJob.location })
+    await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
+    await expect(queryHintJobDetails(page)).toBeHidden()
+    await expect(shows('View results')).toBeVisible()
+  }
+  // Revoking just the schema permission must not discard independent run facts or resurrect metadata.
+  await settings(page, { resultSchema: false })
+  if (!big) await expect(labels(page).filter({ hasText: 'varchar(64)' })).toBeVisible()
+  await expect(shows('View results')).toBeVisible()
+  await settings(page, { resultSchema: true })
+  if (!big) await expect(labels(page).filter({ hasText: 'varchar(64)' })).toBeVisible()
+  await pasteScript(page, mod, application, original + ' ')
+  await expect(actions).toHaveCount(0)
+  await pasteScript(page, mod, application, original)
+  await expect(labels(page).first()).toBeVisible()
+  await expect(actions).toHaveCount(0)
+  expect(await runs()).toBe(before + 1)
+
+  if (!big) {
+    await pasteScript(page, mod, application, hintInsert)
+    await execute()
+    await expect(shows('1 row affected')).toBeVisible()
+    await expect(shows('View results')).toHaveCount(0)
+    await expect(shows('42 ms')).toBeVisible()
+    await hide()
+    await captureEditor(page, 'sqlserver-affected')
+  }
+  await settings(page, { enabled: false, resultSchema: null, ...Object.fromEntries(Object.keys(modes).map(key => [key, null])) })
+  await expect(actions).toHaveCount(0)
+  await expect(labels(page)).toHaveCount(0)
+  if (!big) await pasteScript(page, mod, application, original)
+  expect(await runs()).toBe(before + (big ? 1 : 2))
+  console.log('Query hints: ' + provider + ' execution metadata, timing, rows, navigation and invalidation passed.')
 }
 
 /** Use only Varia's normal commands, settings and model. No proof labels are mounted in the activated checks. */
@@ -443,6 +631,8 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await checkMappings(page, mod, application)
   await expect(labels(page)).toHaveCount(0)
   expect(await activity(languageCalls)).toEqual(before)
+  await checkCtePreview(page, mod, application, languageCalls, 'sqlserver', connectionId)
+  await checkRunHints(page, mod, application, languageCalls, 'sqlserver')
   console.log('Query hints: SQL Server types, keyboard inspection, visibility, presets, conflicts, hold and overflow passed.')
 }
 
@@ -474,6 +664,47 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await pasteScript(page, mod, application, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)
+  // A normal edit starts one existing diagnostic. Presentation and inspection cannot add more.
+  const actions = queryHintActions(page)
+  const dryRuns = async () => (await languageCalls('bigquery.dryRun')).length
+  const requests = await dryRuns()
+  await settings(page, { enabled: true, 'scanBytes.mode': 'always', 'scanCost.mode': 'always', 'estimateDetails.mode': 'always',
+    'outputType.detail': 'detailed' })
+  expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': true }))).toMatchObject({ ok: true })
+  await expect(actions).toHaveCount(0)
+  await editorTextbox(page).focus()
+  await page.keyboard.press(`${mod}+End`)
+  await page.keyboard.type(' ')
+  await page.keyboard.press('Backspace')
+  await expect(actions).toHaveText(['Estimated 5.00 GiB', 'Estimated $0.03', 'View estimate'])
+  await captureEditor(page, 'estimate')
+  await actions.filter({ hasText: 'View estimate' }).click()
+  await expect(option(page, 'US on-demand pricing')).toBeVisible()
+  await page.screenshot({ path: imagePath('estimate-details') })
+  await page.keyboard.press('Escape')
+  await settings(page, { 'scanBytes.mode': 'off', 'estimateDetails.mode': 'off' })
+  await expect(actions).toHaveText('Estimated $0.03')
+  await captureEditor(page, 'estimate-price')
+  expect(await page.evaluate(() => window.varia.updateSettings({ 'queryExecution.bigQuery.showCost': 'bytes' }))).toMatchObject({ ok: true })
+  await expect(actions).toHaveCount(0)
+  await settings(page, { 'scanBytes.mode': 'always', 'scanBytes.unit': 'mib' })
+  await expect(actions).toHaveText('Estimated 5,120 MiB')
+  await captureEditor(page, 'estimate-bytes')
+  await settings(page, { 'scanBytes.mode': 'off', 'estimateDetails.mode': 'always' })
+  await expect(actions).toHaveText('View estimate')
+  await actions.click()
+  await expect(quickInputRows(page)).toHaveCount(2)
+  await expect(quickInput(page)).not.toContainText(/\$|GiB|MiB|on-demand pricing/)
+  await page.keyboard.press('Escape')
+  expect(await dryRuns()).toBe(requests + 1)
+  await settings(page, { enabled: false, 'scanBytes.mode': null, 'scanCost.mode': null, 'estimateDetails.mode': null,
+    'scanBytes.unit': null, 'outputType.detail': null })
+  await expect(actions).toHaveCount(0)
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': false, 'queryExecution.bigQuery.showCost': null
+  }))).toMatchObject({ ok: true })
+  await checkCtePreview(page, mod, application, languageCalls, 'bigquery', connectionId)
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': null }))).toMatchObject({ ok: true })
+  await checkRunHints(page, mod, application, languageCalls, 'bigquery')
   console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
 }

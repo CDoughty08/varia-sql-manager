@@ -74,6 +74,7 @@ export type JobHistoryChild = z.infer<typeof jobHistoryChildSchema>
  */
 export const jobHistoryDetailsSchema = z.object({
   job: z.object({
+    referenceVerified: z.literal(true).optional(),
     jobId: jobIdSchema, project: jobProjectSchema, location: jobLocationSchema.optional(), state: stateSchema, type: typeSchema, statement: statementSchema.optional(),
     user: line(320).optional(), created: epochMs.optional(), started: epochMs.optional(), ended: epochMs.optional(),
     sql: line(jobHistoryDetailsChars).optional(), sqlTruncated: z.boolean().optional(),

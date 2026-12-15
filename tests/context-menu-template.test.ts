@@ -40,7 +40,7 @@ describe('native context menu template', () => {
       'Connection >', '  Connect… (click)', '  Disconnect (click)', '  Disconnect All Queries (click)', '  Reconnect… (click)', '  ---', '  Change Connection… (click)', '  Environment… (click)', '---',
       'Go To Definition (click, F12)', 'Peek Definition (click, Alt+F12)', 'Open Definition in Peek Tab (click)', '---',
       'Execute (click, F5, disabled)', 'Execute Current Statement (click, Cmd+Shift+Enter)', 'Cancel Executing Query (click)', 'Parse (click, Cmd+Alt+F5)', 'Display Estimated Execution Plan (click, Cmd+L)', 'Display Estimated Plan in Query Session (click)', '---',
-      'Query Hints >', '  Inspect Query Hints (click)', '  Show Hints Now (click)', '  ---',
+      'Query Hints >', '  Inspect Query Hints (click)', '  Show Hints Now (click)', '  Preview CTE at Caret (click)', '  ---',
       '  Trace Query Column (click)', '  Inspect Column Trace… (click)', '  Next Trace Hop (click)',
       '  Previous Trace Hop (click)', '  Return to Trace Origin (click)', '  Clear Column Trace (click)', '  ---',
       '  Toggle Hints for This Tab (click)', '  Set Visibility for This Tab… (click)', '  Hide This Kind… (click)',

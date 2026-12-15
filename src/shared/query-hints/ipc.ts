@@ -35,7 +35,13 @@ function isColdDataset(key: string): boolean {
   return dot > 0 && isBigQueryName('project', key.slice(0, dot)) && isBigQueryName('dataset', key.slice(dot + 1))
 }
 
+const execution = z.strictObject({
+  span: hintSpanSchema, kind: z.enum(['select', 'insert', 'update', 'delete', 'merge']), verifiedRead: z.boolean()
+}).refine(item => !item.verifiedRead || item.kind === 'select')
+export type QueryRunAnchor = z.infer<typeof execution>
+
 export const queryHintsResultSchema = hintGraphShape.extend({
+  executions: z.array(execution).min(1).max(100).optional(),
   version: languageRefreshRequestSchema.shape.version,
   attachSequence: z.int().nonnegative().optional(),
   ctePreviews: z.array(queryCteAnchorSchema).min(1).max(ctePreviewLimits.definitions).optional(),
@@ -55,6 +61,15 @@ export type QueryHintsResult = z.infer<typeof queryHintsResultSchema>
 /** Validate the structurally decoded reply against the exact source that supplied its offsets and binding. */
 export function matchesQueryHintsRequest(result: QueryHintsResult, request: QueryHintsRequest): boolean {
   const connected = !!request.context.connectionId
+  if (result.executions) {
+    if (!connected || result.attachSequence === undefined || !request.families.includes('run') ||
+      result.items.length + result.executions.length > queryHintLimits.items) return false
+    let end = 0
+    for (const item of result.executions) {
+      if (item.span.start < end || !hintBoundary(request.text, item.span.start) || !hintBoundary(request.text, item.span.end)) return false
+      end = item.span.end
+    }
+  }
   if (result.version !== request.version || result.provider !== request.context.providerId ||
     (!connected && result.attachSequence !== undefined)) return false
   const encoder = new TextEncoder()
@@ -62,7 +77,7 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
   const anchors = result.ctePreviews
   if (anchors) {
     const namespace = request.context.providerId === 'sqlserver' ? request.context.database : request.context.project
-    if (!request.families.includes('ctePreview') || result.items.length + anchors.length > queryHintLimits.items ||
+    if (!request.families.includes('ctePreview') || result.items.length + anchors.length + (result.executions?.length ?? 0) > queryHintLimits.items ||
       (!connected || !namespace || result.attachSequence === undefined) && anchors.some(a => a.verifiedDependencies) ||
       !validCteAnchors(result.provider, request.text, anchors, request.focus)) return false
     for (const anchor of anchors) metadataBytes += anchor.name.length + 8 * anchor.definitions.length

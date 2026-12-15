@@ -29,11 +29,12 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     private void Analyze()
     {
         token.ThrowIfCancellationRequested();
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage" or "ctePreview")))
+        var run = request.Families.Contains("run");
+        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage" or "ctePreview" or "run")))
             facts.Incomplete("unsupported");
         var preview = request.Families.Contains("ctePreview");
         var ordinary = types || nullability || ordinals || inserts || sets || trace || Follow;
-        if (!ordinary && !preview) return;
+        if (!ordinary && !preview && !run) return;
         var (script, stats) = GoogleSqlParser.ParseWithStats(request.Text, new(MaxNestingDepth: 64, ExtendedSetMatching: sets || Follow || inserts));
         token.ThrowIfCancellationRequested();
         if (stats.BudgetExhausted || script.HasErrors || script.HasUnparsedStatements)
@@ -44,6 +45,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             return;
         }
 
+        if (run) QueryRunAnchors.Plan(facts, script.Statements, token);
         if (preview) QueryCtePreviews.Plan(request, script.Statements, facts, token);
         if (!ordinary) return;
 

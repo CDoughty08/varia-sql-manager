@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (697)
+## Commands (699)
 
 ### File
 
@@ -157,8 +157,10 @@ keys it uses are listed below.
 | Decrease Tab Stack Height | `editor.decreaseTabRows` | — | — | — | `hasActiveDocument` | Query tab context menu › Decrease Tab Stack Height |
 | Move Editor into New Window | `editor.moveToNewWindow` | — | — | — | `hasActiveDocument` | Query tab context menu › Move into New Window |
 | Move Editor Back into Main Window | `editor.moveToMainWindow` | — | — | — | `hasActiveDocument` | Query tab context menu › Move Back into Main Window |
+| Activate Query Hint (not in the palette) | `editor.activateQueryHint` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | — |
 | Inspect Query Hints | `editor.inspectQueryHints` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Inspect Query Hints |
 | Show Query Hints Now | `editor.showQueryHints` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Show Hints Now |
+| Preview CTE at Caret | `editor.previewQueryCte` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Preview CTE at Caret |
 | Trace Query Column | `editor.traceQueryColumn` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Trace Query Column |
 | Inspect Column Trace… | `editor.inspectQueryTrace` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Inspect Column Trace… |
 | Next Trace Hop | `editor.nextQueryTrace` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Next Trace Hop |
@@ -1083,6 +1085,7 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 | --- | --- | --- | --- |
 | `1_inspect` | **I**nspect Query Hints | `editor.inspectQueryHints` | Always |
 | `1_inspect` | **S**how Hints Now | `editor.showQueryHints` | Always |
+| `1_inspect` | Pr**e**view CTE at Caret | `editor.previewQueryCte` | Always |
 | `1_trace` | Tr**a**ce Query Column | `editor.traceQueryColumn` | Always |
 | `1_trace` | Inspect C**o**lumn Trace… | `editor.inspectQueryTrace` | Always |
 | `1_trace` | **N**ext Trace Hop | `editor.nextQueryTrace` | Always |

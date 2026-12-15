@@ -36,6 +36,7 @@ internal static class QueryHintChecks
         await Cancellation(check);
         await ResetDuringCancellation(check);
         Bounds(check);
+        await QueryRunEvidenceChecks.RunAsync(check);
     }
 
     private static async Task Dispatch(Action<bool, string> check)
@@ -93,6 +94,35 @@ internal static class QueryHintChecks
                 type == (provider == Providers.SqlServer ? "int" : "INT64") &&
                 await Invoke(new { local.DocumentId }, "language.close") is LanguageCloseResult { Closed: true },
                 "disconnected hints need no index and release the shared document");
+            async Task<IReadOnlyList<QueryRunAnchor>?> Anchors(string text)
+            {
+                var input = Request(provider, id) with { Text = text, Families = ["run"], Focus = new(0, 1) };
+                var answer = (QueryHintResult)await Invoke(input);
+                await Invoke(new { input.DocumentId }, "language.close");
+                return answer.Executions;
+            }
+            check(await Anchors("DELETE FROM t WHERE id = 1; SELECT 2") is
+                    [{ Kind: "delete", VerifiedRead: false }, { Kind: "select", VerifiedRead: true, Span.Start: 28 }] &&
+                await Anchors("SELECT a FROM v") is [{ Kind: "select", VerifiedRead: false }] &&
+                await Anchors("WITH x AS (SELECT 1 AS a) SELECT a FROM x") is [{ Kind: "select", VerifiedRead: false, Span.Start: 0 }],
+                "one top-level action per statement and no unverified source is a proved read");
+            if (provider == Providers.SqlServer)
+            {
+                check(await Anchors("USE Two;\nGO\nDELETE FROM t") is null &&
+                    await Anchors("USE Two; SELECT 2") is null &&
+                    await Anchors("SET NOCOUNT ON; SELECT 2") is null &&
+                    await Anchors("IF 1 = 1 SELECT 2") is null &&
+                    await Anchors("SELECT 1 AS a INTO t") is null &&
+                    await Anchors("WITH x AS (SELECT 1 AS a) DELETE FROM t") is [{ Kind: "delete", VerifiedRead: false }],
+                    "never promote batch, SET, conditional or SELECT INTO execution and name the WITH consumer");
+            }
+            else
+            {
+                check(await Anchors("SELECT dataset.fn(1)") is not [{ VerifiedRead: true }] &&
+                    await Anchors("SELECT * FROM EXTERNAL_QUERY('c', 'SELECT 1')") is not [{ VerifiedRead: true }] &&
+                    await Anchors("DECLARE a INT64 DEFAULT 1; SELECT a") is null,
+                    "do not auto-approve remote or user functions or infer the effects of a DECLARE preamble");
+            }
             var connected = Request(provider, id);
             check(await Invoke(connected) is QueryHintResult { AttachSequence: 0 } &&
                 await Code(() => Invoke(connected with { Text = "SELECT y" })) == "STALE" &&

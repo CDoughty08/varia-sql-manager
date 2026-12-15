@@ -30,8 +30,8 @@ FROM dbo.Sample
 Use a single-target SQL Server or GoogleSQL query. A supported literal or cast can have a type even when
 disconnected. A column needs current, unambiguous metadata. A missing hint means the editor could not prove
 the fact, the site is filtered out or there was no room. **Inspect Query Hints** in the Command Palette
-lists eligible labels with their source, including labels that would wrap or overlap SQL. Choose an entry
-to move to the expression.
+lists eligible labels with their source, including labels that would wrap or overlap SQL. Choose a label
+to move to the expression or an action to open its grid or job details.
 
 | Inline hint | What to look for |
 | --- | --- |
@@ -55,6 +55,83 @@ inside the definition separately from types in the outer query.
 GoogleSQL **Name-based mapping** shows the matching name and position in the first branch of a supported
 `BY NAME` or `CORRESPONDING` operation. A name match can change position. Disable **Positional mapping**
 to concentrate on those sets, or choose **Only mismatches** to focus on reordered columns.
+
+### Read a BigQuery estimate
+
+With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,
+**Estimated scan cost** and **Estimate details** reuse a matching dry run. Turning on a hint or opening
+**View estimate** never requests another dry run. A price uses the existing US on-demand rate and can differ
+from actual charges. **Query Execution › BigQuery › Cost › Bytes only** hides prices, including in details.
+
+Choose units for the scan size. For each hint, decide whether to require an estimate above the warning
+threshold or include incomplete estimates. Lower bounds are labelled. A missing or simulated estimate never
+appears as a numeric zero. These choices leave execution prompts and billing limits unchanged.
+
+**Use BigQuery dry-run schemas** can supplement type and nullability hints when the returned schema matches
+every output. It takes effect on a subsequent ordinary dry run. An edit, target change, session change or
+unverifiable statement removes stale evidence. Scripts, remote result estimates and ambiguous output lists
+cannot establish a schema for an individual SELECT.
+
+### Review a statement before running it
+
+On a connected tab, clear any selections and choose **Show Query Hints Now**. Next to a statement
+such as `SELECT 42`, choose **Run this statement**. Review the destination, starting position and
+complete SQL. Choose **Cancel** or press Escape to leave the query alone. Choosing **Run statement**
+continues through the usual read-only and safety checks. BigQuery also requires a fresh dry run.
+Cancel and start again if you change the query, target or settings.
+
+In **Options › Text Editor › Query Hints › Statements**, **Run statement** starts on demand.
+Change the label to **Run** or include the statement kind. Compact and expanded previews both
+show all the SQL. **Only verified reads** limits the action to simple expressions without table or
+function dependencies. Turning it off also allows supported top-level reads and writes. Always
+review what a `WITH` clause feeds. The action shows the statement that consumes it.
+
+Run stays hidden when the session or statement scope is uncertain. A script with multiple SQL Server
+batches, a selection, an earlier context change or a required declaration can prevent an exact match.
+If format on execute changes the text, choose the action again to review the new version.
+
+### Revisit a completed statement
+
+In **Options › Text Editor › Query Hints › Statements**, enable the hints you want before running SQL.
+After a successful single statement on one connection, look beside its first line. For example, after a
+SELECT you might see `Ran just now`, `42 ms`, `1 row returned` and **View results**. Choose each hint's
+visibility, level of detail and priority separately. The **Appearance** page limits how many fit on one line.
+
+| Statement hint | How to use it |
+| --- | --- |
+| Last run | Switch between relative time and the completion date and time. |
+| Duration | Show elapsed time in milliseconds or seconds, or let Varia choose the unit. |
+| Row count | Choose returned rows, affected rows or both. For truncated results, check the detailed label for rows read and retained at completion. A windowed BigQuery result can show the total in BigQuery without fetching pages. Changes made by triggers can contribute to the affected count. An unknown count stays blank. |
+| View results | Return to the [retained grid](results-tools.md#output-travels-with-the-query), even after hiding output. Closing the grid removes the link. Timing and counts can remain. Choose separately whether to include truncated grids and counts. |
+| View BigQuery job | Choose **View job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
+
+Neither link runs the query again. An INSERT, UPDATE, DELETE or MERGE can show its time and affected rows
+without a grid link. When the editor can match every output of one SELECT to the result in order,
+**Use exact result metadata** on the General page lets returned types and nullability take precedence. Look for **Execution result**
+in the inspector. Turning this option off drops those details. Turning it back on applies to future runs.
+
+Run hints last only in memory. Editing the text, changing targets or sessions, or starting another run can
+clear them. Undoing an edit cannot restore them. A selection must match a complete statement in the editor.
+Scripts, parameterized BigQuery jobs, previews and sessions with uncertain defaults can have no run hints.
+If an earlier run changed the session in ways Varia cannot verify, use a new query tab for your next run.
+
+### Preview one common table expression
+
+Use **Show Query Hints Now** to reveal **Preview CTE** beside a supported definition. Place the caret in
+the definition and choose **Preview CTE at Caret** or use **Inspect Query Hints** to choose a label.
+The review shows the target, the required earlier definitions and a generated SELECT with TOP in SQL
+Server or LIMIT in BigQuery. It leaves out the consuming statement, even when it writes data. Inspection
+creates no tab, runs no query or dry run and records no history.
+
+Set **Preview CTE data** separately under **Text Editor › Query Hints › Statements**. Choose a compact or
+expanded SQL review and a row limit from 1 to 1,000. A row limit does not cap BigQuery bytes scanned.
+A disconnected tab, an uncertain session, a selection or an unverified table, view or function can limit
+a preview to inspection. Recursive definitions, parameters and ambiguous references can hide it entirely.
+
+For a verified, self-contained read, choose **Run preview** to submit the displayed SQL in Read-Only mode.
+It uses the source tab’s connection and replaces that tab’s output. Safety checks, BigQuery estimates,
+billing limits and query history settings apply as for other executions. Cancel in the source tab or close
+its results as usual. Error lines refer to the generated SQL. A changed editor or target requires a fresh review.
 
 ### Control what appears
 

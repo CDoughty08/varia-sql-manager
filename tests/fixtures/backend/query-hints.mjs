@@ -80,13 +80,76 @@ function scopeReply(result, text, named) {
   return result
 }
 
+const basis = 'basis AS (\n    SELECT 24 AS price\n)'
+const prices = 'prices AS (\n    SELECT price FROM basis\n)'
+const remote = 'remote_prices AS (SELECT * FROM store_prices)'
+export const cteInput = provider => {
+  const clause = 'WITH ' + [basis, remote, prices].join(',\n')
+  const insert = 'INSERT INTO Orders (price)'
+  return (provider === 'bigquery' ? insert + '\n' + clause : clause + '\n' + insert) + '\nSELECT price FROM prices;'
+}
+export const cteOutput = provider => 'WITH\n' + basis + ',\n' + prices + '\n' +
+  (provider === 'bigquery' ? 'SELECT * FROM `prices` LIMIT 7;' : 'SELECT TOP (7) * FROM [prices];')
+
+function cteAnchors(text, context) {
+  const statement = { start: 0, end: text.length }
+  const known = !!(context.connectionId && (context.database || context.project))
+  const anchor = (name, def) => {
+    const start = text.lastIndexOf(name + ' AS')
+    const span = { start, end: start + (text.includes('\r\n') ? def.replaceAll('\n', '\r\n') : def).length }
+    return { name, identifier: { start, end: start + name.length }, span, statement, definitions: [span], verifiedDependencies: known && def !== remote }
+  }
+  const first = anchor('basis', basis), last = anchor('prices', prices)
+  last.definitions.unshift(first.span)
+  return [first, anchor('remote_prices', remote), last]
+}
+
+export const hintInsert = "INSERT INTO dbo.SampleColumns (a, b)\nVALUES (1, 'Example')"
+export const hintJob = { project: 'varia-fake', jobId: 'varia_smoke_query_hint', location: 'US' }
+export const hintJobDetails = {
+  job: { ...hintJob, referenceVerified: true, state: 'done', type: 'query', statement: 'SELECT', labels: [],
+    varia: true, hidden: false, sql: hintSamples.bigquery, processed: 1024, billed: 1024 },
+  children: []
+}
+
+// Keep execution and indexed evidence distinct, so disabling observed schema has a visible effect.
+export function runHintFixture(params, big, column) {
+  if (!params.runHints) return
+  const sql = params.sql.replaceAll('\r\n', '\n')
+  const insert = !big && sql === hintInsert
+  const cte = sql === cteOutput(big ? 'bigquery' : 'sqlserver')
+  if (!insert && !cte && sql !== (big ? hintSamples.bigquery : hintSamples.sqlserver)) return
+  const shape = cte ? [['price', big ? 'INT64' : 'int']] : big ? [['id', 'INT64'], ['customer', 'STRING']] : [['a', 'int'], ['b', 'varchar(96)']]
+  const sets = insert ? [] : [{ columns: shape.map(([name, type]) => column(name, type)), rows: [cte ? ['24'] : ['1', 'Example']] }]
+  const patch = {
+    elapsedMs: 42, recordsAffected: insert ? 1 : -1,
+    ...big ? { job: { ...hintJob, statementType: 'SELECT' } } : {},
+    ...big && !params.noSession ? { bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' } } : {}
+  }
+  const proof = {
+    queryId: params.queryId, session: params.runHints.session, contextEpoch: params.runHints.contextEpoch ?? crypto.randomUUID(),
+    kind: insert ? 'dml' : 'select', start: 0, end: params.sql.length, ...big ? { jobVerified: true } : {},
+    ...!insert && params.runHints.schema ? { schema: shape.map(([name, type], i) => ({ ordinal: i + 1, name, type, nullable: true })) } : {}
+  }
+  return { sets, patch, proof }
+}
+
 export function queryHintReply({ context, version, text, families }) {
   const provider = context.providerId
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
+  if (families.includes('ctePreview') && text.replaceAll('\r\n', '\n') === cteInput(provider))
+    return { ...result, ctePreviews: cteAnchors(text, context) }
   if (text.replaceAll('\r\n', '\n') === importSample) return importReply(result, text, families)
   if (text.replaceAll('\r\n', '\n') === scopeSample) return scopeReply(result, text, false)
   if (provider === 'bigquery' && text.replaceAll('\r\n', '\n') === namedSample) return scopeReply(result, text, true)
+  if (context.connectionId && families.includes('run') && text.replaceAll('\r\n', '\n') === 'DELETE FROM Orders;\nSELECT 42') {
+    result.executions = [
+      { span: { start: 0, end: text.indexOf(';') + 1 }, kind: 'delete', verifiedRead: false },
+      { span: { start: text.indexOf('SELECT'), end: text.length }, kind: 'select', verifiedRead: true }
+    ]
+    return result
+  }
   if (!context.connectionId || text.replaceAll('\r\n', '\n') !== hintSamples[provider]) return result
   items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })
   const column = (ordinal, name, type, nullable) => {

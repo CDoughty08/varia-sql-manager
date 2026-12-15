@@ -1046,6 +1046,10 @@ export const commandCatalog = {
     title: 'Move Editor Back into Main Window', category: 'View', keywords: ['popout', 'window', 'dock', 'return', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '5_groups', order: 6, title: 'Move Back into Main Window', mnemonic: 'k', when: 'documentTabPopout' }]
   },
+  'editor.activateQueryHint': {
+    title: 'Activate Query Hint', category: 'View', palette: false, providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer'
+  },
   'editor.inspectQueryHints': {
     title: 'Inspect Query Hints', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
     precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
@@ -1055,6 +1059,11 @@ export const commandCatalog = {
     title: 'Show Query Hints Now', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
     precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
     menus: [{ menu: 'editor.queryHints', group: '1_inspect', order: 2, title: 'Show Hints Now', mnemonic: 's' }]
+  },
+  'editor.previewQueryCte': {
+    title: 'Preview CTE at Caret', category: 'View', keywords: ['query', 'hints', 'common', 'table', 'expression', 'review'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Show query hints and place the caret in a supported CTE definition.',
+    menus: [{ menu: 'editor.queryHints', group: '1_inspect', order: 3, title: 'Preview CTE at Caret', mnemonic: 'e' }]
   },
   'editor.traceQueryColumn': {
     title: 'Trace Query Column', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,

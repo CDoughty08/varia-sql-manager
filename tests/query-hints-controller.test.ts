@@ -36,7 +36,7 @@ function signal() {
   }
 }
 
-function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { text, graph }) {
+function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { text, graph }, preview = false) {
   const root = document.createElement('div')
   document.body.append(root)
   const model = monaco.editor.createModel(sample.text, 'sql')
@@ -79,6 +79,9 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
   }
   const controller = new QueryHintController({
     monaco, quickInput, settings, documents, events, queries, workspace, sqlLanguage,
+    ...preview && {
+      execution: {}, runs: { subscribe: () => () => {}, evidence: vi.fn(), optionsChanged: vi.fn(), executionContext: () => undefined }
+    },
     editorGroups: { ...signal(), groupOf: () => group }, panes: { ...signal(), getSnapshot: () => ({ editor: true }) },
     backend: { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }, connections: signal(),
     objectSearch: { ...signal(), getSnapshot: () => ({ indexes: {} }) }, editorPeek: { cancelHover: vi.fn() }
@@ -119,6 +122,42 @@ function traceFixture(prefs: Partial<SettingsValues> = {}) {
     owner.getLineDecorations(1)?.filter(d => d.options.className?.includes('query-hint-trace-'))
   return { ...setup, highlights }
 }
+
+it('offers CTE inspection only at a visible definition and revokes its keyboard command on change', async () => {
+  const text = 'WITH c AS (SELECT 1 AS n) SELECT n FROM c'
+  const span = { start: 5, end: text.indexOf(')') + 1 }
+  const sample = { text, graph: { ...graph, items: [], ctePreviews: [{
+    name: 'c', identifier: { start: 5, end: 6 }, span, statement: { start: 0, end: text.length },
+    definitions: [span], verifiedDependencies: false
+  }] } }
+  const { slot, controller, editor, model, queryHints, settings } = fixture({
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.ctePreview.rows': 13
+  }, 1, sample, true)
+  slot.setVisible(true)
+  editor.setPosition({ lineNumber: 1, column: 12 })
+  await tick()
+  expect(queryHints).not.toHaveBeenCalled()
+  expect(controller.canPreviewCte(tab)).toBe(false)
+  controller.toggleReveal(tab)
+  await tick()
+  expect(queryHints.mock.calls[0][1]).toEqual(['ctePreview'])
+  expect(controller.canPreviewCte(tab)).toBe(true)
+  const ask = vi.spyOn(controller.runReview, 'ask').mockResolvedValue(false)
+  await controller.previewCte(tab)
+  expect(ask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Preview CTE c', sql: 'WITH\nc AS (SELECT 1 AS n)\nSELECT TOP (13) * FROM [c];' }))
+  expect(ask.mock.calls[0][0].action).toBeUndefined()
+  editor.setPosition({ lineNumber: 1, column: text.length })
+  await tick()
+  expect(controller.canPreviewCte(tab)).toBe(false)
+  editor.setPosition({ lineNumber: 1, column: 12 })
+  await tick()
+  expect(controller.canPreviewCte(tab)).toBe(true)
+  settings.set({ 'textEditor.queryHints.ctePreview.mode': 'off' })
+  expect(controller.canPreviewCte(tab)).toBe(false)
+  model.setValue('SELECT 2')
+  await controller.previewCte(tab)
+  expect(ask).toHaveBeenCalledOnce()
+})
 
 describe('column trace in Monaco', () => {
   it('issues a single command-only request, steps in both directions and restores the exact origin selection', async () => {

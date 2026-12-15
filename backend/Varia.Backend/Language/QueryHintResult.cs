@@ -19,7 +19,8 @@ internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, in
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
     bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,
-    int? ColdCount = null, long? AttachSequence = null, IReadOnlyList<QueryCteAnchor>? CtePreviews = null) : IBoundedResponse
+    int? ColdCount = null, long? AttachSequence = null, IReadOnlyList<QueryRunAnchor>? Executions = null,
+    IReadOnlyList<QueryCteAnchor>? CtePreviews = null) : IBoundedResponse
 {
     int IBoundedResponse.MaxFrameBytes => 1024 * 1024;
     object IBoundedResponse.Truncated() => Budget(Version, Provider, AttachSequence);
@@ -36,6 +37,15 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     internal const int MaxItems = 2_000, MaxEdges = 4_000, MaxMetadataBytes = 256 * 1024;
     private const int MaxCold = TsqlDiagnosticService.MaxColdDatabases;
     private readonly Dictionary<int, QueryHintItem> items = [];
+    private readonly List<QueryRunAnchor> executions = [];
+
+    internal bool RunAnchor(QueryRunAnchor candidate)
+    {
+        if (sequence is null || !candidate.Span.Valid(request.Text)) return false;
+        if (executions.Count >= QueryRunAnchors.Limit) { executions.Clear(); Incomplete("budget"); return false; }
+        executions.Add(candidate);
+        return true;
+    }
     private readonly List<QueryHintEdge> edges = [];
     private readonly List<QueryCteAnchor> previews = [];
     private readonly HashSet<string> reasons = new(StringComparer.Ordinal);
@@ -161,7 +171,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
 
     internal QueryHintResult Build()
     {
-        if (exhausted) return QueryHintResult.Budget(request.Version, request.Context.ProviderId, sequence);
+        if (exhausted || items.Count + executions.Count + previews.Count > MaxItems)
+            return QueryHintResult.Budget(request.Version, request.Context.ProviderId, sequence);
         foreach (var item in items.Values)
         {
             if (item.Source is { } id && (!items.TryGetValue(id, out var source) || source.Kind != "source" || source.Scope != item.Scope))
@@ -173,7 +184,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         }
         return new(request.Version, request.Context.ProviderId, [.. items.Values], edges, reasons.Count != 0, [.. reasons],
             cold.Count == 0 ? null : [.. cold.Take(MaxCold)], cold.Count > MaxCold ? true : null, cold.Count > 0 ? cold.Count : null,
-            sequence, previews.Count == 0 ? null : previews);
+            sequence, executions.Count == 0 ? null : executions, previews.Count == 0 ? null : previews);
     }
 
     private bool Fits(int bytes)

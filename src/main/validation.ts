@@ -1,13 +1,14 @@
 import { z } from 'zod'
 import { maxSafetyScriptCharacters, safetyCategories, type ClassifySafetyResult } from '../shared/safety/guardrails'
 import { ctePreviewLimits, verifiedCteRead } from '../shared/query-hints/cte-preview'
+import { queryRunHintsSchema, validateRunResult } from '../shared/query-hints/run-evidence'
 import { lineMapSchema, resolveStatementResultSchema } from '../shared/statement-scope'
 import { deleteProfileRequestSchema, formatSqlRequestSchema, formatSqlResultSchema, setScopedDefaultRequestSchema, sqlFormatProfileSchema } from '../shared/formatting'
 import { planParseSchema, planDocumentSchema } from '../shared/plans'
 import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
 import { queryParseRequestSchema, queryParseResultSchema, tooLargeParseScript } from '../shared/query-parse'
 import { indexChangedMaxItems, indexStoreConfigureModes, type RpcMethod } from '../shared/contracts'
-import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema } from '../shared/bigquery/dry-run'
+import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema, editorEstimateSchema } from '../shared/bigquery/dry-run'
 import { bigQueryQueryParametersSchema } from '../shared/bigquery/parameters'
 import { resultsRemoteQuerySchema } from '../shared/bigquery/remote-view'
 import { bigQueryPreviewTargetSchema, bigQueryPropertiesRequestSchema, bigQueryPropertiesSchema } from '../shared/bigquery/objects'
@@ -156,6 +157,7 @@ export const requestSchemas = {
   'databases.list': z.object({ connectionId }).strict(),
   'tables.columns': z.object({ connectionId, database, schema: name, name }).strict(),
   'query.execute': z.object({
+    runHints: queryRunHintsSchema.optional(),
     connectionId, sessionId: z.uuid(), database: database.optional(), dataset: dataset.optional(), noDefaultDataset: z.literal(true).optional(), sql: z.string().min(1).max(maxScriptCharacters, tooLargeScript), queryId: z.uuid(),
     startLine: z.number().int().min(1).max(1_000_000).optional(), startColumn: z.number().int().min(1).max(1_000_000).optional(),
     maxRows: z.number().int().min(0).max(limits.maxRows), maxResultSets: z.number().int().min(limits.maxResultSets.min).max(limits.maxResultSets.max).optional(),
@@ -362,7 +364,10 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
 }
 
 export function validateResult(method: RpcMethod, value: unknown, params?: unknown): unknown {
-  const schema = resultSchemas[method]
+  if (method === 'query.execute') return validateRunResult(value, params)
+  const hintRequest = method === 'bigquery.dryRun' ? (params as { hintEvidence?: unknown } | undefined)?.hintEvidence : undefined
+  const schema = hintRequest === 'estimate' || hintRequest === 'schema' || hintRequest === 'execute'
+    ? editorEstimateSchema(hintRequest) : resultSchemas[method]
   if (!schema) return value
   const parsed = schema.safeParse(value)
   if (!parsed.success) throw new Error('The backend sent an invalid answer.')
