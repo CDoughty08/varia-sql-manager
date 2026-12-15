@@ -204,6 +204,24 @@ internal static class TsqlQueryHintChecks
         check(Outputs(combined) is [{ Type.Value.Base: "tinyint", Nullable.Value: false }, { Type.Value.Base: "int" }] &&
             combined.Items.Where(i => i.Kind == "output").All(i => i.Scope != 0) && combined.Edges is [{ Kind: "branch" }],
             "keep local branch facts distinct without inventing a combined output type");
+        const string independent = "SELECT 1 UNION ALL SELECT 2; INSERT T(a) SELECT 3; INSERT T(a) VALUES (4),(5);";
+        var typesOnly = await Bind(service, independent, families: ["outputType"]);
+        var nullsOnly = await Bind(service, independent, families: ["nullability"]);
+        check(!typesOnly.IsIncomplete && Outputs(typesOnly).Length == 5 && typesOnly.Edges.Count == 0 &&
+            Outputs(typesOnly).All(i => i is { Type.Value.Base: "int", Nullable: null }) &&
+            !nullsOnly.IsIncomplete && Outputs(nullsOnly).Length == 5 && nullsOnly.Edges.Count == 0 &&
+            Outputs(nullsOnly).All(i => i is { Nullable.Value: false, Type: null }),
+            "set and INSERT projections remain available with all mappings and traces disabled");
+        var ordinal = await Bind(service, "INSERT T(a) SELECT TOP (1) 7 AS n ORDER BY 1", families: ["ordinal"]);
+        check(ordinal.Edges.Count == 0 && ordinal.Items.Last() is { Kind: "ordinal", Clause: "orderBy" },
+            "ordinal labels need no INSERT mapping");
+        check(await Bind(service, "SELECT 1 UNION ALL SELECT 2; INSERT T(a) VALUES (3)", families: ["insertTarget"]) is
+            { IsIncomplete: false, Edges: [{ Kind: "assigns" }] } &&
+            await Bind(service, "INSERT T VALUES (1); INSERT T(a) SELECT 2", families: ["setMapping"]) is
+            { IsIncomplete: false, Items.Count: 0 }, "unrequested standalone statements add no slots or incomplete reasons");
+        var mismatch = await Bind(service, "INSERT T(a) SELECT 1, 2 UNION ALL SELECT 3", families: ["outputType"]);
+        check(mismatch.IsIncomplete && mismatch.Edges.Count == 0 && Outputs(mismatch).Length == 3 &&
+            Outputs(mismatch).All(i => i.Type?.Value?.Base == "int"), "a width mismatch cannot erase local projection facts");
 
         var ordered = await Bind(service, "SELECT 1 AS first_name UNION SELECT 2 AS last_name ORDER BY 1",
             families: ["setMapping", "ordinal"]);
@@ -327,12 +345,16 @@ internal static class TsqlQueryHintChecks
             Outputs(await Bind(service, "SELECT Thing.Id, t.Missing, t.Odd, t.Price FROM Thing AS t", id)) is
             [{ Type: null }, { Type: null, Nullable: null }, { Type: null }, { Type.Value: { Precision: 18, Scale: 2 } }],
             "respect case, alias shadowing, absent typed details and invalid Unicode widths");
+        var indexedSet = await Bind(service, "SELECT Id FROM Thing UNION SELECT Id FROM Thing", id, ["outputType"]);
+        check(indexedSet.Edges.Count == 0 && Outputs(indexedSet) is
+            [{ Type: { Evidence: "index", Value.Base: "int" } }, { Type: { Evidence: "index", Value.Base: "int" } }],
+            "independent branch labels use each branch's own hot indexed type");
         foreach (var text in new[]
         {
             "SELECT t.Id FROM Thing t LEFT JOIN Thing u ON t.Id=u.Id",
             "SELECT t.Id FROM Thing t OUTER APPLY (SELECT 1 AS a) u",
             "SELECT t.Id FROM (SELECT Id FROM Thing) t",
-            "SELECT Id FROM Thing GROUP BY Id", "SELECT Id FROM Thing UNION SELECT Id FROM Thing",
+            "SELECT Id FROM Thing GROUP BY Id",
             "SELECT Id INTO #T FROM Thing; SELECT Id FROM #T", "SELECT Id FROM Thing FOR JSON AUTO",
             "WITH Thing AS (SELECT 1 AS Id) SELECT Id FROM Thing",
             "SET LANGUAGE British; SELECT Id FROM Thing", "SET QUOTED_IDENTIFIER OFF; SELECT \"Id\" FROM Thing",

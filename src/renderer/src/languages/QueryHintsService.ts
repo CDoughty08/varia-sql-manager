@@ -119,6 +119,13 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     return hit.result
   }
 
+  /** A new command may retry a failed analysis without resetting the automatic retry budget. */
+  requestMissing(model: Model): void {
+    const entry = this.entries.get(model)
+    if (!entry?.plan || entry.active || entry.timer !== undefined || this.ready.has(entry) || this.cache.has(entry)) return
+    this.schedule(entry, true)
+  }
+
   /** The existing, generation-checked index event fanout calls this once for each change. */
   indexChanged(event: IndexChangedEvent): void {
     for (const entry of this.entries.values()) {

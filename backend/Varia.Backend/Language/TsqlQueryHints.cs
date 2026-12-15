@@ -14,6 +14,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private readonly bool inserts = request.Families.Contains("insertTarget");
     private readonly bool sets = request.Families.Contains("setMapping");
     private readonly bool trace = request.Families.Contains("trace");
+    private bool Projections => types || nullability || ordinals;
     private readonly List<QueryHintEdge> edges = [];
     private readonly List<(QueryHintItem Item, TsqlQueryHintCatalog.Column? Column)> slots = [];
     private readonly Dictionary<string, QueryHintType?> variables = new(StringComparer.Ordinal);
@@ -27,7 +28,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     {
         if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace")))
             facts.Incomplete("unsupported");
-        if (!types && !nullability && !ordinals && !inserts && !sets && !trace) return;
+        if (!Projections && !inserts && !sets && !trace) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -93,7 +94,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         // Assignment can change the value, never the declared type. No value-flow assumptions.
                         break;
                     case SelectStatement { Into: null } select:
-                        if (InFocus(select)) Select(select);
+                        if ((Projections || sets || trace) && InFocus(select)) Select(select);
                         break;
                     case InsertStatement { InsertSpecification.InsertSource: SelectInsertSource or ValuesInsertSource } insert:
                         if (InFocus(insert)) Insert(insert);
@@ -128,10 +129,9 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         }
         if (select.QueryExpression is QuerySpecification query && Flat(query))
         {
-            if (types || nullability || ordinals || trace) Projection(query, Span(select));
+            if (Projections || trace) Projection(query, Span(select));
         }
-        else if (sets || trace) MapSelect(select.QueryExpression, Span(select));
-        else facts.Incomplete("unsupported");
+        else MapSelect(select.QueryExpression, Span(select));
     }
 
     private static bool Flat(QuerySpecification query) =>
