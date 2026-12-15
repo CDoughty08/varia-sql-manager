@@ -27,7 +27,7 @@ Switching workspaces never destroys your work in either view:
 
 ## Start Surface & Solution Explorer
 
-When no solution is open, **SSIS Studio** opens on the **Start Page** with four entry actions, your pinned and recent workspaces, and **Local Toolchain & Runtime Readiness** cards:
+When no solution is open, **SSIS Studio** opens on the **Start Page** with four entry actions, your pinned and recent workspaces, and **Local Toolchain & Runtime Readiness** cards. The actions reflow into two columns or a single column as you narrow the editor pane.
 
 - **Open Solution / Project:** Open a Visual Studio `.sln`, `.slnx`, or `.dtproj` file.
 - **New SSIS Project:** Create a new solution or add a Project/Package Deployment Model `.dtproj` to the open solution with Clean-Git defaults.

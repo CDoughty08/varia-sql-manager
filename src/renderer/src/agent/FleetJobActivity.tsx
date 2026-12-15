@@ -28,6 +28,7 @@ import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, overlappingS
 import { cycleSortKeys, sortKeysBy } from '../grid/sort-keys'
 import { remapSelection } from '../grid/swap'
 import Icon from '../Icon'
+import SubDialog from '../dialogs/SubDialog'
 import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import StateChipPopover from '../kit/StateChipPopover'
@@ -366,46 +367,28 @@ function FleetGrid(props: FleetGridProps) {
   </GridErrorBoundary>
 }
 
-function ProductionBulkModal({ open, verb, plan, onCancel, onConfirm }: {
-  readonly open: boolean
+function ProductionBulkModal({ verb, plan, onCancel, onConfirm }: {
   readonly verb: AgentBulkVerb
   readonly plan: FleetBulkPlan
   readonly onCancel: () => void
   readonly onConfirm: () => void
 }) {
-  const titleId = useId()
-  const cancelRef = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
-    if (open) cancelRef.current?.focus({ preventScroll: true })
-  }, [open])
-  if (!open) return null
   const verbTitle = agentBulkTitles[verb].dialog
-  return <div className="modal-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget) onCancel() }}>
-    <div className="modal agent-suspend-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}
-      onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); onCancel() } }}>
-      <div className="modal-header">
-        <h2 id={titleId}>Confirm {verbTitle} on Production</h2>
-      </div>
-      <div className="modal-body">
-        <p className="agent-suspend-prod-warn" role="note">
-          <Icon name="warning" /><strong>Production targets included:</strong> {verbTitle} will run across {formatCount(plan.totalJobs)} {plural(plan.totalJobs, 'job')} on {formatCount(plan.groups.length)} {plural(plan.groups.length, 'server')} ({formatCount(plan.productionServers.length)} Production).
-        </p>
-        <ul className="fleet-confirm-servers">
-          {plan.groups.map(group => (
-            <li key={group.connectionId}>
-              <span>{group.serverLabel}</span>
-              {group.environment && <EnvironmentTag environment={group.environment} place="list" />}
-              <span className="fleet-confirm-count">{formatCount(group.jobs.length)} {plural(group.jobs.length, 'job')}</span>
-            </li>
-          ))}
-        </ul>
-      </div>
-      <div className="modal-footer">
-        <button ref={cancelRef} type="button" onClick={onCancel}>Cancel</button>
-        <button type="button" className="danger" onClick={onConfirm}>Run {verbTitle}</button>
-      </div>
-    </div>
-  </div>
+  return <SubDialog title={`Confirm ${verbTitle} on Production`} className="agent-confirm" scrollLabel="Target servers" destructive
+    okLabel={`Run ${verbTitle}`} onOk={onConfirm} onCancel={onCancel} dismissOnBackdrop manageReturnFocus={false}>
+    <p className="agent-suspend-prod-warn" role="note">
+      <Icon name="warning" /><span><strong>Production targets included:</strong> {verbTitle} will run across {formatCount(plan.totalJobs)} {plural(plan.totalJobs, 'job')} on {formatCount(plan.groups.length)} {plural(plan.groups.length, 'server')} ({formatCount(plan.productionServers.length)} Production).</span>
+    </p>
+    <ul className="fleet-confirm-servers">
+      {plan.groups.map(group => (
+        <li key={group.connectionId}>
+          <span>{group.serverLabel}</span>
+          {group.environment && <EnvironmentTag environment={group.environment} place="list" />}
+          <span className="fleet-confirm-count">{formatCount(group.jobs.length)} {plural(group.jobs.length, 'job')}</span>
+        </li>
+      ))}
+    </ul>
+  </SubDialog>
 }
 
 
@@ -480,6 +463,11 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
       return
     }
     void service.runBulk(verb, rowsSnapshot)
+  }
+
+  const closeProductionBulk = () => {
+    setPendingProdBulk(undefined)
+    service.focus(documentId)
   }
 
   const openSelectedHistory = () => {
@@ -830,15 +818,10 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
       <AgentBulkResults bulk={state.bulk} onStop={() => service.stopBulk()} onClose={() => service.closeBulk()} />
 
       {pendingProdBulk && <ProductionBulkModal
-        open
         verb={pendingProdBulk.verb}
         plan={pendingProdBulk.plan}
-        onCancel={() => { pendingProdBulk.cancel(); setPendingProdBulk(undefined); service.focus(documentId) }}
-        onConfirm={() => {
-          const confirmed = pendingProdBulk
-          setPendingProdBulk(undefined)
-          void confirmed.confirm()
-        }}
+        onCancel={() => { pendingProdBulk.cancel(); closeProductionBulk() }}
+        onConfirm={() => { closeProductionBulk(); void pendingProdBulk.confirm() }}
       />}
 
       {pendingSuspend && <SuspendJobsDialog

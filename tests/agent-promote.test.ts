@@ -412,10 +412,11 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
       await settled()
     })
     expect(fixture.api.executeObjectAction).not.toHaveBeenCalled()
-    expect(jobHost.textContent).toContain('Update Job on Production')
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog.textContent).toContain('Update Job on Production')
 
     // Confirming executes actions.execute (`agentJob` update with jobId identity and version STALE guard) on PROD-SQL!
-    const confirmBtn = [...jobHost.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Update on Production')!
+    const confirmBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Update on Production')!
     await act(async () => {
       confirmBtn.click()
       await settled()
@@ -696,27 +697,30 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(tabs[1]!.tabIndex).toBe(0)
     expect(tabs[0]!.tabIndex).toBe(-1)
 
-    // M7: Production modal traps Tab / Shift+Tab between Cancel and Create on Production
+    // The scrollable changes, including long lists of removed steps and proxies, are inside the focus trap.
     const promoteId = fixture.jobDocuments.promoteJob('c-dev', 'Nightly ETL', 'c-prod')
     await settled()
-    const jobHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: promoteId }))
+    await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: promoteId }))
     await act(async () => {
       await fixture.jobDocuments.save(promoteId)
       await settled()
     })
-    const dialog = jobHost.querySelector<HTMLElement>('[role="dialog"]')!
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     const buttons = [...dialog.querySelectorAll<HTMLButtonElement>('button')]
-    expect(buttons.map(b => b.textContent)).toEqual(['Cancel', 'Create on Production'])
-    buttons[0]!.focus()
-    expect(document.activeElement).toBe(buttons[0])
+    expect(buttons.map(b => b.textContent)).toEqual(['Create on Production', 'Cancel'])
+    expect(document.activeElement).toBe(buttons[1])
+    const details = dialog.querySelector<HTMLElement>('[role="region"][aria-label="Production job changes"]')!
+    expect(details.tabIndex).toBe(0)
+    // happy-dom has no layout, so expose the region and buttons to the shared focus trap.
+    for (const item of [details, ...buttons]) item.getClientRects = () => [{}] as unknown as DOMRectList
     await act(async () => {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
     })
-    expect(document.activeElement).toBe(buttons[1])
+    expect(document.activeElement).toBe(details)
     await act(async () => {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }))
     })
-    expect(document.activeElement).toBe(buttons[0])
+    expect(document.activeElement).toBe(buttons[1])
   })
 
   it('Round 2 H1/H2/M1/M2: destinationHost matches conn.server (with/without port), SSIS envref resolves via edit/confirm/clear, crossServer schedules never collide, and createFromCompare uses distinct source/copy proxies', async () => {
@@ -1403,7 +1407,7 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
       await settled()
     })
     expect(fixture.api.executeObjectAction).not.toHaveBeenCalled()
-    const modal = prodHost.querySelector<HTMLElement>('[role="dialog"]')!
+    const modal = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(modal).not.toBeNull()
     expect(modal.textContent).toContain('Prod Notify')
 
@@ -1747,12 +1751,12 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     fixture.jobDocuments.canSave(proxyDocId)
     expect(fixture.jobDocuments.promotePreflight(proxyDocId)).toBe(proxyReport)
 
-    const host = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: proxyDocId }))
+    await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: proxyDocId }))
     await act(async () => {
       await fixture.jobDocuments.save(proxyDocId)
       await settled()
     })
-    const modal = host.querySelector<HTMLElement>('[role="dialog"]')!
+    const modal = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(modal).not.toBeNull()
     expect(modal.textContent).toContain('LeastPriv')
     expect(modal.textContent).toContain('Admin')

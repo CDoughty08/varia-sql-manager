@@ -10,6 +10,7 @@ import {
 } from '../../../shared/agent/suspend-snapshot'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import SubDialog from '../dialogs/SubDialog'
 import StateChipPopover from '../kit/StateChipPopover'
 import { formatCount, plural } from '../results/status'
 import type { JobActivityService, SelectedJob } from './JobActivityService'
@@ -434,13 +435,10 @@ export interface SuspendJobsDialogProps {
 }
 
 export function SuspendJobsDialog({ open, serverLabel, isProduction, selected, onCancel, onConfirm }: SuspendJobsDialogProps) {
-  const titleId = useId()
   const labelId = useId()
   const [label, setLabel] = useState('Maintenance suspend')
   const [busy, setBusy] = useState(false)
   const [submitError, setSubmitError] = useState<string | undefined>(undefined)
-  const cancelRef = useRef<HTMLButtonElement>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
 
   const plan = useMemo(() => {
     // Unknown `enabled` defaults to disabled (safe default: never record an unverified job as originally enabled).
@@ -453,9 +451,6 @@ export function SuspendJobsDialog({ open, serverLabel, isProduction, selected, o
     setLabel('Maintenance suspend')
     setBusy(false)
     setSubmitError(undefined)
-    // On Production servers, focus Cancel by default to prevent accidental confirmation via Enter.
-    if (isProduction) cancelRef.current?.focus({ preventScroll: true })
-    else inputRef.current?.focus({ preventScroll: true })
   }, [open, isProduction])
 
   if (!open) return null
@@ -476,43 +471,31 @@ export function SuspendJobsDialog({ open, serverLabel, isProduction, selected, o
     }
   }
 
-  return <div className="modal-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget && !busy) onCancel() }}>
-    <div className="modal agent-suspend-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}
-      onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.preventDefault(); onCancel() } }}>
-      <div className="modal-header">
-        <h2 id={titleId}>Suspend Jobs for Maintenance</h2>
-      </div>
-      <div className="modal-body">
-        <p className="agent-suspend-modal-desc">
-          Records a non-secret maintenance snapshot for <strong>{serverLabel}</strong> and disables only the currently enabled jobs so already-disabled jobs are never accidentally enabled on restore.
-        </p>
-        {isProduction && <p className="agent-suspend-prod-warn" role="note">
-          <Icon name="warning" /><strong>Production server:</strong> disabling scheduled jobs on {serverLabel} pauses their automated runs until you restore them.
-        </p>}
-        <dl className="agent-suspend-diff-counts">
-          <div><dt>Enabled jobs to disable</dt><dd>{formatCount(plan.originallyEnabled.length)}</dd></div>
-          <div><dt>Already disabled (preserved untouched)</dt><dd>{formatCount(plan.alreadyDisabled.length)}</dd></div>
-        </dl>
-        {plan.originallyEnabled.length === 0 ? (
-          <p className="agent-suspend-pop-error" role="status">
-            {plan.alreadyDisabled.length > 0 ? 'All selected jobs are already disabled; nothing to suspend.' : 'Select at least one enabled job to suspend.'}
-          </p>
-        ) : (
-          <label className="agent-suspend-label-field" htmlFor={labelId}>
-            <span>Snapshot label</span>
-            <input ref={inputRef} id={labelId} type="text" value={label} maxLength={suspendSnapshotLimits.labelChars}
-              onChange={event => { setLabel(event.target.value); if (submitError) setSubmitError(undefined) }}
-              onKeyDown={event => { if (event.key === 'Enter' && canConfirm && !isProduction) { event.preventDefault(); void submit() } }} />
-          </label>
-        )}
-        {submitError && <p className="agent-suspend-pop-error" role="alert">{submitError}</p>}
-      </div>
-      <div className="modal-footer">
-        <button ref={cancelRef} type="button" disabled={busy} onClick={onCancel}>Cancel</button>
-        <button type="button" className="primary" disabled={!canConfirm} onClick={() => void submit()}>
-          {busy ? 'Suspending…' : `Suspend ${formatCount(plan.originallyEnabled.length)} ${plural(plan.originallyEnabled.length, 'job')}`}
-        </button>
-      </div>
-    </div>
-  </div>
+  return <SubDialog title="Suspend Jobs for Maintenance" className="agent-confirm" scrollLabel="Job suspension details" destructive={isProduction}
+    okLabel={busy ? 'Suspending…' : `Suspend ${formatCount(plan.originallyEnabled.length)} ${plural(plan.originallyEnabled.length, 'job')}`}
+    okDisabled={!canConfirm} onOk={() => void submit()} onCancel={onCancel} cancelDisabled={busy}
+    dismissOnBackdrop manageReturnFocus={false}>
+    <p className="agent-suspend-modal-desc">
+      Records a non-secret maintenance snapshot for <strong>{serverLabel}</strong> and disables only the currently enabled jobs so already-disabled jobs are never accidentally enabled on restore.
+    </p>
+    {isProduction && <p className="agent-suspend-prod-warn" role="note">
+      <Icon name="warning" /><span><strong>Production server:</strong> disabling scheduled jobs on {serverLabel} pauses their automated runs until you restore them.</span>
+    </p>}
+    <dl className="agent-suspend-diff-counts">
+      <div><dt>Enabled jobs to disable</dt><dd>{formatCount(plan.originallyEnabled.length)}</dd></div>
+      <div><dt>Already disabled (preserved untouched)</dt><dd>{formatCount(plan.alreadyDisabled.length)}</dd></div>
+    </dl>
+    {plan.originallyEnabled.length === 0 ? (
+      <p className="agent-suspend-pop-error" role="status">
+        {plan.alreadyDisabled.length > 0 ? 'All selected jobs are already disabled; nothing to suspend.' : 'Select at least one enabled job to suspend.'}
+      </p>
+    ) : (
+      <label className="agent-suspend-label-field" htmlFor={labelId}>
+        <span>Snapshot label</span>
+        <input className="ui-field" id={labelId} type="text" value={label} maxLength={suspendSnapshotLimits.labelChars}
+          onChange={event => { setLabel(event.target.value); if (submitError) setSubmitError(undefined) }} />
+      </label>
+    )}
+    {submitError && <p className="agent-suspend-pop-error" role="alert">{submitError}</p>}
+  </SubDialog>
 }
