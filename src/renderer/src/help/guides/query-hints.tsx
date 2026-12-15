@@ -22,7 +22,7 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
     review: <>
       <p>On a connected tab, try <code>SELECT 42</code>. Clear any selection, show hints and choose <strong>Run this statement</strong>. Check the destination and SQL before continuing. Press Escape to cancel.</p>
       <p>Choose when to show <SettingRef id="textEditor.queryHints.run.mode" />. Leave <SettingRef id="textEditor.queryHints.run.readsOnly" /> on to limit Run to simple reads with no unverified dependencies. Turning it off allows writes too.</p>
-      <p>Run needs a verified session and an exact statement. If formatting changes the SQL, review it again. BigQuery requires a fresh estimate.</p>
+      <p>Run needs a verified session and an exact statement. If formatting changes the SQL or you switch tabs, choose Run again to review it. BigQuery requires a fresh estimate.</p>
     </>,
     revisit: <>
       <p>Enable the run hints you want before using <CommandRef id="query.execute" context="queryEditor" /> on a single statement. Set <SettingRef id="textEditor.queryHints.lastRun.mode" />, <SettingRef id="textEditor.queryHints.duration.mode" /> and <SettingRef id="textEditor.queryHints.rowCount.mode" /> independently.</p>

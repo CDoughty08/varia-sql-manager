@@ -187,6 +187,21 @@ describe('matching BigQuery query hint evidence', () => {
     decision.resolve({ run: true })
     expect(await pending).toBeUndefined()
     expect(f.asked).toHaveLength(1)
+    // A stale approval cannot mark the next run's incomplete-estimate warning as seen.
+    f.setAnswer({ run: false })
+    f.replies.push(ok({ incomplete: 'lowerBound' }))
+    expect(await f.service.approveStatement(f.tab.id, 'SELECT 1', 'select', true, false,
+      new AbortController().signal, () => true)).toBeUndefined()
+    expect(f.asked).toHaveLength(2)
+    f.service.dispose()
+  })
+  it('cannot turn repeated moot cost prompts into permission for a guarded statement', async () => {
+    const f = fixture()
+    f.setAnswer({ run: false, moot: true })
+    f.replies.push(ok({ incomplete: 'lowerBound' }))
+    expect(await f.service.approveStatement(f.tab.id, 'SELECT 1', 'select', true, false,
+      new AbortController().signal, () => true)).toBeUndefined()
+    expect(f.asked.length).toBeGreaterThan(1)
     f.service.dispose()
   })
   const enabled = () => ({ enabled: true, schema: true })

@@ -35,6 +35,7 @@ interface Tab {
   readonly provider: ProviderId
   readonly modes: Partial<Record<ActiveHintId, HintMode>>
   muted: boolean
+  runRevision: number
 }
 
 interface Binding {
@@ -467,9 +468,14 @@ export class QueryHintController implements Disposable {
           evidence: 'Review ' + kind + ' at line ' + line + ', column ' + column + ' before execution',
           icon: values['textEditor.queryHints.appearance.icons'] ? 'play' : undefined,
           priority: values['textEditor.queryHints.run.priority'],
-          action: actions.push(() => reviewAndRun(this.deps, tools, this.runReview, runs, id, binding.provider, editor, model,
-            anchor, execution => sameBinding(binding, this.binding(slot, execution)) &&
-              resolveHintMode(this.deps.settings.getSnapshot().values, 'run', this.view(slot, binding)).mode !== 'off')) - 1 })
+          action: actions.push(() => {
+            if (slot.frame !== undefined) return
+            const revision = this.tabs.get(id)?.runRevision ?? 0
+            return reviewAndRun(this.deps, tools, this.runReview, runs, id, binding.provider, editor, model,
+              anchor, execution => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
+                (this.tabs.get(id)?.runRevision ?? 0) === revision &&
+                resolveHintMode(this.deps.settings.getSnapshot().values, 'run', this.view(slot, binding)).mode !== 'off')
+          }) - 1 })
       }
     }
     if (items.length > limit) {
@@ -520,7 +526,7 @@ export class QueryHintController implements Disposable {
   private tab(binding: Binding) {
     let tab = this.tabs.get(binding.id)
     if (!tab) {
-      tab = { provider: binding.provider, muted: false, modes: {} }
+      tab = { provider: binding.provider, muted: false, modes: {}, runRevision: 0 }
       this.tabs.set(binding.id, tab)
     }
     return tab
@@ -539,6 +545,7 @@ export class QueryHintController implements Disposable {
     if (!slot?.binding) return false
     const tab = this.tab(slot.binding)
     tab.muted = !tab.muted
+    tab.runRevision++
     for (const other of this.slots.values()) if (other.binding?.id === id) {
       this.release(other)
       other.reveal = false
@@ -573,6 +580,7 @@ export class QueryHintController implements Disposable {
     const slot = this.target(id)
     if (!slot?.binding || !activeHintIds.includes(hint) || !supportsHint(hint, slot.binding.provider) || !Object.hasOwn(hintModeLabels, mode)) return false
     const tab = this.tab(slot.binding)
+    if (hint === 'run' && this.mode(id, hint) !== mode) tab.runRevision++
     if (mode === 'inherit') delete tab.modes[hint]
     else tab.modes[hint] = mode
     this.deps.runs?.optionsChanged(id)
@@ -584,6 +592,7 @@ export class QueryHintController implements Disposable {
     const slot = this.target(id)
     if (!slot?.binding) return false
     const tab = this.tab(slot.binding)
+    if (tab.modes.run) tab.runRevision++
     for (const hint of activeHintIds) delete tab.modes[hint]
     this.deps.runs?.optionsChanged(id)
     this.sync(id)

@@ -2,6 +2,7 @@ import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { VariaApi } from '../../../shared/contracts'
 import {
   filterFlaggedStatements,
+  matchesRunClassification,
   requiresTypedConfirmationTarget,
   resolveSafetyPolicy,
   type ClassifiedStatement,
@@ -14,7 +15,7 @@ import type { Disposable } from '../core/types'
 import { isLiveConnection, type ConnectionAvailability } from './connection-availability'
 import type { ConnectionService } from './connections'
 import type { DocumentService } from './documents'
-import type { QueryService, SafetyGateResult } from './queries'
+import type { QueryService, SafetyGateResult, StatementExecuteOverride } from './queries'
 import type { SafetyPromptService } from './safety-prompts'
 
 export const safetyReadOnlyMarkerOwner = 'varia-safety-readonly'
@@ -125,18 +126,21 @@ export class SafetyGuardService implements Disposable {
     sql: string,
     origin: { readonly line: number; readonly column: number },
     signal: AbortSignal,
-    lineMap?: readonly LineMapSegment[]
+    lineMap?: readonly LineMapSegment[],
+    guard?: StatementExecuteOverride['lens']
   ): Promise<SafetyGateResult> {
     if (this.disposed || signal.aborted) return { allowed: false }
     const doc = this.deps.documents.get(tabId)
-    if (!doc || doc.multiMode || !doc.connectionId) return { allowed: true }
+    if (!doc || doc.multiMode || !doc.connectionId) return { allowed: !guard }
     const connection = this.deps.connections.get(doc.connectionId)
-    if (!isLiveConnection(connection as ConnectionAvailability | undefined)) return { allowed: true }
+    if (!isLiveConnection(connection as ConnectionAvailability | undefined)) return { allowed: !guard }
+    if (guard && (!guard.current() || !this.deps.api.classifySafety)) return { allowed: false }
 
     const safety = safetySettingsOf(this.deps.settings.getSnapshot().values)
     const allowDeclareInReadOnly = safety['queryExecution.safety.allowDeclareInReadOnly']
     const classifySafety = this.deps.api.classifySafety
     const classifyStartLine = lineMap?.length ? 1 : origin.line
+    const provider = connection!.providerId ?? 'sqlserver'
     const mapStatements = (statements: readonly ClassifiedStatement[]): ClassifiedStatement[] => {
       if (!lineMap?.length) return [...statements]
       return statements.map(stmt => {
@@ -155,10 +159,13 @@ export class SafetyGuardService implements Disposable {
       const classified = await classifySafety({
         sql,
         connectionId: connection!.id,
+        ...guard && { dialect: provider },
         startLine: classifyStartLine,
         allowDeclareInReadOnly
       })
       if (this.disposed || signal.aborted) return { allowed: false }
+      if (guard && (!guard.current() || !classified.ok ||
+        !matchesRunClassification(classified.value, provider, guard.kind, classifyStartLine))) return { allowed: false }
       if (!classified.ok) {
         const fallback: ClassifiedStatement = {
           category: 'unparsed',
@@ -209,12 +216,14 @@ export class SafetyGuardService implements Disposable {
     const classified = await classifySafety({
       sql,
       connectionId: connection!.id,
+      ...guard && { dialect: provider },
       startLine: classifyStartLine,
       allowDeclareInReadOnly
     })
     if (this.disposed || signal.aborted) return { allowed: false }
 
-    const provider = connection!.providerId ?? 'sqlserver'
+    if (guard && (!guard.current() || !classified.ok ||
+      !matchesRunClassification(classified.value, provider, guard.kind, classifyStartLine))) return { allowed: false }
     let flagged: ClassifiedStatement[] = []
     if (!classified.ok) {
       if (!policy.unparsed) return { allowed: true }
@@ -273,13 +282,13 @@ export class SafetyGuardService implements Disposable {
       ...requireTypedName ? { requireTypedName } : {}
     }, signal, () => {
       const current = this.deps.documents.get(tabId)
-      return !this.disposed
+      return !this.disposed && (!guard || guard.current())
         && !!current
         && current.connectionId === connection!.id
         && this.deps.documents.revision(tabId) === capturedRevision
     })
 
-    return { allowed: proceed }
+    return { allowed: proceed && (!guard || guard.current()) }
   }
 
   private applyMarkers(tabId: string, statements: readonly ClassifiedStatement[]): void {

@@ -61,7 +61,9 @@ On a connected tab, clear any selections and choose **Show Query Hints Now**. Ne
 such as `SELECT 42`, choose **Run this statement**. Review the destination, starting position and
 complete SQL. Choose **Cancel** or press Escape to leave the query alone. Choosing **Run statement**
 continues through the usual read-only and safety checks. BigQuery also requires a fresh dry run.
-Cancel and start again if you change the query, target or settings.
+A change to the selection, tab, connection or settings cancels that approval. Start again on the
+intended tab. The action also stops if a safety check fails or the SQL contains directional
+controls that could rearrange the preview.
 
 In **Options › Text Editor › Query Hints › Statements**, **Run statement** starts on demand.
 Change the label to **Run** or include the statement kind. Compact and expanded previews both

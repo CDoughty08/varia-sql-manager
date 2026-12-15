@@ -251,7 +251,7 @@ export type CostGate = (tabId: string, sql: string, origin: { readonly line: num
 export type SafetyGateResult =
   | { readonly allowed: true }
   | { readonly allowed: false; readonly blocked?: readonly ClassifiedStatement[]; readonly summary?: string }
-export type SafetyGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal, lineMap?: readonly LineMapSegment[]) => Promise<SafetyGateResult>
+export type SafetyGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal, lineMap?: readonly LineMapSegment[], guard?: StatementExecuteOverride['lens']) => Promise<SafetyGateResult>
 export class QueryService extends SnapshotStore<QuerySnapshot> implements Disposable {
   runEvidence?: import('./query-run-evidence').QueryRunEvidenceService
   readonly statistics = new ClientStatisticsService()
@@ -1547,8 +1547,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const lineMap = !attach && override?.lineMap?.length ? [...override.lineMap] : undefined
     if (!attach && !sql.trim()) return
     const bigQuery = connection.providerId === 'bigquery'
-    // Validate and build session-only BigQuery query parameters ONCE before safety/cost gates so the approved
     if (lens && bigQuery && (!this.costGate || !this.statementEstimate || !this.bigQueryParametersForSql)) return
+    // Validate and build session-only BigQuery query parameters ONCE before safety/cost gates so the approved
     // estimate covers the exact parameter payload sent to query.execute (blocks unset, mixed-mode, or invalid values).
     const paramSlice = { startLine, startColumn, ...lineMap?.length ? { lineMap } : {} }
     let builtParams: Extract<import('../bigquery/BigQueryParameterService').BuiltParametersResult, { readonly ok: true }> | undefined
@@ -1601,7 +1601,13 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       this.gated.set(tabId, { queryId, stop, before })
       const stopped = new Promise<SafetyGateResult>(resolve => { stop.signal.addEventListener('abort', () => resolve({ allowed: false }), { once: true }) })
       let safetyResult: SafetyGateResult = { allowed: true }
-      try { safetyResult = await Promise.race([lineMap ? this.safetyGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, lineMap) : this.safetyGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal), stopped]) } catch { safetyResult = { allowed: false } }
+      try {
+        const origin = { line: startLine, column: startColumn }
+        const gate = lens ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap, lens)
+          : lineMap ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap)
+          : this.safetyGate(tabId, sql, origin, stop.signal)
+        safetyResult = await Promise.race([gate, stopped])
+      } catch { safetyResult = { allowed: false } }
       if (stop.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
         if (this.gated.get(tabId)?.queryId === queryId) this.gated.delete(tabId)
         return

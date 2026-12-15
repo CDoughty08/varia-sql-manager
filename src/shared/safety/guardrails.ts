@@ -55,6 +55,21 @@ export interface ClassifySafetyResult {
   readonly readOnlySafe: boolean
 }
 
+/** A positioned action must agree with the independently classified executable slice.
+ * A safety annotation such as DELETE (no WHERE) still identifies that same statement. */
+export function matchesRunClassification(result: ClassifySafetyResult, dialect: ClassifySafetyResult['dialect'],
+  kind: import('../query-hints/ipc').QueryRunAnchor['kind'], line: number): boolean {
+  if (result.hasSyntaxErrors || result.dialect !== dialect || result.statements.length !== 1) return false
+  const [statement] = result.statements
+  if (statement.batchNumber !== 1 || statement.startLine !== line || statement.startColumn !== 1) return false
+  const verb = statement.kind.replace(/^WITH \.\.\. /, '').replace(/ \([^()]+\)$/, '')
+  if (verb !== kind.toUpperCase()) return false
+  return kind === 'select'
+    ? result.readOnlySafe && statement.readOnlyAllowed && statement.category === 'readOnly'
+    : !result.readOnlySafe && !statement.readOnlyAllowed &&
+      (statement.category === 'dmlScoped' || statement.category === 'dmlUnscoped')
+}
+
 export const maxSafetyScriptCharacters = 1_000_000
 
 const emptyPolicy: SafetyPolicy = {
