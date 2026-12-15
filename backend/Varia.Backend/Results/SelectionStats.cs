@@ -53,6 +53,8 @@ internal static class SelectionStats
         CancellationToken token,
         TimeSpan? budget = null)
     {
+        token.ThrowIfCancellationRequested();
+        var sw = Stopwatch.StartNew();
         using var pin = set.Pin();
         var deadline = budget ?? TimeSpan.FromMilliseconds(BudgetMs);
         long baseRows = 0;
@@ -68,6 +70,7 @@ internal static class SelectionStats
         var activeCols = new List<int[]>(parts.Length);
         for (var p = 0; p < parts.Length; p++)
         {
+            token.ThrowIfCancellationRequested();
             var part = parts[p];
             var rows = NormalizeRows(part.Rows, rowLimit);
             if (rows.Length == 0) continue;
@@ -83,25 +86,38 @@ internal static class SelectionStats
         var slabs = BuildSlabs(activeRows);
         var maskCols = new Dictionary<ulong, int[]>();
         long totalCells = 0;
-        long uniqueRows = 0;
+        var targetRows = 0;
+        var tailColumns = 0;
         foreach (var slab in slabs)
         {
+            token.ThrowIfCancellationRequested();
             if (!maskCols.TryGetValue(slab.Mask, out var cols))
             {
                 cols = UnionColumns(slab.Mask, activeCols, colCount);
                 maskCols[slab.Mask] = cols;
             }
             var len = slab.Last - slab.First + 1;
-            uniqueRows += len;
+            if (view is not null && totalCells < maxScanCells)
+            {
+                var take = Math.Min(len * cols.Length, maxScanCells - totalCells);
+                targetRows += (int)((take + cols.Length - 1) / cols.Length);
+                tailColumns = (int)(take % cols.Length);
+            }
             totalCells += len * cols.Length;
         }
         if (totalCells == 0)
             return new ResultsSelectionStatsResult(0, 0, 0, 0, true, 0);
 
-        // Reserve dynamic working memory via WorkSteps before building distinct/view tables.
+        // Uniform selections keep just membership. Selecting every base row in a permutation needs no map.
+        // Sparse or mixed selections store one packed (base row, slab index) per row in the scanned prefix.
+        var uniform = view is not null && maskCols.Count == 1 && tailColumns == 0;
+        var allRows = uniform && targetRows == baseRows;
+        var bitmap = uniform && !allRows && baseRows <= 8L * targetRows;
+        var state = new Accumulator(totalCells);
+        if (state.Expired(token, sw, deadline)) return state.ToResult();
         var stepCells = Math.Min(totalCells, maxScanCells);
         var dynamicBytes = 24L * Math.Min(stepCells, ExactDistinct) + (stepCells > ExactDistinct ? Registers : 0);
-        if (view is not null) dynamicBytes += Math.Min(uniqueRows, maxScanCells) * 12L;
+        if (view is not null && !allRows) dynamicBytes += bitmap ? RowBitmap.Bytes(baseRows) : sizeof(long) * (long)targetRows;
         if (dynamicBytes > 0 && !reserve(dynamicBytes)) throw new SelectionStatsTooLargeException();
 
         var numKinds = new NumericKind[colCount];
@@ -115,17 +131,45 @@ internal static class SelectionStats
             isText[c] = ViewSorter.IsText(col) || (col.SortKind is null && ColumnTypes.SortKindOf(col.DataType) is ColumnTypes.Text or ColumnTypes.Json);
         }
 
+        RowBitmap? selected = null;
+        long[]? targets = null;
+        var tailRow = -1;
+        if (view is not null && !allRows)
+        {
+            if (bitmap) selected = new RowBitmap(baseRows);
+            else targets = new long[targetRows];
+            var at = 0;
+            for (var i = 0; i < slabs.Count && at < targetRows; i++)
+            {
+                var slab = slabs[i];
+                for (var v = slab.First; v <= slab.Last && at < targetRows; v++, at++)
+                {
+                    if ((at & (CancelEvery - 1)) == 0 && state.Expired(token, sw, deadline)) return state.ToResult();
+                    var row = view.Order[v];
+                    if (selected is not null) selected.Add(row);
+                    else targets![at] = (long)row << 32 | (uint)i;
+                }
+            }
+            if (targets is not null)
+            {
+                // When the cap bisects a row, it is the last row in view order, even if read first in base order.
+                if (tailColumns != 0) tailRow = (int)(targets[^1] >> 32);
+                if (state.Expired(token, sw, deadline)) return state.ToResult();
+                Array.Sort(targets);
+            }
+        }
+        if (state.Expired(token, sw, deadline)) return state.ToResult();
         using var rooms = PageRooms.Over(pages, colCount, () => new SelectionStatsTooLargeException());
         using var room = rooms?.Rent();
-        var scratch = new int[PageView.ScratchLength(colCount)];
+        var scratch = room?.Layout ?? new int[PageView.ScratchLength(colCount)];
 
-        var state = new Accumulator(totalCells);
-        var sw = Stopwatch.StartNew();
-
-        if (view is null)
-            ScanBase(set, pages, slabs, maskCols, numKinds, isText, maxScanCells, deadline, sw, token, room, scratch, ref state);
+        if (targets is null)
+        {
+            if (view is not null) slabs = [new Slab(0, baseRows - 1, slabs[0].Mask)];
+            ScanBase(set, pages, slabs, maskCols, numKinds, isText, maxScanCells, deadline, sw, token, room, scratch, selected, ref state);
+        }
         else
-            ScanView(set, pages, view.Order, slabs, maskCols, numKinds, isText, maxScanCells, deadline, sw, token, room, scratch, ref state);
+            ScanView(set, pages, targets, tailRow, tailColumns, slabs, maskCols, numKinds, isText, deadline, sw, token, room, scratch, ref state);
 
         return state.ToResult();
     }
@@ -268,6 +312,7 @@ internal static class SelectionStats
         CancellationToken token,
         PageRoom? room,
         int[] scratch,
+        RowBitmap? selected,
         ref Accumulator state)
     {
         var slabIdx = 0;
@@ -275,12 +320,14 @@ internal static class SelectionStats
         var colCount = set.Columns.Count;
         long checkAt = CancelEvery;
 
+        var targetCells = Math.Min(state.TotalCells, maxScanCells);
         while (slabIdx < slabs.Count && pageIdx < pages.Length)
         {
+            if (state.Expired(token, sw, deadline)) return;
             var slab = slabs[slabIdx];
             var page = pages[pageIdx];
             var pageEnd = page.FirstRow + page.Rows - 1;
-            if (pageEnd < slab.First) { pageIdx++; continue; }
+            if (pageEnd < slab.First || (selected is not null && !selected.Intersects(page))) { pageIdx++; continue; }
             if (page.FirstRow > slab.Last) { slabIdx++; continue; }
 
             var parsed = PageView.Parse(Body(set, page, room), colCount, scratch).With(page.Lengths);
@@ -293,18 +340,18 @@ internal static class SelectionStats
                 var cols = maskCols[slab.Mask];
                 for (var row = startRow; row <= endRow; row++)
                 {
+                    if (selected is not null && !selected.Contains(row)) continue;
                     var r = (int)(row - page.FirstRow);
                     for (var ci = 0; ci < cols.Length; ci++)
                     {
-                        if (state.ScannedCells >= maxScanCells) { state.Partial = true; return; }
                         if (state.ScannedCells >= checkAt)
                         {
-                            token.ThrowIfCancellationRequested();
-                            if (sw.Elapsed >= deadline) { state.Partial = true; state.TimedOut = true; return; }
+                            if (state.Expired(token, sw, deadline)) return;
                             checkAt = state.ScannedCells + CancelEvery;
                         }
                         var col = cols[ci];
                         state.AddCell(parsed, col, r, numKinds[col], isText[col]);
+                        if (state.ScannedCells == targetCells) return;
                     }
                 }
                 if (slab.Last <= pageEnd) slabIdx++;
@@ -317,12 +364,13 @@ internal static class SelectionStats
     private static void ScanView(
         ResultSetBuffer set,
         StoredPage[] pages,
-        int[] order,
+        long[] targets,
+        int tailRow,
+        int tailColumns,
         List<Slab> slabs,
         Dictionary<ulong, int[]> maskCols,
         NumericKind[] numKinds,
         bool[] isText,
-        int maxScanCells,
         TimeSpan deadline,
         Stopwatch sw,
         CancellationToken token,
@@ -330,49 +378,34 @@ internal static class SelectionStats
         int[] scratch,
         ref Accumulator state)
     {
-        var targets = new List<(int BaseRow, ulong Mask)>();
-        long planned = 0;
-        foreach (var slab in slabs)
-        {
-            var colLen = maskCols[slab.Mask].Length;
-            for (var v = slab.First; v <= slab.Last; v++)
-            {
-                if (planned >= maxScanCells) break;
-                if (v < 0 || v >= order.Length) continue;
-                targets.Add((order[v], slab.Mask));
-                planned += colLen;
-            }
-            if (planned >= maxScanCells) break;
-        }
-        if (targets.Count == 0) return;
-        targets.Sort((a, b) => a.BaseRow.CompareTo(b.BaseRow));
-
         var colCount = set.Columns.Count;
         var pageIdx = 0;
         var ti = 0;
         long checkAt = CancelEvery;
 
-        while (ti < targets.Count && pageIdx < pages.Length)
+        while (ti < targets.Length && pageIdx < pages.Length)
         {
+            if (state.Expired(token, sw, deadline)) return;
             var page = pages[pageIdx];
             var pageEnd = page.FirstRow + page.Rows - 1;
-            var target = targets[ti];
-            if (target.BaseRow > pageEnd) { pageIdx++; continue; }
-            if (target.BaseRow < page.FirstRow) { ti++; continue; }
+            var target = targets[ti] >> 32;
+            if (target > pageEnd) { pageIdx++; continue; }
+            if (target < page.FirstRow) { ti++; continue; }
 
             var parsed = PageView.Parse(Body(set, page, room), colCount, scratch).With(page.Lengths);
-            while (ti < targets.Count && targets[ti].BaseRow <= pageEnd)
+            while (ti < targets.Length && (targets[ti] >> 32) <= pageEnd)
             {
                 var cur = targets[ti++];
-                var r = (int)(cur.BaseRow - page.FirstRow);
-                var cols = maskCols[cur.Mask];
-                for (var ci = 0; ci < cols.Length; ci++)
+                var row = (int)(cur >> 32);
+                var r = (int)(row - page.FirstRow);
+                var slab = slabs[(int)(cur & uint.MaxValue)];
+                var cols = maskCols[slab.Mask];
+                var count = row == tailRow ? tailColumns : cols.Length;
+                for (var ci = 0; ci < count; ci++)
                 {
-                    if (state.ScannedCells >= maxScanCells) { state.Partial = true; return; }
                     if (state.ScannedCells >= checkAt)
                     {
-                        token.ThrowIfCancellationRequested();
-                        if (sw.Elapsed >= deadline) { state.Partial = true; state.TimedOut = true; return; }
+                        if (state.Expired(token, sw, deadline)) return;
                         checkAt = state.ScannedCells + CancelEvery;
                     }
                     var col = cols[ci];
@@ -396,6 +429,14 @@ internal static class SelectionStats
         public long NonFinite;
         public bool Partial;
         public bool TimedOut;
+
+        public bool Expired(CancellationToken token, Stopwatch sw, TimeSpan deadline)
+        {
+            token.ThrowIfCancellationRequested();
+            if (sw.Elapsed < deadline) return false;
+            Partial = TimedOut = true;
+            return true;
+        }
 
         private bool hasExact;
         private BigInteger exactSum;
@@ -432,11 +473,11 @@ internal static class SelectionStats
                 return;
             }
 
-            if (numKind == NumericKind.Exact && TryParseScaled(span, out var val, out var scale))
+            if (numKind == NumericKind.Exact && TryParseScaled(span, out var val, out var scale, out var hash))
             {
                 NumericCount++;
                 AddExact(val, scale);
-                AddDistinct(HashCanonicalDecimal(val, scale));
+                AddDistinct(hash);
                 return;
             }
             if (numKind is NumericKind.Float or NumericKind.Real)
@@ -615,10 +656,11 @@ internal static class SelectionStats
         }
     }
 
-    internal static bool TryParseScaled(ReadOnlySpan<byte> text, out BigInteger value, out int scale)
+    internal static bool TryParseScaled(ReadOnlySpan<byte> text, out BigInteger value, out int scale, out ulong hash)
     {
         value = BigInteger.Zero;
         scale = 0;
+        hash = 0;
         if (text.IsEmpty) return false;
         var i = 0;
         while (i < text.Length && text[i] == (byte)' ') i++;
@@ -640,15 +682,26 @@ internal static class SelectionStats
         if (!whole.IsEmpty && whole.ContainsAnyExceptInRange((byte)'0', (byte)'9')) return false;
         if (!frac.IsEmpty && frac.ContainsAnyExceptInRange((byte)'0', (byte)'9')) return false;
 
-        Span<byte> stack = stackalloc byte[128];
+        whole = whole.TrimStart((byte)'0');
         var len = whole.Length + frac.Length;
-        byte[]? rented = null;
-        var buf = len <= stack.Length ? stack[..len] : (rented = new byte[len]).AsSpan();
-        whole.CopyTo(buf);
-        frac.CopyTo(buf[whole.Length..]);
-        if (!BigInteger.TryParse(buf, NumberStyles.None, CultureInfo.InvariantCulture, out value)) return false;
+        if (len <= 18)
+        {
+            // The validated digits fit in a signed long. Avoid copying and BigInteger's UTF-8 parse allocation.
+            long digits = 0;
+            foreach (var b in whole) digits = digits * 10 + (b - '0');
+            foreach (var b in frac) digits = digits * 10 + (b - '0');
+            value = digits;
+        }
+        else
+        {
+            Span<byte> buf = len <= 128 ? stackalloc byte[len] : new byte[len];
+            whole.CopyTo(buf);
+            frac.CopyTo(buf[whole.Length..]);
+            if (!BigInteger.TryParse(buf, NumberStyles.None, CultureInfo.InvariantCulture, out value)) return false;
+        }
         if (negative && !value.IsZero) value = -value;
         scale = value.IsZero ? 0 : frac.Length;
+        hash = HashCanonicalDecimal(value.Sign < 0, whole, frac);
         return true;
     }
 
@@ -763,12 +816,20 @@ internal static class SelectionStats
         return Mix(hash);
     }
 
-    private static ulong HashCanonicalDecimal(BigInteger value, int scale)
+    // Hash the same characters as FormatScaled without constructing strings. The parser has already
+    // removed trailing fractional zeroes. A zero before the point also makes .5 and 0.5 hash alike.
+    private static ulong HashCanonicalDecimal(bool negative, ReadOnlySpan<byte> whole, ReadOnlySpan<byte> fraction)
     {
-        var text = FormatScaled(value, scale);
         var hash = 14695981039346656037UL;
         hash = (hash ^ (byte)'#') * 1099511628211UL;
-        foreach (var ch in text) hash = (hash ^ (byte)ch) * 1099511628211UL;
+        if (negative) hash = (hash ^ (byte)'-') * 1099511628211UL;
+        if (whole.IsEmpty) hash = (hash ^ (byte)'0') * 1099511628211UL;
+        foreach (var b in whole) hash = (hash ^ b) * 1099511628211UL;
+        if (!fraction.IsEmpty)
+        {
+            hash = (hash ^ (byte)'.') * 1099511628211UL;
+            foreach (var b in fraction) hash = (hash ^ b) * 1099511628211UL;
+        }
         return Mix(hash);
     }
 

@@ -359,6 +359,29 @@ describe('ResultClient', () => {
     expect(handle.getSnapshot().rowsExpected).toBeUndefined()
   })
 
+  it('closes a view exactly once if aborted between the worker posting it and the client receiving it', async () => {
+    const { client, worker, handOver } = fixture()
+    handOver()
+    await client.ready()
+    worker().toWorker({ t: 'backend', generation: 1, status: 'ready' })
+    const handle = client.open(descriptor())
+    const abort = new AbortController()
+    const sorting = handle.sort([{ column: 0, descending: true, mode: 'value' }], { signal: abort.signal })
+    await settle()
+    const request = worker().fromWorker.find(item => item.t === 'view')!
+    worker().toWorker({ t: 'end', rid: request.rid, ok: true, result: { viewId: 7, rows: 10, baseRows: 10, complete: true, approximate: false } })
+    // FakeWorker delivers the reply in a microtask. Its core has already forgotten the request.
+    abort.abort()
+    await expect(sorting).rejects.toMatchObject({ name: 'AbortError' })
+    await settle()
+    const closes = worker().fromWorker.filter(item => item.t === 'viewClose')
+    expect(closes).toMatchObject([{ generation: 1, resultId: 3, viewIds: [7] }])
+    worker().toWorker({ t: 'end', rid: closes[0].rid, ok: true, result: { closed: 1 } })
+    expect(client.trackedViews).toBe(0)
+    expect(handle.getSnapshot().state).toBe('complete')
+    client.dispose()
+  })
+
   it('does not keep a view whose sort was answered after its result switched residence', async () => {
     const { client, worker, handOver } = fixture()
     handOver()

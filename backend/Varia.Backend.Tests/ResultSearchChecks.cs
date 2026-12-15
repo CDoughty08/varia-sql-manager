@@ -422,6 +422,12 @@ internal static class ResultSearchChecks
         check(Show(back) == "2:0,2:1,2:2" && back.First == 6 && back.Total == 9 && Show(forward) == "0:0,0:1,0:2" && forward.First == 0,
             "a run whose one row holds more matches than its size keeps that whole row, backward and forward");
 
+        var scratch = new ResultSearcher.Scratch();
+        foreach (var length in new[] { 0, 1, 15, 16, 17, 31, 32, 33, 256, 4097 })
+        {
+            var bytes = Enumerable.Range(0, length).Select(i => (byte)(i * 43)).ToArray();
+            check(scratch.Hex(bytes).SequenceEqual("0x" + Convert.ToHexString(bytes)), $"binary search formats all {length} bytes with the grid prefix");
+        }
         var binary = Build(store, [new("blob", "varbinary", "binary"), new("note", "varchar", "text")], [[new byte[] { 0xAB, 0xCD }, "x"]], (_, column) => column == 0);
         check(Find(binary, "q") is { Total: 0, Approximate: false } && Find(binary, "ab") is { Total: 1, Approximate: false } && Find(binary, "ef") is { Total: 0, Approximate: true },
             "a truncated binary cell is skipped for text that is not hex, leaving the outcome exact, and searched by its prefix for hex");

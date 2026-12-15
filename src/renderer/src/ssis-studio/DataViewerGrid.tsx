@@ -65,20 +65,12 @@ export function isNumericSsisDataType(dataType: string): boolean {
   return numericSsisTypes.has(dataType.toUpperCase())
 }
 
-function parseNumeric(text: string): number {
-  const plain = text.replace(/,/g, '').trim()
-  return decimalPattern.test(plain) ? Number(plain) : Number.NaN
-}
+const integerPattern = /^[+-]?\d+$/
 
-function compareCells(a: string | null, b: string | null, numeric: boolean): number {
-  if (a === null || b === null) return a === b ? 0 : a === null ? -1 : 1
-  if (numeric) {
-    const x = parseNumeric(a)
-    const y = parseNumeric(b)
-    if (!Number.isNaN(x) && !Number.isNaN(y)) return x - y
-    if (Number.isNaN(x) !== Number.isNaN(y)) return Number.isNaN(x) ? 1 : -1
-  }
-  return collator.compare(a, b)
+function parseNumeric(text: string, wideInteger: boolean): number | bigint {
+  const plain = text.replace(/,/g, '').trim()
+  if (wideInteger && integerPattern.test(plain)) return BigInt(plain)
+  return decimalPattern.test(plain) ? Number(plain) : Number.NaN
 }
 
 interface CompiledDataViewerFilter {
@@ -134,12 +126,32 @@ export function computeViewerDisplayOrder(
   }
   if (keys.length === 0) return indices
   const order = indices ?? rows.map((_, i) => i)
+  // Compile only the surviving rows. A 64-bit integer must never pass through Number before comparison.
+  const sort = keys.map(({ column, descending }) => {
+    const type = columns[column]?.dataType.toUpperCase()
+    const numeric = type !== undefined && numericSsisTypes.has(type)
+    const wideInteger = type === 'DT_I8' || type === 'DT_UI8'
+    const values = new Array<string | number | bigint | null>(rows.length)
+    for (const index of order) {
+      const text = rows[index]?.[column] ?? null
+      if (numeric && text !== null) {
+        const value = parseNumeric(text, wideInteger)
+        // Invalid numbers follow valid values and keep their original text for the collator.
+        values[index] = Number.isNaN(value) ? text : value
+      } else values[index] = text
+    }
+    return { values, descending }
+  })
   return order.sort((x, y) => {
-    for (const key of keys) {
-      const col = columns[key.column]
-      const numeric = col ? isNumericSsisDataType(col.dataType) : false
-      const cmp = compareCells(rows[x]?.[key.column] ?? null, rows[y]?.[key.column] ?? null, numeric)
-      if (cmp !== 0) return key.descending ? -cmp : cmp
+    for (const { values, descending } of sort) {
+      const a = values[x], b = values[y]
+      if (a === b) continue
+      let cmp: number
+      if (a === null || b === null) cmp = a === null ? -1 : 1
+      else if (typeof a === 'string') cmp = typeof b === 'string' ? collator.compare(a, b) : 1
+      else if (typeof b === 'string') cmp = -1
+      else cmp = a < b ? -1 : a > b ? 1 : 0
+      if (cmp !== 0) return descending ? -cmp : cmp
     }
     return x - y
   })

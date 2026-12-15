@@ -367,6 +367,12 @@ internal sealed class LiveSnapshotTable
 
     public long Revision => revision;
 
+    // A re-sort can update the stored order between SQL reads, but cannot confirm a pending write.
+    private long lastWriteRevision;
+    internal bool HasCompleteSnapshotAfter(long previousRevision, LiveSortArgs[]? sort) =>
+        lastWriteRevision > previousRevision && revisions.Count > 0 && revisions[^1] is { IsReleased: false, Truncated: TruncationReason.None }
+        && retiring.Count == 0 && (sort is null ? sorted.Length == 0 : Columns(sort).AsSpan().SequenceEqual(sorted));
+
     /// <param name="more">Rows the source read past its cap and left out: the revision counts them as cut (rowLimit).</param>
     public LiveTableWrite<LiveSnapshotSample> Write(IReadOnlyList<LiveRow> source, LiveSnapshotSettings settings, long more = 0)
     {
@@ -470,6 +476,7 @@ internal sealed class LiveSnapshotTable
         if (more > 0) set.Skip(TruncationReason.RowLimit);
         set.Complete();
         revision++;
+        if (!resort) lastWriteRevision = revision;
 
         var rowsByKey = currentRows;
         rowsByKey.Clear();

@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { FrameKind, FrameParser, encodeFrame } from '../src/shared/ipc/wire/frames'
@@ -8,9 +11,10 @@ import { PROTOCOL_VERSION } from '../src/shared/ipc/wire/protocol'
 import { ssisHostMethodPolicies, ssisHostMethods, ssisHostSensitiveResponseMethods } from '../src/shared/ssis-host/methods'
 import { SsisHostConnection } from '../src/main/ssis-host/connection'
 import { SsisHostExecutionClient, type SsisHostExecutionTransport } from '../src/main/ssis-host/execution-client'
-import { SsisDataViewerBufferStore, SsisExecutionService, registerSsisStudioExecutionIpc } from '../src/main/ssis-studio/execution'
-import { buildDataViewerId, type SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
-import { buildDataViewerMarks, computeViewerDisplayOrder, DataViewerSource } from '../src/renderer/src/ssis-studio/DataViewerGrid'
+import { SsisDataViewerBufferStore, SsisExecutionService, registerSsisStudioExecutionIpc, type SsisExecutionServiceDeps } from '../src/main/ssis-studio/execution'
+import { buildDataViewerId, type SsisDataViewerColumn, type SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
+import { selectAll } from '../src/renderer/src/grid/selection'
+import { buildDataViewerMarks, computeViewerDisplayOrder, DataViewerSource, runDataViewerCopy } from '../src/renderer/src/ssis-studio/DataViewerGrid'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
 function fakeSsisHostProcess() {
@@ -37,6 +41,163 @@ function fakeSsisHostProcess() {
   queueMicrotask(() => proc.emit('spawn'))
   return proc
 }
+
+const viewer = { runId: 'run', packageId: 'pkg', viewerId: 'viewer' }
+
+function viewerSample(
+  columns: SsisDataViewerColumn[],
+  rows: (string | null)[][],
+  options: Pick<SsisExecutionServiceDeps, 'writeExportFile' | 'chooseExportFile'>
+) {
+  const service = new SsisExecutionService({
+    session: {
+      resolvePackageTarget: () => { throw new Error('unused') },
+      invokeBackend: async () => { throw new Error('unused') }
+    },
+    trust: { isTrusted: async () => true },
+    client: {
+      supported: true,
+      getActiveRuns: () => [],
+      start: async () => { throw new Error('unused') },
+      resume: async () => ({ runId: 'r', resumed: false, found: false }),
+      stop: async () => ({ runId: 'r', stopped: false, found: false }),
+      reset: async () => {}
+    },
+    chooseExportFile: async (_, format) => ({ path: 'sample', format: format ?? 'csv' }),
+    ...options
+  })
+  service.recordExecutionEvent({
+    ...viewer, type: 'viewerMeta', taskId: 'task', pathId: 'path', pathName: 'path', iterationIndex: 0,
+    columns, optimizedOutCount: 0, columnsTruncated: false, paused: false
+  })
+  for (let i = 0; i < rows.length; i += 32) service.recordExecutionEvent({
+    ...viewer, type: 'viewerBatch', seq: i / 32 + 1, iterationIndex: 0, bufferIndex: i / 32,
+    rows: rows.slice(i, i + 32), totalRowsSeen: rows.length, rowsSampled: rows.length, truncatedCells: 0,
+    rowsCapped: false, bytesCapped: false, paused: false, endOfRowset: i + 32 >= rows.length
+  })
+  return service
+}
+
+describe('Data Viewer sorting and output', () => {
+  const id = { name: 'ID', dataType: 'DT_I8', lineageId: '1' }
+  const text = { name: 'Text', dataType: 'DT_WSTR', lineageId: '2' }
+
+  it('orders signed and unsigned 64-bit boundaries exactly and exports the displayed order', async () => {
+    const keys = [{ column: 0, descending: false }]
+    const rows = [
+      ['9007199254740993'], ['9007199254740992'], ['9223372036854775807'], ['9223372036854775806'],
+      ['-9223372036854775807'], ['-9223372036854775808'], [null], ['X10'], ['X2']
+    ]
+    const rowOrder = computeViewerDisplayOrder([id], rows, new Map(), keys)
+    expect(rowOrder).toEqual([6, 5, 4, 1, 0, 3, 2, 8, 7])
+    const unsigned = [['18446744073709551614'], ['18446744073709551615'], ['0'], [null]]
+    expect(computeViewerDisplayOrder([{ ...id, dataType: 'DT_UI8' }], unsigned, new Map(), [{ column: 0, descending: true }]))
+      .toEqual([1, 0, 2, 3])
+    let output = ''
+    const service = viewerSample([id], rows, { writeExportFile: async (_, bytes) => { output += Buffer.from(bytes).toString() } })
+    await service.exportDataViewer({ ...viewer, format: 'tsv', rowOrder })
+    expect(output).toBe('\uFEFFID\r\nNULL\r\n-9223372036854775808\r\n-9223372036854775807\r\n9007199254740992\r\n9007199254740993\r\n9223372036854775806\r\n9223372036854775807\r\nX2\r\nX10\r\n')
+  })
+
+  it('reads each filtered numeric key once and keeps secondary ordering and stable ties', () => {
+    let reads = 0
+    const rows = [['2', 'A'], ['2', 'B'], ['+2', 'B'], ['1,000', 'A'], ['4', 'skip'], ['1', 'A']]
+    for (const row of rows) {
+      const value = row[0]
+      Object.defineProperty(row, 0, { get() { reads++; return value } })
+    }
+    expect(computeViewerDisplayOrder([id, text], rows, new Map([[1, { values: ['A', 'B'] }]]),
+      [{ column: 0, descending: false }, { column: 1, descending: true }])).toEqual([5, 1, 2, 0, 3])
+    expect(reads).toBe(5)
+  })
+
+  it.each([undefined, 1])('projects transposed pages across row 512 for copy and export with header %s', async headerColumn => {
+    const columns = [id, text, { ...text, name: 'More', lineageId: '3' }]
+    const rows = Array.from({ length: 519 }, (_, i) => [String(i), 'key' + i, i === 512 ? null : '📎' + i])
+    const rowOrder = rows.map((_, i) => rows.length - i - 1)
+    const expected = [
+      ['Column', ...rowOrder.map((i, n) => headerColumn === undefined ? 'Row ' + (n + 1) : rows[i][headerColumn])],
+      ...columns.map((col, c) => [col.name, ...rowOrder.map(i => rows[i][c] ?? 'NULL')])
+    ].map(line => line.join('\t')).join('\r\n')
+    const source = new DataViewerSource(columns, rows, rowOrder)
+    const reads = vi.spyOn(source, 'cellAt')
+    let copy = ''
+    await runDataViewerCopy({
+      source, selection: selectAll('sample'), transposed: true, headerColumn, headers: true, format: 'tsv',
+      multiline: 'flatten', platform: 'win32', beginCopy: () => ({ generation: 1, writes: 0 }), latestCopy: () => true,
+      writeClipboardText: async input => { copy = input; return { ok: true } }, setCopyNotice: () => {}
+    })
+    expect(copy).toBe(expected)
+    const maxReads = rows.length * (columns.length + (headerColumn === undefined ? 0 : 1))
+    expect(reads.mock.calls.length).toBeLessThanOrEqual(maxReads)
+
+    let output = '', exportReads = 0
+    const service = viewerSample(columns, rows, { writeExportFile: async (_, bytes) => { output += Buffer.from(bytes).toString() } })
+    const stored = service.viewerBuffers.getBuffer(viewer.runId, viewer.viewerId)!
+    for (const row of stored.rows) {
+      const value = row[0]
+      Object.defineProperty(row, 0, { get() { exportReads++; return value } })
+    }
+    await service.exportDataViewer({ ...viewer, rowOrder, format: 'tsv', transposed: true, headerColumn })
+    expect(output).toBe('\uFEFF' + expected + '\r\n')
+    expect(exportReads).toBe(rows.length)
+  })
+
+  it('streams expanded JSON in order and clears borrowed bytes after a slow or failed write', async () => {
+    const columns = Array.from({ length: 32 }, (_, i) => ({ ...text, name: String(i).padEnd(128, 'x') }))
+    const rows = Array.from({ length: 600 }, () => columns.map(() => null))
+    const record = JSON.stringify(Object.fromEntries(columns.map(c => [c.name, null])))
+    const expected = '[\n' + rows.map(() => record).join(',\n') + '\n]\n'
+    const chunks: Uint8Array[] = []
+    const captured: Buffer[] = []
+    let waiting = false
+    const service = viewerSample(columns, rows, {
+      writeExportFile: async (_, bytes) => {
+        expect(waiting).toBe(false)
+        waiting = true
+        expect(bytes.length).toBeLessThanOrEqual(1024 * 1024)
+        chunks.push(bytes)
+        await new Promise<void>(resolve => setImmediate(resolve))
+        captured.push(Buffer.from(bytes))
+        waiting = false
+      }
+    })
+    const result = await service.exportDataViewer({ ...viewer, format: 'json' })
+    expect(result?.bytes).toBe(Buffer.byteLength(expected))
+    expect(chunks).toHaveLength(3)
+    expect(Buffer.concat(captured).toString()).toBe(expected)
+    expect(chunks.every(c => !c.some(Boolean))).toBe(true)
+    let failed: Uint8Array | undefined
+    const broken = viewerSample(columns, rows, { writeExportFile: async (_, bytes) => { failed = bytes; throw new Error('write failed') } })
+    await expect(broken.exportDataViewer({ ...viewer, format: 'json' })).rejects.toThrow('write failed')
+    expect(failed?.some(Boolean)).toBe(false)
+  })
+
+  it('commits all chunks atomically and cleans up on cancellation or failure partway through', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'varia-viewer-'))
+    try {
+      const path = join(dir, 'sample.tsv')
+      await writeFile(path, 'original')
+      const rows = Array.from({ length: 513 }, (_, i) => [('data' + i).padEnd(2300, 'a')])
+      let cancelled = true
+      const service = viewerSample([text], rows, { chooseExportFile: async () => cancelled ? null : { path, format: 'tsv' } })
+      await expect(service.exportDataViewer(viewer)).resolves.toBeNull()
+      expect(await readdir(dir)).toEqual(['sample.tsv'])
+      cancelled = false
+      const last = service.viewerBuffers.getBuffer(viewer.runId, viewer.viewerId)!.rows[512]
+      Object.defineProperty(last, 0, { configurable: true, get() { throw new Error('second page') } })
+      await expect(service.exportDataViewer(viewer)).rejects.toThrow('second page')
+      expect(await readFile(path, 'utf8')).toBe('original')
+      expect(await readdir(dir)).toEqual(['sample.tsv'])
+      Object.defineProperty(last, 0, { value: rows[512][0] })
+      await service.exportDataViewer(viewer)
+      expect(await readFile(path, 'utf8')).toBe('\uFEFFText\r\n' + rows.flat().join('\r\n') + '\r\n')
+      expect(await readdir(dir)).toEqual(['sample.tsv'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('PR 7B — Interactive Live Data Viewers', () => {
   it('zeroes BOTH active and late abandoned FrameKind.EVENT bodies for ssisHost.exec.run without altering ssisHostSensitiveResponseMethods', async () => {

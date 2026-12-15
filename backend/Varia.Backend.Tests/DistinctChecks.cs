@@ -35,6 +35,7 @@ internal static class DistinctChecks
     public static void Run(Action<bool, string> check)
     {
         Values(check);
+        RawPages(check);
         Ticks(check);
         Filters(check);
         Uncapped(check);
@@ -75,6 +76,44 @@ internal static class DistinctChecks
     {
         var (op, rows, nulls) = snapshot.Freeze();
         return ViewSorter.Build(set, set.SealedSnapshot(), [], [new ViewFilter(op, snapshot.Column, rows, nulls, null, [], 1)], CancellationToken.None).Order;
+    }
+
+    private static void RawPages(Action<bool, string> check)
+    {
+        const int width = 128, count = 256;
+        var store = new ResultStore(1L << 30, 1L << 29) { Packing = PagePacking.OnRequest, SealBytes = 1024 };
+        ResultColumn[] columns = [new("id", "int", "text"), .. Enumerable.Range(1, width - 1).Select(i => new ResultColumn("c" + i, "varchar", "text"))];
+        var set = Fill(store, columns, Enumerable.Range(1, count).Reverse().Select(i =>
+        {
+            object?[] row = new object?[width];
+            Array.Fill(row, "abcdefghijklmnop");
+            row[0] = i.ToString(CultureInfo.InvariantCulture);
+            return row;
+        }));
+        var snapshot = Snapshot(set, 0);
+        var pages = set.SealedSnapshot().Length;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var empty = List(snapshot, search: "missing");
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        check(!set.HasPacked && pages > 16 && empty.Length == 0 && allocated < (long)pages * PageView.ScratchLength(width) * sizeof(int),
+            $"a raw search uses one temporary layout across {pages} wide pages: {allocated} bytes");
+        var window = List(snapshot, DistinctOrder.Value, offset: 12, count: 3);
+        check(window is [{ Text: "13" }, { Text: "14" }, { Text: "15" }], "reading in base row order preserves a distinct window's display order");
+        snapshot.Freeze();
+        set.Pack();
+        check(set.HasPacked && List(snapshot, DistinctOrder.Value, search: "256") is [{ Text: "256", Row: 0 }],
+            "a frozen raw snapshot still reads its representatives after the source packs");
+        store.Release(set.ResultId);
+
+        var repeated = Fill(store, [columns[0]], Enumerable.Range(0, 4000)
+            .Select(i => new object?[] { ((i * 31) % 1000).ToString(CultureInfo.InvariantCulture) }));
+        var values = Snapshot(repeated, 0);
+        var baseline = Held.Bytes(store);
+        var hits = List(values, DistinctOrder.Value, search: "99");
+        var expected = Enumerable.Range(0, 1000).Select(i => i.ToString(CultureInfo.InvariantCulture)).Where(v => v.Contains("99", StringComparison.Ordinal));
+        check(repeated.SealedSnapshot().Length > 1 && hits.Select(hit => hit.Text).SequenceEqual(expected) && Held.Bytes(store) == baseline,
+            "grouping many representatives by page preserves numeric search order and returns the bucket reservation");
+        store.Release(repeated.ResultId);
     }
 
     private static void Values(Action<bool, string> check)

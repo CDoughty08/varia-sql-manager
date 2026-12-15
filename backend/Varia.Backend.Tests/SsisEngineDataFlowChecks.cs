@@ -1072,6 +1072,44 @@ internal static class SsisEngineDataFlowChecks
             var mergedLines = (await File.ReadAllLinesAsync(mergeOut, Encoding.UTF8)).Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
             check(mergeRes.Succeeded && mergedLines.SequenceEqual(["1,A", "2,B", "3,C", "4,D"]),
                 "Merge transform merges two sorted streams in exact ascending order (1, 2, 3, 4)");
+
+            // Hold Merge's left source until the right has attempted a write beyond channel capacity.
+            // A provider-local cancellation must stop that write without cancelling the whole package from outside.
+            var flow = mergePkg.Executables.Single().DataFlow!;
+            flow.DefaultBufferMaxRows = 1;
+            await File.WriteAllTextAsync(m2, string.Concat(Enumerable.Range(1, PipelineChannel.DefaultBoundedCapacity + 2)
+                .Select(i => $"{i},B\r\n")), Encoding.UTF8);
+            mergePkg.ConnectionManagers.Add(new ConnectionManagerDocument
+            {
+                ObjectName = "Provider", CreationName = "OLEDB", ConnectionString = "Provider=MSOLEDBSQL;Server=fake;Database=db;"
+            });
+            flow.Components[0] = new DtsxPipelineComponent
+            {
+                Id = "S1", Name = "LeftSource", ComponentClassId = "Microsoft.OLEDBSource",
+                Properties = { new DtsxComponentProperty { Name = "SqlCommand", Value = "SELECT Id, Tag FROM LeftT" } },
+                Connections = { new DtsxComponentConnection { Name = "OleDbConnection", ConnectionManagerId = "Provider" } },
+                Outputs = { flow.Components[0].Outputs.Single() },
+            };
+            var full = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var stopped = await new SsisEngineExecutor().ExecutePackageAsync(mergePkg, new SsisExecutionOptions
+            {
+                TelemetrySink = new CapturingTelemetrySink
+                {
+                    OnPathRowCountCallback = item =>
+                    {
+                        if (item.PathId == "p2" && item.Rows > PipelineChannel.DefaultBoundedCapacity) full.TrySetResult();
+                    }
+                },
+                DbConnectionFactoryOverride = async (_, token) =>
+                {
+                    await full.Task.WaitAsync(token);
+                    throw new OperationCanceledException();
+                },
+            }, deadline.Token);
+            check(!deadline.IsCancellationRequested && full.Task.IsCompletedSuccessfully && stopped.Status == SsisExecutionStatus.Failed
+                && stopped.Events.Any(e => e.Message.Contains("LeftSource", StringComparison.Ordinal) && e.Message.Contains("cancelled", StringComparison.Ordinal)),
+                "A self-cancelling Merge source fails the task and releases a sibling waiting on a full channel");
         }
         finally
         {
@@ -3334,11 +3372,16 @@ internal static class SsisEngineDataFlowChecks
         public ConcurrentQueue<PathRowCountItem> PathRowCounts { get; } = new();
         public ConcurrentQueue<DataViewerEventEnvelope> ViewerEvents { get; } = new();
         public Action<DataViewerEventEnvelope>? OnViewerEventCallback { get; set; }
+        public Action<PathRowCountItem>? OnPathRowCountCallback { get; set; }
 
         public void OnEvent(ExecutionEventEntry entry) { }
         public void OnNodeState(ExecutionNodeStateUpdate update) { }
         public void OnPerfSpan(ExecutionPerfSpan span) { }
-        public void OnPathRowCount(PathRowCountItem item) => PathRowCounts.Enqueue(item);
+        public void OnPathRowCount(PathRowCountItem item)
+        {
+            PathRowCounts.Enqueue(item);
+            OnPathRowCountCallback?.Invoke(item);
+        }
         public void OnDataViewerEvent(DataViewerEventEnvelope envelope)
         {
             ViewerEvents.Enqueue(envelope);
@@ -4402,11 +4445,131 @@ internal static class SsisEngineDataFlowChecks
         }
     }
 
+    private static async Task CheckIndependentInputsAsync(Action<bool, string> check)
+    {
+        var independent = PipelineExecutor.PlanChannels([[2], [2], []], [[], [], [0, 1]]);
+        var diamond = PipelineExecutor.PlanChannels([[1, 2], [3], [3], []], [[], [0], [0], [1, 2]]);
+        IPipelineOperator[] consumers = [new MergeOperator(), new MergeJoinOperator(), new UnionAllOperator()];
+        foreach (var consumer in consumers)
+        {
+            check(!independent.NeedsDecoupling(0, 2, consumer) && !independent.NeedsDecoupling(1, 2, consumer)
+                && diamond.NeedsDecoupling(1, 3, consumer) && diamond.NeedsDecoupling(2, 3, consumer),
+                $"{consumer.GetType().Name} bounds independent inputs and leaves shared producer branches decoupled");
+        }
+
+        // While Merge awaits the first left key, the faster right producer stops at capacity.
+        var schema = new PipelineSchema([new PipelineColumnDef(0, "Key", "1", 1, SsisDataType.I4)]);
+        var right = new PipelineChannel("r", "r", "source", "merge", schema, new SsisExecutionTelemetryCollector(),
+            unbounded: independent.NeedsDecoupling(1, 2, new MergeOperator()));
+        PipelineBatch Next(int key)
+        {
+            var batch = new PipelineBatch(schema, 1);
+            batch.Columns[0].SetInt32(batch.AllocateRow(), key);
+            return batch;
+        }
+        const int cap = PipelineChannel.DefaultBoundedCapacity;
+        for (var i = 0; i < cap; i++) await right.WriteBatchAsync(Next(i), CancellationToken.None);
+        var pending = right.WriteBatchAsync(Next(cap), CancellationToken.None);
+        var stalled = !pending.IsCompleted;
+        var first = await right.Reader.ReadAsync();
+        await pending;
+        right.Complete();
+        var keys = new List<int> { first.Columns[0].GetInt32(0) };
+        await foreach (var batch in right.Reader.ReadAllAsync()) keys.Add(batch.Columns[0].GetInt32(0));
+        check(stalled && keys.SequenceEqual(Enumerable.Range(0, cap + 1)),
+            "independent merge input waits at capacity and resumes in order without dropping batches");
+    }
+
+    private static async Task CheckExtremaSpillAsync(Action<bool, string> check)
+    {
+        var tel = new SsisExecutionTelemetryCollector();
+        var pkg = new DtsxPackage { ObjectName = "Extrema", DtsId = "{A6000000-0000-0000-0000-000000000100}" };
+        await using var state = new SsisExecutionRuntimeState(pkg, new SsisExecutionOptions(), tel, new SsisEngineConnectionManager([]), "{A6000000-0000-0000-0000-000000000101}");
+        var taskCtx = new SsisTaskExecutionContext(new DtsxExecutable { ObjectName = "DF", CreationName = "Microsoft.Pipeline" }, "DF", state.RootScope, new Dictionary<string, SsisValue>(), state, 0, (_, _) => Task.CompletedTask, (_, _) => Task.CompletedTask);
+        var input = new PipelineSchema([
+            new PipelineColumnDef(0, "Group", "1", 1, SsisDataType.I4),
+            new PipelineColumnDef(1, "Value", "2", 2, SsisDataType.Wstr(2048)),
+            new PipelineColumnDef(2, "Tag", "3", 3, SsisDataType.I4),
+        ]);
+        var output = new PipelineSchema([
+            new PipelineColumnDef(0, "Group", "10", 10, SsisDataType.I4),
+            new PipelineColumnDef(1, "Value", "11", 11, SsisDataType.Wstr(2048)),
+            new PipelineColumnDef(2, "Distinct", "12", 12, SsisDataType.I8),
+        ]);
+        foreach (var kind in new[] { "MIN", "MAX" })
+        foreach (var (groups, shrink) in new[] { (2, true), (2, false), (19, false) })
+        {
+            var component = new DtsxPipelineComponent
+            {
+                Id = "Agg", Name = "Agg", ComponentClassId = "Microsoft.Aggregate",
+                Inputs = { new DtsxComponentInput { Id = "In", Name = "In" } },
+                Outputs =
+                {
+                    new DtsxComponentOutput
+                    {
+                        Id = "Out", Name = "Out",
+                        OutputColumns =
+                        {
+                            MakeCol("Group", "10", "i4", props: [("AggregationType", "0"), ("AggregationColumnId", "#{1}")]),
+                            MakeCol("Value", "11", "wstr", length: 2048, props: [("AggregationType", kind), ("AggregationColumnId", "#{2}")]),
+                            MakeCol("Distinct", "12", "i8", props: [("AggregationType", "3"), ("AggregationColumnId", "#{3}")]),
+                        },
+                    },
+                },
+            };
+            var source = new PipelineChannel("in", "in", "source", "Agg", input, tel, unbounded: true);
+            var destination = new PipelineChannel("out", "out", "Agg", "sink", output, tel, unbounded: true);
+            using var spill = new EncryptedSpillStore();
+            // Shrinking group zero before group one grows keeps both in memory. With 19 wide
+            // groups at least one of the eight partitions must split, regardless of hash seed.
+            string Value(int pass, int group)
+            {
+                var length = shrink && pass != group * 2 ? 8 : 1024;
+                if (groups == 19 && group == 0 && pass == 2) length = 2048; // One value alone exceeds the budget.
+                return new string(kind == "MIN" ? "cba"[pass] : "abc"[pass], length - 1) + (char)('0' + group);
+            }
+            for (var pass = 0; pass < 3; pass++)
+            {
+                var batch = new PipelineBatch(input, groups);
+                for (var g = 0; g < groups; g++)
+                {
+                    var row = batch.AllocateRow();
+                    batch.Columns[0].SetInt32(row, g);
+                    batch.Columns[1].SetString(row, Value(pass, g));
+                    batch.Columns[2].SetInt32(row, pass % 2);
+                    batch.CommitRowEstimatedBytes(row);
+                }
+                batch.EndOfRowset = pass == 2;
+                await source.WriteBatchAsync(batch, CancellationToken.None);
+            }
+            source.Complete();
+            await new AggregateOperator().ExecuteAsync(new PipelineOperatorContext
+            {
+                Component = component, TaskContext = taskCtx, Pipeline = new DtsxDataFlowPipeline(), SpillStore = spill,
+                DefaultBufferMaxRows = 16, DefaultBufferSize = 1024 * 1024, SpillMemoryBudgetBytes = 4096,
+                Inputs = [new ConnectedInput(component.Inputs[0], source)],
+                Outputs = [new ConnectedOutput(component.Outputs[0], destination)],
+                OutputSchemasByKey = new Dictionary<string, PipelineSchema> { [PipelineOperatorContext.ResolveOutputKey(component.Outputs[0])] = output },
+            }, CancellationToken.None);
+            destination.Complete();
+            var result = new Dictionary<int, (string? Extreme, long Distinct)>();
+            await foreach (var batch in destination.Reader.ReadAllAsync())
+                for (var row = 0; row < batch.RowCount; row++)
+                    result.Add(batch.Columns[0].GetInt32(row), (batch.Columns[1].GetString(row), batch.Columns[2].GetInt64(row)));
+            check((spill.Quota.UsedBytes > 0) == !shrink && result.Count == groups
+                && Enumerable.Range(0, groups).All(g => result.GetValueOrDefault(g) == (Value(2, g), 2L)),
+                $"Aggregate {kind} charges replacement deltas and preserves extrema and distinct counts across spill ({groups} groups, shrink={shrink}, {spill.Quota.UsedBytes} bytes written)");
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Performance optimization regression suite (P0-P3)
     // -------------------------------------------------------------------------
     private static async Task CheckPerformanceOptimizationRegressionsAsync(Action<bool, string> check)
     {
+        await CheckIndependentInputsAsync(check);
+        await CheckExtremaSpillAsync(check);
+
         // 1. Adaptive RAM-aware spill memory budget stays within [64 MiB, 128 MiB] (<= half of 256 MiB disk quota).
         var defaultSpill = PipelineExecutor.ComputeDefaultSpillMemoryBudgetBytes();
         check(defaultSpill >= 64L * 1024 * 1024 && defaultSpill <= 128L * 1024 * 1024,

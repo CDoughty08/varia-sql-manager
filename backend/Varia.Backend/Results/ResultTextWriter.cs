@@ -96,7 +96,7 @@ internal sealed class ResultTextWriter
     private long records;
     private int field;
     private readonly int maxInsertRows;
-    private readonly HashSet<string>? seenInValues;
+    private readonly HashSet<byte[]>.AlternateLookup<ReadOnlySpan<byte>>? seenInValues;
     private readonly ArrayBufferWriter<byte>? sqlInScratch;
     private long sqlInCount;
     private byte[]? insertPrefix;
@@ -117,7 +117,7 @@ internal sealed class ResultTextWriter
         maxInsertRows = options.Dialect == SqlDialect.SqlServer ? 1000 : int.MaxValue;
         if (options.Format == TextFormat.SqlIn && options.Distinct)
         {
-            seenInValues = new HashSet<string>(StringComparer.Ordinal);
+            seenInValues = new HashSet<byte[]>(ByteComparer.Instance).GetAlternateLookup<ReadOnlySpan<byte>>();
             sqlInScratch = new ArrayBufferWriter<byte>(256);
         }
     }
@@ -588,12 +588,11 @@ internal sealed class ResultTextWriter
     {
         if (page.IsNull(column, row)) { NullsOmitted++; return; }
         if (page.IsTruncated(column, row)) TruncatedCells++;
-        if (seenInValues is not null && sqlInScratch is not null)
+        if (seenInValues is { } seen && sqlInScratch is not null)
         {
             sqlInScratch.Clear();
             WriteSqlCell(sqlInScratch, page, row, column);
-            var key = Encoding.UTF8.GetString(sqlInScratch.WrittenSpan);
-            if (!seenInValues.Add(key)) return;
+            if (!seen.Add(sqlInScratch.WrittenSpan)) return;
             Write(sqlInCount == 0 ? "IN ("u8 : ", "u8);
             Write(sqlInScratch.WrittenSpan);
         }

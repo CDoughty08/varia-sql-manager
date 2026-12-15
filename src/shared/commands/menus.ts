@@ -362,7 +362,11 @@ export function assignMnemonics(items: readonly (MnemonicItem | null)[]): number
 }
 
 const submenusIn = (menu: MenuId): SubmenuId[] => submenuIds.filter(id => submenus[id].placements.some(placement => placement.menu === menu))
-const commandsIn = (menu: MenuId): CommandId[] => commandIds.filter(id => commandDescriptor(id).menus?.some(placement => placement.menu === menu))
+/** Scan the catalog once per tree, preserving command order even for commands in several submenus. */
+function commandsIn(menus: readonly MenuId[]): CommandId[] {
+  const tree = new Set(menus)
+  return commandIds.filter(id => commandDescriptor(id).menus?.some(placement => tree.has(placement.menu)))
+}
 /** Menus reachable from `roots` through submenu placements, on any platform, in `menuIds` order. */
 function reachable(roots: readonly MenuId[]): MenuId[] {
   const found = new Set<MenuId>(roots)
@@ -373,10 +377,7 @@ function reachable(roots: readonly MenuId[]): MenuId[] {
 export function menuRoots(menu: MenuId): (MenubarId | ContextMenuId)[] {
   return [...menubarIds, ...contextMenuIds].filter(root => reachable([root]).includes(menu))
 }
-const contextTrees = new Map(contextMenuIds.map(menu => {
-  const tree = reachable([menu])
-  return [menu, commandIds.filter(id => tree.some(inner => commandsIn(inner).includes(id)))] as const
-}))
+const contextTrees = new Map(contextMenuIds.map(menu => [menu, commandsIn(reachable([menu]))] as const))
 /** Every command a context menu can show, through its submenus, on any platform and for any target. */
 export const contextCommandIds = (menu: ContextMenuId): readonly CommandId[] => contextTrees.get(menu)!
 
@@ -388,7 +389,7 @@ export const nativeMenuIds: readonly MenuId[] = reachable(menubarIds)
  * Commands that appear in a native menu, so their enablement is sent to main. Role-backed commands are left out: their
  * native items are Electron roles, which have no command state.
  */
-export const menuCommandIds: readonly CommandId[] = commandIds.filter(id => !commandDescriptor(id).role && nativeMenuIds.some(menu => commandsIn(menu).includes(id)))
+export const menuCommandIds: readonly CommandId[] = commandsIn(nativeMenuIds).filter(id => !commandDescriptor(id).role)
 /** Commands with checkbox state. */
 export const toggleCommandIds: readonly CommandId[] = commandIds.filter(id => commandDescriptor(id).toggled !== undefined)
 

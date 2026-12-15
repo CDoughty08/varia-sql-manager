@@ -160,6 +160,22 @@ internal static class PlanChecks
         var live = PlanParser.Parse(new StringReader(File.ReadAllText(Path.Combine("tests", "fixtures", "plans", "diagnostics.sqlplan"))), includeDiagnostics: false);
         check(live.Statements[0].DiagnosticPayload is null && live.Statements[0].Nodes.All(n => n.DiagnosticPayload is null)
             && live.Statements[0].Nodes[0] is { ActualRows: 100, CpuMs: 18, ElapsedMs: 30 }, "live parse skips detailed text allocation and serialization while retaining aggregate counters");
+        string ParallelXml(int rows, int literal) => Wrap("<Warnings SpillOccurred=\"1\"><SpillToTempDb SpillLevel=\"1\"/></Warnings><RunTimeInformation>"
+            + string.Concat(Enumerable.Range(1, 8).Select(i => $"<RunTimeCountersPerThread Thread=\"{i}\" ActualRows=\"{rows}\" ActualRowsRead=\"100\" ActualExecutions=\"1\" ActualCPUms=\"1\" ActualElapsedms=\"3\" ActualEndOfScans=\"1\" ActualExecutionMode=\"Row\"/>"))
+            + $"</RunTimeInformation><ScalarOperator ScalarString=\"[Id]=({literal})\"><Const ConstValue=\"({literal})\"/></ScalarOperator>");
+        PlanDocument ParallelLive(int rows, int literal) => PlanParser.Parse(new StringReader(ParallelXml(rows, literal)), includeDiagnostics: false);
+        var parallel = ParallelLive(100, 1);
+        var op = parallel.Statements.Single().Nodes.Single();
+        var target = new LivePlanTarget(1, Guid.Empty, "master", 1, 1);
+        var signature = LivePlanSampler.Signature(target, parallel);
+        check(op is { ActualRows: 800, CpuMs: 8, Executions: 8 } && op.Warnings.Contains("SpillOccurred")
+            && op.Properties.All(p => !p.Name.Contains("Spill", StringComparison.Ordinal) && !p.Name.Contains("RunTimeCounters", StringComparison.Ordinal))
+            && op.Properties.Any(p => p.Name == "Const.ConstValue" && p.Value == "(1)")
+            && signature == LivePlanSampler.Signature(target, ParallelLive(200, 1))
+            && signature != LivePlanSampler.Signature(target, ParallelLive(100, 2)),
+            "parallel live counters and spills do not displace literal identity, counter updates retain the signature");
+        check(Parse(ParallelXml(100, 1)).Statements[0].Nodes[0].Properties.Any(p => p.Name.StartsWith("RunTimeCountersPerThread", StringComparison.Ordinal)),
+            "captured actual plans still retain raw thread details");
         var verbosePredicates = Open + "<StmtSimple><QueryPlan>" + string.Concat(Enumerable.Range(0, 215).Select(i =>
             "<RelOp NodeId=\"" + i + "\" PhysicalOp=\"Filter\"><Predicate><ScalarOperator ScalarString=\"" + new string('x', 4096) + "\"/></Predicate></RelOp>"))
             + "<RelOp NodeId=\"215\" PhysicalOp=\"Compute Scalar\"><Const ConstValue=\"identity literal\"/></RelOp></QueryPlan></StmtSimple>" + Close;

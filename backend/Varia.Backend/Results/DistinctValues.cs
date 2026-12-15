@@ -33,8 +33,7 @@ internal sealed class DistinctSnapshot
     private string? digest;
     // Marks: each group's 1 when it matched, 2 when it did not but a narrowed search must look at it again.
     private (string Text, int[] ByValue, int[] ByCount, byte[] Marks, SearchNarrowing.Kind Kind, SearchNarrowing.Needs Needs, string? Fold)? lastSearch;
-    // The groups by their representative row, made by the first search while the result is packed (under the search lock),
-    // so a search reads each packed page once.
+    // The groups by their representative's page, made by the first multi-page search under the search lock.
     private int[]? byRow;
 
     internal DistinctSnapshot(ResultSetBuffer set, int column, KeptPages source, int[] reps, int[] counts, int[] byCount, bool[] ticks, long rows, long nulls, bool nullTicked, bool complete, bool approximate, bool scoped = false)
@@ -269,19 +268,16 @@ internal sealed class DistinctSnapshot
                     var count = 0;
                     foreach (var mark in previous.Marks) if (mark != 0) count++;
                     var candidates = new int[count];
-                    // A packed result is read in row order: the candidates are taken in the groups' row order, kept from the
-                    // first search, rather than sorted again at every key (a short text keeps most groups).
-                    var inRowOrder = Set.HasPacked;
-                    if (inRowOrder)
+                    // Reuse the first search's order. A single page needs no ordering.
+                    if (byRow is not null)
                     {
-                        byRow ??= KeptPages.ByRow(reps);
                         for (int i = 0, at = 0; i < byRow.Length; i++) if (previous.Marks[byRow[i]] != 0) candidates[at++] = byRow[i];
                     }
                     else for (int group = 0, at = 0; group < previous.Marks.Length; group++) if (previous.Marks[group] != 0) candidates[at++] = group;
-                    source.Each(count, item => reps[candidates[item]], (item, view, local) => Visit(candidates[item], view, local), token, inRowOrder: inRowOrder);
+                    source.Each(count, item => reps[candidates[item]], (item, view, local) => Visit(candidates[item], view, local), token, inPageOrder: true);
                     LastNarrowed = true;
                 }
-                else source.Each(reps.Length, group => reps[group], Visit, token, () => byRow ??= KeptPages.ByRow(reps));
+                else source.Each(reps.Length, group => reps[group], Visit, token, () => byRow ??= source.ByPage(reps, token));
                 needs |= matcher.Needs;
             }
             var byValue = new int[found];
@@ -332,7 +328,7 @@ internal static partial class ViewSorter
 
     /// <summary>What a snapshot of <paramref name="groups"/> values keeps: its representative rows, counts and count order
     /// (4 bytes each a group), its ticks (1), a search's matches in both orders and their marks (9), a frozen filter's
-    /// rows (4), and, once a search reads a packed result, the groups in row order (4): 30 bytes a group, and its
+    /// rows (4), and, once a search reads several pages, the groups in page order (4): 30 bytes a group, and its
     /// bookkeeping.</summary>
     public static long DistinctSnapshotBytes(long groups) => 30L * groups + 4096;
 
@@ -589,18 +585,15 @@ internal static partial class ViewSorter
 
 /// <summary>The pages a distinct snapshot reads its values from after it is built (results.distinctRead's texts, a search's
 /// matches): the result's own pages, read through the set each time and never kept, so a result packed after the snapshot
-/// was built holds only its packed bytes. Each read pins the set. While no page is packed, rows are read in the order asked,
-/// in place, each page's header parsed once; otherwise in row order, each packed page unpacked once into one room
+/// was built holds only its packed bytes. Each read pins the set. Read in page order so a single scratch layout serves
+/// every page, including wide raw pages. Each packed page is unpacked once into one room
 /// (<see cref="ReadRoom"/>, reserved as working memory while the read runs, and read through the set's cache when there is
 /// no room, so a read is never refused). Read by one thread at a time (the snapshot's search lock).</summary>
 internal sealed class KeptPages
 {
     private readonly ResultSetBuffer set;
     private readonly StoredPage[] pages;
-    private readonly long[] starts;
     private readonly int columns;
-    private readonly int[]?[] layouts;
-    private readonly int[] blobStarts;
 
     internal delegate void Visit(int item, PageView view, int local);
 
@@ -609,65 +602,85 @@ internal sealed class KeptPages
         this.set = set;
         this.pages = pages;
         this.columns = columns;
-        starts = new long[pages.Length];
-        for (var i = 0; i < pages.Length; i++) starts[i] = pages[i].FirstRow;
-        layouts = new int[pages.Length][];
-        blobStarts = new int[pages.Length];
     }
 
-    /// <summary>How many items the calling thread has sorted by row (<see cref="ByRow"/>), for the checks.</summary>
+    /// <summary>How many items the calling thread has ordered by page (<see cref="ByPage"/>), for the checks.</summary>
     [ThreadStatic] internal static long Sorted;
 
-    /// <summary>The items in the order of their rows (ties by item), for <see cref="Each"/>'s order.</summary>
-    public static int[] ByRow(int[] rows)
+    /// <summary>Representatives are unique rows. Invert a full permutation directly. For many representatives per
+    /// page, count by page instead of comparison sorting every row. The temporary counts only use spare memory.</summary>
+    public int[] ByPage(int[] rows, CancellationToken token)
     {
         Sorted += rows.Length;
         var order = new int[rows.Length];
-        for (var i = 0; i < order.Length; i++) order[i] = i;
-        Array.Sort(order, (a, b) => rows[a] != rows[b] ? rows[a].CompareTo(rows[b]) : a.CompareTo(b));
+        if (rows.Length == pages[^1].FirstRow + pages[^1].Rows)
+        {
+            for (var i = 0; i < rows.Length; i++)
+            {
+                if ((i & (ViewSorter.CancelEvery - 1)) == 0) token.ThrowIfCancellationRequested();
+                order[rows[i]] = i;
+            }
+            return order;
+        }
+        var bytes = sizeof(int) * (long)pages.Length;
+        if (rows.Length > 2L * pages.Length && set.TryReserveSpare(bytes))
+        {
+            try
+            {
+                var ends = new int[pages.Length];
+                for (var i = 0; i < rows.Length; i++)
+                {
+                    if ((i & (ViewSorter.CancelEvery - 1)) == 0) token.ThrowIfCancellationRequested();
+                    ends[IndexOf(rows[i])]++;
+                }
+                for (var i = 1; i < ends.Length; i++) ends[i] += ends[i - 1];
+                for (var i = rows.Length - 1; i >= 0; i--)
+                {
+                    if ((i & (ViewSorter.CancelEvery - 1)) == 0) token.ThrowIfCancellationRequested();
+                    order[--ends[IndexOf(rows[i])]] = i;
+                }
+                return order;
+            }
+            finally { set.ReturnWork(bytes); }
+        }
+        var sorted = true;
+        for (var i = 0; i < order.Length; i++)
+        {
+            if ((i & (ViewSorter.CancelEvery - 1)) == 0) token.ThrowIfCancellationRequested();
+            order[i] = i;
+            if (i > 0 && rows[i] < rows[i - 1]) sorted = false;
+        }
+        if (!sorted) Array.Sort(order, (a, b) => rows[a].CompareTo(rows[b]));
         return order;
     }
 
     private int IndexOf(int row)
     {
-        var index = Array.BinarySearch(starts, (long)row);
-        return index < 0 ? ~index - 1 : index;
+        int low = 0, high = pages.Length;
+        while (low < high)
+        {
+            var mid = (low + high) >>> 1;
+            if (pages[mid].FirstRow <= row) low = mid + 1;
+            else high = mid;
+        }
+        return low - 1;
     }
 
-    /// <summary>Reads item 0 to <paramref name="count"/> - 1's rows (<paramref name="rowOf"/>), each with its page. With a
-    /// packed page among them they go in row order: as numbered when <paramref name="inRowOrder"/> says their rows already
-    /// ascend, else <paramref name="order"/>'s when given (the items sorted by row), else sorted here.</summary>
-    public void Each(int count, Func<int, int> rowOf, Visit visit, CancellationToken token, Func<int[]>? order = null, bool inRowOrder = false)
+    /// <summary>Reads item 0 to <paramref name="count"/> - 1's rows (<paramref name="rowOf"/>), each with its page.
+    /// They go in page order, supplied by the caller or sorted here.</summary>
+    public void Each(int count, Func<int, int> rowOf, Visit visit, CancellationToken token, Func<int[]>? order = null, bool inPageOrder = false)
     {
         using var pin = set.Pin();
-        if (!set.HasPacked)
-        {
-            for (var item = 0; item < count; item++)
-            {
-                if ((item & (ViewSorter.CancelEvery - 1)) == 0) token.ThrowIfCancellationRequested();
-                var row = rowOf(item);
-                var index = IndexOf(row);
-                var page = pages[index];
-                // Nothing packs a pinned set, so its pages stay as sealed while it is read.
-                var body = set.Raw(page) ?? page.Body();
-                if (layouts[index] is not { } layout)
-                {
-                    var parsed = PageView.Parse(body, columns);
-                    layouts[index] = layout = parsed.Layout;
-                    blobStarts[index] = parsed.BlobStart;
-                }
-                visit(item, PageView.At(body, blobStarts[index], layout, page.FirstRow, page.Rows, columns).With(page.Lengths), (int)(row - page.FirstRow));
-            }
-            return;
-        }
+        token.ThrowIfCancellationRequested();
+        if (count == 0) return;
         int[]? items;
-        if (inRowOrder) items = null;
+        if (inPageOrder || pages.Length == 1) items = null;
         else if (order is not null) items = order();
         else
         {
             var rows = new int[count];
             for (var item = 0; item < count; item++) rows[item] = rowOf(item);
-            items = ByRow(rows);
+            items = ByPage(rows, token);
         }
         using var room = new ReadRoom(set);
         var scratch = new int[PageView.ScratchLength(columns)];
@@ -679,15 +692,15 @@ internal sealed class KeptPages
             if ((at & (ViewSorter.CancelEvery - 1)) == 0) token.ThrowIfCancellationRequested();
             var item = items?[at] ?? at;
             var row = rowOf(item);
-            var index = IndexOf(row);
-            var page = pages[index];
-            if (index != current)
+            if (current < 0 || row >= pages[current].FirstRow + pages[current].Rows)
             {
+                current = IndexOf(row);
+                var page = pages[current];
                 bytes = room.Body(page);
                 blobStart = PageView.Parse(bytes, columns, scratch).BlobStart;
-                current = index;
             }
-            visit(item, PageView.At(bytes, blobStart, scratch, page.FirstRow, page.Rows, columns).With(page.Lengths), (int)(row - page.FirstRow));
+            var active = pages[current];
+            visit(item, PageView.At(bytes, blobStart, scratch, active.FirstRow, active.Rows, columns).With(active.Lengths), (int)(row - active.FirstRow));
         }
     }
 }

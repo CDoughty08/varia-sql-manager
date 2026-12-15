@@ -101,7 +101,6 @@ public sealed class PipelineExecutor
         // 2. Resolve paths and verify DAG acyclicity via Kahn's topological sort
         var resolvedPaths = new List<(DtsxPipelinePath Path, ComponentNode SrcNode, DtsxComponentOutput SrcOut, ComponentNode DstNode, DtsxComponentInput DstIn)>();
         var inDegree = new int[nodes.Count];
-        var originalInDegree = new int[nodes.Count];
         var outgoingEdges = new List<int>[nodes.Count];
         var incomingEdges = new List<int>[nodes.Count];
         for (var i = 0; i < nodes.Count; i++)
@@ -120,11 +119,10 @@ public sealed class PipelineExecutor
             outgoingEdges[src.Node.Index].Add(dst.Node.Index);
             incomingEdges[dst.Node.Index].Add(src.Node.Index);
             inDegree[dst.Node.Index]++;
-            originalInDegree[dst.Node.Index]++;
         }
 
         var topoOrder = ComputeTopologicalOrder(nodes, inDegree, outgoingEdges);
-        var (reachableFromFanOut, canReachFanIn) = ComputeDiamondMembership(nodes.Count, outgoingEdges, incomingEdges, originalInDegree);
+        var channels = PlanChannels(outgoingEdges, incomingEdges);
 
         // 3. Propagate effective output schemas in topological order
         var incomingByInput = new Dictionary<DtsxComponentInput, List<(ComponentNode SrcNode, DtsxComponentOutput SrcOut)>>();
@@ -199,10 +197,6 @@ public sealed class PipelineExecutor
                     : path.Name;
 
                 tapsByPathIndex.TryGetValue(pIdx, out var taps);
-                // Decouple diamond reconvergence branches and multi-input fan-in channels so
-                // Multicast/ConditionalSplit -> multi-branch -> Merge/MergeJoin/UnionAll never deadlocks!
-                var decoupleForDiamond = originalInDegree[dstNode.Index] > 1
-                    || (reachableFromFanOut[srcNode.Index] && canReachFanIn[dstNode.Index]);
                 var channel = new PipelineChannel(
                     pathId: pathId,
                     pathName: string.IsNullOrWhiteSpace(path.Name) ? $"{srcNode.Component.Name} -> {dstNode.Component.Name}" : path.Name,
@@ -211,7 +205,7 @@ public sealed class PipelineExecutor
                     schema: schema,
                     telemetry: telemetry,
                     taps: taps,
-                    unbounded: decoupleForDiamond);
+                    unbounded: channels.NeedsDecoupling(srcNode.Index, dstNode.Index, dstNode.Operator));
 
                 srcNode.ConnectedOutputs.Add(new ConnectedOutput(srcOut, channel));
                 dstNode.ConnectedInputs.Add(new ConnectedInput(dstIn, channel));
@@ -271,7 +265,7 @@ public sealed class PipelineExecutor
                             co.Channel.Complete();
                         }
                     }
-                    catch (OperationCanceledException oce)
+                    catch (OperationCanceledException oce) when (pipelineCts.IsCancellationRequested)
                     {
                         compStatus = "cancelled";
                         foreach (var s in activeViewerSessions) { try { s.ApplyControl("detach"); } catch { } }
@@ -281,14 +275,20 @@ public sealed class PipelineExecutor
                     catch (Exception ex)
                     {
                         compStatus = "failed";
+                        // A provider or script can cancel its own operation while the run is still active.
+                        // Fail the task and wake sibling producers that have no reader left.
+                        var failure = ex is OperationCanceledException
+                            ? new SsisEngineException(SsisEngineErrorCodes.DataFlowFailed,
+                                $"Data Flow component '{node.Component.Name}' cancelled its operation.", ex)
+                            : ex;
                         lock (errorGate)
                         {
-                            firstError ??= ex;
+                            firstError ??= failure;
                         }
                         // Unblock paused Data Viewers and fail-fast downstream/upstream stages cleanly.
                         foreach (var s in activeViewerSessions) { try { s.ApplyControl("detach"); } catch { } }
-                        foreach (var co in node.ConnectedOutputs) co.Channel.Complete(ex);
                         try { pipelineCts.Cancel(); } catch { }
+                        foreach (var co in node.ConnectedOutputs) co.Channel.Complete(failure);
                         throw;
                     }
                     finally
@@ -349,12 +349,23 @@ public sealed class PipelineExecutor
         }
     }
 
-    private static (bool[] ReachableFromFanOut, bool[] CanReachFanIn) ComputeDiamondMembership(
-        int nodeCount,
-        List<int>[] outgoing,
-        List<int>[] incoming,
-        int[] inDegree)
+    internal readonly record struct ChannelPlan(bool[] FromFanOut, bool[] ToFanIn, List<int>[] Incoming)
     {
+        public bool NeedsDecoupling(int source, int destination, IPipelineOperator consumer)
+        {
+            // A shared producer can block on one branch while the merge waits on the other.
+            if (FromFanOut[source] && ToFanIn[destination]) return true;
+            // Independent producers can wait for capacity when every input is consumed.
+            // Preserve the prior behavior for extra paths a single-input operator never reads.
+            var inputs = Incoming[destination].Count;
+            return inputs > 1 && consumer is not UnionAllOperator
+                && !(inputs == 2 && consumer is (MergeOperator or MergeJoinOperator));
+        }
+    }
+
+    internal static ChannelPlan PlanChannels(List<int>[] outgoing, List<int>[] incoming)
+    {
+        var nodeCount = outgoing.Length;
         var fromFanOut = new bool[nodeCount];
         var toFanIn = new bool[nodeCount];
 
@@ -382,7 +393,7 @@ public sealed class PipelineExecutor
 
         for (var i = 0; i < nodeCount; i++)
         {
-            if (inDegree[i] > 1)
+            if (incoming[i].Count > 1)
             {
                 toFanIn[i] = true;
                 q.Enqueue(i);
@@ -401,7 +412,7 @@ public sealed class PipelineExecutor
             }
         }
 
-        return (fromFanOut, toFanIn);
+        return new(fromFanOut, toFanIn, incoming);
     }
 
     private static List<ComponentNode> ComputeTopologicalOrder(

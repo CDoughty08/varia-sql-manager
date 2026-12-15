@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.Intrinsics;
 using System.Text;
 
 namespace Varia.Backend.Results;
@@ -513,6 +514,9 @@ internal static class ResultSearcher
             if (Chars.Length < length) Chars = new char[Math.Max(length, 2 * Chars.Length)];
             Chars[0] = '0';
             Chars[1] = 'x';
+            if (Vector128.IsHardwareAccelerated && bytes.Length >= Vector128<byte>.Count
+                && Convert.TryToHexString(bytes, Chars.AsSpan(2), out var written))
+                return Chars.AsSpan(0, 2 + written);
             for (var i = 0; i < bytes.Length; i++)
             {
                 Chars[2 + 2 * i] = "0123456789ABCDEF"[bytes[i] >> 4];

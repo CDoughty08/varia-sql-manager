@@ -4,7 +4,8 @@ import { basename, dirname, extname, join } from 'node:path'
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, SaveDialogOptions } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
-import { exportText, type PageAt, type TextColumn, type TextFormat } from '../../shared/results/text-writer'
+import { localPage } from '../../shared/results/local-table'
+import { exportText, type PageAt, type TextColumn, type TextFormat, type WriteChunk } from '../../shared/results/text-writer'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import {
@@ -59,7 +60,7 @@ export interface SsisExecutionServiceDeps {
   readonly getWindow?: () => BrowserWindow | null
   /** Injectable save dialog hook for Vitest tests (defaults to Electron dialog.showSaveDialog). */
   readonly chooseExportFile?: (suggestedName: string, preferredFormat?: SsisDataViewerExportFormat) => Promise<SsisViewerExportTarget | null>
-  /** Injectable atomic file writer for Vitest tests. */
+  /** Test sink for sequential chunks. Production writes them to one atomic file. */
   readonly writeExportFile?: (path: string, data: Uint8Array) => Promise<void>
 }
 
@@ -88,7 +89,6 @@ const numericSsisTypes = new Set([
   'DT_R4', 'DT_R8', 'DT_CY', 'DT_DECIMAL', 'DT_NUMERIC'
 ])
 
-const utf8Encoder = new TextEncoder()
 const EXPORT_PAGE_ROWS = 512
 
 function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTargetBand {
@@ -117,54 +117,6 @@ function toTextColumns(columns: readonly SsisDataViewerColumn[]): TextColumn[] {
   })
 }
 
-type ViewerExportPage = ReturnType<PageAt>
-type ViewerExportColumn = ViewerExportPage['columns'][number]
-
-function buildViewerPage(
-  rows: readonly (readonly (string | null)[])[],
-  columnCount: number,
-  rowOrder: readonly number[] | undefined,
-  first: number,
-  count: number
-): ViewerExportPage {
-  const total = rowOrder ? rowOrder.length : rows.length
-  const effectiveCount = Math.max(0, Math.min(count, total - first))
-  let byteLength = 0
-  const columns: ViewerExportColumn[] = new Array(columnCount)
-
-  for (let col = 0; col < columnCount; col++) {
-    const offsets = new Uint32Array(effectiveCount + 1)
-    const validity = new Uint8Array(Math.ceil(effectiveCount / 8))
-    let data = new Uint8Array(Math.max(64, effectiveCount * 16))
-    let at = 0
-
-    for (let i = 0; i < effectiveCount; i++) {
-      const sourceRowIndex = rowOrder ? rowOrder[first + i]! : first + i
-      const row = rows[sourceRowIndex]
-      const value = row ? (row[col] ?? null) : null
-      if (value !== null) {
-        validity[i >>> 3] |= 1 << (i & 7)
-        if (value.length > 0) {
-          if (at + value.length * 3 > data.length) {
-            const grown = new Uint8Array(Math.max(data.length * 2, at + value.length * 3))
-            grown.set(data.subarray(0, at))
-            data = grown
-          }
-          const encoded = utf8Encoder.encodeInto(value, data.subarray(at))
-          at += encoded.written
-        }
-      }
-      offsets[i + 1] = at
-    }
-
-    const finalData = at === data.length ? data : data.subarray(0, at)
-    byteLength += at
-    columns[col] = { wire: 'text', validity, offsets, data: finalData, truncated: undefined, errors: undefined }
-  }
-
-  return { resultId: 0, firstRow: first, rowCount: effectiveCount, columns, byteLength }
-}
-
 function sanitizeExportFileName(raw: string): string {
   const cleaned = raw.replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').trim()
   return cleaned.slice(0, 96) || 'DataViewer'
@@ -178,12 +130,19 @@ function formatFromExtension(filePath: string, fallback: SsisDataViewerExportFor
   return fallback
 }
 
-async function writeExportAtomic(targetPath: string, data: Uint8Array): Promise<void> {
+async function writeExportAtomic<T>(targetPath: string, produce: (write: WriteChunk) => Promise<T>): Promise<T> {
   const dir = dirname(targetPath)
   const tempPath = join(dir, `.varia-export-${randomBytes(8).toString('hex')}.tmp`)
+  const file = await fs.open(tempPath, 'wx')
   try {
-    await fs.writeFile(tempPath, data)
+    let result: T
+    try {
+      result = await produce(chunk => file.writeFile(chunk))
+    } finally {
+      await file.close()
+    }
     await fs.rename(tempPath, targetPath)
+    return result
   } catch (error) {
     await fs.unlink(tempPath).catch(() => {})
     throw error
@@ -606,19 +565,14 @@ export class SsisExecutionService {
     const textColumns = toTextColumns(columnsSnapshot)
     const totalRows = effectiveRowOrder ? effectiveRowOrder.length : rowsSnapshot.length
 
-    let cachedPage: ViewerExportPage | undefined
-    const pageAt: PageAt = (row: number): ViewerExportPage => {
-      if (cachedPage && row >= cachedPage.firstRow && row < cachedPage.firstRow + cachedPage.rowCount) {
-        return cachedPage
-      }
-      cachedPage = buildViewerPage(rowsSnapshot, columnsSnapshot.length, effectiveRowOrder, row, EXPORT_PAGE_ROWS)
-      return cachedPage
-    }
-
-    const writer = await exportText(
+    const table = { columns: columnsSnapshot, rows: rowsSnapshot }
+    const pageAt: PageAt = (row, last = row, selected) =>
+      localPage(table, effectiveRowOrder, row, Math.min(EXPORT_PAGE_ROWS, last - row + 1), selected)
+    const produce = (writeChunk: WriteChunk) => exportText(
       {
         columns: textColumns,
         pageAt,
+        writeChunk,
         rows: totalRows,
         format,
         headers,
@@ -629,19 +583,15 @@ export class SsisExecutionService {
       () => new Promise(resolve => setImmediate(resolve))
     )
 
-    const bytes = writer.out.bytes()
-    try {
-      await (this.deps.writeExportFile ?? writeExportAtomic)(chosen.path, bytes)
-      return {
-        fileName: basename(chosen.path),
-        format,
-        rows: writer.rows,
-        bytes: bytes.byteLength,
-        transposed,
-        capped: writer.capped + droppedByBufferCap
-      }
-    } finally {
-      bytes.fill(0)
+    const sink = this.deps.writeExportFile
+    const writer = await (sink ? produce(chunk => sink(chosen.path, chunk)) : writeExportAtomic(chosen.path, produce))
+    return {
+      fileName: basename(chosen.path),
+      format,
+      rows: writer.rows,
+      bytes: writer.bytes,
+      transposed,
+      capped: writer.capped + droppedByBufferCap
     }
   }
 

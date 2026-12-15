@@ -186,7 +186,7 @@ internal static class PlanParser
                 if (name == "MissingIndexGroup" && statement is not null) Warn(statement.Warnings, "Missing index (estimated impact " + (xml.GetAttribute("Impact") ?? "unknown") + "%)");
                 if (node is not null)
                 {
-                    var thread = name == "RunTimeCountersPerThread" && int.TryParse(xml.GetAttribute("Thread"), NumberStyles.None, CultureInfo.InvariantCulture, out var threadId) ? threadId : (int?)null;
+                    var thread = includeDiagnostics && name == "RunTimeCountersPerThread" && int.TryParse(xml.GetAttribute("Thread"), NumberStyles.None, CultureInfo.InvariantCulture, out var threadId) ? threadId : (int?)null;
                     if (name == "Object" && node.Object.Length == 0)
                     {
                         var before = omissions;
@@ -199,12 +199,16 @@ internal static class PlanParser
                         diagnostics.Runtime(xml, node, includeDiagnostics);
                     }
                     if (warning && name != "Warnings") Warn(node.Warnings, name);
-                    if (xml.MoveToFirstAttribute())
+                    // Live frames only update aggregate counters. Do not let stale thread and spill
+                    // properties consume the budget for predicates and constants in the topology.
+                    var skipProperties = !includeDiagnostics && (name.StartsWith("RunTimeCountersPerThread", StringComparison.Ordinal) || name.Contains("Spill", StringComparison.Ordinal));
+                    if (!skipProperties && xml.MoveToFirstAttribute())
                     {
                         do
                         {
                             if (xml.NamespaceURI.Length > 0) continue;
                             if (warning && name == "Warnings" && xml.Value is not ("false" or "0")) Warn(node.Warnings, xml.LocalName);
+                            if (!includeDiagnostics && xml.LocalName.Contains("Spill", StringComparison.Ordinal)) continue;
                             var key = name + (thread is null ? "" : "[Thread=" + thread.Value.ToString(CultureInfo.InvariantCulture) + "]") + "." + xml.LocalName;
                             if (node.Properties.FirstOrDefault(property => property.Name == key) is { } previousProperty)
                             { if (previousProperty.Value != xml.Value) repeated = true; continue; }
