@@ -40,6 +40,28 @@ describe('trace graph', () => {
     expect(trace(branch, at('a'), { 'textEditor.queryHints.trace.maxHops': 1 })?.truncated).toBe(true)
   })
 
+  it('hides sibling arms in both directions but keeps the route to the INSERT destination', () => {
+    const hidden = { 'textEditor.queryHints.trace.siblings': false, 'textEditor.queryHints.trace.maxHops': 1 } as const
+    for (const graph of [branch, queryHintGraphSchema(sql).parse({
+      ...branch, provider: 'bigquery',
+      items: branch.items.map(node => node.kind === 'output'
+        ? { ...node, name: { value: node.ordinal === 1 ? 'first' : 'second', evidence: 'syntax' } } : node),
+      edges: branch.edges.map(edge => edge.kind === 'branch' ? { ...edge, kind: 'branchByName' } : edge)
+    })]) {
+      for (const start of ['x', 'z']) {
+        const walk = trace(graph, at(start), hidden)
+        expect(walk?.hops.map(hop => [sql[hop.span.start], hop.depth])).toEqual([[start, 0], ['a', 1]])
+        expect(walk?.truncated).toBe(false)
+        expect(trace(graph, at(start), { ...hidden, 'textEditor.queryHints.trace.direction': 'inputs' })).toBeUndefined()
+      }
+      const outputs = trace(graph, at('w'), { ...hidden, 'textEditor.queryHints.trace.direction': 'outputs' })
+      expect(outputs?.hops.map(hop => sql[hop.span.start])).toEqual(['w', 'b'])
+      const noTarget = { ...graph, edges: graph.edges.filter(edge => edge.kind !== 'assigns') }
+      expect(trace(noTarget, at('x'), hidden)).toBeUndefined()
+      expect(trace(noTarget, at('z'), hidden)).toBeUndefined()
+    }
+  })
+
   it('traces only the fifth destination across an 80-column swap without guessing by name', () => {
     const list = Array.from({ length: 80 }, (_, i) => 'c' + String(i + 1).padStart(2, '0'))
     const target = 'INSERT INTO t(' + list.join(',') + ') SELECT '

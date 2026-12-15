@@ -343,6 +343,14 @@ internal static class TsqlQueryHintChecks
             traced.Edges.Where(e => e.From == source.Id).Select(e => e.To).ToArray()
                 .SequenceEqual([parts[0].Id, parts[1].Id, 5]) && traced.Edges.Count(e => e.Kind == "assigns") == 2,
             "trace-only follows direct and nested operand ranges to their output and INSERT target, excluding the type name");
+        foreach (var rhs in new[] { "ABS(s.b)", "unknown_alias.b" })
+        {
+            var partial = await Bind(service, $"INSERT dbo.T (x, y) SELECT s.a + {rhs}, s.id FROM dbo.S AS s", families: ["trace"]);
+            check(partial.IsIncomplete && partial.Items.All(i => i.Kind != "expression") &&
+                partial.Edges.Count(e => e.Kind == "assigns") == 2 &&
+                partial.Edges.Where(e => e.Kind == "contributes").ToArray() is [{ From: 6, To: 5 }],
+                "T-SQL withholds an incomplete operand list but keeps unrelated trace and target links for " + rhs);
+        }
         var local = await Bind(service, "SELECT old.id, t.code FROM old t ORDER BY 2", families: ["ordinal", "trace"]);
         check(local.Items.Any(i => i is { Kind: "ordinal", Output: 2 }) &&
             local.Edges is [{ Kind: "contributes", To: 2 }], "a hidden source name cannot claim an alias's contribution");

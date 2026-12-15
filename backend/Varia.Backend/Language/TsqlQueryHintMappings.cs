@@ -184,6 +184,8 @@ internal sealed partial class TsqlQueryHints
     // Follow only local operands. Never descend into a subquery or mistake a type argument for data.
     private void Trace(ScalarExpression expression, int scope, int output, int? source = null, string? qualifier = null)
     {
+        // Validate all leaves before publishing a trace. An unsupported subtree invalidates only this expression.
+        var leaves = new List<ScalarExpression>();
         var pending = new Stack<ScalarExpression>();
         pending.Push(expression);
         while (!OverBudget && pending.TryPop(out var current))
@@ -192,6 +194,11 @@ internal sealed partial class TsqlQueryHints
             switch (current)
             {
                 case BinaryExpression binary:
+                    if (leaves.Count + pending.Count + 2 > QueryHintBuilder.MaxItems)
+                    {
+                        oversized = true;
+                        return;
+                    }
                     pending.Push(binary.SecondExpression);
                     pending.Push(binary.FirstExpression);
                     continue;
@@ -208,29 +215,39 @@ internal sealed partial class TsqlQueryHints
                     break;
                 default:
                     facts.Incomplete("unsupported");
-                    continue;
+                    return;
             }
+            if (source is not null && current is ColumnReferenceExpression column)
+            {
+                var parts = column.MultiPartIdentifier?.Identifiers;
+                if (!(parts is [_] || parts is [var prefix, _] && prefix.Value == qualifier))
+                {
+                    facts.Incomplete("unresolved");
+                    return;
+                }
+            }
+            leaves.Add(current);
+        }
+        foreach (var leaf in leaves)
+        {
+            token.ThrowIfCancellationRequested();
+            if (OverBudget) return;
             var operand = output;
-            if (current != expression)
+            if (leaf != expression)
             {
                 operand = slots.Count;
-                var name = current switch
+                var name = leaf switch
                 {
                     ColumnReferenceExpression { MultiPartIdentifier.Identifiers: { Count: > 0 } parts } => parts[^1].Value,
                     VariableReference variable => variable.Name,
                     _ => null
                 };
-                slots.Add((new(operand, "expression", Span(current), Scope: scope,
+                slots.Add((new(operand, "expression", Span(leaf), Scope: scope,
                     Name: QueryHintRequest.SafeLabel(name, 128) ? new(name, "syntax") : null), null));
                 edges.Add(new("contributes", operand, output, "syntax"));
             }
-            if (source is { } id && current is ColumnReferenceExpression column)
-            {
-                var parts = column.MultiPartIdentifier?.Identifiers;
-                if (parts is [_] || parts is [var prefix, _] && prefix.Value == qualifier)
-                    edges.Add(new("contributes", id, operand, "syntax"));
-                else facts.Incomplete("unresolved");
-            }
+            if (source is { } id && leaf is ColumnReferenceExpression)
+                edges.Add(new("contributes", id, operand, "syntax"));
         }
     }
 }

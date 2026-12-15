@@ -71,16 +71,21 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     break;
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
                     declarations = false;
-                    if (select.GroupByClause is not null && !ordinals) facts.Incomplete("unsupported");
-                    else if ((types || nullability || ordinals || trace || stars && select.Items.Any(Star)) && !Project(select, Span(query))) return;
+                    if (!types && !nullability && !ordinals && !trace && !(stars && select.Items.Any(Star))) break;
+                    if (select.GroupByClause is not null && !ordinals && !trace) facts.Incomplete("unsupported");
+                    else if (!Project(select, Span(query))) return;
                     break;
-                case GoogleSqlQueryStatement query when sets || trace:
+                case GoogleSqlQueryStatement query:
                     declarations = false;
-                    if (!MapSelect(query.Query, Span(query))) return;
+                    if (sets || trace)
+                    {
+                        if (!MapSelect(query.Query, Span(query))) return;
+                    }
+                    else if (types || nullability || ordinals) facts.Incomplete("unsupported");
                     break;
-                case GoogleSqlInsertStatement insert when inserts || sets || trace:
+                case GoogleSqlInsertStatement insert:
                     declarations = false;
-                    if (!Insert(insert)) return;
+                    if ((inserts || sets || trace) && !Insert(insert)) return;
                     break;
                 default:
                     facts.Incomplete("unsupported");
@@ -436,6 +441,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     // arguments or the contents of subqueries. Source edges are syntax links within this projection only.
     private bool Trace(GoogleSqlExpressionNode expression, int scope, int output, int? source = null, string? qualifier = null)
     {
+        // Publish only after proving every operand. A supported prefix is not a complete trace.
+        var leaves = new List<(GoogleSqlExpressionNode Node, string? Name, bool Column)>();
         var pending = new Stack<GoogleSqlExpressionNode>();
         pending.Push(expression);
         while (pending.TryPop(out var current))
@@ -444,6 +451,11 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             switch (current)
             {
                 case GoogleSqlBinaryExpression binary:
+                    if (leaves.Count + pending.Count + 2 > QueryHintBuilder.MaxItems)
+                    {
+                        facts.Incomplete("budget");
+                        return true;
+                    }
                     pending.Push(binary.Right);
                     pending.Push(binary.Left);
                     continue;
@@ -461,34 +473,40 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     break;
                 default:
                     facts.Incomplete("unsupported");
-                    continue;
+                    return true;
             }
 
             var name = OperandName(current);
-            var operand = output;
-            if (!ReferenceEquals(current, expression))
-            {
-                operand = next++;
-                if (!facts.Add(new QueryHintItem(operand, "expression", Span(current), Scope: scope,
-                    Name: name is null ? null : new(name, "syntax"))) ||
-                    !facts.Add(new QueryHintEdge("contributes", operand, output, "syntax"))) return false;
-            }
-            if (source is not { } id || current is not (GoogleSqlIdentifierExpression or GoogleSqlMemberAccessExpression)) continue;
-            if (name is null) { facts.Incomplete("unsupported"); continue; }
+            var column = current is GoogleSqlIdentifierExpression or GoogleSqlMemberAccessExpression;
+            leaves.Add((current, name, column));
+            if (source is null || !column) continue;
+            if (name is null) { facts.Incomplete("unsupported"); return true; }
             if (current is GoogleSqlMemberAccessExpression { Target: GoogleSqlIdentifierExpression owner })
             {
                 if (Identifier(owner.Identifier) is not { } prefix || Key(prefix) != qualifier)
                 {
                     facts.Incomplete("unresolved");
-                    continue;
+                    return true;
                 }
             }
             else if (Key(name) == qualifier || locals.ContainsKey(Key(name)))
             {
                 facts.Incomplete("ambiguous");
-                continue;
+                return true;
             }
-            if (!facts.Add(new QueryHintEdge("contributes", id, operand, "syntax"))) return false;
+        }
+        foreach (var (node, name, column) in leaves)
+        {
+            token.ThrowIfCancellationRequested();
+            var operand = output;
+            if (!ReferenceEquals(node, expression))
+            {
+                operand = next++;
+                if (!facts.Add(new QueryHintItem(operand, "expression", Span(node), Scope: scope,
+                    Name: name is null ? null : new(name, "syntax"))) ||
+                    !facts.Add(new QueryHintEdge("contributes", operand, output, "syntax"))) return false;
+            }
+            if (column && source is { } id && !facts.Add(new QueryHintEdge("contributes", id, operand, "syntax"))) return false;
         }
         return true;
     }

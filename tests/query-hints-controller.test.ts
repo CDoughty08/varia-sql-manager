@@ -4,6 +4,7 @@ import { Emitter, EventBus } from '../src/renderer/src/core/events'
 import { QueryHintController } from '../src/renderer/src/editor/QueryHintController'
 import { queryHintViews } from '../src/renderer/src/editor/query-hint-target'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../src/renderer/src/languages/EditorPeekService'
+import { MenuController } from '../src/renderer/src/menus/MenuController'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
 import type { QueryHintId } from '../src/shared/query-hints/catalog'
@@ -154,6 +155,27 @@ describe('column trace in Monaco', () => {
     editor.setPosition({ lineNumber: 1, column: 25 })
     await tick()
     expect(highlights()).toHaveLength(0)
+  })
+
+  it('keeps an explicit pinned trace and its original selection across temporary label reveals', async () => {
+    const { editor, controller, highlights, queryHints } = traceFixture({
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+    })
+    const origin = new monaco.Selection(1, 16, 1, 15)
+    editor.setSelection(origin)
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    for (let n = 0; n < 2; n++) {
+      expect(controller.toggleReveal(tab)).toBe(true)
+      await tick()
+      expect(highlights()).toHaveLength(2)
+      expect(controller.canStepTrace(tab)).toBe(true)
+      expect(editor.getPosition()?.column).toBe(25)
+    }
+    expect(controller.returnTrace(tab)).toBe(true)
+    expect(editor.getSelection()).toEqual(origin)
+    expect(queryHints).toHaveBeenCalledOnce()
   })
 
   it('pins until edit and leaves Escape to Peek, selections and the current picker', async () => {
@@ -347,6 +369,51 @@ describe('editor query hints', () => {
     expect(queryHints).toHaveBeenCalledTimes(3)
     await tick(1)
     expect(queryHints).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps on-demand hints available to their own context menu, then rechecks focus on close', async () => {
+    const { controller, editor, quickInput, focus, slot, queryHints } = fixture(onDemand)
+    let surface = document
+    const menus = new MenuController({ menubar: () => [], menubarRect: () => undefined, activate() {}, closed() {} })
+    const tracking = controller.trackMenus({ controller: menus, surfaceDocument: () => surface })
+    const button = document.createElement('button')
+    document.body.append(button)
+    onTestFinished(() => { tracking.dispose(); menus.dispose(); button.remove() })
+    slot.setVisible(true)
+    const open = async (tabId = tab) => {
+      focus.mockReturnValue(true)
+      editor.focus()
+      controller.toggleReveal(tab)
+      await tick()
+      expect(controller.isRevealed(tab)).toBe(true)
+      menus.openContext([{
+        kind: 'command', key: 'inspect', id: 'editor.inspectQueryHints', title: 'Inspect Query Hints', enabled: true,
+        mnemonic: 0, args: { target: { kind: 'editor', tabId } }
+      }], { kind: 'point', x: 0, y: 0 }, { keyboard: true, label: 'Editor' })
+      focus.mockReturnValue(false)
+      button.focus()
+      await tick()
+    }
+    await open()
+    expect(controller.isRevealed(tab)).toBe(true)
+    menus.close('activate')
+    expect(controller.inspect(tab)).toBe(true)
+    await tick()
+    expect(quickInput.getSnapshot().rows[0].item.label).toBe('tinyint')
+    expect(queryHints).toHaveBeenCalledOnce()
+    quickInput.hide('cancel')
+    await tick()
+    expect(controller.isRevealed(tab)).toBe(false)
+    await open()
+    menus.close('focus')
+    await tick()
+    expect(controller.isRevealed(tab)).toBe(false)
+    await open('different-tab')
+    expect(controller.isRevealed(tab)).toBe(false)
+    menus.close('focus')
+    surface = document.implementation.createHTMLDocument()
+    await open()
+    expect(controller.isRevealed(tab)).toBe(false)
   })
 
   it('preserves the same inspector and decorations when a caret move does not change any labels', async () => {
