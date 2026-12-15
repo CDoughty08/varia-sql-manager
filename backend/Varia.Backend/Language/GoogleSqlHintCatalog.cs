@@ -28,18 +28,21 @@ internal sealed record GoogleSqlHintContext(string? Project, string? Dataset, st
         var dataset = path.Length > 1 ? path[^2] : Dataset;
         var project = path.Length > 2 ? path[^3] : Project;
         if (!BqNames.IsProject(project) || !BqNames.IsDataset(dataset) || !BqNames.IsTable(table) ||
-            string.Equals(dataset, "_SESSION", StringComparison.OrdinalIgnoreCase)) return null;
+            string.Equals(dataset, "_SESSION", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(dataset, "INFORMATION_SCHEMA", StringComparison.OrdinalIgnoreCase)) return null;
         return (project!, dataset!, table);
     }
 }
 
-/// <summary>A request-scoped single-table reader. The caller holds the snapshot lease scope. Never hydrate
+/// <summary>A request-scoped table reader. The caller holds the snapshot lease scope. Never hydrate
 /// metadata or construct index lookup arrays on a background hint request.</summary>
 internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSqlHintContext> readContext,
     Func<DatabaseIndex, bool> current, QueryHintBuilder facts, CancellationToken token)
 {
     private readonly Dictionary<GoogleSqlTableReference, Source> sources = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<DatabaseIndex> reads = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<(string Project, string Dataset, string Table), Relation> relations = [];
+    private int schemaBytes = BigQueryMetadata.MaxBytes;
     private GoogleSqlHintContext? context;
     private int visits = 250_000;
     private const int MaxSources = 64;
@@ -47,7 +50,14 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
     private static readonly Value Ambiguous = new(null, null, Reason: "ambiguous");
     private static readonly Value Budget = new(null, null, Reason: "budget");
 
-    private sealed record Source(string? Alias, Dictionary<string, Value>? Columns, Value Fallback);
+    private sealed record Source(string? Alias, Relation? Relation, Value Fallback);
+    private sealed record Relation(DatabaseIndex Read, ObjectTable Objects, int Owner, string[] Path)
+    {
+        internal Dictionary<string, Value>? Columns;
+        internal bool CheckedStar;
+        internal Star? Star;
+    }
+    internal sealed record Star(QueryHintProjection Projection, HashSet<string> Names);
 
     internal void CheckContext()
     {
@@ -56,19 +66,83 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
             throw new RequestException("STALE", "The query analysis context changed.");
     }
 
+    private Source Find(GoogleSqlTableReference table)
+    {
+        if (sources.TryGetValue(table, out var source)) return source;
+        if (sources.Count >= MaxSources) return new(null, null, Budget);
+        sources.Add(table, source = Read(table));
+        return source;
+    }
+
     internal Value Column(GoogleSqlTableReference table, string? qualifier, string column)
     {
         if (!BqNames.IsColumn(column)) return Unsupported;
-        if (!sources.TryGetValue(table, out var source))
-        {
-            if (sources.Count >= MaxSources) return Budget;
-            sources.Add(table, source = Read(table));
-        }
-        if (source.Columns is null) return source.Fallback;
+        var source = Find(table);
+        if (source.Relation is not { } relation) return source.Fallback;
         var key = Key(column);
         if (qualifier is not null && Key(qualifier) != source.Alias) return Unresolved;
         if (qualifier is null && key == source.Alias) return Ambiguous;
-        return source.Columns.GetValueOrDefault(key, source.Fallback);
+        relation.Columns ??= ReadColumns(relation);
+        return relation.Columns.GetValueOrDefault(key, source.Fallback);
+    }
+
+    internal Star? Wildcard(GoogleSqlTableReference table, bool preview)
+    {
+        var source = Find(table);
+        if (source.Relation is not { } relation)
+        {
+            facts.Incomplete(source.Fallback.Reason);
+            return null;
+        }
+        if (!relation.CheckedStar)
+        {
+            relation.CheckedStar = true;
+            relation.Star = ReadStar(relation, preview);
+        }
+        return relation.Star;
+    }
+
+    // A flattened field list says nothing about skipped fields. Decode only the exact leased owner's
+    // structured metadata, once per path. Bound the total uncompressed input even for rejected sites.
+    private Star? ReadStar(Relation relation, bool preview)
+    {
+        if (lookup?.HintMetadata(relation.Read, relation.Objects, relation.Owner, current) is not { } metadata) return null;
+        var bytes = metadata.DecodedBytes;
+        if (bytes > schemaBytes) { facts.Incomplete("budget"); return null; }
+        schemaBytes -= bytes;
+        token.ThrowIfCancellationRequested();
+        if (metadata.Read() is not { PathsComplete: true, Fields: { Length: > 0 } fields }) return null;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<string> columns = [];
+        List<string?>? types = preview ? [] : null;
+        foreach (var field in fields)
+        {
+            token.ThrowIfCancellationRequested();
+            if (field.Parent != -1) continue;
+            if (!VisibleColumn(field.Name) || !names.Add(field.Name)) return null;
+            if (columns.Count == QueryHintBuilder.MaxItems) { facts.Incomplete("budget"); return null; }
+            columns.Add(field.Name);
+            types?.Add(PreviewType(field));
+        }
+        return columns.Count == 0 ? null : new(new(relation.Path, [.. columns], types?.ToArray()), names);
+    }
+
+    internal static bool VisibleColumn(string name) => BqNames.IsColumn(name) && QueryHintRequest.SafeLabel(name) &&
+        name.ToUpperInvariant() is not ("_PARTITIONTIME" or "_PARTITIONDATE" or "_TABLE_SUFFIX" or "_FILE_NAME" or
+            "_CHANGE_TYPE" or "_CHANGE_TIMESTAMP" or "_CHANGE_SEQUENCE_NUMBER" or "_ROW_TIMESTAMP");
+
+    private static string? PreviewType(Search.BigQueryField field)
+    {
+        // The name and its position can be known even if a missing mode leaves ARRAY status unknown.
+        if (field.Mode is null || field.Type is null) return null;
+        var type = field.Type switch
+        {
+            "RECORD" or "STRUCT" => "STRUCT",
+            "FLOAT" => "FLOAT64",
+            "RANGE" when field.RangeElement is "DATE" or "DATETIME" or "TIMESTAMP" => "RANGE<" + field.RangeElement + ">",
+            _ => Scalar(field.Type)
+        };
+        return type is not null && field.Mode == "REPEATED" ? "ARRAY<" + type + ">" : type;
     }
 
     private Source Read(GoogleSqlTableReference table)
@@ -79,6 +153,7 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
         if (context.Resolve(parts) is not { } path) return new(null, null, Unresolved);
         var alias = table.Alias is { } explicitAlias ? Identifier(explicitAlias.Alias) : path.Table;
         if (alias is null) return new(null, null, Unsupported);
+        if (relations.TryGetValue(path, out var cached)) return new(Key(alias), cached, Missing);
         if (lookup.ExactHintDataset(path.Project, path.Dataset) is not { } read || !current(read)) return new(null, null, Missing);
         reads.Add(read);
         var (objects, details, namesHot, childrenHot) = lookup.LeaseDatasetForFormatCatalog(read);
@@ -96,14 +171,23 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
         for (var at = 0; at < objects.Count; at++)
         {
             if ((at & 255) == 0) token.ThrowIfCancellationRequested();
-            if (objects.Kind(at) != "bqTable" || objects.Name(at) != path.Table) continue;
-            if (owner >= 0) return new(null, null, Ambiguous);
+            var kind = objects.Kind(at);
+            if (kind is not ("bqTable" or "bqView" or "bqMaterializedView" or "bqExternalTable") || objects.Name(at) != path.Table) continue;
+            if (owner >= 0 || kind != "bqTable") return new(null, null, Ambiguous);
             owner = at;
         }
         if (owner < 0 || details.ShardGroups.ContainsKey(owner) || details.Of(owner) is not
             { Detailed: true, Whole: true, ColumnsCut: false, Stale: false, Unconfirmed: false, PutBack: false })
             return new(null, null, Missing);
 
+        var relation = new Relation(read, objects, owner, [path.Project, path.Dataset, path.Table]);
+        relations.Add(path, relation);
+        return new(Key(alias), relation, Missing);
+    }
+
+    private Dictionary<string, Value> ReadColumns(Relation relation)
+    {
+        var (objects, owner) = (relation.Objects, relation.Owner);
         Dictionary<string, Value> columns = new(StringComparer.Ordinal);
         for (var at = 0; at < objects.Count; at++)
         {
@@ -117,7 +201,7 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
             var value = type is null ? Missing : new Value(type, null, "index", "incompleteMetadata");
             if (!columns.TryAdd(key, value)) columns[key] = Ambiguous;
         }
-        return new(Key(alias), columns, Missing);
+        return columns;
     }
 
     private static string? ColumnType(string text)

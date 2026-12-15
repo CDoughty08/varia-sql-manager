@@ -1,5 +1,5 @@
 import { expect } from './smoke.mjs'
-import { groupedSample, hintSamples, importSample, namedSample, scopeSample, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { googleStarSample, groupedSample, hintSamples, importSample, namedSample, scopeSample, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
@@ -217,7 +217,11 @@ async function configure(page, application, failures) {
   await ui.control('setMapping.positions').focus()
   await capture('set-mapping')
 
+  await move('sqlserver', 'SQL Server overrides')
+  await ui.control('trace.sqlserver.mode').selectOption('always')
   await move('trace', 'Tracing')
+  await ui.control('trace.trigger').selectOption('command')
+  await ui.button('Reset Trace column references including provider overrides').click()
   await expect(ui.control('trace.trigger')).toHaveValue('caret')
   await capture('tracing')
   await ui.control('trace.navigation').focus()
@@ -231,6 +235,7 @@ async function configure(page, application, failures) {
   await capture('appearance')
 
   await move('sqlserver', 'SQL Server overrides')
+  await expect(ui.control('trace.sqlserver.mode')).toHaveValue('inherit')
   await ui.control('outputType.sqlserver.mode').selectOption('always')
   await expect(ui.control('outputType.sqlserver.mode')).toHaveAttribute('aria-description', /Always \(provider override\)/)
   await capture('sqlserver')
@@ -300,10 +305,23 @@ async function checkMappings(page, mod, application) {
   await settings(page, { 'insertTarget.mode': 'off', 'setMapping.mode': 'always' })
   await expect(labels(page)).toHaveText(['[→ id]', '[→ code]'])
   await capture('set-mapping')
-  await settings(page, { 'setMapping.mode': null, 'insertTarget.mode': null, 'trace.mode': 'onDemand', 'trace.trigger': 'command' })
+  await settings(page, { 'setMapping.mode': null, 'insertTarget.mode': null, 'trace.mode': 'onDemand', 'trace.trigger': 'caret' })
   await expect(labels(page)).toHaveCount(0)
   await editorTextbox(page).focus()
   const origin = (await snapshot(page)).selections
+  await palette(page, 'Show Query Hints Now')
+  const revealed = queryTraceHighlights(page, 'background')
+  await expect(revealed).toHaveCount(5)
+  await palette(page, 'Next Trace Hop')
+  await expect.poll(async () => (await snapshot(page)).selections).not.toEqual(origin)
+  await palette(page, 'Previous Trace Hop')
+  await expect.poll(async () => (await snapshot(page)).selections).toEqual(origin)
+  await palette(page, 'Next Trace Hop')
+  await palette(page, 'Return to Trace Origin')
+  await expect.poll(async () => (await snapshot(page)).selections).toEqual(origin)
+  await palette(page, 'Show Query Hints Now')
+  await expect(revealed).toHaveCount(0)
+  await settings(page, { 'trace.trigger': 'command' })
   for (const style of ['background', 'underline', 'outline']) {
     await settings(page, { 'trace.style': style })
     await palette(page, 'Trace Query Column')
@@ -662,6 +680,22 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await settings(page, { 'setMapping.byName': false })
   await expect(labels(page)).toHaveCount(0)
   await settings(page, { enabled: false, 'setMapping.mode': null, 'setMapping.positions': null, 'setMapping.byName': null })
+  await pasteScript(page, mod, application, googleStarSample)
+  await page.keyboard.press('Escape')
+  const lookups = (await languageCalls('language.lookup')).length
+  await settings(page, { enabled: true, defaultMode: 'off', 'starCount.mode': 'always', 'starPreview.mode': 'always' })
+  await expect(labels(page)).toHaveText('[4 columns]')
+  await expect(queryHintActions(page)).toHaveText('Preview columns')
+  await captureEditor(page, 'bigquery-star-count')
+  await queryHintActions(page).click()
+  await expect(quickInputRows(page)).toHaveCount(4)
+  await expect(option(page, 'tags')).toContainText('ARRAY<STRING>')
+  await page.screenshot({ path: imagePath('bigquery-star-preview') })
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(googleStarSample)
+  expect(await languageCalls('language.lookup')).toHaveLength(lookups)
+  await settings(page, { enabled: false, defaultMode: 'statement', 'starCount.mode': null, 'starPreview.mode': null })
   await pasteScript(page, mod, application, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)

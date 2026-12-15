@@ -356,7 +356,8 @@ internal static class QueryHintChecks
                 combined.Add(new QueryHintItem(target + i, "star", new(7, 8), Scope: 0, Sources: inputs));
             var rest = QueryHintBuilder.MaxEdges % inputs.Length;
             for (var i = 1; i <= rest; i++) combined.Add(new QueryHintEdge("contributes", i, target, "syntax"));
-            check(combined.Build().Edges.Count == rest, "exact combined source and trace budget is available");
+            check(combined.Build() is { Items.Count: > 0 } exactGraph && exactGraph.Edges.Count == rest,
+                "exact combined source and trace budget is available");
             var accepted = addStar
                 ? combined.Add(new QueryHintItem(target + full + 1, "star", new(7, 8), Scope: 0, Source: 1))
                 : combined.Add(new QueryHintEdge("contributes", rest + 1, target, "syntax"));

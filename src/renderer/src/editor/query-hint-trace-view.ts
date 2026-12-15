@@ -9,6 +9,11 @@ type Editor = editor.IStandaloneCodeEditor
 type Span = ColumnTrace['hops'][number]['span']
 const sameSpan = (a: Span, b: Span) => a.start === b.start && a.end === b.end
 
+interface TraceRequest {
+  origin: Selection
+  inspect: boolean
+  onMissing?: () => void
+}
 interface Active extends ColumnTrace {
   graph: QueryHintsResult
   owner: QueryHintsResult
@@ -26,7 +31,7 @@ export class QueryHintTrace {
   private decorations?: editor.IEditorDecorationsCollection
   private picker?: number
   private active?: Active
-  private pending?: { origin: Selection; inspect: boolean }
+  private pending?: TraceRequest
   private pin?: { version: number; origin: Selection; root: Span; hop: Span; refresh?: WeakRef<QueryHintsResult>; cursor?: Selection }
   private dismissed?: Selection
   private requested = false
@@ -36,6 +41,7 @@ export class QueryHintTrace {
 
   get explicit() { return this.requested }
   get visible() { return this.valid(this.active) }
+  get canClear() { return this.visible || this.explicit || !!this.pin }
   get navigable() { return this.visible && !!this.active?.navigation }
 
   private valid(trace?: Active): trace is Active {
@@ -44,13 +50,18 @@ export class QueryHintTrace {
       && (trace.pinned || trace.cursor.equalsSelection(selections[0]))
   }
 
-  request(inspect: boolean) {
+  request(inspect: boolean): TraceRequest | undefined {
     const origin = this.editor.getSelection()
-    if (!origin || this.editor.getSelections()?.length !== 1) return false
+    if (!origin || this.editor.getSelections()?.length !== 1) return
     this.reset()
     this.requested = true
     this.pending = { origin, inspect }
-    return true
+    return this.pending
+  }
+
+  // An intermediate move can disappear before the next animation frame or analysis result.
+  selectionChanged(selection: Selection, multiple: boolean) {
+    if (this.pending && (multiple || !this.pending.origin.equalsSelection(selection))) this.pending = undefined
   }
 
   /** Never retain the previous analysis. A direct refresh must still own the cache at the next paint. */
@@ -108,7 +119,10 @@ export class QueryHintTrace {
       settings, view, explicit: !!command || !!pin && this.requested, caret: model.getOffsetAt(origin.getPosition()),
       selection: { start: model.getOffsetAt(origin.getStartPosition()), end: model.getOffsetAt(origin.getEndPosition()) }
     })
-    if (!trace) return
+    if (!trace) {
+      if (command?.onMissing && this.editor.hasTextFocus() && !this.quickInput.visible) command.onMissing()
+      return
+    }
     if (pin && !sameSpan(trace.hops[0].span, pin.root)) return
     const index = pin ? trace.hops.findIndex(hop => sameSpan(hop.span, pin.hop)) : 0
     if (index < 0) return

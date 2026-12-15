@@ -6,8 +6,8 @@ internal sealed partial class GoogleSqlQueryHints
 {
     private readonly bool lineage = request.Families.Contains("lineage");
     private bool Follow => lineage || trace;
-    private Dictionary<string, Definition> ctes = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Definition?> temporary = new(StringComparer.Ordinal);
+    private Dictionary<string, Definition> ctes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Definition?> temporary = new(StringComparer.OrdinalIgnoreCase);
 
     // A declaration becomes visible only after its entire body. A null temporary entry is a tombstone:
     // a DROP does not prove the absence or shape of a permanent object or an earlier session table.
@@ -33,6 +33,8 @@ internal sealed partial class GoogleSqlQueryHints
         GoogleSqlTableReference? Table)
     {
         internal string? KeyName { get; } = Path.Length == 0 ? null : Key(Alias ?? Path[^1]);
+        internal GoogleSqlHintCatalog.Star? HotStar;
+        internal bool Selected;
         internal int Id;
     }
     private sealed record Origin(Relation Input, string[] Path, int? Output);
@@ -57,7 +59,15 @@ internal sealed partial class GoogleSqlQueryHints
                     var alias = table.Alias is { } a ? Identifier(a.Alias) : null;
                     if (alias is null && table.Alias is not null) return Reject("unsupported");
                     Definition? definition = null;
-                    if (path.Length == 1) ctes.TryGetValue(Key(path[0]), out definition);
+                    if (path.Length == 1)
+                    {
+                        // A possible Unicode case collision can rule out a permanent table without
+                        // proving an exact (or ASCII-insensitive) reference to the declaration.
+                        if (ctes.TryGetValue(Key(path[0]), out definition) && Key(definition.Name!) != Key(path[0]))
+                            return Reject("ambiguous");
+                    }
+                    else if (Single(table.Name) is { } quoted && ctes.ContainsKey(Key(quoted)))
+                        return Reject("ambiguous");
                     if (definition is null && TempPath(path))
                     {
                         if (temporary.TryGetValue(Key(path[^1]), out definition))
@@ -83,7 +93,7 @@ internal sealed partial class GoogleSqlQueryHints
                 default:
                     return Reject("unsupported");
             }
-            if (sources.Count > 64) return Reject("budget");
+            if (sources.Count > QueryHintBuilder.MaxStarSources) return Reject("budget");
             if (sources[^1].KeyName is { } key && !names.Add(key)) return Reject("ambiguous");
         }
         return true;
@@ -159,6 +169,14 @@ internal sealed partial class GoogleSqlQueryHints
         if (temporary.GetValueOrDefault(key) is { } existing && (create.Modifiers.Count == 1 || existing.Name != path[^1]))
             return Reject("ambiguous");
         var temp = new Definition("temp", path[^1], new(id.Start, id.End));
+        if (!Follow && !Projects)
+        {
+            // Wildcards only need the shadow and its lifetime. Do not publish the declaration's outputs.
+            if (temporary.Count >= QueryHintBuilder.MaxItems && !temporary.ContainsKey(key)) return Reject("budget");
+            temp.Unknown = true;
+            temporary[key] = temp;
+            return true;
+        }
         if (create.AsQuery is { } body)
         {
             if (!MapSelect(body.Query, Span(create), definition: temp)) return false;
@@ -175,7 +193,7 @@ internal sealed partial class GoogleSqlQueryHints
                     Identifier(column.Name) is not { } name) return Reject("unsupported");
                 if (!temp.Columns.TryAdd(Key(name), next)) return Reject("ambiguous");
                 if (!facts.Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
-                    Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"), Form: "column"))) return false;
+                    Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax")))) return false;
             }
         }
         temporary[key] = temp;

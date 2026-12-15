@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
+import * as expandStar from '../src/shared/completion/expand-star'
 import { expandStarTarget, findStarsInQuery } from '../src/shared/completion/expand-star'
 import type { LanguageLookupAnswer, LanguageLookupPath } from '../src/shared/language-lookup'
 import { analyzeBigQueryCostHygiene } from '../src/shared/googlesql/cost-hygiene'
@@ -39,7 +40,7 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
   const tab = { id: 'q', targetId: 'a', database: 'db', connectionId, kind: 'sql', provider: big ? 'bigquery' : 'sqlserver' }
   const conn = { id: connectionId, providerId: tab.provider, generation: 1, server: 'proj', database: 'db',
     options: { provider: tab.provider, project: 'proj' }, defaultSchema: 'dbo' }
-  const state = { text: initial, version: 1, readOnly: false, current: true, binding: 1, present: true }
+  const state = { text: initial, version: 1, readOnly: false, current: true, binding: 1, present: true, staleMark: 0 }
   const noop = () => ({ dispose() {} })
   const attached = new Set<() => void>()
   const model = {
@@ -74,7 +75,10 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
   }))
   const api = { languageLookup: lookup }
   const notify = vi.fn()
-  const fixes = new SqlQuickFixService({ monaco, documents, connections, api, notify, confirmOverCap } as never)
+  const indexState = {
+    subscribe, getSnapshot: () => ({ indexes: { [connectionId]: { status: { state: 'ready', staleMark: state.staleMark } } } })
+  }
+  const fixes = new SqlQuickFixService({ monaco, documents, connections, indexState, api, notify, confirmOverCap } as never)
   const hints = (value = graph(columns)) => fixes.resolveQueryHintStars(model, value, editor, () => state.current)
   const quick = async () => {
     const star = state.text.indexOf('*')
@@ -87,7 +91,7 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
     return () => fixes.runExpandStarConfirm(action.command!.arguments![0] as object)
   }
   const advisory = () => new BigQueryCostHygieneService({
-    monaco, documents, connections, api, settings: { get: (key: keyof typeof defaultSettings) => defaultSettings[key], subscribe },
+    monaco, documents, connections, indexState, api, settings: { get: (key: keyof typeof defaultSettings) => defaultSettings[key], subscribe },
     confirmExpandStar: (args: object) => fixes.runExpandStarConfirm(args)
   } as never)
   return { fixes, hints, quick, advisory, notify, model, editor, conn, state, tab, lookup, undo, edit, changed,
@@ -115,6 +119,110 @@ describe('query hint wildcard contract', () => {
     }
   })
 
+  function bigTable(star = '*', table = 'db.T') {
+    const text = 'SELECT ' + star + ' FROM ' + table
+    const path = ['sample-project', 'db', 'T']
+    const columns = ['id', 'cost', 'Order']
+    const types = ['INT64', 'NUMERIC', null]
+    const site: QueryHintsResult = {
+      version: 1, provider: 'bigquery', attachSequence: 0, isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+      items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+        { kind: 'source', id: 1, scope: 0, span: { start: text.length - table.length, end: text.length },
+          name: { value: 'T', evidence: 'syntax' }, path },
+        { kind: 'star', id: 2, scope: 0, span: { start: 7, end: 7 + star.length }, source: 1 }
+      ], projections: [{ path, columns, types }]
+    }
+    const context = { providerId: 'bigquery' as const, connectionId }
+    return { text, site, path, columns, input: { ...request, context, text } }
+  }
+
+  it('requires connected BigQuery projections with distinct top-level names and no pseudo-columns', () => {
+    const { site, input, path } = bigTable()
+    expect(accepts(site, input)).toBe(true)
+    expect(accepts({ ...site, attachSequence: undefined }, input)).toBe(false)
+    expect(accepts(site, { ...input, context: { providerId: 'bigquery' } })).toBe(false)
+    for (const columns of [['id', 'ID'], ['_PARTITIONTIME'], ['_TABLE_SUFFIX'], ['_CHANGE_TIMESTAMP'], ['a.b']])
+      expect(accepts({ ...site, projections: [{ path, columns }] }, input)).toBe(false)
+    for (const reserved of ['INFORMATION_SCHEMA', '_SESSION']) {
+      const copy = structuredClone(site)
+      copy.projections![0].path[1] = reserved
+      const source = copy.items.find(item => item.kind === 'source')
+      if (source?.kind === 'source' && source.path) source.path[1] = reserved
+      expect(accepts(copy, input)).toBe(false)
+    }
+  })
+
+  it.each(['*', '* EXCEPT (cost)', '* REPLACE (4 AS cost)'])('uses the existing BigQuery edit for a hot %s without another lookup', async star => {
+    const { text, site, columns } = bigTable(star)
+    const fx = setup(columns, text, true)
+    fx.conn.server = 'sample-project'
+    const [entry] = await fx.hints(site)
+    expect(entry.columns.map(column => column.name)).toEqual(star.includes('EXCEPT') ? ['id', 'Order'] : columns)
+    expect(entry.columns.map(column => column.type)).toEqual(star === '*' ? ['INT64', 'NUMERIC', undefined] :
+      entry.columns.map(() => undefined))
+    expect(fx.lookup).not.toHaveBeenCalled()
+    expect(fx.edit).not.toHaveBeenCalled()
+    await entry.invoke!()
+    expect(fx.lookup).not.toHaveBeenCalled()
+    expect(fx.edit).toHaveBeenCalledOnce()
+    const quick = setup(columns, text, true)
+    quick.conn.server = 'sample-project'
+    await (await quick.quick())()
+    expect(quick.state.text).toBe(fx.state.text)
+    quick.fixes.dispose()
+    fx.fixes.dispose()
+  })
+
+  it('requires the active BigQuery project, dataset and exact table spelling before granting expansion', async () => {
+    for (const table of ['db.T', 'DB.T', 'other.T', 'db.t', 'T']) {
+      const { text, site, columns } = bigTable('*', table)
+      const fx = setup(columns, text, true)
+      expect(await fx.hints(site)).toEqual([])
+      fx.conn.server = 'sample-project'
+      const available = await fx.hints(site)
+      expect(available).toHaveLength(table === 'db.T' || table === 'T' ? 1 : 0)
+      if (table === 'T') {
+        fx.tab.database = 'other'
+        await available[0].invoke!()
+        expect(fx.edit).not.toHaveBeenCalled()
+        expect(await fx.hints(site)).toEqual([])
+      }
+      expect(fx.lookup).not.toHaveBeenCalled()
+      fx.fixes.dispose()
+    }
+  })
+
+  it('honors a fully qualified BigQuery table path and cancels the edit after the index changes', async () => {
+    const { text, site, columns } = bigTable('*', '`sample-project.db.T`')
+    const fx = setup(columns, text, true)
+    const [entry] = await fx.hints(site)
+    expect(entry.columns.map(col => col.name)).toEqual(columns)
+    fx.state.staleMark++
+    fx.changed()
+    await entry.invoke!()
+    expect(fx.edit).not.toHaveBeenCalled()
+    expect(fx.lookup).not.toHaveBeenCalled()
+    fx.fixes.dispose()
+  })
+
+  it('counts 62 stars with 64 sources and 32 other edges against the same 4000-reference budget', () => {
+    const text = 'SELECT ' + '*, '.repeat(62) + 'x FROM t'
+    const ids = Array.from({ length: 64 }, (_, i) => i + 1)
+    const last = { start: text.length - 1, end: text.length }
+    const items = [
+      { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+      ...ids.map(id => ({ kind: 'source', id, scope: 0, local: true, span: last })),
+      { kind: 'expression', id: 100, scope: 0, span: last },
+      ...Array.from({ length: 62 }, (_, i) => ({ kind: 'star', id: 101 + i, scope: 0, sources: ids,
+        span: { start: 7 + 3 * i, end: 8 + 3 * i } }))
+    ]
+    const edges = ids.slice(0, 33).map(from => ({ kind: 'contributes', from, to: 100, evidence: 'syntax' }))
+    const result = { ...graph(), items, projections: undefined }
+    expect(accepts({ ...result, edges: edges.slice(0, 32) }, { ...request, text })).toBe(true)
+    expect(accepts({ ...result, edges }, { ...request, text })).toBe(false)
+  })
+
   it('binds an ordered, unique list of source IDs in one scope', () => {
     const { items, ...base } = graph()
     const star = { ...items[1], source: undefined, sources: [2, 3] }
@@ -129,6 +237,19 @@ describe('query hint wildcard contract', () => {
 })
 
 describe('passive stars and Quick Fix parity', () => {
+  it('never populates a separate whole-document parse cache from passive hints', async () => {
+    const parse = vi.spyOn(expandStar, 'findStarsInQuery')
+    const fx = setup()
+    try {
+      await fx.hints()
+      expect(parse).toHaveBeenCalledOnce()
+      await fx.quick()
+      expect(parse).toHaveBeenCalledTimes(2)
+      await fx.hints()
+      expect(parse).toHaveBeenCalledTimes(2)
+    } finally { parse.mockRestore(); fx.fixes.dispose() }
+  })
+
   it('resolves visible sites without reading or populating language.lookup, with no action in a read-only editor', async () => {
     const fx = setup()
     expect(await fx.fixes.resolveQueryHintStars(fx.model, graph(), fx.editor, () => true, () => false)).toEqual([])
@@ -182,6 +303,30 @@ describe('passive stars and Quick Fix parity', () => {
     fx.fixes.dispose()
   })
 
+  it('expands a named array as a single slot in both the local hint and the Quick Fix', async () => {
+    const text = 'SELECT * FROM (SELECT [r.a, r.b] AS arr, 9 AS a FROM (SELECT 1 AS a, 2 AS b) r) d'
+    for (const caller of ['hint', 'quick']) {
+      const fx = setup([], text, true)
+      if (caller === 'quick') await (await fx.quick())()
+      else {
+        const [site] = await fx.hints({
+          version: 1, provider: 'bigquery', isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+          items: [
+            { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+            { kind: 'source', id: 1, scope: 0, span: { start: text.indexOf('('), end: text.length },
+              name: { value: 'd', evidence: 'syntax' }, local: true },
+            { kind: 'star', id: 2, scope: 0, span: { start: 7, end: 8 }, source: 1 }
+          ]
+        })
+        expect(site.columns.map(c => c.name)).toEqual(['arr', 'a'])
+        await site.invoke!()
+      }
+      expect(fx.state.text).toBe(text.replace('*', 'arr, a'))
+      expect(fx.lookup).not.toHaveBeenCalled()
+      fx.fixes.dispose()
+    }
+  })
+
   it.each([4, 200, 201])('preserves quoting and one undo operation at %i columns for both callers', async count => {
     const columns = [...names, ...Array.from({ length: count - 4 }, (_, i) => 'col' + i)]
     for (const via of ['hint', 'quick']) {
@@ -230,6 +375,23 @@ describe('passive stars and Quick Fix parity', () => {
         expect(fx.undo).not.toHaveBeenCalled()
       } finally { vi.restoreAllMocks(); fx.fixes.dispose() }
     }
+  })
+
+  it.each(['quick', 'hint', 'advisory'])('invalidates a pending %s confirmation on a new stale mark alone', async caller => {
+    const big = caller === 'advisory'
+    const fx = setup(Array.from({ length: 201 }, (_, i) => 'c' + i), big ? 'SELECT * FROM ds.Orders' : sql, big)
+    const advisory = big ? fx.advisory() : undefined
+    if (advisory) await advisory.expandStarHint('q', (await advisory.refreshTab('q'))[0])
+    else if (caller === 'quick') await (await fx.quick())()
+    else await (await fx.hints())[0].invoke!()
+    const confirm = fx.notify.mock.calls[0][0].actions[0]
+    fx.state.staleMark++
+    fx.changed()
+    confirm.run()
+    expect(fx.edit).not.toHaveBeenCalled()
+    expect(fx.undo).not.toHaveBeenCalled()
+    advisory?.dispose()
+    fx.fixes.dispose()
   })
 
   it('checks the original wildcard text captured before a lookup', async () => {

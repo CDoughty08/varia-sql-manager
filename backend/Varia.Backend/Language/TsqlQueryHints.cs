@@ -12,10 +12,12 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private readonly bool nullability = request.Families.Contains("nullability");
     private readonly bool ordinals = request.Families.Contains("ordinal");
     private readonly bool stars = request.WantsStars;
+    private readonly bool starLabels = request.Families.Any(QueryHintRequest.IsStar);
     private readonly bool inserts = request.Families.Contains("insertTarget");
     private readonly bool sets = request.Families.Contains("setMapping");
     private readonly bool trace = request.Families.Contains("trace");
     private readonly bool lineage = request.Families.Contains("lineage");
+    private bool Projections => types || nullability || ordinals;
     private readonly List<QueryHintEdge> edges = [];
     private readonly List<(QueryHintItem Item, TsqlQueryHintCatalog.Column? Column)> slots = [];
     private readonly Dictionary<string, QueryHintType?> variables = new(StringComparer.Ordinal);
@@ -29,7 +31,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     {
         if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage") && !QueryHintRequest.IsStar(f)))
             facts.Incomplete("unsupported");
-        if (!types && !nullability && !ordinals && !inserts && !sets && !trace && !lineage && !stars) return;
+        if (!Projections && !inserts && !sets && !trace && !lineage && !stars) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -129,12 +131,11 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         break;
                     case SelectStatement { Into: null } select:
                         InvalidateAssignments(select.QueryExpression);
-                        if (InFocus(select)) Select(select);
+                        if ((Projections || sets || trace || lineage || starLabels) && InFocus(select)) Select(select);
                         break;
                     case InsertStatement { InsertSpecification.InsertSource: SelectInsertSource or ValuesInsertSource } insert:
                         if (InFocus(insert)) Insert(insert);
-                        if (insert.InsertSpecification.Target is NamedTableReference { SchemaObject: var path } && Temp(path) &&
-                            temps.GetValueOrDefault(Key(path.BaseIdentifier.Value)) is { } prior) written.Add(prior.Id);
+                        InvalidateWrites(insert);
                         break;
                     default:
                         // DDL, dynamic SQL, control flow or an unknown SET may invalidate later bindings.
@@ -166,8 +167,8 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         }
         if (select.QueryExpression is QuerySpecification query && SimpleProjection(query))
         {
-            var wildcard = stars && query.SelectElements.Any(element => element is SelectStarExpression);
-            if (!types && !nullability && !ordinals && !trace && !lineage && !wildcard) return;
+            var wildcard = (trace || lineage || starLabels) && HasStar(query);
+            if (!Projections && !trace && !lineage && !wildcard) return;
             if (!wildcard && !Flat(query) && !trace && !lineage && query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])
             {
                 facts.Incomplete("unsupported");
@@ -177,18 +178,19 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             slots.Add((new(scope, "scope", Span(select), ReturnsRows: true), null));
             // A wildcard-only request needs just the direct local shape. Keep the full declaration
             // binder for column type inheritance and for trace, even alongside a wildcard.
-            var standalone = wildcard && !types && !nullability && !ordinals && !trace && !lineage;
+            var standalone = wildcard && !Projections && !trace && !lineage;
             if (!standalone && !With(select.WithCtesAndXmlNamespaces, scope)) return;
             var first = Project(query, scope, 0, skipSources: standalone, wildcard: wildcard);
             if (wildcard && first >= 0 && !OverBudget) PlanStars(select.WithCtesAndXmlNamespaces, query, first);
         }
-        else if (sets || trace || lineage || stars) MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
-        else facts.Incomplete("unsupported");
+        else MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
     }
+
+    private static bool HasStar(QuerySpecification query) => query.SelectElements.Any(element => element is SelectStarExpression);
 
     private static bool SimpleProjection(QuerySpecification query) =>
         query.ForClause is null && query.GroupByClause is null && query.HavingClause is null &&
-        query.SelectElements.All(element => element is SelectScalarExpression or SelectStarExpression);
+        query.SelectElements.Count > 0 && query.SelectElements.All(element => element is SelectScalarExpression or SelectStarExpression);
 
     private static bool Flat(QuerySpecification query) => SimpleProjection(query) &&
         (query.FromClause is null || query.FromClause.TableReferences is [NamedTableReference]);

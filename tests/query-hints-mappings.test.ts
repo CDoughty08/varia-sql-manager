@@ -30,6 +30,14 @@ function labels(overrides: HintOverrides, input = graph, context: Partial<Projec
 }
 
 describe('query hint positional labels', () => {
+  it('retains the destination column when qualification exceeds the compact label width', () => {
+    const longPath: QueryHintGraph = { ...graph, items: graph.items.map(node =>
+      node.kind === 'scope' && node.destination ? { ...node, destination: ['dbo', 'a'.repeat(80)] } : node) }
+    const hints = labels({ 'textEditor.queryHints.appearance.compactNames': true, 'textEditor.queryHints.insertTarget.qualification': 'full',
+      'textEditor.queryHints.setMapping.mode': 'off' }, longPath)
+    expect(hints.map(hint => hint.label)).toEqual(['→ ….amount', '→ ….amount'])
+  })
+
   it('follows the chain through a set without implying names determine the assignment', () => {
     expect(labels({ 'textEditor.queryHints.defaultMode': 'statement' }).map(({ anchor, label }) => [anchor, label])).toEqual([
       [span('net').end, '→ amount'], [text.length, '→ amount'], [text.length, '→ net']
