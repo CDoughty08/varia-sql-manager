@@ -15,8 +15,12 @@ internal enum TypedFlags : byte
     Output = 16,
     /// <summary>A table-valued parameter (READONLY).</summary>
     ReadOnly = 32,
+    /// <summary>A sparse XML COLUMN_SET column (shares bit 32 with parameter-only <see cref="ReadOnly"/>).</summary>
+    ColumnSet = 32,
     /// <summary>The length is a vector's dimensions, which the server reported (not its bytes).</summary>
-    Dimensions = 64
+    Dimensions = 64,
+    /// <summary>A hidden column (e.g. temporal GENERATED ALWAYS AS ROW START/END HIDDEN; omitted by SELECT *).</summary>
+    Hidden = 128
 }
 
 /// <summary>How a key column takes part in its index or key.</summary>

@@ -3445,7 +3445,8 @@ internal static class GoogleSqlScanner
         int line,
         int column,
         bool includeBatchSetPreamble = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool formatMode = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(sql))
@@ -3454,7 +3455,9 @@ internal static class GoogleSqlScanner
 
         if (sql.Length > StatementScopeResolver.MaxScriptCharacters)
             return StatementScopeResolver.Refused(Providers.BigQuery, "Script exceeds statement resolver limit",
-                [$"Cannot isolate statement: script exceeds the {StatementScopeResolver.MaxScriptCharacters.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)}-character limit."]);
+                [formatMode
+                    ? $"Cannot isolate statement for formatting: script exceeds the {StatementScopeResolver.MaxScriptCharacters.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)}-character limit."
+                    : $"Cannot isolate statement: script exceeds the {StatementScopeResolver.MaxScriptCharacters.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)}-character limit."]);
 
         var scan = ScanScript(sql, sourceStartLine: 1);
         cancellationToken.ThrowIfCancellationRequested();
@@ -3512,6 +3515,64 @@ internal static class GoogleSqlScanner
 
         // Find primaryIndex directly on scan.Statements + marker start offsets first (before per-statement tokenization) so trailing statements are never tokenized.
         var primaryIndex = FindCaretRawStatementIndex(scan.Statements, sliceStartOffsets, caretOffset);
+
+        if (formatMode)
+        {
+            var caretOutsideInitial = caretOffset < sliceStartOffsets[primaryIndex]
+                || caretOffset > scan.Statements[primaryIndex].EndOffset;
+            if (caretOutsideInitial)
+            {
+                var lineStart = lineStarts[caretLine - 1];
+                var onlyWsBeforeCaret = true;
+                for (var k = lineStart; k < caretOffset && k < sql.Length; k++)
+                {
+                    if (!char.IsWhiteSpace(sql[k])) { onlyWsBeforeCaret = false; break; }
+                }
+                if (onlyWsBeforeCaret)
+                {
+                    for (var i = 0; i < stmtCount; i++)
+                    {
+                        if (sliceStartLines[i] == caretLine && sliceStartOffsets[i] >= caretOffset)
+                        {
+                            primaryIndex = i;
+                            break;
+                        }
+                    }
+                }
+            }
+            var fmtStmt = scan.Statements[primaryIndex];
+            var fmtStartLine = sliceStartLines[primaryIndex];
+            // Only refuse on a lexer error if it occurs in or before the caret's statement (not an unterminated literal on a later line).
+            if (!TryTokenizeStrict(sql, out _, out var lexErrLine, out var lexErr)
+                && lexErrLine <= Math.Max(caretLine, fmtStmt.EndLine))
+            {
+                return new ResolveStatementResult(Providers.BigQuery, Found: false, PrimaryRange: null, PreambleRanges: [], BatchRange: null,
+                    EffectiveSql: "", LineMap: [], Summary: "No statement at the caret", Notes: [lexErr], FallbackToBatch: false);
+            }
+            if (caretLine < fmtStartLine || caretLine > fmtStmt.EndLine)
+            {
+                return new ResolveStatementResult(Providers.BigQuery, Found: false, PrimaryRange: null, PreambleRanges: [], BatchRange: null,
+                    EffectiveSql: "", LineMap: [], Summary: "No statement at the caret", Notes: ["No statement at the caret."], FallbackToBatch: false);
+            }
+            var fmtEndCol = ColumnOfOffset(lineStarts, fmtStmt.EndLine, fmtStmt.EndOffset);
+            var fmtPrimaryRange = new StatementRange(fmtStartLine, sliceStartCols[primaryIndex], fmtStmt.EndLine, fmtEndCol, fmtStmt.Kind);
+            var fmtFirstStmt = scan.Statements[0];
+            var fmtLastStmt = scan.Statements[^1];
+            var fmtLastEndCol = ColumnOfOffset(lineStarts, fmtLastStmt.EndLine, fmtLastStmt.EndOffset);
+            var fmtBatchRange = new StatementRange(fmtFirstStmt.StartLine, fmtFirstStmt.StartColumn, fmtLastStmt.EndLine, fmtLastEndCol, "SCRIPT");
+            return new ResolveStatementResult(
+                Providers.BigQuery,
+                Found: true,
+                PrimaryRange: fmtPrimaryRange,
+                PreambleRanges: [],
+                BatchRange: fmtBatchRange,
+                EffectiveSql: "",
+                LineMap: [],
+                Summary: StatementScopeResolver.FormatSummary(fmtPrimaryRange, 0, 0, 0, 0, 0),
+                Notes: [],
+                IsSingleQuery: false,
+                FallbackToBatch: false);
+        }
 
         var infos = new BqStatementInfo[primaryIndex + 1];
         for (var i = 0; i <= primaryIndex; i++)

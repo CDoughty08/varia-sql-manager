@@ -128,6 +128,7 @@ import { editingContribution } from '../contributions/editing'
 import { BookmarkService } from '../editor/bookmarks'
 import { EditorDialogs } from '../editor/go-to-line'
 import { StatementPreviewService } from '../editor/statement-preview'
+import { SqlQuickFixService } from '../editor/sql-quick-fixes'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
 import type { SettingsService } from '../settings/SettingsService'
 import { ScriptingService } from '../scripting/ScriptingService'
@@ -228,6 +229,8 @@ export interface Workbench extends Disposable {
   readonly sqlDiagnostics: SqlDiagnosticsService
   /** BigQuery tabs' completion and hover from the Search Objects index (docs/language-services.md, Completion from the index). */
   readonly indexCompletion: IndexCompletionService
+  /** Monaco Lightbulb Quick Fixes for T-SQL and GoogleSQL (Expand SELECT *, Qualify Columns, Normalize AS, Format Statement). */
+  readonly sqlQuickFixes: SqlQuickFixService
   /** BigQuery tabs' estimates, dry-run diagnostics and cost prompts (docs/bigquery.md, Cost). */
   readonly bigQueryCost: BigQueryCostService
   readonly costPrompts: CostPromptService
@@ -1000,8 +1003,19 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       return true
     }
   })
+  const sqlQuickFixes = new SqlQuickFixService({
+    monaco,
+    api,
+    documents,
+    connections,
+    indexState: objectSearch,
+    notify: toast => { notifications.notify(toast) },
+    refreshIntelliSense: documentId => commands.execute('edit.refreshIntelliSense', { tabId: documentId }, 'api'),
+    refreshShortcut: () => keybindings.lookup('edit.refreshIntelliSense')?.text,
+    rulerColumn: () => editorOptions.getSnapshot().rulerColumn
+  })
   // explorer.index.changed: evictions un-record hydrate targets; attaches clear lookup caches & re-run cold SQL diagnostics; invalidations clear and rebuild.
-  const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, search: objectSearch })
+  const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, sqlQuickFixes, search: objectSearch })
   const bigQueryProperties = new BigQueryPropertiesService({
     api, documents, connections, results, scriptingOptions,
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
@@ -1262,6 +1276,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     sqlLanguage,
     sqlDiagnostics,
     indexCompletion,
+    sqlQuickFixes,
     bigQueryCost,
     costPrompts,
     costOptOut: optOut,
@@ -1505,6 +1520,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       safetyPrompts.dispose()
       sqlLanguage.dispose()
       indexCompletion.dispose()
+      sqlQuickFixes.dispose()
       documents.dispose()
       backend.dispose()
       explorer.dispose()

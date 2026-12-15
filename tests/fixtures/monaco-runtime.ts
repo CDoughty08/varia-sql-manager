@@ -33,6 +33,7 @@ export const reviewedImports = [
   'monaco-editor/editor/contrib/gotoError/browser/gotoError.js',
   'monaco-editor/editor/contrib/suggest/browser/suggestController.js',
   'monaco-editor/editor/contrib/parameterHints/browser/parameterHints.js',
+  'monaco-editor/editor/contrib/codeAction/browser/codeActionContributions.js',
   'monaco-editor/features/codicon/register.js'
 ]
 
@@ -168,7 +169,7 @@ export const omittedContextKeys: Readonly<Record<string, string>> = {
   historyNavigationWidgetFocus: "the find widget's input history (Up and Down inside its input)",
   findInputFocussed: "Enter and Shift+Enter inside the find widget's input",
   replaceInputFocussed: "Enter inside the find widget's replace input",
-  codeActionMenuVisible: 'keys inside the code action menu, which no Varia language provider opens',
+  codeActionMenuVisible: 'keys inside the code action menu (navigation, accept and Escape while open)',
   editorHoverFocused: 'keys inside a focused hover',
   listFocus: 'keys inside the references list',
   inReferenceSearchEditor: 'the references peek, which no Varia language provider opens',

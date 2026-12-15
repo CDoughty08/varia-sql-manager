@@ -47,6 +47,60 @@ internal static partial class BigQueryIndexChecks
         await BulkAsync(check, key);
         LookupStates(check);
         await LookupAsync(check, key);
+        await FormatCatalogInstanceAsync(check, key);
+    }
+
+    private static async Task FormatCatalogInstanceAsync(Action<bool, string> check, JsonObject key)
+    {
+        // PR #1001 R2 SF4 / Nit 8: TryBuildBigQueryFormatCatalog instance path (Owns gate, BillingProject, DefaultDataset vs override, cache hit, GC on disconnect)
+        using var h = new Harness();
+        check(h.Service.TryBuildBigQueryFormatCatalog("00000000-0000-4000-8000-000000000000", null, CancellationToken.None) is null,
+            "PR1001 R2 Nit8: TryBuildBigQueryFormatCatalog returns null when BigQuery does not own connectionId");
+
+        await h.ConnectAsync(key);
+        await h.Index();
+
+        var weakRef = BuildAndCheckBqInstanceCatalogs(h.Service, h.ConnectionId, check);
+        var (discCode, _, discMsg) = await h.Call("connections.disconnect", new JsonObject { ["connectionId"] = h.ConnectionId });
+        check(discCode == "ok", $"PR1001 R2 SF4: connections.disconnect succeeded (code={discCode}, msg={discMsg})");
+        var collected = false;
+        for (var round = 0; round < 5; round++)
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            if (!IsTargetAlive(weakRef))
+            {
+                collected = true;
+                break;
+            }
+        }
+        check(collected,
+            "PR1001 R2 SF4: TryBuildBigQueryFormatCatalog assembled catalog becomes GC-collectable after connections.disconnect");
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static bool IsTargetAlive<T>(WeakReference<T> weakRef) where T : class => weakRef.TryGetTarget(out _);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference<Varia.Backend.Language.Formatting.SqlFormatCatalogMetadata> BuildAndCheckBqInstanceCatalogs(
+        SqlService service,
+        string connectionId,
+        Action<bool, string> check)
+    {
+        var catDefault = service.TryBuildBigQueryFormatCatalog(connectionId, overrideDataset: null, CancellationToken.None);
+        var catDefaultCached = service.TryBuildBigQueryFormatCatalog(connectionId, overrideDataset: null, CancellationToken.None);
+        var catOverride = service.TryBuildBigQueryFormatCatalog(connectionId, overrideDataset: "census", CancellationToken.None);
+        check(catDefault is not null
+            && string.Equals(catDefault.DatabaseName, "varia-alpha", StringComparison.Ordinal)
+            && string.Equals(catDefault.DefaultSchema, "sales", StringComparison.Ordinal)
+            && ReferenceEquals(catDefault, catDefaultCached),
+            $"PR1001 R2 Nit8: TryBuildBigQueryFormatCatalog resolves billing project + default dataset and hits assembled cache (db={catDefault?.DatabaseName}, ds={catDefault?.DefaultSchema})");
+        check(catOverride is not null
+            && string.Equals(catOverride.DefaultSchema, "census", StringComparison.Ordinal)
+            && !ReferenceEquals(catDefault, catOverride),
+            $"PR1001 R2 Nit8: TryBuildBigQueryFormatCatalog honors overrideDataset distinct from connection default (ds={catOverride?.DefaultSchema})");
+        return new(catDefault!);
     }
 
     sealed class Harness : IDisposable

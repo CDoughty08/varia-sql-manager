@@ -185,20 +185,36 @@ internal sealed class SqlFormatService
         var preserveLeadingSliceNewlines = isRange && prefix.Length > 0 && !prefix.EndsWith('\n');
         var preserveTrailingSliceNewlines = isRange && suffix.Length > 0 && suffix[0] is not ('\r' or '\n');
 
-        // Sub-statement T-SQL range selections (e.g. a single column or predicate inside a SELECT) must
-        // never be formatted as standalone scripts (which would mis-parse bare identifiers as `EXEC` and
-        // insert mid-statement `;`). Route them through the in-place protected-token pass instead.
+        // Sub-statement range selections (e.g. a single column, predicate, or range ending before a table alias)
+        // must never be parsed as standalone scripts by either Layout-ON or Layout-OFF AST passes.
         var effectiveAstFormatter = astFormatter;
-        if (isRange && classes.Layout && astFormatter is TsqlFormatter
-            && !TsqlFormatter.IsCompleteStatementRange(
+        var rangeStatus = StatementRangeStatus.Complete;
+        var rangeParseErrorLine = 1;
+        string? rangeParseErrorMessage = null;
+        if (isRange && astFormatter is TsqlFormatter)
+        {
+            rangeStatus = TsqlFormatter.CheckCompleteStatementRange(
                 rangeSlice.FullMaskedSql ?? args.Sql,
                 rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedStartOffset : rangeSlice.StartOffset,
                 rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedEndOffset : rangeSlice.EndOffset,
                 QuotedIdentifierState.On,
-                cancellationToken))
-        {
-            effectiveAstFormatter = null;
+                cancellationToken,
+                out rangeParseErrorLine,
+                out rangeParseErrorMessage);
+            if (rangeStatus != StatementRangeStatus.Complete)
+                effectiveAstFormatter = null;
         }
+        else if (isRange && astFormatter is BigQueryFormatter)
+        {
+            rangeStatus = BigQueryFormatter.CheckCompleteStatementRange(
+                rangeSlice.FullMaskedSql ?? args.Sql,
+                rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedStartOffset : rangeSlice.StartOffset,
+                rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedEndOffset : rangeSlice.EndOffset,
+                cancellationToken,
+                out rangeParseErrorLine,
+                out rangeParseErrorMessage);
+        }
+        var isCompleteStatementRange = rangeStatus == StatementRangeStatus.Complete;
 
         var documentDefaultLineEnding = ResolveLineEnding(args.Sql, behavior.LineEndings);
 
@@ -222,7 +238,40 @@ internal sealed class SqlFormatService
             args.EditorRulerColumn,
             catalog,
             cancellationToken,
-            documentLineEnding: documentDefaultLineEnding);
+            documentLineEnding: documentDefaultLineEnding,
+            isCompleteStatementRange: isCompleteStatementRange);
+
+        if (isRange && rangeStatus != StatementRangeStatus.Complete)
+        {
+            var astPassRequested = classes.Layout
+                || (classes.Normalize && (
+                    (options.ColAliasAs != "preserve" && options.ColAliasStyle != "equalsLeft" && inactiveDisabledRules?.Contains("colAliasAs") != true)
+                    || (options.TableAliasAs != "preserve" && inactiveDisabledRules?.Contains("tableAliasAs") != true)))
+                || (classes.Rewrite && options.QualifyColumns == "qualify" && inactiveDisabledRules?.Contains("qualifyColumns") != true);
+            if (rangeStatus == StatementRangeStatus.ParseError && !run.SkippedSpans.Any(s => s.Kind == "parseError"))
+            {
+                var errLine = Math.Max(1, rangeParseErrorLine);
+                run = run with
+                {
+                    SkippedSpans =
+                    [
+                        .. run.SkippedSpans,
+                        new FormatSqlSkippedSpan("parseError", errLine, errLine, rangeParseErrorMessage ?? "Syntax error prevents formatting this range.")
+                    ]
+                };
+            }
+            else if (rangeStatus == StatementRangeStatus.Partial && astPassRequested)
+            {
+                run = run with
+                {
+                    Conflicts =
+                    [
+                        .. run.Conflicts,
+                        new FormatSqlConflict("partialStatementRange", "Selection does not cover complete statements.")
+                    ]
+                };
+            }
+        }
 
         var mergedInactiveRules = MergeInactiveRules(inactiveRules, run.ExtraInactiveRules);
 
@@ -314,7 +363,8 @@ internal sealed class SqlFormatService
                         catalog,
                         cancellationToken,
                         verifyPerStatement: usePerStatementVerify,
-                        documentLineEnding: documentDefaultLineEnding);
+                        documentLineEnding: documentDefaultLineEnding,
+                        isCompleteStatementRange: isCompleteStatementRange);
                     var secondFull = string.Concat(prefix, secondRange.FormattedSlice, suffix);
                     var introducedRangeParseErrors = !candidateRun.HadParseErrors && secondRange.HadParseErrors;
                     return new SecondPassOutcome(secondFull, secondRange.Aborted || introducedRangeParseErrors, introducedRangeParseErrors);
@@ -354,7 +404,8 @@ internal sealed class SqlFormatService
                     catalog,
                     cancellationToken,
                     verifyPerStatement: true,
-                    documentLineEnding: documentDefaultLineEnding);
+                    documentLineEnding: documentDefaultLineEnding,
+                    isCompleteStatementRange: isCompleteStatementRange);
 
                 if (!recoveredRun.Aborted)
                 {
@@ -473,7 +524,8 @@ internal sealed class SqlFormatService
         SqlFormatCatalogMetadata? catalog,
         CancellationToken cancellationToken,
         bool verifyPerStatement = false,
-        string? documentLineEnding = null)
+        string? documentLineEnding = null,
+        bool isCompleteStatementRange = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var mask = SqlFormatSentinels.Mask(slice, dialect, cancellationToken, boundary.StartsAfterCode, boundary.SliceStartsAtLineStart);
@@ -542,7 +594,8 @@ internal sealed class SqlFormatService
                 RangeReachesDocumentEnd: reachesDocumentEnd,
                 RangeEndsAtClauseOrStatementBoundary: endsAtClauseOrStatementBoundary,
                 MaxOutputCharacters: MaxOutputCharacters,
-                DocumentHasTemplateSentinels: boundary.DocumentHasTemplateSentinels);
+                DocumentHasTemplateSentinels: boundary.DocumentHasTemplateSentinels,
+                IsCompleteStatementRange: isCompleteStatementRange);
 
             HashSet<string>? sqlCmdIncludeSentinels = null;
             if (astFormatter is TsqlFormatter && mask.Entries.Count > 0)
@@ -813,6 +866,116 @@ internal sealed class SqlFormatService
             formattedMasked = tokenPass.Text;
             declaredEdits.AddRange(tokenPass.DeclaredEdits);
             casingCount = tokenPass.CasingChanges;
+
+            // T-SQL Layout-OFF targeted AST in-place pass: applies `colAliasAs`, `tableAliasAs`, and `qualifyColumns`
+            // directly on original token offsets without modifying any whitespace, indentation, linebreaks, or `semicolonWith`.
+            if (astFormatter is TsqlFormatter tsqlFmt && !classes.Layout)
+            {
+                var needsInPlaceTsqlAst =
+                    (classes.Normalize && (
+                        (options.ColAliasAs != "preserve" && options.ColAliasStyle != "equalsLeft" && !effectiveDisabledRules.Contains("colAliasAs"))
+                        || (options.TableAliasAs != "preserve" && !effectiveDisabledRules.Contains("tableAliasAs"))))
+                    || (classes.Rewrite && options.QualifyColumns == "qualify" && !effectiveDisabledRules.Contains("qualifyColumns"));
+                if (needsInPlaceTsqlAst)
+                {
+                    var initialCatalogInvalidatedByUse = catalog is not null
+                        && !string.IsNullOrEmpty(boundary.InitialUseDatabase)
+                        && !string.Equals(boundary.InitialUseDatabase, catalog.DatabaseName, StringComparison.OrdinalIgnoreCase);
+                    var inPlaceAst = tsqlFmt.ApplyInPlaceAstEdits(
+                        formattedMasked,
+                        mask.Prefix,
+                        options,
+                        classes,
+                        behavior,
+                        effectiveDisabledRules,
+                        catalog,
+                        boundary.InitialQuotedIdentifiers,
+                        initialCatalogInvalidatedByUse,
+                        cancellationToken);
+                    hadParseErrors = hadParseErrors || inPlaceAst.HadParseErrors || inPlaceAst.SkippedSpans.Any(s => s.Kind == "parseError");
+                    if (inPlaceAst.Aborted)
+                    {
+                        return new SinglePassOutput(
+                            slice,
+                            Aborted: true,
+                            AbortReason: inPlaceAst.AbortReason ?? "Formatting aborted.",
+                            declaredEdits,
+                            0,
+                            conflicts,
+                            skippedSpans,
+                            ambiguous,
+                            mask.DirectivesSeen,
+                            mask.ProfileOverrideDirective,
+                            mask.ProtectedSpans,
+                            mask.Entries.Count,
+                            HadParseErrors: hadParseErrors,
+                            ExtraInactiveRules: extraInactive);
+                    }
+                    if (inPlaceAst.HadParseErrors && behavior.ParseFailurePolicy == "casingOnly")
+                    {
+                        conflicts.Clear();
+                        foreach (var span in inPlaceAst.SkippedSpans)
+                        {
+                            if (span.Kind == "parseError")
+                            {
+                                skippedSpans.Add(boundary.LineOffset > 0
+                                    ? span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset }
+                                    : span);
+                            }
+                        }
+                        if (!skippedSpans.Any(s => s.Kind == "parseError"))
+                        {
+                            var startLine = boundary.LineOffset + 1;
+                            var endLine = Math.Max(startLine, boundary.SliceEndLine > 0 ? boundary.SliceEndLine : startLine + CountNewlines(slice));
+                            skippedSpans.Add(new FormatSqlSkippedSpan(
+                                "parseError",
+                                startLine,
+                                endLine,
+                                inPlaceAst.ParseErrorMessage ?? "SQL parse error; fell back to casing-only formatting."));
+                        }
+
+                        // Roll back normalize/rewrite token edits so Layout-OFF `casingOnly` matches Layout-ON cleanly.
+                        declaredEdits.Clear();
+                        var fallbackClasses = classes with { Layout = false, Normalize = false, Rewrite = false };
+                        var fallbackPass = ApplyProtectedTokenPass(
+                            mask.MaskedSql,
+                            mask.Prefix,
+                            dialect,
+                            options,
+                            fallbackClasses,
+                            effectiveDisabledRules,
+                            applyLineHygiene: false,
+                            forcedLineEnding: null,
+                            defaultLineEnding: defaultLineEnding,
+                            trimTrailing: false,
+                            allowTrimEndOfSlice: allowTrimEndOfSlice,
+                            insertFinalNewline: false,
+                            boundary,
+                            cancellationToken);
+                        formattedMasked = fallbackPass.Text;
+                        declaredEdits.AddRange(fallbackPass.DeclaredEdits);
+                        casingCount = fallbackPass.CasingChanges;
+                    }
+                    else
+                    {
+                        conflicts.AddRange(inPlaceAst.Conflicts);
+                        if (inPlaceAst.InactiveRules is { Count: > 0 })
+                            extraInactive.AddRange(inPlaceAst.InactiveRules);
+                        if (boundary.LineOffset > 0)
+                        {
+                            foreach (var span in inPlaceAst.SkippedSpans)
+                                skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
+                        }
+                        else
+                        {
+                            skippedSpans.AddRange(inPlaceAst.SkippedSpans);
+                        }
+                        ambiguous.AddRange(inPlaceAst.AmbiguousColumns);
+                        declaredEdits.AddRange(inPlaceAst.DeclaredEdits);
+                        formattedMasked = inPlaceAst.FormattedSql;
+                    }
+                }
+            }
         }
 
         var restored = SqlFormatSentinels.Restore(formattedMasked, mask, cancellationToken);

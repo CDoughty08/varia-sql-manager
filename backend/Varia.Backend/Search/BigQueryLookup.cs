@@ -171,6 +171,65 @@ internal sealed class BigQueryLookup
         return dataset;
     }
 
+    /// <summary>Enumerates held datasets for <c>language.formatSql</c> catalog building without touching LRU recency:
+    /// visits <c>(priorityProject, priorityDataset)</c> first, then tracked <see cref="Projects"/> in tier order,
+    /// then externally hydrated projects.</summary>
+    internal IEnumerable<(string Project, string Dataset, DatabaseIndex Read)> EnumerateFormatCatalogDatasets(string? priorityProject, string? priorityDataset)
+    {
+        (string Project, string Dataset)? emittedPriority = null;
+        if (!string.IsNullOrEmpty(priorityProject) && !string.IsNullOrEmpty(priorityDataset)
+            && Project(priorityProject) is { } knownPriority
+            && reads.TryGetValue(knownPriority, out var priorityDatasets))
+        {
+            var resolvedDs = Resolve(priorityDatasets.Keys, priorityDataset);
+            if (resolvedDs is not null && priorityDatasets.TryGetValue(resolvedDs, out var priorityRead))
+            {
+                emittedPriority = (knownPriority, resolvedDs);
+                yield return (knownPriority, resolvedDs, priorityRead);
+            }
+        }
+
+        foreach (var project in Projects)
+        {
+            if (!reads.TryGetValue(project, out var datasets)) continue;
+            foreach (var datasetName in datasets.Keys.Order(StringComparer.Ordinal))
+            {
+                if (emittedPriority is { } pri && string.Equals(pri.Project, project, StringComparison.Ordinal)
+                    && string.Equals(pri.Dataset, datasetName, StringComparison.Ordinal))
+                    continue;
+                yield return (project, datasetName, datasets[datasetName]);
+            }
+        }
+
+        if (externalHydrated.Count == 0) yield break;
+        foreach (var project in externalHydrated.Order(StringComparer.Ordinal))
+        {
+            if (projectSet.Contains(project) || !reads.TryGetValue(project, out var datasets)) continue;
+            foreach (var datasetName in datasets.Keys.Order(StringComparer.Ordinal))
+            {
+                if (emittedPriority is { } pri && string.Equals(pri.Project, project, StringComparison.Ordinal)
+                    && string.Equals(pri.Dataset, datasetName, StringComparison.Ordinal))
+                    continue;
+                yield return (project, datasetName, datasets[datasetName]);
+            }
+        }
+    }
+
+    /// <summary>Pins <see cref="IndexLedgerTier.Names"/> and <see cref="IndexLedgerTier.Children"/> of <paramref name="read"/>
+    /// in the active lease scope without touching LRU recency or allocating <see cref="TableLookup"/> arrays.</summary>
+    internal (ObjectTable Table, BigQueryFacts? Facts, bool NamesHot, bool ChildrenHot) LeaseDatasetForFormatCatalog(DatabaseIndex read)
+    {
+        if (leases.Active)
+        {
+            var lease = leases.LeaseScoped(read, IndexLedgerTier.Names | IndexLedgerTier.Children);
+            var namesHot = (lease.Hot & IndexLedgerTier.Names) != 0;
+            var childrenHot = namesHot && !read.ChildrenLeftOut && !lease.Table.ChildrenCold;
+            return (lease.Table, lease.Facts, namesHot, childrenHot);
+        }
+        var (table, stubOnly) = read.SnapshotTable();
+        return (table, read.Facts, !stubOnly, !stubOnly && !read.ChildrenLeftOut && !table.ChildrenCold);
+    }
+
     private static bool ReadHasObject(DatabaseIndex read) => read.Stub.Objects > 0;
 
     /// <summary>Whether a non-billing project is waiting for Wave 3 details while a full build is still running.</summary>

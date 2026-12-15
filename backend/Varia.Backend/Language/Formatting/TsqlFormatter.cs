@@ -90,6 +90,826 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             cancellationToken);
     }
 
+    /// <summary>
+    /// Targeted Layout-OFF AST in-place pass for T-SQL: applies <c>colAliasAs</c>, <c>tableAliasAs</c>,
+    /// and <c>qualifyColumns</c> directly at original token offsets without mutating any whitespace,
+    /// indentation, linebreaks, comments, or <c>semicolonWith</c>.
+    /// </summary>
+    internal DialectFormatOutput ApplyInPlaceAstEdits(
+        string maskedSql,
+        string sentinelPrefix,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses enabledClasses,
+        FormatBehaviorOptions behavior,
+        IReadOnlySet<string> disabledRules,
+        SqlFormatCatalogMetadata? metadata,
+        QuotedIdentifierState initialQuotedIdentifiers,
+        bool initialCatalogInvalidatedByUse,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(maskedSql))
+            return new DialectFormatOutput(maskedSql, [], [], [], [], HadParseErrors: false);
+
+        return TsqlScopeReader.RunOnFormatThread(
+            () => ApplyInPlaceAstEditsCore(
+                maskedSql,
+                sentinelPrefix,
+                options,
+                enabledClasses,
+                behavior,
+                disabledRules,
+                metadata,
+                initialQuotedIdentifiers,
+                initialCatalogInvalidatedByUse,
+                cancellationToken),
+            cancellationToken);
+    }
+
+    private static DialectFormatOutput ApplyInPlaceAstEditsCore(
+        string maskedSql,
+        string sentinelPrefix,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses enabledClasses,
+        FormatBehaviorOptions behavior,
+        IReadOnlySet<string> disabledRules,
+        SqlFormatCatalogMetadata? metadata,
+        QuotedIdentifierState initialQuotedIdentifiers,
+        bool initialCatalogInvalidatedByUse,
+        CancellationToken cancellationToken)
+    {
+        var declaredEdits = new List<DeclaredTokenEdit>();
+        var conflicts = new List<FormatSqlConflict>();
+        var skippedSpans = new List<FormatSqlSkippedSpan>();
+        var ambiguous = new List<string>();
+        var ambiguousSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var extraInactive = new List<FormatSqlInactiveRule>();
+        var qualifyColumnsPartialMetadata = false;
+        var externalCatalogReferenceSeen = false;
+        var nonDefaultModuleCatalogUnresolved = false;
+        var catalogInvalidatedByUse = initialCatalogInvalidatedByUse;
+        var hadParseErrors = false;
+        string? firstParseError = null;
+
+        var segments = SplitBatchesOnGo(maskedSql, cancellationToken);
+        var output = new StringBuilder(maskedSql.Length + 64);
+        var currentQiState = initialQuotedIdentifiers;
+        var parsers = new ParserPair();
+        var currentLine = 1;
+
+        foreach (var seg in segments)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var segLines = CountNewlines(seg.Text);
+            if (seg.IsGoLine || string.IsNullOrWhiteSpace(seg.Text))
+            {
+                output.Append(seg.Text);
+                currentLine += segLines;
+                continue;
+            }
+
+            var batchText = seg.Text;
+            var depthError = CheckNestingDepth(batchText, currentLine, cancellationToken);
+            if (depthError is not null)
+            {
+                hadParseErrors = true;
+                firstParseError ??= depthError;
+                skippedSpans.Add(new FormatSqlSkippedSpan("parseError", currentLine, currentLine + segLines, depthError));
+                currentQiState = ScanQuotedIdentifierStateFromText(batchText, currentQiState, sqlCmdIncludeSentinels: null, cancellationToken);
+                if (behavior.ParseFailurePolicy == "abort")
+                    return new DialectFormatOutput(maskedSql, [], conflicts, skippedSpans, ambiguous, HadParseErrors: true, ParseErrorMessage: depthError, Aborted: true, AbortReason: depthError);
+                output.Append(batchText);
+                currentLine += segLines;
+                continue;
+            }
+
+            var parser = parsers.Get(currentQiState != QuotedIdentifierState.Off);
+            TSqlFragment fragment;
+            IList<ParseError> errors;
+            using (var reader = new StringReader(batchText))
+            {
+                fragment = parser.Parse(reader, out errors);
+            }
+
+            if (errors.Count > 0)
+            {
+                hadParseErrors = true;
+                var err = errors[0];
+                var absLine = currentLine + Math.Max(0, err.Line - 1);
+                var errMsg = FormatParseErrorMessage(absLine, err.Column, err.Message);
+                firstParseError ??= errMsg;
+                skippedSpans.Add(new FormatSqlSkippedSpan("parseError", currentLine, currentLine + segLines, errMsg));
+                currentQiState = ScanQuotedIdentifierStateFromText(batchText, currentQiState, sqlCmdIncludeSentinels: null, cancellationToken);
+                if (metadata is not null && !catalogInvalidatedByUse)
+                {
+                    var skippedDb = ScanLastUseDatabaseFromText(batchText, cancellationToken);
+                    if (!string.IsNullOrEmpty(skippedDb) && !string.Equals(skippedDb, metadata.DatabaseName, StringComparison.OrdinalIgnoreCase))
+                        catalogInvalidatedByUse = true;
+                }
+                if (behavior.ParseFailurePolicy == "abort")
+                    return new DialectFormatOutput(maskedSql, [], conflicts, skippedSpans, ambiguous, HadParseErrors: true, ParseErrorMessage: errMsg, Aborted: true, AbortReason: errMsg);
+                output.Append(batchText);
+                currentLine += segLines;
+                continue;
+            }
+
+            var inPlaceOptions = options with { AutoGenAliases = "preserve", QualifyDefaultSchema = "preserve" };
+            var qiTimeline = BuildQuotedIdentifierTimeline(fragment, currentQiState, sqlCmdIncludeSentinels: null, out var nextQiState);
+            var tokenStreamList = fragment.ScriptTokenStream ?? [];
+            var casing = new TsqlCasingRules(inPlaceOptions, enabledClasses, disabledRules, tokenStreamList, fragment);
+            var identifiers = new TsqlIdentifierRules(
+                inPlaceOptions,
+                enabledClasses,
+                disabledRules,
+                sentinelPrefix,
+                metadata,
+                casing,
+                declaredEdits,
+                tokenStreamList,
+                tokIdx => ResolveQuotedIdentifierStateAt(qiTimeline, currentQiState, tokIdx));
+            var scopeRules = new TsqlScopeAndRewriteRules(inPlaceOptions, enabledClasses, disabledRules, metadata, fragment);
+            if (catalogInvalidatedByUse) scopeRules.SuppressMetadata();
+
+            var visitor = new TsqlInPlaceEditVisitor(
+                tokenStreamList,
+                sentinelPrefix,
+                inPlaceOptions,
+                enabledClasses,
+                disabledRules,
+                metadata,
+                casing,
+                identifiers,
+                scopeRules,
+                catalogInvalidatedByUse,
+                cancellationToken);
+            if (fragment is TSqlScript script)
+            {
+                foreach (var batch in script.Batches)
+                {
+                    foreach (var stmt in batch.Statements)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (stmt is UseStatement useStmt && metadata is not null && !string.IsNullOrEmpty(useStmt.DatabaseName?.Value))
+                        {
+                            if (!string.Equals(useStmt.DatabaseName.Value, metadata.DatabaseName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                catalogInvalidatedByUse = true;
+                                scopeRules.SuppressMetadata();
+                            }
+                            continue;
+                        }
+                        stmt.Accept(visitor);
+                    }
+                }
+            }
+            else
+            {
+                fragment.Accept(visitor);
+            }
+
+            if (visitor.Edits.Count == 0)
+            {
+                output.Append(batchText);
+            }
+            else
+            {
+                // Apply edits in a single O(N) forward pass so untouched bytes stay verbatim in linear time & memory.
+                // OrderBy/ThenBy is stable, tie-breaking equal StartOffset deterministically by DeleteLength then insertion order.
+                var orderedEdits = visitor.Edits
+                    .OrderBy(e => e.StartOffset)
+                    .ThenBy(e => e.DeleteLength);
+                var pos = 0;
+                foreach (var edit in orderedEdits)
+                {
+                    if (edit.StartOffset < pos || edit.StartOffset + edit.DeleteLength > batchText.Length) continue;
+                    if (edit.StartOffset > pos)
+                        output.Append(batchText, pos, edit.StartOffset - pos);
+                    if (edit.InsertText.Length > 0)
+                        output.Append(edit.InsertText);
+                    pos = edit.StartOffset + edit.DeleteLength;
+                    declaredEdits.Add(edit.DeclaredEdit);
+                }
+                if (pos < batchText.Length)
+                    output.Append(batchText, pos, batchText.Length - pos);
+            }
+
+            foreach (var amb in scopeRules.AmbiguousColumns)
+                if (ambiguousSeen.Add(amb)) ambiguous.Add(amb);
+            qualifyColumnsPartialMetadata |= scopeRules.QualifyColumnsPartialMetadata;
+            externalCatalogReferenceSeen |= scopeRules.ExternalCatalogReferenceSeen;
+            nonDefaultModuleCatalogUnresolved |= scopeRules.NonDefaultModuleCatalogUnresolved;
+            currentQiState = nextQiState;
+            currentLine += segLines;
+        }
+
+        var addedQualifyInactive = false;
+        void AddQualifyInactive()
+        {
+            if (addedQualifyInactive) return;
+            addedQualifyInactive = true;
+            extraInactive.Add(new FormatSqlInactiveRule("qualifyColumns", "requiresMetadata"));
+        }
+
+        if (qualifyColumnsPartialMetadata)
+        {
+            AddQualifyInactive();
+            conflicts.Add(new FormatSqlConflict("qualifyColumns", "Some tables lacked complete column metadata; unqualified columns in those queries were left unchanged."));
+        }
+        if ((catalogInvalidatedByUse || externalCatalogReferenceSeen || nonDefaultModuleCatalogUnresolved)
+            && enabledClasses.Rewrite
+            && options.QualifyColumns == "qualify"
+            && !disabledRules.Contains("qualifyColumns"))
+        {
+            AddQualifyInactive();
+        }
+
+        return new DialectFormatOutput(
+            output.ToString(),
+            declaredEdits,
+            conflicts,
+            skippedSpans,
+            ambiguous,
+            HadParseErrors: hadParseErrors,
+            ParseErrorMessage: firstParseError,
+            InactiveRules: extraInactive);
+    }
+
+    private sealed class TsqlInPlaceEditVisitor : TSqlFragmentVisitor
+    {
+        public readonly record struct InPlaceEdit(int StartOffset, int DeleteLength, string InsertText, DeclaredTokenEdit DeclaredEdit);
+
+        private readonly IList<TSqlParserToken> tokens;
+        private readonly string sentinelPrefix;
+        private readonly SqlFormatResolvedOptions options;
+        private readonly FormatEnabledClasses classes;
+        private readonly IReadOnlySet<string> disabledRules;
+        private readonly TsqlCasingRules casing;
+        private readonly TsqlIdentifierRules identifiers;
+        private readonly TsqlScopeAndRewriteRules scopeRules;
+        private readonly CancellationToken cancellationToken;
+        private readonly string colAsMode;
+        private readonly string tblAsMode;
+
+        private readonly Stack<Dictionary<string, TsqlCteColumnSet>?> cteStack = new();
+        private readonly Stack<TsqlQueryScope?> scopeStack = new();
+        private readonly Stack<HashSet<string>> selectAliasStack = new();
+        private int suppressQualifyDepth;
+        private int inOrderByDepth;
+        private int workCounter;
+
+        public List<InPlaceEdit> Edits { get; } = [];
+
+        public TsqlInPlaceEditVisitor(
+            IList<TSqlParserToken> tokens,
+            string sentinelPrefix,
+            SqlFormatResolvedOptions options,
+            FormatEnabledClasses classes,
+            IReadOnlySet<string> disabledRules,
+            SqlFormatCatalogMetadata? metadata,
+            TsqlCasingRules casing,
+            TsqlIdentifierRules identifiers,
+            TsqlScopeAndRewriteRules scopeRules,
+            bool catalogInvalidatedByUse,
+            CancellationToken cancellationToken)
+        {
+            _ = metadata;
+            _ = catalogInvalidatedByUse;
+            this.tokens = tokens;
+            this.sentinelPrefix = sentinelPrefix;
+            this.options = options;
+            this.classes = classes;
+            this.disabledRules = disabledRules;
+            this.casing = casing;
+            this.identifiers = identifiers;
+            this.scopeRules = scopeRules;
+            this.cancellationToken = cancellationToken;
+            colAsMode = classes.Normalize && !disabledRules.Contains("colAliasAs") && options.ColAliasStyle != "equalsLeft"
+                ? options.ColAliasAs
+                : "preserve";
+            tblAsMode = classes.Normalize && !disabledRules.Contains("tableAliasAs")
+                ? options.TableAliasAs
+                : "preserve";
+        }
+
+        private bool IsSentinel(string? text) =>
+            !string.IsNullOrEmpty(sentinelPrefix) && !string.IsNullOrEmpty(text) && text.Contains(sentinelPrefix, StringComparison.Ordinal);
+
+        private Dictionary<string, TsqlCteColumnSet>? CurrentCtes => cteStack.Count > 0 ? cteStack.Peek() : null;
+        private TsqlQueryScope? CurrentScope => scopeStack.Count > 0 ? scopeStack.Peek() : null;
+
+        private void VisitWithCtes(WithCtesAndXmlNamespaces? withClause, Action visitBody)
+        {
+            if (withClause is null)
+            {
+                visitBody();
+                return;
+            }
+            var fullMap = scopeRules.BuildCteColumnMap(withClause, CurrentScope);
+            var progressiveMap = new Dictionary<string, TsqlCteColumnSet>(StringComparer.OrdinalIgnoreCase);
+            if (CurrentCtes is { Count: > 0 } outerCtes)
+            {
+                foreach (var kv in outerCtes) progressiveMap[kv.Key] = kv.Value;
+            }
+            withClause.XmlNamespaces?.Accept(this);
+            cteStack.Push(progressiveMap);
+            try
+            {
+                foreach (var cte in withClause.CommonTableExpressions)
+                {
+                    var cteName = cte.ExpressionName?.Value;
+                    // Push each CTE before subsequent CTE bodies so chained CTEs (`WITH x AS (...), y AS (... FROM x)`) resolve x cleanly.
+                    if (!string.IsNullOrEmpty(cteName) && fullMap.TryGetValue(cteName, out var cteCols))
+                        progressiveMap[cteName] = cteCols;
+                    cte.QueryExpression?.Accept(this);
+                }
+                visitBody();
+            }
+            finally { cteStack.Pop(); }
+        }
+
+        public override void ExplicitVisit(SelectStatement node) =>
+            VisitWithCtes(node.WithCtesAndXmlNamespaces, () =>
+            {
+                node.QueryExpression?.Accept(this);
+                node.ComputeClauses?.ToList().ForEach(c => c.Accept(this));
+                node.Into?.Accept(this);
+                node.On?.Accept(this);
+            });
+
+        public override void ExplicitVisit(InsertStatement node) =>
+            VisitWithCtes(node.WithCtesAndXmlNamespaces, () => node.InsertSpecification?.Accept(this));
+
+        public override void ExplicitVisit(InsertSpecification node)
+        {
+            suppressQualifyDepth++;
+            try
+            {
+                node.Target?.Accept(this);
+                foreach (var c in node.Columns) c.Accept(this);
+                node.OutputClause?.Accept(this);
+                node.OutputIntoClause?.Accept(this);
+            }
+            finally { suppressQualifyDepth--; }
+            node.InsertSource?.Accept(this);
+        }
+
+        public override void ExplicitVisit(UpdateStatement node) =>
+            VisitWithCtes(node.WithCtesAndXmlNamespaces, () => node.UpdateSpecification?.Accept(this));
+
+        public override void ExplicitVisit(UpdateSpecification node)
+        {
+            var namedTarget = node.Target as NamedTableReference;
+            var scope = scopeRules.BuildScope(
+                node.FromClause?.TableReferences,
+                CurrentCtes,
+                CurrentScope,
+                dmlTarget: namedTarget,
+                dmlTargetAlias: namedTarget?.Alias?.Value);
+            scopeStack.Push(scope);
+            try
+            {
+                node.TopRowFilter?.Accept(this);
+                node.Target?.Accept(this);
+                foreach (var setClause in node.SetClauses) setClause.Accept(this);
+                node.FromClause?.Accept(this);
+                node.WhereClause?.Accept(this);
+                suppressQualifyDepth++;
+                try
+                {
+                    node.OutputClause?.Accept(this);
+                    node.OutputIntoClause?.Accept(this);
+                }
+                finally { suppressQualifyDepth--; }
+            }
+            finally { scopeStack.Pop(); }
+        }
+
+        public override void ExplicitVisit(AssignmentSetClause node)
+        {
+            suppressQualifyDepth++;
+            try { node.Column?.Accept(this); }
+            finally { suppressQualifyDepth--; }
+            node.NewValue?.Accept(this);
+        }
+
+        public override void ExplicitVisit(DeleteStatement node) =>
+            VisitWithCtes(node.WithCtesAndXmlNamespaces, () => node.DeleteSpecification?.Accept(this));
+
+        public override void ExplicitVisit(MergeStatement node) =>
+            VisitWithCtes(node.WithCtesAndXmlNamespaces, () => node.MergeSpecification?.Accept(this));
+
+        public override void ExplicitVisit(MergeSpecification node)
+        {
+            if (tblAsMode != "preserve"
+                && node.TableAlias is { } alias
+                && alias.FirstTokenIndex >= 0
+                && alias.FirstTokenIndex < tokens.Count
+                && !IsSentinel(tokens[alias.FirstTokenIndex].Text))
+            {
+                var asIdx = FindPrecedingAsTokenIndex(alias.FirstTokenIndex - 1);
+                RecordAsEdit(tblAsMode, "tableAliasAs", alias.FirstTokenIndex, asIdx);
+            }
+            var refs = node.TableReference is not null ? new[] { node.TableReference } : null;
+            var namedTarget = node.Target as NamedTableReference;
+            var scope = scopeRules.BuildScope(
+                refs,
+                CurrentCtes,
+                CurrentScope,
+                dmlTarget: namedTarget,
+                dmlTargetAlias: node.TableAlias?.Value ?? namedTarget?.Alias?.Value);
+            scopeStack.Push(scope);
+            try
+            {
+                node.TopRowFilter?.Accept(this);
+                node.Target?.Accept(this);
+                node.TableReference?.Accept(this);
+                node.SearchCondition?.Accept(this);
+                foreach (var action in node.ActionClauses) action.Accept(this);
+                suppressQualifyDepth++;
+                try
+                {
+                    node.OutputClause?.Accept(this);
+                    node.OutputIntoClause?.Accept(this);
+                }
+                finally { suppressQualifyDepth--; }
+            }
+            finally { scopeStack.Pop(); }
+        }
+
+        public override void ExplicitVisit(InsertMergeAction node)
+        {
+            suppressQualifyDepth++;
+            try
+            {
+                foreach (var c in node.Columns) c.Accept(this);
+            }
+            finally { suppressQualifyDepth--; }
+            node.Source?.Accept(this);
+        }
+
+        public override void ExplicitVisit(DeleteSpecification node)
+        {
+            var namedTarget = node.Target as NamedTableReference;
+            var scope = scopeRules.BuildScope(
+                node.FromClause?.TableReferences,
+                CurrentCtes,
+                CurrentScope,
+                dmlTarget: namedTarget,
+                dmlTargetAlias: namedTarget?.Alias?.Value);
+            scopeStack.Push(scope);
+            try
+            {
+                node.TopRowFilter?.Accept(this);
+                node.Target?.Accept(this);
+                node.FromClause?.Accept(this);
+                node.WhereClause?.Accept(this);
+                suppressQualifyDepth++;
+                try
+                {
+                    node.OutputClause?.Accept(this);
+                    node.OutputIntoClause?.Accept(this);
+                }
+                finally { suppressQualifyDepth--; }
+            }
+            finally { scopeStack.Pop(); }
+        }
+
+        private void Tick()
+        {
+            if ((++workCounter & 255) == 0)
+                cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        public override void Visit(TSqlFragment node) => Tick();
+
+        private void VisitModuleBody(string? moduleSchema, TSqlFragment node)
+        {
+            Tick();
+            var prev = scopeRules.PushEnclosingModuleSchema(moduleSchema);
+            try { node.AcceptChildren(this); }
+            finally { scopeRules.PopEnclosingModuleSchema(prev); }
+        }
+
+        public override void ExplicitVisit(CreateProcedureStatement node) => VisitModuleBody(node.ProcedureReference?.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(AlterProcedureStatement node) => VisitModuleBody(node.ProcedureReference?.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateOrAlterProcedureStatement node) => VisitModuleBody(node.ProcedureReference?.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateFunctionStatement node) => VisitModuleBody(node.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(AlterFunctionStatement node) => VisitModuleBody(node.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateOrAlterFunctionStatement node) => VisitModuleBody(node.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateViewStatement node) => VisitModuleBody(node.SchemaObjectName?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(AlterViewStatement node) => VisitModuleBody(node.SchemaObjectName?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateOrAlterViewStatement node) => VisitModuleBody(node.SchemaObjectName?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateTriggerStatement node) => VisitModuleBody(node.Name?.SchemaIdentifier?.Value ?? node.TriggerObject?.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(AlterTriggerStatement node) => VisitModuleBody(node.Name?.SchemaIdentifier?.Value ?? node.TriggerObject?.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateOrAlterTriggerStatement node) => VisitModuleBody(node.Name?.SchemaIdentifier?.Value ?? node.TriggerObject?.Name?.SchemaIdentifier?.Value, node);
+
+        // M1: Iterative explicit-stack overrides for deep left/right-recursive spines (no StackOverflowException on long chains!)
+        public override void ExplicitVisit(BooleanBinaryExpression node)
+        {
+            var stack = new Stack<BooleanExpression>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                Tick();
+                var cur = stack.Pop();
+                if (cur is BooleanBinaryExpression bin)
+                {
+                    if (bin.SecondExpression is not null) stack.Push(bin.SecondExpression);
+                    if (bin.FirstExpression is not null) stack.Push(bin.FirstExpression);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
+
+        public override void ExplicitVisit(BinaryExpression node)
+        {
+            var stack = new Stack<ScalarExpression>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                Tick();
+                var cur = stack.Pop();
+                if (cur is BinaryExpression bin)
+                {
+                    if (bin.SecondExpression is not null) stack.Push(bin.SecondExpression);
+                    if (bin.FirstExpression is not null) stack.Push(bin.FirstExpression);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
+
+        public override void ExplicitVisit(BinaryQueryExpression node)
+        {
+            var stack = new Stack<QueryExpression>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                Tick();
+                var cur = stack.Pop();
+                if (cur is BinaryQueryExpression bin)
+                {
+                    if (bin.OrderByClause is not null) bin.OrderByClause.Accept(this);
+                    if (bin.OffsetClause is not null) bin.OffsetClause.Accept(this);
+                    if (bin.ForClause is not null) bin.ForClause.Accept(this);
+                    if (bin.SecondQueryExpression is not null) stack.Push(bin.SecondQueryExpression);
+                    if (bin.FirstQueryExpression is not null) stack.Push(bin.FirstQueryExpression);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
+
+        public override void ExplicitVisit(QualifiedJoin node)
+        {
+            var stack = new Stack<TableReference>();
+            var conditions = new List<BooleanExpression>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                Tick();
+                var cur = stack.Pop();
+                if (cur is QualifiedJoin qj)
+                {
+                    if (qj.SearchCondition is not null) conditions.Add(qj.SearchCondition);
+                    if (qj.SecondTableReference is not null) stack.Push(qj.SecondTableReference);
+                    if (qj.FirstTableReference is not null) stack.Push(qj.FirstTableReference);
+                }
+                else if (cur is UnqualifiedJoin uj)
+                {
+                    if (uj.SecondTableReference is not null) stack.Push(uj.SecondTableReference);
+                    if (uj.FirstTableReference is not null) stack.Push(uj.FirstTableReference);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+            foreach (var cond in conditions) cond.Accept(this);
+        }
+
+        public override void ExplicitVisit(UnqualifiedJoin node)
+        {
+            var stack = new Stack<TableReference>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                Tick();
+                var cur = stack.Pop();
+                if (cur is UnqualifiedJoin uj)
+                {
+                    if (uj.SecondTableReference is not null) stack.Push(uj.SecondTableReference);
+                    if (uj.FirstTableReference is not null) stack.Push(uj.FirstTableReference);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
+
+        public override void ExplicitVisit(SchemaObjectFunctionTableReference node)
+        {
+            Tick();
+            Visit((TableReferenceWithAlias)node);
+            if (TsqlScopeAndRewriteRules.IsLegacyTableHintCall(node))
+            {
+                suppressQualifyDepth++;
+                try
+                {
+                    foreach (var p in node.Parameters) p.Accept(this);
+                }
+                finally { suppressQualifyDepth--; }
+            }
+            else
+            {
+                foreach (var p in node.Parameters) p.Accept(this);
+            }
+        }
+
+        public override void ExplicitVisit(QuerySpecification node)
+        {
+            Tick();
+            var scope = scopeRules.BuildScope(node.FromClause?.TableReferences, CurrentCtes, CurrentScope);
+            var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var elem in node.SelectElements)
+            {
+                if (elem is SelectScalarExpression { ColumnName: { } colName })
+                {
+                    var aliasVal = colName.Identifier?.Value ?? colName.Value;
+                    if (!string.IsNullOrEmpty(aliasVal)) aliases.Add(aliasVal);
+                }
+            }
+
+            var prevOrderByDepth = inOrderByDepth;
+            inOrderByDepth = 0;
+            scopeStack.Push(scope);
+            selectAliasStack.Push(aliases);
+            try
+            {
+                node.TopRowFilter?.Accept(this);
+                foreach (var elem in node.SelectElements) elem.Accept(this);
+                node.FromClause?.Accept(this);
+                node.WhereClause?.Accept(this);
+                node.GroupByClause?.Accept(this);
+                node.HavingClause?.Accept(this);
+                node.WindowClause?.Accept(this);
+                if (node.OrderByClause is not null)
+                {
+                    inOrderByDepth++;
+                    try { node.OrderByClause.Accept(this); }
+                    finally { inOrderByDepth--; }
+                }
+                node.OffsetClause?.Accept(this);
+                node.ForClause?.Accept(this);
+            }
+            finally
+            {
+                inOrderByDepth = prevOrderByDepth;
+                selectAliasStack.Pop();
+                scopeStack.Pop();
+            }
+        }
+
+        public override void ExplicitVisit(SelectScalarExpression node)
+        {
+            node.Expression?.Accept(this);
+            if (colAsMode != "preserve"
+                && node.ColumnName is { } colName
+                && node.Expression is { } expr
+                && colName.FirstTokenIndex >= 0
+                && colName.FirstTokenIndex < tokens.Count
+                && expr.LastTokenIndex >= 0
+                && colName.FirstTokenIndex > expr.LastTokenIndex
+                && !IsSentinel(tokens[colName.FirstTokenIndex].Text))
+            {
+                var asIdx = FindAsTokenIndex(expr.LastTokenIndex + 1, colName.FirstTokenIndex - 1);
+                RecordAsEdit(colAsMode, "colAliasAs", colName.FirstTokenIndex, asIdx);
+            }
+        }
+
+        public override void Visit(TableReferenceWithAlias node)
+        {
+            if (tblAsMode != "preserve"
+                && node.Alias is { } alias
+                && alias.FirstTokenIndex >= 0
+                && alias.FirstTokenIndex < tokens.Count
+                && !IsSentinel(tokens[alias.FirstTokenIndex].Text))
+            {
+                var asIdx = FindPrecedingAsTokenIndex(alias.FirstTokenIndex - 1);
+                RecordAsEdit(tblAsMode, "tableAliasAs", alias.FirstTokenIndex, asIdx);
+            }
+        }
+
+        public override void ExplicitVisit(ColumnReferenceExpression node)
+        {
+            if (suppressQualifyDepth > 0 || !scopeRules.CanQualifyColumns || CurrentScope is null) return;
+            if (node.ColumnType != ColumnType.Regular) return;
+            if (node.MultiPartIdentifier is not { Identifiers.Count: 1 } mpi) return;
+
+            var ident = mpi.Identifiers[0];
+            if (ident.FirstTokenIndex < 0 || ident.FirstTokenIndex >= tokens.Count) return;
+            var tok = tokens[ident.FirstTokenIndex];
+            if (IsSentinel(tok.Text)) return;
+            if (inOrderByDepth > 0 && selectAliasStack.Count > 0 && selectAliasStack.Peek().Contains(ident.Value)) return;
+
+            var (insertQual, _, _, _) = scopeRules.ResolveColumn(node, CurrentScope);
+            if (string.IsNullOrEmpty(insertQual)) return;
+
+            var qualFormatted = identifiers.FormatInsertedIdentifier(insertQual, TsqlIdentifierRole.Alias);
+            Edits.Add(new InPlaceEdit(
+                StartOffset: tok.Offset,
+                DeleteLength: 0,
+                InsertText: qualFormatted + ".",
+                DeclaredEdit: new DeclaredTokenEdit("rewrite", "qualifyColumns", null, qualFormatted + ".")));
+        }
+
+        private int FindAsTokenIndex(int startIdx, int endIdx)
+        {
+            var hi = Math.Min(endIdx, tokens.Count - 1);
+            for (var i = Math.Max(0, startIdx); i <= hi; i++)
+            {
+                if (tokens[i].TokenType == TSqlTokenType.As) return i;
+            }
+            return -1;
+        }
+
+        private int FindPrecedingAsTokenIndex(int startIdx)
+        {
+            for (var i = Math.Min(startIdx, tokens.Count - 1); i >= 0; i--)
+            {
+                var tt = tokens[i].TokenType;
+                if (tt is TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment)
+                    continue;
+                return tt == TSqlTokenType.As ? i : -1;
+            }
+            return -1;
+        }
+
+        private void RecordAsEdit(string mode, string ruleName, int aliasFirstTokenIdx, int asTokenIdx)
+        {
+            if (mode == "always" && asTokenIdx < 0)
+            {
+                var asKw = casing.AsKeyword("AS", isInserted: true);
+                var aliasTok = tokens[aliasFirstTokenIdx];
+                Edits.Add(new InPlaceEdit(
+                    StartOffset: aliasTok.Offset,
+                    DeleteLength: 0,
+                    InsertText: asKw + " ",
+                    DeclaredEdit: new DeclaredTokenEdit("normalize", ruleName, null, asKw)));
+            }
+            else if (mode == "omit" && asTokenIdx >= 0)
+            {
+                var asTok = tokens[asTokenIdx];
+                var startOffset = asTok.Offset;
+                var deleteLen = asTok.Text.Length;
+                // H1: When horizontal whitespace precedes `AS`, delete the entire immediately-following horizontal
+                // whitespace run (stopping before any newline/comment/token) so `a   AS   x` -> `a   x` cleanly.
+                // When a newline immediately follows `AS` (e.g. `FROM dbo.Orders AS\n o`), strip preceding
+                // horizontal spaces on the line instead so omitting `AS` never leaves trailing whitespace.
+                var prevWs = asTokenIdx > 0 && tokens[asTokenIdx - 1].TokenType == TSqlTokenType.WhiteSpace
+                    ? tokens[asTokenIdx - 1].Text
+                    : null;
+                var hasPrecedingSpace = prevWs is { Length: > 0 } && prevWs[^1] is ' ' or '\t';
+                var nextWs = asTokenIdx + 1 < tokens.Count && tokens[asTokenIdx + 1].TokenType == TSqlTokenType.WhiteSpace
+                    ? tokens[asTokenIdx + 1].Text
+                    : null;
+                if (nextWs is { Length: > 0 })
+                {
+                    if (hasPrecedingSpace)
+                    {
+                        var horizLen = 0;
+                        while (horizLen < nextWs.Length && nextWs[horizLen] is ' ' or '\t') horizLen++;
+                        deleteLen += horizLen;
+                        if (horizLen < nextWs.Length && nextWs[horizLen] is '\r' or '\n')
+                        {
+                            var backLen = 0;
+                            while (backLen < prevWs!.Length && prevWs[^(backLen + 1)] is ' ' or '\t') backLen++;
+                            startOffset -= backLen;
+                            deleteLen += backLen;
+                        }
+                    }
+                    else if (nextWs[0] is ' ' or '\t')
+                    {
+                        deleteLen += 1;
+                    }
+                }
+                Edits.Add(new InPlaceEdit(
+                    StartOffset: startOffset,
+                    DeleteLength: deleteLen,
+                    InsertText: "",
+                    DeclaredEdit: new DeclaredTokenEdit("normalize", ruleName, asTok.Text, null)));
+            }
+        }
+    }
+
     private static DialectFormatOutput FormatCore(
         string maskedSql,
         string sentinelPrefix,
@@ -1823,13 +2643,17 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
     /// selections (such as a single column in a SELECT list or a WHERE predicate) return <see langword="false"/>
     /// so range formatting never parses them as standalone scripts or inserts mid-statement semicolons.
     /// </summary>
-    internal static bool IsCompleteStatementRange(
+    internal static StatementRangeStatus CheckCompleteStatementRange(
         string fullSql,
         int startOffset,
         int endOffset,
         QuotedIdentifierState initialQi,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        out int parseErrorLine,
+        out string? parseErrorMessage)
     {
+        parseErrorLine = 1;
+        parseErrorMessage = null;
         // Trim whitespace and comments inside [startOffset, endOffset) to find the exact code span.
         var fullTokens = SqlFormatLexer.Tokenize(fullSql, SqlFormatDialect.Tsql, cancellationToken);
         var codeStart = -1;
@@ -1844,7 +2668,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             codeEnd = t.Start + t.Length;
         }
         if (codeStart < 0 || codeEnd <= codeStart)
-            return true; // Comments/whitespace only
+            return StatementRangeStatus.Complete; // Comments/whitespace only
 
         // Split on GO lines and locate all batches overlapping [codeStart, codeEnd) using a single forward
         // token cursor (O(tokens) total instead of O(batches × tokens)) and local statement-window slicing
@@ -1912,8 +2736,13 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             var parseSlice = parseAbsStart == segStart && parseAbsEnd == segEnd
                 ? seg.Text
                 : fullSql[parseAbsStart..parseAbsEnd];
-            if (CheckNestingDepth(parseSlice, seg.StartLine, cancellationToken) is not null)
-                return false;
+            var depthErr = CheckNestingDepth(parseSlice, seg.StartLine, cancellationToken);
+            if (depthErr is not null)
+            {
+                parseErrorLine = seg.StartLine;
+                parseErrorMessage = depthErr;
+                return StatementRangeStatus.ParseError;
+            }
 
             var sliceQi = parseAbsStart > segStart
                 ? ScanQuotedIdentifierStateFromTokens(fullTokens, segStart, parseAbsStart, qi, startTokenIndex: tokCursor)
@@ -1932,27 +2761,98 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 parseAbsStart = segStart;
                 parseAbsEnd = segEnd;
                 parseSlice = seg.Text;
-                if (CheckNestingDepth(parseSlice, seg.StartLine, cancellationToken) is not null)
-                    return false;
+                var fullDepthErr = CheckNestingDepth(parseSlice, seg.StartLine, cancellationToken);
+                if (fullDepthErr is not null)
+                {
+                    parseErrorLine = seg.StartLine;
+                    parseErrorMessage = fullDepthErr;
+                    return StatementRangeStatus.ParseError;
+                }
                 parser = parsers.Get(qi != QuotedIdentifierState.Off);
                 using var fullReader = new StringReader(parseSlice);
                 frag = parser.Parse(fullReader, out errs);
+            }
+            // Conversely, if a small batch failed to parse because of a broken sibling statement elsewhere in the batch,
+            // try narrowing strictly to the selected statement's semicolon-delimited window (matching BigQuery).
+            else if ((errs.Count > 0 || frag is not TSqlScript) && !narrowedHeuristic && (relAbsEnd - relAbsStart) < seg.Text.Length)
+            {
+                var usedHeuristic = TryNarrowToEnclosingStatementWindow(
+                    fullTokens, tokCursor, segStart, segEnd, relAbsStart, relAbsEnd,
+                    out var winStart, out var winEnd);
+                if (!usedHeuristic && (winStart > segStart || winEnd < segEnd))
+                {
+                    var winSlice = fullSql[winStart..winEnd];
+                    if (CheckNestingDepth(winSlice, seg.StartLine, cancellationToken) is null)
+                    {
+                        var winQi = winStart > segStart
+                            ? ScanQuotedIdentifierStateFromTokens(fullTokens, segStart, winStart, qi, startTokenIndex: tokCursor)
+                            : qi;
+                        var winParser = parsers.Get(winQi != QuotedIdentifierState.Off);
+                        TSqlFragment winFrag;
+                        IList<ParseError> winErrs;
+                        using (var winReader = new StringReader(winSlice))
+                            winFrag = winParser.Parse(winReader, out winErrs);
+                        if (winErrs.Count == 0 && winFrag is TSqlScript)
+                        {
+                            parseAbsStart = winStart;
+                            parseAbsEnd = winEnd;
+                            frag = winFrag;
+                            errs = winErrs;
+                        }
+                    }
+                }
             }
 
             qi = ScanQuotedIdentifierStateFromTokens(fullTokens, segStart, segEnd, qi, startTokenIndex: tokCursor);
 
             if (errs.Count > 0 || frag is not TSqlScript script)
-                return false;
+            {
+                var sliceLineOffset = 0;
+                var sliceColOffset = 0;
+                if (parseAbsStart > segStart)
+                {
+                    var lastNl = -1;
+                    for (var k = segStart; k < parseAbsStart; k++)
+                    {
+                        if (fullSql[k] == '\n')
+                        {
+                            sliceLineOffset++;
+                            lastNl = k;
+                        }
+                    }
+                    sliceColOffset = lastNl >= 0 ? parseAbsStart - (lastNl + 1) : parseAbsStart - segStart;
+                }
+                if (errs.Count > 0)
+                {
+                    parseErrorLine = seg.StartLine + sliceLineOffset + Math.Max(0, errs[0].Line - 1);
+                    var errCol = errs[0].Line <= 1 ? errs[0].Column + sliceColOffset : errs[0].Column;
+                    parseErrorMessage = FormatParseErrorMessage(parseErrorLine, errCol, errs[0].Message);
+                }
+                else
+                {
+                    parseErrorLine = seg.StartLine + sliceLineOffset;
+                    parseErrorMessage = "Syntax error prevents formatting this range.";
+                }
+                return StatementRangeStatus.ParseError;
+            }
 
             var stream = frag.ScriptTokenStream ?? [];
             if (!RangeMatchesStatementList(script, stream, relAbsStart - parseAbsStart, relAbsEnd - parseAbsStart))
-                return false;
+                return StatementRangeStatus.Partial;
 
             matchedAny = true;
         }
 
-        return matchedAny;
+        return matchedAny ? StatementRangeStatus.Complete : StatementRangeStatus.Partial;
     }
+
+    internal static bool IsCompleteStatementRange(
+        string fullSql,
+        int startOffset,
+        int endOffset,
+        QuotedIdentifierState initialQi,
+        CancellationToken cancellationToken) =>
+        CheckCompleteStatementRange(fullSql, startOffset, endOffset, initialQi, cancellationToken, out _, out _) == StatementRangeStatus.Complete;
 
     /// <summary>
     /// Narrows a large batch to the enclosing statement window around <c>[relAbsStart, relAbsEnd)</c>.
@@ -1962,7 +2862,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
     /// Returns <see langword="true"/> when heuristic (in-block or statement-starter) narrowing was used so
     /// the caller can safely fall back to full-batch parsing on any parse error.
     /// </summary>
-    private static bool TryNarrowToEnclosingStatementWindow(
+    internal static bool TryNarrowToEnclosingStatementWindow(
         IReadOnlyList<SqlFormatToken> fullTokens,
         int segTokStart,
         int segStart,
@@ -1970,7 +2870,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         int relAbsStart,
         int relAbsEnd,
         out int windowStart,
-        out int windowEnd)
+        out int windowEnd,
+        bool keepTopLevelBlocks = false)
     {
         windowStart = segStart;
         windowEnd = segEnd;
@@ -2008,6 +2909,11 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var matchingStarterEnd = segEnd;
         var foundMatchingStarterEnd = false;
 
+        // Depth-0 top-level starter window for keepTopLevelBlocks (works even when caret is inside (...), CASE, or BEGIN...END)
+        var topStarterStart = segStart;
+        var topStarterEnd = segEnd;
+        var foundTopStarterEnd = false;
+
         SqlFormatToken? prevSig = null;
 
         for (var i = segTokStart; i < fullTokens.Count; i++)
@@ -2022,6 +2928,12 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 targetParenDepth = parenDepth;
                 targetBeginDepth = beginDepth;
                 targetCaseDepth = caseDepth;
+
+                // Always capture depth-0 top-level starter boundaries (1 statement earlier) for keepTopLevelBlocks,
+                // regardless of whether relAbsStart sits inside (...), CASE, or BEGIN...END.
+                var topPrev2 = lastStarter2ByBegin.GetValueOrDefault(0, segStart);
+                var topPrev1 = lastStarter1ByBegin.GetValueOrDefault(0, segStart);
+                topStarterStart = Math.Max(segStart, topPrev2 >= segStart ? topPrev2 : topPrev1);
 
                 if (targetParenDepth == 0 && targetCaseDepth == 0)
                 {
@@ -2059,6 +2971,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                                 topWindowStart = lastTopSemiEnd;
                                 topWindowEnd = semiEnd;
                                 foundTopEnd = true;
+                                if (keepTopLevelBlocks && (topWindowEnd - topWindowStart) <= ResultNames.MaxParseChars)
+                                    break;
                             }
                         }
 
@@ -2115,10 +3029,18 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                                 lastStarter1ByBegin[beginDepth] = t.Start;
                             }
                         }
-                        else if (sawRelStart && !foundMatchingStarterEnd && beginDepth == targetBeginDepth && t.Start >= relAbsEnd)
+                        else if (sawRelStart && t.Start >= relAbsEnd)
                         {
-                            matchingStarterEnd = t.Start;
-                            foundMatchingStarterEnd = true;
+                            if (!foundMatchingStarterEnd && beginDepth == targetBeginDepth)
+                            {
+                                matchingStarterEnd = t.Start;
+                                foundMatchingStarterEnd = true;
+                            }
+                            if (!foundTopStarterEnd && beginDepth == 0)
+                            {
+                                topStarterEnd = t.Start;
+                                foundTopStarterEnd = true;
+                            }
                         }
                         lastStmtStarterWordByBegin[beginDepth] = t.Text;
                     }
@@ -2195,7 +3117,14 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 }
             }
 
-            if (foundTopEnd && (foundMatchingSemiEnd || targetBeginDepth == 0) && (foundMatchingStarterEnd || (topWindowEnd - topWindowStart) <= 8_192))
+            if (keepTopLevelBlocks)
+            {
+                if (foundTopEnd && (topWindowEnd - topWindowStart) <= ResultNames.MaxParseChars)
+                    break;
+                if (foundTopStarterEnd && (foundTopEnd || (t.Start - lastTopSemiEnd) > ResultNames.MaxParseChars))
+                    break;
+            }
+            else if (foundTopEnd && (foundMatchingSemiEnd || targetBeginDepth == 0) && (foundMatchingStarterEnd || (topWindowEnd - topWindowStart) <= 8_192))
             {
                 if (targetBeginDepth == 0 && foundTopEnd && (topWindowEnd - topWindowStart) <= 8_192)
                     break;
@@ -2212,6 +3141,31 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var topLen = topWindowEnd - topWindowStart;
         var selLen = Math.Max(1, relAbsEnd - relAbsStart);
 
+        // 1. In keepTopLevelBlocks mode (format-mode statement isolation), prefer the exact enclosing depth-0 `;`
+        //    window whenever it contains the target and fits MaxParseChars; otherwise fall back to depth-0 starters.
+        if (keepTopLevelBlocks)
+        {
+            if (topWindowStart <= relAbsStart && topWindowEnd >= relAbsEnd
+                && topLen < segEnd - segStart && topLen <= ResultNames.MaxParseChars)
+            {
+                windowStart = topWindowStart;
+                windowEnd = topWindowEnd;
+                return false;
+            }
+
+            if (sawRelStart && topStarterStart <= relAbsStart && topStarterEnd >= relAbsEnd
+                && (topStarterEnd - topStarterStart) < topLen)
+            {
+                windowStart = topStarterStart;
+                windowEnd = topStarterEnd;
+                return true;
+            }
+
+            windowStart = topWindowStart;
+            windowEnd = topWindowEnd;
+            return false;
+        }
+
         // 1. Prefer exact top-level `;` narrowing whenever it already narrowed the slice cleanly.
         if (topLen < segEnd - segStart && (topLen <= 8_192 || topLen <= selLen * 4))
         {
@@ -2220,7 +3174,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             return false;
         }
 
-        // 2. Inside BEGIN...END or in a no-semicolon batch: pick the tightest safe matching-depth window.
+        // 2. Inside BEGIN...END or in a no-semicolon batch: pick the tightest safe window.
         if (sawRelStart && targetParenDepth == 0 && targetCaseDepth == 0 && !selectionDropsBelowTargetBegin)
         {
             var semiLen = matchingSemiEnd - matchingSemiStart;
@@ -2245,6 +3199,157 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
         windowStart = topWindowStart;
         windowEnd = topWindowEnd;
+        return false;
+    }
+
+    /// <summary>
+    /// Extends an enclosing statement window <c>[winStart, currentWinEnd)</c> to the next depth-0 <c>;</c>
+    /// or top-level statement starter past <paramref name="currentWinEnd"/>, capped at <paramref name="maxWindowChars"/>.
+    /// Used as a single wider-window retry when heuristic narrowing cuts a statement short.
+    /// </summary>
+    internal static bool TryWidenStatementWindowEnd(
+        IReadOnlyList<SqlFormatToken> fullTokens,
+        int segEnd,
+        int winStart,
+        int currentWinEnd,
+        int maxWindowChars,
+        out int widerEnd)
+    {
+        widerEnd = currentWinEnd;
+        if (currentWinEnd >= segEnd) return false;
+
+        var lo = 0;
+        var hi = fullTokens.Count;
+        while (lo < hi)
+        {
+            var mid = lo + ((hi - lo) >> 1);
+            if (fullTokens[mid].Start + fullTokens[mid].Length <= winStart) lo = mid + 1;
+            else hi = mid;
+        }
+
+        var parenDepth = 0;
+        var beginDepth = 0;
+        var caseDepth = 0;
+        var blockKindStack = new Stack<bool>();
+        var lastStmtStarterWordByBegin = new Dictionary<int, string>();
+        SqlFormatToken? prevSig = null;
+
+        var nextStarterEnd = -1;
+        var maxEndOffset = Math.Min(segEnd, winStart + maxWindowChars);
+
+        for (var i = lo; i < fullTokens.Count; i++)
+        {
+            var t = fullTokens[i];
+            if (t.Start >= segEnd || t.Start > maxEndOffset) break;
+            if (t.IsTrivia || t.IsComment) continue;
+
+            if (t.Kind == SqlTokenKind.Punctuation)
+            {
+                if (t.Text == "(") parenDepth++;
+                else if (t.Text == ")" && parenDepth > 0) parenDepth--;
+                else if (t.Text == ";" && parenDepth == 0 && caseDepth == 0)
+                {
+                    var nextWord = FindNextWord(fullTokens, i + 1);
+                    var followedByElse = nextWord is not null && nextWord.Equals("ELSE", StringComparison.OrdinalIgnoreCase);
+                    if (!followedByElse)
+                    {
+                        var semiEnd = t.Start + t.Length;
+                        lastStmtStarterWordByBegin.Remove(beginDepth);
+                        if (beginDepth == 0 && semiEnd > currentWinEnd && semiEnd <= maxEndOffset)
+                        {
+                            widerEnd = semiEnd;
+                            return true;
+                        }
+                    }
+                }
+                prevSig = t;
+                continue;
+            }
+
+            if (t.Kind != SqlTokenKind.Word)
+            {
+                prevSig = t;
+                continue;
+            }
+
+            if (parenDepth == 0 && caseDepth == 0 && IsExpressionBoundaryAllowed(prevSig))
+            {
+                if (t.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase))
+                {
+                    lastStmtStarterWordByBegin[beginDepth] = "ELSE";
+                }
+                else
+                {
+                    var prevStarter = lastStmtStarterWordByBegin.GetValueOrDefault(beginDepth);
+                    var starterKind = ClassifyRangeNarrowingStarter(t.Text, tokens: fullTokens, index: i, prevSig: prevSig, prevStarter);
+                    if (starterKind == RangeStarterKind.SafeCutPoint)
+                    {
+                        if (beginDepth == 0 && t.Start > currentWinEnd && t.Start <= maxEndOffset && nextStarterEnd < 0)
+                            nextStarterEnd = t.Start;
+                        lastStmtStarterWordByBegin[beginDepth] = t.Text;
+                    }
+                    else if (starterKind == RangeStarterKind.ContinuationAdvance)
+                    {
+                        lastStmtStarterWordByBegin[beginDepth] = t.Text;
+                    }
+                }
+            }
+
+            if (t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+            {
+                var nextWord = FindNextWord(fullTokens, i + 1);
+                if (nextWord is null
+                    || (!nextWord.Equals("TRAN", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("DISTRIBUTED", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("DIALOG", StringComparison.OrdinalIgnoreCase)))
+                {
+                    beginDepth++;
+                    blockKindStack.Push(true);
+                    lastStmtStarterWordByBegin.Remove(beginDepth);
+                }
+            }
+            else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase) && prevSig is not { Kind: SqlTokenKind.Punctuation, Text: "." })
+            {
+                caseDepth++;
+                blockKindStack.Push(false);
+            }
+            else if (t.Text.Equals("END", StringComparison.OrdinalIgnoreCase))
+            {
+                var nextWord = FindNextWord(fullTokens, i + 1);
+                if (nextWord is null || !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (blockKindStack.Count > 0)
+                    {
+                        if (blockKindStack.Pop())
+                        {
+                            if (beginDepth > 0) beginDepth--;
+                            lastStmtStarterWordByBegin.Remove(beginDepth);
+                        }
+                        else if (caseDepth > 0) caseDepth--;
+                    }
+                    else if (beginDepth > 0)
+                    {
+                        beginDepth--;
+                        lastStmtStarterWordByBegin.Remove(beginDepth);
+                    }
+                }
+            }
+
+            prevSig = t;
+        }
+
+        if (segEnd <= maxEndOffset && segEnd > currentWinEnd)
+        {
+            widerEnd = segEnd;
+            return true;
+        }
+        if (nextStarterEnd > currentWinEnd)
+        {
+            widerEnd = nextStarterEnd;
+            return true;
+        }
         return false;
     }
 
@@ -2321,10 +3426,17 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     ? RangeStarterKind.ContinuationAdvance
                     : RangeStarterKind.None;
             }
+            if (word.Equals("SET", StringComparison.OrdinalIgnoreCase)
+                && pw.Text.Equals("UPDATE", StringComparison.OrdinalIgnoreCase))
+            {
+                // `MERGE ... WHEN MATCHED THEN UPDATE SET ...` keeps lastStmtStarter as MERGE.
+                return RangeStarterKind.None;
+            }
         }
 
-        // Never split `WITH cte AS (...) SELECT/INSERT/UPDATE/DELETE/MERGE ...`, `INSERT INTO t SELECT ...`,
-        // `IF ... <stmt>`, `WHILE ... <stmt>`, or `ELSE <stmt>` — but advance `lastStmtStarter` so later
+        // Never split `WITH cte AS (...) SELECT/INSERT/UPDATE/DELETE/MERGE ...`, `INSERT INTO t SELECT/EXEC ...`,
+        // `UPDATE t SET ...`, `ALTER DATABASE/TABLE ... SET/ALTER COLUMN/DROP COLUMN|CONSTRAINT/ENABLE|DISABLE ...`,
+        // `IF ... <stmt>`, `WHILE ... <stmt>`, or `ELSE <stmt>` — advance `lastStmtStarter` so later
         // independent top-level statements in the same batch CAN narrow cleanly!
         if (lastStmtStarter is not null)
         {
@@ -2341,9 +3453,38 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     || word.Equals("MERGE", StringComparison.OrdinalIgnoreCase)))
                 return RangeStarterKind.ContinuationAdvance;
 
-            if (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
-                && lastStmtStarter.Equals("INSERT", StringComparison.OrdinalIgnoreCase))
+            if (lastStmtStarter.Equals("INSERT", StringComparison.OrdinalIgnoreCase)
+                && (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("EXEC", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("EXECUTE", StringComparison.OrdinalIgnoreCase)))
                 return RangeStarterKind.ContinuationAdvance;
+
+            if (word.Equals("SET", StringComparison.OrdinalIgnoreCase)
+                && (lastStmtStarter.Equals("UPDATE", StringComparison.OrdinalIgnoreCase)
+                    || lastStmtStarter.Equals("ALTER", StringComparison.OrdinalIgnoreCase)))
+                return RangeStarterKind.ContinuationAdvance;
+
+            if (lastStmtStarter.Equals("ALTER", StringComparison.OrdinalIgnoreCase))
+            {
+                var nextWord = FindNextWord(tokens, index + 1);
+                if (nextWord is not null)
+                {
+                    if (word.Equals("ALTER", StringComparison.OrdinalIgnoreCase)
+                        && nextWord.Equals("COLUMN", StringComparison.OrdinalIgnoreCase))
+                        return RangeStarterKind.ContinuationAdvance;
+
+                    if (word.Equals("DROP", StringComparison.OrdinalIgnoreCase)
+                        && (nextWord.Equals("COLUMN", StringComparison.OrdinalIgnoreCase)
+                            || nextWord.Equals("CONSTRAINT", StringComparison.OrdinalIgnoreCase)))
+                        return RangeStarterKind.ContinuationAdvance;
+
+                    if ((word.Equals("ENABLE", StringComparison.OrdinalIgnoreCase)
+                            || word.Equals("DISABLE", StringComparison.OrdinalIgnoreCase))
+                        && (nextWord.Equals("TRIGGER", StringComparison.OrdinalIgnoreCase)
+                            || nextWord.Equals("CHANGE_TRACKING", StringComparison.OrdinalIgnoreCase)))
+                        return RangeStarterKind.ContinuationAdvance;
+                }
+            }
         }
 
         return RangeStarterKind.SafeCutPoint;

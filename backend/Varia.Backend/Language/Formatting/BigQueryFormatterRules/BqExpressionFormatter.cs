@@ -995,10 +995,14 @@ internal static class BqExpressionFormatter
         if (fn.Arguments.Count > 0)
         {
             var argSpecs = new List<BqLayoutHelpers.ListItemSpec>(fn.Arguments.Count);
-            foreach (var arg in fn.Arguments)
+            for (var argIdx = 0; argIdx < fn.Arguments.Count; argIdx++)
             {
+                var arg = fn.Arguments[argIdx];
+                var argCtx = BqRewriteRules.IsNonColumnFunctionArgument(fn, argIdx)
+                    ? innerCtx with { AllowQualifyBareColumns = false }
+                    : innerCtx;
                 argSpecs.Add(new BqLayoutHelpers.ListItemSpec(
-                    FormatArgument(ctx, arg, innerCtx),
+                    FormatArgument(ctx, arg, argCtx),
                     BqLayoutHelpers.FirstToken(arg),
                     BqLayoutHelpers.LastToken(arg.Alias is not null ? (GoogleSqlNode)arg.Alias : arg.Expression),
                     arg.TrailingComma));

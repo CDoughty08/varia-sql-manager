@@ -22,6 +22,7 @@ const monacoRoot = join('node_modules', 'monaco-editor', 'esm', 'vs')
 const monacoShadowAllowlist: Readonly<Record<string, string>> = {
   'mod+enter': 'query.execute owns it in the editor, as addAction did (⌘↩ is replace-all in the macOS find widget)',
   'mod+shift+enter': 'query.executeStatementAtCaret owns it in SQL editors and query bars; Monaco\'s editor.action.insertLineBefore remains runnable via F1 and remappable in Options › Shortcuts',
+  'mod+shift+r': "edit.refreshIntelliSense (Refresh Local Cache) owns Ctrl+Shift+R / ⇧⌘R in SQL editors (SSMS standard); Monaco's Refactor action (editor.action.refactor) remains runnable via Quick Fix (Ctrl+. / ⌘.)",
   'f8': 'Show Object Explorer, as in SSMS; Monaco\'s next-problem has nothing to visit, because the SQL language reports no markers',
   'ctrl+e': 'Execute (Windows and Linux only, as in SSMS); Monaco binds ⌘E (find with selection) and ⌃E only on macOS',
   'ctrl+pageup': 'Previous Query (Windows and Linux only); Monaco binds ⌘PageUp only on macOS and Alt+PageUp elsewhere',
@@ -201,13 +202,15 @@ describe('Monaco keybinding drift', () => {
     expect(readFileSync(join('src', 'renderer', 'src', 'editor', 'create-editor.ts'), 'utf8')).toMatch(/\bcontextmenu: false\b/)
     for (const platform of platforms) expect(workbenchRules(defaultRules(platform)).get('shift+f10')?.map(rule => [rule.command, rule.modal]), platform).toEqual([['workbench.showContextMenu', true]])
   })
-  it('leaves Ctrl+R and ⌘R to the results pane toggle: Monaco binds neither', () => {
+  it('leaves Ctrl+R and ⌘R to the results pane toggle and Ctrl+Shift+R / ⇧⌘R to Refresh IntelliSense', () => {
     for (const platform of platforms) {
       const chord = platform === 'darwin' ? 'meta+r' : 'ctrl+r'
       expect(chordsByPlatform.get(platform)!.has(chord), platform).toBe(false)
       expect(workbenchRules(defaultRules(platform)).get(chord)?.map(rule => rule.command), platform).toEqual(['view.toggleResultsPane'])
-      expect(chordsByPlatform.get(platform)!.has(platform === 'darwin' ? 'shift+meta+r' : 'ctrl+shift+r'), platform).toBe(false)
-      expect(workbenchRules(defaultRules(platform)).get(platform === 'darwin' ? 'shift+meta+r' : 'ctrl+shift+r')?.map(rule => rule.command), platform).toEqual(['edit.refreshIntelliSense'])
+      // Monaco's codeAction contrib binds Refactor to Ctrl+Shift+R (WinCtrl+Shift+R on macOS); Varia's capture dispatcher
+      // gives mod+shift+r to edit.refreshIntelliSense (reviewed in monacoShadowAllowlist).
+      const refresh = platform === 'darwin' ? 'shift+meta+r' : 'ctrl+shift+r'
+      expect(workbenchRules(defaultRules(platform)).get(refresh)?.map(rule => rule.command), platform).toEqual(['edit.refreshIntelliSense'])
     }
   })
 })

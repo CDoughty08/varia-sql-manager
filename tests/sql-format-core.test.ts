@@ -289,4 +289,19 @@ describe('SQL formatting canonical schema & profiles (QOL-07a1)', () => {
     const json = JSON.stringify(golden, null, 2) + '\n'
     await expect(json).toMatchFileSnapshot('fixtures/sql-format-rules.golden.json')
   })
+
+  it('M1: validates formatSqlRequestSchema.database bounds and rejects blank, control, and supplementary format characters', () => {
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'SalesDb' }).success).toBe(true)
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'sales_dataset' }).success).toBe(true)
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'a'.repeat(1024) }).success).toBe(true)
+
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: '' }).success).toBe(false)
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: '   ' }).success).toBe(false)
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'a'.repeat(1025) }).success).toBe(false)
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'Bad\0Db' }).success).toBe(false)
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'Bad\nDb' }).success).toBe(false)
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'Bad\uD800Db' }).success).toBe(false)
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'Bad\uDC00Db' }).success).toBe(false)
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'Bad\uDB40\uDC01Db' }).success).toBe(false)
+  })
 })

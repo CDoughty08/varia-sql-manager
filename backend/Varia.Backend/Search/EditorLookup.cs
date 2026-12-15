@@ -356,7 +356,8 @@ internal static class EditorLookup
                 var detailed = !summary.Database.Gaps.HasFlag(LookupGaps.ChildrenLeftOut);
                 var signature = SqlSignature(summary);
                 var shown = new LanguageLookupObject(entry.Name, entry.Kind, entry.Subtype, detailed,
-                    Signature: signature is null ? null : ClipDetail(signature), Modified: entry.Table.Modified(entry.At));
+                    Signature: signature is null ? null : ClipDetail(signature), Modified: entry.Table.Modified(entry.At),
+                    Ambiguous: summary.Ambiguous ? true : null);
                 var answerState = IsLoading(summary.Database, needChildren: request.Details == true) ? "loading" : State(summary.Database.State);
                 var baseOverhead = AnswerOverheadBytes(resolvedPath, summary.Database.Skip?.Code);
                 var availableForObject = Math.Max(0, bytesLeft - reserveForLater - baseOverhead);
@@ -429,6 +430,8 @@ internal static class EditorLookup
             if ((flags & TypedFlags.Identity) != 0) markers.Add("IDENTITY");
             if ((flags & TypedFlags.Computed) != 0) markers.Add("COMPUTED");
             if ((flags & TypedFlags.Default) != 0) markers.Add("DEFAULT");
+            if ((flags & TypedFlags.Hidden) != 0) markers.Add("HIDDEN");
+            if ((flags & TypedFlags.ColumnSet) != 0) markers.Add("COLUMN_SET");
             yield return new LanguageLookupItem(
                 column.Name, "column", column.Entry.Subtype,
                 Type: column.Type?.TypeText,

@@ -74,7 +74,7 @@ internal sealed record LookupAnswer<T>(LookupDatabase Database, T Value);
 
 /// <summary>A SQL Server object's in-memory summary for the editor's lazy details drawer: columns, parameters, keys, indexes, and foreign keys.</summary>
 internal sealed record LookupObjectSummary(LookupDatabase Database, LookupObject Object, IReadOnlyList<LookupColumn> Columns, IReadOnlyList<LookupColumn> Parameters,
-    IReadOnlyList<LookupIndex> Indexes, IReadOnlyList<LookupForeignKey> ForeignKeys, IReadOnlyList<LookupForeignKey> ReferencedBy);
+    IReadOnlyList<LookupIndex> Indexes, IReadOnlyList<LookupForeignKey> ForeignKeys, IReadOnlyList<LookupForeignKey> ReferencedBy, bool Ambiguous = false);
 
 /// <summary>
 /// One table's lookup arrays, 4 bytes per entry and per foreign key: its entries without a parent sorted by name (case ignored),
@@ -614,7 +614,34 @@ internal sealed class IndexLookup
         var answer = Objects(database, schema, name, kinds);
         if (answer.Value.Count == 0) return null;
         var chosen = PickSummaryObject(answer.Value, schema);
-        return new(answer.Database, chosen, Columns(chosen), Parameters(chosen), Indexes(chosen), ForeignKeys(chosen), ReferencedBy(chosen));
+        var schemaComparer = answer.Database.CaseSensitive == true
+            ? StringComparer.Ordinal
+            : StringComparer.OrdinalIgnoreCase;
+        var ambiguous = false;
+        if (schema is null)
+        {
+            var dotted = answer.Database.CaseSensitive != true && answer.Database.DottedI;
+            string? firstSchema = null;
+            foreach (var item in answer.Value)
+            {
+                if (item.Kind is not ("table" or "view" or "synonym")) continue;
+                var s = item.Schema ?? "";
+                if (firstSchema is null)
+                {
+                    firstSchema = s;
+                    continue;
+                }
+                var sameSchema = dotted
+                    ? TurkishCase.Same(firstSchema, s)
+                    : schemaComparer.Equals(firstSchema, s);
+                if (!sameSchema)
+                {
+                    ambiguous = true;
+                    break;
+                }
+            }
+        }
+        return new(answer.Database, chosen, Columns(chosen), Parameters(chosen), Indexes(chosen), ForeignKeys(chosen), ReferencedBy(chosen), ambiguous);
     }
 
     private static LookupObject PickSummaryObject(IReadOnlyList<LookupObject> matches, string? requestedSchema)

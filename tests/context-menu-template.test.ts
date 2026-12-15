@@ -36,7 +36,7 @@ describe('native context menu template', () => {
     const editor = contextMenuTemplate(request('editor.context', { disabled: ['query.execute', 'edit.cut'] }), 'darwin', () => {})
     expect(describeTemplate(editor)).toEqual([
       // SSMS's query window menu starts with the snippet pickers; their chords cannot be accelerators.
-      'Insert Snippet… (click)', 'Surround With… (click)', '---',
+      'Insert Snippet… (click)', 'Surround With… (click)', 'Quick Fix… (click, Cmd+.)', '---',
       'Connection >', '  Connect… (click)', '  Disconnect (click)', '  Disconnect All Queries (click)', '  Reconnect… (click)', '  ---', '  Change Connection… (click)', '  Environment… (click)', '---',
       'Go To Definition (click, F12)', 'Peek Definition (click, Alt+F12)', 'Open Definition in Peek Tab (click)', '---',
       'Execute (click, F5, disabled)', 'Execute Current Statement (click, Cmd+Shift+Enter)', 'Cancel Executing Query (click)', 'Parse (click, Cmd+Alt+F5)', 'Display Estimated Execution Plan (click, Cmd+L)', 'Display Estimated Plan in Query Session (click)', '---', 'Cut (role cut, Cmd+X, disabled)', 'Copy (role copy, Cmd+C)', 'Paste (role paste, Cmd+V)', '---', 'Toggle Brackets (click, Cmd+[)', 'Move Commas to Front (click)', 'Move Commas to End (click)', '---',
