@@ -47,7 +47,7 @@ internal sealed partial class TsqlQueryHints
             else if (star.Qualifier.Identifiers is [var id] && sources.FirstOrDefault(s => s.Name == id.Value) is { } one) inputs = [one];
             else continue;
             starLinks += inputs.Length;
-            if (starLinks > QueryHintBuilder.MaxEdges) return;
+            if (OverBudget) return;
             foreach (var input in inputs)
                 if (input.Table is not null) input.Expansion ??= catalog?.RequestStar(database, input.Table, preview);
             plannedStars.Add((first + i, inputs));

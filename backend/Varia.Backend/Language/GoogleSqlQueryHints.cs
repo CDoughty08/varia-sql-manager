@@ -34,8 +34,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         token.ThrowIfCancellationRequested();
         if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage") && !QueryHintRequest.IsStar(f)))
             facts.Incomplete("unsupported");
-        if (!types && !nullability && !ordinals && !inserts && !sets && !Follow && !stars) return;
-        var (script, stats) = GoogleSqlParser.ParseWithStats(request.Text, new(MaxNestingDepth: 64, ExtendedSetMatching: sets || Follow || inserts));
+        if (!Projects && !inserts && !sets && !Follow && !stars) return;
+        var (script, stats) = GoogleSqlParser.ParseWithStats(request.Text, new(MaxNestingDepth: 64, ExtendedSetMatching: true));
         token.ThrowIfCancellationRequested();
         if (stats.BudgetExhausted || script.HasErrors || script.HasUnparsedStatements)
         {
@@ -87,20 +87,18 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     break;
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
                     declarations = false;
-                    if (!types && !nullability && !ordinals && !Follow && !(stars && select.Items.Any(Star))) break;
-                    if (select.GroupByClause is not null && !ordinals && !Follow) facts.Incomplete("unsupported");
+                    if (!Projects && !Follow && !(stars && select.Items.Any(Star))) break;
+                    if (HasInvalidOperand(select) || select.GroupByClause is not null && !ordinals && !Follow)
+                        facts.Incomplete("unsupported");
                     else Project(select, Span(query), null, null, null, out _);
                     break;
                 case GoogleSqlQueryStatement query:
                     declarations = false;
-                    if (sets || Follow || Projects && query.Query is GoogleSqlWithQueryExpression
-                        or GoogleSqlSelectExpression { FromClause.Source: GoogleSqlSubqueryTableExpression })
-                        MapSelect(query.Query, Span(query));
-                    else if (types || nullability || ordinals) facts.Incomplete("unsupported");
+                    if (Projects || sets || Follow) MapSelect(query.Query, Span(query));
                     break;
                 case GoogleSqlInsertStatement insert:
                     declarations = false;
-                    if (inserts || sets || Follow) Insert(insert);
+                    if (Projects || inserts || sets || Follow) Insert(insert);
                     break;
                 default:
                     facts.Incomplete("unsupported");
@@ -186,19 +184,61 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return expression is GoogleSqlStarExpression or GoogleSqlMemberAccessExpression { Member.Kind: GoogleSqlTokenKind.Star };
     }
 
-    private bool Project(GoogleSqlSelectExpression select, QueryHintSpan span, int? parent, string? operation,
+    private bool HasInvalidOperand(GoogleSqlSelectExpression select) =>
+        select.Items.Any(item => item is GoogleSqlExpressionSelectItem output &&
+            !Star(output.Expression) && InvalidScalarStar(output.Expression));
+
+    // The parser accepts * as a primary expression for COUNT(*). A star used as a scalar operand
+    // cannot establish a source position. Multiplication is an operator token, not a star expression.
+    private bool InvalidScalarStar(GoogleSqlExpressionNode expression)
+    {
+        token.ThrowIfCancellationRequested();
+        if (expression is GoogleSqlIdentifierExpression or GoogleSqlLiteralExpression or GoogleSqlTypedLiteralExpression) return false;
+        var span = expression.Span;
+        if (!request.Text.AsSpan(span.Start, span.Length).Contains('*')) return false;
+        List<object> pending = [expression];
+        while (pending.Count > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            var current = pending[^1];
+            pending.RemoveAt(pending.Count - 1);
+            switch (current)
+            {
+                case GoogleSqlStarExpression or GoogleSqlMemberAccessExpression { Member.Kind: GoogleSqlTokenKind.Star }:
+                    return true;
+                case GoogleSqlQueryExpression: // A subquery owns its own projection.
+                    break;
+                case GoogleSqlFunctionCallExpression
+                {
+                    Name.Segments: [{ Tokens: [var name] }], DistinctKeyword: null,
+                    Arguments: [{ Name: null, Expression: GoogleSqlStarExpression, Alias: null, TrailingComma: null }],
+                    NullsHandlingKeyword: null, HavingExtreme: null, InCallOrderBy: null, InCallLimit: null
+                } count when name.IsKeyword("COUNT"):
+                    if (count.OverClause is { } over) pending.Add(over);
+                    break;
+                case GoogleSqlNode node:
+                    node.CollectChildren(pending);
+                    break;
+            }
+        }
+        return false;
+    }
+
+    private bool Project(GoogleSqlSelectExpression select, QueryHintSpan span, int? parent, GoogleSqlSetOperationExpression? operation,
         Definition? definition, out int start, List<StarInput>? inputs = null)
     {
         start = 0;
         var scope = next++;
         if (!span.Valid(request.Text)) return Reject("unsupported");
         if (!facts.Add(new QueryHintItem(scope, "scope", span, Parent: parent,
-            ReturnsRows: parent is null && definition is null ? true : null, SetOperator: operation,
+            ReturnsRows: parent is null && definition is null ? true : null,
+            SetOperator: operation?.OperatorKeyword.Text.ToLowerInvariant(),
             DeclarationKind: definition?.Kind, Declaration: definition?.Name, Identifier: definition?.Identifier))) return false;
         if (definition is not null) definition.Scope = scope;
         List<Relation> sources = [];
         var source = select.FromClause?.Source as GoogleSqlTableReference;
-        if (Follow || ctes.Count > 0 || temporary.Count > 0 || Projects && select.FromClause?.Source is GoogleSqlSubqueryTableExpression)
+        if (Follow || ctes.Count > 0 || temporary.Count > 0 ||
+            (inputs is null || Projects) && select.FromClause?.Source is GoogleSqlSubqueryTableExpression)
         {
             if (!ReadSources(select.FromClause?.Source, scope, sources)) return false;
             source = sources is [var single] ? single.Table : null;
@@ -272,8 +312,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 if (item is GoogleSqlGroupByExpressionItem part && !Reference(part.Expression, "groupBy")) return false;
         if (select.OrderByClause is { } order)
         {
-            // The parser also puts a set-wide ORDER BY on its final SELECT. Do not bind it to a branch.
-            if (operation is not null) facts.Incomplete("unsupported");
+            // Only a direct right arm can carry the set's trailing ORDER BY. Parentheses give
+            // the enclosed SELECT its own output order, including in a middle or final arm.
+            if (ReferenceEquals(operation?.Right, select)) facts.Incomplete("unsupported");
             else foreach (var item in order.Items)
                 if (!Reference(item.Expression, "orderBy")) return false;
         }
@@ -333,6 +374,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
 
     private bool Insert(GoogleSqlInsertStatement insert)
     {
+        if (insert.SourceQuery is null && !types && !nullability && !inserts && !Follow) return true;
+        if (insert.SourceQuery is GoogleSqlSelectExpression && !Projects && !inserts && !Follow) return true;
         if (insert.Columns.Count == 0 || insert.Columns[^1].TrailingComma is not null)
         {
             facts.Incomplete("unsupported");
@@ -346,15 +389,14 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             return true;
         }
         if (insert.SourceQuery is { } query) return MapSelect(query, Span(insert), insert);
-        if (!inserts && !Follow) return true;
         if (insert.ValuesRows.Count == 0 || insert.ValuesRows.Any(r => r.Values.Count == 0 ||
-            r.Values[^1].TrailingComma is not null || r.Values.Any(v => Star(v.Expression))))
+            r.Values[^1].TrailingComma is not null || r.Values.Any(v => InvalidScalarStar(v.Expression))))
         {
             facts.Incomplete("unsupported");
             return true;
         }
         var root = next;
-        if (!Targets(insert)) return false;
+        if (!Targets(insert)) return next == root;
         var width = insert.Columns.Count;
         var matches = insert.ValuesRows.All(row => row.Values.Count == width);
         if (!matches) facts.Incomplete("unsupported");
@@ -378,6 +420,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return true;
     }
 
+    // Validate before allocating the root. If validation fails the statement can be skipped and
+    // independent projections in later statements remain eligible. Stop on any budget failure.
     private bool Targets(GoogleSqlInsertStatement insert)
     {
         if (TablePath(insert.Target) is not { } path) { facts.Incomplete("unsupported"); return false; }

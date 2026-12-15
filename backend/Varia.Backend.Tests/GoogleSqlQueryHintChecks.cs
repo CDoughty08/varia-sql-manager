@@ -34,6 +34,7 @@ internal static class GoogleSqlQueryHintChecks
         Stars(check);
         Mappings(check);
         NameBasedSets(check);
+        ScopedMappings(check);
         Scopes(check);
         Limits(check);
         Metadata(check, connection);
@@ -142,6 +143,9 @@ internal static class GoogleSqlQueryHintChecks
         check(joined is { Projections: null, Items: [_, { Local: true, Name.Value: "l" }, { Local: true, Name.Value: "r" },
                 { Sources: [1, 2] }, { Source: 2 }] },
             "local GoogleSQL USING preserves source order and resolves the exact qualifier separately");
+        foreach (var expression in new[] { "COUNT(*)", "2 * 3" })
+            check(Bind($"SELECT * REPLACE ({expression} AS a) FROM (SELECT {expression} AS a) d", ["starAction"])
+                is { Items: [_, { Local: true }, { Source: 1 }] }, "valid GoogleSQL star operand in a local shape and REPLACE: " + expression);
         foreach (var text in new[]
         {
             "SELECT COUNT(*), 7 * 3", "SELECT * FROM Sales.Orders", "SELECT * FROM (SELECT * FROM Sales.Orders) s",
@@ -150,6 +154,8 @@ internal static class GoogleSqlQueryHintChecks
             "SELECT * FROM (SELECT 1 AS x) a JOIN (SELECT 2 AS y) b USING (missing)",
             "SELECT x.* FROM (SELECT STRUCT(1 AS y) AS x) src",
             "SELECT * EXCEPT (missing) FROM (SELECT 1 AS id) s", "SELECT * REPLACE (2 AS missing) FROM (SELECT 1 AS id) s",
+            "SELECT * FROM (SELECT 1 + * AS bogus) d", "SELECT * REPLACE (1 + * AS a) FROM (SELECT 1 AS a) d",
+            "SELECT *, 1 + * AS bogus FROM (SELECT 1 AS a) d",
             "WITH src AS (SELECT 1 AS x) SELECT * FROM SRC",
             "WITH src AS (SELECT 1 AS x) SELECT * FROM src a CROSS JOIN src A",
             "SET @@dataset_id = 'other'; SELECT * FROM (SELECT 1 AS x) s",
@@ -174,6 +180,11 @@ internal static class GoogleSqlQueryHintChecks
             "GoogleSQL reports syntax forms and keeps alias placement separate from UTF-16 expression spans");
 
         const string grouped = "SELECT s.Id AS a, s.Label AS b FROM Sales.Orders AS s\r\nGROUP BY 2, 1 ORDER BY 1 DESC NULLS LAST, 2;";
+        const string malformed = "SELECT CAST((*) AS INT64) AS x ORDER BY 1";
+        check(Bind(malformed, ["outputType", "ordinal"]) is { IsIncomplete: true, Items.Count: 0 } &&
+            Bind(malformed + "; SELECT 1", ["outputType"]) is { IsIncomplete: true, Items: [_, { Type.Value.Base: "INT64" }] } &&
+            Bind("SELECT COUNT(*), 2 * 3 ORDER BY 2", ["ordinal"]) is { IsIncomplete: false, Items: [_, _, _, { Kind: "ordinal" }] },
+            "GoogleSQL rejects invalid scalar stars in an ordinary SELECT and still binds later statements");
         var result = Bind(grouped, ["ordinal"]);
         var sites = result.Items.Where(i => i.Kind == "ordinal").ToArray();
         check(!result.IsIncomplete && result.Items is [{ Id: 0 }, { Id: 1, Form: "column" }, { Id: 2, Form: "column" },
@@ -247,6 +258,17 @@ internal static class GoogleSqlQueryHintChecks
         check(!grouped.IsIncomplete && grouped.Items.Where(i => i.Parent == 0).Select(i => i.SetOperator).ToArray()
             is [null, "union", "except"] && grouped.Edges is [{ From: 4, To: 2 }, { From: 6, To: 2 }],
             "GoogleSQL respects explicit grouping for mixed operations and traces in source order");
+        check(Bind("SELECT 1 UNION ALL (SELECT 2 ORDER BY 1 LIMIT 1) UNION ALL SELECT 3 LIMIT 1", ["setMapping"]) is
+            { IsIncomplete: false, Edges.Count: 2 }, "GoogleSQL permits a grouped arm or final result with its own trailing clauses");
+        check(Bind("SELECT 1 UNION ALL (SELECT 2 LIMIT 1) ORDER BY 1 LIMIT 2", ["setMapping"]) is
+            { IsIncomplete: false, Edges.Count: 1 }, "a grouped final arm and the outer set may both have trailing clauses");
+        foreach (var suffix in new[] { "", " UNION ALL SELECT 3 AS c" })
+        {
+            var arm = Bind("SELECT 1 AS a UNION ALL (SELECT 2 AS b ORDER BY 1 LIMIT 1)" + suffix, ["ordinal"]);
+            check(!arm.IsIncomplete && arm.Items.Where(i => i.Kind == "ordinal").ToArray() is
+                [{ Output: 4, Scope: 3, Clause: "orderBy" }] && arm.Items[3].SetOperator == "union",
+                "a parenthesized right arm owns its local sort ordinal and retains its set operator");
+        }
         const string insert = "INSERT Sales.Target (a, b) SELECT 1, 2 UNION ALL SELECT 3, 4";
         foreach (var family in new[] { "trace", "setMapping", "insertTarget" })
         {
@@ -260,6 +282,24 @@ internal static class GoogleSqlQueryHintChecks
         var ordered = Bind("SELECT 1 AS n UNION ALL SELECT 1.5 AS f ORDER BY 1", ["ordinal", "outputType", "setMapping"]);
         check(ordered.Items is [_, _, { Type.Value.Base: "INT64" }, _, { Type.Value.Base: "FLOAT64" }] &&
             ordered.Edges is [{ Kind: "branch" }], "GoogleSQL keeps types local and never binds a set-wide ORDER BY to a branch");
+        const string local = "SELECT 1 UNION ALL SELECT 2; INSERT T(a) SELECT 3; INSERT T(a) VALUES (4),(5);";
+        var typesOnly = Bind(local, ["outputType"]);
+        var nullsOnly = Bind(local, ["nullability"]);
+        check(!typesOnly.IsIncomplete && typesOnly.Edges.Count == 0 && typesOnly.Items.Count(i => i.Kind == "output") == 5 &&
+            typesOnly.Items.Where(i => i.Kind == "output").All(i => i is { Type.Value.Base: "INT64", Nullable: null }) &&
+            !nullsOnly.IsIncomplete && nullsOnly.Edges.Count == 0 && nullsOnly.Items.Count(i => i.Kind == "output") == 5 &&
+            nullsOnly.Items.Where(i => i.Kind == "output").All(i => i is { Nullable.Value: false, Type: null }),
+            "GoogleSQL set and INSERT projections remain available with mappings and traces disabled");
+        var ordinal = Bind("INSERT T(a) SELECT 7 AS n ORDER BY 1", ["ordinal"]);
+        check(ordinal.Edges.Count == 0 && ordinal.Items.Last() is { Kind: "ordinal", Clause: "orderBy" },
+            "GoogleSQL ordinal labels need no INSERT mapping");
+        var mismatch = Bind("INSERT T(a) SELECT 1, 2 UNION ALL SELECT 3", ["outputType"]);
+        check(mismatch.IsIncomplete && mismatch.Edges.Count == 0 && mismatch.Items.Count(i => i.Kind == "output") == 3 &&
+            mismatch.Items.Where(i => i.Kind == "output").All(i => i.Type?.Value?.Base == "INT64"),
+            "a GoogleSQL width mismatch cannot erase local projection facts");
+        check(Bind("INSERT T (a,A) VALUES (1,2); SELECT 3", ["outputType"]) is
+            { IsIncomplete: true, Items: [_, { Type.Value.Base: "INT64" }], Edges.Count: 0 },
+            "an ambiguous target list does not discard the following independent statement");
 
         const string values = "INSERT INTO Sales.Orders (`first name`, total) VALUES ('🧭', CAST(NULL AS INT64)),\r\n('x', 8 + 9);";
         var rows = Bind(values, ["insertTarget", "trace", "outputType", "nullability"]);
@@ -304,13 +344,29 @@ internal static class GoogleSqlQueryHintChecks
         check(star.Reasons.Contains("unknownWidth") && star.Edges.Count == 0 &&
             star.Items.Any(i => i.Kind == "star") && star.Items.Any(i => i is { Kind: "output", Ordinal: null, Type.Value.Base: "INT64" }),
             "GoogleSQL suppresses the entire route across an unknown wildcard without losing independent local types");
+        check(Bind("INSERT T(a) SELECT COUNT(*) * 2 FROM S UNION ALL SELECT 3 * 4", ["insertTarget"]) is
+            { IsIncomplete: false, Edges: [{ Kind: "assigns" }, { Kind: "branch" }] } &&
+            Bind("INSERT T(a) VALUES (3 * 4)", ["insertTarget"]) is { IsIncomplete: false, Edges: [{ Kind: "assigns" }] },
+            "GoogleSQL counts and multiplication each occupy a single slot");
+        check(Bind("INSERT T(a) VALUES (1 + *); INSERT T(a) VALUES (2)", ["insertTarget"]) is
+            { IsIncomplete: true, Edges: [{ Kind: "assigns" }], Items: [_, _, _, { Kind: "output", Form: "literal" }] } &&
+            Bind("SELECT 1 UNION ALL SELECT 2 LIMIT 1 LIMIT 2", ["setMapping"]) is { IsIncomplete: true, Edges.Count: 0 },
+            "GoogleSQL validates mappings without trace and skips only the malformed statement");
 
         foreach (var malformed in new[]
         {
             "INSERT T (a,b) VALUES (1,2),(3)", "INSERT T (a,b) SELECT 1", "INSERT T (a,b) SELECT 1,2 UNION ALL SELECT 3",
             "INSERT T (a,) VALUES (1)", "INSERT T (a) VALUES (1,)", "INSERT T (a) VALUES (1),", "INSERT T (a,A) SELECT 1,2",
             "INSERT T (a) VALUES (*)", "INSERT T (a) VALUES (s.*)", "INSERT T (a) SELECT (*)", "INSERT T (`d.a`) VALUES (1)",
+            "INSERT T(a) VALUES (1 + *)", "INSERT T(a) SELECT -s.* FROM S AS s",
+            "INSERT T(a) VALUES (1), (CAST((*) AS INT64))", "INSERT T(a) SELECT 1 UNION ALL SELECT ABS(*)",
+            "SELECT 1 UNION ALL SELECT 2 + s.* FROM S AS s",
             "SELECT 1 ORDER BY 1 UNION ALL SELECT 2", "SELECT 1 LIMIT 1 UNION ALL SELECT 2",
+            "SELECT 1 UNION ALL SELECT 2 LIMIT 1 LIMIT 2", "SELECT 1 UNION ALL SELECT 2 LIMIT 1 ORDER BY 1",
+            "SELECT 1 UNION ALL SELECT 2 ORDER BY 1 ORDER BY 1", "SELECT 1 UNION ALL (SELECT 2) LIMIT 1 LIMIT 2",
+            "SELECT 1 UNION ALL SELECT 2 LIMIT 1 UNION ALL SELECT 3",
+            "INSERT T(a) SELECT 1 UNION ALL SELECT 2 ORDER BY 1 UNION ALL SELECT 3",
+            "SELECT 1 UNION ALL (SELECT 2) LIMIT 1 UNION ALL SELECT 3",
             "INSERT T VALUES (1)", "INSERT `bad\u202ename` (a) VALUES (1)", "INSERT T (`bad\u202ename`) VALUES (1)",
             "SELECT 1 AS x UNION ALL BY NAME SELECT 2 AS y", "SELECT 1 AS x UNION DISTINCT CORRESPONDING SELECT 2 AS y",
             "SELECT 1 EXCEPT ALL SELECT 2", "SELECT 1 UNION SELECT 2", "SELECT 1 UNION ALL SELECT 2 INTERSECT DISTINCT SELECT 3"
@@ -323,7 +379,7 @@ internal static class GoogleSqlQueryHintChecks
             defaults.Edges is [{ Kind: "assigns" }], "a DEFAULT placeholder cannot inherit an unrelated local's name or type");
         const string focus = "SELECT 1 UNION ALL SELECT 2; INSERT T (a) VALUES (3), (4);";
         check(Bind(focus, ["insertTarget"]) is { IsIncomplete: false, Edges: [{ Kind: "assigns" }, { Kind: "assigns" }] } &&
-            Bind("INSERT T(a) VALUES (3); SELECT 4;", ["outputType"]) is { IsIncomplete: false, Items: [_, { Type.Value.Base: "INT64" }] },
+            Bind("INSERT T VALUES (1); INSERT T(a) SELECT 2", ["setMapping"]) is { IsIncomplete: false, Items.Count: 0 },
             "GoogleSQL skips unrelated statements when only one family is requested");
         check(Bind("SELECT s.id FROM Sales.S AS s GROUP BY 1", ["trace"]) is
             { IsIncomplete: false, Edges: [{ Kind: "contributes", From: 2, To: 1 }] },
@@ -388,6 +444,49 @@ internal static class GoogleSqlQueryHintChecks
         })
             check(Bind(sql, ["setMapping"]) is { IsIncomplete: true, Edges.Count: 0 },
                 "GoogleSQL rejects incomplete, duplicated or mixed correspondence for " + sql);
+    }
+
+    private static void ScopedMappings(Action<bool, string> check)
+    {
+        const string insert = "INSERT T(v) WITH c AS (SELECT 7 AS n) SELECT n FROM c " +
+            "UNION ALL STRICT CORRESPONDING (SELECT 2 AS n ORDER BY 1 LIMIT 1)";
+        var types = Bind(insert, ["outputType"]);
+        var ordinals = Bind(insert, ["ordinal"]);
+        var nulls = Bind(insert, ["nullability"]);
+        check(!types.IsIncomplete && !ordinals.IsIncomplete &&
+            types.Items.Where(i => i.Kind == "output").Select(i => i.Type?.Value?.Base).SequenceEqual(["INT64", "INT64", "INT64"]) &&
+            ordinals.Items.Single(i => i.Kind == "ordinal") is { Clause: "orderBy", Scope: { } scope, Output: { } id } &&
+            ordinals.Items[scope].SetOperator == "union" && ordinals.Items[id].Scope == scope &&
+            nulls.Items.Where(i => i.Kind == "output").Select(i => i.Nullable?.Value).SequenceEqual([false, null, false]) &&
+            new[] { types, ordinals, nulls }.All(r => r.Edges.Count == 0 && r.Items.All(i => i.Origin is null)),
+            "a CTE feeding an INSERT and a grouped named arm keep local facts with all mappings disabled");
+        var mapping = Bind(insert, ["insertTarget"]);
+        check(!mapping.IsIncomplete && mapping.Edges is [{ Kind: "assigns", From: var first }, { Kind: "branchByName", To: var to }] &&
+            first == to && mapping.Items[first].Name?.Value == "n" &&
+            Bind("SELECT 1 AS n UNION ALL SELECT 2 AS n", ["insertTarget", "outputType"]) is
+                { IsIncomplete: false, Edges.Count: 0, Items.Count: 5 },
+            "INSERT routes use their own first branch, never a CTE output or an unrelated set");
+        foreach (var malformed in new[]
+        {
+            "WITH c AS (SELECT ABS(*) AS x) SELECT c.x FROM c",
+            "INSERT T(v) SELECT d.x FROM (SELECT 1 + * AS x) d",
+            "INSERT T(v) SELECT 1 AS x UNION ALL BY NAME SELECT 2 AS x LIMIT 1 LIMIT 2"
+        })
+        {
+            var result = Bind(malformed + "; SELECT 42", ["insertTarget", "trace", "outputType"]);
+            check(result.IsIncomplete && result.Edges.Count == 0 && result.Items.Where(i => i.Kind == "output").ToArray() is
+                [{ Type.Value.Base: "INT64", SourceFree: true }],
+                "invalid scoped operands and duplicate set tails cannot leave links or suppress later statements: " + malformed);
+        }
+        var writes = Bind("CREATE TEMP TABLE t AS SELECT 1 AS v; INSERT t(v) SELECT 2; INSERT t(v) VALUES (3); SELECT v FROM t", ["lineage"]);
+        check(!writes.IsIncomplete && writes.Items.Where(i => i.DefinitionId is not null).Select(i => i.Usage)
+                .SequenceEqual(["write", "write", "read"]) && writes.Items.Count(i => i.SourceFree == true) == 3 &&
+            writes.Edges is [{ Kind: "contributes", From: var source }] && writes.Items[source].Usage == "read",
+            "lineage alone tracks SELECT and VALUES writes and retires the creating projection after a write");
+        var mixed = Bind("SELECT d.* REPLACE (1 + * AS x), d.x FROM (SELECT 1 AS x) d", ["starAction", "lineage", "outputType"]);
+        check(mixed.Items.Single(i => i.Kind == "star") is { Source: null, Sources: null } &&
+            mixed.Items.Last(i => i.Kind == "output") is { Origin: ["d", "x"], Type.Value.Base: "INT64", Ordinal: null },
+            "a malformed REPLACE cannot grant an edit or erase independent explicit fields following a star");
     }
 
     private static void Scopes(Action<bool, string> check)

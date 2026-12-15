@@ -7,6 +7,11 @@ internal sealed partial class TsqlQueryHints
     private void Insert(InsertStatement statement)
     {
         var insert = statement.InsertSpecification;
+        if (!inserts && !trace && !lineage)
+        {
+            if (insert.InsertSource is ValuesInsertSource && !types && !nullability) return;
+            if (insert.InsertSource is SelectInsertSource source && !Projections && (!sets || source.Select is QuerySpecification)) return;
+        }
         if (insert.Columns.Count == 0 && (lineage || trace))
         {
             // A known local write is useful even without a proven destination list. Never pair by table order.
@@ -25,12 +30,12 @@ internal sealed partial class TsqlQueryHints
         }
         if (insert.InsertSource is SelectInsertSource select)
         {
-            if (inserts || sets || trace || lineage) MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
+            MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
             return;
         }
-        if (!inserts && !trace && !lineage) return;
         if (statement.WithCtesAndXmlNamespaces is not null) { facts.Incomplete("unsupported"); return; }
-        if (insert.InsertSource is not ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 } values)
+        if (insert.InsertSource is not ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 } values ||
+            values.RowValues.Any(row => row.ColumnValues.Count == 0))
         {
             facts.Incomplete("unsupported");
             return;
@@ -112,7 +117,7 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert is not null && !inserts && !trace && !lineage && branches.Count == 1) return;
+        if (!Projections && !trace && !lineage && (insert is null || !inserts) && branches.Count == 1) return;
         var root = slots.Count;
         if (insert is null) slots.Add((new(root, "scope", span, ReturnsRows: true), null));
         else if (!Targets(insert, span)) return;
@@ -136,7 +141,7 @@ internal sealed partial class TsqlQueryHints
             if (first < 0) matches = false;
             starts.Add(first);
         }
-        if (!matches) return;
+        if (!matches || !(sets || trace || lineage || insert is not null && inserts)) return;
         if (insert is not null && (inserts || trace)) Pair("assigns", starts[0], root + 1, width);
         foreach (var other in starts.Skip(1)) Pair("branch", other, starts[0], width);
     }
