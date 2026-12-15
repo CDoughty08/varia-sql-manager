@@ -28,6 +28,8 @@ export interface StateChipPopoverProps {
   readonly dismissOnModal?: boolean
   /** Pass `null` to render inline (tests); omit to portal into `triggerRef.current?.ownerDocument.body ?? document.body`. */
   readonly portalTarget?: HTMLElement | null
+  /** Toolbar actions use the same metrics as their neighbouring buttons, independent of chip typography. */
+  readonly triggerButton?: { readonly size?: 'dense'; readonly variant?: 'secondary' }
   readonly triggerClassName?: string
   readonly triggerTitle?: string
   readonly triggerAriaLabel?: string
@@ -64,6 +66,7 @@ export default function StateChipPopover({
   dismissOnOutsideClick = true,
   dismissOnModal = true,
   portalTarget,
+  triggerButton,
   triggerClassName,
   triggerTitle,
   triggerAriaLabel,
@@ -298,7 +301,9 @@ export default function StateChipPopover({
     <button
       ref={setTriggerNode}
       type="button"
-      className={triggerClassName ? `state-chip-trigger ${triggerClassName}` : 'state-chip-trigger'}
+      className={[triggerButton ? 'ui-button state-button-trigger' : 'state-chip-trigger', triggerClassName].filter(Boolean).join(' ')}
+      data-control-size={triggerButton?.size}
+      data-control-variant={triggerButton?.variant}
       data-tone={tone}
       title={triggerTitle}
       aria-label={triggerAriaLabel}

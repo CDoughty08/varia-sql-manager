@@ -4,8 +4,8 @@ import { useWorkbench } from '../core/WorkbenchContext'
 import { focusWindowOf, isElement, returnFocusTo } from '../core/focus'
 import { afterModalUninerts } from '../core/modal-guard'
 import { windows } from '../core/windows'
-import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
+import { DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 import { maxLineDigits, parseLineNumber, type GoToLineRequest } from './go-to-line'
 
@@ -63,17 +63,17 @@ export default function GoToLineDialog({ request }: { readonly request: GoToLine
   }
   const dialog = <div className="modal-backdrop"><form className="connection-modal go-to-line-dialog" role="dialog" aria-modal="true" aria-labelledby="go-to-line-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); ok() }} onKeyDown={keyDown}>
-    <div className="connection-heading"><h2 id="go-to-line-title">Go To Line</h2><button type="button" className="icon-button" aria-label="Close Go To Line" onClick={close}><Icon name="close" /></button></div>
+    <DialogHeading id="go-to-line-title" title="Go To Line" closeLabel="Close Go To Line" onClose={close} />
     <div className="connection-scroll">
       <label htmlFor="go-to-line-input">{`Line number (1 - ${request.lineCount}):`}</label>
-      <input id="go-to-line-input" type="text" inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={maxLineDigits} value={text} autoFocus
+      <input className="ui-field" id="go-to-line-input" type="text" inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={maxLineDigits} value={text} autoFocus
         onFocus={event => event.currentTarget.select()} aria-invalid={line === undefined || undefined} aria-describedby={line === undefined ? 'go-to-line-hint' : undefined}
         onChange={event => setText(event.target.value)} />
       {line === undefined && <p className="field-note" id="go-to-line-hint">{`Enter a number from 1 to ${request.lineCount}.`}</p>}
     </div>
     <DialogFooter trailing={<>
-      <button className="primary" type="submit" disabled={line === undefined}>OK</button>
-      <button type="button" onClick={close}>Cancel</button>
+      <button className="ui-button primary" type="submit" disabled={line === undefined}>OK</button>
+      <button className="ui-button" data-control-variant="secondary" type="button" onClick={close}>Cancel</button>
     </>} />
   </form></div>
   if (targetDoc !== document && (!targetDoc.body || targetDoc.defaultView?.closed)) return null

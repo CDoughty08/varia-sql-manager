@@ -76,6 +76,16 @@ describe('state-popover-coordinator', () => {
 })
 
 describe('StateChipPopover', () => {
+  it('lets a toolbar trigger use ordinary button metrics without inheriting chip styles', () => {
+    const { host } = mountIn(document, createElement(StateChipPopover, {
+      open: false, onOpenChange: vi.fn(), tone: 'info', triggerButton: { variant: 'secondary', size: 'dense' },
+      triggerClassName: 'toolbar-action', triggerContent: 'Rename', children: null
+    }))
+    const trigger = host.querySelector('button')!
+    expect(trigger.matches('.ui-button.toolbar-action[data-control-size="dense"][data-control-variant="secondary"]')).toBe(true)
+    expect(trigger.classList.contains('state-chip-trigger')).toBe(false)
+  })
+
   it('portals directly into a secondary ownerDocument without flashing into main document.body and positions/handles clicks in that document', () => {
     const popoutDoc = document.implementation.createHTMLDocument('popout')
     let openState = true

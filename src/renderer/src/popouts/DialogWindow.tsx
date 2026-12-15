@@ -85,8 +85,8 @@ export function dialogWindowBounds(
   if (limits.resizable && stored) {
     try {
       const value = JSON.parse(stored) as { x?: unknown; y?: unknown; width?: unknown; height?: unknown }
-      const maxWidth = Math.max(limits.minWidth, screen.width - 32), maxHeight = Math.max(limits.minHeight, screen.height - 32)
-      if (safeDim(value.width) && safeDim(value.height) && value.width <= maxWidth && value.height <= maxHeight && safeCoord(value.x) && safeCoord(value.y)) {
+      // A resized dialog may no longer fit at its saved position, including when a minimum grew.
+      if (value.width === size.width && value.height === size.height && safeCoord(value.x) && safeCoord(value.y)) {
         return { x: value.x, y: value.y, ...size, positioned: true }
       }
     } catch { /* Ignored below. */ }

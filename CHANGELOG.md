@@ -77,6 +77,7 @@
 
 #### Workbench
 
+- **Dialog and toolbar spacing.** Workspace layouts and Go To Line use the same header and footer spacing as Options. Options keeps at least 800 × 560 pixels for its navigation and settings. Query History marks Clear All as destructive and keeps Clear History aligned with Pause Recording.
 - **Startup and completion.** Menus initialize faster. SQL Server suggestions after a schema name use less memory on large databases.
 - Checkboxes and radio buttons now line up with their labels in Execute Package, SSIS parameter bindings and Start Job at Step. The Watching menu separates each run’s status from its actions.
 

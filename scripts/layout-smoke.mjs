@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
   backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPane, outputSash, outputViews, outputPosition, editorSurface, closeDocumentButton, helpPage, toasts, pane as paneOf, paneMenuButton, paneTab,
-  part, primaryAction, expectEditorShown, editorTextbox, editorScrollableAncestors } from './fixtures/ui.mjs'
+  part, primaryAction, expectDialogSpacing, expectEditorShown, editorTextbox, editorScrollableAncestors } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'layout-profile-'))
@@ -210,7 +210,9 @@ try {
   await expect.poll(async () => (await pane('explorer').boundingBox()).width).toBeGreaterThan(originalWidth + 60)
   const resizedWidth = (await pane('explorer').boundingBox()).width
 
-  await manage(); await page.getByLabel('Layout name', { exact: true }).fill('Analysis')
+  await manage()
+  await expectDialogSpacing(page.getByRole('dialog', { name: 'Workspace layouts' }))
+  await page.getByLabel('Layout name', { exact: true }).fill('Analysis')
   const sashBox = await vertical.boundingBox()
   expect(await page.evaluate(({ x, y, backdrop }) => !!document.elementFromPoint(x, y)?.closest(backdrop), { x: sashBox.x + sashBox.width / 2, y: sashBox.y + sashBox.height / 2, backdrop: part.modalBackdrop })).toBe(true)
   await page.getByRole('button', { name: 'Save layout', exact: true }).click()

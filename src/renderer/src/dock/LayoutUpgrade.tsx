@@ -8,6 +8,8 @@ import { mainDocument, observeIntersection, observeModalMutations, requestFrame 
 import { useWorkbench } from '../core/WorkbenchContext'
 import type { Workbench } from '../core/workbench'
 import { documentPage, type PageVisibility } from '../live/LiveService'
+import DialogFooter from '../kit/DialogFooter'
+import { DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
 const summary = ({ reset, dropped, outputMoved }: SqlLayoutUpgradeReport) => [
@@ -73,24 +75,26 @@ export function LayoutUpgradeDetails({ report, previousFocus, close }: { report:
   const { commands } = useWorkbench()
   useEffect(() => () => returnFocusTo(previousFocus), [previousFocus])
   return createPortal(<div className="modal-backdrop">
-    <section className="layout-dialog" role="dialog" aria-modal="true" aria-labelledby="layout-upgrade-title" onKeyDown={event => {
+    <section className="connection-modal layout-dialog" role="dialog" aria-modal="true" aria-labelledby="layout-upgrade-title" onKeyDown={event => {
       trapFocus(event)
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
     }}>
-      <div className="dialog-heading"><h2 id="layout-upgrade-title">Workspace layout upgrade</h2></div>
-      <p>{summary(report)}</p>
-      {report.dropped.length > 0 && <>
-        <h3>Skipped layouts</h3>
-        <ul style={{ overflowWrap: 'anywhere' }}>{report.dropped.map((name, index) => <li key={index}><bdi>{name}</bdi></li>)}</ul>
-      </>}
-      <p>To keep results on a second monitor, move the query tab into a new window. Choose Window › {commandDescriptor('view.toggleOutputPosition').title} to put output beside the editor when space allows.</p>
-      <div className="dialog-actions">
-        <button onClick={() => {
+      <DialogHeading id="layout-upgrade-title" title="Workspace layout upgrade" closeLabel="Close layout upgrade" onClose={close} />
+      <div className="connection-scroll">
+        <p>{summary(report)}</p>
+        {report.dropped.length > 0 && <>
+          <h3>Skipped layouts</h3>
+          <ul style={{ overflowWrap: 'anywhere' }}>{report.dropped.map((name, index) => <li key={index}><bdi>{name}</bdi></li>)}</ul>
+        </>}
+        <p>To keep results on a second monitor, move the query tab into a new window. Choose Window › {commandDescriptor('view.toggleOutputPosition').title} to put output beside the editor when space allows.</p>
+      </div>
+      <DialogFooter wrap trailing={<>
+        <button className="ui-button" data-control-variant="secondary" onClick={() => {
           close()
           requestFrame(() => { void commands.execute('help.openGuide', { guideId: 'results' }, 'toolbar') })
         }}>Results guide</button>
-        <button autoFocus onClick={close}>Close</button>
-      </div>
+        <button className="ui-button" data-control-variant="secondary" autoFocus onClick={close}>Close</button>
+      </>} />
     </section>
   </div>, document.body)
 }

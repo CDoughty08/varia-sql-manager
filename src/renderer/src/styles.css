@@ -124,7 +124,7 @@ select, input { background: var(--varia-input-background); border: 1px solid var
 select:hover:not(:disabled, :focus-visible), input:hover:not(:disabled, :focus-visible) { border-color: var(--varia-descriptionForeground); }
 input::placeholder, textarea::placeholder { color: var(--varia-input-placeholderForeground); }
 /* Shared control styles. The containing layout owns the width and chooses the density. */
-.ui-field, .ui-button { --ui-control-height: var(--varia-control); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); border-radius: var(--varia-radius-sm); }
+.ui-field, .ui-button, .dialog-footer > :where(button) { --ui-control-height: var(--varia-control); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); border-radius: var(--varia-radius-sm); }
 :is(.ui-field, .ui-button)[data-control-size="dense"] { --ui-control-height: calc(var(--varia-control) - var(--varia-space-1)); }
 .ui-field { --ui-field-border: var(--varia-input-border); height: var(--ui-control-height); min-width: 0; padding: 0 var(--varia-space-1); background: var(--varia-input-background); color: var(--varia-input-foreground); border: 1px solid var(--ui-field-border); }
 .ui-field:hover:not(:disabled, [aria-invalid="true"], :focus-visible) { --ui-field-border: var(--varia-descriptionForeground); }
@@ -133,10 +133,11 @@ textarea.ui-field { height: auto; min-height: var(--varia-control); padding-bloc
 /* The native arrow follows the inner border. Reserve the focus stroke without adding an outer gap. */
 select.ui-field { padding: 0; border-inline: var(--varia-space-0) solid transparent; }
 select.ui-field:not(:focus-visible) { outline: 1px solid var(--ui-field-border); outline-offset: -1px; }
-.ui-button { display: inline-flex; align-items: center; justify-content: center; gap: var(--varia-space-1); min-height: var(--ui-control-height); padding: var(--varia-space-0) var(--varia-space-2); }
+.ui-button, .dialog-footer > :where(button) { display: inline-flex; align-items: center; justify-content: center; gap: var(--varia-space-1); min-height: var(--ui-control-height); padding: var(--varia-space-0) var(--varia-space-2); }
 .ui-button.icon-button { width: var(--ui-control-height); height: var(--ui-control-height); padding: 0; flex-shrink: 0; }
 .ui-button[data-control-variant="secondary"] { border-color: var(--varia-button-border); }
 .ui-button[data-control-variant="secondary"]:hover:not(:disabled) { border-color: var(--varia-descriptionForeground); }
+.ui-button.danger, .ui-button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); border-color: currentColor; font-weight: 600; }
 button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .ui-field:focus-visible, .ui-button:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 .ui-field:disabled, .ui-button:disabled { opacity: .5; cursor: default; }
@@ -545,9 +546,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .release-note-area > .release-note + .release-note { margin-top: var(--varia-space-5); }
 .release-note-area-title { margin: 0 0 var(--varia-space-3); padding-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-dialog-separatorBackground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .release-note p { margin: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
-.go-to-line-dialog { width: min(360px, calc(100vw - 40px)); }
+.connection-modal.go-to-line-dialog { width: min(360px, calc(100vw - 40px)); }
 .go-to-line-dialog label { display: block; font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); margin-bottom: 6px; }
-.go-to-line-dialog input { width: 100%; height: 28px; }
+.go-to-line-dialog input { width: 100%; }
 .go-to-line-dialog .field-note { margin-top: 8px; }
 .filter-grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .filter-grid th { text-align: left; font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); padding: 7px 8px 3px 0; vertical-align: top; line-height: 20px; }
@@ -810,7 +811,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-description-notes { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .options-description p { margin: 2px 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .options-dialog .options-error { margin: 0 20px 8px; flex-shrink: 0; }
-.options-dialog .connection-footer > .ui-button { min-inline-size: 78px; }
 .options-staged { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .options-staged.is-saved { color: var(--varia-statusPill-successForeground); font-weight: 600; }
 @media (forced-colors: active) {
@@ -2687,14 +2687,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .update-status > button { color: inherit; border-color: transparent; padding: 0 4px; font-size: var(--varia-size-xs); line-height: 14px; cursor: pointer; }
 .update-status .codicon { font-size: var(--varia-glyph-sm); }
 
-.layout-dialog { width: 560px; max-width: 90vw; max-height: 90vh; overflow: auto; padding: 24px; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-dialog) var(--varia-widget-shadow); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
-.layout-dialog .dialog-heading { display: flex; align-items: start; justify-content: space-between; }
-.layout-dialog .dialog-heading h2 { margin-bottom: 10px; }
-.layout-dialog > label { display: block; font-size: var(--varia-size-sm); color: var(--varia-dialog-labelForeground); margin: 18px 0 7px; }
-.layout-row { display: flex; gap: 8px; }
-.layout-row input, .layout-row select { flex: 1; min-width: 0; }
-.layout-dialog button:not(.primary) { border-color: var(--varia-button-border); }
-.layout-file-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 22px; }
+.connection-modal.layout-dialog { width: min(560px, calc(100vw - 40px)); }
+.layout-dialog label { display: block; color: var(--varia-dialog-labelForeground); margin: var(--varia-space-4) 0 var(--varia-space-2); }
+.layout-row, .layout-file-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); }
+.layout-row .ui-field { flex: 1 1 160px; }
+.layout-file-actions { margin-top: var(--varia-space-4); }
 .layout-notice { color: var(--varia-successForeground); font-size: var(--varia-size-sm); }
 
 /* The bar shares the chrome fill with Object Explorer, so its own top line keeps it apart; a connection color replaces it. */
@@ -2795,7 +2792,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Tier 2 zero-shift state chip triggers & anchored floating popovers (StateChipPopover.tsx). */
 .state-chip-trigger { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-1); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .state-chip-trigger:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
-.state-chip-trigger[aria-expanded="true"] { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); transition: none; }
+.state-chip-trigger[aria-expanded="true"], .state-button-trigger[aria-expanded="true"] { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); transition: none; }
 .state-chip-trigger:focus-visible { outline-offset: -2px; }
 .state-chip-trigger .codicon { font-size: var(--varia-glyph-sm); }
 .backend-status-notice-icon { color: var(--varia-warningForeground); }
@@ -2836,15 +2833,17 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 }
 .modal-backdrop { position: fixed; inset: 0; display: grid; place-items: center; background: var(--varia-dialog-backdropBackground); z-index: 20000; }
 .connection-modal { display: flex; flex-direction: column; width: min(600px, calc(100vw - 40px)); max-height: calc(100vh - 40px); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-dialog) var(--varia-widget-shadow); font-size: var(--varia-size-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
-.connection-heading { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 10px; flex-shrink: 0; }
-.connection-heading h2 { font-size: var(--varia-size-lg); font-weight: 600; margin: 0; }
+.connection-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); min-height: var(--varia-header); padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-dialog-separatorBackground); flex-shrink: 0; }
+.connection-heading h2 { font-size: var(--varia-size-md); font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+.connection-heading > .icon-button { flex: none; }
+.connection-heading + .connection-scroll { padding-top: var(--varia-space-3); }
 .connection-scroll { padding: 4px 20px 12px; overflow-y: auto; min-height: 0; }
 .connection-footer { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2); border-top: 1px solid var(--varia-dialog-separatorBackground); flex-shrink: 0; }
 .connection-footer > span, .dialog-footer-spacer, .dialog-footer-message { flex: 1; min-width: 0; }
 .dialog-footer.is-wrap { flex-wrap: wrap; justify-content: flex-end; }
 .dialog-footer.is-confirming { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
-.dialog-footer.is-confirming > .ui-button { min-inline-size: 78px; }
-.connection-footer > button:where(:not(.ui-button)) { min-width: 78px; border-color: var(--varia-button-border); }
+.dialog-footer > :where(button:not(.icon-button)) { min-inline-size: 78px; }
+.connection-footer > button:where(:not(.ui-button)) { border-color: var(--varia-button-border); }
 .connection-tabs { display: flex; gap: 12px; margin: 2px 0 10px; }
 .connection-tabs > button { display: inline-flex; align-items: center; min-height: 0; border-radius: 0; border: 0; border-bottom: 2px solid transparent; padding: 6px 0; background: transparent; color: var(--varia-dialog-descriptionForeground); }
 .connection-tabs > button:hover:not(:disabled) { background: transparent; color: var(--varia-foreground); }
@@ -2914,7 +2913,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-unit { flex: 0 0 84px; width: 84px; }
 .bq-unit-label { flex: 0 0 84px; width: 84px; color: var(--varia-descriptionForeground); }
 .bq-source-path { font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); overflow-wrap: anywhere; }
-.dialog-heading h2 { font-weight: 600; font-size: var(--varia-size-lg); margin: 0 0 22px; }
 .checkbox-label { display: inline-flex; align-items: center; gap: var(--varia-space-2); }
 .checkbox-label input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--varia-button-background); }
 /* Center capitals and digits against the control. Restore the line height with equal space above and below. */
@@ -3036,8 +3034,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .connect-form-scroll { flex: none; min-height: auto; overflow-y: visible; }
   .connect-actions { grid-column: 1; }
 }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
-.dialog-actions button { padding: 8px 17px; }
 .keybinding { display: inline-flex; gap: 3px; flex-shrink: 0; }
 
 /* Above the docking guides (15000), below modal dialogs (20000). */
@@ -14136,7 +14132,6 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .qh-header-left { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); min-width: 0; overflow: hidden; white-space: nowrap; }
 .qh-title { margin: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); flex-shrink: 0; }
 .qh-header-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
-.qh-clear-trigger { height: auto; }
 .qh-clear-popover { width: 300px; padding: var(--varia-space-3); }
 .qh-clear-copy { margin: 0 0 var(--varia-space-2); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); color: var(--varia-editorWidget-foreground); }
 .qh-clear-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--varia-space-1); }
