@@ -172,6 +172,11 @@ internal static class GoogleSqlQueryHintChecks
         check(Bind("SELECT 1 AS n GROUP BY 1", ["ordinal", "outputType", "nullability"]) is
             { IsIncomplete: true, Items: [_, { Form: "literal", Type: null, Nullable: null }, { Clause: "groupBy", Output: 1 }] },
             "grouped slots support ordinal references without assuming grouped result facets");
+        const string afterGroup = "SELECT 1 AS n GROUP BY 1; SELECT 2 AS m;";
+        check(Bind(afterGroup) is { IsIncomplete: true, Items: [_, { Name.Value: "m", Type.Value.Base: "INT64", Nullable.Value: false }] } &&
+            Bind(afterGroup, ["ordinal", "outputType", "nullability"]).Items is
+                [_, { Type: null, Nullable: null }, { Clause: "groupBy" }, _, { Name.Value: "m", Type.Value.Base: "INT64", Nullable.Value: false }],
+            "toggling ordinal references cannot change type or nullability evidence for the next statement");
         check(Bind("SELECT 10 AS n ORDER BY 1").Items is [_, { Form: "literal", Type.Value.Base: "INT64" }] &&
             Bind("SELECT s.Id FROM Sales.Orders s ORDER BY 1", ["ordinal"]).Items is
                 [_, { Form: "column", AliasEnd: null, Type: null }, { Clause: "orderBy", Output: 1 }],

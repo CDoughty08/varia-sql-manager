@@ -379,12 +379,24 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const previewSeq = useRef(0), previewing = useRef(false)
   const request = useServiceSnapshot(settings.dialog)
   const [formElement, setForm] = useState<HTMLFormElement | null>(null)
+  const savingFocus = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (saving || !formElement) return
+    const target = savingFocus.current
+    savingFocus.current = null
+    if (target?.isConnected && formElement.ownerDocument.activeElement === formElement) target.focus({ preventScroll: true })
+  }, [saving, formElement])
 
   const applicable = useMemo(() => applicableOptions(hints), [hints])
   const searchResult = useMemo(() => searchAllOptions(query, platform, applicable), [query, platform, applicable])
   // Modified means edited here and not saved yet: values saved earlier, in Options or elsewhere, are not called out.
-  const unsavedList = useMemo(() => unsavedSettings(draft, stored, platform, applicable), [draft, stored, platform, applicable])
+  const unsavedList = useMemo(() => unsavedSettings(draft, stored, platform), [draft, stored, platform])
+  const hiddenEdits = useMemo(() => unsavedList.filter(def => !applicable.includes(def)), [unsavedList, applicable])
   const unsavedSet = useMemo(() => new Set(unsavedList.map(def => def.key as SettingKey)), [unsavedList])
+  // A reverted field can be edited again while another conflict is still awaiting a decision.
+  useEffect(() => {
+    if (conflicts.some(key => !unsavedSet.has(key))) setConflicts(conflicts.filter(key => unsavedSet.has(key)))
+  }, [conflicts, unsavedSet])
   const unsavedTheme = !!themeState && themePreferenceChanged(themeDraft, storedTheme)
   const totalUnsaved = unsavedList.length + (unsavedTheme ? 1 : 0) + stagedShortcuts
 
@@ -454,6 +466,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       readonly pageId: string
       readonly path: string
       readonly settings: readonly SettingRow[]
+      readonly hidden?: readonly SettingDef[]
       readonly showTheme: boolean
       readonly showShortcuts: boolean
     }[] = []
@@ -472,11 +485,12 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       const list = visibleSettings(platform, applicable).filter(def => def.page === node.id && inModifiedView(def))
       const showTheme = node.provider === 'theme' && unsavedTheme
       const showShortcuts = node.layout === 'shortcuts' && stagedShortcuts > 0
-      if (!list.length && !showTheme && !showShortcuts) continue
-      items.push({ pageId: node.id, path: pagePath(node.id).map(item => item.title).join(' › '), settings: list.map(def => settingRow(def, draft)), showTheme, showShortcuts })
+      const hidden = hiddenEdits.filter(def => def.page === node.id)
+      if (!list.length && !hidden.length && !showTheme && !showShortcuts) continue
+      items.push({ pageId: node.id, hidden, path: pagePath(node.id).map(item => item.title).join(' › '), settings: list.map(def => settingRow(def, draft)), showTheme, showShortcuts })
     }
     return items
-  }, [showingUnified, searchResult, modifiedOnly, unsavedSet, unsavedTheme, stagedShortcuts, draft, focused, platform, applicable])
+  }, [showingUnified, searchResult, modifiedOnly, unsavedSet, unsavedTheme, stagedShortcuts, draft, focused, platform, applicable, hiddenEdits])
 
   const pendingSettings = useMemo(() => pendingSettingsCount(stored, draft), [stored, draft])
   const themePatch = themeState ? themePatchFrom(storedTheme, themeDraft) : undefined
@@ -635,6 +649,12 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       return
     }
     const asking = settings.dialog.getSnapshot()
+    // A late change to the same field could be lost or conflict with the write already in progress.
+    const active = formElement?.ownerDocument.activeElement
+    if (formElement && isElement(active) && formElement.contains(active)) {
+      savingFocus.current = active
+      formElement.focus({ preventScroll: true })
+    }
     setSaving(true); setError(''); setConfirmClose(false); setConflicts([])
     const saved = await commitOptions({
       update: async next => {
@@ -759,7 +779,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   if (stagedShortcuts) pendingParts.push(`${stagedShortcuts} ${stagedShortcuts === 1 ? 'shortcut' : 'shortcuts'}`)
   const pendingSummary = pendingParts.length ? `${pendingParts.join(', ')} pending` : appliedNotice ? 'Changes applied' : ''
 
-  return <DialogWindow kind="options" onClose={requestClose} raise={request}><form ref={setForm} className="connection-modal options-dialog" data-options-dialog role="dialog" aria-modal="true" aria-labelledby="options-title" noValidate tabIndex={-1}
+  return <DialogWindow kind="options" onClose={requestClose} raise={request}><form ref={setForm} className="connection-modal options-dialog" data-options-dialog role="dialog" aria-modal="true" aria-busy={saving || undefined} aria-labelledby="options-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); void commit(false) }} onKeyDown={keyDown}>
     <DialogHeading id="options-title" title="Options" closeLabel="Close options" disabled={saving} onClose={requestClose} />
     <ResizableSplit
@@ -806,6 +826,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
           </ul>}
       </>}
     >
+      <div style={{ display: 'contents' }} inert={saving}>
         {showingUnified ? <>
           <h3 className="options-heading">
             <span className="options-title">{searchResult ? 'Search Results' : 'Modified Settings'}</span>
@@ -821,6 +842,11 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                     onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onChangeKey={change} onResetKey={resetOneSetting}
                     canRevert={modifiedOnly && unsavedSet.has(row.key)} onRevertKey={revertOneSetting} />)}
                 </div>}
+                {entry.hidden?.map(def => <div key={def.key} className="options-hint-toolbar">
+                  <span>{def.label} · {String(draft[def.key as SettingKey])} (pending while hidden)</span>
+                  <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense"
+                    aria-label={`Revert ${def.label}`} onClick={() => revertOneSetting(def.key as SettingKey)}>Revert</button>
+                </div>)}
                 {entry.showShortcuts && <div className="options-shortcut-hit">
                   <span>Keyboard and mouse shortcuts ({stagedShortcuts ? `${stagedShortcuts} staged` : 'Open page to search or assign keys'})</span>
                   <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => showPage(shortcutsPage)}>Open Shortcuts…</button>
@@ -876,6 +902,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 {form.page.id === 'integrationServices.remoteHost' && <SsisRemoteHostSection platform={platform} />}
               </div>}
         </>}
+      </div>
     </ResizableSplit>
     {showDescription && <OptionsDescriptionBar hover={hoverStore} focused={focused} rows={showingUnified ? unifiedRows : visibleRows}
       fallbackTitle={showingUnified ? (searchResult ? 'Search Results' : 'Modified Settings') : form.page.title}
@@ -886,7 +913,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       setConflicts([]); setError(''); setAppliedNotice(false)
     }} />}
     <DialogFooter
-      leading={!showingUnified && form.page.layout !== 'shortcuts' && form.page.id !== 'integrationServices.remoteHost' ? <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => {
+      leading={!showingUnified && form.page.layout !== 'shortcuts' && form.page.id !== 'integrationServices.remoteHost' ? <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={() => {
         setDraft(current => resetPage(current, page, platform))
         if (page === 'environment.general' && themeState) previewThemePreference(defaultThemePreference)
         setErrors(new Map()); setError(''); setAppliedNotice(false); setConfirmClose(false)

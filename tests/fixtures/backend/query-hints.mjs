@@ -36,15 +36,20 @@ export function queryHintReply({ context, version, text, families }) {
       id: ordinal, ordinal, kind: 'output', scope: 0, form: 'column', span: { start, end: start + name.length },
       name: { value: name, evidence: 'syntax' },
       ...families.includes('outputType') ? { type: { value: type, evidence: 'index' } } : {},
-      ...families.includes('nullability') ? { nullable: { value: nullable, evidence: 'index' } } : {}
+      ...families.includes('nullability') && nullable !== undefined ? { nullable: { value: nullable, evidence: 'index' } } : {}
     })
   }
   if (provider === 'sqlserver') {
     column(1, 'a', { base: 'tinyint' }, false)
     column(2, 'b', { base: 'varchar', capacity: { size: 64, unit: 'bytes' } }, true)
   } else {
-    column(1, 'id', { base: 'INT64' }, false)
-    column(2, 'customer', { base: 'STRING' }, true)
+    column(1, 'id', { base: 'INT64' })
+    column(2, 'customer', { base: 'STRING' })
+    // This version of the BigQuery catalog has top-level types, but no column mode.
+    if (families.includes('nullability')) {
+      result.isIncomplete = true
+      result.reasons.push('incompleteMetadata')
+    }
   }
   if (families.includes('ordinal')) items.push({
     id: 3, kind: 'ordinal', scope: 0, output: 2, clause: 'orderBy', span: { start: text.length - 1, end: text.length }
