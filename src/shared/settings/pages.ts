@@ -1,4 +1,5 @@
 import { bothProviders, type ProviderId } from '../providers'
+import { activeHintSettings } from './query-hints'
 
 const bigQueryOnly: readonly ProviderId[] = ['bigquery']
 import type { SettingPage } from './types'
@@ -51,6 +52,7 @@ export const settingPages = [
       { label: 'Engine behavior', description: 'Safety verification, lint mode, rewrite confirmation, and automatic formatting triggers kept outside profiles.' }
     ]
   },
+  ...activeHintSettings.pages,
   { id: 'queryExecution', title: 'Query Execution' },
   { id: 'queryExecution.general', providers: bothProviders, title: 'General', parent: 'queryExecution', layout: 'form', description: 'Statement-at-caret execution options shared by SQL Server and BigQuery.' },
   { id: 'queryExecution.sqlServer', title: 'SQL Server', parent: 'queryExecution' },

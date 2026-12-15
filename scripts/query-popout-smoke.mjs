@@ -135,6 +135,8 @@ try {
           return ok({ providers: [{ id: 'sqlserver', configured: true, completion: true, hover: true, refresh: true, diagnostics: true }] })
         case 'language.diagnostics':
           return ok({ version: params.version, items: [], isIncomplete: false })
+        case 'language.queryHints':
+          return ok({ version: params.version, provider: params.context.providerId, items: [], edges: [], isIncomplete: false, reasons: [] })
         case 'language.classifySafety': {
           const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
           const sql = String(params?.sql ?? '').trim()

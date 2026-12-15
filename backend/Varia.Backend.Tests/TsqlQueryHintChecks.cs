@@ -31,6 +31,7 @@ internal static class TsqlQueryHintChecks
         using var service = new SqlService(CheckStores.Unprobed());
         await Goldens(service, check);
         await Local(service, check);
+        await Ordinals(service, check);
         await Indexed(service, check);
     }
 
@@ -77,7 +78,7 @@ internal static class TsqlQueryHintChecks
         check(JsonElement.DeepEquals(wire, JsonSerializer.Deserialize<JsonElement>("""
             {"version":5,"provider":"sqlserver","items":[
               {"id":0,"kind":"scope","span":{"start":0,"end":8},"returnsRows":true},
-              {"id":1,"kind":"output","span":{"start":7,"end":8},"scope":0,"ordinal":1,
+              {"id":1,"kind":"output","span":{"start":7,"end":8},"scope":0,"ordinal":1,"form":"literal",
                "type":{"value":{"base":"int"},"evidence":"inferred"},"nullable":{"value":false,"evidence":"inferred"}}],
              "edges":[],"isIncomplete":false,"reasons":[]}
             """)), "offline result omits absent members, carries independent evidence and zero-based UTF-16 spans");
@@ -119,6 +120,43 @@ internal static class TsqlQueryHintChecks
         check(Outputs(partial) is [{ Ordinal: 1, Type.Value.Base: "int" }, { Ordinal: 2, Type: null }, { Kind: "star" },
             { Ordinal: null, Type.Value.Base: "int" }] && partial.Reasons.Contains("unsupported") && partial.Reasons.Contains("unknownWidth"),
             "partial semantic coverage preserves known slots without counting a star as a column");
+    }
+
+    private static async Task Ordinals(SqlService service, Action<bool, string> check)
+    {
+        const string text = "DECLARE @x int;\r\nSELECT /* 🧭 */ 1 AS [nice name], CAST(NULL AS varchar(4)) amount, " +
+            "[prefix] = @x, t.Id, 2 + 3 FROM dbo.Things AS t ORDER BY 2 DESC, 1 ASC;";
+        var result = await Bind(service, text, families: ["ordinal"]);
+        var outputs = Outputs(result);
+        check(!result.IsIncomplete && outputs is [
+            { Form: "literal", Type: null, Nullable: null }, { Form: "cast" },
+            { Form: "local", Name.Value: "prefix", AliasEnd: null },
+            { Form: "column", Name.Value: "Id", AliasEnd: null }, { Form: "expression", AliasEnd: null }] &&
+            outputs[0].AliasEnd == text.IndexOf("[nice name]", StringComparison.Ordinal) + "[nice name]".Length &&
+            outputs[1].AliasEnd == text.IndexOf("amount", StringComparison.Ordinal) + "amount".Length &&
+            outputs[2].AliasStart == text.IndexOf("[prefix]", StringComparison.Ordinal) &&
+            text[outputs[0].Span.Start..outputs[0].Span.End] == "1",
+            "projection forms and trailing alias anchors preserve expression spans and skip prefix aliases");
+        var sites = result.Items.Where(item => item.Kind == "ordinal").ToArray();
+        var second = text.IndexOf("2 DESC", StringComparison.Ordinal);
+        var first = text.IndexOf("1 ASC", StringComparison.Ordinal);
+        check(sites is [
+            { Clause: "orderBy", Scope: 0, Output: 2 }, { Clause: "orderBy", Scope: 0, Output: 1 }] &&
+            sites[0].Span == new QueryHintSpan(second, second + 1) && sites[1].Span == new QueryHintSpan(first, first + 1),
+            "ORDER BY maps only the digits to prior output ids in sort order using UTF-16 offsets");
+
+        var gap = await Bind(service, "SELECT 1; SELECT 1 AS x, *, 2 AS x FROM dbo.T ORDER BY 1, 2, 3");
+        check(gap.Reasons.Contains("unknownWidth") &&
+            gap.Items.Where(item => item.Kind == "ordinal").ToArray() is [{ Scope: 2, Output: 3 }],
+            "positions restart in each scope and never cross a star, even with duplicate names");
+        var invalid = await Bind(service, "SELECT 1 AS x ORDER BY x, 0, 01, -1, (1), 1 + 0, 1.0, 2, 2147483648");
+        check(invalid.Items is [{ Kind: "scope" }, { Kind: "output" }] &&
+            await Bind(service, "SELECT 1 AS x ORDER BY 1", families: ["outputType"]) is
+                { Items: [_, { Kind: "output", Form: "literal", Type.Value.Base: "int" }] },
+            "skip noncanonical, computed and out-of-range positions and omit sites when disabled");
+        var wide = "SELECT " + string.Join(',', Enumerable.Repeat("1", QueryHintBuilder.MaxItems - 1)) + " ORDER BY 1";
+        check(await Bind(service, wide, families: ["ordinal"]) is { Items.Count: 0, Reasons: ["budget"] },
+            "ordinal sites count against the same item budget as projections");
     }
 
     private static async Task Indexed(SqlService service, Action<bool, string> check)

@@ -1046,6 +1046,41 @@ export const commandCatalog = {
     title: 'Move Editor Back into Main Window', category: 'View', keywords: ['popout', 'window', 'dock', 'return', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '5_groups', order: 6, title: 'Move Back into Main Window', mnemonic: 'k', when: 'documentTabPopout' }]
   },
+  'editor.inspectQueryHints': {
+    title: 'Inspect Query Hints', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '1_inspect', order: 1, title: 'Inspect Query Hints', mnemonic: 'i' }]
+  },
+  'editor.showQueryHints': {
+    title: 'Show Query Hints Now', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '1_inspect', order: 2, title: 'Show Hints Now', mnemonic: 's' }]
+  },
+  'editor.toggleQueryHints': {
+    title: 'Toggle Query Hints for This Tab', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '2_tab', order: 3, title: 'Toggle Hints for This Tab', mnemonic: 't' }]
+  },
+  'editor.setQueryHintMode': {
+    title: 'Set Query Hint Visibility for This Tab…', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '2_tab', order: 4, title: 'Set Visibility for This Tab…', mnemonic: 'v' }]
+  },
+  'editor.hideQueryHint': {
+    title: 'Hide This Kind of Query Hint…', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '2_tab', order: 5, title: 'Hide This Kind…', mnemonic: 'h' }]
+  },
+  'editor.resetQueryHints': {
+    title: 'Restore Query Hint Defaults for This Tab', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '2_tab', order: 6, title: 'Restore Inherited Visibility', mnemonic: 'r' }]
+  },
+  'editor.configureQueryHint': {
+    title: 'Configure Query Hint…', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '3_options', order: 7, title: 'Configure This Hint…', mnemonic: 'c' }]
+  },
   // Edit › Advanced › Word Wrap, where SSMS has it.
   'editor.toggleWordWrap': {
     title: 'Toggle Word Wrap', category: 'View', icon: 'word-wrap', toggled: 'editorWordWrap', providers: both,

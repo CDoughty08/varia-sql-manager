@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace Varia.Backend.Language;
@@ -9,6 +10,7 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
 {
     private readonly bool types = request.Families.Contains("outputType");
     private readonly bool nullability = request.Families.Contains("nullability");
+    private readonly bool ordinals = request.Families.Contains("ordinal");
     private readonly List<(QueryHintItem Item, TsqlQueryHintCatalog.Column? Column)> slots = [];
     private readonly Dictionary<string, QueryHintType?> variables = new(StringComparer.Ordinal);
     private string? database = target;
@@ -17,7 +19,7 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
     internal void Bind()
     {
         if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal"))) facts.Incomplete("unsupported");
-        if (!types && !nullability && !request.Families.Contains("ordinal")) return;
+        if (!types && !nullability && !ordinals) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -135,8 +137,28 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
                 facts.Incomplete("unsupported");
                 name = null;
             }
-            var item = new QueryHintItem(slots.Count, "output", Span(expression), Scope: scope, Ordinal: ordinal++,
-                Name: name is null ? null : new(name, "syntax"));
+            var expressionSpan = Span(expression);
+            var form = expression switch
+            {
+                Literal => "literal",
+                ColumnReferenceExpression { ColumnType: ColumnType.Regular } => "column",
+                CastCall => "cast",
+                VariableReference => "local",
+                _ => "expression"
+            };
+            // A prefix assignment ([alias] = expr) identifies the output but cannot anchor a trailing hint.
+            int? aliasStart = null, aliasEnd = null;
+            if (scalar.ColumnName is { } alias)
+            {
+                var aliasSpan = Span(alias);
+                if (aliasSpan.Valid(request.Text) && aliasSpan.Start >= span.Start && aliasSpan.End <= span.End)
+                {
+                    if (aliasSpan.Start >= expressionSpan.End) aliasEnd = aliasSpan.End;
+                    else if (aliasSpan.End <= expressionSpan.Start) aliasStart = aliasSpan.Start;
+                }
+            }
+            var item = new QueryHintItem(slots.Count, "output", expressionSpan, Scope: scope, Ordinal: ordinal++,
+                Name: name is null ? null : new(name, "syntax"), Form: form, AliasEnd: aliasEnd, AliasStart: aliasStart);
             if (!types && !nullability) slots.Add((item, null));
             else if (parts is { Count: 1 or 2 })
             {
@@ -145,6 +167,28 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
                 slots.Add((item, column));
             }
             else slots.Add((Local(item, expression), null));
+        }
+        if (ordinals && query.OrderByClause is { } orderBy)
+            OrderBy(orderBy, scope, query.SelectElements.Count);
+    }
+
+    private void OrderBy(OrderByClause orderBy, int scope, int count)
+    {
+        foreach (var sort in orderBy.OrderByElements)
+        {
+            token.ThrowIfCancellationRequested();
+            if (slots.Count > QueryHintBuilder.MaxItems) return;
+            if (sort.Expression is not IntegerLiteral literal) continue;
+            var span = Span(literal);
+            if (!span.Valid(request.Text) || span.End - span.Start > 6) continue;
+            var digits = request.Text.AsSpan(span.Start, span.End - span.Start);
+            if (digits[0] == '0' || !int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var position)
+                || position < 1 || position > count) continue;
+            // One slot per select element, immediately after its scope. A star and every following slot
+            // lack a proven ordinal, even when the sort position fits the syntactic list.
+            var output = slots[scope + position].Item;
+            if (output.Kind != "output" || output.Scope != scope || output.Ordinal != position) continue;
+            slots.Add((new(slots.Count, "ordinal", span, Scope: scope, Output: output.Id, Clause: "orderBy"), null));
         }
     }
 

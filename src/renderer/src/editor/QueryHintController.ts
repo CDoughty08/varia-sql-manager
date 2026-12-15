@@ -1,0 +1,586 @@
+import type { editor } from 'monaco-editor/editor/editor.api.js'
+import type { IndexChangedEvent } from '../../../shared/contracts'
+import type { ProviderId } from '../../../shared/providers'
+import { queryHintCatalog, queryHintSample } from '../../../shared/query-hints/catalog'
+import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
+import { requestsHint, resolveHintMode, type HintView } from '../../../shared/query-hints/visibility'
+import type { SettingsValues } from '../../../shared/settings/catalog'
+import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
+import { Emitter } from '../core/events'
+import type { KeyDownEvent } from '../core/keybindings'
+import type { Disposable } from '../core/types'
+import type { Workbench } from '../core/workbench'
+import { isQueryDocument } from '../documents'
+import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/EditorPeekService'
+import { QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
+import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
+import { projectionLabels } from './query-hint-projections'
+import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
+
+type Dependencies = Pick<Workbench, 'monaco' | 'documents' | 'connections' | 'backend' | 'sqlLanguage' | 'objectSearch'
+  | 'settings' | 'quickInput' | 'editorPeek' | 'editorGroups' | 'panes' | 'workspace' | 'queries' | 'events'>
+type Editor = editor.IStandaloneCodeEditor
+type Model = editor.ITextModel
+type Timer = ReturnType<typeof setTimeout>
+type Demand = ReturnType<QueryHintDemand['read']>
+
+interface Tab {
+  readonly provider: ProviderId
+  readonly modes: Partial<Record<ActiveHintId, HintMode>>
+  muted: boolean
+}
+
+interface Binding {
+  readonly id: string
+  readonly model: Model
+  readonly provider: ProviderId
+  readonly key: string
+}
+
+interface Slot {
+  readonly editor: Editor
+  readonly page: Document
+  readonly dispose: () => void
+  visible: boolean
+  composing: boolean
+  binding?: Binding
+  watch?: Disposable
+  demand?: Demand
+  view?: QueryHintView
+  facts?: QueryHintsResult
+  frame?: number
+  cursor?: string
+  hold?: Timer
+  held: boolean
+  reveal: boolean
+  picker?: number
+  labels?: readonly QueryHintLabel[]
+}
+
+const appearance = (values: SettingsValues): QueryHintAppearance => ({
+  align: values['textEditor.queryHints.appearance.align'],
+  maxGap: values['textEditor.queryHints.appearance.maxGap'],
+  labels: values['textEditor.queryHints.appearance.labels'],
+  actionCap: 0,
+  fontSize: values['textEditor.queryHints.appearance.fontSize'],
+  maxWidth: values['textEditor.queryHints.appearance.maxWidth'],
+  hideCaret: values['textEditor.queryHints.appearance.hideCaret'],
+  brackets: values['textEditor.queryHints.appearance.brackets'],
+  opacity: values['textEditor.queryHints.appearance.opacity'],
+  hover: values['textEditor.queryHints.appearance.hover']
+})
+
+const sameBinding = (a?: Binding, b?: Binding) => a?.model === b?.model && a?.key === b?.key
+const sameLabels = (items: readonly QueryHintLabel[], previous?: readonly QueryHintLabel[]) =>
+  previous?.length === items.length && items.every((label, i) => {
+    const old = previous[i]
+    return old.line === label.line && old.column === label.column && old.label === label.label &&
+      old.evidence === label.evidence && old.priority === label.priority && old.projection === label.projection
+  })
+const heldKeys = (event: KeyDownEvent, gesture: SettingsValues['textEditor.queryHints.hold']) =>
+  !event.metaKey && event.altKey && !event.getModifierState?.('AltGraph') &&
+  (gesture === 'altShift' ? event.shiftKey && !event.ctrlKey : gesture === 'ctrlAlt' && event.ctrlKey && !event.shiftKey)
+
+// Monaco's scoped service is outside the standalone API. Leave Escape to the editor when its context is unknown.
+function hintEscapeFree(editor: Editor): boolean {
+  const keys = (editor as unknown as { contextKeyService?: { getContextKeyValue(key: string): unknown } }).contextKeyService
+  const selections = editor.getSelections()
+  return !!keys && selections?.length === 1 && selections[0].isEmpty() && !keys.getContextKeyValue(peekCardContextKey)
+    && !keys.getContextKeyValue('editorHoverVisible') && !monacoEscapeContextKeys.some(key => keys.getContextKeyValue(key))
+}
+
+/** The scheduler shares facts by model. A view owns its reveal state and its Monaco decorations. */
+export class QueryHintController implements Disposable {
+  private readonly service: QueryHintsService
+  private readonly demandChanged = new Emitter<void>()
+  private readonly slots = new Map<Editor, Slot>()
+  private readonly tabs = new Map<string, Tab>()
+  private readonly sessions = new Map<string, number>()
+  private readonly suspended = new WeakMap<Model, number>()
+  private readonly stops: (() => void)[]
+  private focused?: Slot
+  private menuOwner?: Slot
+  private disposed = false
+
+  constructor(private readonly deps: Dependencies) {
+    const { sqlLanguage, documents, connections, backend, objectSearch, settings, editorGroups, panes, workspace, events, queries } = deps
+    this.service = new QueryHintsService(sqlLanguage, documents, connections, backend, {
+      read: id => this.read(id),
+      subscribe: listener => {
+        const registration = this.demandChanged.subscribe(listener)
+        return () => registration.dispose()
+      }
+    }, objectSearch)
+    const bus = events.subscribe(event => {
+      if (event.type === 'documents.closed') {
+        this.tabs.delete(event.tabId)
+        this.sessions.delete(event.tabId)
+      } else if (event.type === 'session.ended' || event.type === 'query.finished') {
+        if (documents.get(event.tabId)) this.sessions.set(event.tabId, (this.sessions.get(event.tabId) ?? 0) + 1)
+      } else return
+      this.sync()
+    })
+    let previous = settings.getSnapshot()
+    let session = 0
+    this.stops = [
+      () => bus.dispose(),
+      ...[documents, connections, backend, sqlLanguage, editorGroups, panes, workspace, queries].map(store => store.subscribe(() => this.sync())),
+      deps.quickInput.subscribe(() => {
+        const next = deps.quickInput.visible ? deps.quickInput.getSnapshot().session : 0
+        if (session === next) return
+        session = next
+        if (this.focused && (this.focused.reveal || this.focused.held)) this.focusLost(this.focused)
+      }),
+      settings.subscribe(() => {
+        const next = settings.getSnapshot()
+        const repaint = activeHintSettings.definitions.some(({ key }) => previous.values[key] !== next.values[key])
+        if (previous.values['textEditor.queryHints.hold'] !== next.values['textEditor.queryHints.hold']) {
+          for (const slot of this.slots.values()) this.release(slot)
+        }
+        previous = next
+        this.sync(repaint)
+      }),
+      this.service.subscribe(() => {
+        for (const slot of this.slots.values()) this.present(slot)
+      })
+    ]
+  }
+
+  /** Called only by the isolated editor proof. A fixture never shares a real analysis or view. */
+  suspendFixture(model: Model): Disposable {
+    this.suspended.set(model, (this.suspended.get(model) ?? 0) + 1)
+    this.sync()
+    let done = false
+    return { dispose: () => {
+      if (done) return
+      done = true
+      const remaining = (this.suspended.get(model) ?? 1) - 1
+      if (remaining) this.suspended.set(model, remaining)
+      else this.suspended.delete(model)
+      this.sync()
+    } }
+  }
+
+  indexChanged(event: IndexChangedEvent) { this.service.indexChanged(event) }
+
+  /** Custom menus borrow focus until MenuService restores it or activates the chosen command. */
+  trackMenus(menus: Pick<Workbench['menus'], 'controller' | 'surfaceDocument'>): Disposable {
+    let root: string | undefined
+    const stop = menus.controller.subscribe(() => {
+      const { source, levels } = menus.controller.view
+      const menu = source === 'context' ? levels[0] : undefined
+      if (root === menu?.id) return
+      root = menu?.id
+      if (this.menuOwner) this.focusLost(this.menuOwner)
+      this.menuOwner = undefined
+      const slot = this.focused, id = slot?.binding?.id
+      if (!menu || !slot?.reveal || !id || slot.page !== menus.surfaceDocument()) return
+      if (menu.items.some(item => item.kind === 'command' && item.args?.target?.kind === 'editor' && item.args.target.tabId === id)) this.menuOwner = slot
+    })
+    return { dispose: () => { stop(); this.menuOwner = undefined } }
+  }
+
+  bindEditor(instance: Editor): Disposable & { setVisible(visible: boolean): void } {
+    this.slots.get(instance)?.dispose()
+    if (this.disposed) return { dispose() {}, setVisible() {} }
+    const page = instance.getContainerDomNode().ownerDocument
+    const sync = () => this.sync()
+    const release = () => {
+      if (this.slots.get(instance) !== slot) return
+      this.slots.delete(instance)
+      if (this.focused === slot) this.focused = undefined
+      page.removeEventListener('visibilitychange', sync)
+      for (const item of subscriptions) item.dispose()
+      this.unbind(slot)
+      if (!this.disposed) this.demandChanged.emit()
+    }
+    const slot: Slot = { editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false }
+    this.slots.set(instance, slot)
+    const subscriptions = [
+      instance.onDidDispose(release),
+      instance.onWillChangeModel(() => { slot.composing = false; this.unbind(slot) }),
+      instance.onDidChangeModel(sync),
+      instance.onDidChangeModelLanguage(sync),
+      instance.onDidChangeModelContent(() => this.edited(slot)),
+      instance.onDidChangeCursorSelection(() => this.queue(slot)),
+      instance.onDidCompositionStart(() => { slot.composing = true; sync() }),
+      instance.onDidCompositionEnd(() => { slot.composing = false; sync() }),
+      instance.onDidFocusEditorText(() => { this.focused = slot }),
+      instance.onDidBlurEditorWidget(() => this.focusLost(slot))
+    ]
+    page.addEventListener('visibilitychange', sync)
+    return { dispose: release, setVisible: visible => { slot.visible = visible; sync() } }
+  }
+
+  private binding(slot: Slot): Binding | undefined {
+    const { documents, editorGroups, workspace, panes, sqlLanguage, backend, settings, queries } = this.deps
+    const { editor, page } = slot
+    const prefs = settings.getSnapshot()
+    if (this.disposed || !slot.visible || slot.composing || page.hidden || !page.defaultView || prefs.revision <= 0 ||
+      !prefs.values['textEditor.queryHints.enabled'] || editor.inComposition) return
+    if (page === document && (!panes.getSnapshot().editor || workspace.sqlHidden.hidden())) return
+    const model = editor.getModel()
+    if (!model || model.isDisposed() || this.suspended.has(model)) return
+    const container = editor.getContainerDomNode()
+    if (container.ownerDocument !== page || !container.isConnected) return
+    const state = backend.getSnapshot().state
+    if (state.status !== 'ready') return
+    const binding = sqlLanguage.hintBinding(model)
+    if (!binding || binding.generation !== undefined && binding.generation !== state.generation) return
+    const id = binding.documentId, doc = documents.get(id), group = editorGroups.groupOf(id)
+    if (!doc || !isQueryDocument(doc) || doc.multiMode || group?.active !== id || group.hidden ||
+      !documents.activeEditors(id).includes(editor)) return
+    const query = queries.getSnapshot()[id]
+    if (query?.running?.kind === 'preview' || query?.resettingBigQuery || query?.transaction?.actionInFlight) return
+    const provider = binding.context.providerId
+    const bq = query?.bigQuerySession?.info
+    // Do not key on query progress, returned data, user names or parameter values.
+    const key = JSON.stringify([id, group.id, doc.targetId, binding.key, binding.epoch, state.generation,
+      this.sessions.get(id), query?.session?.spid, doc.sessionNotice, queries.executionVersion(id),
+      provider === 'bigquery' && [doc.bigQueryMode ?? prefs.values['queryExecution.bigQuery.queryMode'], queries.sessionLocation(id),
+        bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction]])
+    return { id, model, provider, key }
+  }
+
+  private view(slot: Slot, binding: Binding): HintView {
+    const tab = this.tabs.get(binding.id)
+    return { provider: binding.provider, muted: tab?.muted, modes: tab?.modes, reveal: slot.reveal || slot.held }
+  }
+
+  private requested(slot: Slot, binding: Binding): Demand {
+    const { values, revision } = this.deps.settings.getSnapshot()
+    const view = this.view(slot, binding)
+    const families = activeHintIds.filter(id => requestsHint(resolveHintMode(values, id, view).mode, view.reveal))
+    if (!families.length) return
+    return { families, settingsRevision: revision, typingPause: values['textEditor.queryHints.typingPause'], analysisKey: binding.key }
+  }
+
+  private read(id: string): Demand {
+    let demand: Demand
+    for (const slot of this.slots.values()) {
+      if (!slot.demand || slot.binding?.id !== id) continue
+      demand = demand ? { ...demand, families: [...new Set([...demand.families, ...slot.demand.families])] } : slot.demand
+    }
+    return demand
+  }
+
+  private sync(repaint: boolean | string | Slot = false) {
+    if (this.disposed) return
+    for (const [id, tab] of this.tabs) {
+      const doc = this.deps.documents.get(id)
+      if (!doc || doc.multiMode || (doc.provider ?? 'sqlserver') !== tab.provider) this.tabs.delete(id)
+    }
+    let changed = false
+    for (const slot of this.slots.values()) {
+      const next = this.binding(slot)
+      if (slot.picker !== undefined && next?.id !== this.deps.documents.getSnapshot().activeId) this.closePicker(slot)
+      if (!sameBinding(slot.binding, next)) {
+        this.unbind(slot)
+        slot.binding = next
+        changed = true
+      }
+      const previous = slot.demand
+      slot.demand = next && this.requested(slot, next)
+      if (previous?.families.join() !== slot.demand?.families.join() || previous?.typingPause !== slot.demand?.typingPause) changed = true
+      if (!slot.demand) {
+        this.clearView(slot)
+        slot.watch?.dispose()
+        slot.watch = undefined
+      } else if (repaint === true || repaint === slot || repaint === next?.id) this.clearView(slot)
+    }
+    if (changed) this.demandChanged.emit()
+    for (const slot of this.slots.values()) {
+      if (!slot.demand || !slot.binding) continue
+      slot.watch ??= this.service.watch(slot.binding.model)
+      this.present(slot)
+    }
+  }
+
+  private unbind(slot: Slot) {
+    if (this.menuOwner === slot) this.menuOwner = undefined
+    this.release(slot)
+    slot.binding = slot.demand = undefined
+    slot.reveal = false
+    this.clearView(slot)
+    this.closePicker(slot)
+    slot.watch?.dispose()
+    slot.watch = undefined
+  }
+
+  private edited(slot: Slot) {
+    const model = slot.editor.getModel()
+    if (model) this.service.noteEdit(model)
+    if (!slot.binding) { this.sync(); return }
+    this.release(slot)
+    slot.reveal = false
+    this.closePicker(slot)
+    this.clearView(slot)
+    this.sync()
+  }
+
+  private clearView(slot: Slot) {
+    if (slot.frame !== undefined) slot.page.defaultView?.cancelAnimationFrame(slot.frame)
+    slot.frame = undefined
+    slot.view?.dispose()
+    slot.view = slot.facts = slot.labels = undefined
+  }
+
+  private present(slot: Slot) {
+    const graph = slot.binding && slot.demand && slot.watch && this.service.get(slot.binding.model)
+    if (slot.facts === graph || graph && slot.frame !== undefined && !slot.facts) return
+    this.clearView(slot)
+    if (graph) this.queue(slot)
+  }
+
+  /** Coalesce selection and caret changes. Scrolling, wrapping, folds and font changes belong to the view. */
+  private queue(slot: Slot) {
+    if (!slot.demand || !slot.binding || slot.frame !== undefined || !this.service.get(slot.binding.model)) return
+    slot.frame = slot.page.defaultView?.requestAnimationFrame(() => {
+      slot.frame = undefined
+      this.paint(slot)
+    })
+  }
+
+  private paint(slot: Slot) {
+    const { binding, editor } = slot
+    if (!slot.demand || !binding || !sameBinding(binding, this.binding(slot))) return
+    const { model } = binding
+    const facts = this.service.get(model), position = editor.getPosition()
+    if (!facts || facts.version !== model.getVersionId() || !position) { this.clearView(slot); return }
+    const { settings, monaco, quickInput, editorPeek } = this.deps
+    const values = settings.getSnapshot().values
+    const selections = (editor.getSelections() ?? []).map(range => ({
+      start: model.getOffsetAt(range.getStartPosition()), end: model.getOffsetAt(range.getEndPosition())
+    }))
+    const caret = model.getOffsetAt(position)
+    const cursor = JSON.stringify([caret, selections])
+    if (slot.facts === facts && slot.cursor === cursor) return
+    slot.cursor = cursor
+    const items = projectionLabels(facts, {
+      text: model.getValue(), caret, selections, settings: values, view: this.view(slot, binding)
+    }).map(({ anchor, label, evidence, projection, priority }) => {
+      const { lineNumber, column } = model.getPositionAt(anchor)
+      return { line: lineNumber, column, label, evidence, projection, priority }
+    })
+    if (slot.facts === facts && sameLabels(items, slot.labels)) return
+    this.clearView(slot)
+    slot.labels = items
+    slot.facts = facts
+    slot.view = renderQueryHints(monaco, editor, quickInput, {
+      current: () => slot.facts === facts && slot.binding === binding && sameBinding(binding, this.binding(slot))
+        && this.service.get(model) === facts,
+      subscribe: listener => {
+        const stop = this.service.subscribe(listener)
+        return () => { stop(); slot.view = slot.facts = slot.labels = undefined }
+      },
+      cancelHover: () => editorPeek.cancelHover()
+    }, items, appearance(values))
+  }
+
+  private target(id: string) {
+    let first: Slot | undefined
+    for (const slot of this.slots.values()) {
+      if (slot.binding?.id !== id || !sameBinding(slot.binding, this.binding(slot))) continue
+      if (slot.editor.hasTextFocus()) return slot
+      first ??= slot
+    }
+    return first
+  }
+
+  private tab(binding: Binding) {
+    let tab = this.tabs.get(binding.id)
+    if (!tab) {
+      tab = { provider: binding.provider, muted: false, modes: {} }
+      this.tabs.set(binding.id, tab)
+    }
+    return tab
+  }
+
+  available(id: string) { return !!this.target(id) }
+  isMuted(id: string) { return this.tabs.get(id)?.muted ?? false }
+  isRevealed(id: string) {
+    const slot = this.target(id)
+    return !!slot && (slot.reveal || slot.held)
+  }
+  mode(id: string, hint: ActiveHintId) { return this.tabs.get(id)?.modes[hint] ?? 'inherit' }
+
+  toggleMute(id: string) {
+    const slot = this.target(id)
+    if (!slot?.binding) return false
+    const tab = this.tab(slot.binding)
+    tab.muted = !tab.muted
+    for (const other of this.slots.values()) if (other.binding?.id === id) {
+      this.release(other)
+      other.reveal = false
+      this.closePicker(other)
+    }
+    this.sync(id)
+    return true
+  }
+
+  toggleReveal(id: string) {
+    const slot = this.target(id)
+    if (!slot || this.isMuted(id)) return false
+    slot.reveal = !slot.reveal
+    this.release(slot)
+    this.sync(slot)
+    return true
+  }
+
+  inspect(id: string) {
+    const slot = this.target(id)
+    if (!slot || this.isMuted(id)) return false
+    if (slot.frame !== undefined) {
+      slot.page.defaultView?.cancelAnimationFrame(slot.frame)
+      slot.frame = undefined
+      this.paint(slot)
+    }
+    return slot.view?.inspect() ?? false
+  }
+
+  setMode(id: string, hint: ActiveHintId, mode: HintMode) {
+    const slot = this.target(id)
+    if (!slot?.binding || !activeHintIds.includes(hint) || !Object.hasOwn(hintModeLabels, mode)) return false
+    const tab = this.tab(slot.binding)
+    if (mode === 'inherit') delete tab.modes[hint]
+    else tab.modes[hint] = mode
+    this.sync(id)
+    return true
+  }
+
+  restoreModes(id: string) {
+    const slot = this.target(id)
+    if (!slot?.binding) return false
+    const tab = this.tab(slot.binding)
+    for (const hint of activeHintIds) delete tab.modes[hint]
+    this.sync(id)
+    return true
+  }
+
+  configure(id: string, hint?: ActiveHintId) {
+    const slot = this.target(id)
+    if (!slot) return false
+    if (!hint) return this.pickKind(slot, 'Configure query hint', selected => this.configure(id, selected))
+    if (!activeHintIds.includes(hint)) return false
+    this.deps.settings.openDialog(undefined, hintModeKey(hint))
+    return true
+  }
+
+  chooseMode(id: string, fixed?: 'off') {
+    const slot = this.target(id)
+    if (!slot) return false
+    if (fixed === 'off') return this.pickKind(slot, 'Hide this kind of hint for this tab', hint => this.setMode(id, hint, fixed))
+    return this.pickKind(slot, 'Change query hint visibility for this tab', hint => {
+      const items = (Object.keys(hintModeLabels) as HintMode[]).map(mode => ({
+        id: mode, label: hintModeLabels[mode], description: mode === this.mode(id, hint) ? 'Current tab setting' : undefined
+      }))
+      this.pick(slot, queryHintCatalog[hint].label + ' for this tab', items, mode => this.setMode(id, hint, mode))
+    })
+  }
+
+  private pickKind(slot: Slot, title: string, choose: (id: ActiveHintId) => void) {
+    const items = activeHintIds.map(id => ({ id, label: queryHintCatalog[id].label, description: queryHintSample(id, slot.binding?.provider) }))
+    return this.pick(slot, title, items, choose)
+  }
+
+  private pick<T extends string>(slot: Slot, title: string, items: { id: T; label: string; description?: string }[], choose: (id: T) => void) {
+    const binding = slot.binding
+    if (!binding) return false
+    const { quickInput } = this.deps
+    const version = binding.model.getVersionId()
+    slot.editor.focus()
+    if (slot.binding !== binding) return false
+    quickInput.show({
+      ariaLabel: title, title, placeholder: 'Filter choices', noun: 'choices', sort: 'none', items,
+      onDidAccept: item => {
+        if (slot.binding === binding && this.deps.documents.getSnapshot().activeId === binding.id
+          && this.target(binding.id) === slot && binding.model.getVersionId() === version) choose(item.id)
+      },
+      onDidHide: () => { slot.picker = undefined }
+    })
+    slot.picker = quickInput.getSnapshot().session
+    return true
+  }
+
+  private closePicker(slot: Slot) {
+    const { quickInput } = this.deps
+    if (slot.picker !== undefined && quickInput.getSnapshot().session === slot.picker) quickInput.hide('blur')
+    slot.picker = undefined
+  }
+
+  private release(slot: Slot) {
+    clearTimeout(slot.hold)
+    slot.hold = undefined
+    slot.held = false
+  }
+
+  private focusLost(slot: Slot) {
+    queueMicrotask(() => {
+      if (!slot.binding || slot.editor.hasTextFocus()) return
+      const picker = this.deps.quickInput.getSnapshot()
+      const purpose = this.deps.quickInput.purpose
+      const active = this.focused === slot && this.deps.documents.getSnapshot().activeId === slot.binding.id
+      if (active && this.menuOwner === slot && slot.reveal) return
+      if (picker.visible && (picker.session === slot.picker || active && (purpose === 'queryHints' || purpose === 'commands'))) return
+      this.clearReveal(slot)
+    })
+  }
+
+  private clearReveal(slot: Slot) {
+    const repaint = slot.reveal || slot.held
+    this.release(slot)
+    slot.reveal = false
+    if (repaint) this.sync(slot)
+  }
+
+  blur(owner?: Window) {
+    for (const slot of this.slots.values()) if (!owner || owner === slot.page.defaultView) {
+      this.closePicker(slot)
+      this.clearReveal(slot)
+    }
+  }
+
+  handleKeyDown(event: KeyDownEvent, owner?: Window) {
+    const gesture = this.deps.settings.get('textEditor.queryHints.hold')
+    const modifier = event.key === 'Control' || event.key === 'Shift' || event.key === 'Alt'
+    for (const slot of this.slots.values()) {
+      if (!slot.binding || owner && owner !== slot.page.defaultView) continue
+      const focused = slot.editor.hasTextFocus() && !this.deps.quickInput.visible
+      if (focused && event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
+        !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey && hintEscapeFree(slot.editor)) this.clearReveal(slot)
+      if (!modifier || !focused || event.defaultPrevented || event.isComposing || event.keyCode === 229 || !heldKeys(event, gesture)) {
+        if (slot.held || slot.hold !== undefined) this.endHold(slot)
+        continue
+      }
+      if (event.repeat || slot.held || slot.hold !== undefined || this.isMuted(slot.binding.id)) continue
+      slot.hold = setTimeout(() => {
+        slot.hold = undefined
+        if (!slot.binding || !slot.editor.hasTextFocus() || this.deps.quickInput.visible || this.isMuted(slot.binding.id)) return
+        slot.held = true
+        this.sync(slot)
+      }, 300)
+    }
+  }
+
+  handleKeyUp(event: KeyDownEvent, owner?: Window) {
+    if (heldKeys(event, this.deps.settings.get('textEditor.queryHints.hold'))) return
+    for (const slot of this.slots.values()) if (!owner || owner === slot.page.defaultView) this.endHold(slot)
+  }
+
+  private endHold(slot: Slot) {
+    const repaint = slot.held
+    this.release(slot)
+    if (repaint) this.sync(slot)
+  }
+
+  dispose() {
+    if (this.disposed) return
+    this.disposed = true
+    for (const stop of this.stops) stop()
+    for (const slot of this.slots.values()) slot.dispose()
+    this.service.dispose()
+    this.demandChanged.dispose()
+    this.tabs.clear()
+    this.sessions.clear()
+  }
+}

@@ -11,6 +11,7 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
 {
     private readonly bool types = request.Families.Contains("outputType");
     private readonly bool nullability = request.Families.Contains("nullability");
+    private readonly bool ordinals = request.Families.Contains("ordinal");
     private readonly Dictionary<string, Value> locals = new(StringComparer.Ordinal);
     private int next;
 
@@ -26,7 +27,7 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
     {
         token.ThrowIfCancellationRequested();
         if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal"))) facts.Incomplete("unsupported");
-        if (!types && !nullability && !request.Families.Contains("ordinal")) return;
+        if (!types && !nullability && !ordinals) return;
         var (script, stats) = GoogleSqlParser.ParseWithStats(request.Text, new(MaxNestingDepth: 64));
         token.ThrowIfCancellationRequested();
         if (stats.BudgetExhausted || script.HasErrors || script.HasUnparsedStatements)
@@ -59,10 +60,13 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
                     declarations = false;
                     break;
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query
-                    when select is { AsModifier: null, GroupByClause: null, HavingClause: null, QualifyClause: null, WindowClause: null }
+                    when select is { AsModifier: null, HavingClause: null, QualifyClause: null, WindowClause: null }
+                    && (select.GroupByClause is null || SimpleGrouping(select.GroupByClause))
                     && select.FromClause?.Source is null or GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null }:
                     declarations = false;
-                    if (!Project(query, select)) return;
+                    // Skip the unsupported grouped facets without hiding later projections when ordinals are off.
+                    if (select.GroupByClause is not null && !ordinals) facts.Incomplete("unsupported");
+                    else if (!Project(query, select)) return;
                     break;
                 default:
                     facts.Incomplete("unsupported");
@@ -93,12 +97,27 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
         return true;
     }
 
+    private bool SimpleGrouping(GoogleSqlGroupByClause group)
+    {
+        if (group.AllKeyword is not null) return false;
+        foreach (var item in group.Items)
+        {
+            token.ThrowIfCancellationRequested();
+            if (item is not GoogleSqlGroupByExpressionItem { Alias: null, DirectionKeyword: null, NullsKeyword: null }) return false;
+        }
+        return true;
+    }
+
     private bool Project(GoogleSqlQueryStatement query, GoogleSqlSelectExpression select)
     {
         var scope = next++;
         var span = Span(query);
         if (!span.Valid(request.Text)) { facts.Incomplete("unsupported"); return false; }
         if (!facts.Add(new QueryHintItem(scope, "scope", span, ReturnsRows: true))) return false;
+        // A simple grouping clause still has addressable output positions. Do not infer grouped type
+        // or nullability from the input row. Keep only the proven prefix for GROUP BY and ORDER BY.
+        var infer = (types || nullability) && select.GroupByClause is null;
+        List<int>? outputs = ordinals ? [] : null;
         int? ordinal = 1;
         var source = select.FromClause?.Source as GoogleSqlTableReference;
         foreach (var item in select.Items)
@@ -130,14 +149,60 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
                 _ => null
             };
             if (output.Alias is not null && name is null) facts.Incomplete("unsupported");
-            var value = types || nullability ? Infer(output.Expression, source) : Unsupported;
+            int? aliasEnd = output.Alias?.Alias is { } trailing && trailing.Start >= slot.End && trailing.End > slot.End &&
+                trailing.End <= span.End && new QueryHintSpan(trailing.Start, trailing.End).Valid(request.Text) ? trailing.End : null;
+            var value = infer ? Infer(output.Expression, source) : Unsupported;
             if (types && value.Type is null || nullability && value.Nullable is null) facts.Incomplete(value.Reason);
+            if (ordinal.HasValue) outputs?.Add(next);
             if (!facts.Add(new QueryHintItem(next++, "output", slot, Scope: scope, Ordinal: ordinal++,
                 Name: name is null ? null : new(name, "syntax"),
                 Type: types && value.Type is { } type ? new(new(type), value.Evidence) : null,
-                Nullable: nullability && value.Nullable is { } nullable ? new(nullable, "inferred") : null))) return false;
+                Nullable: nullability && value.Nullable is { } nullable ? new(nullable, "inferred") : null,
+                Form: Form(output.Expression, source), AliasEnd: aliasEnd))) return false;
         }
+        if (outputs is not { } prefix) return true;
+        if (select.GroupByClause is { } group)
+            foreach (var item in group.Items)
+                if (item is GoogleSqlGroupByExpressionItem part && !Reference(part.Expression, "groupBy")) return false;
+        if (select.OrderByClause is { } order)
+            foreach (var item in order.Items)
+                if (!Reference(item.Expression, "orderBy")) return false;
         return true;
+
+        bool Reference(GoogleSqlExpressionNode expression, string clause)
+        {
+            token.ThrowIfCancellationRequested();
+            // Only a bare, canonical decimal position. Never descend into functions, window clauses or expressions.
+            if (expression is not GoogleSqlLiteralExpression { Token.Kind: GoogleSqlTokenKind.NumberLiteral } literal) return true;
+            var digits = literal.Token;
+            if (digits.Length is < 1 or > 6 || digits.Text[0] is < '1' or > '9' ||
+                !int.TryParse(digits.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var position)) return true;
+            if (position > prefix.Count) return true;
+            var site = new QueryHintSpan(digits.Start, digits.End);
+            if (!site.Valid(request.Text) || site.End > span.End || site.Start < span.Start)
+            {
+                facts.Incomplete("unsupported");
+                return false;
+            }
+            return facts.Add(new QueryHintItem(next++, "ordinal", site, Scope: scope, Output: prefix[position - 1], Clause: clause));
+        }
+    }
+
+    private string Form(GoogleSqlExpressionNode expression, GoogleSqlTableReference? source)
+    {
+        while (expression is GoogleSqlParenthesizedExpression parens) expression = parens.Inner;
+        return expression switch
+        {
+            GoogleSqlLiteralExpression or GoogleSqlTypedLiteralExpression => "literal",
+            GoogleSqlUnaryExpression { Operator.Kind: GoogleSqlTokenKind.Minus or GoogleSqlTokenKind.Plus,
+                Operand: GoogleSqlLiteralExpression { Token.Kind: GoogleSqlTokenKind.NumberLiteral } } => "literal",
+            GoogleSqlCastExpression => "cast",
+            GoogleSqlIdentifierExpression id when Identifier(id.Identifier) is { } name =>
+                source is null && locals.ContainsKey(Key(name)) ? "local" : "column",
+            GoogleSqlMemberAccessExpression { Target: GoogleSqlIdentifierExpression owner } member
+                when Identifier(owner.Identifier) is not null && Identifier(member.Member) is not null => "column",
+            _ => "expression"
+        };
     }
 
     private static QueryHintSpan Span(GoogleSqlNode node) => new(node.Span.Start, node.Span.End);

@@ -273,7 +273,9 @@ describe('pinned Monaco hint rendering', () => {
     const subscribe = (f: () => void) => { listeners.add(f); return () => listeners.delete(f) }
     const changed = () => { for (const listener of listeners) listener() }
     let visible = true, sql = true, targetId = 'a'
+    const resume = vi.fn()
     const hook = queryHintTestHook({
+      queryHints: { suspendFixture: () => ({ dispose: resume }) },
       monaco, quickInput: input, editorPeek: { cancelHover: vi.fn() },
       documents: { subscribe, getSnapshot: () => ({ activeId: 'q' }), editorOf: () => editor, get: () => ({ targetId }),
         languageContext: () => ({ documentId: 'q', provider: 'sqlserver', database: 'master' }) },
@@ -283,10 +285,12 @@ describe('pinned Monaco hint rendering', () => {
     for (const change of [() => { targetId = 'b' }, () => { visible = false }, () => { sql = false }]) {
       visible = sql = true
       expect(hook.mount([label(1, 9)])).toBe(true)
+      resume.mockClear()
       expect(hook.snapshot()?.rendered).toBe(1)
       expect(hook.inspect()).toBe(true)
       change()
       changed()
+      expect(resume).toHaveBeenCalledOnce()
       expect(hook.snapshot()?.rendered).toBe(0)
       expect(hook.inspect()).toBe(false)
       expect(input.visible).toBe(false)

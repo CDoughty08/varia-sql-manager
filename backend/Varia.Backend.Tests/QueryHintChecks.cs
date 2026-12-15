@@ -323,6 +323,11 @@ internal static class QueryHintChecks
             new(1, "source", new(7, 8), Scope: 0, Name: new("a\u202eb", "syntax")),
             new(1, "source", new(7, 8), Scope: 0, Name: new("x", "index")),
             new(1, "output", new(7, 8), Scope: 0, Ordinal: 1, Type: new(new("int"), "observed")),
+            new(1, "output", new(7, 8), Scope: 0, Form: "unknown"),
+            new(1, "output", new(7, 8), Scope: 0, Form: "literal", AliasEnd: 9),
+            new(1, "output", new(7, 8), Scope: 0, Form: "column", AliasEnd: 7),
+            new(1, "ordinal", new(7, 8), Scope: 0, Output: 2, Clause: "orderBy"),
+            new(1, "source", new(7, 8), Scope: 0, Output: 2, Clause: "orderBy"),
             new(1, "output", new(7, 9), Scope: 0), new(1, "expression", new(7, 8), Scope: 9)
         })
         {

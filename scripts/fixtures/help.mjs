@@ -24,8 +24,15 @@ export async function gettingStartedSmoke(page, menu, application) {
   await expect(query).toContainText('Only the selected second statement would run: one result set.')
   await query.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Choose what runs', exact: true }).click()
   await query.screenshot({ path: 'artifacts/getting-started-query.png' })
-  // The BigQuery guide's windowed-results sample follows Keep results and connects to nothing.
   await query.getByRole('button', { name: 'All guides', exact: true }).click()
+  await search.fill('codelens ordinal')
+  await home.getByRole('button', { name: /Read a query without running it/ }).click()
+  const hints = helpPage(page, 'Read a query without running it')
+  await expect(hints.getByRole('button', { name: 'All guides', exact: true })).toBeFocused()
+  await expect(hints).toContainText('2 AS shelf')
+  await hints.screenshot({ path: 'artifacts/query-hints-guide.png' })
+  await hints.getByRole('button', { name: 'All guides', exact: true }).click()
+  // The BigQuery guide's windowed-results sample follows Keep results and connects to nothing.
   await search.fill('gcloud')
   await home.getByRole('button', { name: /Connect to BigQuery/ }).click()
   const bigquery = helpPage(page, 'Connect to BigQuery')

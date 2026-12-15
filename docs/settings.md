@@ -31,6 +31,12 @@ those declarations.
     - General (`textEditor.googleSql.general`)
   - Monaco Advanced (`textEditor.monacoAdvanced`)
   - SQL Formatting (`textEditor.sqlFormatting`)
+  - Query Hints
+    - General (`textEditor.queryHints.general`)
+    - Inline (`textEditor.queryHints.inline`)
+    - Appearance (`textEditor.queryHints.appearance`)
+    - SQL Server overrides (`textEditor.queryHints.sqlserver`)
+    - BigQuery overrides (`textEditor.queryHints.bigquery`)
 - Query Execution
   - General (`queryExecution.general`)
   - SQL Server
@@ -328,6 +334,88 @@ Sections: **Engine behavior** (Safety verification, lint mode, rewrite confirmat
 | Engine behavior | `textEditor.sqlFormatting.insertFinalNewline` | Insert final newline | Boolean | True | All | At once | Ensure formatted SQL documents end with a trailing newline. Named "Insert final newline when formatting SQL" outside its section. |
 | Engine behavior | `textEditor.sqlFormatting.lineEndings` | Line endings | One of `preserve` (Preserve), `lf` (LF (\n)), `crlf` (CRLF (\r\n)) | Preserve | All | At once | Preserve the document's existing line endings or normalize formatted output to LF or CRLF. Named "SQL formatting line endings" outside its section. |
 
+### Text Editor › Query Hints › General
+
+Show information alongside SQL without changing the query. Hints use local analysis and available metadata.
+
+| Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `textEditor.queryHints.enabled` | Enable query hints | Boolean | True | All | At once | Turn query hints on or off for all editors. Turning them off keeps your preferences. |
+| `textEditor.queryHints.defaultMode` | Default visibility | One of `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Smart | All | At once | Smart picks useful sites for each hint. On demand waits for Show hints now or the hold gesture. |
+| `textEditor.queryHints.typingPause` | Typing pause | Integer 100–5,000 ms | 500 ms | All | At once | Wait this long after typing before refreshing hints. |
+| `textEditor.queryHints.hold` | Hold to reveal | One of `none` (Use the command only), `altShift` (Alt + Shift), `ctrlAlt` (Ctrl + Alt) | Use the command only | All | At once | Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture. |
+| `textEditor.queryHints.maxItems` | Maximum items to display | Integer 100–2,000 | 2,000 | All | At once | Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels. |
+| `textEditor.queryHints.localInference` | Use local type inference | Boolean | True | All | At once | Infer types locally from the SQL and metadata already available to the editor. |
+
+### Text Editor › Query Hints › Inline
+
+Choose what to show beside each expression. Complex expressions can have unknown types and receive no label.
+
+| Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `textEditor.queryHints.outputType.mode` | Output type · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show [tinyint]. |
+| `textEditor.queryHints.outputType.scope` | Output type · Limit to | One of `all` (All eligible sites), `statement` (Current statement), `selection` (Selection) | All eligible sites | All | At once | Narrow the eligible sites. Selection shows nothing when there is no selection. The editor can show [tinyint]. |
+| `textEditor.queryHints.outputType.detail` | Output type · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show [tinyint]. |
+| `textEditor.queryHints.outputType.priority` | Output type · Display priority | Integer 0–100 | 50 | All | At once | Higher values take precedence when labels compete for space. The editor can show [tinyint]. |
+| `textEditor.queryHints.outputType.direct` | Output type · Direct columns | Boolean | True | All | At once | Include direct column references where the type is known. The editor can show [tinyint]. |
+| `textEditor.queryHints.outputType.casts` | Output type · Explicit casts | Boolean | True | All | At once | Include explicit casts with a known target type. The editor can show [tinyint]. |
+| `textEditor.queryHints.outputType.literals` | Output type · Literals | Boolean | True | All | At once | Include literals where the dialect determines their type. The editor can show [tinyint]. |
+| `textEditor.queryHints.outputType.numericFacets` | Output type · Show precision and scale | Boolean | True | All | At once | Show numeric precision and scale when known. The editor can show [tinyint]. |
+| `textEditor.queryHints.outputType.length` | Output type · Show length | Boolean | True | All | At once | Include known lengths, such as varchar(64). The editor can show [tinyint]. |
+| `textEditor.queryHints.outputType.casing` | Output type · Type casing | One of `dialect` (Dialect default), `upper` (Uppercase), `lower` (Lowercase) | Dialect default | All | At once | Use the dialect’s type names or force uppercase or lowercase. The editor can show [tinyint]. |
+| `textEditor.queryHints.nullability.mode` | Nullability · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show [nullable]. |
+| `textEditor.queryHints.nullability.scope` | Nullability · Limit to | One of `all` (All eligible sites), `statement` (Current statement), `selection` (Selection) | All eligible sites | All | At once | Narrow the eligible sites. Selection shows nothing when there is no selection. The editor can show [nullable]. |
+| `textEditor.queryHints.nullability.detail` | Nullability · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show [nullable]. |
+| `textEditor.queryHints.nullability.priority` | Nullability · Display priority | Integer 0–100 | 50 | All | At once | Higher values take precedence when labels compete for space. The editor can show [nullable]. |
+| `textEditor.queryHints.nullability.states` | Nullability · Which states to show | One of `nullable` (All nullable), `both` (Both states) | All nullable | All | At once | Choose Both states to include known non-nullable results. The editor can show [nullable]. |
+| `textEditor.queryHints.nullability.style` | Nullability · Label style | One of `words` (Words), `symbol` (Compact symbol) | Words | All | At once | Use words or a compact symbol to indicate nullability. The editor can show [nullable]. |
+| `textEditor.queryHints.ordinal.mode` | Ordinal column references · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show [Revenue]. |
+| `textEditor.queryHints.ordinal.scope` | Ordinal column references · Limit to | One of `all` (All eligible sites), `statement` (Current statement), `selection` (Selection) | All eligible sites | All | At once | Narrow the eligible sites. Selection shows nothing when there is no selection. The editor can show [Revenue]. |
+| `textEditor.queryHints.ordinal.detail` | Ordinal column references · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show [Revenue]. |
+| `textEditor.queryHints.ordinal.priority` | Ordinal column references · Display priority | Integer 0–100 | 50 | All | At once | Higher values take precedence when labels compete for space. The editor can show [Revenue]. |
+| `textEditor.queryHints.ordinal.orderBy` | Ordinal column references · ORDER BY | Boolean | True | All | At once | Identify the projected column referenced by a position in ORDER BY. The editor can show [Revenue]. |
+| `textEditor.queryHints.ordinal.groupBy` | Ordinal column references · GoogleSQL GROUP BY | Boolean | True | All | At once | Identify positional references in GoogleSQL GROUP BY. SQL Server does not use these positions. The editor can show [Revenue]. |
+| `textEditor.queryHints.ordinal.expression` | Ordinal column references · Display | One of `alias` (Prefer alias), `expression` (Source expression) | Prefer alias | All | At once | Choose the source expression or prefer its alias when available. The editor can show [Revenue]. |
+| `textEditor.queryHints.ordinal.maxLength` | Ordinal column references · Maximum expression length | Integer 8–256 | 48 | All | At once | Limit how much of the source expression appears in a label. The editor can show [Revenue]. |
+
+### Text Editor › Query Hints › Appearance
+
+Adjust label spacing, readability and visibility while you work.
+
+| Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `textEditor.queryHints.appearance.inlineDensity` | Inline density | One of `compact` (Compact), `full` (Full) | Compact | All | At once | Choose how much space inline labels use. |
+| `textEditor.queryHints.appearance.compactNames` | Use short names | Boolean | True | All | At once | Shorten names in labels where possible. |
+| `textEditor.queryHints.appearance.brackets` | Show brackets | Boolean | True | All | At once | Enclose labels in square brackets, such as [tinyint]. |
+| `textEditor.queryHints.appearance.align` | Align consecutive projections | Boolean | False | All | At once | Line up labels on consecutive projections where space allows. |
+| `textEditor.queryHints.appearance.maxGap` | Maximum alignment gap | Integer 1–80 columns | 20 columns | All | At once | Skip alignment when the gap would be wider than this many columns. |
+| `textEditor.queryHints.appearance.labels` | Maximum labels per line | Integer 1–12 | 3 | All | At once | Show the highest priority labels first. Additional labels are available through overflow. |
+| `textEditor.queryHints.appearance.maxWidth` | Maximum hint width | Integer 40–800 px | 280 px | All | At once | Limit the width of each label in pixels. |
+| `textEditor.queryHints.appearance.fontSize` | Hint font size | Integer 11–32 px | 11 px | All | At once | Choose the size of inline labels independently of the SQL text. |
+| `textEditor.queryHints.appearance.opacity` | Text opacity | Integer 70–100 % | 85 % | All | At once | Adjust label opacity while preserving readable contrast. |
+| `textEditor.queryHints.appearance.hover` | Show details on hover | Boolean | True | All | At once | Show details when the pointer rests on a hint. |
+| `textEditor.queryHints.appearance.hideCaret` | Hide on the caret line | Boolean | False | All | At once | Keep the line containing the text cursor clear of hints. |
+
+### Text Editor › Query Hints › SQL Server overrides
+
+Override visibility for SQL Server. Inherit follows each inline setting, then the general default.
+
+| Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `textEditor.queryHints.outputType.sqlserver.mode` | Output type · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show [tinyint]. Named "SQL Server overrides · Output type · Visibility" outside its section. |
+| `textEditor.queryHints.nullability.sqlserver.mode` | Nullability · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show [nullable]. Named "SQL Server overrides · Nullability · Visibility" outside its section. |
+| `textEditor.queryHints.ordinal.sqlserver.mode` | Ordinal column references · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show [Revenue]. Named "SQL Server overrides · Ordinal column references · Visibility" outside its section. |
+
+### Text Editor › Query Hints › BigQuery overrides
+
+Override visibility for BigQuery. Inherit follows each inline setting, then the general default.
+
+| Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `textEditor.queryHints.outputType.bigquery.mode` | Output type · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show [INT64]. Named "BigQuery overrides · Output type · Visibility" outside its section. |
+| `textEditor.queryHints.nullability.bigquery.mode` | Nullability · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show [nullable]. Named "BigQuery overrides · Nullability · Visibility" outside its section. |
+| `textEditor.queryHints.ordinal.bigquery.mode` | Ordinal column references · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show [Revenue]. Named "BigQuery overrides · Ordinal column references · Visibility" outside its section. |
+
 ### Query Execution › General
 
 Statement-at-caret execution options shared by SQL Server and BigQuery.
@@ -576,4 +664,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (252 today).
+A patch holds at most one entry per setting (299 today).

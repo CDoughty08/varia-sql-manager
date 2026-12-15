@@ -128,6 +128,7 @@ import { editingContribution } from '../contributions/editing'
 import { BookmarkService } from '../editor/bookmarks'
 import { EditorDialogs } from '../editor/go-to-line'
 import { StatementPreviewService } from '../editor/statement-preview'
+import { QueryHintController } from '../editor/QueryHintController'
 import { createFormatOnSaveGate, SqlFormattingService } from '../services/sql-formatting'
 import { SqlQuickFixService } from '../editor/sql-quick-fixes'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
@@ -310,6 +311,7 @@ export interface Workbench extends Disposable {
   readonly bookmarks: BookmarkService
   /** Ctrl+Shift (⌘⇧) statement-at-caret highlight preview, QueryBar pill state, and execution flash (QOL-06). */
   readonly statementPreview: StatementPreviewService
+  readonly queryHints: QueryHintController
   /** Unified SQL Formatter profile resolution, commands, and format-on-save/paste/execute lifecycle (QOL-07d). */
   readonly sqlFormatting: SqlFormattingService
   /** The query editor's dialogs (Go To Line). */
@@ -1100,7 +1102,6 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     notify: (message, severity = 'warning') => notifications.notify({ severity, key: 'bigquery.costHygiene.expandStar', message })
   })
   // explorer.index.changed: evictions un-record hydrate targets; attaches clear lookup caches & re-run cold SQL diagnostics; invalidations clear and rebuild.
-  const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, sqlQuickFixes, bigQueryCostHygiene, search: objectSearch })
   const bigQueryProperties = new BigQueryPropertiesService({
     api, documents, connections, results, scriptingOptions,
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
@@ -1142,6 +1143,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     sqlLanguage, connections, scripting, peek, peekTabs, indexDefinition: indexCompletion,
     openIndexDefinition: indexDefinitionOpener({ api, documents, connections, opened: () => focusLater(() => documents.focusActive()) })
   })
+  const queryHints = new QueryHintController({
+    monaco, documents, connections, backend, sqlLanguage, objectSearch, settings, quickInput, editorPeek, editorGroups, panes, workspace, queries, events
+  })
+  const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, sqlQuickFixes, bigQueryCostHygiene, queryHints, search: objectSearch })
   // A dependency is shown as Search Objects' Reveal shows a hit; a failed walk says why in the command banner.
   const dependencies = new DependenciesService({
     api, connections, explorer,
@@ -1307,8 +1312,19 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
         || !!documents.boundEditor?.getContainerDomNode().contains(target)
         || ssisDocuments.scripts.containsTarget(target)
     },
-    keyDown: event => { peek.keyDown(event.key, event.repeat); profilePeek.keyDown(event.key, event.repeat); inspector.keyDown(event.key, event.repeat); statementPreview.handleKeyDown(event) },
-    keyUp: event => { peek.keyUp(event.key); profilePeek.keyUp(event.key); inspector.keyUp(event.key); statementPreview.handleKeyUp(event) }, blur: () => { peek.blur(); profilePeek.blur(); inspector.blur(); statementPreview.clear() } })
+    keyDown: event => {
+      peek.keyDown(event.key, event.repeat); profilePeek.keyDown(event.key, event.repeat); inspector.keyDown(event.key, event.repeat)
+      statementPreview.handleKeyDown(event)
+      if (event.key !== 'Escape' || !(menus.ownsKeyboard() || modalOpen() || quickInput.visible || keybindings.capturing)) {
+        queryHints.handleKeyDown(event, event.view ?? undefined)
+      }
+    },
+    keyUp: event => {
+      peek.keyUp(event.key); profilePeek.keyUp(event.key); inspector.keyUp(event.key)
+      statementPreview.handleKeyUp(event)
+      queryHints.handleKeyUp(event, event.view ?? undefined)
+    },
+    blur: owner => { peek.blur(); profilePeek.blur(); inspector.blur(); statementPreview.clear(); queryHints.blur(owner) } })
   const shortcutsBinding = userShortcuts.bind({ keybindings, gestures: gesturesFor(platform) })
   if (!shortcuts) void userShortcuts.load()
   const menuState = new MenuStatePublisher({ commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), send: state => api.setMenuState(state) })
@@ -1406,6 +1422,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     shellOptions,
     bookmarks,
     statementPreview,
+    queryHints,
     sqlFormatting,
     editorDialogs,
     sampleDialog,
@@ -1616,6 +1633,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       multiExecutePrompts.dispose()
       safetyGuard.dispose()
       safetyPrompts.dispose()
+      queryHints.dispose()
       sqlLanguage.dispose()
       indexCompletion.dispose()
       sqlQuickFixes.dispose()
@@ -1731,6 +1749,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const listeners = [
     workspaceFocusListeners,
+    queryHints.trackMenus(menus),
+    commands.onWillExecute(({ id, source }) => {
+      if (source === 'palette' && id !== 'editor.inspectQueryHints' && id !== 'editor.showQueryHints') queryHints.blur()
+    }),
     bindMainChannel(api, { commands, files }, () => shellFaulted),
     menuState.start(),
     keybindings.attach(window),

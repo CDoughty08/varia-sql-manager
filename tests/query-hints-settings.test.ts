@@ -267,12 +267,13 @@ it('fits the longest hint overrides alongside unrelated preferences and preserve
   const unknown = Object.fromEntries(Array.from({ length: settingsLimits.unknownKeys }, (_, i) => ['future.label' + i, 'Résumé'.repeat(16)]))
   const file = storedSettings({ ...existing, ...overrides, 'environment.network.proxyServer': 'http://proxy.example.com:8080' }, unknown)
   expect(Buffer.byteLength(JSON.stringify(file, null, 2) + '\n')).toBeLessThanOrEqual(settingsLimits.fileBytes)
-  // Until registration this build models a down-level reader for the new keys.
+  // This build understands the shipped subset and treats later hints as unknown.
   const downgraded = parseStoredSettings(storedSettings(overrides))!
   const retained = Object.entries(downgraded.unknown)
   expect(retained).toHaveLength(settingsLimits.unknownKeys)
-  const rewritten = JSON.parse(JSON.stringify(storedSettings({ 'textEditor.sql.tabSize': 2 }, downgraded.unknown)))
+  const rewritten = JSON.parse(JSON.stringify(storedSettings({ ...downgraded.overrides, 'textEditor.sql.tabSize': 2 }, downgraded.unknown)))
   const upgraded = new QueryHintDraft(fixtures, rewritten.values)
+  expect(upgraded.values[output]).toBe(overrides[output])
   for (const [key, value] of retained) expect(upgraded.values[key as keyof HintValues]).toBe(value)
   const discarded = Object.keys(overrides).filter(key => key.endsWith('.mode') && !Object.hasOwn(rewritten.values, key)) as (keyof HintValues)[]
   expect(discarded.length).toBeGreaterThan(0)

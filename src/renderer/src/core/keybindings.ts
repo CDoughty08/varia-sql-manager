@@ -11,6 +11,7 @@ import type { CommandArgs, Disposable } from './types'
 
 /** The parts of a `KeyboardEvent` the dispatcher reads and calls, so tests can pass plain objects. */
 export interface KeyDownEvent extends KeyEventLike {
+  readonly view?: Window | null
   readonly defaultPrevented: boolean
   readonly repeat: boolean
   preventDefault(): void
@@ -51,7 +52,7 @@ export interface KeybindingServiceOptions {
   /** The active workspace for keybinding scoping; defaults to `context.get().activeWorkspace`. Popout SQL windows override to `'sql'`. */
   readonly workspace?: () => WorkspaceId
   /** The window lost focus, so a held key's release will not be seen: Peek drops its modifier. */
-  readonly blur?: () => void
+  readonly blur?: (owner?: Window) => void
 }
 /** A captured chord: one canonical chord (`ctrl+shift+e`), or two separated by a space after Ctrl/⌘+K (`ctrl+k ctrl+c`). */
 export type CaptureListener = (chord: string, event: KeyDownEvent) => void
@@ -176,9 +177,9 @@ export class KeybindingService implements Disposable {
     target.addEventListener('keydown', keyDown, true)
     target.addEventListener('keyup', keyUp, true)
     target.addEventListener('focusout', focusOut, true)
-    const blur = () => {
+    const blur = (event: Event) => {
       reset(); this.controlHeld = false
-      try { this.options.blur?.() } catch (error) { onUnexpectedError(error) }
+      try { this.options.blur?.((event as FocusEvent)?.view ?? undefined) } catch (error) { onUnexpectedError(error) }
     }
     target.addEventListener('blur', blur)
     const detach = () => {

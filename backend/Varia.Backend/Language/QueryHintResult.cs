@@ -10,7 +10,8 @@ internal sealed record QueryHintCapacity(object Size, string Unit);
 internal sealed record QueryHintType(string Base, QueryHintCapacity? Capacity = null, byte? Precision = null, byte? Scale = null, string? Collation = null);
 internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, int? Parent = null, bool? ReturnsRows = null,
     int? Scope = null, int? Source = null, int? Ordinal = null, QueryHintFacet<string>? Name = null,
-    QueryHintFacet<QueryHintType>? Type = null, QueryHintFacet<bool?>? Nullable = null);
+    QueryHintFacet<QueryHintType>? Type = null, QueryHintFacet<bool?>? Nullable = null,
+    string? Form = null, int? AliasEnd = null, int? Output = null, string? Clause = null, int? AliasStart = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
     bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,
@@ -69,10 +70,27 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             if (item.ReturnsRows is false || item.Parent is not null && item.ReturnsRows is true ||
                 item.Scope is not null || item.Name is not null || item.Type is not null || item.Nullable is not null) throw Invalid();
         }
-        else if (item.Kind is not ("output" or "expression" or "target" or "source" or "star") ||
+        else if (item.Kind is not ("output" or "expression" or "target" or "source" or "star" or "ordinal") ||
             item.Parent is not null || item.ReturnsRows is not null || item.Scope is null ||
-            item.Kind is "source" or "star" && (item.Type is not null || item.Nullable is not null) ||
-            item.Kind == "star" && item.Name is not null) throw Invalid();
+            item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
+            item.Kind is "star" or "ordinal" && item.Name is not null) throw Invalid();
+        if (item.Kind != "output" && (item.Form is not null || item.AliasEnd is not null || item.AliasStart is not null) ||
+            item.AliasStart is { } aliasStart && (request.Context.ProviderId != Providers.SqlServer ||
+                item.AliasEnd is not null || aliasStart < items[item.Scope!.Value].Span.Start ||
+                !new QueryHintSpan(aliasStart, item.Span.Start).Valid(request.Text)) ||
+            item.Form is not (null or "column" or "cast" or "local" or "literal" or "expression") ||
+            item.AliasEnd is { } aliasEnd && (aliasEnd > items[item.Scope!.Value].Span.End ||
+                !new QueryHintSpan(item.Span.End, aliasEnd).Valid(request.Text))) throw Invalid();
+        if (item.Kind == "ordinal")
+        {
+            if (item.Output is not { } outputId || !items.TryGetValue(outputId, out var output) ||
+                output.Kind != "output" || output.Scope != item.Scope || output.Ordinal is not { } number ||
+                item.Span.Start < (output.AliasEnd ?? output.Span.End) || item.Clause is not ("orderBy" or "groupBy") ||
+                item.Clause == "groupBy" && request.Context.ProviderId != Providers.BigQuery ||
+                !request.Text.AsSpan(item.Span.Start, item.Span.End - item.Span.Start)
+                    .SequenceEqual(number.ToString(System.Globalization.CultureInfo.InvariantCulture))) throw Invalid();
+        }
+        else if (item.Output is not null || item.Clause is not null) throw Invalid();
         if (item.Kind != "star" && item.Source is not null ||
             item.Kind is not ("output" or "target") && item.Ordinal is not null ||
             item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();

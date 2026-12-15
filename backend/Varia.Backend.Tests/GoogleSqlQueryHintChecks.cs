@@ -30,6 +30,7 @@ internal static class GoogleSqlQueryHintChecks
     {
         Fixtures(check);
         Expressions(check);
+        ProjectionSites(check);
         Limits(check);
         Metadata(check, connection);
     }
@@ -107,6 +108,59 @@ internal static class GoogleSqlQueryHintChecks
             "WITH c AS (SELECT 1) SELECT 1 FROM c", "SET @@dataset_id='other'; SELECT 1", "SELECT AS STRUCT 1 AS x",
             "SELECT CAST(7 AS", "SELECT 'open" })
             check(Bind(query) is { IsIncomplete: true, Items.Count: 0 }, "GoogleSQL suppresses unproven scope " + query);
+    }
+
+    private static void ProjectionSites(Action<bool, string> check)
+    {
+        const string forms = "DECLARE n INT64;\r\nSELECT /* 🧭 */ -3 AS `first label`, SAFE_CAST('7' AS INT64) score, n, n + 1;";
+        var output = Bind(forms).Items;
+        check(output is [_, { Form: "literal", Name.Value: "first label" }, { Form: "cast", Name.Value: "score" },
+            { Form: "local", AliasEnd: null }, { Form: "expression", AliasEnd: null }] &&
+            forms[output[1].Span.Start..output[1].Span.End] == "-3" &&
+            output[1].AliasEnd == forms.IndexOf(',') &&
+            output[2].AliasEnd == forms.IndexOf(", n", StringComparison.Ordinal) &&
+            forms[output[2].Span.Start..output[2].Span.End] == "SAFE_CAST('7' AS INT64)",
+            "GoogleSQL reports syntax forms and keeps alias placement separate from UTF-16 expression spans");
+
+        const string grouped = "SELECT s.Id AS a, s.Label AS b FROM Sales.Orders AS s\r\nGROUP BY 2, 1 ORDER BY 1 DESC NULLS LAST, 2;";
+        var result = Bind(grouped, ["ordinal"]);
+        var sites = result.Items.Where(i => i.Kind == "ordinal").ToArray();
+        check(!result.IsIncomplete && result.Items is [{ Id: 0 }, { Id: 1, Form: "column" }, { Id: 2, Form: "column" },
+                { Output: 2, Clause: "groupBy" }, { Output: 1, Clause: "groupBy" },
+                { Output: 1, Clause: "orderBy" }, { Output: 2, Clause: "orderBy" }] &&
+            sites.All(site => site.Scope == 0 && site.Span.End == site.Span.Start + 1 && grouped[site.Span.Start] - '0' == site.Output) &&
+            sites.Select(site => site.Span.Start).SequenceEqual(new[] {
+                grouped.IndexOf("2,", StringComparison.Ordinal), grouped.IndexOf("1 ORDER", StringComparison.Ordinal),
+                grouped.IndexOf("1 DESC", StringComparison.Ordinal), grouped.LastIndexOf('2') }),
+            "GoogleSQL links bare GROUP BY and ORDER BY positions in source order with digits-only spans");
+        check(Bind("SELECT 1 AS n GROUP BY 1", ["ordinal", "outputType", "nullability"]) is
+            { IsIncomplete: true, Items: [_, { Form: "literal", Type: null, Nullable: null }, { Clause: "groupBy", Output: 1 }] },
+            "grouped slots support ordinal references without assuming grouped result facets");
+        const string afterGroup = "SELECT 1 AS n GROUP BY 1; SELECT 2 AS m;";
+        check(Bind(afterGroup) is { IsIncomplete: true, Items: [_, { Name.Value: "m", Type.Value.Base: "INT64", Nullable.Value: false }] } &&
+            Bind(afterGroup, ["ordinal", "outputType", "nullability"]).Items is
+                [_, { Type: null, Nullable: null }, { Clause: "groupBy" }, _, { Name.Value: "m", Type.Value.Base: "INT64", Nullable.Value: false }],
+            "toggling ordinal references cannot change type or nullability evidence for the next statement");
+        check(Bind("SELECT 10 AS n ORDER BY 1").Items is [_, { Form: "literal", Type.Value.Base: "INT64" }] &&
+            Bind("SELECT s.Id FROM Sales.Orders s ORDER BY 1", ["ordinal"]).Items is
+                [_, { Form: "column", AliasEnd: null, Type: null }, { Clause: "orderBy", Output: 1 }],
+            "ordering sites require the ordinal family and never require type inference");
+        check(Bind("SELECT 1 AS n, 2 AS n ORDER BY 2; SELECT 3 ORDER BY 1", ["ordinal"]).Items is
+            [{ Id: 0 }, { Id: 1 }, { Id: 2 }, { Scope: 0, Output: 2 }, { Id: 4 }, { Id: 5 }, { Scope: 4, Output: 5 }],
+            "ordinal targets are output IDs within each scope, independent of duplicate aliases");
+        check(Bind("SELECT 1 AS head, *, 2 AS tail FROM Sales.Orders ORDER BY 1, 2, 3", ["ordinal"]) is
+            { Reasons: ["unknownWidth"], Items: [_, { Ordinal: 1 }, { Kind: "star" }, { Ordinal: null }, { Output: 1 }] },
+            "only positions before the first star have proven output IDs");
+        check(Bind("SELECT 1 ORDER BY 01, 0, +1, -1, 1.0, (1), 1+1, 2, 1 DESC", ["ordinal"]).Items is
+            [_, { Id: 1 }, { Clause: "orderBy", Output: 1 }], "skip noncanonical, nested, computed and out-of-range sort positions");
+        check(Bind("SELECT ROW_NUMBER() OVER (ORDER BY 1) AS n ORDER BY 1", ["ordinal"]).Items is
+            [_, { Form: "expression" }, { Clause: "orderBy", Output: 1 }], "window-local ordering is not a projection reference");
+        foreach (var grouping in new[] { "ROLLUP(1)", "CUBE(1)", "GROUPING SETS ((1))", "ALL" })
+            check(Bind("SELECT Id FROM Sales.Orders GROUP BY " + grouping, ["ordinal"]) is { IsIncomplete: true, Items.Count: 0 },
+                "do not map positions inside unsupported grouping forms");
+        var repeated = "SELECT 1 ORDER BY " + string.Join(',', Enumerable.Repeat("1", QueryHintBuilder.MaxItems));
+        check(Bind(repeated, ["ordinal"]) is { Reasons: ["budget"], Items.Count: 0 },
+            "ordinal references share the graph limit and cannot leave a truncated projection");
     }
 
     private static void Limits(Action<bool, string> check)

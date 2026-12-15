@@ -1,6 +1,6 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
-import { checkQueryHintEditor, checkQueryHintHover, checkQueryHintIsolation } from './fixtures/query-hints.mjs'
+import { checkBigQueryHints, checkQueryHintEditor, checkQueryHintHover, checkQueryHintIsolation, checkSqlServerHints } from './fixtures/query-hints.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -123,6 +123,8 @@ async function connect(server) {
 }
 
 try {
+  // Exercise the renderer proof and ordinary editing with passive analysis explicitly disabled.
+  await writeFile(join(profile, 'settings.json'), JSON.stringify({ version: 1, values: { 'textEditor.queryHints.enabled': false } }))
   await launch()
   await expect.poll(() => editorOverflowHosts(page).evaluateAll(hosts => hosts.every(host => getComputedStyle(host).backgroundColor === 'rgba(0, 0, 0, 0)'))).toBe(true)
   await expect(page.getByLabel('SQL IntelliSense', { exact: true })).toHaveText('IntelliSense off')
@@ -281,6 +283,7 @@ try {
   await expect(queryDatabase(page).getByRole('option', { name: 'AppData', exact: true })).toHaveCount(1)
   await queryDatabase(page).selectOption('AppData')
   const tabA = await activeDocumentName(page)
+  await checkSqlServerHints(page, mod, application, languageCalls, idA, failures)
   await suggestAndAccept(page, page, 'CustomerAppData')
   await expect.poll(async () => (await languageCalls('language.complete')).at(-1)?.params.context).toEqual({ providerId: 'sqlserver', connectionId: idA, database: 'AppData' })
   const documentA = (await languageCalls('language.complete')).at(-1).params.documentId
@@ -545,6 +548,7 @@ try {
   await launch({ VARIA_TEST_BIGQUERY_ENDPOINT: 'http://127.0.0.1:9/' })
   const bigQueryId = await connectBigQuery()
   await expect(page.getByLabel('SQL IntelliSense', { exact: true })).toHaveText('IntelliSense')
+  await checkBigQueryHints(page, mod, application, languageCalls, bigQueryId)
   await setText(page, page, 'SELECT * FROM ord')
   await page.keyboard.press('Control+Space')
   await expect(suggestionOption(page, 'orders')).toBeVisible()

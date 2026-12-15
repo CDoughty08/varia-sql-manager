@@ -23,6 +23,7 @@ export const submenuIds = [
   'edit.intellisense',
   'theme',
   'query.connection',
+  'editor.queryHints',
   'explorer.new',
   'explorer.tasks',
   'explorer.tasks.restore',
@@ -64,6 +65,7 @@ export const menuIds: readonly MenuId[] = [
   'window',
   'help',
   'editor.context',
+  'editor.queryHints',
   'explorer.context',
   'explorer.new',
   'explorer.tasks',
@@ -131,6 +133,10 @@ export interface SubmenuDescriptor {
 export type DynamicSubmenu = 'theme' | 'recentFiles' | 'agentStepSuccess' | 'agentStepFailure' | 'agentStepAdd' | 'agentJobCategories'
 /** Submenus, placed like commands. One with nothing visible in it is left out (`pruneMenu`). */
 export const submenus: Readonly<Record<SubmenuId, SubmenuDescriptor>> = {
+  'editor.queryHints': {
+    providers: bothProviders, title: 'Query Hints', nativeId: 'editor.queryHints',
+    placements: [{ menu: 'editor.context', group: '2_hints', order: 1, mnemonic: 'h', when: 'activeDocumentIsQuery && !activeDocumentIsMultiServer' }]
+  },
   // Visual Studio's File › Recent Files, before Exit; its items are the files (File › Open Recent File… runs each).
   'file.recent': { providers: bothProviders, title: 'Recent Files', nativeId: 'file.recent', dynamic: 'recentFiles', placements: [{ menu: 'file', group: '7_recent', order: 1, mnemonic: 'f' }] },
   // Edit's submenus in the order of the Visual Studio shell SSMS 22 runs on: Advanced comes before Bookmarks.

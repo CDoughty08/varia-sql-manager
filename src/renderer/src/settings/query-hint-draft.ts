@@ -5,12 +5,12 @@ import { hintModeKey, type HintKey, type HintMode, type HintOverrides, type Hint
 import { valueSchema } from '../../../shared/settings/schema'
 import { normalizeQuery, settingMatches } from './search'
 
-type Preset = 'quiet' | 'all' | NonNullable<(typeof queryHintCatalog)[QueryHintId]['topic']>
+export type Preset = 'quiet' | 'all' | NonNullable<(typeof queryHintCatalog)[QueryHintId]['topic']>
 type Value = HintValues[HintKey]
 type Change = { readonly before: Value, readonly value: Value }
 type HintPatch = { readonly [K in HintKey]?: HintValues[K] | null }
 type Filter = { id?: QueryHintId, provider?: ProviderId, page?: string, key?: HintKey }
-type PresetOptions = { provider?: ProviderId, includeCustomized?: boolean }
+export type PresetOptions = { provider?: ProviderId, includeCustomized?: boolean }
 type Catalog = { readonly rows: readonly HintRow[], readonly defaults: HintOverrides }
 
 function applies(row: HintRow, filter: Filter) {
@@ -29,6 +29,7 @@ function applicable(row: HintRow, values: HintOverrides) {
 }
 
 export class QueryHintDraft {
+  private readonly unfinished = new Map<HintKey, { before: Value, value: string | number }>()
   private readonly rows = new Map<HintKey, HintRow>()
   private saved: HintOverrides
   private readonly edits = new Map<HintKey, Change>()
@@ -47,11 +48,30 @@ export class QueryHintDraft {
     return { ...this.saved, ...Object.fromEntries([...this.edits].map(([key, entry]) => [key, entry.value])) }
   }
 
+  /** Number fields may be empty or out of range while typing. Never use partial text in a preview or a patch. */
+  get fields() {
+    return { ...this.values, ...Object.fromEntries([...this.unfinished].map(([key, entry]) => [key, entry.value])) }
+  }
+
+  copy() {
+    const draft = new QueryHintDraft(this.catalog, this.saved)
+    for (const [key, change] of this.edits) draft.edits.set(key, change)
+    for (const [key, field] of this.unfinished) draft.unfinished.set(key, field)
+    draft.previous = this.previous && new Map(this.previous)
+    return draft
+  }
+
+  get hasEdits() { return this.edits.size > 0 || this.unfinished.size > 0 }
+
+  get canUndoPreset() { return !!this.previous }
+
+  clearPresetUndo() { this.previous = undefined }
+
   visible(filter: Filter & { search?: string, modified?: boolean } = {}) {
     const values = this.values
     const search = normalizeQuery(filter.search ?? '')
     return [...this.rows].filter(([key, row]) => applies(row, filter) && applicable(row, values)
-      && (!filter.modified || this.edits.has(key))
+      && (!filter.modified || this.edits.has(key) || this.unfinished.has(key))
       && (!search || settingMatches(row.def, search))).map(([, row]) => row)
   }
 
@@ -63,6 +83,13 @@ export class QueryHintDraft {
   reconcile(stored: HintOverrides) {
     this.saved = this.snapshot(stored)
     for (const [key, edit] of this.edits) if (this.saved[key] === edit.value) this.edits.delete(key)
+    this.discardHiddenText()
+  }
+
+  private discardHiddenText() {
+    if (!this.unfinished.size) return
+    const values = this.values
+    for (const key of this.unfinished.keys()) if (!applicable(this.rows.get(key)!, values)) this.unfinished.delete(key)
   }
 
   get conflicts() {
@@ -73,11 +100,23 @@ export class QueryHintDraft {
     const row = this.rows.get(key)
     if (!row || !valueSchema(row.def).safeParse(value).success) throw new Error('Invalid query hint preference.')
     if (value === this.saved[key]) this.edits.delete(key)
-    else this.edits.set(key, { value, before: this.edits.get(key)?.before ?? this.saved[key]! })
+    else this.edits.set(key, { value, before: this.unfinished.get(key)?.before ?? this.edits.get(key)?.before ?? this.saved[key]! })
+    this.unfinished.delete(key)
+  }
+
+  editField(key: HintKey, value: string | number | boolean) {
+    const row = this.rows.get(key)
+    if (row?.def.type === 'integer' && typeof value !== 'boolean' && !valueSchema(row.def).safeParse(value).success) {
+      this.unfinished.set(key, { value, before: this.unfinished.get(key)?.before ?? this.edits.get(key)?.before ?? this.saved[key]! })
+      this.forgetPresetKey(key)
+      return
+    }
+    this.set(key, value as Value)
   }
 
   set<K extends HintKey>(key: K, value: HintValues[K]) {
     this.put(key, value)
+    this.discardHiddenText()
     this.forgetPresetKey(key)
   }
 
@@ -86,6 +125,7 @@ export class QueryHintDraft {
       this.put(key, this.catalog.defaults[key]!)
       this.forgetPresetKey(key)
     }
+    this.discardHiddenText()
   }
 
   private forgetPresetKey(key: HintKey) {
@@ -121,6 +161,7 @@ export class QueryHintDraft {
 
   /** Return one settings write. Keep the draft until main accepts it. */
   pending(): { patch: HintPatch, expected: HintOverrides } | undefined {
+    if (this.unfinished.size) throw new Error('Complete the query hint number fields before saving.')
     if (!this.edits.size) return undefined
     const patch: Partial<Record<HintKey, Value | null>> = {}
     const expected: Partial<Record<HintKey, Value>> = {}
@@ -132,6 +173,7 @@ export class QueryHintDraft {
   }
 
   cancel() {
+    this.unfinished.clear()
     this.edits.clear()
     this.previous = undefined
   }

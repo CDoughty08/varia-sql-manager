@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (684)
+## Commands (691)
 
 ### File
 
@@ -157,6 +157,13 @@ keys it uses are listed below.
 | Decrease Tab Stack Height | `editor.decreaseTabRows` | — | — | — | `hasActiveDocument` | Query tab context menu › Decrease Tab Stack Height |
 | Move Editor into New Window | `editor.moveToNewWindow` | — | — | — | `hasActiveDocument` | Query tab context menu › Move into New Window |
 | Move Editor Back into Main Window | `editor.moveToMainWindow` | — | — | — | `hasActiveDocument` | Query tab context menu › Move Back into Main Window |
+| Inspect Query Hints | `editor.inspectQueryHints` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Inspect Query Hints |
+| Show Query Hints Now | `editor.showQueryHints` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Show Hints Now |
+| Toggle Query Hints for This Tab | `editor.toggleQueryHints` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Toggle Hints for This Tab |
+| Set Query Hint Visibility for This Tab… | `editor.setQueryHintMode` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Set Visibility for This Tab… |
+| Hide This Kind of Query Hint… | `editor.hideQueryHint` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Hide This Kind… |
+| Restore Query Hint Defaults for This Tab | `editor.resetQueryHints` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Restore Inherited Visibility |
+| Configure Query Hint… | `editor.configureQueryHint` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Configure This Hint… |
 | Toggle Word Wrap | `editor.toggleWordWrap` | Alt+Z | Alt+Z | — | Always; checked when `editorWordWrap` | Edit › Advanced › Word Wrap |
 | View White Space | `editor.toggleWhitespace` | — | — | — | Always; checked when `editorWhitespace` | Edit › Advanced › View White Space |
 | Toggle Line Numbers | `editor.toggleLineNumbers` | — | — | — | Always; checked when `editorLineNumbers` | — |
@@ -1053,6 +1060,7 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 | `2_execute` | Pa**r**se | `query.parse` | Always |
 | `2_execute` | **D**isplay Estimated Execution Plan | `query.estimatePlan` | Always |
 | `2_execute` | Display **E**stimated Plan in Query Session | `query.estimateSessionPlan` | Always |
+| `2_hints` | Query **H**ints › | Submenu: Editor context menu › Query Hints | `activeDocumentIsQuery && !activeDocumentIsMultiServer` |
 | `3_clipboard` | Cu**t** | `edit.cut` | Always |
 | `3_clipboard` | **C**opy | `edit.copy` | Always |
 | `3_clipboard` | **P**aste | `edit.paste` | Always |
@@ -1062,6 +1070,18 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 | `3_format` | Format Document | `edit.formatDocument` | Always |
 | `3_format` | Format **W**ith Profile… | `edit.formatWithProfile` | Always |
 | `9_palette` | Comm**a**nd Palette… | `workbench.showCommands` | Always |
+
+#### Editor context menu › Query Hints
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_inspect` | **I**nspect Query Hints | `editor.inspectQueryHints` | Always |
+| `1_inspect` | **S**how Hints Now | `editor.showQueryHints` | Always |
+| `2_tab` | **T**oggle Hints for This Tab | `editor.toggleQueryHints` | Always |
+| `2_tab` | Set **V**isibility for This Tab… | `editor.setQueryHintMode` | Always |
+| `2_tab` | **H**ide This Kind… | `editor.hideQueryHint` | Always |
+| `2_tab` | **R**estore Inherited Visibility | `editor.resetQueryHints` | Always |
+| `3_options` | **C**onfigure This Hint… | `editor.configureQueryHint` | Always |
 
 #### Object Explorer context menu (`explorer.context`)
 
