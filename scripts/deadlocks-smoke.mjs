@@ -41,8 +41,9 @@ const profile = await mkdtemp(resolve('artifacts', 'deadlocks-profile-'))
 const folder = await mkdtemp(resolve('artifacts', 'deadlocks-files-'))
 const xdlPath = join(folder, 'sample-deadlock.xdl')
 await writeFile(xdlPath, fixtureXdl, 'utf8')
+await writeFile(join(folder, 'deadlock-long-fields'), '')
 
-const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile, VARIA_TEST_BACKEND: 'workbench', VARIA_TEST_NODE: process.execPath }
+const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile, VARIA_TEST_BACKEND: 'workbench', VARIA_TEST_BACKEND_DIR: folder, VARIA_TEST_NODE: process.execPath }
 delete env.ELECTRON_RUN_AS_NODE
 const chromiumSandbox = process.getuid?.() !== 0
 const application = await electron.launch({ args: ['.', xdlPath], env, chromiumSandbox })
@@ -122,11 +123,27 @@ try {
   await toolbar.getByRole('button', { name: 'Zoom in', exact: true }).click()
   await expect(zoom).not.toHaveText(fitted)
   const manual = await zoom.textContent()
-  await toolbar.getByRole('button', { name: 'Scroll Deadlock graph controls right' }).click()
+  const right = toolbar.getByRole('button', { name: 'Scroll Deadlock graph controls right' })
+  await right.press('Enter')
+  await expect(right).toBeDisabled()
+  await expect(right).toBeFocused()
   await expect(toolbar.getByRole('button', { name: /Save .xdl/ })).toBeInViewport({ ratio: 1 })
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 960))
   await expect.poll(() => canvas.evaluate(el => el.clientWidth)).toBeGreaterThan(550)
   await expect(zoom).toHaveText(manual)
+
+  // Long login and database names must not push the timestamp or summary out of a split pane.
+  const region = page.getByRole('region', { name: 'Deadlock Graph Viewer', exact: true })
+  const event = deadlockEvents(page).getByRole('option').first()
+  for (const width of [700, 500, 380]) {
+    await region.evaluate((el, width) => { el.style.maxWidth = width + 'px' }, width)
+    await expect.poll(() => event.evaluate(el => el.clientWidth)).toBeLessThan(width)
+    await expect.poll(() => event.getByTitle(/^SPID 54/).evaluate(el => el.clientWidth)).toBeGreaterThan(120)
+    await expect.poll(() => event.getByText(/2026-12-13/).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    for (const label of ['app_orders'.repeat(10), 'SalesDb'.repeat(15)]) {
+      await expect.poll(() => event.getByTitle(label).evaluate(el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth)).toBe(true)
+    }
+  }
 
   expect(failures).toEqual([])
   console.log('Deadlocks smoke checks passed.')

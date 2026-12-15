@@ -66,6 +66,7 @@ export interface QueryStoreDocumentState {
   readonly loadingDetail: boolean
   readonly loadingPlanXml: boolean
   readonly executingAction: boolean
+  readonly awaitingPlanRefresh?: boolean
   readonly overviewError?: QueryStoreError
   readonly rankedError?: QueryStoreError
   readonly detailError?: QueryStoreError
@@ -156,7 +157,7 @@ function defaultApi(): QueryStoreBackendApi {
 }
 
 function selectedScriptAction(doc: QueryStoreDocumentState): QueryStoreAction | undefined {
-  if (doc.disconnected || doc.view === 'overview' || doc.detailError || doc.detail?.queryId !== doc.selectedQueryId) return
+  if (doc.disconnected || doc.awaitingPlanRefresh || doc.view === 'overview' || doc.detailError || doc.detail?.queryId !== doc.selectedQueryId) return
   const plan = doc.detail?.plans.find(p => p.planId === doc.selectedPlanId)
   if (plan) return plan.isForcedPlan ? 'queryStoreUnforcePlan' : 'queryStoreForcePlan'
 }
@@ -167,8 +168,11 @@ function matchesSelectedPlan(doc: QueryStoreDocumentState, action?: QueryStoreAc
     && (action === 'queryStoreRemovePlan' || action === selected)
 }
 
-function defaultScriptState(previous?: QueryStoreScriptState): QueryStoreScriptState {
-  return { open: previous?.open ?? false, size: previous?.size ?? 0.28, content: { state: 'idle', message: 'Select Force Plan, Unforce Plan, or Remove Plan to preview its T-SQL.' } }
+function defaultScriptState(previous?: QueryStoreScriptState, awaitingPlanRefresh = false): QueryStoreScriptState {
+  const message = awaitingPlanRefresh
+    ? 'Plan changed. A successful refresh is required to preview its T-SQL.'
+    : 'Select a query and plan to preview its T-SQL here, or use Script to reopen this drawer.'
+  return { open: previous?.open ?? false, size: previous?.size ?? 0.28, content: { state: 'idle', message } }
 }
 
 /** Builds a QueryStorePlanActionRequest routed strictly through ActionService (actions.script / actions.execute). */
@@ -319,11 +323,12 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     let next: QueryStoreDocumentState = { ...current, ...patch }
     // Manual selection, ranked refresh and a change in forced state can all change the Script target.
     // Retire the old SQL (including in-flight requests) before publishing any new selection.
-    const changed = current.selectedQueryId !== next.selectedQueryId || current.selectedPlanId !== next.selectedPlanId
+    const changed = current.awaitingPlanRefresh !== next.awaitingPlanRefresh
+      || current.selectedQueryId !== next.selectedQueryId || current.selectedPlanId !== next.selectedPlanId
       || ((current.view !== next.view || current.detail !== next.detail || current.detailError !== next.detailError) && selectedScriptAction(current) !== selectedScriptAction(next))
     if (changed) {
       this.nextGen(documentId + ':script')
-      next = { ...next, script: defaultScriptState(next.script) }
+      next = { ...next, script: defaultScriptState(next.script, next.awaitingPlanRefresh) }
     }
     this.docs.set(documentId, next)
     this.emit()
@@ -886,6 +891,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
         loadingDetail: false,
         detailError: undefined,
         detail: data.detail,
+        awaitingPlanRefresh: undefined,
         selectedPlanId,
         comparePlanId,
         ...(!planXmlMatches ? { loadingPlanXml: false, ...clearedPlanXml } : {})
@@ -1190,7 +1196,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
 
   async executePlanAction(documentId: string, action: QueryStoreAction, queryId: number, planId: number): Promise<boolean> {
     const doc = this.docs.get(documentId)
-    if (!doc || doc.disconnected || doc.executingAction) return false
+    if (!doc || doc.disconnected || doc.executingAction || doc.awaitingPlanRefresh) return false
     this.updateDoc(documentId, { executingAction: true })
     try {
       const req = buildQueryStorePlanAction(action, doc.connectionId, doc.database, queryId, planId)
@@ -1206,10 +1212,12 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       const verb = action === 'queryStoreForcePlan' ? `Forced plan #${planId}` : action === 'queryStoreUnforcePlan' ? `Unforced plan #${planId}` : `Removed plan #${planId}`
       this.deps.notifications?.notify({ severity: 'info', key: `queryStore.action.${action}`, message: `${verb} for query #${queryId} in ${doc.database}.` })
       if (action === 'queryStoreRemovePlan') this.evictPlanCacheEntry(documentId, queryId, planId)
-      const latest = this.docs.get(documentId)
-      if (latest?.selectedQueryId === queryId && latest.selectedPlanId === planId) {
-        this.nextGen(documentId + ':script')
-        this.updateDoc(documentId, { script: defaultScriptState(latest.script) })
+      if (this.docs.get(documentId)?.selectedQueryId === queryId) {
+        // A write can also change the previously forced plan. Keep the existing chart visible but
+        // invalidate the entire query's actions until a detail request started after the write succeeds.
+        this.nextGen(documentId + ':detail')
+        this.cancelSlot(documentId, 'detail')
+        this.updateDoc(documentId, { awaitingPlanRefresh: true, loadingDetail: false })
       }
       await this.refresh(documentId)
       return true

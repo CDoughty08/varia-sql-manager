@@ -1729,15 +1729,16 @@ const fakeDeadlockXml = `<deadlock-list>
   </deadlock>
 </deadlock-list>`
 function deadlocksList(params) {
+  const longFields = controlDirectory && existsSync(join(controlDirectory, 'deadlock-long-fields'))
   const limit = Math.min(50, Math.max(1, Number(params?.limit ?? 25)))
   const entries = [{
     id: fakeDeadlockId,
     timestampUtc: '2026-12-13T10:15:01.500Z',
     source: 'ring_buffer',
     victimSpid: 54,
-    victimLogin: 'app_orders',
+    victimLogin: longFields ? 'app_orders'.repeat(10) : 'app_orders',
     victimApp: 'OrderService',
-    database: 'SalesDb',
+    database: longFields ? 'SalesDb'.repeat(15) : 'SalesDb',
     processCount: 2,
     resourceCount: 2,
     summary: 'SPID 54 (victim) vs SPID 61 · SalesDb.dbo.Orders (PK_Orders)'

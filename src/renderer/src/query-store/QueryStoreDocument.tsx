@@ -100,7 +100,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const selectedPlan = useMemo(() => doc?.detail?.plans.find(p => p.planId === doc.selectedPlanId), [doc?.detail, doc?.selectedPlanId])
   const [confirmAction, setConfirmAction] = useState<{ readonly action: QueryStoreAction; readonly queryId: number; readonly planId: number } | undefined>()
 
-  const canWrite = Boolean(doc && !doc.disconnected && (doc.capabilities?.canWrite ?? false))
+  const canWrite = Boolean(doc && !doc.disconnected && !doc.awaitingPlanRefresh && doc.capabilities?.canWrite)
 
   // Reset pending confirmation and truncation popovers whenever the active query, plan, view, connection, or write capability changes.
   useEffect(() => {
@@ -148,7 +148,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
 
   const modeLabel = doc.disconnected ? 'Disconnected' : queryStoreStateLabel(doc.options?.actualState) ?? (doc.loadingOverview ? 'Loading…' : 'Unknown')
   const isProd = queryStore.isProduction(documentId)
-  const writeReason = doc.disconnected ? 'Connection lost.' : doc.capabilities?.writeBlockedReason
+  const needsRefresh = doc.awaitingPlanRefresh ? 'Refresh plan details before scripting or modifying this plan.' : undefined
+  const writeReason = doc.disconnected ? 'Connection lost.' : needsRefresh ?? doc.capabilities?.writeBlockedReason
   const allPlans = doc.detail?.plans ?? []
   const hasMultiplePlans = allPlans.length >= 2
   const hasOverflowPlans = allPlans.length > chartLimits.series
@@ -611,12 +612,12 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         <button
                           type="button"
                           className="qs-btn"
-                          disabled={doc.disconnected || doc.executingAction}
+                          disabled={doc.disconnected || doc.executingAction || doc.awaitingPlanRefresh}
                           onClick={() => {
                             const action: QueryStoreAction = selectedPlan.isForcedPlan ? 'queryStoreUnforcePlan' : 'queryStoreForcePlan'
                             void queryStore.previewActionScript(documentId, action, doc.selectedQueryId!, selectedPlan.planId)
                           }}
-                          title="Preview T-SQL in Script drawer"
+                          title={needsRefresh ?? 'Preview T-SQL in Script drawer'}
                         >
                           <Icon name="code" />
                           <span>Script</span>

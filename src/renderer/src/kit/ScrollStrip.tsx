@@ -35,8 +35,12 @@ export default function ScrollStrip({ label, className, children, role = 'toolba
   const arrow = (direction: -1 | 1) => {
     const left = direction === -1
     const title = `Scroll ${label} ${left ? 'left' : 'right'}`
-    return <button type="button" className="icon-button" aria-label={title} title={title} disabled={left ? !clip.start : !clip.end}
+    // Native disabled would discard keyboard focus as soon as the arrow reaches its edge.
+    const blocked = left ? !clip.start : !clip.end
+    return <button type="button" className="icon-button" aria-label={title} title={title}
+      aria-disabled={blocked || undefined} tabIndex={blocked ? -1 : undefined}
       onClick={() => {
+        if (blocked) return
         const view = viewport.current!
         view.scrollLeft += stepScrollDelta(view.clientWidth, direction)
       }}>

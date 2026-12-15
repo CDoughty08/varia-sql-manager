@@ -38,7 +38,8 @@ Before executing, `ActionService` verifies that the database is writable (`sys.d
 
 The docked **Script** drawer previews the exact T-SQL (`actions.script`). When the selection changes, the open
 drawer replaces the previous SQL with a **Force Plan** or **Unforce Plan** preview for the new plan.
-You can copy, save or open the script in a query window once the new preview is ready.
+You can copy, save or open the script in a query window once the new preview is ready. After a plan
+change, scripts and further plan changes wait for updated details. If the refresh fails, choose **Refresh**.
 Use the arrows at either end of a crowded toolbar to reach additional filters or plan actions.
 
 ## Native Pixi Plan Comparison

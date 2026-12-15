@@ -203,14 +203,14 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
               className="deadlock-recent-item"
               onClick={() => void deadlocks.select(documentId, entry.id, entry)}>
               <div className="deadlock-recent-item-top">
-                <span className="deadlock-recent-time">{formatTimestamp(entry.timestampUtc)}</span>
+                <span className="deadlock-recent-time" title={formatTimestamp(entry.timestampUtc)}>{formatTimestamp(entry.timestampUtc)}</span>
                 <StatusPill tone="neutral" size="small" icon={null} label={entry.source === 'xel' ? '.xel' : 'ring_buffer'} />
               </div>
               <div className="deadlock-recent-summary" title={entry.summary}>{entry.summary}</div>
               <div className="deadlock-recent-meta">
                 {entry.victimSpid !== undefined && <span className="deadlock-victim-tag">Victim SPID {entry.victimSpid}</span>}
-                {entry.database && <span>{entry.database}</span>}
-                {entry.victimLogin && <span>{entry.victimLogin}</span>}
+                {entry.database && <span title={entry.database}>{entry.database}</span>}
+                {entry.victimLogin && <span title={entry.victimLogin}>{entry.victimLogin}</span>}
               </div>
             </button>
           })}

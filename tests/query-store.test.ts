@@ -307,9 +307,91 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     expect(queriesOpened).toHaveLength(1)
     await service.previewActionScript(docId, 'queryStoreForcePlan', 42, 107)
     service.selectQuery(docId, 43)
-    expect(script().content.state).toBe('idle')
+    expect(script().content).toMatchObject({ state: 'idle', message: 'Select a query and plan to preview its T-SQL here, or use Script to reopen this drawer.' })
     await service.deliverActionScript(docId, 'newQuery')
     expect(queriesOpened).toHaveLength(1)
+    service.dispose()
+  })
+
+  it('keeps pre-write scripts unavailable through a pending or failed refresh, then restores the fresh action', async () => {
+    const pending = mkDeferred<Awaited<ReturnType<QueryStoreBackendApi['queryStoreQuery']>>>()
+    const { service, api, queriesOpened } = createHarness()
+    const docId = service.open(connId, 'SalesDb', 'regressed')
+    const doc = () => service.getSnapshot().documents[docId]
+    await vi.waitFor(() => expect(doc().planXml).toBeTruthy())
+    const detail = doc().detail!
+    const query = vi.mocked(api.queryStoreQuery)
+    const respond = query.getMockImplementation()!
+    query.mockImplementation(req => req.operation === 'detail' ? pending.promise : respond(req))
+
+    service.toggleScriptDrawer(docId)
+    await vi.waitFor(() => expect(doc().script.action).toBe('queryStoreUnforcePlan'))
+    await service.executePlanAction(docId, 'queryStoreUnforcePlan', 42, 107)
+    expect(doc().loadingDetail).toBe(true)
+    service.toggleScriptDrawer(docId)
+    service.toggleScriptDrawer(docId)
+    await service.previewActionScript(docId, 'queryStoreUnforcePlan', 42, 107)
+    expect(doc().script.content.state).toBe('idle')
+    expect(api.scriptObjectAction).toHaveBeenCalledOnce()
+
+    pending.resolve({ ok: false, error: 'Refresh failed' })
+    await vi.waitFor(() => expect(doc().detailError?.message).toBe('Refresh failed'))
+    const retry = mkDeferred<Awaited<ReturnType<QueryStoreBackendApi['queryStoreQuery']>>>()
+    query.mockReturnValueOnce(retry.promise)
+    const refreshing = service.loadDetail(docId, 42)
+    service.selectPlan(docId, 112)
+    service.selectPlan(docId, 107)
+    await service.deliverActionScript(docId, 'newQuery')
+    expect(queriesOpened).toHaveLength(0)
+    expect(api.scriptObjectAction).toHaveBeenCalledOnce()
+
+    retry.resolve({ ok: true, value: {
+      operation: 'detail', database: 'SalesDb', elapsedMs: 1, detail: { ...detail, plans: detail.plans.map(p => ({ ...p, isForcedPlan: false })) }
+    } })
+    await refreshing
+    expect(doc().script).toMatchObject({ open: true, action: 'queryStoreForcePlan', planId: 107, content: { state: 'ready' } })
+    service.dispose()
+  })
+
+  it('rejects a late pre-removal detail and blocks exports after a failed refresh until the removed plan is gone', async () => {
+    const late = mkDeferred<Awaited<ReturnType<QueryStoreBackendApi['queryStoreQuery']>>>()
+    const pending = mkDeferred<Awaited<ReturnType<QueryStoreBackendApi['queryStoreQuery']>>>()
+    const { service, api, queriesOpened } = createHarness()
+    const docId = service.open(connId, 'SalesDb', 'regressed')
+    const doc = () => service.getSnapshot().documents[docId]
+    await vi.waitFor(() => expect(doc().planXml).toBeTruthy())
+    const detail = doc().detail!
+    const query = vi.mocked(api.queryStoreQuery)
+    await service.previewActionScript(docId, 'queryStoreRemovePlan', 42, 107)
+    query.mockReturnValueOnce(late.promise).mockReturnValueOnce(pending.promise)
+    const previousLoad = service.loadDetail(docId, 42)
+    const removal = service.executePlanAction(docId, 'queryStoreRemovePlan', 42, 107)
+    await vi.waitFor(() => expect(doc().loadingOverview).toBe(true))
+    late.resolve({ ok: true, value: { operation: 'detail', database: 'SalesDb', elapsedMs: 1, detail } })
+    await previousLoad
+    await service.deliverActionScript(docId, 'newQuery')
+    expect(queriesOpened).toHaveLength(0)
+    expect(doc().script.content.state).toBe('idle')
+    pending.resolve({ ok: false, error: 'Refresh failed' })
+    await removal
+    expect(doc().overviewError?.message).toBe('Refresh failed')
+    service.toggleScriptDrawer(docId)
+    service.toggleScriptDrawer(docId)
+    await service.previewActionScript(docId, 'queryStoreRemovePlan', 42, 107)
+    await service.deliverActionScript(docId, 'newQuery')
+    expect(queriesOpened).toHaveLength(0)
+    expect(api.scriptObjectAction).toHaveBeenCalledOnce()
+    expect(await service.executePlanAction(docId, 'queryStoreRemovePlan', 42, 107)).toBe(false)
+    expect(api.executeObjectAction).toHaveBeenCalledOnce()
+
+    const respond = query.getMockImplementation()!
+    query.mockImplementation(req => req.operation === 'detail' ? Promise.resolve({ ok: true, value: {
+      operation: 'detail', database: 'SalesDb', elapsedMs: 1, detail: { ...detail, plans: detail.plans.filter(p => p.planId !== 107) }
+    } }) : respond(req))
+    await service.refresh(docId)
+    await vi.waitFor(() => expect(doc().script).toMatchObject({ open: true, action: 'queryStoreForcePlan', planId: 112, content: { state: 'ready' } }))
+    await service.deliverActionScript(docId, 'newQuery')
+    expect(queriesOpened[0].sql).toContain('@plan_id = 112;')
     service.dispose()
   })
 

@@ -14135,8 +14135,9 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 
 /* Single-row toolbars with overflow steppers (ScrollStrip.tsx). */
 .scroll-strip { display: flex; flex: none; align-items: center; min-width: 0; height: calc(var(--varia-control) + var(--varia-space-2) * 2); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
-.scroll-strip > .icon-button { flex: none; }
-.scroll-strip-viewport { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.scroll-strip > .icon-button { flex: none; outline-offset: -2px; }
+.scroll-strip > .icon-button[aria-disabled="true"] { cursor: default; background: transparent; color: var(--varia-disabledForeground); transition: none; }
+.scroll-strip-viewport { flex: 1; min-width: 0; scroll-padding-inline: var(--varia-space-4); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .scroll-strip-content { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); width: max-content; min-width: 100%; padding: var(--varia-space-1) var(--varia-space-3); white-space: nowrap; }
 .scroll-strip-content > * { flex-shrink: 0; }
 
@@ -14357,19 +14358,25 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .deadlock-recent-summary { font-size: var(--varia-size-xs); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .deadlock-recent-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .deadlock-recent-detail { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
+.deadlock-recent-time, .deadlock-recent-meta > span[title] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deadlock-recent-meta .deadlock-victim-tag { flex: none; }
 /* Below three useful columns, show a compact, scrollable event list above the viewer. */
 @container deadlock-events (width < 1280px) {
   .deadlock-recent-layout { flex-direction: column; }
   .deadlock-recent-list { flex: none; width: 100%; max-height: min(25%, calc(var(--varia-bar) * 4)); border-right: none; border-bottom: 1px solid var(--varia-panel-border); }
   .deadlock-recent-list-head { flex: none; }
   .deadlock-recent-items { padding: var(--varia-space-1) var(--varia-space-2); }
-  .deadlock-recent-item { flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, auto); align-items: center; column-gap: var(--varia-space-3); padding-block: var(--varia-space-1); }
+  .deadlock-recent-item { flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr) fit-content(36%); align-items: center; column-gap: var(--varia-space-3); padding-block: var(--varia-space-1); }
   .deadlock-recent-meta { flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
 }
 @container deadlock-events (width < 620px) {
-  .deadlock-recent-item { grid-template-columns: minmax(0, 1fr) minmax(0, auto); }
+  .deadlock-recent-item { grid-template-columns: minmax(0, 1fr) fit-content(44%); }
   .deadlock-recent-summary { grid-column: 1 / -1; grid-row: 2; }
   .deadlock-recent-item-top { overflow: hidden; }
+}
+@container deadlock-events (width < 460px) {
+  .deadlock-recent-item { grid-template-columns: minmax(0, 1fr); }
+  .deadlock-recent-meta { grid-row: 3; }
 }
 @container deadlock-viewer (width < 690px) {
   .deadlock-workspace { flex-direction: column; }
