@@ -3,7 +3,9 @@ namespace Varia.Backend.BigQuery;
 /// <summary>Bounds for <see cref="GoogleSqlParser"/>.</summary>
 internal sealed record GoogleSqlParserOptions(
     int MaxInputLength = GoogleSqlParser.DefaultMaxInputLength,
-    int MaxNestingDepth = GoogleSqlParser.DefaultMaxNestingDepth);
+    int MaxNestingDepth = GoogleSqlParser.DefaultMaxNestingDepth,
+    // The formatter still supports only plain BY NAME. Keep richer syntax opt-in for analysis.
+    bool ExtendedSetMatching = false);
 
 /// <summary>Internal work counters emitted by <see cref="GoogleSqlParser.ParseWithStats"/> for linearity verification.</summary>
 internal readonly record struct GoogleSqlParseStats(
@@ -144,7 +146,7 @@ internal static class GoogleSqlParser
 
         var diagnostics = new List<GoogleSqlDiagnostic>();
         var tokens = Lex(sql, diagnostics);
-        var state = new ParserState(tokens, diagnostics, maxDepth);
+        var state = new ParserState(tokens, diagnostics, maxDepth, opts.ExtendedSetMatching);
         var script = state.ParseScript();
         return (script, state.GetStats());
     }
@@ -596,6 +598,7 @@ internal static class GoogleSqlParser
         readonly List<GoogleSqlToken> _tokens;
         readonly List<GoogleSqlDiagnostic> _diagnostics;
         readonly int _maxDepth;
+        readonly bool _extendedSetMatching;
         readonly int[] _matchingCloseParen;
         readonly int[] _remainingEnds;
         readonly Dictionary<(int Pos, bool InBlock), GoogleSqlDiagnostic> _failedStatements = [];
@@ -612,11 +615,12 @@ internal static class GoogleSqlParser
         int _recoverySteps;
         int _rewoundTokens;
 
-        public ParserState(List<GoogleSqlToken> tokens, List<GoogleSqlDiagnostic> diagnostics, int maxDepth)
+        public ParserState(List<GoogleSqlToken> tokens, List<GoogleSqlDiagnostic> diagnostics, int maxDepth, bool extendedSetMatching)
         {
             _tokens = tokens;
             _diagnostics = diagnostics;
             _maxDepth = maxDepth;
+            _extendedSetMatching = extendedSetMatching;
             _backtrackBudget = Math.Max(131_072, tokens.Count + (tokens.Count >> 1));
             foreach (var d in diagnostics) _seenDiagnostics.Add((d.Code, d.Start));
 
@@ -1185,6 +1189,13 @@ internal static class GoogleSqlParser
                         continue;
                     }
 
+                    List<GoogleSqlToken>? mode = null;
+                    if (_extendedSetMatching && (Current.IsKeyword("LEFT") || Current.IsKeyword("FULL") || Current.IsKeyword("INNER")))
+                    {
+                        mode = [Consume(GoogleSqlTokenRole.Keyword)];
+                        if (!mode[0].IsKeyword("INNER") && Current.IsKeyword("OUTER"))
+                            mode.Add(Consume(GoogleSqlTokenRole.Keyword));
+                    }
                     if (Current.IsKeyword("UNION") || Current.IsKeyword("INTERSECT") || Current.IsKeyword("EXCEPT"))
                     {
                         var op = Consume(GoogleSqlTokenRole.Keyword);
@@ -1197,12 +1208,32 @@ internal static class GoogleSqlParser
                             colMatch.Add(Consume(GoogleSqlTokenRole.Keyword));
                             colMatch.Add(Consume(GoogleSqlTokenRole.Keyword));
                         }
+                        else if (_extendedSetMatching && (Current.IsKeyword("CORRESPONDING") || Current.IsKeyword("STRICT")))
+                        {
+                            if (Current.IsKeyword("STRICT")) colMatch.Add(Consume(GoogleSqlTokenRole.Keyword));
+                            colMatch.Add(ConsumeKeyword("CORRESPONDING"));
+                        }
+                        if (mode is not null && (colMatch.Count == 0 || colMatch[0].IsKeyword("STRICT")))
+                            throw Fail(GoogleSqlDiagnosticCode.UnexpectedToken, "Expected BY NAME or CORRESPONDING after a mode prefix.");
+                        GoogleSqlMatchColumns? list = null;
+                        if (_extendedSetMatching && colMatch.Count > 0 && Current.IsKeyword(colMatch[0].IsKeyword("BY") ? "ON" : "BY"))
+                        {
+                            var kw = Consume(GoogleSqlTokenRole.Keyword);
+                            var open = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
+                            var ids = ParseIdentifierList(GoogleSqlTokenRole.ColumnIdentifier);
+                            if (ids.Count == 0 || ids[^1].TrailingComma is not null)
+                                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected a column name in the matching list.");
+                            var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
+                            list = new(kw, open, ids, close);
+                        }
                         var right = ParseQueryTerm();
                         var orderBy = Current.IsKeyword("ORDER") ? ParseOrderByClause() : null;
                         var limit = Current.IsKeyword("LIMIT") ? ParseLimitClause() : null;
-                        query = new GoogleSqlSetOperationExpression(query, op, mod, colMatch, right, orderBy, limit);
+                        query = new GoogleSqlSetOperationExpression(query, op, mod, colMatch, right, orderBy, limit, mode, list);
                         continue;
                     }
+                    if (mode is not null)
+                        throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected a set operator after a mode prefix.");
 
                     break;
                 }

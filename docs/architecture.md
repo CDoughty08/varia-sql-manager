@@ -259,6 +259,14 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     limits concurrent requests to two across windows. The backend separately holds two reservations at most
     until the actual workers finish, even when cancellation releases a caller first. Validate responses against
     the originating text and binding. A missing dialect binder yields incomplete analysis with no fabricated facts.
+  - A local source links to its declaration scope by ID. Only a proven earlier temporary definition can
+    contribute across statement boundaries. Keep source paths segmented until presentation. Publish operand
+    links atomically per expression so unknown inputs cannot masquerade as a single base column. Bound
+    traversal depth and total work, and follow name-based set edges separately from ordinal matches.
+  - Visible wildcard sites use `resolveHotStars` with exact parser spans and complete local projections. Keep
+    passive analysis off the foreground lookup path. `WildcardHints` drops results on scroll or owner changes.
+    Both action surfaces use the same Expand * resolver, confirmation and single undoable edit. Bind hint
+    commands to single-use object identity and revalidate the editor before and after asynchronous work.
   - `DescribeOutputService` captures a single SQL Server editor before consent and verifies that owner at
     every step. `language.describeOutput` has its own request limits, restricted batch grammar and metadata
     SQL. Pass the approved text only as a parameter to `sys.sp_describe_first_result_set`. Fail closed on
@@ -269,7 +277,29 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   - `TsqlQueryHints` uses guarded ScriptDom parsing to keep source spans and ordered projection slots. Resolve
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index
-    cannot admit a lookup array. An unknown-width wildcard stops ordinal assignment for later columns.
+    cannot admit a lookup array. After the grouped lookup, `TsqlQueryHintInference` evaluates supported
+    expressions with explicit limits on depth and work. Only conversion requests collect directional
+    conversion facts. An unknown-width wildcard stops ordinal assignment for later columns.
+  - Conversion hints use the binder's exact operand span. A write or set conversion needs a matching
+    assignment or branch edge. Keep implicit conversion visibility independent of narrowing filters.
+    For a wildcard, use structured types aligned to the complete source projection or a declaration's
+    exact output slots. Charge the structured array against the metadata limit. Only compare after
+    every branch maps successfully. Keep this evidence in the budgeted renderer graph and never
+    reconstruct an operand from preview labels, generated SQL or the first arm of a mixed set.
+    Compare only like units and distinguish source type capacity from a measured literal length. A
+    GoogleSQL write to a narrower parameterized type can reject a value. Omit the literal text and
+    numeric value from evidence.
+  - An INSERT owns its target slots. Each VALUES row and positional set branch owns a separate
+    projection scope. Publish `assigns` and `branch` edges only for fully proven widths. Later branches point
+    to their first counterpart. `query-hint-mappings.ts` uses `setType` from the first output for the
+    combined result and `type` from the target for the destination. Both are independent of the input
+    expression's own type label.
+    `query-hint-trace.ts` walks upstream and downstream separately so unrelated outputs with a shared input
+    stay distinct. Its editor-owned highlights and keyboard navigation expire with the analysis.
+    Omitted target lists require positive proof of column order and write eligibility. Their shared table
+    span is not a trace location. A callable needs an exact positional signature or curated built-in
+    roles. Key labels compare only direct conjunctive column equalities with ordered catalog pairs.
+    A partial match never implies uniqueness. BigQuery constraints are always unenforced.
   - Diagnostics carry their model version and a dedicated marker owner; edits, context changes and backend loss clear
     obsolete markers at once. Diagnostics never block waiting for an index build (running syntax-only immediately while
     building, and re-running automatically when `indexStateStore` signals completion/refresh), and never wait in the
@@ -322,7 +352,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 - **GoogleSQL query hints.** Bind projection expressions to exact source spans. Local literals, casts and
   declarations need no data access. Verify session defaults before using an unqualified path. Preserve case
   in dataset and table lookups and suppress unproved facts for repeated or nested fields, temporary shadows,
-  incomplete metadata and ambiguous names. Never initiate a dry run to resolve an inline label.
+  incomplete metadata and ambiguous names. Use only hot, complete raw field paths to resolve parent modes,
+  repeated elements and routine signatures. Keep declared parameters on targets and literal coercions on
+  the original operand. Preserve the input type separately from a proven common set type. Nested labels
+  contain only ordered field types, without names. Fall back to the outer kind if any field is unknown or
+  the shape exceeds eight levels, 48 nodes or 192 characters. Never initiate a dry run to resolve an inline label.
 - **GoogleSQL CST/AST parser (`GoogleSqlParser`).** `backend/Varia.Backend/BigQuery/GoogleSqlParser.cs` and
   `GoogleSqlAst.cs` provide an in-memory, zero-dependency, trivia-preserving, fail-closed recursive-descent GoogleSQL
   CST/AST parser bounded at `1,000,000` characters (`DefaultMaxInputLength`), nesting depth `128`
@@ -908,6 +942,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `RoutineRead`), and the backend's one background re-read per connection (`SweepAsync`) gets details through the same
   limited `IBigQueryIndexSource`, one at a time, paused while a build runs and stopped on `Forget`. A change to a held
   read goes through `ConnectionIndex.Put` like any read, so it is saved.
+  `BigQueryMetadata` keeps structured field, relationship and routine evidence in Children. Its bounded,
+  versioned frame affects the details digest, replacement credit, pending detail estimates and tier charges.
+  `BigQueryLookup.HintMetadata` requires an active lease on an exact current read and never warms a cold tier.
+  [Search index](search-index.md) describes completeness and saved-index compatibility.
 - **Tiered startup reload, BigQuery pass-2 allowance sharing, and admission-based left-out recovery** (`IndexStore.List(..., tiered: true)`, `IndexStore.FetchNamesBlocks`, `IndexStore.ReReadRow`, `IndexStore.LoadNames`, `IndexStore.LoadStub`, `IndexUnitCodec.DecodeNames`, `ObjectSearchService.SqlReload`, `ObjectSearchService.BigQueryReload`, `ObjectSearchService.BigQuery`, `IndexBuildCoordinator`; [search-index.md](search-index.md), Startup). On connect (with eviction enabled), both SQL Server (`PrepareSqlStartupPlanAsync` -> `ReloadAsync`) and BigQuery (`LoadSavedTiered`) run the two-step startup protocol: fast-path scopes whose `PureNamesBytes` fit the Names cap's remaining room reserve startup room and unpack only `IndexSection.Names` (leaving `Children`, `Definitions`, and `Listing` cold on disk); over-cap scopes read sealed headers first, order units by priority (SQL Server: `LanguageServiceBroker.ActiveDatabases` / `IObjectSearchHost.PriorityDatabases` then `UsedAt` desc; BigQuery: billing -> starred -> discovered then `UsedAt` desc), fetch `unit_names` in batches of 256 only for the fitting prefix (re-reading the `units` row on mid-startup generation replacement), and hold past-cap units as `DatabaseIndex.FromStub` stubs (`IndexStub` carrying `KindMask`, counts, `NeededBytes`, and BigQuery `AllWhole`/`RoomGatedWhole` flags from `IndexUnitSummary`) without decrypting or unpacking blocks. BigQuery pass 2 (`DetailAsync`) warms cold parts strictly outside `IndexBuildCoordinator`, reserves a fair share above `BigQueryDetailsFloor`, and accounts transient fetched details (`BigQueryReader.DetailTransientBytes`) on its `IndexBuildLease` so concurrent readers lend share or outgrow to the single read-alone slot. SQL Server's re-read of saved databases and `ResourceCatalog` resource sets that left definitions out for memory evaluates `FreeRetryRoomBytes(Limits.NamesReserveBytes)` under the admission rule instead of raw `budget.Free`.
 - **Cold search over evicted tiers** (`ColdSearchManager`, `ColdSearchPool`, `ColdSearchPreFilter`, `explorer.search.more`, `explorer.search.close`; [search-index.md](search-index.md), Searching cold parts). `explorer.search` accepts `surface` (`tab:<id>`, `quick`, `explorer`, ≤ 48 chars): non-tab surfaces never scan disk and return `onDisk` hints, while `tab:` surfaces drop hot leases at the end of the hot phase and register a generation-pinned live scan (at most 4 per connection, closing oldest; 30 s total budget; 10 s idle timer running only between `explorer.search.more` calls; cancelled immediately by `explorer.search.close` on the control lane, `invalidated`, or disconnect). At most 2 scans run concurrently across all connections in FIFO arrival order, each borrowing an 8 MiB scratch slot per ~100 ms / byte-budget slice (releasing reader, slot, and scratch between slices and calls). Whole blocks decrypt in place via `IndexStoreKeys.Generation.BlockOpener` into scratch, unframe via `IndexUnitCodec.TryUnframeInto`, and pass through a SIMD two-byte-anchor UTF-8 pre-filter (`ColdSearchPreFilter`) before UTF-16 transcoding (with `SearchMatcher.Prepare(..., scratch)` taking `boundedInput` from scan scratch). Large scopes without a scope chip scan `unit_child_names` sequentially via `IndexDbSql.SelectScopeChildNames` (`INDEXED BY unit_child_names_scope`). Stub-only units resolve Names into slice scratch (never pooling) across slices if needed, and hot/cold dedup guarantees no two rows share a `serverHitKey`, emitting in-place `patches` keyed by `(unit, stamp, entry)` only for actually-sent rows.
 - **The saved index's SQLite store** (`IndexDb`, `IndexDbSql`, `IndexDbLock`, `IndexDbHost`, `IndexCounter`;

@@ -6,7 +6,16 @@
 
 #### Workbench
 
+- **Check joins and calls.** Read positional parameter names beside arguments. See which declared foreign key matches a join, preview missing comparisons when they fit and inspect INSERT destinations when column order is known.
+- **Conversion hints.** See which operand changes type in SQL Server and GoogleSQL. Independently flag narrower destinations and check width, encoding, precision or scale before importing data.
 - **Query hints.** See types, nullability and the columns behind numeric sort positions in the SQL Server and BigQuery editors. Customize each hint, choose different defaults for each engine, or reveal hints just for the current tab.
+- **SQL Server expression types.** See the types of calculations, aggregates and window functions. Filter nullability hints to columns changed by an outer join, compare types across a UNION and see the declared type of an INSERT destination.
+- **GoogleSQL expression hints.** Follow nested fields through UNNEST, choose how many levels of ARRAY and STRUCT types to display and compare input types with the combined type of a set operation.
+- **Inspect query objects.** View the schema of a common table expression or temporary table and jump to its references. See column counts on indexed objects, check SQL Server index counts and open Peek from the editor.
+- **Column sources.** Follow aliases through common table expressions, derived tables and temporary objects. Choose the nearest or base source and see how GoogleSQL matches columns by name across set operations.
+- **Wildcard hints.** See the number of columns behind a wildcard, preview the list or use the existing Expand \* Quick Fix from the editor. Turn each hint on or off separately.
+- **Review column order.** See which destination receives each value in an INSERT and compare columns across UNION, INTERSECT and EXCEPT. Trace a column in either direction and jump back to where you started.
+- **Follow columns through wildcards.** See column sources beside a wildcard, map complete projections to INSERT targets or set branches, and trace one column from its destination without rewriting the query.
 - **Describe Output Schema.** Review the destination and confirm before sending a supported SELECT to SQL Server for metadata. Inspect the output list or use the response in type and nullability hints until the query, connection or index changes.
 - **Output per query.** Keep results, messages, execution plans and client statistics with their query in split groups and separate windows. Choose Below or Right, switch focus with F6 and show or hide output with Ctrl+R (⌘R on macOS). The Query Bar marks new output while hidden. Upgrading SQL layouts removes the old output panels and their docking commands `pane.tabWithResults`, `pane.tabWithMessages` and `pane.tabWithPlan`. Move the query to place its output on a different monitor.
 - Varia copies your connections, remembered SQL passwords, settings, open queries and recovery files into a separate workbench profile on first launch. If you return to 0.11.2, it opens its own copies. Later changes in either version stay with that version.
