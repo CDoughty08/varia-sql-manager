@@ -1,7 +1,7 @@
 // The zod schemas of settings, built from the definitions: main validates every update and the file, and the renderer
 // every state it receives.
 import { z } from 'zod'
-import { defaultSettings, settingDefs, settingKeyPattern, settingsLimits, type SettingKey, type SettingsValues, type SettingValue } from './catalog'
+import { defaultSettings, settingDefs, settingKeyPattern, settingsLimits, settingTitle, type SettingKey, type SettingsValues, type SettingValue } from './catalog'
 import type { SettingDef } from './types'
 import { bypassWithinLimits, normalizeProxyServer } from '../network'
 
@@ -19,7 +19,26 @@ export const settingsValuesSchema = z.object(Object.fromEntries(settingDefs.map(
 /** Changed settings; `null` resets one to its default. */
 export type SettingsPatch = { readonly [K in SettingKey]?: SettingValue<K> | null }
 export const settingsPatchSchema = z.object(Object.fromEntries(settingDefs.map(def => [def.key, valueSchema(def).nullable()]))).partial().strict()
-  .refine(patch => Object.keys(patch).length > 0, 'Change at least one setting.') as unknown as z.ZodType<SettingsPatch>
+  .refine(patch => Object.keys(patch).length > 0, 'Change at least one setting.')
+  .refine(patch => !Object.values(patch).includes(undefined), 'A setting needs a value or a reset.') as unknown as z.ZodType<SettingsPatch>
+/** Concrete saved values for every patched key, including the default for a key with no override. */
+export type SettingsExpected = Partial<SettingsValues>
+export const guardedSettingsPatchSchema = z.strictObject({
+  patch: settingsPatchSchema,
+  expected: settingsPatchSchema.refine(values => !Object.values(values).includes(null), 'Expected settings must be saved values.') as z.ZodType<SettingsExpected>
+}).refine(({ patch, expected }) => Object.keys(patch).length === Object.keys(expected).length
+  && Object.keys(patch).every(key => Object.hasOwn(expected, key)), 'Provide the saved value for each changed setting and no others.')
+
+/** The IPC reply names all conflicting keys without disclosing either value. */
+export interface SettingsConflict { readonly ok: false; readonly code: 'STALE'; readonly error: string; readonly conflicts: readonly SettingKey[] }
+export class SettingsConflictError extends Error {
+  constructor(readonly keys: readonly SettingKey[]) {
+    const labels = keys.slice(0, settingsLimits.warningLabels).map(settingTitle)
+    const more = keys.length > labels.length ? ` and ${keys.length - labels.length} more` : ''
+    super(`Settings changed elsewhere (${labels.join(', ')}${more}). Review your changes before saving again.`)
+  }
+  get response(): SettingsConflict { return { ok: false, code: 'STALE', error: this.message, conflicts: this.keys } }
+}
 export interface SettingsState { readonly revision: number; readonly values: SettingsValues }
 /** What a load answers; `warning` reports a file that was reset or salvaged. */
 export type SettingsLoad = SettingsState & { readonly warning?: string }

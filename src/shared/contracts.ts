@@ -47,7 +47,7 @@ import type { AgentHistoryMessageRequest, AgentHistoryMessageResult } from './ag
 import type { AgentCounterValuesRequest, AgentCounterValuesResult } from './actions/agent-alert.ts'
 import type { AgentErrorLogsRequest, AgentErrorLogsResult } from './agent/error-log.ts'
 import type { LanguageParseRequest, LanguageParseResult } from './agent/parse.ts'
-import type { SettingsLoad, SettingsPatch, SettingsState } from './settings/schema'
+import type { SettingsConflict, SettingsExpected, SettingsLoad, SettingsPatch, SettingsState } from './settings/schema'
 import type { RunningJobRequest, SessionAnswer, SessionCloseOptions, SessionCloseResult, SessionEnd, SessionPromptRequest } from './sessions.ts'
 import type { RecentFile } from './files/recent'
 import type { UpdateState } from './updates'
@@ -1791,8 +1791,8 @@ export interface VariaApi {
   cancelActivity(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   /** Tools › Options as main stored it, complete; `warning` reports a file that was reset or salvaged (once). */
   getSettings(): Promise<ApiResult<SettingsLoad>>
-  /** Changes settings: known keys only, `null` resets one. Main validates strictly and resolves to the new state. */
-  updateSettings(patch: SettingsPatch): Promise<ApiResult<SettingsState>>
+  /** Known keys only, `null` resets one. With `expected`, any stale key rejects the entire patch. */
+  updateSettings(patch: SettingsPatch, expected?: SettingsExpected): Promise<ApiResult<SettingsState> | SettingsConflict>
   /** Main's state after every change, complete and validated. */
   onSettingsChanged(callback: (state: SettingsState) => void): () => void
   shortcuts: ShortcutsApi

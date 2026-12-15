@@ -179,7 +179,7 @@ const api: VariaApi = {
   deadlocksGet: params => request('deadlocks.get', params),
   cancelActivity: requestIds => ipcRenderer.invoke('varia:activity-cancel', { requestIds }),
   getSettings: () => ipcRenderer.invoke('varia:settings-get'),
-  updateSettings: patch => ipcRenderer.invoke('varia:settings-update', patch),
+  updateSettings: (patch, expected) => ipcRenderer.invoke('varia:settings-update', expected === undefined ? patch : { patch, expected }),
   onSettingsChanged: callback => {
     const listener = (_event: Electron.IpcRendererEvent, state: SettingsState) => callback(state)
     ipcRenderer.on('varia:settings-changed', listener)
