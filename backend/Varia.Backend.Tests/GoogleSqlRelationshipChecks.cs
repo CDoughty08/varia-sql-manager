@@ -22,6 +22,16 @@ internal static partial class GoogleSqlQueryHintChecks
         "tableConstraints":{"primaryKey":{"columns":["id","TENANT"]},"foreignKeys":[]}}
         """));
 
+    private static BigQueryDetail Nested(int count, string prefix) => BigQueryEntries.FromTable(new Table
+    {
+        Type = "TABLE", Schema = new() { Fields = [new TableFieldSchema
+        {
+            Name = "row_data", Type = "RECORD", Mode = "REQUIRED",
+            Fields = [.. Enumerable.Range(1, count).Select(i => new TableFieldSchema
+                { Name = prefix + i, Type = "INTEGER", Mode = "REQUIRED" })]
+        }] }
+    });
+
     private static BigQueryEntry CallEntry(string name, string type, string json) =>
         new("bqRoutine", "bqRoutines", type, name, 1, null,
             Detail: BigQueryEntries.FromRoutine(NewtonsoftJsonSerializer.Instance.Deserialize<Routine>(json)));
@@ -86,8 +96,40 @@ internal static partial class GoogleSqlQueryHintChecks
             ["relationship", "partialKey", "argument", "starCount"]);
         check(joined.Items.Single(i => i.Key is not null).Key?.Enforcement == "unenforced" &&
             joined.Items.Count(i => i.Argument is not null) == 2 &&
-            joined.Items.Single(i => i.Kind == "star") is { Source: null, Sources: null },
-            "a missing persistent wildcard shape cannot erase independent key and argument facts");
+            joined.Items.Single(i => i.Kind == "star") is { Source: { } hot, Sources: null } &&
+            joined.Items[hot] is { Name.Value: "o", Path: [Project, Dataset, "KeyOrders"] } &&
+            joined.Projections is [{ Columns: ["CustomerId", "Tenant"], Types: null }],
+            "a joined wildcard publishes just its selected table alongside independent key and argument facts");
+        var opaque = run(join.Replace("c.Id", "o.* EXCEPT (absent), SUBSTR('abc', 1)") + predicate,
+            ["relationship", "argument", "starCount"]);
+        check(opaque.Items.Single(i => i.Key is not null).Key?.Enforcement == "unenforced" &&
+            opaque.Items.Count(i => i.Argument is not null) == 2 && opaque.Projections is null &&
+            opaque.Items.Single(i => i.Kind == "star").Source is null,
+            "a rejected modifier cannot erase independent key and argument facts");
+        var combined = run(join.Replace("c.Id", "o.*, c.*, Sales.fee(1)") + predicate + "; " +
+            join.Replace("c.Id", "c.*").Replace("Customers", "Twin") + predicate + "; " +
+            string.Concat(Enumerable.Range(1, 6).Select(i => $"SELECT * FROM Sales.Clients{i}; ")) +
+            "SELECT Sales.fee(2), * FROM Sales.Customers", ["argument", "relationship", "starPreview"]);
+        check(combined.Reasons.Contains("budget") && combined.Items.Count(i => i.Key?.Name == "fk_customer") == 1 &&
+            combined.Items.Count(i => i.Argument?.Parameter == "price") == 2 &&
+            combined.Projections is [{ Path: [Project, Dataset, "KeyOrders"] }, { Path: [Project, Dataset, "Customers"] },
+                { Path: [Project, Dataset, "Twin"] }, .., { Path: [Project, Dataset, "Clients5"] }] shapes && shapes.Count == 8 &&
+            combined.Items.Where(i => i.Kind == "star").TakeLast(2).ToArray() is [{ Source: null }, { Source: not null }],
+            "one schema budget covers calls and stars by payload identity without transferring FK ownership or projection paths");
+
+        // 8,188 fields leave four slots. A scalar argument needs two and a nested return needs three more.
+        var bounded = run("SELECT *, Sales.fee(1), Sales.bundle(2) FROM Sales.NodeLimit", ["starCount", "argument"]);
+        check(bounded.Reasons.Contains("budget") && bounded.Projections is [{ Columns: ["row_data"] }] &&
+            bounded.Items.Where(i => i.Kind == "argument").ToArray() is [{ Argument.Parameter: "price" }] &&
+            run("SELECT Sales.bundle(1)", ["argument"]).Items.Any(i => i.Argument?.Parameter == "quantity"),
+            "nested table fields and routine return structures consume the same bounded node allowance");
+        var bytes = run("SELECT * FROM Sales.LargeA; SELECT * FROM Sales.LargeB", ["starCount"]);
+        check(bytes.Reasons.Contains("budget") && bytes.Projections is [{ Path: [Project, Dataset, "LargeA"] }] &&
+            run("SELECT * FROM Sales.LargeB", ["starCount"]).Projections is [{ Columns: ["row_data"] }],
+            "structured metadata is charged by decoded size, including nested fields absent from the projection");
+        var derived = Bind("SELECT x.value_col FROM (SELECT 1 AS value_col) x", ["outputType", "argument"]);
+        check(derived.Items.Last(i => i.Kind == "output").Type?.Value?.Base == "INT64",
+            "argument review preserves a derived projection with lineage and wildcard hints disabled");
 
         const string script = "CREATE TEMP TABLE temp_rows(a INT64, b STRING); SELECT REPEAT('x', 2); INSERT temp_rows " + projection;
         var at = script.IndexOf("INSERT", StringComparison.Ordinal);

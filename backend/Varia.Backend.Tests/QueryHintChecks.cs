@@ -326,6 +326,23 @@ internal static class QueryHintChecks
         var many = Enumerable.Range(0, QueryHintBuilder.MaxItems).Select(i => "col" + i).ToArray();
         check(count.Project(new(["db", "dbo", "T"], many)) && !count.Project(new(["db", "dbo", "t"], ["extra"])) &&
             count.Build() is { Projections: null, Reasons: ["budget"] }, "projection limits are cumulative across exact paths");
+        foreach (var provider in new[] { Providers.SqlServer, Providers.BigQuery })
+            foreach (var family in new[] { "insertTarget", "trace", "lineage" })
+                foreach (var evidence in new[] { "syntax", "index" })
+                {
+                    const string sql = "INSERT t VALUES (1)";
+                    var route = new QueryHintBuilder(Request(provider) with { Text = sql, Families = [family] }, 0);
+                    route.Add(new QueryHintItem(0, "scope", new(0, sql.Length), Destination: ["t"]));
+                    var accepted = false;
+                    try
+                    {
+                        accepted = route.Add(new QueryHintItem(1, "target", new(7, 8), Scope: 0,
+                            Ordinal: 1, Name: new("id", evidence), Implicit: true));
+                    }
+                    catch (RequestException ex) when (ex.Code == "BACKEND_ERROR") { }
+                    check(accepted == (family != "lineage" && (provider == Providers.SqlServer || evidence == "syntax")),
+                        "implicit targets require mapping demand and provider-specific evidence");
+                }
         var review = new QueryHintBuilder(request with { Families = ["starPreview", "argument"] }, 0);
         review.Add(new QueryHintItem(0, "scope", new(0, 8)));
         for (var i = 1; i <= 85; i++)
@@ -363,7 +380,8 @@ internal static class QueryHintChecks
                 combined.Add(new QueryHintItem(target + i, "star", new(7, 8), Scope: 0, Sources: inputs));
             var rest = QueryHintBuilder.MaxEdges % inputs.Length;
             for (var i = 1; i <= rest; i++) combined.Add(new QueryHintEdge("contributes", i, target, "syntax"));
-            check(combined.Build().Edges.Count == rest, "exact combined source and trace budget is available");
+            check(combined.Build() is { Items.Count: > 0 } exactGraph && exactGraph.Edges.Count == rest,
+                "exact combined source and trace budget is available");
             var accepted = addStar
                 ? combined.Add(new QueryHintItem(target + full + 1, "star", new(7, 8), Scope: 0, Source: 1))
                 : combined.Add(new QueryHintEdge("contributes", rest + 1, target, "syntax"));
