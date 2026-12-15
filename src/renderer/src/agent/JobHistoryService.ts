@@ -48,7 +48,9 @@ export interface JobHistoryState {
   /** The selected run's rows (step 0 the job outcome row), and the run they belong to. */
   readonly steps: readonly JobHistoryStep[]
   readonly stepsFor?: string
-  /** The run has more rows than the section reads (jobHistoryLimits.messageRows): a step's many retries. */
+  /** The connection and generation that supplied the selected rows, invalidated across reconnects. */
+  readonly stepsSource?: string
+  /** The result omitted rows or cut one of their cells. */
   readonly stepsCut?: boolean
   /** The row whose message the detail shows (its instance), and that message. */
   readonly step?: number
@@ -69,8 +71,7 @@ export interface JobHistoryServiceOptions {
   /** Tells when connectionOf or visible may have changed. */
   readonly subscribe: (listener: () => void) => () => void
   readonly newId: () => string
-  /** An SSIS step's execution in the SSIS execution messages view (AG-13), on the connection. */
-  readonly openSsisExecution?: (connectionId: string, executionId: number) => void
+  readonly generationOf?: (connectionId: string) => number | undefined
 }
 
 export const jobHistoryText = {
@@ -83,7 +84,7 @@ export const jobHistoryText = {
 /** The job documents' History sections, keyed by the document's id (JobDocumentService owns this and closes each with its document). */
 export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> implements Disposable {
   private readonly views = new Map<string, { readonly jobId: string; readonly handle: LiveHandle; readonly stop: () => void }>()
-  private readonly reads = new Map<string, number>()
+  private readonly reads = new Map<string, { readonly source: string | undefined }>()
   // Last read tables & limits per document so non-table ticks and covered window changes reuse prior cells; unchanged backend samples skip React re-renders via value equality.
   private readonly lastReads = new Map<string, LastHistoryRead>()
   // Set when sendArgs asked the backend for a new run or filter so the next sample re-reads even if a fake handle reuses its table object.
@@ -102,7 +103,30 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     super({ documents: {} })
     this.unsubscribe = options.subscribe(() => {
       for (const [id, jobId] of [...this.pending]) if (options.connectionOf(id)) { this.pending.delete(id); this.attach(id, jobId) }
+      for (const [id, state] of Object.entries(this.getSnapshot().documents)) {
+        const source = this.source(id)
+        if (this.reads.get(id)?.source !== source) {
+          this.reads.delete(id)
+          this.lastReads.delete(id)
+        }
+        if (!state.stepsSource || state.stepsSource === source) continue
+        const row = state.steps.find(step => step.instance === state.step)
+        this.patch(id, { stepsSource: undefined, notice: undefined, message: !row ? undefined
+          : isHistoryMessageCut(row.message) ? { instance: row.instance, state: 'failed' }
+          : { instance: row.instance, state: 'ready', text: row.message } })
+      }
     })
+  }
+
+  private source(id: string): string | undefined {
+    const connection = this.options.connectionOf(id)
+    return connection ? JSON.stringify([connection, this.options.generationOf?.(connection)]) : undefined
+  }
+
+  hasCurrentRows(id: string): boolean {
+    const source = this.source(id)
+    const state = this.get(id)
+    return !!source && state?.stepsSource === source && !!state.stepsFor
   }
 
   get(id: string): JobHistoryState | undefined { return this.getSnapshot().documents[id] }
@@ -130,6 +154,10 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     let ended = false
     const owner: LiveOwner = {
       key: 'agent-job-history:' + id, visible: () => this.options.visible(id), connectionId: () => this.options.connectionOf(id), closed: () => ended,
+      connectionGeneration: () => {
+        const current = this.options.connectionOf(id)
+        return current ? this.options.generationOf?.(current) : undefined
+      },
       subscribe: listener => this.options.subscribe(listener)
     }
     this.put(id, fresh(job))
@@ -137,6 +165,10 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const ticks = handle.onTick(({ tick }) => {
       const sample = tick.samples.find(item => item.probe === agentHistoryProbe)
       if (!sample) return
+      // The live handle retains tables across restarts. Only a fresh step sample can verify the old message.
+      if (this.get(id)?.loaded && !this.lastReads.has(id)
+        && (sample.resorted || !sample.tables?.some(table => table.table === 1)
+          || tick.errors?.some(error => error.probe === agentHistoryProbe && (!error.tables || error.tables.includes(1))))) return
       void this.read(id, sample.tables?.map(entry => entry.table), freshStartEvidence(tick, sample)).catch(onUnexpectedError)
     })
     this.views.set(id, { jobId: job, handle, stop: () => { ended = true; ticks.dispose(); handle.dispose() } })
@@ -204,7 +236,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       } : {})
     })
     if (orphaned) this.sendArgs(id, 'run')
-    if (state.loaded && !covered) void this.read(id).catch(onUnexpectedError)
+    // A local window change must not promote a retained table to a sample from a reconnected server.
+    if (state.loaded && !covered && this.lastReads.has(id) && this.source(id)) void this.read(id).catch(onUnexpectedError)
   }
   /** Selects a run clicked in the Duration Bar Chart: if Failed-only is active and that run isn't listed, switches to All first. */
   selectRunFromChart(id: string, key: HistoryRunKey): void {
@@ -280,21 +313,14 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   async copyMessage(id: string): Promise<void> {
     const text = this.messageText(id)
     if (text === undefined || !this.options.api.writeClipboardText) return
-    const step = this.get(id)?.step
+    const message = this.get(id)?.message
     const result = await this.options.api.writeClipboardText(text)
     // Said under the message copied only: not under another step or run picked meanwhile.
-    if (this.get(id) && this.get(id)!.step === step && this.get(id)!.message !== undefined) this.patch(id, { notice: result.ok ? jobHistoryText.copied : result.error })
+    if (message && this.get(id)?.message === message) this.patch(id, { notice: result.ok ? jobHistoryText.copied : result.error })
   }
 
-  /** An SSIS step's execution: its overview and catalog messages in the SSIS execution messages view. */
-  openSsisExecution(id: string, executionId: number): void {
-    const connectionId = this.options.connectionOf(id)
-    if (!connectionId || !this.options.openSsisExecution) return
-    this.options.openSsisExecution(connectionId, executionId)
-  }
   /** The document's connection is usable now. */
   connected(id: string): boolean { return !!this.options.connectionOf(id) }
-  canOpenSsisExecution(id: string): boolean { return !!this.options.openSsisExecution && !!this.options.connectionOf(id) }
 
   closed(id: string): void {
     this.views.get(id)?.stop()
@@ -312,6 +338,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.disposed = true
     this.unsubscribe()
     this.pending.clear()
+    this.reads.clear()
     this.lastReads.clear()
     this.argsDirty.clear()
     this.lastAllSampleAt.clear()
@@ -346,6 +373,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const dirty = this.argsDirty.get(id)
     const settlingBefore = this.settling.get(id)
     const changedTables = changedTableIndices?.length ? new Set(changedTableIndices) : undefined
+    const stepsSource = this.source(id)
 
     const needRuns = !last || !before.loaded || runLimit > last.runLimit || !!changedTables?.has(0) || runTable !== last.runTable || runTable?.revision !== last.runRevision || dirty?.reason === 'filter' || settlingBefore !== undefined
     const needSteps = !last || !before.loaded || !!changedTables?.has(1) || stepTable !== last.stepTable || stepTable?.revision !== last.stepRevision || dirty !== undefined
@@ -361,9 +389,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const connectionId = this.options.connectionOf(id)
     const args = handle.argsState?.(agentHistoryProbe)
     const unfiltered = () => !this.get(id)?.failedOnly && !this.settling.has(id)
-    const completed = fresh && needRuns && connectionId && unfiltered() && (!args || args.seq === args.appliedSeq)
+    const completed = fresh && needRuns && runTable && !runTable.descriptor.truncated && connectionId && unfiltered() && (!args || args.seq === args.appliedSeq)
       && this.options.completions?.(connectionId)
-    const read = (this.reads.get(id) ?? 0) + 1
+    const read = { source: stepsSource }
     this.reads.set(id, read)
 
     let runCells: CellsRead, stepCells: CellsRead, usualCells: CellsRead
@@ -379,7 +407,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       return
     }
     const state = this.get(id)
-    if (this.reads.get(id) !== read || this.views.get(id)?.handle !== handle || !state || this.disposed) return
+    if (this.reads.get(id) !== read || this.views.get(id)?.handle !== handle || !state || this.disposed || stepsSource !== this.source(id)) return
     if (dirty && this.argsDirty.get(id)?.seq === dirty.seq) this.argsDirty.delete(id)
     this.lastReads.set(id, {
       runTable, runRevision: runTable?.revision, runLimit, runCells,
@@ -434,19 +462,23 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const stepsFor = state.selected ? historyRunKeyText(state.selected) : undefined
     // The rows are the selected run's only when they hold its key row: a sample taken before a change of run lists the run before.
     const ownRows = !changed && !!state.selected && steps.some(step => step.instance === state.selected!.instance)
+    // A refreshed row can keep the same instance. Never publish it with an earlier row's message or copy receipt.
+    const previous = state.steps.find(step => step.instance === state.step)
+    const chosen = steps.find(step => step.instance === state.step) ?? failedStep(steps)
+    const replaced = state.stepsSource !== stepsSource || previous?.instance !== chosen?.instance || previous?.stepId !== chosen?.stepId
+      || previous?.started !== chosen?.started || previous?.message !== chosen?.message
+    const selection = replaced ? { step: chosen?.instance, message: undefined, notice: undefined } : {}
     const next: Partial<JobHistoryState> = {
       runs, more: runCells.total > runs.length, loaded: true, filtering: undefined, usual, pinned: keep,
       ...sparkReady ? { spark, sparkMore, sparkSampledAt, sparkHasNewerFailure: undefined } : { sparkHasNewerFailure },
-      ...changed ? { selected, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined } : ownRows ? { steps, stepsFor, stepsCut: stepCells.total > steps.length } : {}
+      ...changed ? { selected, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined }
+        : ownRows ? { steps, stepsFor, stepsSource, stepsCut: stepCells.total > steps.length
+          || !!stepCells.incomplete || !!stepTable?.descriptor.truncated, ...selection } : {}
     }
     this.patch(id, next)
     if (changed) { this.sendArgs(id, 'run'); return }
-    if (!ownRows) return
-    // A run's detail opens with its failed step's message; a step the person chose stays while the run lists it.
-    const current = this.get(id)!
-    const chosen = current.step !== undefined && steps.some(step => step.instance === current.step) ? current.step : failedStep(steps)?.instance
-    if (chosen === undefined) { if (current.step !== undefined) this.patch(id, { step: undefined, message: undefined }); return }
-    if (chosen !== current.step) { this.patch(id, { step: chosen, message: undefined }); void this.readMessage(id, steps.find(step => step.instance === chosen)!).catch(onUnexpectedError) }
+    if (ownRows && replaced && chosen && this.get(id)?.steps === steps && this.get(id)?.step === chosen.instance)
+      void this.readMessage(id, chosen).catch(onUnexpectedError)
   }
 
   /** The whole message, where the grid's copy was cut; the grid's copy otherwise. */
@@ -456,19 +488,27 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const cut = isHistoryMessageCut(row.message)
     if (!cut) { this.patch(id, { message: { instance: row.instance, state: 'ready', text: row.message } }); return }
     // Cut, with no way to read the rest now: the start of it shows, said as such.
-    if (!connectionId || !api) { this.patch(id, { message: { instance: row.instance, state: 'failed' } }); return }
-    this.patch(id, { message: { instance: row.instance, state: 'reading' } })
-    let message: JobHistoryMessage
-    const stepId = Number.isInteger(row.stepId) && row.stepId >= 0 ? row.stepId : undefined
+    const stepId = row.stepId
     const runDate = parseHistoryRunDate(row.started)
+    if (!connectionId || !this.hasCurrentRows(id) || !api || !Number.isInteger(stepId) || stepId < 0 || runDate === undefined) {
+      this.patch(id, { message: { instance: row.instance, state: 'failed' } })
+      return
+    }
+    this.patch(id, { message: { instance: row.instance, state: 'reading' } })
+    const reading = this.get(id)?.message
+    let message: JobHistoryMessage
     try {
       const result = await api({
-        connectionId, requestId: this.options.newId(), jobId: state.jobId, instanceId: row.instance,
-        ...stepId !== undefined ? { stepId } : {}, ...runDate !== undefined ? { runDate } : {}
+        connectionId, requestId: this.options.newId(), jobId: state.jobId, instanceId: row.instance, stepId, runDate
       })
-      message = result.ok && result.value.message !== undefined ? { instance: row.instance, state: 'ready', text: result.value.message } : { instance: row.instance, state: 'failed' }
+      message = result.ok && !result.value.error && result.value.message?.startsWith(row.message.slice(0, -1))
+        ? { instance: row.instance, state: 'ready', text: result.value.message } : { instance: row.instance, state: 'failed' }
     } catch { message = { instance: row.instance, state: 'failed' } }
-    if (this.get(id)?.step === row.instance) this.patch(id, { message })
+    const latest = this.get(id)
+    if (latest?.message !== reading || latest?.step !== row.instance || latest.jobId !== state.jobId
+      || latest.stepsFor !== state.stepsFor || latest.stepsSource !== state.stepsSource || !this.hasCurrentRows(id)) return
+    if (latest.steps.some(step => step.instance === row.instance && step.stepId === row.stepId && step.started === row.started && step.message === row.message))
+      this.patch(id, { message })
   }
 
   private put(id: string, state: JobHistoryState): void { this.publish({ documents: { ...this.getSnapshot().documents, [id]: state } }) }

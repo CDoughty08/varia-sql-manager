@@ -2243,10 +2243,11 @@ function agentJobsSample(live, probe) {
   const jobs = storeResult({ columns: agentTextColumns(0), rows: agentJobs.filter(kept).map(row) }, 0)
   const expanded = agentJobs.find(job => job.id === live.args.expand?.toLowerCase())
   const outcome = expanded && (agentOutcomes[expanded.outcome] ?? 'Unknown'), runTone = expanded?.outcome === 0 ? 'error' : null
-  const backup = expanded === agentJobs[1] && comparingBackup() && historyRuns().find(run => run.job === expanded.id && !run.inProgress)
-  const runs = storeResult({ columns: agentTextColumns(1), rows: backup ? [
-    ...backup.steps.map(step => [String(step.instance), String(step.id), step.name, agentOutcomes[step.outcome], backup.date, '00:00:01', step.message, null]),
-    [String(backup.instance), '0', '(Job outcome)', agentOutcomes[backup.outcome], backup.date, '00:00:02', backup.message, null]
+  const inspect = (expanded === agentJobs[1] && comparingBackup()) || (expanded === agentJobs[0] && expanded.outcome === 0)
+  const recorded = inspect && historyRuns().find(run => run.job === expanded.id && !run.inProgress)
+  const runs = storeResult({ columns: agentTextColumns(1), rows: recorded ? [
+    ...recorded.steps.map(step => [String(step.instance), String(step.id), step.name, agentOutcomes[step.outcome], recorded.date, '00:00:01', step.message, historyTones[step.outcome] ?? null]),
+    [String(recorded.instance), '0', '(Job outcome)', agentOutcomes[recorded.outcome], recorded.date, '00:00:02', recorded.message, historyTones[recorded.outcome] ?? null]
   ] : expanded ? [['2', '1', 'Step 1', outcome, expanded.lastRun, '00:00:02', 'Executed as user: sa.', runTone], ['1', '0', '(Job outcome)', outcome, expanded.lastRun, '00:00:02', 'The job finished.', runTone]] : [] }, 0)
   live.revisions.push(jobs.resultId, runs.resultId)
   const retired = live.revisions.length > 4 ? live.revisions.splice(0, live.revisions.length - 4) : []

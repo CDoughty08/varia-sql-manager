@@ -29,7 +29,7 @@ async function launch() {
   application = await electron.launch(launchOptions)
   page = await application.firstWindow()
   page.setDefaultTimeout(15000)
-  page.on('pageerror', error => failures.push(error.message))
+  page.on('pageerror', error => failures.push(error.stack ?? error.message))
   await expect(backendReady(page)).toBeVisible({ timeout: 30000 })
   await expectEditorShown(page)
 }
@@ -439,7 +439,7 @@ try {
   await expect(textbox()).toBeFocused()
   await openOptions()
   await expect(option('Script USE <database>')).not.toBeChecked()
-  expect(await weight('Script USE <database>')).toBe('600')
+  await expect.poll(() => weight('Script USE <database>')).toBe('600')
   const small = await layout()
   expect(small).toMatchObject({ inside: true, overflow: false, listScrolls: true })
   await option('Script USE <database>').focus()

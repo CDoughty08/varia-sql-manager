@@ -90,7 +90,7 @@ export function FilesOptionsSection({ state, draft, facts, service, problems, br
   const backup = logBackupPossible(draft, facts), standby = standbyPossible(draft, facts)
   // A greyed option says why in a visible note its control is described by (the label's title alone reaches neither keyboards nor screen readers).
   const check = (label: string, checked: boolean, change: (value: boolean) => void, disabled = false, describedBy?: string) =>
-    <label className="checkbox-label"><input type="checkbox" checked={checked} disabled={disabled} aria-describedby={describedBy} onChange={event => change(event.target.checked)} />{label}</label>
+    <label className="checkbox-label"><input type="checkbox" checked={checked} disabled={disabled} aria-describedby={describedBy} onChange={event => change(event.target.checked)} /><span>{label}</span></label>
   const promptId = fieldId(state.id, 'prompt-note'), standbyId = fieldId(state.id, 'standby-reason'), logBackupFileId = fieldId(state.id, 'logBackupFile')
   const backupWhy = !destination ? undefined : simple ? 'A database in the simple recovery model has no log to back up.' : destination.state !== 'ONLINE' ? `${displayText(destination.name)} is not online, so its log cannot be backed up.`
     : draft.recovery !== 'recovery' ? 'The log backup is restored WITH RECOVERY, so it is taken only with that recovery state.' : undefined
@@ -121,7 +121,7 @@ export function FilesOptionsSection({ state, draft, facts, service, problems, br
         const disabled = value === 'standby' && !standby
         return <label key={value} className="checkbox-label">
           <input type="radio" name={recoveryId} value={value} checked={draft.recovery === value} disabled={disabled} aria-describedby={disabled ? standbyId : undefined}
-            onChange={() => update({ recovery: value as RestoreRecovery })} />{restoreFilesRecoveryLabels[value]}
+            onChange={() => update({ recovery: value as RestoreRecovery })} /><span>{restoreFilesRecoveryLabels[value]}</span>
         </label>
       })}
       {!standby && <p className="field-note" id={standbyId}>{restoreMessages.standbyOnline}</p>}

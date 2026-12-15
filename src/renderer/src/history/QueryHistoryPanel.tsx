@@ -124,8 +124,7 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
   const { monaco, editorOptions } = useWorkbench()
   const hostRef = useRef<HTMLDivElement | null>(null)
   const diffRef = useRef<Monaco.editor.IStandaloneDiffEditor | null>(null)
-  const origModelRef = useRef<Monaco.editor.ITextModel | null>(null)
-  const modModelRef = useRef<Monaco.editor.ITextModel | null>(null)
+  const modelsRef = useRef<ReturnType<typeof ownDiffEditor> | null>(null)
   const initialRef = useRef({ original, modified, language: dialect === 'bigquery' ? 'googlesql' : 'sql' })
   const [sideBySide, setSideBySide] = useState(true)
   const language = dialect === 'bigquery' ? 'googlesql' : 'sql'
@@ -152,8 +151,7 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
       () => monaco.editor.createModel(initialRef.current.original, initialRef.current.language),
       () => monaco.editor.createModel(initialRef.current.modified, initialRef.current.language)
     )
-    origModelRef.current = models.original
-    modModelRef.current = models.modified
+    modelsRef.current = models
     diffRef.current = diff
     const unsubOptions = editorOptions.subscribe(() => {
       const next = editorOptions.getSnapshot()
@@ -168,19 +166,18 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
       unsubOptions()
       models.dispose()
       diffRef.current = null
-      origModelRef.current = null
-      modModelRef.current = null
+      modelsRef.current = null
     }
   }, [canUseMonacoDiff, monaco, editorOptions])
 
   useEffect(() => {
-    const origModel = origModelRef.current
-    const modModel = modModelRef.current
-    if (origModel && origModel.getValue() !== original) origModel.setValue(original)
-    if (modModel && modModel.getValue() !== modified) modModel.setValue(modified)
+    const models = modelsRef.current
+    if (!models) return
+    models.replaceContents(original, modified)
+    const { original: origModel, modified: modModel } = models
     if (typeof monaco?.editor?.setModelLanguage === 'function') {
-      if (origModel && origModel.getLanguageId?.() !== language) monaco.editor.setModelLanguage(origModel, language)
-      if (modModel && modModel.getLanguageId?.() !== language) monaco.editor.setModelLanguage(modModel, language)
+      if (origModel.getLanguageId?.() !== language) monaco.editor.setModelLanguage(origModel, language)
+      if (modModel.getLanguageId?.() !== language) monaco.editor.setModelLanguage(modModel, language)
     }
   }, [original, modified, language, monaco])
 

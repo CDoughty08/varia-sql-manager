@@ -36,9 +36,34 @@ export function ownDiffEditor(
       original.updateOptions(options)
       modified.updateOptions(options)
     }
-    viewModel = diff.createViewModel({ original, modified })
-    diff.setModel(viewModel)
-    return { original, modified, dispose }
+    const pair = { original, modified }
+    function attach() {
+      viewModel = diff.createViewModel(pair)
+      diff.setModel(viewModel)
+    }
+    function replaceContents(left: string, right: string) {
+      if (disposed || pair.original.isDisposed() || pair.modified.isDisposed()) return
+      const changeLeft = pair.original.getValue() !== left
+      const changeRight = pair.modified.getValue() !== right
+      if (!changeLeft && !changeRight && viewModel) return
+      // An in-flight Monaco comparison can apply its old line ranges to shorter replacement
+      // text. Cancel it before changing either side, retaining the editor and both text models.
+      diff.setModel(null)
+      viewModel?.dispose()
+      viewModel = undefined
+      if (changeLeft) pair.original.setValue(left)
+      if (changeRight) pair.modified.setValue(right)
+      try { attach() } catch (error) {
+        // A failed reattachment must not make the next identical update look up to date.
+        const failed = viewModel as editor.IDiffEditorViewModel | undefined
+        viewModel = undefined
+        try { diff.setModel(null) } catch (detachError) { onUnexpectedError(detachError) }
+        try { failed?.dispose() } catch (disposeError) { onUnexpectedError(disposeError) }
+        throw error
+      }
+    }
+    attach()
+    return { ...pair, replaceContents, dispose }
   } catch (error) {
     dispose()
     throw error

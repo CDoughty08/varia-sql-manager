@@ -15,6 +15,10 @@ internal static class AgentHistoryChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         Args(check);
+        var prefix = new string('x', 510);
+        check(AgentHistoryReader.Cut(prefix + "😀 more", 512) == prefix + "…", "A grid prefix never splits a surrogate pair");
+        check(AgentHistoryReader.Cut(prefix + "😀", 512) == prefix + "😀", "An exact-fit message keeps the whole pair");
+        check(AgentHistoryReader.Cut(prefix + "a more", 512) == prefix + "a…", "A regular grid prefix uses the full width");
         Grouping(check);
         Lint(check);
         Validation(check);

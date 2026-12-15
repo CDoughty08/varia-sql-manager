@@ -4,10 +4,15 @@ import { ownDiffEditor } from '../src/renderer/src/diff/own-diff-editor'
 
 function setup() {
   const releases: string[] = []
-  const model = (name: string) => ({
-    dispose: () => { releases.push(name) },
-    isDisposed: () => false
-  } as editor.ITextModel)
+  const model = (name: string) => {
+    let text = name
+    return {
+      dispose: () => { releases.push(name) },
+      isDisposed: () => false,
+      getValue: () => text,
+      setValue: (next: string) => { text = next }
+    } as editor.ITextModel
+  }
   const view = { dispose: () => { releases.push('view') } }
   const diff = {
     createViewModel: vi.fn(() => view),
@@ -38,6 +43,18 @@ describe('Monaco diff ownership', () => {
     diff.setModel.mockImplementationOnce(() => { throw new Error('attachment failed') })
     expect(() => mount()).toThrow('attachment failed')
     expect(releases).toEqual(['detach', 'editor', 'view', 'original', 'modified'])
+  })
+
+  it('retries a failed replacement with the same text and leaves unchanged comparisons alone', () => {
+    const { releases, diff, mount } = setup()
+    const models = mount()
+    diff.setModel.mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('attachment failed') })
+    expect(() => models.replaceContents('original', 'short')).toThrow('attachment failed')
+    expect(releases).toEqual(['view', 'detach', 'view'])
+    models.replaceContents('original', 'short')
+    models.replaceContents('original', 'short')
+    expect(diff.createViewModel).toHaveBeenCalledTimes(3)
+    models.dispose()
   })
 
   it('reports a detach failure and still releases each resource exactly once', () => {

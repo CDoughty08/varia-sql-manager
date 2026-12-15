@@ -1224,8 +1224,9 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     }> = []
     const teardownOrder: string[] = []
     const setModelCalls: unknown[] = []
-    const viewModel = { dispose: vi.fn(() => { teardownOrder.push('view.cancelDiff') }) }
-    const createViewModel = vi.fn((_models: { original: unknown; modified: unknown }) => viewModel)
+    const createViewModel = vi.fn((_models: { original: unknown; modified: unknown }) => ({
+      dispose: vi.fn(() => { teardownOrder.push('view.cancelDiff') })
+    }))
     const updateOptions = vi.fn()
     const disposeDiffEditor = vi.fn(() => { teardownOrder.push('diff.dispose') })
     let diffUpdateCb: (() => void) | undefined
@@ -1335,12 +1336,14 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
       ariaLabel: 'Schema diff: dbo.T_stage vs dbo.T'
     }))
 
-    expect(createViewModel).toHaveBeenCalledTimes(1)
+    expect(createViewModel).toHaveBeenCalledTimes(2)
     expect(createViewModel.mock.calls[0]![0].original).toBe(createdModels[0])
     expect(createViewModel.mock.calls[0]![0].modified).toBe(createdModels[1])
-    expect(setModelCalls).toHaveLength(1)
-    expect(setModelCalls[0]).toBe(viewModel)
-    expect(viewModel.dispose).not.toHaveBeenCalled()
+    const [initial, swapped] = createViewModel.mock.results.map(result => result.value)
+    expect(setModelCalls).toEqual([initial, null, swapped])
+    expect(initial.dispose).toHaveBeenCalledExactlyOnceWith()
+    expect(swapped.dispose).not.toHaveBeenCalled()
+    expect(teardownOrder.splice(0)).toEqual(['diff.setModel(null)', 'view.cancelDiff'])
 
     // Monaco cancels the pending diff when its view model is disposed. Both text models must still be live.
     await act(async () => {
@@ -1348,8 +1351,9 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     })
     container.remove()
 
-    expect(setModelCalls).toHaveLength(2)
-    expect(setModelCalls[1]).toBeNull()
+    expect(setModelCalls).toHaveLength(4)
+    expect(setModelCalls[3]).toBeNull()
+    expect(swapped.dispose).toHaveBeenCalledTimes(1)
     expect(createdModels[0]!.disposed).toBe(true)
     expect(createdModels[1]!.disposed).toBe(true)
     expect(disposeDiffEditor).toHaveBeenCalledTimes(1)

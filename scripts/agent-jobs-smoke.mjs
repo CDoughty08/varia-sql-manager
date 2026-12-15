@@ -138,6 +138,28 @@ try {
   await expect.poll(async () => (await rows()).map(row => row.name)).toEqual(['Nightly', 'Backup', 'Purge'])
   console.log('Filters passed: a KPI tile narrows the list and Clear filters restores it.')
 
+  step = 'inspect the failed SSIS step from the existing drawer'
+  await jobCell('Nightly').click()
+  await bulkBar().getByRole('button', { name: 'Last run', exact: true }).click()
+  const nightlyRun = frame().getByRole('region', { name: 'Last run of Nightly', exact: true })
+  const executionLink = nightlyRun.getByRole('button', { name: 'SSIS execution 48213', exact: true })
+  await executionLink.press('Enter')
+  const lookup = page.getByRole('group', { name: 'Choose the SSIS catalog' })
+  const catalog = lookup.getByRole('combobox', { name: 'Connected server' })
+  await expect(catalog).toHaveValue('')
+  await expect(lookup.getByRole('button', { name: 'Inspect beside', exact: true })).toBeDisabled()
+  await catalog.selectOption({ index: 1 })
+  await lookup.getByRole('button', { name: 'Inspect beside', exact: true }).press('Enter')
+  const candidate = documentFrame(page, 'SSIS candidate #48213')
+  await expect(candidate.getByRole('region', { name: 'Selected candidate message' })).toContainText('Violation of PRIMARY KEY constraint')
+  await expect(nightlyRun).toContainText('#12')
+  await expect(candidate.getByRole('button', { name: /Stop|Re-run/ })).toHaveCount(0)
+  await page.screenshot({ path: 'artifacts/agent-monitor-ssis.png' })
+  await closeDocumentButton(page, 'SSIS candidate #48213 - server-a').click()
+  await expect(executionLink).toBeVisible()
+  await nightlyRun.getByRole('button', { name: 'Hide the last run', exact: true }).click()
+  console.log('Job Activity Monitor preserved the selected failed run while comparing its SSIS messages.')
+
   step = 'inspect a running job beside the monitor'
   const running = resolve(control, 'agent-backup-running'), next = resolve(control, 'agent-backup-next')
   await writeFile(running, '')
@@ -186,6 +208,19 @@ try {
   const results = frame().getByRole('log', { name: 'Start Jobs results', exact: true })
   await expect(results.getByRole('listitem')).toHaveCount(2)
   await expect(results.getByRole('listitem').filter({ hasText: 'Start requested' })).toHaveCount(2)
+  for (const job of ['Nightly', 'Backup']) {
+    const row = results.getByRole('listitem').filter({ hasText: job })
+    const activity = row.getByRole('button', { name: /^View activity for / })
+    await expect(activity).toHaveAttribute('data-control-variant', 'secondary')
+    expect(await activity.evaluate(button => {
+      const style = getComputedStyle(button)
+      return style.borderTopStyle !== 'none' && parseFloat(style.borderTopWidth) > 0
+        && style.borderTopColor !== 'rgba(0, 0, 0, 0)'
+    }), 'View activity has a visible button border').toBe(true)
+    const centers = await Promise.all([row.getByText(job, { exact: true }), row.getByText('Start requested'), activity]
+      .map(async element => { const box = await element.boundingBox(); return box.y + box.height / 2 }))
+    expect(Math.max(...centers) - Math.min(...centers), 'job, state and activity action line up').toBeLessThanOrEqual(1)
+  }
   const starts = (await calls('actions.execute')).filter(call => call.action === 'startJob')
   expect(starts.map(call => ({ name: call.target.name, kind: call.target.kind, jobId: call.agentIdentity.jobId }))).toEqual([
     { name: 'Nightly', kind: 'agentJob', jobId: 'a1b2c3d4-0000-4000-8000-000000000001' }, { name: 'Backup', kind: 'agentJob', jobId: 'a1b2c3d4-0000-4000-8000-000000000002' }
@@ -194,10 +229,21 @@ try {
   const watching = statusBar(page).getByRole('button', { name: /^Watching [0-2](?: · |$)/ })
   await watching.click()
   const item = page.getByRole('dialog', { name: 'Watched runs', exact: true })
-  await expect(item.getByRole('button', { name: /^View job activity for Backup on / })).toBeVisible()
+  const backupLink = item.getByRole('button', { name: /^View job activity for Backup on / })
+  await expect(backupLink).toBeVisible()
   await expect(item.getByRole('button', { name: /^View job activity for Nightly on / })).toBeVisible()
   await page.screenshot({ path: 'artifacts/agent-jobs-started.png' })
-  await expect(item).toContainText('Backup: Succeeded', { timeout: 45000 })
+  await expect(backupLink).toHaveAccessibleDescription(/^Succeeded/, { timeout: 45000 })
+  const alignment = await backupLink.evaluate(link => {
+    const status = link.ownerDocument.getElementById(link.getAttribute('aria-describedby'))
+    const range = link.ownerDocument.createRange()
+    range.selectNodeContents(link)
+    const name = range.getBoundingClientRect()
+    const detail = status.getBoundingClientRect()
+    return { left: Math.abs(name.left - detail.left), gap: detail.top - name.bottom }
+  })
+  expect(alignment.left, 'the job name and status have the same inset').toBeLessThan(1)
+  expect(alignment.gap, 'the job status appears below its name').toBeGreaterThanOrEqual(0)
   expect((await calls('live.subscribe')).some(call => call.source === 'agent.jobs' && call.args?.watch?.length === 2 && call.probes.some(probe => probe.probe === 'agent.jobs.watched'))).toBe(true)
   await expect.poll(async () => (await rows()).find(row => row.name === 'Nightly')?.outcome, { timeout: 30000 }).toBe('Succeeded')
   await item.getByRole('button', { name: /^Dismiss Backup on / }).click()

@@ -488,7 +488,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
             setNewSensitive(nextSensitive)
             if (!nextSensitive && newType === 'Boolean') setNewValue(prev => normalizeBool(prev))
           }} />
-          Encrypt value in SSISDB (write-only; never read back or echoed in scripts)
+          <span>Encrypt value in SSISDB (write-only; never read back or echoed in scripts)</span>
         </label>
       </div>
       <div className="ssis-references-field">
@@ -652,7 +652,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
                           const skip = event.target.checked
                           setCloneVars(prev => prev.map((v, i) => i === idx ? { ...v, skipSensitive: skip, include: !skip } : v))
                         }} />
-                      Skip
+                      <span>Skip</span>
                     </label>
                   : '—'}
               </td>
@@ -1003,18 +1003,18 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
         <div className="ssis-env-radios" role="radiogroup" aria-label="Parameter binding source">
           <label className="checkbox-label">
             <input type="radio" name={`${documentId}-bind-mode`} checked={bindingMode === 'default'} onChange={() => setBindingMode('default')} />
-            Design default ({editingParam.sensitive ? sensitiveMask : displayText(editingParam.designDefault ?? 'none')})
+            <span>Design default ({editingParam.sensitive ? sensitiveMask : displayText(editingParam.designDefault ?? 'none')})</span>
           </label>
           <label className="checkbox-label">
             <input type="radio" name={`${documentId}-bind-mode`} checked={bindingMode === 'literal'} onChange={() => {
               setBindingMode('literal')
               if (editingParam.dataType === 'Boolean' && !editingParam.sensitive) setLiteralValue(prev => normalizeBool(prev))
             }} />
-            Literal value
+            <span>Literal value</span>
           </label>
           <label className="checkbox-label">
             <input type="radio" name={`${documentId}-bind-mode`} checked={bindingMode === 'variable'} onChange={() => setBindingMode('variable')} />
-            Environment variable
+            <span>Environment variable</span>
           </label>
         </div>
       </div>

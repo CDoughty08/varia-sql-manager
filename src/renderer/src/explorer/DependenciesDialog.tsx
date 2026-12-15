@@ -86,7 +86,7 @@ function DependenciesForm({ open }: { open: OpenDependencies }) {
         {dependencyDirections.map(direction => <label key={direction} className="checkbox-label">
           {/* Keep focus on the choice while unavailable: disabling a focused radio would drop focus out of the dialog. */}
           <input type="radio" name="dependencies-direction" checked={open.direction === direction} aria-disabled={unavailable || undefined} onChange={() => dependencies.setDirection(direction)} />
-          {dependencyDirectionLabels[direction](name)}
+          <span>{dependencyDirectionLabels[direction](name)}</span>
         </label>)}
       </fieldset>
       {open.lost && <p className="connect-error" role="alert">The server was disconnected. Reconnect, then open View Dependencies again.</p>}

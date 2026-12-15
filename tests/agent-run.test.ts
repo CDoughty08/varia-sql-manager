@@ -6,7 +6,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { agentLimits } from '../src/shared/agent/catalog'
 import { agentHistoryProbe as probe, historyRunKeyText } from '../src/shared/agent/history'
-import { fixedJobHistoryArgs } from '../src/shared/agent/job-history'
+import { fixedJobHistoryArgs, ssisExecutionId } from '../src/shared/agent/job-history'
 import { liveProbes } from '../src/shared/live/catalog'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -298,6 +298,18 @@ describe('a fixed SQL Server Agent run', () => {
     await deliver([run(40, 0)], [step(40, 40, 0)])
     expect(state().status).toBe('unavailable')
     expect(state().detail).toBeUndefined()
+  })
+
+  it('reads an SSIS reference beyond a grid cut just before a surrogate pair', async () => {
+    const { id, api, agentRuns, state, deliver } = opened()
+    const prefix = 'x'.repeat(agentLimits.gridMessageChars - 2)
+    const message = prefix + '😀 Package execution on IS Server failed. Execution ID: 42, Execution Status:4.'
+    api.agentHistoryMessage.mockResolvedValueOnce({ ok: true, value: { message, elapsedMs: 1 } })
+    await deliver([run(40, 2, true)], [step(40, 40, 1, { stepMessage: prefix + '…' }), step(40, 41, 2)])
+    agentRuns.selectStep(id, 40)
+    await settle()
+    expect(state().message).toMatchObject({ state: 'ready', text: message })
+    expect(ssisExecutionId(state().message?.text ?? '')).toBe(42)
   })
 
   it('cancels superseded whole-message reads, reuses unchanged rows, and verifies message ownership', async () => {

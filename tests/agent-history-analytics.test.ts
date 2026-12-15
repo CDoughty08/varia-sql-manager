@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
+import { agentLimits } from '../src/shared/agent/catalog'
 import {
   computeJobHistoryAnalytics, computeStepBreakdown, durationText, formatHistoryDelta, formatHistoryPercent,
   jobHistoryDurationCeiling, jobHistoryPercentile, jobRunOutcomeKind, sliceHistoryWindow,
@@ -253,7 +254,7 @@ describe('QOL-20 Agent Run History analytics math & edge cases', () => {
         seconds: 20,
         duration: '00:00:20',
         retries: 2,
-        message: 'Package failed. Execution ID: 98765, Execution Status:4.'
+        message: 'Package execution on IS Server failed. Execution ID: 98765, Execution Status:4.'
       })
     ]
     const breakdown = computeStepBreakdown(steps, { bySteps: { 0: 110, 1: 30, 2: 60, 3: 20 }, job: 110, runs: 10 })
@@ -263,6 +264,12 @@ describe('QOL-20 Agent Run History analytics math & edge cases', () => {
     expect(breakdown.items[0]).toMatchObject({ share: 30 / 150, deltaSeconds: 0, slower: false })
     expect(breakdown.items[1]).toMatchObject({ share: 100 / 150, deltaSeconds: 40, slower: true, usualSeconds: 60 })
     expect(breakdown.items[2]).toMatchObject({ outcome: 'failed', ssisExecutionId: 98765 })
+    for (const message of [
+      'Package failed. Execution ID: 98765, Execution Status:4.',
+      steps[3]!.message.padEnd(agentLimits.gridMessageChars - 1) + '…'
+    ]) {
+      expect(computeStepBreakdown([{ ...steps[3]!, message }]).items[0]).not.toHaveProperty('ssisExecutionId')
+    }
   })
 
   it('M1: classifies explicit outcome labels before tone fallback so unknown/warning rows are classified as unknown, not retry or canceled', () => {
@@ -378,7 +385,7 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
       { stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded', stepStarted: '2026-11-25 02:30:00', stepDuration: '00:01:30', stepRetries: '0', stepMessage: 'The job succeeded.', stepInstance: '100', stepJobId: jobId, stepTone: '' },
       { stepId: '1', stepName: 'Extract', stepOutcome: 'Succeeded', stepStarted: '2026-11-25 02:30:00', stepDuration: '00:00:25', stepRetries: '0', stepMessage: 'Extract ok', stepInstance: '101', stepJobId: jobId, stepTone: '' },
       { stepId: '2', stepName: 'Transform', stepOutcome: 'Succeeded', stepStarted: '2026-11-25 02:30:25', stepDuration: '00:00:50', stepRetries: '0', stepMessage: 'Transform ok', stepInstance: '102', stepJobId: jobId, stepTone: '' },
-      { stepId: '3', stepName: 'Load SSIS', stepOutcome: 'Succeeded', stepStarted: '2026-11-25 02:31:15', stepDuration: '00:00:15', stepRetries: '0', stepMessage: 'Execution ID: 42001 ok', stepInstance: '103', stepJobId: jobId, stepTone: '' }
+      { stepId: '3', stepName: 'Load SSIS', stepOutcome: 'Succeeded', stepStarted: '2026-11-25 02:31:15', stepDuration: '00:00:15', stepRetries: '0', stepMessage: 'Package execution on IS Server succeeded. Execution ID: 42001, Execution Status:7.', stepInstance: '103', stepJobId: jobId, stepTone: '' }
     ]
 
     handle.tables.set('agent.history.list:0', makeTable(0, runRows))
@@ -420,6 +427,14 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     // Verify step breakdown rendered
     expect(host.textContent).toContain('Per-step duration breakdown')
     expect(host.querySelectorAll('.agent-step-track')).toHaveLength(3)
+    const details = host.querySelector<HTMLButtonElement>('[aria-label="SSIS execution 42001 details for step 3"]')!
+    expect(details.textContent).toContain('SSIS #42001')
+    await act(async () => {
+      details.click()
+      await settled()
+    })
+    expect(fixture.jobDocuments.history.get(docId)?.step).toBe(103)
+    expect(host.querySelector('.agent-ssis-link')?.textContent).toContain('SSIS execution 42001')
 
     // Switch window to 20 -> analytics subtitle and chart label slice down to 20 runs
     const btn20 = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === '20')!

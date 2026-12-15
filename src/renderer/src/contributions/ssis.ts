@@ -71,6 +71,11 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
     }
   })
   const documentOf = (args?: CommandArgs): string | undefined => { const id = args?.tabId ?? documents.getSnapshot().activeId; return operations.get(id) ? id : undefined }
+  // A candidate is an unverified snapshot. Never compare its local ID against a fallback catalog.
+  const compareConnection = (args?: CommandArgs): string | undefined => {
+    if (args?.tabId || (documents.active?.kind === 'ssisCandidate' && !explorerNodeOf(args))) return
+    return connectionFor(args)
+  }
   const open = (preset: OperationsPreset) => ({
     when: (args?: CommandArgs) => !!connectionFor(args),
     run: (args?: CommandArgs) => {
@@ -313,7 +318,7 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
           }
           return true
         }
-        return !args?.tabId && !!connectionFor(args)
+        return !!compareConnection(args)
       },
       run: async args => {
         const docId = documentOf(args)
@@ -322,7 +327,7 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
         const sourcePlace = () => docId ? (args?.target ? operations.place(docId) : operations.actionPlace(docId)) : undefined
         const place = sourcePlace()
         if (docId && (!place || !operations.connected(docId))) return
-        const connectionId = docId ? operations.get(docId)?.connectionId : connectionFor(args)
+        const connectionId = docId ? operations.get(docId)?.connectionId : compareConnection(args)
         if (!connectionId || !connections.isLiveSqlServer(connectionId)) return
         const connection = connections.get(connectionId)
         if (!connection || connection.id !== connectionId) return
