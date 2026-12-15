@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -489,6 +489,16 @@ try {
   await editorTextbox(bottomB).focus()
   await page.keyboard.press('Home')
   for (let i = 0; i < 'SELECT '.length; i++) await page.keyboard.press('ArrowRight')
+  // A bookmark takes the gutter slot. Wait until Monaco actually tries its inline fallback, then check
+  // that the bulb cannot cover SELECT while the keyboard action still works.
+  await page.keyboard.press(`${mod}+K`)
+  await page.keyboard.press(`${mod}+K`)
+  await expect(editorSurface(bottomB).locator(part.bookmarkGlyph)).toBeVisible()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowLeft')
+  const inlineBulb = editorSurface(bottomB).locator('[widgetid="LightBulbWidget"][monaco-visible-content-widget="true"]')
+  await expect(inlineBulb).toHaveCount(1)
+  await expect(inlineBulb).toBeHidden()
   await page.keyboard.press(`${mod}+Period`)
   const tsqlQf = quickFixMenu(page)
   await expect(tsqlQf).toBeVisible()

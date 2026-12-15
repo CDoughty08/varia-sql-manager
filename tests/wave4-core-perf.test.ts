@@ -135,6 +135,8 @@ function makeFakeEditor(container: HTMLElement, id: number) {
     onDidFocusEditorWidget: vi.fn((fn: () => void) => { focusListeners.add(fn); return { dispose: () => { focusListeners.delete(fn) } } }),
     onDidBlurEditorWidget: vi.fn(() => ({ dispose: () => {} })),
     onDidChangeCursorPosition: vi.fn(() => ({ dispose: () => {} })),
+    onDidChangeModelDecorations: vi.fn(() => ({ dispose: () => {} })),
+    getLineDecorations: vi.fn(() => []),
     onDidChangeCursorSelection: vi.fn(() => ({ dispose: () => {} })),
     getPosition: vi.fn(() => null),
     getSelection: vi.fn(() => null),

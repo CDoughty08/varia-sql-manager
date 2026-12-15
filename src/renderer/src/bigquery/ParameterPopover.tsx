@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react'
 import {
   BIGQUERY_PARAMETER_SCALAR_TYPES,
   placeholderForParameterType,
@@ -6,6 +6,7 @@ import {
 } from '../../../shared/bigquery/parameters'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import { revealBy } from '../kit/document-frame'
 import StateChipPopover from '../kit/StateChipPopover'
 import type { BigQueryParameterBinding } from './BigQueryParameterService'
 
@@ -14,6 +15,16 @@ const keepFocus = (event: PointerEvent<HTMLButtonElement>) => { if (event.button
 const EMPTY_PARAMS_STORE = {
   subscribe: () => () => {},
   getSnapshot: () => new Map<string, undefined>()
+}
+
+// StateChipPopover focuses the keyboard trigger’s target and Execute can refocus an open list.
+// In both cases reveal its label and error, or just the input for an array taller than the list.
+function revealParameter({ currentTarget, target }: FocusEvent<HTMLDivElement>) {
+  if (!target.hasAttribute('data-autofocus')) return
+  const view = currentTarget.getBoundingClientRect()
+  const row = target.closest('.bigquery-params-row')?.getBoundingClientRect()
+  const item = row && row.height <= view.height ? row : target.getBoundingClientRect()
+  currentTarget.scrollTop += revealBy(item.top, item.bottom, view.top, view.bottom)
 }
 
 interface ParameterRowProps {
@@ -334,7 +345,9 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
         ? `Query parameters need attention (${issueCount}): ${state.error}`
         : `${state.count} BigQuery query ${state.count === 1 ? 'parameter' : 'parameters'} (${modeLabel}). Session-only in memory.`
 
-  const firstFocusKey = state.rows.find(r => (r.unset || !!r.error) && !r.binding.isNull)?.key
+  const requested = autoFocusFromRequest && state.openRequestKey
+  const firstFocusKey = state.rows.find(r => r.key === requested && !r.binding.isNull)?.key
+    ?? state.rows.find(r => (r.unset || !!r.error) && !r.binding.isNull)?.key
     ?? state.rows.find(r => !r.binding.isNull)?.key
 
   return (
@@ -372,7 +385,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
       triggerContent={
         <>
           <Icon name="symbol-parameter" />
-          <span className="bigquery-params-chip-label">{chipLabel}</span>
+          <span className="bigquery-params-chip-count"><span className="bigquery-params-chip-label">Parameters </span>({state.count})</span>
           {showErrorTone && <Icon name="warning" className="bigquery-params-chip-warn" />}
         </>
       }
@@ -401,7 +414,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
         </div>
       )}
 
-      <div className="bigquery-params-list" ref={listRef}>
+      <div className="bigquery-params-list" ref={listRef} onFocus={revealParameter}>
         {state.rows.map(row => (
           <ParameterRow
             key={row.key}
@@ -424,7 +437,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
         <button type="button" className="ui-button" onClick={() => bigQueryParameters.clearTab(tabId)}>
           Reset values
         </button>
-        <button type="button" className="ui-button" onClick={() => setOpen(false)}>
+        <button type="button" className="ui-button" onClick={() => { setOpen(false); setAutoFocusFromRequest(false) }}>
           Close
         </button>
       </div>

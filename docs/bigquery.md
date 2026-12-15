@@ -740,12 +740,14 @@ Messages).
   `@@system_var`, strings, comments, backtick identifiers, and legacy `table@timestamp` snapshot decorators; GoogleSQL
   script `DECLARE` variables are referenced bare without `@`, so `@x` is always treated as a query parameter) or
   positional `?` placeholders, a **`Parameters (N)`** chip appears in the query bar (or open it from the Command Palette
-  with **BigQuery: Open Query Parameters**). Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
+  with **BigQuery: Open Query Parameters**). In narrow panes the Parameters and Session chips show icons to leave
+  room for the project and dataset. Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
   `INT64`, `FLOAT64`, `NUMERIC`, `BIGNUMERIC`, `BOOL`, `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`, `BYTES`, `JSON`),
   `ARRAY<T>` lists (requiring at least one item or an explicit empty-array `[]` confirmation), an explicit empty string
   (`''`), or `NULL`. Auto-discovered parameters start **Unset** and must be given a value (or `NULL`/empty string/empty
-  array) before running; Execute opens the popover and focuses the first unset input instead of running with unintended
-  empty values, and mixing `@param` and `?` in the same query is blocked before any dry run or job is sent. Live
+  array) before running. If a value is missing or invalid, Execute opens the popover and scrolls to the first field
+  that blocks the selection, statement or full query being run. The other fields remain available for editing.
+  Mixing `@param` and `?` in the same query is blocked before any dry run or job is sent. Live
   background extraction pauses above 250,000 characters, while opening the popover or a blocked Execute extracts on
   demand; the popover displays up to the 128-parameter limit. Bound values
   stay strictly in memory for the current session—they survive reconnects to the same project, clear when switching to a

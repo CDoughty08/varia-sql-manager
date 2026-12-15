@@ -139,7 +139,24 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     })
     expect(params.stateFor('tab-arr-empty')?.rows[0].unset).toBe(true)
     expect(params.stateFor('tab-arr-empty')?.rows[0].binding.arrayValues).toEqual([])
-    expect(params.buildForSql('tab-arr-empty', 'SELECT @keep_ids')).toEqual({ ok: false, error: 'Parameter @keep_ids has no value', reason: 'unset' })
+    expect(params.buildForSql('tab-arr-empty', 'SELECT @keep_ids')).toEqual({ ok: false, error: 'Parameter @keep_ids has no value', reason: 'unset', parameterKey: 'named:keep_ids' })
+    params.dispose()
+  })
+
+  it('opens on the selected positional parameter and clears that preference for a subsequent command', async () => {
+    const { params, root: r } = mountPopover('SELECT ?;\nSELECT ?;', 'tab-selected')
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-selected' })
+      }))
+    })
+    const selected = params.buildForSql('tab-selected', 'SELECT ?;', { startLine: 2 })
+    if (selected.ok) throw new Error('Expected a missing positional parameter')
+    await act(async () => { params.requestOpen('tab-selected', selected.parameterKey) })
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Value for ?2')
+    await act(async () => { params.requestOpen('tab-selected') })
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Value for ?1')
     params.dispose()
   })
 

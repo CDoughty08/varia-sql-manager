@@ -12,7 +12,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
-import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputAnnouncer, outputView, outputEmpty, outputPane, outputStatus, queryBarButton, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { resizeContent } from './fixtures/window-resize.mjs'
+import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputAnnouncer, outputView, outputEmpty, outputPane, outputStatus, queryBar, queryBarButton, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-results-profile-'))
@@ -258,6 +259,49 @@ try {
 
   // QOL-23: Interactive @param popover (unset blocks Execute and focuses input; palette command opens and focuses input without clicking).
   const jobsBeforeParams = fake.inserted.length
+  const paramsDialog = page.getByRole('dialog', { name: 'BigQuery Query Parameters', exact: true })
+  const expectTarget = async () => {
+    for (const name of ['Query server', 'Query dataset']) {
+      await expect(queryBar(page).getByRole('combobox', { name, exact: true })).toBeInViewport({ ratio: 1 })
+    }
+  }
+  await resizeContent(application, page, 1024, 720)
+  await editorTextbox(page).focus()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText('SELECT @first;\nSELECT @second;')
+  await page.keyboard.press('Shift+Home')
+  await page.keyboard.press('F5')
+  await expect(paramsDialog.getByLabel('Value for @second', { exact: true })).toBeFocused()
+  await expect(paramsDialog.getByLabel('Value for @first', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(paramsDialog).toHaveCount(0)
+
+  // With a longer list, Execute must reveal the focused value even if earlier rows fill the popover.
+  await editorTextbox(page).focus()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText('SELECT @a, @b, @c, @d, @e, @f FROM t')
+  const sixParams = queryBar(page).getByRole('button', { name: /^Parameters \(6\)/ })
+  await expect(sixParams).toBeVisible()
+  await expectTarget()
+  await sixParams.click()
+  for (const letter of 'abcde') await paramsDialog.getByLabel('Value for @' + letter, { exact: true }).fill('abc')
+  await page.keyboard.press('Escape')
+  await expect(paramsDialog).toHaveCount(0)
+  await editorTextbox(page).focus()
+  await page.keyboard.press('F5')
+  const lastInput = paramsDialog.getByLabel('Value for @f', { exact: true })
+  await expect(lastInput).toBeFocused()
+  await expect(lastInput).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Escape')
+  await expect(paramsDialog).toHaveCount(0)
+  await sixParams.focus()
+  await page.keyboard.press('Enter')
+  await expect(lastInput).toBeFocused()
+  await expect(lastInput).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Escape')
+  await expect(paramsDialog).toHaveCount(0)
+  expect(fake.inserted.length).toBe(jobsBeforeParams)
+  await resizeContent(application, page, 1280, 720)
   await editorTextbox(page).focus()
   await page.keyboard.press('Control+A')
   await page.keyboard.insertText('SELECT @region, n, s FROM t')
@@ -266,7 +310,6 @@ try {
   await expect(paramsChip).toHaveAccessibleName('Parameters (1) (1 issue)')
   // Execute while @region is unset MUST block before sending a job, open the popover, and focus the first unset input.
   await page.keyboard.press('F5')
-  const paramsDialog = page.getByRole('dialog', { name: 'BigQuery Query Parameters', exact: true })
   await expect(paramsDialog).toBeVisible({ timeout: 20000 })
   expect(fake.inserted.length).toBe(jobsBeforeParams)
   const regionInput = paramsDialog.getByLabel('Value for @region', { exact: true })
@@ -294,6 +337,8 @@ try {
   await expect.poll(() => fake.inserted.length, { timeout: 30000 }).toBe(jobsBeforeParams + 1)
   expect(fake.inserted.at(-1).parameters.map(p => [p.name, p.parameterValue.value])).toEqual([['region', 'us-east1']])
   await expect(status()).toContainText(/^Completed · /, { timeout: 30000 })
+  await expect(queryBar(page).getByRole('status', { name: /processed$/ })).toBeVisible()
+  await expectTarget()
   // Exactly 10.00 MiB after one Execute (catches missed counts and double counts).
   await expect(spendChip).toContainText('Today: 10.00 MiB', { timeout: 10000 })
 

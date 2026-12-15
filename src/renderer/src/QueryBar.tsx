@@ -500,7 +500,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
   const multiUnreadyHint = isCross
     ? 'Select at least 1 connected SQL Server and 1 connected BigQuery target to execute.'
     : 'Select at least 1 connected target to execute.'
-  return <div className="query-bar" role="toolbar" aria-label="SQL Editor" data-query-bar="" data-tab-id={tabId} data-multi-server={isMulti ? '' : undefined} data-cross-engine={isCross ? '' : undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle} ref={bar} onKeyDown={onKeyDown} onFocus={onFocus} onBlur={onBlur}>
+  return <div className="query-bar" role="toolbar" aria-label="SQL Editor" data-query-bar="" data-tab-id={tabId} data-bigquery={isBigQuery ? '' : undefined} data-multi-server={isMulti ? '' : undefined} data-cross-engine={isCross ? '' : undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle} ref={bar} onKeyDown={onKeyDown} onFocus={onFocus} onBlur={onBlur}>
     <div className="query-bar-actions">
       {/* Same button element across Execute ↔ Cancel so keyboard focus rides the morph without dropping to body. */}
       <button type="button"
@@ -526,7 +526,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
       {isBigQuery && <ParameterPopover tabId={tab.id} />}
       {isBigQuery && <BigQueryCostChip tabId={tab.id} />}
       {isBigQuery && <BigQuerySessionChip tabId={tab.id} />}
-      {!isMulti && <>
+      {!isMulti && !isBigQuery && <>
         <span className="query-bar-sep" aria-hidden="true" />
         <ParseButton args={commandArgs} onBeforeExecute={beforeButtonExecute} />
         <PlanMenuButton args={commandArgs} onBeforeExecute={beforeButtonExecute} />
