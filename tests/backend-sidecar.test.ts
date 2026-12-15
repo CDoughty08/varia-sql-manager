@@ -110,6 +110,30 @@ function header(kind: number, length: number, id = 1, arg = 0, flags = 0, magic 
 const requestFrame = (id: number, value: unknown) => encodeFrame(FrameKind.REQUEST, id, 0, encodeControl(value))
 
 describe('real .NET sidecar over protocol v2', () => {
+  it.each(['sqlserver', 'bigquery'] as const)('checks %s positional edges and every VALUES row over the wire', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    try {
+      for (const [input, expected] of [
+        ['VALUES (1, 2), (3, 4)', ['assigns', 'assigns', 'assigns', 'assigns']],
+        ['SELECT 1 AS x, 2 AS y UNION ALL SELECT 3 AS y, 4 AS x', ['assigns', 'assigns', 'branch', 'branch']],
+        ['VALUES (1, 2), (3)', []]
+      ] as const) {
+        const request: BackendMethods['language.queryHints']['params'] = {
+          documentId, requestId: crypto.randomUUID(), version: ++version, context: { providerId },
+          text: 'INSERT INTO T (a, b)\r\n' + input, families: ['insertTarget', 'setMapping', 'trace']
+        }
+        const response = await call(connection, 'language.queryHints', request)
+        expect(validateResult('language.queryHints', response, request)).toEqual(response)
+        expect(response.edges.map(edge => edge.kind).filter(kind => kind !== 'contributes').sort()).toEqual(expected)
+        if (input.startsWith('VALUES') && expected.length) {
+          expect(response.items.flatMap(item => item.kind === 'scope' && item.valuesRow ? [item.valuesRow] : [])).toEqual([1, 2])
+        }
+      }
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
   it.each(['sqlserver', 'bigquery'] as const)('binds disconnected %s projections and validates exact offsets through the real query hint wire', async providerId => {
     const connection = sharedBackend(), documentId = crypto.randomUUID()
     let version = 0

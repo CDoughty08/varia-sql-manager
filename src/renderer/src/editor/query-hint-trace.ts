@@ -1,0 +1,140 @@
+import { queryHintLimits, type QueryHintEdge, type QueryHintGraph, type QueryHintItem } from '../../../shared/query-hints/facts'
+import { showsHint, type HintView } from '../../../shared/query-hints/visibility'
+import type { SettingsValues } from '../../../shared/settings/catalog'
+
+type Span = QueryHintItem['span']
+type Node = Extract<QueryHintItem, { kind: 'source' | 'expression' | 'output' | 'target' }>
+interface Vertex {
+  node: Node
+  span: Span
+  inputs: QueryHintEdge[]
+  outputs: QueryHintEdge[]
+}
+interface TraceContext {
+  settings: SettingsValues
+  view: HintView
+  caret: number
+  selection: Span
+  explicit: boolean
+}
+export interface TraceHop {
+  span: Span
+  label: string
+  depth: number
+  evidence?: QueryHintEdge['evidence']
+}
+export interface ColumnTrace {
+  hops: TraceHop[]
+  truncated: boolean
+}
+
+const indexes = new WeakMap<QueryHintGraph, Map<number, Vertex>>()
+const maxSites = 100
+function vertices(graph: QueryHintGraph) {
+  const cached = indexes.get(graph)
+  if (cached) return cached
+  const entries = new Map<number, Vertex>()
+  for (const node of graph.items) {
+    if (node.kind === 'scope' || node.kind === 'ordinal' || node.kind === 'star') continue
+    const span = node.kind === 'output' ? { start: node.aliasStart ?? node.span.start, end: node.aliasEnd ?? node.span.end } : node.span
+    entries.set(node.id, { node, span, inputs: [], outputs: [] })
+  }
+  for (const edge of graph.edges) {
+    entries.get(edge.from)?.outputs.push(edge)
+    entries.get(edge.to)?.inputs.push(edge)
+  }
+  indexes.set(graph, entries)
+  return entries
+}
+
+function label(node: Node): string {
+  const kind = { target: 'Destination', output: 'Output', source: 'Source', expression: 'Expression' }[node.kind]
+  const ordinal = 'ordinal' in node && node.ordinal ? ' ' + node.ordinal : ''
+  const name = node.name && 'value' in node.name ? node.name.value : ''
+  const compact = name.length > 80 ? [...name].slice(0, 79).join('') + '…' : name
+  return kind + ordinal + (compact ? ' · ' + compact : '')
+}
+
+/** Follow only proven edges from the selected slot. In particular, walking to an input never turns around
+ * to visit other users of that input. The one sideways move is between matching set or VALUES positions. */
+export function columnTrace(graph: QueryHintGraph, { settings, view, caret, selection, explicit }: TraceContext): ColumnTrace | undefined {
+  if (view.provider !== graph.provider || !graph.edges.length || graph.items.length > settings['textEditor.queryHints.maxItems']
+    || graph.items.length > queryHintLimits.items || graph.edges.length > queryHintLimits.edges) return
+  const trigger = settings['textEditor.queryHints.trace.trigger']
+  const hasSelection = selection.start < selection.end
+  if (!explicit && (trigger === 'command' || trigger === 'selection' && !hasSelection)) return
+  const entries = vertices(graph)
+  const site = hasSelection && (explicit || trigger === 'selection') ? selection : { start: caret, end: caret }
+  let root: Vertex | undefined
+  let best = Infinity
+  for (const vertex of entries.values()) {
+    const { start, end } = vertex.span
+    if (start > site.start || site.end > end || !(vertex.inputs.length || vertex.outputs.length)) continue
+    // Prefer the innermost operand and the token starting at a shared boundary.
+    const score = (site.start === end ? Number.MAX_SAFE_INTEGER / 2 : 0) + end - start
+    if (score < best || score === best && vertex.node.kind === 'output') { root = vertex; best = score }
+  }
+  if (!root) return
+  let current: Extract<QueryHintItem, { kind: 'scope' }> | undefined
+  for (const node of graph.items) {
+    if (node.kind === 'scope' && node.span.start <= caret && caret <= node.span.end
+      && (!current || node.span.end - node.span.start <= current.span.end - current.span.start)) current = node
+  }
+  if (!showsHint(settings, 'trace', explicit ? { ...view, reveal: true } : view, {
+    smart: true, current: current?.id === root.node.scope, hasSelection,
+    selected: hasSelection && selection.start < root.span.end && selection.end > root.span.start
+  })) return
+
+  const direction = settings['textEditor.queryHints.trace.direction']
+  const siblings = settings['textEditor.queryHints.trace.siblings']
+  const limit = settings['textEditor.queryHints.trace.maxHops']
+  const hops: TraceHop[] = []
+  const spans = new Set<string>()
+  type Walk = 'inputs' | 'outputs'
+  const visited = { inputs: new Set<number>(), outputs: new Set<number>() }
+  const routed = new Set<number>()
+  const queue: { vertex: Vertex; direction: Walk; depth: number }[] = []
+  let truncated = false
+  function visit(id: number, walk: Walk, depth: number, edge?: QueryHintEdge) {
+    const vertex = entries.get(id)
+    if (!vertex || visited[walk].has(id)) return
+    if (depth > limit) { truncated = true; return }
+    const { span, node } = vertex
+    const key = span.start + ':' + span.end
+    if (!spans.has(key)) {
+      if (hops.length >= maxSites) { truncated = true; return }
+      spans.add(key)
+      hops.push({ span, label: label(node), depth, evidence: edge?.evidence })
+    }
+    visited[walk].add(id)
+    queue.push({ vertex, direction: walk, depth })
+  }
+  if (direction !== 'outputs') visit(root.node.id, 'inputs', 0)
+  if (direction !== 'inputs') visit(root.node.id, 'outputs', 0)
+  for (const { vertex, direction: walk, depth } of queue) {
+    if (walk === 'inputs') {
+      for (const edge of vertex.inputs) {
+        if (!siblings && (edge.kind === 'branch' || edge.kind === 'branchByName')) continue
+        visit(edge.from, walk, depth + 1, edge)
+      }
+    } else {
+      for (const edge of vertex.outputs) {
+        // The first arm carries the set's assignment. When siblings are hidden, follow the
+        // position to its destination without highlighting the first arm or counting a hop for it.
+        let route: QueryHintEdge | undefined = edge
+        while (!siblings && (route?.kind === 'branch' || route?.kind === 'branchByName')) {
+          if (routed.has(route.to)) { route = undefined; break }
+          routed.add(route.to)
+          route = entries.get(route.to)?.outputs.find(output => output.kind !== 'contributes')
+        }
+        if (route) visit(route.to, walk, depth + 1, route)
+      }
+      if (siblings && direction === 'both' && depth > 0) {
+        for (const edge of vertex.inputs) {
+          if (edge.kind !== 'contributes') visit(edge.from, 'inputs', depth + 1, edge)
+        }
+      }
+    }
+  }
+  return hops.length > 1 ? { hops, truncated } : undefined
+}

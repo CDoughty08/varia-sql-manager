@@ -43,24 +43,33 @@ export const guideCatalog = {
   },
   'query-hints': {
     title: 'Read a query without running it',
-    summary: 'See output types, nullability and what a numeric sort position means in SQL Server and BigQuery.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL'],
+    summary: 'See output types, nullability and sort positions. Trace columns through INSERT and set operations in SQL Server and BigQuery.',
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
-      { id: 'inspect', title: 'Inspect labels from the keyboard' }
+      { id: 'inspect', title: 'Inspect labels from the keyboard' },
+      { id: 'trace', title: 'Check the order of imported columns' }
     ],
     related: ['run-query', 'bigquery'],
     commands: [
       { id: 'editor.showQueryHints', context: 'queryEditor' },
       { id: 'editor.setQueryHintMode', context: 'queryEditor' },
       { id: 'editor.toggleQueryHints', context: 'queryEditor' },
-      { id: 'editor.inspectQueryHints', context: 'queryEditor' }
+      { id: 'editor.inspectQueryHints', context: 'queryEditor' },
+      { id: 'editor.traceQueryColumn', context: 'queryEditor' },
+      { id: 'editor.inspectQueryTrace', context: 'queryEditor' },
+      { id: 'editor.nextQueryTrace', context: 'queryEditor' },
+      { id: 'editor.previousQueryTrace', context: 'queryEditor' },
+      { id: 'editor.returnQueryTrace', context: 'queryEditor' },
+      { id: 'editor.clearQueryTrace', context: 'queryEditor' }
     ],
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
-      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align'],
+      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.insertTarget.mode',
+      'textEditor.queryHints.setMapping.mode', 'textEditor.queryHints.trace.mode', 'textEditor.queryHints.trace.trigger'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
+      'src/renderer/src/editor/query-hint-mappings.ts', 'src/renderer/src/editor/query-hint-trace.ts', 'src/renderer/src/editor/query-hint-trace-view.ts',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
   },
   'query-output': {

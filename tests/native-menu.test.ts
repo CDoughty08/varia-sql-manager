@@ -43,10 +43,14 @@ describe('native menu requests', () => {
     expect(request).toEqual({
       token: 3, menu: 'editor.context', x: 11, y: 0,
       visible: ['edit.insertSnippet', 'edit.surroundWith', 'edit.quickFix', 'connection.connect', 'query.disconnect', 'query.disconnectAll', 'connection.reconnect', 'query.changeConnection', 'connection.environment', 'edit.goToDefinition', 'edit.peekDefinition', 'edit.openPeekTab', 'query.execute', 'query.executeStatementAtCaret', 'query.cancel', 'query.parse', 'query.estimatePlan', 'query.estimateSessionPlan',
-        'editor.inspectQueryHints', 'editor.showQueryHints', 'editor.toggleQueryHints', 'editor.setQueryHintMode', 'editor.hideQueryHint', 'editor.resetQueryHints', 'editor.configureQueryHint',
+        'editor.inspectQueryHints', 'editor.showQueryHints',
+        'editor.traceQueryColumn', 'editor.inspectQueryTrace', 'editor.nextQueryTrace', 'editor.previousQueryTrace', 'editor.returnQueryTrace', 'editor.clearQueryTrace',
+        'editor.toggleQueryHints', 'editor.setQueryHintMode', 'editor.hideQueryHint', 'editor.resetQueryHints', 'editor.configureQueryHint',
         'edit.cut', 'edit.copy', 'edit.paste', 'edit.toggleBrackets', 'edit.commasToFront', 'edit.commasToEnd', 'edit.formatDocument', 'edit.formatWithProfile', 'workbench.showCommands'],
       disabled: ['connection.connect', 'connection.reconnect', 'edit.goToDefinition', 'edit.peekDefinition', 'edit.openPeekTab', 'query.cancel',
-        'editor.inspectQueryHints', 'editor.showQueryHints', 'editor.toggleQueryHints', 'editor.setQueryHintMode', 'editor.hideQueryHint', 'editor.resetQueryHints', 'editor.configureQueryHint'], checked: []
+        'editor.inspectQueryHints', 'editor.showQueryHints',
+        'editor.traceQueryColumn', 'editor.inspectQueryTrace', 'editor.nextQueryTrace', 'editor.previousQueryTrace', 'editor.returnQueryTrace', 'editor.clearQueryTrace',
+        'editor.toggleQueryHints', 'editor.setQueryHintMode', 'editor.hideQueryHint', 'editor.resetQueryHints', 'editor.configureQueryHint'], checked: []
     })
     expect(contextMenuRequestSchema.safeParse(request).success).toBe(true)
     expect(nativeMenuRequest(1, 'editor.context', items, { x: 40000, y: Number.NaN })).toMatchObject({ x: 32767, y: 0 })

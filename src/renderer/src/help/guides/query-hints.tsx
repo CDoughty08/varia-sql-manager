@@ -22,6 +22,12 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
     inspect: <>
       <p>In the editor, use <CommandRef id="editor.showQueryHints" context="queryEditor" /> to reveal on-demand labels. Hints set to Off stay off.</p>
       <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to find a label or see its source when space is tight. Choose a result to move the caret there.</p>
+    </>,
+    trace: <>
+      <p>In <code>INSERT INTO Orders (price, tax) SELECT tax, price FROM Incoming</code>, the first value goes into <code>price</code>. Use <SettingRef id="textEditor.queryHints.insertTarget.mode" /> to spot a swap like this. For VALUES, you can label the first row or all rows.</p>
+      <p>Use <SettingRef id="textEditor.queryHints.setMapping.mode" /> to compare each branch with the first in a positional UNION, INTERSECT or EXCEPT. A type beside an expression describes that input. A missing target list, an unknown wildcard width or a different column count can leave positions unlabelled.</p>
+      <p>Choose <SettingRef id="textEditor.queryHints.trace.mode" /> and <SettingRef id="textEditor.queryHints.trace.trigger" /> independently of the labels. To start manually, place the caret on a column and choose <CommandRef id="editor.traceQueryColumn" context="queryEditor" />. Use <CommandRef id="editor.inspectQueryTrace" context="queryEditor" /> to list the linked locations.</p>
+      <p>Move with <CommandRef id="editor.nextQueryTrace" context="queryEditor" /> and <CommandRef id="editor.previousQueryTrace" context="queryEditor" />. Use <CommandRef id="editor.returnQueryTrace" context="queryEditor" /> to return to your original selection. Press Escape or choose <CommandRef id="editor.clearQueryTrace" context="queryEditor" /> to clear highlights. Editing the SQL also clears a pinned trace.</p>
     </>
   }} />
 }

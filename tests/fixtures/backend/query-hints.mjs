@@ -4,18 +4,103 @@ export const hintSamples = {
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
 }
 
+export const importSample = 'INSERT INTO Contacts (CustomerId, PostalCode)\n' +
+  'SELECT\n    account AS id,\n    zip AS code\nFROM Customers\n' +
+  'UNION ALL\nSELECT\n    customer_id,\n    postcode\nFROM Subscribers'
+export const valuesSample = "INSERT INTO Contacts (CustomerId, PostalCode)\nVALUES\n    (101, '60601'),\n    (202, '94107')"
+export const traceSample = 'SELECT\n    subtotal + tax AS gross,\n    customer_id\nFROM Invoices'
+export const groupedSample = hintSamples.bigquery.replace('ORDER BY 2', 'GROUP BY 1, 2')
+
+function mappingReply(result, text, families, sample) {
+  const { items, edges } = result
+  const span = (part, tail = false) => {
+    const start = tail ? text.lastIndexOf(part) : text.indexOf(part)
+    return { start, end: start + part.length }
+  }
+  const name = value => ({ value, evidence: 'syntax' })
+  const link = (kind, from, to) => edges.push({ kind, from, to, evidence: 'syntax' })
+  if (sample === traceSample) {
+    if (!families.includes('trace')) return result
+    items.push(
+      { id: 0, kind: 'scope', span: span(text), returnsRows: true },
+      { id: 1, kind: 'output', scope: 0, ordinal: 1, form: 'expression', span: span('subtotal + tax'), aliasEnd: span('gross').end, name: name('gross') },
+      { id: 2, kind: 'output', scope: 0, ordinal: 2, form: 'column', span: span('customer_id'), name: name('customer_id') },
+      { id: 3, kind: 'source', scope: 0, span: span('Invoices'), name: name('Invoices') },
+      { id: 4, kind: 'expression', scope: 0, span: span('subtotal'), name: name('subtotal') },
+      { id: 5, kind: 'expression', scope: 0, span: span('tax'), name: name('tax') }
+    )
+    for (const operand of [4, 5]) {
+      link('contributes', operand, 1)
+      link('contributes', 3, operand)
+    }
+    link('contributes', 3, 2)
+    return result
+  }
+  if (!families.includes('insertTarget') && !families.includes('trace') &&
+    (sample === valuesSample || !families.includes('setMapping'))) return result
+  items.push(
+    { id: 0, kind: 'scope', destination: ['Contacts'], span: span(text) },
+    { id: 1, kind: 'target', scope: 0, ordinal: 1, name: name('CustomerId'), span: span('CustomerId') },
+    { id: 2, kind: 'target', scope: 0, ordinal: 2, name: name('PostalCode'), span: span('PostalCode') }
+  )
+  if (sample === valuesSample) {
+    for (const [index, [customer, postal]] of [['101', "'60601'"], ['202', "'94107'"]].entries()) {
+      const id = items.length
+      items.push(
+        { id, kind: 'scope', parent: 0, valuesRow: index + 1, span: span('(' + customer + ', ' + postal + ')') },
+        { id: id + 1, kind: 'output', scope: id, ordinal: 1, form: 'literal', span: span(customer) },
+        { id: id + 2, kind: 'output', scope: id, ordinal: 2, form: 'literal', span: span(postal) }
+      )
+      link('assigns', id + 1, 1)
+      link('assigns', id + 2, 2)
+    }
+    return result
+  }
+  items.push(
+    { id: 3, kind: 'scope', parent: 0, span: { start: span('SELECT').start, end: span('Customers').end } },
+    { id: 4, kind: 'output', scope: 3, ordinal: 1, name: name('id'), form: 'column', span: span('account'), aliasEnd: span('AS id').end },
+    { id: 5, kind: 'output', scope: 3, ordinal: 2, name: name('code'), form: 'column', span: span('zip'), aliasEnd: span('AS code').end },
+    { id: 6, kind: 'scope', parent: 0, setOperator: 'union', span: { start: span('SELECT', true).start, end: text.length } },
+    { id: 7, kind: 'output', scope: 6, ordinal: 1, name: name('customer_id'), form: 'column', span: span('customer_id') },
+    { id: 8, kind: 'output', scope: 6, ordinal: 2, name: name('postcode'), form: 'column', span: span('postcode') }
+  )
+  if (families.includes('trace') || families.includes('insertTarget')) {
+    link('assigns', 4, 1)
+    link('assigns', 5, 2)
+  }
+  if (families.some(id => ['setMapping', 'trace', 'insertTarget'].includes(id))) {
+    link('branch', 7, 4)
+    link('branch', 8, 5)
+  }
+  if (families.includes('trace')) {
+    items.push(
+      { id: 9, kind: 'source', scope: 3, span: span('Customers'), name: name('Customers') },
+      { id: 10, kind: 'source', scope: 6, span: span('Subscribers'), name: name('Subscribers') }
+    )
+    link('contributes', 9, 4)
+    link('contributes', 9, 5)
+    link('contributes', 10, 7)
+    link('contributes', 10, 8)
+  }
+  return result
+}
+
 export function queryHintReply({ context, version, text, families }) {
   const provider = context.providerId
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
-  if (!context.connectionId || text.replaceAll('\r\n', '\n') !== hintSamples[provider]) return result
+  const sample = text.replaceAll('\r\n', '\n')
+  if (provider === 'sqlserver' && [importSample, traceSample, valuesSample].includes(sample))
+    return mappingReply(result, text, families, sample)
+  const grouped = provider === 'bigquery' && sample === groupedSample
+  if (!context.connectionId || !grouped && sample !== hintSamples[provider]) return result
   items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })
   const column = (ordinal, name, type, nullable) => {
     const start = text.indexOf('    ' + name) + 4
     items.push({
       id: ordinal, ordinal, kind: 'output', scope: 0, form: 'column', span: { start, end: start + name.length },
       name: { value: name, evidence: 'syntax' },
-      ...families.includes('outputType') ? { type: { value: type, evidence: 'index' } } : {},
+      ...families.includes('outputType') && !grouped ? { type: { value: type, evidence: 'index' } } : {},
       ...families.includes('nullability') && nullable !== undefined ? { nullable: { value: nullable, evidence: 'index' } } : {}
     })
   }
@@ -25,13 +110,21 @@ export function queryHintReply({ context, version, text, families }) {
   } else {
     column(1, 'id', { base: 'INT64' })
     column(2, 'customer', { base: 'STRING' })
-    // This version of the BigQuery catalog has top-level types, but no column mode.
-    if (families.includes('nullability')) {
+    // Grouped outputs keep their positions without inheriting the input types.
+    if (grouped && (families.includes('outputType') || families.includes('nullability'))) {
+      result.isIncomplete = true
+      result.reasons.push('unsupported')
+    } else if (families.includes('nullability')) {
+      // This version of the BigQuery catalog has top-level types, but no column mode.
       result.isIncomplete = true
       result.reasons.push('incompleteMetadata')
     }
   }
-  if (families.includes('ordinal')) items.push({
+  if (grouped && families.includes('ordinal')) items.push(
+    { id: 3, kind: 'ordinal', scope: 0, output: 1, clause: 'groupBy', span: { start: text.length - 4, end: text.length - 3 } },
+    { id: 4, kind: 'ordinal', scope: 0, output: 2, clause: 'groupBy', span: { start: text.length - 1, end: text.length } }
+  )
+  else if (families.includes('ordinal')) items.push({
     id: 3, kind: 'ordinal', scope: 0, output: 2, clause: 'orderBy', span: { start: text.length - 1, end: text.length }
   })
   return result

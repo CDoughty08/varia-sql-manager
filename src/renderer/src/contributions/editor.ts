@@ -88,8 +88,8 @@ export function editorContribution({ commands, documents, editorOptions, editorG
       ? (ssis ? 'Open a second document in its editor group first.' : 'Open a second query in its editor group first.')
       : undefined
   }
-  const hintCommand = (invoke: (id: string) => void, allowMuted = false) => {
-    const available = (id: string) => !!queryHints?.available(id) && (allowMuted || !queryHints.isMuted(id))
+  const hintCommand = (invoke: (id: string) => void, allowMuted = false, enabled?: (id: string) => boolean) => {
+    const available = (id: string) => !!queryHints?.available(id) && (allowMuted || !queryHints.isMuted(id)) && (!enabled || enabled(id))
     return {
       capture: (args?: CommandArgs) => ({ ...args, tabId: tab(args) }),
       targetState: (args?: CommandArgs) => {
@@ -106,6 +106,18 @@ export function editorContribution({ commands, documents, editorOptions, editorG
   const registrations = [
     commands.register('editor.inspectQueryHints', hintCommand(id => { if (!queryHints?.inspect(id)) commands.reportWarning('There are no visible hints to inspect. Try Show Query Hints Now or check Query Hints in Options.') })),
     commands.register('editor.showQueryHints', hintCommand(id => { queryHints?.toggleReveal(id) })),
+    commands.register('editor.traceQueryColumn', hintCommand(id => {
+      const missing = () => commands.reportWarning('Place the caret on a column with a known source or destination.')
+      if (!queryHints?.trace(id, missing)) missing()
+    }, false, id => !!queryHints?.canTrace(id))),
+    commands.register('editor.inspectQueryTrace', hintCommand(id => {
+      const missing = () => commands.reportWarning('There are no column links to inspect at this position.')
+      if (!queryHints?.inspectTrace(id, missing)) missing()
+    }, false, id => !!queryHints && (queryHints.hasTrace(id) || queryHints.canTrace(id)))),
+    commands.register('editor.nextQueryTrace', hintCommand(id => { queryHints?.stepTrace(id, 1) }, false, id => !!queryHints?.canStepTrace(id))),
+    commands.register('editor.previousQueryTrace', hintCommand(id => { queryHints?.stepTrace(id, -1) }, false, id => !!queryHints?.canStepTrace(id))),
+    commands.register('editor.returnQueryTrace', hintCommand(id => { queryHints?.returnTrace(id) }, false, id => !!queryHints?.hasTrace(id))),
+    commands.register('editor.clearQueryTrace', hintCommand(id => { queryHints?.clearTrace(id) }, false, id => !!queryHints?.canClearTrace(id))),
     commands.register('editor.toggleQueryHints', hintCommand(id => { queryHints?.toggleMute(id) }, true)),
     commands.register('editor.setQueryHintMode', hintCommand(id => { queryHints?.chooseMode(id) }, true)),
     commands.register('editor.hideQueryHint', hintCommand(id => { queryHints?.chooseMode(id, 'off') }, true)),

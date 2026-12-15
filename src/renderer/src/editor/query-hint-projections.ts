@@ -1,10 +1,11 @@
 import { queryHintLimits, type QueryHintGraph, type QueryHintItem, type QueryHintDataType } from '../../../shared/query-hints/facts'
 import { showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import { hintPrefix, type HintOverrides } from '../../../shared/settings/query-hints'
+import { mappingLabels } from './query-hint-mappings'
 
 type Scope = Extract<QueryHintItem, { kind: 'scope' }>
 type Output = Extract<QueryHintItem, { kind: 'output' }>
-type ProjectionId = 'outputType' | 'nullability' | 'ordinal'
+type ProjectionId = 'outputType' | 'nullability' | 'ordinal' | 'insertTarget' | 'setMapping'
 type Span = { start: number, end: number }
 export interface ProjectionContext {
   readonly text: string
@@ -100,12 +101,17 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   const limit = Math.min(queryHintLimits.items, settings['textEditor.queryHints.maxItems'] ?? queryHintLimits.items)
   if (graph.provider !== view.provider || graph.items.length > limit || !settings['textEditor.queryHints.enabled'] || view.muted) return labels
   const byId = new Map(graph.items.map(item => [item.id, item]))
-  const current = activeScope(graph.items.filter(node => node.kind === 'scope'), caret)
+  const roots = new Map<number, number>()
+  for (const node of graph.items) {
+    if (node.kind === 'scope') roots.set(node.id, node.parent === undefined ? node.id : roots.get(node.parent) ?? node.id)
+  }
+  const current = activeScope(graph.items.filter((node): node is Scope => node.kind === 'scope' && node.parent === undefined), caret)
+  const mappings = mappingLabels(graph, byId, settings)
   const selection = selectionState(context.selections)
   const compact = settings['textEditor.queryHints.appearance.compactNames']
   const detailed = (id: ProjectionId) => settings[`${hintPrefix}.${id}.detail`] === 'detailed'
   const accept = (id: ProjectionId, item: Output | Extract<QueryHintItem, { kind: 'ordinal' }>, smart: boolean, span: Span) =>
-    showsHint(settings, id, view, { smart, current: item.scope === current, hasSelection: selection.hasSelection, selected: selection.selected(span) })
+    showsHint(settings, id, view, { smart, current: roots.get(item.scope) === current, hasSelection: selection.hasSelection, selected: selection.selected(span) })
   const add = (id: ProjectionId, span: Span, label: string, evidence: string, projection?: number) => {
     labels.push({ id, span, anchor: span.end, label, evidence, projection, priority: settings[`${hintPrefix}.${id}.priority`] ?? 50 })
   }
@@ -127,6 +133,10 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     }
     if (item.kind !== 'output') continue
     const span = { start: item.aliasStart ?? item.span.start, end: item.aliasEnd ?? item.span.end }
+    for (const mapping of mappings(item)) {
+      if (!mapping || !accept(mapping.id, item, mapping.smart, span)) continue
+      add(mapping.id, span, short(mapping.label, compact ? 64 : 384), mapping.evidence, item.scope)
+    }
     const smart = item.form !== 'column' || item.aliasEnd !== undefined || item.aliasStart !== undefined ||
       caret >= span.start && caret <= span.end
     const local = settings['textEditor.queryHints.localInference']
