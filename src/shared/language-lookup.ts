@@ -77,7 +77,8 @@ export const languageLookupObjectSchema = z.object({
   rows: z.number().int().min(0).optional(), bytes: z.number().int().min(0).optional(),
   partitioning: z.string().max(4096).optional(), clustering: z.string().max(4096).optional(), signature: z.string().max(4096).optional(),
   shards: shardsSchema.optional(), columnsCut: z.boolean().optional(), modified: z.string().max(64).optional(),
-  description: z.string().max(4096).optional(), requirePartitionFilter: z.boolean().optional(), ambiguous: z.boolean().optional()
+  description: z.string().max(4096).optional(), requirePartitionFilter: z.boolean().optional(), ambiguous: z.boolean().optional(),
+  starVisibilityKnown: z.literal(true).optional()
 }).strict()
 export type LanguageLookupObject = z.infer<typeof languageLookupObjectSchema>
 export const languageLookupAnswerSchema = z.object({

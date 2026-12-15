@@ -221,7 +221,8 @@ internal sealed record IndexUnitSummary
 /// are the same text.</para>
 /// <para><b>Children range 2</b> (a stream cut into blocks of <see cref="StreamBlockBytes"/>): the Children texts no range-1
 /// block holds (<c>i32 n | n × (i32 global id | u8 use | text)</c>), <see cref="ObjectDetails"/>' arrays in the file's order
-/// with global text ids, then <c>i32 n | n × (i32 entry | text)</c> descriptions. No blocks when all three are empty.</para>
+/// with global text ids, including SQL Server's extension when <see cref="IndexFileUnit.SqlMetadataFlag"/> is set,
+/// then <c>i32 n | n × (i32 entry | text)</c> descriptions. No blocks when all three are empty.</para>
 /// <para><b>Definitions</b> (stored blocks of up to <see cref="DefinitionBlockBytes"/>, a larger text in a block of its own;
 /// a packed text is already one zstd frame, which a block holds as it is): <c>i32 n | n × (i32 global id | u8 use | u8 form | i32 chars | i32 bytes | (form 3: i32 frame
 /// bytes) | i32 owners | owners × (i32 entry | u8 detail child | (text name | u16 shape | i32 parent))) | the texts' bytes</c>,
@@ -437,7 +438,12 @@ internal static class IndexUnitCodec
             }
             written[at] = entry;
         }
-        var writtenDetails = details is null ? null : details with { TypeName = [.. details.TypeName.Select(NameRef)], TypeSchema = [.. details.TypeSchema.Select(id => id < 0 ? id : NameRef(id))] };
+        var writtenDetails = details is null ? null : details with
+        {
+            TypeName = [.. details.TypeName.Select(NameRef)],
+            TypeSchema = [.. details.TypeSchema.Select(id => id < 0 ? id : NameRef(id))],
+            Sql = details.Sql?.Remap(NameRef)
+        };
         var facts = (BigQueryFactSlot[])file.Facts.Clone();
         for (var at = 0; at < facts.Length; at++)
         {
@@ -525,7 +531,7 @@ internal static class IndexUnitCodec
             output.UInt16((ushort)((unit.ChildrenLeftOut ? IndexFileUnit.ChildrenLeftOutFlag : 0) | (unit.DefinitionsLeftOut ? IndexFileUnit.DefinitionsLeftOutFlag : 0)
                 | (unit.Detailed ? IndexFileUnit.DetailedFlag : 0) | (unit.FailedPart ? IndexFileUnit.FailedPartFlag : 0) | (unit.CaseSensitive is not null ? IndexFileUnit.CaseKnownFlag : 0)
                 | (unit.CaseSensitive == true ? IndexFileUnit.CaseSensitiveFlag : 0) | (unit.DottedI ? IndexFileUnit.DottedIFlag : 0) | (unit.Facts is not null ? IndexFileUnit.FactsFlag : 0)
-                | (unit.Dataset is not null ? IndexFileUnit.DatasetFlag : 0)));
+                | (unit.Dataset is not null ? IndexFileUnit.DatasetFlag : 0) | (state.Details?.Sql is not null ? IndexFileUnit.SqlMetadataFlag : 0)));
             output.Text(unit.Name);
             if (unit.Dataset is { } dataset) output.Text(dataset);
             output.Int32(unit.Modules);
@@ -720,6 +726,13 @@ internal static class IndexUnitCodec
                     Each(details.KeyColumn, output.Int16);
                     Each(details.KeyOther, output.Int16);
                     Each(details.KeyColumnFlags, output.Byte);
+                    if (details.Sql is { } sql)
+                    {
+                        Each(sql.Collation, output.Int32);
+                        Each(sql.ColumnFlags, output.Byte);
+                        Each(sql.Generated, output.Byte);
+                        Each(sql.KeyFlags, output.Byte);
+                    }
                 }
                 output.Int32(file.Descriptions.Length);
                 foreach (var (at, description) in file.Descriptions)
@@ -1264,7 +1277,7 @@ internal static class IndexUnitCodec
         if ((unitFlags & ~IndexFileUnit.UnitFlags) != 0) throw Corrupt();
         bool Has(ushort flag) => (unitFlags & flag) != 0;
         if (Has(IndexFileUnit.DatasetFlag) != dataset || Has(IndexFileUnit.FactsFlag) != dataset || Has(IndexFileUnit.DetailedFlag) && (!dataset || Has(IndexFileUnit.ChildrenLeftOutFlag))
-            || Has(IndexFileUnit.CaseSensitiveFlag) && !Has(IndexFileUnit.CaseKnownFlag) || resource && (unitFlags & ~IndexFileUnit.DefinitionsLeftOutFlag) != 0
+            || Has(IndexFileUnit.CaseSensitiveFlag) && !Has(IndexFileUnit.CaseKnownFlag) || resource && (unitFlags & ~(IndexFileUnit.DefinitionsLeftOutFlag | IndexFileUnit.SqlMetadataFlag)) != 0
             || summary.Definitions == Has(IndexFileUnit.DefinitionsLeftOutFlag) || summary.Children == Has(IndexFileUnit.ChildrenLeftOutFlag)
             || Flag(IndexUnitSummary.Flag.Detailed) != Has(IndexFileUnit.DetailedFlag) || Flag(IndexUnitSummary.Flag.FailedPart) != Has(IndexFileUnit.FailedPartFlag)
             || Flag(IndexUnitSummary.Flag.CaseKnown) != Has(IndexFileUnit.CaseKnownFlag) || Flag(IndexUnitSummary.Flag.CaseSensitive) != Has(IndexFileUnit.CaseSensitiveFlag)
@@ -1313,7 +1326,8 @@ internal static class IndexUnitCodec
         if (descriptionBytes < descriptionCount * (BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(0))
             || descriptionBytes > descriptionCount * (BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(IndexFileLimits.FactChars)) || !dataset && descriptionCount != 0
             || Has(IndexFileUnit.ChildrenLeftOutFlag) && (ct != 0 || typeCount + typedCount + keyCount + keyColumnCount != 0 || descriptionCount != 0)) throw Corrupt();
-        var detailBytes = typeCount * IndexMemory.TypeBytes + typedCount * IndexMemory.TypedBytes + keyCount * IndexMemory.KeyBytes + keyColumnCount * IndexMemory.KeyColumnBytes;
+        var sqlBytes = IndexFileUnit.SqlMetadataBytes(kind, Has(IndexFileUnit.SqlMetadataFlag), typedCount, keyCount);
+        var detailBytes = typeCount * IndexMemory.TypeBytes + typedCount * IndexMemory.TypedBytes + keyCount * IndexMemory.KeyBytes + keyColumnCount * IndexMemory.KeyColumnBytes + sqlBytes;
 
         // Names entries: charged with the detail children this load keeps, before there is anywhere to put them.
         names.Backed(namesCount * 23L);
@@ -1587,12 +1601,13 @@ internal static class IndexUnitCodec
                     Hold(range.Text(IndexFileLimits.NameTextChars), use);
                 }
                 // On disk a type is 14 bytes, a typed entry 13, a key 14 and a key column 5.
-                range.Backed(typeCount * 14L + typedCount * 13L + keyCount * 14L + keyColumnCount * 5L);
+                range.Backed(typeCount * 14L + typedCount * 13L + keyCount * 14L + keyColumnCount * 5L + sqlBytes);
                 if (detailBytes > 0)
                 {
                     parts = new(new int[typeCount], new int[typeCount], new int[typeCount], new byte[typeCount], new byte[typeCount], new int[typedCount], new ushort[typedCount],
                         new short[typedCount], new byte[typedCount], new byte[typedCount], new short[typedCount], new byte[typedCount], new int[keyCount], new int[keyCount],
-                        new short[keyCount], new int[keyCount], new short[keyColumnCount], new short[keyColumnCount], new byte[keyColumnCount]);
+                        new short[keyCount], new int[keyCount], new short[keyColumnCount], new short[keyColumnCount], new byte[keyColumnCount],
+                        sqlBytes > 0 ? ObjectDetails.SqlMetadata.Allocate(typedCount, keyCount) : null);
                     range.Int32s(parts.TypeName);
                     range.Int32s(parts.TypeSchema);
                     range.Int32s(parts.TypeId);
@@ -1612,8 +1627,15 @@ internal static class IndexUnitCodec
                     range.Int16s(parts.KeyColumn);
                     range.Int16s(parts.KeyOther);
                     range.Read(parts.KeyColumnFlags);
+                    if (parts.Sql is { } sql)
+                    {
+                        range.Int32s(sql.Collation);
+                        range.Read(sql.ColumnFlags);
+                        range.Read(sql.Generated);
+                        range.Read(sql.KeyFlags);
+                    }
                     // A type's name and schema are strings of Names or Children, never a definition's.
-                    IndexFileUnit.CheckDetails(parts, entries, new RangeForms(childEnd, total, total));
+                    IndexFileUnit.CheckDetails(parts, entries, new RangeForms(childEnd, total, total), shapeList);
                 }
                 if (range.Count(count, IndexFileProblem.Corrupt) != descriptionCount) throw Corrupt();
                 long described = 0;
@@ -2006,6 +2028,7 @@ internal static class IndexUnitCodec
         if (descriptionBytes < descriptionCount * (BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(0))
             || descriptionBytes > descriptionCount * (BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(IndexFileLimits.FactChars)) || !dataset && descriptionCount != 0
             || Has(IndexFileUnit.ChildrenLeftOutFlag) && (ct != 0 || typeCount + typedCount + keyCount + keyColumnCount != 0 || descriptionCount != 0)) throw Corrupt();
+        IndexFileUnit.SqlMetadataBytes(kind, Has(IndexFileUnit.SqlMetadataFlag), typedCount, keyCount);
 
         names.Backed(namesCount * 23L);
         account.Records(namesCount, 0);
