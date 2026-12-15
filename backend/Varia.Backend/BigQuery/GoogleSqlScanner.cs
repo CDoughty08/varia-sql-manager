@@ -3518,6 +3518,23 @@ internal static class GoogleSqlScanner
 
         if (formatMode)
         {
+            var lineStart = lineStarts[caretLine - 1];
+            var onlyWsBeforeCaret = true;
+            for (var k = lineStart; k < caretOffset && k < sql.Length; k++)
+            {
+                if (!char.IsWhiteSpace(sql[k])) { onlyWsBeforeCaret = false; break; }
+            }
+            if (onlyWsBeforeCaret)
+            {
+                for (var i = 0; i < stmtCount; i++)
+                {
+                    if (sliceStartLines[i] == caretLine && sliceStartOffsets[i] >= caretOffset)
+                    {
+                        primaryIndex = i;
+                        break;
+                    }
+                }
+            }
             var fmtStmt = scan.Statements[primaryIndex];
             var fmtStartLine = sliceStartLines[primaryIndex];
             // Only refuse on a lexer error if it occurs in or before the caret's statement (not an unterminated literal on a later line).

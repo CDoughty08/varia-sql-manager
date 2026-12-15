@@ -276,6 +276,8 @@ invocation (**Ctrl+.** / **⌘.**) surfaces all applicable actions below.
   whitespace and reporting syntax errors or partial selections instead of falling back to whole-document rewrites.
 - **`Normalize AS Aliases` (`refactor.rewrite`, explicit invoke):** Normalizes table and column `AS` aliases (`tableAliasAs`
   and `colAliasAs`, Layout OFF) on the active selection (widened to covering statements) or resolved statement span.
+  BigQuery `PIVOT`/`UNPIVOT` alias normalization is not performed (unlike T-SQL `AS p`), because GoogleSQL `PIVOT`/`UNPIVOT`
+  clauses remain intentionally unparsed.
 - **`Format Statement at Caret` (`refactor.rewrite`, explicit invoke):** Resolves the enclosing top-level statement (or
   enclosing `CREATE`/`ALTER PROCEDURE`, `IF`, or `BEGIN ... END` block/module when the caret sits inside one; blank or
   comment lines between statements report **No statement at the caret.**) via `language.resolveStatement` (`mode: 'format'`)

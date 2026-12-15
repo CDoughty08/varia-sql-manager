@@ -228,11 +228,33 @@ function advisoryTitle(target: StarTarget, status: ExpandStarStatus): string {
   }
 }
 
-function formatSkipMessage(report: {
-  readonly skippedSpans: readonly { readonly kind: string; readonly reason: string }[]
-  readonly conflicts: readonly { readonly rule: string; readonly message: string }[]
-}): string | undefined {
-  if (report.skippedSpans.some(s => s.kind === 'parseError')) {
+const BIGQUERY_UNSUPPORTED_PIVOT_RE = /\b(?:UN)?PIVOT\b\s*(?:\(|(?:INCLUDE|EXCLUDE)\s+NULLS\b)/i
+
+function sliceTextRange(sql: string, range: FormatSqlRange): string {
+  const start = lineColToOffset(sql, range.startLine, range.startColumn)
+  const end = lineColToOffset(sql, range.endLine, range.endColumn)
+  return end > start ? sql.slice(start, end) : ''
+}
+
+function formatSkipMessage(
+  report: {
+    readonly skippedSpans: readonly { readonly kind: string; readonly reason: string }[]
+    readonly conflicts: readonly { readonly rule: string; readonly message: string }[]
+  },
+  dialect: ExpandStarDialect,
+  targetSql?: string
+): string | undefined {
+  const parseErr = report.skippedSpans.find(s => s.kind === 'parseError')
+  if (parseErr) {
+    if (dialect === 'bigquery') {
+      if (targetSql && BIGQUERY_UNSUPPORTED_PIVOT_RE.test(targetSql)) {
+        return "Varia can't rewrite this statement (unsupported syntax such as PIVOT)."
+      }
+      const reason = parseErr.reason?.trim().replace(/\.$/, '')
+      return reason
+        ? `Varia can't rewrite this statement (${reason}).`
+        : "Varia can't rewrite this statement (syntax error or unsupported syntax such as PIVOT)."
+    }
     return 'Fix the syntax error in this batch first.'
   }
   if (report.conflicts.some(c => c.rule === 'partialStatementRange')) {
@@ -1018,7 +1040,7 @@ export class SqlQuickFixService implements Disposable {
       return 'error'
     }
     if (response.value.report.changedTokensByClass.rewrite <= 0 || !response.value.changed) {
-      const skipMsg = formatSkipMessage(response.value.report)
+      const skipMsg = formatSkipMessage(response.value.report, targetCtx.dialect, sliceTextRange(sql, targetRange.range))
       if (skipMsg) {
         this.notifyInfo(skipMsg)
         return 'unchanged'
@@ -1087,7 +1109,7 @@ export class SqlQuickFixService implements Disposable {
       return 'error'
     }
     if (response.value.report.changedTokensByClass.normalize <= 0 || !response.value.changed) {
-      const skipMsg = formatSkipMessage(response.value.report)
+      const skipMsg = formatSkipMessage(response.value.report, targetCtx.dialect, sliceTextRange(sql, targetRange.range))
       this.notifyInfo(skipMsg ?? 'AS aliases are already normalized.')
       return 'unchanged'
     }
@@ -1162,7 +1184,7 @@ export class SqlQuickFixService implements Disposable {
       return 'error'
     }
     if (!formatted.value.changed) {
-      const skipMsg = formatSkipMessage(formatted.value.report)
+      const skipMsg = formatSkipMessage(formatted.value.report, targetCtx.dialect, sliceTextRange(sql, range))
       this.notifyInfo(skipMsg ?? 'Statement at caret is already formatted.')
       return 'unchanged'
     }
@@ -1197,7 +1219,10 @@ export class SqlQuickFixService implements Disposable {
       if (nonEmpty) {
         const startNote = startResolved?.ok ? startResolved.value.notes.join(' ') : ''
         if (/syntax error/i.test(startNote)) {
-          return { kind: 'noStatement', message: 'Fix the syntax error in this batch first.' }
+          return {
+            kind: 'noStatement',
+            message: targetCtx.dialect === 'bigquery' ? 'Fix the syntax error in this statement first.' : 'Fix the syntax error in this batch first.'
+          }
         }
         return { kind: 'range', range: toFormatRange(selection) }
       }
@@ -1240,7 +1265,10 @@ export class SqlQuickFixService implements Disposable {
     }
     const endNote = endResolved?.ok ? endResolved.value.notes.join(' ') : ''
     if (/syntax error/i.test(endNote)) {
-      return { kind: 'noStatement', message: 'Fix the syntax error in this batch first.' }
+      return {
+        kind: 'noStatement',
+        message: targetCtx.dialect === 'bigquery' ? 'Fix the syntax error in this statement first.' : 'Fix the syntax error in this batch first.'
+      }
     }
     if (compareLineCol(primary.startLine, primary.startColumn, trimmed.startLineNumber, trimmed.startColumn) === 0) {
       return { kind: 'range', range: toFormatRange(selection) }

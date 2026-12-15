@@ -12,7 +12,8 @@ export type ExpandStarDialect = 'sqlserver' | 'bigquery'
 /** Default maximum number of columns expanded without explicit confirmation. */
 export const DEFAULT_EXPAND_STAR_CAP = 200
 
-const MAX_CTE_DEPTH = 8
+const MAX_CTE_DEPTH = 16
+const MAX_COLLECT_OBJECT_STEPS = 4_096
 const MAX_PARSE_DEPTH = 64
 const MAX_EXPAND_STAR_BUDGET_COLUMNS = 10_000
 const PIVOT_UNINDEXABLE_REASON = 'PIVOT/UNPIVOT output columns depend on pivot expressions and cannot be expanded from the base table.'
@@ -671,6 +672,15 @@ function skipTemporalExpr(tokens: readonly NormToken[], at: number, end: number,
 }
 
 /** Skips `FOR SYSTEM_TIME ...` (both SQL Server & BigQuery), T-SQL table hints, `TABLESAMPLE ...`, and flags `PIVOT`/`UNPIVOT`. */
+/** Returns true only when `tokens[at]` is a relational `PIVOT`/`UNPIVOT` operator (not a column/alias like `a.pivot`). */
+function isPivotOperatorAt(tokens: readonly NormToken[], at: number, end: number): boolean {
+  if (at >= end || !isWord(tokens[at], 'PIVOT', 'UNPIVOT')) return false
+  if (at > 0 && isPunct(tokens[at - 1], '.')) return false
+  if (at + 1 >= end) return false
+  if (isPunct(tokens[at + 1], '(')) return true
+  return tokens[at].upper === 'UNPIVOT' && isWord(tokens[at + 1], 'INCLUDE', 'EXCLUDE')
+}
+
 function skipTableSuffixes(
   tokens: readonly NormToken[],
   at: number,
@@ -685,7 +695,7 @@ function skipTableSuffixes(
       const afterHint = isTableHint(tokens, i, end, match)
       if (afterHint !== i) { i = afterHint; continue }
     }
-    if (isWord(tokens[i], 'PIVOT', 'UNPIVOT')) {
+    if (isPivotOperatorAt(tokens, i, end)) {
       const isUnpivot = tokens[i].upper === 'UNPIVOT'
       pivoted = true
       i++
@@ -698,13 +708,14 @@ function skipTableSuffixes(
         i = close >= 0 && close < end ? close + 1 : end
       }
       // Continue consuming chained `PIVOT`/`UNPIVOT` suffixes; otherwise stop so the caller can read an optional `[AS] pivotAlias`.
-      if (i < end && isWord(tokens[i], 'PIVOT', 'UNPIVOT')) continue
+      if (isPivotOperatorAt(tokens, i, end)) continue
       break
     }
     if (isWord(tokens[i], 'TABLESAMPLE')) {
       i++
       let caseDepth = 0
-      while (i < end && !JOIN_START_WORDS.has(tokens[i].upper) && !isPunct(tokens[i], ',', ')') && !isWord(tokens[i], 'ON', 'USING', 'PIVOT', 'UNPIVOT')
+      while (i < end && !JOIN_START_WORDS.has(tokens[i].upper) && !isPunct(tokens[i], ',', ')') && !isWord(tokens[i], 'ON', 'USING')
+        && !isPivotOperatorAt(tokens, i, end)
         && !isFromClauseEnd(tokens, i, end, dialect, caseDepth)) {
         if (isPunct(tokens[i], '(')) { i = match[i] >= 0 ? match[i] + 1 : end; continue }
         if (isWord(tokens[i], 'CASE')) caseDepth++
@@ -997,15 +1008,21 @@ function parseFromClause(
   const usingJoins: StarUsingJoin[] = []
   if (depth > MAX_PARSE_DEPTH) return { sources, usingJoins }
   let i = fromStart
+  let commaItemStart = 0
 
   const collapsePivotedSources = (alias?: string, fallbackRef?: string) => {
-    sources.splice(0, sources.length, {
+    sources.splice(commaItemStart, sources.length - commaItemStart, {
       kind: 'other',
       alias,
       refName: alias ?? fallbackRef,
       unindexableReason: PIVOT_UNINDEXABLE_REASON
     })
-    usingJoins.length = 0
+    const dropFrom = initialSourceCount + commaItemStart
+    for (let u = usingJoins.length - 1; u >= 0; u--) {
+      if (usingJoins[u].sourceIndices.some(idx => idx >= dropFrom)) {
+        usingJoins.splice(u, 1)
+      }
+    }
   }
 
   const skipJoinCondition = () => {
@@ -1027,7 +1044,7 @@ function parseFromClause(
       if (caseDepth === 0 && (
         isPunct(tokens[i], ',')
         || JOIN_START_WORDS.has(tokens[i].upper)
-        || isWord(tokens[i], 'PIVOT', 'UNPIVOT')
+        || isPivotOperatorAt(tokens, i, fromEnd)
         || isFromClauseEnd(tokens, i, fromEnd, dialect, 0)
       )) break
       i++
@@ -1036,7 +1053,7 @@ function parseFromClause(
 
   while (i < fromEnd) {
     // Skip commas and join keywords between table sources.
-    if (isPunct(tokens[i], ',')) { i++; continue }
+    if (isPunct(tokens[i], ',')) { commaItemStart = sources.length; i++; continue }
     if (JOIN_START_WORDS.has(tokens[i].upper)) { i++; continue }
     if (isWord(tokens[i], 'ON')) {
       i++
@@ -1066,7 +1083,7 @@ function parseFromClause(
       skipJoinCondition()
       continue
     }
-    if (isWord(tokens[i], 'PIVOT', 'UNPIVOT')) {
+    if (isPivotOperatorAt(tokens, i, fromEnd)) {
       const suf = skipTableSuffixes(tokens, i, fromEnd, match, dialect)
       i = suf.next
       const pivotAlias = readOptionalAlias(tokens, i, fromEnd, dialect)
@@ -1778,30 +1795,52 @@ function matchesQualifier(source: StarFromSource, qualifier: readonly string[]):
   return false
 }
 
+interface CollectWalkState {
+  readonly visitedCtes: Set<ParsedCte>
+  readonly seenObjects: Set<string>
+  steps: number
+  readonly maxSteps: number
+}
+
+function objectSourceDedupKey(source: Extract<StarFromSource, { kind: 'object' }>): string {
+  return `${(source.databaseOverride ?? '').toLowerCase()}\0${pathKey(source.parts)}`
+}
+
 function collectNeededObjectSources(
   sources: readonly StarFromSource[],
   cteScope: CteScope,
   out: Extract<StarFromSource, { kind: 'object' }>[],
-  seenCtes = new Set<string>(),
+  state: CollectWalkState = {
+    visitedCtes: new Set<ParsedCte>(),
+    seenObjects: new Set<string>(),
+    steps: 0,
+    maxSteps: MAX_COLLECT_OBJECT_STEPS
+  },
   depth = 0
 ): void {
-  if (depth > MAX_CTE_DEPTH) return
+  if (depth > MAX_CTE_DEPTH || state.steps >= state.maxSteps) return
   for (const source of sources) {
+    if (++state.steps > state.maxSteps) return
     if (source.kind === 'object') {
-      out.push(source)
+      const objKey = objectSourceDedupKey(source)
+      if (!state.seenObjects.has(objKey)) {
+        state.seenObjects.add(objKey)
+        out.push(source)
+      }
     } else if (source.kind === 'cte') {
+      if (depth >= MAX_CTE_DEPTH) continue
       const key = source.cteName.toLowerCase()
-      if (seenCtes.has(key)) continue
       const cte = lookupCte(cteScope, key)
       if (!cte || cte.explicitColumns?.length || !cte.bodyBlock) continue
-      const nextSeen = new Set(seenCtes)
-      nextSeen.add(key)
+      if (state.visitedCtes.has(cte)) continue
+      state.visitedCtes.add(cte)
       const hasStar = cte.bodyBlock.selectItems.some(item => item.kind === 'star')
-      if (hasStar) collectNeededObjectSources(cte.bodyBlock.sources, cte.bodyBlock.cteScope, out, nextSeen, depth + 1)
+      if (hasStar) collectNeededObjectSources(cte.bodyBlock.sources, cte.bodyBlock.cteScope, out, state, depth + 1)
     } else if (source.kind === 'derived') {
+      if (depth >= MAX_CTE_DEPTH) continue
       if (source.explicitColumns?.length || !source.selectBlock) continue
       const hasStar = source.selectBlock.selectItems.some(item => item.kind === 'star')
-      if (hasStar) collectNeededObjectSources(source.selectBlock.sources, source.selectBlock.cteScope, out, seenCtes, depth + 1)
+      if (hasStar) collectNeededObjectSources(source.selectBlock.sources, source.selectBlock.cteScope, out, state, depth + 1)
     }
   }
 }
@@ -1849,12 +1888,15 @@ interface ExpansionBudget {
   readonly separatorLength: number
   workColumns: number
   exceeded: boolean
+  exceededReason?: 'columns' | 'chars'
 }
 
 interface ResolvedSourceColumns {
   readonly columns?: readonly string[]
   readonly unresolvedReason?: UnresolvedReason
   readonly detailMessage?: string
+  readonly depthExceeded?: boolean
+  readonly cycleHit?: boolean
 }
 
 function findUsingCollisionSource(
@@ -1908,19 +1950,32 @@ function resolveBlockColumns(
   dialect: ExpandStarDialect,
   defaults: ExpandStarDefaults,
   answersByKey: ReadonlyMap<string, LanguageLookupAnswer>,
-  seenCtes: ReadonlySet<string>,
+  seenCtes: ReadonlySet<ParsedCte>,
   depth: number,
-  budget: ExpansionBudget
+  budget: ExpansionBudget,
+  cteMemo?: Map<ParsedCte, ResolvedSourceColumns>
 ): ResolvedSourceColumns {
-  if (depth > MAX_CTE_DEPTH) return { unresolvedReason: 'unindexed' }
+  if (depth > MAX_CTE_DEPTH) {
+    return {
+      unresolvedReason: 'unindexed',
+      depthExceeded: true,
+      detailMessage: `CTE/subquery nesting exceeds the ${MAX_CTE_DEPTH}-level expansion limit.`
+    }
+  }
   if (budget.exceeded) return { unresolvedReason: 'budgetExceeded' }
   const out: string[] = []
   let estimatedChars = 0
   const pushCol = (col: string): boolean => {
     budget.workColumns++
     estimatedChars += col.length + (out.length > 0 ? budget.separatorLength : 0)
-    if (out.length + 1 > budget.maxColumns || budget.workColumns > budget.maxWorkColumns || estimatedChars > budget.maxChars) {
+    if (out.length + 1 > budget.maxColumns || budget.workColumns > budget.maxWorkColumns) {
       budget.exceeded = true
+      budget.exceededReason = 'columns'
+      return false
+    }
+    if (estimatedChars > budget.maxChars) {
+      budget.exceeded = true
+      budget.exceededReason = 'chars'
       return false
     }
     out.push(col)
@@ -1942,7 +1997,8 @@ function resolveBlockColumns(
     const resolvedList: (readonly string[])[] = []
     let blockColsSoFar = out.length
     for (const src of matching) {
-      const resolved = resolveSourceColumns(src, block.cteScope, dialect, defaults, answersByKey, seenCtes, depth + 1, budget)
+      // Depth is charged once per CTE/derived entry inside `resolveSourceColumns`, not doubled here.
+      const resolved = resolveSourceColumns(src, block.cteScope, dialect, defaults, answersByKey, seenCtes, depth, budget, cteMemo)
       if (!resolved.columns) return resolved
       resolvedList.push(resolved.columns)
       blockColsSoFar += resolved.columns.length
@@ -1950,6 +2006,7 @@ function resolveBlockColumns(
         || blockColsSoFar > budget.maxWorkColumns
         || budget.workColumns > budget.maxWorkColumns) {
         budget.exceeded = true
+        budget.exceededReason = 'columns'
         return { unresolvedReason: 'budgetExceeded' }
       }
     }
@@ -2000,11 +2057,18 @@ function resolveSourceColumns(
   dialect: ExpandStarDialect,
   defaults: ExpandStarDefaults,
   answersByKey: ReadonlyMap<string, LanguageLookupAnswer>,
-  seenCtes: ReadonlySet<string> = new Set<string>(),
+  seenCtes: ReadonlySet<ParsedCte> = new Set<ParsedCte>(),
   depth = 0,
-  budget?: ExpansionBudget
+  budget?: ExpansionBudget,
+  cteMemo?: Map<ParsedCte, ResolvedSourceColumns>
 ): ResolvedSourceColumns {
-  if (depth > MAX_CTE_DEPTH) return { unresolvedReason: 'unindexed' }
+  if (depth > MAX_CTE_DEPTH) {
+    return {
+      unresolvedReason: 'unindexed',
+      depthExceeded: true,
+      detailMessage: `CTE/subquery nesting exceeds the ${MAX_CTE_DEPTH}-level expansion limit.`
+    }
+  }
   const activeBudget: ExpansionBudget = budget ?? {
     maxColumns: MAX_EXPAND_STAR_BUDGET_COLUMNS,
     maxChars: languageLimits.documentCharacters,
@@ -2016,33 +2080,65 @@ function resolveSourceColumns(
   if (activeBudget.exceeded) return { unresolvedReason: 'budgetExceeded' }
   if (source.kind === 'cte') {
     const key = source.cteName.toLowerCase()
-    if (seenCtes.has(key)) return { unresolvedReason: 'unindexed' }
     const cte = lookupCte(cteScope, key)
     if (!cte) return { unresolvedReason: 'absent' }
+    if (seenCtes.has(cte)) return { unresolvedReason: 'unindexed', cycleHit: true }
     if (cte.explicitColumns?.length) {
       activeBudget.workColumns += cte.explicitColumns.length
       if (cte.explicitColumns.length > activeBudget.maxColumns || activeBudget.workColumns > activeBudget.maxWorkColumns) {
         activeBudget.exceeded = true
+        activeBudget.exceededReason = 'columns'
         return { unresolvedReason: 'budgetExceeded' }
       }
       return { columns: cte.explicitColumns }
     }
+    if (depth >= MAX_CTE_DEPTH) {
+      return {
+        unresolvedReason: 'unindexed',
+        depthExceeded: true,
+        detailMessage: `CTE/subquery nesting exceeds the ${MAX_CTE_DEPTH}-level expansion limit.`
+      }
+    }
+    const cached = cteMemo?.get(cte)
+    if (cached) {
+      if (cached.columns) {
+        activeBudget.workColumns += cached.columns.length
+        if (cached.columns.length > activeBudget.maxColumns || activeBudget.workColumns > activeBudget.maxWorkColumns) {
+          activeBudget.exceeded = true
+          activeBudget.exceededReason = 'columns'
+          return { unresolvedReason: 'budgetExceeded' }
+        }
+      }
+      return cached
+    }
     if (!cte.bodyBlock) return { unresolvedReason: 'unindexed' }
     const nextSeen = new Set(seenCtes)
-    nextSeen.add(key)
-    return resolveBlockColumns(cte.bodyBlock, dialect, defaults, answersByKey, nextSeen, depth + 1, activeBudget)
+    nextSeen.add(cte)
+    const resolved = resolveBlockColumns(cte.bodyBlock, dialect, defaults, answersByKey, nextSeen, depth + 1, activeBudget, cteMemo)
+    if (cteMemo && resolved.unresolvedReason !== 'budgetExceeded' && !resolved.depthExceeded && !resolved.cycleHit) {
+      cteMemo.set(cte, resolved)
+    }
+    return resolved
   }
   if (source.kind === 'derived') {
     if (source.explicitColumns?.length) {
       activeBudget.workColumns += source.explicitColumns.length
       if (source.explicitColumns.length > activeBudget.maxColumns || activeBudget.workColumns > activeBudget.maxWorkColumns) {
         activeBudget.exceeded = true
+        activeBudget.exceededReason = 'columns'
         return { unresolvedReason: 'budgetExceeded' }
       }
       return { columns: source.explicitColumns }
     }
+    if (depth >= MAX_CTE_DEPTH) {
+      return {
+        unresolvedReason: 'unindexed',
+        depthExceeded: true,
+        detailMessage: `CTE/subquery nesting exceeds the ${MAX_CTE_DEPTH}-level expansion limit.`
+      }
+    }
     if (!source.selectBlock) return { unresolvedReason: 'unindexed' }
-    return resolveBlockColumns(source.selectBlock, dialect, defaults, answersByKey, seenCtes, depth + 1, activeBudget)
+    return resolveBlockColumns(source.selectBlock, dialect, defaults, answersByKey, seenCtes, depth + 1, activeBudget, cteMemo)
   }
   if (source.kind === 'other') return { unresolvedReason: 'unindexed', detailMessage: source.unindexableReason }
 
@@ -2087,6 +2183,7 @@ function resolveSourceColumns(
     activeBudget.workColumns += extracted.columns.length
     if (activeBudget.workColumns > activeBudget.maxWorkColumns) {
       activeBudget.exceeded = true
+      activeBudget.exceededReason = 'columns'
       return { unresolvedReason: 'budgetExceeded' }
     }
     return { columns: extracted.columns }
@@ -2105,6 +2202,7 @@ function resolveSourceColumns(
   activeBudget.workColumns += extracted.columns.length
   if (activeBudget.workColumns > activeBudget.maxWorkColumns) {
     activeBudget.exceeded = true
+    activeBudget.exceededReason = 'columns'
     return { unresolvedReason: 'budgetExceeded' }
   }
   return { columns: extracted.columns }
@@ -2356,16 +2454,19 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     exceeded: false
   }
 
-  const budgetExceededResult = (observedCols: number): ExpandStarResult => ({
+  const budgetExceededResult = (reason: 'columns' | 'chars', observedCols: number): ExpandStarResult => ({
     status: 'capExceeded',
     target,
-    columnCount: Math.max(observedCols, maxColumns + 1),
+    columnCount: observedCols,
     maxColumns,
     canRefresh: false,
     budgetExceeded: true,
-    message: `Expanding ${target.label} exceeds the safe expansion limit (more than ${maxColumnsBudget.toLocaleString()} columns or ${languageLimits.documentCharacters.toLocaleString()} characters). Expand manually or narrow the FROM clause.`
+    message: reason === 'chars'
+      ? `Expanding ${target.label} would push the script past the ${languageLimits.documentCharacters.toLocaleString()}-character editor limit. Expand manually or narrow the FROM clause.`
+      : `Expanding ${target.label} exceeds the safe expansion limit (more than ${maxColumnsBudget.toLocaleString()} columns). Expand manually or narrow the FROM clause.`
   })
 
+  const cteMemo = new Map<ParsedCte, ResolvedSourceColumns>()
   const resolvedPerSource: Array<{ readonly src: StarFromSource; readonly columns: readonly string[] }> = []
   const unresolved: string[] = []
   const detailMessages: string[] = []
@@ -2375,9 +2476,11 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   let resolvedColumnsSoFar = 0
 
   for (const src of targetSources) {
-    const resolved = resolveSourceColumns(src, target.block.cteScope, options.dialect, options.defaults, answersByKey, new Set<string>(), 0, budget)
+    const resolved = resolveSourceColumns(src, target.block.cteScope, options.dialect, options.defaults, answersByKey, new Set<ParsedCte>(), 0, budget, cteMemo)
     if (resolved.unresolvedReason === 'budgetExceeded' || budget.exceeded) {
-      return budgetExceededResult(Math.max(resolvedColumnsSoFar, maxColumnsBudget))
+      const reason = budget.exceededReason ?? 'columns'
+      const observed = reason === 'chars' ? resolvedColumnsSoFar : Math.max(resolvedColumnsSoFar, budget.workColumns)
+      return budgetExceededResult(reason, observed)
     }
     if (!resolved.columns) {
       if (resolved.unresolvedReason === 'loading') { anyLoading = true; anyRefreshable = true }
@@ -2391,7 +2494,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     if ((resolvedColumnsSoFar > maxColumnsBudget && exceptSet.size === 0 && !target.block.usingJoins?.length)
       || resolvedColumnsSoFar > budget.maxWorkColumns
       || budget.workColumns > budget.maxWorkColumns) {
-      return budgetExceededResult(resolvedColumnsSoFar)
+      return budgetExceededResult('columns', resolvedColumnsSoFar)
     }
     resolvedPerSource.push({ src, columns: resolved.columns })
   }
@@ -2439,9 +2542,9 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
 
   const entries: ExpandedColumnEntry[] = []
   let estimatedReplacementLength = 0
-  const emitColumn = (colName: string, prefix: string | undefined): boolean => {
+  const emitColumn = (colName: string, prefix: string | undefined): 'ok' | 'columns' | 'chars' => {
     const lower = colName.toLowerCase()
-    if (exceptSet.has(lower)) return true
+    if (exceptSet.has(lower)) return 'ok'
     const replacementItem = replaceMap.get(lower)
     const entry: ExpandedColumnEntry = replacementItem
       ? {
@@ -2458,12 +2561,11 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
         }
       })()
     const nextLength = estimatedReplacementLength + (entries.length > 0 ? separator.length : 0) + entry.sql.length
-    if (entries.length + 1 > maxColumnsBudget || nextLength > maxCharsBudget) {
-      return false
-    }
+    if (entries.length + 1 > maxColumnsBudget) return 'columns'
+    if (nextLength > maxCharsBudget) return 'chars'
     estimatedReplacementLength = nextLength
     entries.push(entry)
-    return true
+    return 'ok'
   }
 
   if (useUsingPlan) {
@@ -2475,7 +2577,8 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
         if (hit) { canonical = hit; break }
       }
       // GoogleSQL JOIN ... USING emits coalesced join keys ONCE, unqualified, and first.
-      if (!emitColumn(canonical, undefined)) return budgetExceededResult(entries.length + 1)
+      const emitStatus = emitColumn(canonical, undefined)
+      if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, entries.length)
     }
   }
 
@@ -2485,7 +2588,8 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     const skipSet = skippedBySource.get(srcIdx)
     for (const colName of columns) {
       if (skipSet?.has(colName.toLowerCase())) continue
-      if (!emitColumn(colName, prefix)) return budgetExceededResult(entries.length + 1)
+      const emitStatus = emitColumn(colName, prefix)
+      if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, entries.length)
     }
   }
 
