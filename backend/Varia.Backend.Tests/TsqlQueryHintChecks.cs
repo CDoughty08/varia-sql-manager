@@ -146,6 +146,9 @@ internal static class TsqlQueryHintChecks
         check(two.HasLookup && Outputs(cross) is [{ Type.Value.Base: "int", Nullable.Value: false }, { Type: null },
             { Type.Value.Base: "int", Nullable.Value: false }, { Type: null }, { Type.Value.Base: "nvarchar" }],
             "USE persists across GO, only home gets the default schema and exact cross-database reads use the target collation");
+        check(await Bind(service, "SELECT Negative, Uncertain FROM Thing", id) is
+            { Items: [_, { Type: null, Nullable.Value: true }, { Type.Value.Base: "int", Nullable: null }], Reasons: ["incompleteMetadata"] },
+            "a corrupt Unicode byte length cannot turn into MAX and absent nullability cannot prove NOT NULL");
         check(Outputs(await Bind(service, "SELECT Id FROM app.Thing; SELECT Id FROM app.thing", id, database: "Two")) is
             [{ Type.Value.Base: "int" }, { Type: null }], "case variants reuse one name bucket without false ambiguity");
         index.Put(Catalog("Legacy", "app", "Thing", metadata: false));
@@ -243,6 +246,7 @@ internal static class TsqlQueryHintChecks
         details.SetTyped(Column("Code"), text, 64, 0, 0, 2, TypedFlags.Nullable, SqlColumnFlags.NullableKnown);
         details.SetTyped(Column("Odd"), text, 3, 0, 0, 3, TypedFlags.Nullable, SqlColumnFlags.NullableKnown);
         details.SetTyped(Column("Price"), money, 9, 18, 2, 4, TypedFlags.None, SqlColumnFlags.NullableKnown);
+        details.SetTyped(Column("Negative"), text, -2, 0, 0, 6, TypedFlags.Nullable, SqlColumnFlags.NullableKnown);
         details.SetTyped(Column("Uncertain"), number, 4, 10, 0, 5, TypedFlags.None);
         Column("Missing");
         return new(database, b.Build(), 0, 0, 0) { CaseSensitive = caseSensitive };
