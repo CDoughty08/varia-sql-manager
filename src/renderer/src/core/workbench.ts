@@ -1144,6 +1144,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     openIndexDefinition: indexDefinitionOpener({ api, documents, connections, opened: () => focusLater(() => documents.focusActive()) })
   })
   const queryHints = new QueryHintController({
+    hygiene: bigQueryCostHygiene,
     sqlQuickFixes,
     commands: () => commands,
     monaco, documents, connections, backend, sqlLanguage, objectSearch, settings, quickInput, editorPeek, editorGroups, panes, workspace, queries, events

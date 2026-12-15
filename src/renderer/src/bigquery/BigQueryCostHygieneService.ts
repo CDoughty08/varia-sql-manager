@@ -314,9 +314,20 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     this.deps.documents.revealLine(tabId, pos.lineNumber, this.deps.documents.revision(tabId), 'bigquery')
   }
 
+  /** Read an existing publication only. Never refresh the advisory to satisfy an editor hint. */
+  editableStars(tabId: string, model: Monaco.editor.ITextModel, editor: Monaco.editor.ICodeEditor): readonly CostHygieneHint[] {
+    const entry = this.entries.get(tabId)
+    if (this.disposed || !this.enabled() || !entry?.published || entry.model !== model || model.isDisposed() ||
+      entry.revision !== entry.published.revision || model.getVersionId() !== entry.published.version ||
+      editor.getModel() !== model || starEditor(this.deps.monaco, model) !== editor || isModelReadOnly(this.deps.monaco, model)) return []
+    const bound = this.target(tabId)
+    if (!bound || this.keyFor(tabId, bound) !== entry.key) return []
+    return this.getSnapshot().get(tabId)?.hints.filter(hint => hint.code === 'select-star-wide' && hint.starSite) ?? []
+  }
+
   /** One-click `Expand SELECT *` for a `select-star-wide` hint, reusing `src/shared/completion/expand-star.ts`.
    *  Routes `capExceeded` (>200 columns) through confirmation rather than blindly splicing, and notifies on any failure. */
-  async expandStarHint(tabId: string, hint: CostHygieneHint): Promise<boolean> {
+  async expandStarHint(tabId: string, hint: CostHygieneHint, owner?: () => boolean): Promise<boolean> {
     const entry = this.entries.get(tabId)
     const target = this.target(tabId)
     if (!entry || !target || entry.model.isDisposed()) {
@@ -326,7 +337,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     const model = entry.model, editor = starEditor(this.deps.monaco, model)
     const { published, attachment } = entry
     const current = () => {
-      if (this.disposed || !published || !editor || !this.enabled() || model.isDisposed() ||
+      if (this.disposed || owner && !owner() || !published || !editor || !this.enabled() || model.isDisposed() ||
         this.entries.get(tabId) !== entry || entry.attachment !== attachment ||
         entry.revision !== published.revision || model.getVersionId() !== published.version ||
         this.deps.documents.activeEditors && !this.deps.documents.activeEditors(tabId).some(owner => owner === editor) ||

@@ -32,6 +32,7 @@ export interface CostHygieneHint {
   readonly column?: string
   readonly leadingColumn?: string
   readonly starLabel?: string
+  readonly starSite?: TextSpan & { readonly qualified: boolean }
 }
 
 export interface CostHygieneAnalysisResult {
@@ -1014,7 +1015,8 @@ export async function analyzeBigQueryCostHygieneResult(
           detail: 'BigQuery stores data by column. Selecting only the columns you need reduces bytes scanned — use Quick Fix to expand.',
           span: star.span,
           tableName: meta.displayName,
-          starLabel: star.label
+          starLabel: star.label,
+          ...!star.inExists && { starSite: { start: star.blockSpan.start, end: star.blockSpan.end, qualified: !!star.qualifier } }
         })
       }
     }

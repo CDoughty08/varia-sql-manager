@@ -408,6 +408,12 @@ function bigQueryLookup(request, tierMode = false) {
   if (!dataset) return { state: 'absent', path: request.path, items: [], truncated: false }
   const objects = bigQueryIndex[project][dataset]
   if (objectName === undefined) return answer([project, dataset], Object.keys(objects).sort().map(name => ({ name, kind: objects[name].kind })))
+  // Resolve this exact table for wide-table checks without changing the ordinary catalog list.
+  if (project === 'varia-fake' && dataset === 'sales' && objectName === 'daily_metrics') {
+    return answer([project, dataset, objectName], Array.from({ length: 18 }, (_, index) => ({
+      name: 'measure_' + (index + 1), kind: 'bqColumn', type: 'INT64'
+    })), { name: objectName, kind: 'bqTable', detailed: true, bytes: 128 * 1024 * 1024 })
+  }
   const name = bigQueryNamed(Object.keys(objects), objectName)
   if (!name) return { state: 'ready', path: [project, dataset], items: [], truncated: false }
   const { columns, kind, ...facts } = objects[name]

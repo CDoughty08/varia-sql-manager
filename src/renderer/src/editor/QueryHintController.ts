@@ -16,11 +16,12 @@ import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
 import { WildcardHints } from './query-hint-wildcards'
 import { projectionLabels } from './query-hint-projections'
+import { wideStarActions } from './query-hint-wide-stars'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
 
 type Dependencies = Pick<Workbench, 'monaco' | 'documents' | 'connections' | 'backend' | 'sqlLanguage' | 'objectSearch'
   | 'settings' | 'quickInput' | 'editorPeek' | 'editorGroups' | 'panes' | 'workspace' | 'queries' | 'events'>
-  & { commands: () => Workbench['commands'], sqlQuickFixes: Workbench['sqlQuickFixes'] }
+  & { commands: () => Workbench['commands'], sqlQuickFixes: Workbench['sqlQuickFixes'], hygiene?: Workbench['bigQueryCostHygiene'] }
 type Editor = editor.IStandaloneCodeEditor
 type Model = editor.ITextModel
 type Timer = ReturnType<typeof setTimeout>
@@ -119,6 +120,14 @@ export class QueryHintController implements Disposable {
     let session = 0
     this.stops = [
       () => bus.dispose(),
+      ...deps.hygiene ? [deps.hygiene.subscribe(() => {
+        for (const slot of this.slots.values()) {
+          if (slot.binding?.provider !== 'bigquery' || !slot.demand?.families.includes('starAction')) continue
+          this.clearView(slot, true)
+          slot.cursor = undefined
+          this.queue(slot)
+        }
+      })] : [],
       ...[documents, connections, backend, sqlLanguage, editorGroups, panes, workspace, queries].map(store => store.subscribe(() => this.sync())),
       deps.quickInput.subscribe(() => {
         const next = deps.quickInput.visible ? deps.quickInput.getSnapshot().session : 0
@@ -358,6 +367,15 @@ export class QueryHintController implements Disposable {
       }
       slot.stars.refresh()
       items.push(...slot.stars.labels(values, this.view(slot, binding), caret, selections, actions))
+    }
+    const hygiene = this.deps.hygiene
+    if (hygiene && slot.demand.families.includes('starAction') && facts.items.length <= values['textEditor.queryHints.maxItems']) {
+      items.push(...wideStarActions(hygiene, {
+        id: binding.id, model, editor, settings: values, view: this.view(slot, binding), caret, selections, actions,
+        existing: span => !!slot.stars?.hasExpansion(span),
+        current: () => slot.labels === items && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
+          this.service.get(model) === facts && model.getVersionId() === facts.version
+      }))
     }
     if (slot.facts === facts && sameLabels(items, slot.labels)) return
     this.clearView(slot, true)

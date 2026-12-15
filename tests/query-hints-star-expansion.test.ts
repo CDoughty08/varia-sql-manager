@@ -6,6 +6,7 @@ import { analyzeBigQueryCostHygiene } from '../src/shared/googlesql/cost-hygiene
 import { matchesQueryHintsRequest, queryHintsResultSchema, type QueryHintsRequest, type QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { SqlQuickFixService, quickFixExpandStarConfirmCommand, starEditLifetimeMs } from '../src/renderer/src/editor/sql-quick-fixes'
 import { BigQueryCostHygieneService } from '../src/renderer/src/bigquery/BigQueryCostHygieneService'
+import { wideStarActions } from '../src/renderer/src/editor/query-hint-wide-stars'
 import { defaultSettings } from '../src/shared/settings/catalog'
 
 const sql = 'SELECT * FROM dbo.T'
@@ -253,6 +254,42 @@ describe('passive stars and Quick Fix parity', () => {
     expect(await run()).toBe('stale')
     expect(await fx.fixes.runExpandStarConfirm({ uri: 'query:1', version: 1, replacement: 'foo' })).toBe('stale')
     expect(fx.edit).not.toHaveBeenCalled()
+    fx.fixes.dispose()
+  })
+
+  it.each([200, 201])('shares an existing wide-table advisory at %i columns without another lookup', async count => {
+    const fx = setup(Array.from({ length: count }, (_, i) => 'c' + i), 'SELECT * FROM ds.Orders', true)
+    const hygiene = fx.advisory()
+    const [hint] = await hygiene.refreshTab('q')
+    const lookups = fx.lookup.mock.calls.length
+    const actions: (() => void | Promise<void>)[] = []
+    const settings = { ...defaultSettings, 'textEditor.queryHints.starAction.mode': 'always' as const }
+    let owned = true
+    const context = { id: 'q', model: fx.model, editor: fx.editor, actions, settings,
+      view: { provider: 'bigquery' as const }, caret: 0, selections: [], existing: () => false, current: () => owned }
+    expect(wideStarActions(hygiene, { ...context, existing: () => true })).toEqual([])
+    expect(wideStarActions(hygiene, { ...context, settings: { ...settings, 'textEditor.googleSql.costHygieneHints': false } })).toEqual([])
+    expect(wideStarActions(hygiene, { ...context, settings: { ...settings, 'textEditor.queryHints.starAction.bare': false } })).toEqual([])
+    expect(wideStarActions(hygiene, { ...context, settings: { ...settings, 'textEditor.queryHints.starAction.mode': 'off' } })).toEqual([])
+    expect(hygiene.getSnapshot().get('q')?.hints).toContain(hint)
+    expect(hygiene.editableStars('q', fx.model, fx.editor)).toEqual([hint])
+    expect(actions).toHaveLength(0)
+    const duplicate = { editableStars: () => [hint, hint], expandStarHint: hygiene.expandStarHint.bind(hygiene) }
+    expect(wideStarActions(duplicate, context)).toMatchObject([{ line: 1, column: 9, action: 0 }])
+    expect(actions).toHaveLength(1)
+    expect(fx.lookup).toHaveBeenCalledTimes(lookups)
+    await actions[0]()
+    expect(fx.lookup).toHaveBeenCalledTimes(lookups)
+    if (count === 201) {
+      expect(fx.edit).not.toHaveBeenCalled()
+      owned = false
+      await fx.notify.mock.calls[0][0].actions[0].run()
+      expect(fx.edit).not.toHaveBeenCalled()
+    } else {
+      expect(fx.edit).toHaveBeenCalledOnce()
+      expect(fx.undo).toHaveBeenCalledTimes(2)
+    }
+    hygiene.dispose()
     fx.fixes.dispose()
   })
 

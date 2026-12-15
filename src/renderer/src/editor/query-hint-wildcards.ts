@@ -77,6 +77,10 @@ export class WildcardHints {
     }).catch(() => { /* No passive retry or fallback to the foreground lookup path. */ })
   }
 
+  hasExpansion(span: Span) {
+    return this.sites.some(site => site.invoke && site.star.span.start === span.start && site.star.span.end === span.end)
+  }
+
   labels(settings: SettingsValues, view: HintView, caret: number, selections: readonly Span[], actions: QueryHintAction[]) {
     const result: QueryHintLabel[] = []
     const { model, current } = this.context

@@ -46,9 +46,13 @@ independently. Each has separate switches for qualified and unqualified stars. *
 list you can filter without editing the query. Choose the maximum preview length and whether to show available types
 and warn about repeated names. The total always describes the entire expansion.
 
-Only a complete list from the local editor and available index can produce a hint. A missing hint leaves the
+Only a complete list from the local editor and available index can produce a count or preview. A missing hint leaves the
 existing Quick Fix available under its usual conditions. **Expand \*** invokes the same edit with the same
 formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
+
+BigQuery can also offer **Expand \*** beside a star already flagged by its wide-table advisory.
+The action shares the advisory’s expansion and confirmation. Turning off **Expand wildcard** leaves
+the cost marker and cost menu available. The table width alone cannot predict the number of output columns.
 
 ### Control what appears
 
