@@ -26,7 +26,7 @@ export interface StateChipPopoverProps {
   readonly dismissOnOutsideClick?: boolean
   /** When false (pinned states), stays open while a modal dialog opens. */
   readonly dismissOnModal?: boolean
-  /** Pass `null` to render inline (tests); omit to portal into `triggerRef.current?.ownerDocument.body ?? document.body`. */
+  /** Pass `null` to render inline (tests); omit to stay in the trigger’s modal or its document body. */
   readonly portalTarget?: HTMLElement | null
   /** Toolbar actions use the same metrics as their neighbouring buttons, independent of chip typography. */
   readonly triggerButton?: { readonly size?: 'dense'; readonly variant?: 'secondary' }
@@ -88,11 +88,11 @@ export default function StateChipPopover({
   const popoverId = useId()
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
-  const [ownerBody, setOwnerBody] = useState<HTMLElement | null>(null)
+  const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null)
   const setTriggerNode = useCallback((node: HTMLButtonElement | null) => {
     triggerRef.current = node
-    const body = node?.ownerDocument?.body ?? null
-    setOwnerBody(prev => (prev === body ? prev : body))
+    // The modal guard redirects focus outside the active dialog. Keep its popovers in the same focus scope.
+    setPortalRoot(node?.closest<HTMLElement>('[aria-modal="true"]') ?? node?.ownerDocument.body ?? null)
   }, [])
   const onOpenChangeRef = useRef(onOpenChange)
   onOpenChangeRef.current = onOpenChange
@@ -140,7 +140,7 @@ export default function StateChipPopover({
     }
   }, [align, placement, popoverId])
 
-  const target = portalTarget === null ? null : (portalTarget ?? ownerBody)
+  const target = portalTarget === null ? null : (portalTarget ?? portalRoot)
   const effectiveOpen = open && !triggerDisabled
   const canRenderPopover = effectiveOpen && (portalTarget === null || target !== null)
   const wasPopoverOpenRef = useRef(false)

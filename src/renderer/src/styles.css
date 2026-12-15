@@ -137,6 +137,7 @@ select.ui-field:not(:focus-visible) { outline: 1px solid var(--ui-field-border);
 .ui-button.icon-button { width: var(--ui-control-height); height: var(--ui-control-height); padding: 0; flex-shrink: 0; }
 .ui-button[data-control-variant="secondary"] { border-color: var(--varia-button-border); }
 .ui-button[data-control-variant="secondary"]:hover:not(:disabled) { border-color: var(--varia-descriptionForeground); }
+.ui-button.danger, .ui-button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); border-color: currentColor; font-weight: 600; }
 button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .ui-field:focus-visible, .ui-button:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 .ui-field:disabled, .ui-button:disabled { opacity: .5; cursor: default; }
@@ -14624,7 +14625,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .format-profile-widget-item-top { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
 .format-profile-widget-item-name { overflow-wrap: anywhere; font-size: var(--varia-size-sm); font-weight: 600; }
 .format-profile-widget-item-desc { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.format-profile-widget-badge { max-width: 50%; overflow: hidden; text-overflow: ellipsis; font-size: var(--varia-size-xs); padding: 0 6px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); white-space: nowrap; }
+.format-profile-widget-badge { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; font-size: var(--varia-size-xs); padding: 0 6px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); white-space: nowrap; }
 .format-profile-widget-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .format-profile-widget-hint { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .format-profile-widget-studio-link { border: 0; background: transparent; color: var(--varia-resultsGrid-linkForeground); font-size: var(--varia-size-xs); font-weight: 600; cursor: pointer; padding: 2px 4px; flex: none; }

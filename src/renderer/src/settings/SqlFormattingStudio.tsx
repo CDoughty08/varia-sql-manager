@@ -1195,10 +1195,10 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             >
               <div className="sql-fmt-inline-form">
                 <span className="sql-fmt-confirm-text">Delete &ldquo;{selectedProfile.name}&rdquo;?</span>
-                <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleDeleteProfile()}>
+                <button type="button" className="ui-button danger" data-control-size="dense" onClick={() => void handleDeleteProfile()}>
                   Confirm Delete
                 </button>
-                <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => setConfirmingDelete(false)}>
+                <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" data-autofocus onClick={() => setConfirmingDelete(false)}>
                   Cancel
                 </button>
               </div>

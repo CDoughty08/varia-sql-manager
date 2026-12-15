@@ -118,6 +118,18 @@ describe('StateChipPopover', () => {
     expect(popoutDoc.body.querySelector('.popout-popover')).toBeNull()
   })
 
+  it('keeps interactive popovers in their owning modal and restores the trigger on Escape', () => {
+    const { host } = mountIn(document, createElement('div', { 'aria-modal': 'true' }, createElement(StateChipPopover, {
+      open: true, onOpenChange: vi.fn(), tone: 'info', dismissOnModal: false, autoFocusPopover: true,
+      triggerContent: 'Rename', children: createElement('input')
+    })))
+    const field = host.querySelector('input')!
+    expect(field.closest('[aria-modal="true"]')).toBe(host.firstElementChild)
+    expect(document.activeElement).toBe(field)
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(document.activeElement).toBe(host.querySelector('button'))
+  })
+
   it('respects pinned vs transient outside-click, partial-mock menus.controller, modalOpen, and focus-safe Escape', () => {
     const menuListeners = new Set<() => void>()
     const menuState = { levels: [] as unknown[], menubar: { open: null as string | null } }
