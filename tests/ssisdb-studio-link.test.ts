@@ -760,6 +760,32 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
     disposable.dispose()
   })
 
+  it('never falls back to the selected or only server for Compare on an SSIS candidate', async () => {
+    const commands = new CommandService()
+    const show = vi.fn()
+    const serverA = { kind: 'ssisCatalog', connectionId: 'A' }
+    const servers = new Set(['A', 'B'])
+    const disposable = ssisContribution({
+      commands, quickInput: { show },
+      documents: { getSnapshot: () => ({ activeId: 'candidate' }), active: { kind: 'ssisCandidate', connectionId: 'B' } },
+      operations: { get: () => undefined },
+      connections: { isLiveSqlServer: (id: string) => servers.has(id), liveSqlServer: () => [...servers].map(id => ({ id })) },
+      explorer: { getSnapshot: () => ({}), menuNode: () => servers.has('B') ? serverA : undefined }
+    } as never)
+    try {
+      for (const connected of [true, false]) {
+        if (!connected) servers.delete('B')
+        expect(commands.canRun('ssis.compareExecutions')).toBe(false)
+        await commands.run('ssis.compareExecutions')
+        expect(show).not.toHaveBeenCalled()
+        expect(commands.canRun('ssis.compareExecutions', { target: { kind: 'explorer', node: serverA } } as never)).toBe(true)
+      }
+    } finally {
+      disposable.dispose()
+      commands.dispose()
+    }
+  })
+
   it.each(['unchanged', 'preview', 'changed preview', 'closed', 'disconnected', 'place', 'handle', 'target', 'generation'])(
     'binds Compare With to the original tab or focused preview and server (%s)', async change => {
       const commands = new CommandService()

@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { VariaApi } from '../src/shared/contracts'
-import { ssisLimits } from '../src/shared/ssis/catalog'
+import { fleetLimits } from '../src/shared/agent/fleet'
 import {
   buildExecutePackageScript, isValidDumpEventCode, missingRequiredParameters, parameterOverrideKey, partitionExecuteParameters, resolveExecuteParameter,
   sensitiveScriptHeader, sensitiveValuePlaceholder
@@ -342,18 +342,18 @@ describe('Execute Package single-use launch', () => {
     const { fixture, service, target, id } = await ready()
     let comparisons = 0
     // Seed value-free receipts instead of sending 10,000 launches. Count comparisons, not wall-clock time.
-    for (let i = 0; i < ssisLimits.pendingStarts; i++) {
+    for (let i = 0; i < fleetLimits.maxGridRows; i++) {
       const requestId = String(i)
       service['launches'].set(requestId, {
-        ...target, requestId, generation: 1, openLiveMonitor: false,
+        ...target, requestId, generation: 1, serverLabel: 'Server', openLiveMonitor: false,
         get package() { comparisons++; return `Other-${i}.dtsx` }
       })
     }
     expect(service.canExecute(id)).toBe(true)
-    expect(comparisons).toBeLessThanOrEqual(ssisLimits.pendingStarts)
+    expect(comparisons).toBeLessThanOrEqual(fleetLimits.maxGridRows)
     await service.execute(id)
     expect(fixture.api.executeSsis).not.toHaveBeenCalled()
-    expect(fixture.notifications.getSnapshot().visible.at(-1)?.actions?.[0].label).toBe('Review start')
+    expect(fixture.notifications.getSnapshot().visible.at(-1)?.actions?.[0].label).toBe('Review starts')
     fixture.dispose()
   })
 
@@ -429,6 +429,10 @@ describe('Execute Package single-use launch', () => {
     expect(fixture.workspace.active).toBe('sql')
     expect(fixture.documents.active?.id).toBe(id)
     expect(service.get(id)?.unconfirmed?.executionId).toBe(42)
+    const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    expect(renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench, children: createElement(SsisExecutePackageView, { documentId: id })
+    }))).toContain(uncertain.value.error.message)
     service.prepareAnother(id, service.get(id)!.unconfirmed!.requestId)
     expect(fixture.notifications.getSnapshot().visible).not.toContainEqual(notice)
     fixture.dispose()
@@ -648,6 +652,12 @@ describe('Execute Package single-use launch', () => {
     api.executeSsis.mockResolvedValue({ ok: true, value: { steps: [], executionId: 42, elapsedMs: 1 } })
     service.updateDraft(original, { openLiveMonitor: false })
     await service.execute(original)
+    const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    const receipt = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench, children: createElement(SsisExecutePackageView, { documentId: original })
+    }))
+    expect(receipt).toContain('The package may have started.')
+    expect(receipt).not.toContain(service.get(original)!.executeError!.message)
     await fixture.files.close(original)
     const id = service.open(target)
     const record = {

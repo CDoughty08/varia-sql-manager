@@ -202,7 +202,7 @@ function AddObjects({ model, draft, onAdd, onCancel }: { model: SecurablesModelO
       <div className="securables-choices" role="radiogroup" aria-label={addObjectsText.prompt}>
         <p className="user-mapping-label">{addObjectsText.prompt}</p>
         {addObjectsChoices.map(value => <label key={value} className="checkbox-label"><input id={`add-objects-${value}`} type="radio" name="add-objects" checked={choice === value} onChange={() => setChoice(value)} />
-          {value === 'server' ? <bdi>{addObjectsText.server(server)}</bdi> : addObjectsText[value]}</label>)}
+          <span>{value === 'server' ? <bdi>{addObjectsText.server(server)}</bdi> : addObjectsText[value]}</span></label>)}
       </div>
       {choice === 'server' && full([serverRef]) && <p className="field-note" role="alert">{securablesMessages.securablesLimit(loginLimits.securableObjects)}</p>}
     </SubDialog>
@@ -215,7 +215,7 @@ function AddObjects({ model, draft, onAdd, onCancel }: { model: SecurablesModelO
       <fieldset className="securables-types" aria-describedby={types.length ? undefined : 'securables-types-note'}>
         <legend className="user-mapping-label">{addObjectsText.typesPrompt}</legend>
         {objectTypeOrder.map(type => <label key={type} className="checkbox-label"><input type="checkbox" checked={types.includes(type)}
-          onChange={event => setTypes(event.target.checked ? objectTypeOrder.filter(item => item === type || types.includes(item)) : types.filter(item => item !== type))} />{securableSpecs[type].plural}</label>)}
+          onChange={event => setTypes(event.target.checked ? objectTypeOrder.filter(item => item === type || types.includes(item)) : types.filter(item => item !== type))} /><span>{securableSpecs[type].plural}</span></label>)}
       </fieldset>
       {!types.length && <p className="field-note" id="securables-types-note">{securablesMessages.addNone}</p>}
       {tooMany && <p className="field-note" role="alert">{securablesMessages.securablesLimit(loginLimits.securableObjects)}</p>}

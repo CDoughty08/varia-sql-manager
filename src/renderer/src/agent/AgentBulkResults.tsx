@@ -23,7 +23,8 @@ const ResultLine = memo(function ResultLine({ line, verb }: { readonly line: Bul
     <span className="agent-bulk-name">{line.name}</span>
     <span className="agent-bulk-state">{state}</span>
     {message && <span className="agent-bulk-message" title={message}>{message}</span>}
-    {line.activity && <button type="button" onClick={line.activity.run} aria-label={`${line.activity.label} for ${target}`}>{line.activity.label}</button>}
+    {line.activity && <button type="button" className="ui-button" data-control-variant="secondary"
+      onClick={line.activity.run} aria-label={`${line.activity.label} for ${target}`}>{line.activity.label}</button>}
   </li>
 })
 

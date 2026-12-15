@@ -216,7 +216,7 @@ describe('New Login\'s General page', () => {
   it('shows the kinds the server offers, Search… only for Windows, and the policy options only on SQL Server', () => {
     const box = render(NewLoginGeneralPage, newLoginOpen(model(), draft(model(), { auth: 'windows' })))
     for (const label of ['Windows authentication', 'SQL Server authentication', 'Microsoft Entra authentication', 'Mapped to certificate', 'Mapped to asymmetric key'])
-      expect(box).toContain(`${label}</label>`)
+      expect(box).toContain(`<span>${label}</span></label>`)
     expect(box).toContain('<button type="button">Search…</button>')
     expect(box).toContain('Enforce password policy')
     const mi = managed(), html = render(NewLoginGeneralPage, newLoginOpen(mi, draft(mi)))

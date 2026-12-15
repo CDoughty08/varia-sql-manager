@@ -12,7 +12,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { expandExplorerPath, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
-import { connectDialogWindow, documentFrame, documentTab, documentTabs, gridPart, gridTones, liveGrid, liveGridSelector, localGrid, menuItemNames, ssisPage, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { connectDialogWindow, documentFrame, documentTab, documentTabs, expectChoiceAlignment, gridPart, gridTones, liveGrid, liveGridSelector, localGrid, menuItemNames, ssisPage, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -557,18 +557,31 @@ try {
   const form = documentFrame(page, 'Daily.dtsx')
   const execute = form.getByRole('button', { name: 'Execute', exact: true })
   await expect(execute).toBeEnabled()
-  await form.getByRole('checkbox', { name: 'Open live run monitor after starting' }).uncheck()
+  const openMonitor = form.getByRole('checkbox', { name: 'Open live run monitor after starting' })
+  await expectChoiceAlignment(form.getByRole('checkbox', { name: '32-bit runtime', exact: true }))
+  await expectChoiceAlignment(openMonitor)
+  await openMonitor.uncheck()
   const holdStart = resolve(control, 'hold', 'ssis.execute')
   await mkdir(resolve(control, 'hold'), { recursive: true })
   await writeFile(holdStart, '')
   const writes = (await calls('ssis.execute')).length
   await execute.focus()
   await page.keyboard.down('Enter')
-  await expect(form.getByText('Starting package', { exact: true })).toBeFocused()
+  const starting = form.getByText('Starting package', { exact: true })
+  await expect(starting).toBeFocused()
   await page.keyboard.down('Enter')
   await page.keyboard.up('Enter')
   await page.keyboard.press('F5')
-  await expect(form.getByRole('button', { name: 'Cancel start request', exact: true })).toBeEnabled()
+  const cancelStart = form.getByRole('button', { name: 'Cancel start request', exact: true })
+  await expect(cancelStart).toBeEnabled()
+  // The receipt's title, guidance and action share a text column inset from the document edge.
+  const [formBox, titleBox, guidanceBox, cancelBox] = await Promise.all([
+    form.boundingBox(), starting.boundingBox(), form.getByText(/^Waiting for SQL Server\./).boundingBox(), cancelStart.boundingBox()
+  ])
+  expect(titleBox.x - formBox.x).toBeGreaterThanOrEqual(16)
+  expect(Math.abs(titleBox.x - guidanceBox.x)).toBeLessThan(1)
+  expect(Math.abs(titleBox.x - cancelBox.x)).toBeLessThan(1)
+  expect(cancelBox.y - guidanceBox.y - guidanceBox.height).toBeGreaterThanOrEqual(8)
   await rm(holdStart)
   await expect(documentTab(page, 'Execute: Daily.dtsx')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'View run', exact: true })).toBeVisible()
@@ -597,6 +610,27 @@ try {
   await writeFile(resolve(control, 'ssis-after-dispatch-loss'), '')
   expect(await dispatch(false)).toMatchObject({ ok: false, code: 'CONNECTION_LOST' })
   expect((await calls('ssis.execute')).length).toBe(writes + 2)
+
+  step = 'unconfirmed package start'
+  await packageMenu('Execute…')
+  await writeFile(resolve(control, 'ssis-after-dispatch-loss'), '')
+  await execute.click()
+  const unconfirmed = form.getByText('Start unconfirmed', { exact: true })
+  await expect(unconfirmed).toBeFocused()
+  await form.getByRole('button', { name: 'Prepare another execution…' }).press('Enter')
+  await expect(form.getByRole('button', { name: 'Discard values and prepare' })).toBeVisible()
+  await expect(unconfirmed).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(form.getByRole('button', { name: 'Go back' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(form.getByRole('button', { name: 'Check Operations' })).toBeVisible()
+  await expect(unconfirmed).toBeFocused()
+  await form.getByRole('button', { name: 'Prepare another execution…' }).press('Enter')
+  await form.getByRole('button', { name: 'Discard values and prepare' }).press('Enter')
+  await expect(form.getByLabel('Package settings', { exact: true })).toBeFocused()
+  await expect(execute).toBeEnabled()
+  await page.getByRole('button', { name: 'Close Execute: Daily.dtsx', exact: true }).click()
+  expect((await calls('ssis.execute')).length).toBe(writes + 3)
 
   step = 'no catalog'
   // A short window: what the document says must be in view, not scrolled away by the grid taking focus.

@@ -18,6 +18,7 @@ import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveHandle, LiveService } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import { watchIdentity, watchOverflowLimit, type WatchIdentity } from '../services/watch-overflow'
+import type { LaunchCapacity } from '../services/launch-capacity'
 
 /** A job the status bar follows or shows the end of. */
 export interface WatchedEntry {
@@ -45,11 +46,13 @@ export interface AgentJobStatusSnapshot {
   /** Newest first. */
   readonly jobs: readonly WatchedEntry[]
   readonly overflow: readonly (WatchIdentity & Pick<WatchedEntry, 'id' | 'name'>)[]
+  readonly overflowTruncated?: boolean
   /** Agent's state on each connection a view follows jobs on (the service probe's last sample). */
   readonly agent: Readonly<Record<string, AgentAvailability>>
 }
 
 export interface AgentJobStatusServiceOptions {
+  readonly launchCapacity?: LaunchCapacity
   readonly notify?: (toast: ToastInput) => void
   readonly api: Pick<VariaApi, 'executeObjectAction'>
   readonly live: Pick<LiveService, 'open'>
@@ -67,6 +70,7 @@ const active = (entry: WatchedEntry) => entry.phase.phase === 'starting' || entr
 
 export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot> implements Disposable {
   private readonly newId: () => string
+  private readonly overflow?: ReturnType<LaunchCapacity['overflow']>
   private readonly now: () => number
   /** Each connection's view and the job keys its slots name, in order. */
   private readonly views = new Map<string, { readonly handle: LiveHandle; readonly generation?: number; readonly slots: readonly string[]; readonly waiting: boolean; readonly stop: () => void }>()
@@ -80,6 +84,14 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
 
   constructor(private readonly options: AgentJobStatusServiceOptions) {
     super({ jobs: [], agent: {}, overflow: [] })
+    this.overflow = options.launchCapacity?.overflow({
+      size: () => this.getSnapshot().overflow.length,
+      keepNewest: limit => {
+        const snapshot = this.getSnapshot()
+        this.publish({ ...snapshot, overflow: snapshot.overflow.slice(0, limit),
+          overflowTruncated: snapshot.jobs.length || limit ? true : undefined })
+      }
+    })
     this.newId = options.newId ?? (() => crypto.randomUUID())
     // Monotonic: a client clock step between the Start and the first sample must not move the Start's server time.
     this.now = options.now ?? (() => performance.now())
@@ -137,21 +149,23 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
       displaced.push({ ...watchIdentity(item), id: item.id, name: item.name })
       return false
     })
+    const snapshot = this.getSnapshot()
+    const limit = Math.min(watchOverflowLimit, this.overflow?.available() ?? watchOverflowLimit)
+    const links = [...displaced, ...overflow]
     for (const item of displaced) for (const listener of this.displacements) listener(item.key)
-    this.publish({ ...this.getSnapshot(), jobs: kept, overflow: [...displaced, ...overflow].slice(0, watchOverflowLimit) })
+    this.publish({ ...snapshot, jobs: kept, overflow: links.slice(0, limit), overflowTruncated: snapshot.overflowTruncated || links.length > limit })
   }
 
   /** Dismiss: the item goes; a job still running keeps running, unfollowed. */
   dismiss(key: string): void {
     if (this.disposed) return
-    const entry = this.getSnapshot().jobs.find(item => item.key === key)
-    if (!entry) {
-      const snapshot = this.getSnapshot()
-      if (snapshot.overflow.some(item => item.key === key)) this.publish({ ...snapshot, overflow: snapshot.overflow.filter(item => item.key !== key) })
-      return
-    }
-    this.publish({ ...this.getSnapshot(), jobs: this.getSnapshot().jobs.filter(item => item.key !== key) })
-    this.follow(entry.connectionId)
+    const snapshot = this.getSnapshot()
+    const entry = snapshot.jobs.find(item => item.key === key)
+    const overflow = entry ? snapshot.overflow : snapshot.overflow.filter(item => item.key !== key)
+    if (!entry && overflow.length === snapshot.overflow.length) return
+    const jobs = entry ? snapshot.jobs.filter(item => item.key !== key) : snapshot.jobs
+    this.publish({ ...snapshot, jobs, overflow, overflowTruncated: jobs.length || overflow.length ? snapshot.overflowTruncated : undefined })
+    if (entry) this.follow(entry.connectionId)
   }
 
   /** Stop Job (AG-2's verb) on a followed job; its end shows when the next sample reads it. */
@@ -367,6 +381,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.overflow?.dispose()
     for (const view of this.views.values()) view.stop()
     this.views.clear()
     this.stopConnections()

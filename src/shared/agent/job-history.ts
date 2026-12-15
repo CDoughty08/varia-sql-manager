@@ -3,7 +3,7 @@
 // run's outcome message says (who invoked it, its last step), an SSIS step's catalog execution, and each step's state while the
 // job runs. The backend reads and groups the runs and works out the usual durations (Agent/AgentHistoryReader.cs); nothing here
 // reads a server. No React here.
-import { historyRunKeyText, type AgentHistoryArgs, type HistoryRunKey } from './history.ts'
+import { historyRunKeyText, isHistoryMessageCut, type AgentHistoryArgs, type HistoryRunKey } from './history.ts'
 
 /** How many runs the list shows by default, the bounded analytics cap, and the step message row cap. */
 export const jobHistoryLimits = { listRuns: 50, maxRuns: 1000, messageRows: 200 } as const
@@ -94,7 +94,8 @@ export function runSummary(run: JobHistoryRun): string {
 
 /** The SSIS Catalog execution an SSIS step's message names ("Execution ID: 48213"); a failed catalog step names it, a successful one may not. */
 export function ssisExecutionId(message: string): number | undefined {
-  const match = /Execution ID:\s*(\d{1,19})\b/i.exec(message)
+  if (message.match(/\bexecution\s+id\b/gi)?.length !== 1) return
+  const match = /\bPackage execution on IS Server (?:failed|succeeded|canceled|cancelled)\.\s+Execution ID:[ \t]*([1-9]\d{0,15}),\s*Execution Status:\s*\d+\b/i.exec(message)
   const id = match ? Number(match[1]) : NaN
   return Number.isSafeInteger(id) && id > 0 ? id : undefined
 }
@@ -464,7 +465,7 @@ export function computeStepBreakdown(steps: readonly JobHistoryStep[], usual?: J
       : secs
     const deltaSeconds = compareSeconds !== undefined && usualSeconds !== undefined ? compareSeconds - usualSeconds : undefined
     const slower = deltaSeconds !== undefined && usualSeconds !== undefined && usualSeconds > 0 && deltaSeconds / usualSeconds > jobHistoryTrendWarning
-    const executionId = ssisExecutionId(step.message)
+    const executionId = isHistoryMessageCut(step.message) ? undefined : ssisExecutionId(step.message)
     return {
       step,
       outcome: jobRunOutcomeKind(step),

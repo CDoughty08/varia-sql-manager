@@ -39,7 +39,7 @@ export function LoginBlockedNote({ open }: Pick<PageProps, 'open'>) {
 function AuthRadios({ auths, checked, onChoose, describedBy }: { auths: readonly NewLoginAuth[]; checked: NewLoginAuth; onChoose?(auth: NewLoginAuth): void; describedBy?: string }) {
   return <div className="new-login-auth" role="radiogroup" aria-label="Authentication" aria-describedby={describedBy}>
     {auths.map(auth => <label key={auth} className="checkbox-label"><input type="radio" name="new-login-auth" checked={checked === auth} disabled={!onChoose} readOnly={!onChoose}
-      onChange={onChoose ? () => onChoose(auth) : undefined} />{newLoginAuthLabels[auth]}</label>)}
+      onChange={onChoose ? () => onChoose(auth) : undefined} /><span>{newLoginAuthLabels[auth]}</span></label>)}
   </div>
 }
 
@@ -92,7 +92,7 @@ function CredentialRows({ model, draft, enabled, editable }: { model: NewLoginMo
   }
   return <>
     <div className="property-row"><label className="checkbox-label"><input type="checkbox" checked={enabled.mapCredential && draft.mapCredential} disabled={!usable}
-      onChange={event => dialogs.updateDraft({ mapCredential: event.target.checked })} />Map to Credential</label>
+      onChange={event => dialogs.updateDraft({ mapCredential: event.target.checked })} /><span>Map to Credential</span></label>
       <div className="new-login-inline">
         <select aria-label="Credential to map" value={draft.credential} disabled={!enabled.credential || !editable} onChange={event => dialogs.updateDraft({ credential: event.target.value })}>
           {!listed && <option value={draft.credential}>{draft.credential ? displayText(draft.credential) : ''}</option>}
@@ -188,14 +188,14 @@ export function NewLoginGeneralPage({ open, editable }: PageProps) {
             onValue={value => dialogs.setSecret('confirm', value)} /></div>
         {matched && <p className="field-note new-login-match" id="new-login-match"><Icon name="pass" />{newLoginMessages.passwordsMatch}</p>}
         {enabled.policy && <>
-          <div className="property-row"><label className="checkbox-label"><input type="checkbox" checked={false} disabled />Specify old password</label>
+          <div className="property-row"><label className="checkbox-label"><input type="checkbox" checked={false} disabled /><span>Specify old password</span></label>
             <input type="password" aria-label="Old password" disabled defaultValue="" /></div>
           <label className="checkbox-label"><input type="checkbox" checked={enabled.checkPolicy && draft.checkPolicy} disabled={!enabled.checkPolicy}
-            onChange={event => dialogs.updateDraft({ checkPolicy: event.target.checked })} />Enforce password policy</label>
+            onChange={event => dialogs.updateDraft({ checkPolicy: event.target.checked })} /><span>Enforce password policy</span></label>
           <label className="checkbox-label"><input type="checkbox" checked={enabled.checkExpiration && draft.checkExpiration} disabled={!enabled.checkExpiration}
-            onChange={event => dialogs.updateDraft({ checkExpiration: event.target.checked })} />Enforce password expiration</label>
+            onChange={event => dialogs.updateDraft({ checkExpiration: event.target.checked })} /><span>Enforce password expiration</span></label>
           <label className="checkbox-label"><input type="checkbox" checked={enabled.mustChange && draft.mustChange} disabled={!enabled.mustChange}
-            onChange={event => dialogs.updateDraft({ mustChange: event.target.checked })} />User must change password at next login</label>
+            onChange={event => dialogs.updateDraft({ mustChange: event.target.checked })} /><span>User must change password at next login</span></label>
         </>}
         {hints.length > 0 && <ul className="new-login-hints" aria-label="Password notes">
           {hints.map(hint => <li key={hint}><Icon name={hint === newLoginMessages.policyServer ? 'workspace-trusted' : hint === newLoginMessages.policyManagedInstance ? 'info' : 'lock'} /><span>{hint}</span></li>)}
@@ -261,15 +261,15 @@ function LoginPropertiesGeneral({ open, editable }: PageProps) {
             onValue={value => dialogs.setSecret('confirm', value)} /></div>
         {matched && <p className="field-note new-login-match" id="new-login-match"><Icon name="pass" />{newLoginMessages.passwordsMatch}</p>}
         <label className="checkbox-label"><input type="checkbox" checked={sql && draft.specifyOld} disabled={!sql}
-          onChange={event => dialogs.updateDraft({ specifyOld: event.target.checked })} />Specify old password</label>
+          onChange={event => dialogs.updateDraft({ specifyOld: event.target.checked })} /><span>Specify old password</span></label>
         <div className="property-row"><label htmlFor="login-old-password">Old password</label>
           <PasswordField key={`old-${epoch}`} id="login-old-password" maxLength={passwordFieldLength} disabled={!enabled.oldPassword} onValue={value => dialogs.setSecret('oldPassword', value)} /></div>
         <label className="checkbox-label"><input type="checkbox" checked={enabled.checkPolicy && draft.checkPolicy} disabled={!enabled.checkPolicy}
-          onChange={event => dialogs.updateDraft({ checkPolicy: event.target.checked })} />Enforce password policy</label>
+          onChange={event => dialogs.updateDraft({ checkPolicy: event.target.checked })} /><span>Enforce password policy</span></label>
         <label className="checkbox-label"><input type="checkbox" checked={enabled.checkExpiration && draft.checkExpiration} disabled={!enabled.checkExpiration}
-          onChange={event => dialogs.updateDraft({ checkExpiration: event.target.checked })} />Enforce password expiration</label>
+          onChange={event => dialogs.updateDraft({ checkExpiration: event.target.checked })} /><span>Enforce password expiration</span></label>
         <label className="checkbox-label"><input type="checkbox" checked={enabled.mustChange && draft.mustChange} disabled={!enabled.mustChange}
-          onChange={event => dialogs.updateDraft({ mustChange: event.target.checked })} />User must change password at next login</label>
+          onChange={event => dialogs.updateDraft({ mustChange: event.target.checked })} /><span>User must change password at next login</span></label>
         {hints.length > 0 && <ul className="new-login-hints" aria-label="Password notes">
           {hints.map((hint, index) => <li key={hint} id={index === 0 ? 'login-properties-keep' : undefined}><Icon name={hint === loginPropertiesMessages.unlockNeedsPassword ? 'unlock' : 'lock'} /><span>{hint}</span></li>)}
         </ul>}
@@ -331,21 +331,21 @@ export function NewLoginStatusPage({ open, editable }: PageProps) {
       <legend>Settings</legend>
       <div className="new-login-choice" role="radiogroup" aria-labelledby="new-login-connect">
         <div className="new-login-caption" id="new-login-connect">Permission to connect to database engine</div>
-        <label className="checkbox-label"><input type="radio" name="new-login-connect" checked={draft.connect === 'grant'} onChange={() => dialogs.updateDraft({ connect: 'grant' })} />Grant</label>
+        <label className="checkbox-label"><input type="radio" name="new-login-connect" checked={draft.connect === 'grant'} onChange={() => dialogs.updateDraft({ connect: 'grant' })} /><span>Grant</span></label>
         <label className="checkbox-label"><input type="radio" name="new-login-connect" checked={draft.connect === 'deny'} disabled={!!greyed.deny} aria-describedby={note(greyed.deny)}
-          onChange={() => dialogs.updateDraft({ connect: 'deny' })} />Deny</label>
+          onChange={() => dialogs.updateDraft({ connect: 'deny' })} /><span>Deny</span></label>
       </div>
       <div className="new-login-choice" role="radiogroup" aria-labelledby="new-login-enabled">
         <div className="new-login-caption" id="new-login-enabled">Login</div>
-        <label className="checkbox-label"><input type="radio" name="new-login-enabled" checked={draft.enabled} onChange={() => dialogs.updateDraft({ enabled: true })} />Enabled</label>
+        <label className="checkbox-label"><input type="radio" name="new-login-enabled" checked={draft.enabled} onChange={() => dialogs.updateDraft({ enabled: true })} /><span>Enabled</span></label>
         <label className="checkbox-label"><input type="radio" name="new-login-enabled" checked={!draft.enabled} disabled={!!greyed.disable} aria-describedby={note(greyed.disable)}
-          onChange={() => dialogs.updateDraft({ enabled: false })} />Disabled</label>
+          onChange={() => dialogs.updateDraft({ enabled: false })} /><span>Disabled</span></label>
       </div>
       {reason && <p className="field-note" id="login-status-note">{reason}</p>}
       <div className="new-login-choice">
         <div className="new-login-caption">SQL Server authentication</div>
         <label className="checkbox-label"><input type="checkbox" checked={lock.checked} disabled={!lock.enabled}
-          onChange={event => dialogs.updateDraft({ locked: event.target.checked })} aria-describedby={lock.enabled ? 'login-properties-unlock' : undefined} />{loginPropertiesMessages.locked}</label>
+          onChange={event => dialogs.updateDraft({ locked: event.target.checked })} aria-describedby={lock.enabled ? 'login-properties-unlock' : undefined} /><span>{loginPropertiesMessages.locked}</span></label>
         {lock.enabled && <p className="field-note" id="login-properties-unlock">{loginPropertiesMessages.unlockNeedsPassword}</p>}
       </div>
     </fieldset>

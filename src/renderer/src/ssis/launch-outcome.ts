@@ -12,6 +12,8 @@ export type LaunchOutcome =
 export const samePackage = (a: Pick<ExecutePackageTarget, 'folder' | 'project' | 'package'>, b: typeof a) =>
   a.folder === b.folder && a.project === b.project && a.package === b.package
 
+export const unconfirmedStartMessage = 'The server did not confirm the outcome of the start request.'
+
 /** A created record can outlive a failed start. Only trust an explicit, consistent disposition. */
 export function launchOutcome(reply: ApiResult<SsisExecuteResult>): LaunchOutcome {
   const result = reply?.ok === true ? reply.value : undefined
@@ -34,7 +36,7 @@ export function launchOutcome(reply: ApiResult<SsisExecuteResult>): LaunchOutcom
     return { kind: 'notStarted', error: failure }
   }
   const error = validError && result?.startDisposition === 'unknown' ? failure
-    : { code: 'BACKEND_ERROR', message: 'The server did not confirm the outcome of the start request.', retryable: false }
+    : { code: 'BACKEND_ERROR', message: unconfirmedStartMessage, retryable: false }
   // A lost or malformed reply is not proof that SQL Server has stopped processing the start.
   const settled = valid && validError && result.startDisposition === 'unknown' && result.startSettled === true
     && failure.retryable === false && failure.code !== 'CONNECTION_LOST' && failure.code !== 'TIMEOUT'

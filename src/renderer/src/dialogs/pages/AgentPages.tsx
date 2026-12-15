@@ -23,7 +23,8 @@ export function StartJobPage({ open, editable }: PageProps) {
       <div className="agent-start-steps" role="radiogroup" aria-labelledby="agent-start-step">
         {model.steps.map(step => <label key={step.id} className="checkbox-label">
           <input type="radio" name="agent-start-step" value={step.id} checked={draft.step === step.id} disabled={disabled} onChange={() => dialogs.updateDraft({ step: step.id })} />
-          {step.id}. {displayText(step.name)}</label>)}
+          <span>{step.id}. {displayText(step.name)}</span>
+        </label>)}
       </div>
       {model.stepsTruncated && <p className="field-note">Only the first {model.steps.length.toLocaleString('en-US')} steps are listed.</p>}
     </section>

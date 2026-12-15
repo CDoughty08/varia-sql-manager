@@ -111,7 +111,7 @@ function Filters({ state, drafts, onDraft, onChange, onChangeWithDrafts, onClear
       {textFields.map(({ field, label }) => <TextField key={field} id={id} field={field} label={label} value={filters[field] ?? ''} draft={drafts[field]}
         onDraft={text => onDraft(field, text)}
         onCommit={text => onChange(current => withText(current, field, text))} />)}
-      <label className="checkbox-label ssis-filter-prefix"><input type="checkbox" checked={!!filters.prefix} onChange={event => { const prefix = event.target.checked; onChangeWithDrafts(current => ({ ...current, prefix })) }} />Names start with</label>
+      <label className="checkbox-label ssis-filter-prefix"><input type="checkbox" checked={!!filters.prefix} onChange={event => { const prefix = event.target.checked; onChangeWithDrafts(current => ({ ...current, prefix })) }} /><span>Names start with</span></label>
       <span className="ssis-filter-field">
         <label htmlFor={windowId}>Window</label>
         <select id={windowId} value={filters.windowHours} onChange={event => { const hours = Number(event.target.value); onChangeWithDrafts(current => ({ ...current, windowHours: hours })) }}>

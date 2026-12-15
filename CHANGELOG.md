@@ -50,6 +50,8 @@
 
 #### SQL Server Agent
 
+- **Inspect SSIS messages from an Agent step.** Choose the catalog server and compare a read-only snapshot beside the job. Ambiguous execution references open a manual lookup in Operations.
+- **Review starts.** Agent and SSIS share a window limit for unresolved requests. They take priority over displaced watch links. Review starts opens the relevant workload when the limit is reached.
 - **Inspect Agent runs.** Switch between Current run and Last run in Job Activity Monitor. Open a recorded run from the drawer or History in a separate tab, or compare two runs side by side. Fleet links to the selected job’s activity.
 - **Safer job starts.** Object Explorer, Job Properties and both Job Activity Monitors now block duplicate starts for the same connection target in a window. Jobs that lose a status bar slot stay protected without immediately triggering a **Review starts** warning. Bulk starts show each job’s result and let you cancel the remaining requests. Fleet warns you if the selected servers change during confirmation.
 - **Multi-Server Fleet Job Activity Monitor:** Open via **View › Fleet Job Activity Monitor**, the Command Palette, or Object Explorer server multi-select (**Open Fleet Job Activity…**) to monitor SQL Server Agent jobs across connected Agent-capable servers (strictly filtered via `agentPlatform()`, excluding Express, Azure SQL Database, Synapse, Fabric, and BigQuery) in one unified `GridView` with Fleet KPI tiles, server filter chips, a prepended `Server` column (`[ENV]` badge and color dot), budget-protecting concurrency caps (default 16 active servers, configurable up to 24, poll interval ≥ 15 s), and per-server bulk Start, Stop, Enable, and Disable actions with Production confirmation.
@@ -71,6 +73,10 @@
 - **Compare Two SSISDB Executions & Open in SSIS Studio deep link:** Compare any two `SSISDB` executions in place from a package's Run History (select 2 runs or `Shift+Click` bars → **Compare Executions**, or **Compare With…**), from a Run Page (**Compare with Previous Succeeded** / **Compare With…**), from the Operations grid context menu (pre-populated with that package's runs), or from the Command Palette (**Integration Services: Compare Executions…**). Comparison reads use a lean `summaryOnly` mode of `ssis.execution` and reuse already-loaded finished runs. The comparison view displays a Header Delta Strip (**Swap Sides**, **Refresh**, **Copy Comparison Summary**, duration/row deltas), a `LocalGrid` Parameters & Overrides Diff (`Default`, `Configured`, `Set for this run`) that strictly protects `sensitive = 1` parameters (`Sensitive · source changed` / `Sensitive · source unchanged` without ever reading plaintext values), bounded side-by-side Task Duration Delta bars matched by `catalog.executables.executable_guid` / normalized path / unambiguous name with truncation-aware status badges, and a `LocalGrid` Data Flow row-count diff (`catalog.execution_data_statistics`). Click **Open in SSIS Studio** from any Run Page header, Failure Callout, Task Timeline row, or Execution Comparison row to jump directly to the matching Control Flow or Data Flow task in the matching project by `executable_guid`/path/name and overlay that execution's telemetry onto SSIS Studio's Performance Heat Map & Gantt Timeline with a calm floating, dismissible indicator chip (or prompt to open/import the project/package—or explicitly confirm a same-name package in another project—when not yet open, applying the overlay automatically once opened).
 
 ### Fixes
+
+#### Workbench
+
+- Checkboxes and radio buttons now line up with their labels in Execute Package, SSIS parameter bindings and Start Job at Step. The Watching menu separates each run’s status from its actions.
 
 #### SSIS Studio
 

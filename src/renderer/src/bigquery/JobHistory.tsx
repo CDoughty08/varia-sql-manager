@@ -130,7 +130,7 @@ function Filters({ state, service, clearSeq, onClear }: { readonly state: JobHis
       </>}
       <CommitField id={`${id}-jobs-statements`} label="Statements" value={committedStatements} draft={statementsDraft} onDraft={setStatementsDraft} placeholder="SELECT, MERGE" maxLength={2048} size="medium"
         onCommit={text => { const statements = parseStatements(text); service.update(id, current => ({ ...current, statements })) }} />
-      <label className="checkbox-label"><input type="checkbox" checked={filters.varia} onChange={event => { const varia = event.target.checked; updateWithDrafts(current => ({ ...current, varia })) }} />Started from Varia</label>
+      <label className="checkbox-label"><input type="checkbox" checked={filters.varia} onChange={event => { const varia = event.target.checked; updateWithDrafts(current => ({ ...current, varia })) }} /><span>Started from Varia</span></label>
       <CommitField id={`${id}-jobs-search`} label="Search" type="search" value={state.text} draft={searchDraft} onDraft={setSearchDraft} placeholder="Job ID, user, destination, SQL" size="wide" onCommit={text => service.setText(id, text)} />
       {filters.jobs?.length ? <span className="bq-jobs-pinned">{filters.jobs.length === 1 ? `Job ${filters.jobs[0].jobId}` : `${filters.jobs.length} jobs`}
         <button type="button" aria-label="Show every job" onMouseDown={preventBlur} onClick={() => updateWithDrafts(({ jobs: _jobs, ...current }) => current)}><Icon name="close" /></button></span> : null}
