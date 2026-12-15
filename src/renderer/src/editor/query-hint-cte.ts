@@ -70,7 +70,7 @@ export async function reviewCte(owner: Owner, tools: RunTools, review: Statement
       detail: detail + '. Run as Read-Only and replace this tab’s results.' + (big ? ' A row limit does not cap BigQuery charges.' : '') })
     if (!accepted) return
     if (!current() || !queries.canRunCte(id)) { refuse(); return }
-    const params = { sql: generated.sql, dialect: provider, connectionId, startLine: 1, ctePreviewRows: rows }
+    const params = { sql: generated.sql, dialect: provider, connectionId, startLine: 1, allowDeclareInReadOnly: false, ctePreviewRows: rows }
     const answer = await tools.api.classifySafety(params)
     if (!current() || !queries.canRunCte(id) || !answer.ok || !verifiedCteRead(params, answer.value)) { refuse(); return }
     await queries.execute(id, undefined, undefined, {

@@ -41,6 +41,7 @@ const item = z.discriminatedUnion('kind', [
   // The adapter must positively identify a returned projection. A root INSERT ... SELECT also has outputs.
   z.strictObject({
     ...anchor, kind: z.literal('scope'), parent: id.optional(), returnsRows: z.literal(true).optional(),
+    describeCandidate: z.literal(true).optional(),
     destination: z.array(hintLabelSchema).min(1).max(4).optional(),
     setOperator: z.enum(['union', 'intersect', 'except']).optional(),
     valuesRow: z.int().positive().max(queryHintLimits.items).optional(),
@@ -165,6 +166,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
     if (parent !== undefined && (!scope || start < scope.start || end > scope.end)) return false
     if (node.kind === 'scope') {
       if (scope && node.returnsRows) return false
+      if (node.describeCandidate && (!node.returnsRows || node.declarationKind || value.provider !== 'sqlserver' || passive && !passive.connected)) return false
       if (node.declarationKind || node.declaration || node.identifier) {
         const token = node.identifier
         if (!node.declarationKind || !node.declaration || !token || token.start < start || token.end > end ||

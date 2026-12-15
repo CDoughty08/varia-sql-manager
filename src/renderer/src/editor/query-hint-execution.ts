@@ -1,4 +1,5 @@
 import type { editor } from 'monaco-editor/editor/editor.api.js'
+import { matchesRunClassification } from '../../../shared/safety/guardrails'
 import type { VariaApi } from '../../../shared/contracts'
 import type { QueryRunAnchor } from '../../../shared/query-hints/ipc'
 import type { ProviderId } from '../../../shared/providers'
@@ -27,7 +28,11 @@ export function exactEnvelope(result: ResolveStatementResult | undefined, provid
   const { start, end } = anchor.span
   const from = model.getPositionAt(start), to = model.getPositionAt(end)
   const [map] = result.lineMap
+  // Directional overrides can visually reorder SQL in a text preview. Permit ordinary Unicode,
+  // tabs and SQL line breaks, but do not ask for approval of a misleading or lossy rendering.
   if (start < 0 || start >= end || end > text.length || text.slice(start, end) !== result.effectiveSql ||
+    /[\p{Bidi_Control}\p{Cs}\u2028\u2029]/u.test(result.effectiveSql) ||
+    /\p{Cc}/u.test(result.effectiveSql.replace(/[\t\n\r]/g, '')) ||
     from.lineNumber !== range.startLine || from.column !== range.startColumn ||
     to.lineNumber !== range.endLine || to.column !== range.endColumn ||
     map.effectiveStartLine !== 1 || map.sourceStartLine !== from.lineNumber ||
@@ -46,16 +51,23 @@ export async function reviewAndRun(owner: Owner, tools: RunTools, review: Statem
   if (!session || !doc || !connectionId || !live || !queries.canExecute(id)) return
   const { values, revision } = settings.getSnapshot()
   const readsOnly = values['textEditor.queryHints.run.readsOnly']
-  if (readsOnly && !anchor.verifiedRead) return
+  if (readsOnly && (!anchor.verifiedRead || anchor.kind !== 'select')) return
   const execution = queries.executionVersion(id), version = model.getVersionId()
   const start = model.getPositionAt(anchor.span.start)
   let invalid = false
   const changed = () => { invalid = true }
+  // A transient switch away and back must not restore an earlier click's permission.
+  const reconcile = () => {
+    if (!invalid && (documents.getSnapshot().activeId !== id || !session.current())) changed()
+  }
   const watch = editor.onDidChangeCursorSelection(changed)
+  const swap = editor.onWillChangeModel(changed)
+  const stops = [documents, connections, queries].map(store => store.subscribe(reconcile))
   const current = (dispatch = false) => {
+    if (invalid || model.isDisposed() || editor.getModel() !== model) return false
     const selections = editor.getSelections()
-    return !invalid && selections?.length === 1 && selections[0].isEmpty() && editor.getModel() === model &&
-      !model.isDisposed() && version === model.getVersionId() && settings.getSnapshot().revision === revision &&
+    return selections?.length === 1 && selections[0].isEmpty() && version === model.getVersionId() &&
+      settings.getSnapshot().revision === revision &&
       documents.getSnapshot().activeId === id && session.current() && owned(execution) &&
       queries.executionVersion(id) === execution + Number(dispatch)
   }
@@ -70,21 +82,22 @@ export async function reviewAndRun(owner: Owner, tools: RunTools, review: Statem
     if (!scope) { refuse(); return }
     const { formatRange, ...override } = scope
     const formatted = await tools.sqlFormatting.maybeFormatOnExecute(doc, model, editor, formatRange)
+    if (formatted === 'aborted') { refuse(); return }
     if (formatted === 'applied' || formatted === 'stale' || !current()) {
       notifications.notify({ severity: 'info', message: 'The statement changed. Review it and choose Run again.' })
       return
     }
     const evidence = await tools.api.classifySafety({ sql: scope.sql, dialect: provider, connectionId, startLine: scope.startLine })
     if (!current()) return
-    if (!evidence.ok || evidence.value.dialect !== provider || evidence.value.hasSyntaxErrors ||
-      evidence.value.statements.length !== 1 || readsOnly && (!evidence.value.readOnlySafe || !evidence.value.statements[0].readOnlyAllowed)) {
+    if (!evidence.ok || !matchesRunClassification(evidence.value, provider, anchor.kind, scope.startLine)) {
       refuse()
       return
     }
     const expanded = values['textEditor.queryHints.run.review'] === 'detailed'
     const kind = anchor.kind.toUpperCase()
-    const destination = [live.server, doc.database].filter(Boolean).join(' / ')
-    if (!destination) { refuse(); return }
+    const server = provider === 'bigquery' ? ('project' in live.options ? live.options.project : undefined) : live.server
+    const destination = [server, doc.database].filter(Boolean).join(' / ')
+    if (!server?.trim() || /[\p{Cc}\p{Bidi_Control}\p{Cs}\u2028\u2029]/u.test(destination)) { refuse(); return }
     const accepted = await review.ask({
       title: 'Review ' + kind, action: 'Run statement', target: (provider === 'bigquery' ? 'BigQuery' : 'SQL Server') + ' · ' + destination,
       detail: 'Line ' + start.lineNumber + ', column ' + start.column +
@@ -98,5 +111,7 @@ export async function reviewAndRun(owner: Owner, tools: RunTools, review: Statem
     if (current()) refuse()
   } finally {
     watch.dispose()
+    swap.dispose()
+    for (const stop of stops) stop()
   }
 }

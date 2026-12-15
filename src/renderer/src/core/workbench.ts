@@ -130,6 +130,7 @@ import { EditorDialogs } from '../editor/go-to-line'
 import { StatementPreviewService } from '../editor/statement-preview'
 import { QueryRunEvidenceService } from '../services/query-run-evidence'
 import { QueryHintController } from '../editor/QueryHintController'
+import { DescribeOutputService } from '../languages/DescribeOutputService'
 import { createFormatOnSaveGate, SqlFormattingService } from '../services/sql-formatting'
 import { SqlQuickFixService } from '../editor/sql-quick-fixes'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
@@ -701,7 +702,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   queries.statementEstimate = bigQueryCost.approveStatement.bind(bigQueryCost)
   const safetyPrompts = new SafetyPromptService()
   const safetyGuard = new SafetyGuardService({ api, monaco, documents, connections, queries, settings, safetyPrompts, events })
-  queries.setSafetyGate((tabId, sql, origin, signal, lineMap) => safetyGuard.beforeExecute(tabId, sql, origin, signal, lineMap))
+  queries.setSafetyGate((tabId, sql, origin, signal, lineMap, guard) => safetyGuard.beforeExecute(tabId, sql, origin, signal, lineMap, guard))
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
   const unbindOutput = output.bind({
     documents, queries, results, queryPlans, editorGroups, panes, events, workspace, page: mainPage,
@@ -1157,7 +1158,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const queryHints = new QueryHintController({
     execution: { api, sqlFormatting, parameters: bigQueryParameters, statementPreview: () => statementPreview },
     bigQueryCost,
-    commands: () => commands, runs, hintBudget, notifications,
+    commands: () => commands, runs, notifications,
+    describeOutput: new DescribeOutputService({
+      api, documents, queries, connections, backend, sqlLanguage, objectSearch, settings, quickInput, notifications
+    }, hintBudget),
     monaco, documents, connections, backend, sqlLanguage, objectSearch, settings, quickInput, editorPeek, editorGroups, panes, workspace, queries, events
   })
   queries.showGeneratedLine = data => { void queryHints.runReview.ask({ ...data, expanded: true, detail: 'Generated preview · line ' + data.line }) }

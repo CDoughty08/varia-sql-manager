@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Globalization;
 using Microsoft.Data.SqlClient;
 
@@ -15,6 +16,9 @@ namespace Varia.Backend.Explorer;
 internal sealed record ServerProfile(int Major, string? ProductVersion, int EngineEdition, string? Login, bool Hadr, bool ViewServerState, bool VectorDimensions,
     int CatalogBand = ExplorerCatalog.MinBand, bool Linux = false, string? ServerName = null, bool Contained = false, string? PrincipalId = null, string? DefaultSchema = null)
 {
+    /// <summary>Whether the probe returned the engine edition. Its display fallback cannot establish catalog capabilities.</summary>
+    internal bool EngineEditionKnown { get; init; } = true;
+
     public const string ProbeSql = "SELECT CONVERT(int, SERVERPROPERTY('ProductMajorVersion')), CONVERT(nvarchar(32), SERVERPROPERTY('ProductVersion')),"
         + " CONVERT(int, SERVERPROPERTY('EngineEdition')), SUSER_SNAME(), CONVERT(int, ISNULL(SERVERPROPERTY('IsHadrEnabled'), 0)),"
         + " ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, N'VIEW SERVER STATE'), 0), CONVERT(bit, CASE WHEN COL_LENGTH('sys.all_columns', 'vector_dimensions') IS NULL THEN 0 ELSE 1 END),"
@@ -38,17 +42,20 @@ internal sealed record ServerProfile(int Major, string? ProductVersion, int Engi
             command.CommandTimeout = 15;
             await using var reader = await command.ExecuteReaderAsync(token);
             if (await reader.ReadAsync(token) && !reader.IsDBNull(0))
-                return new(reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? 3 : reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetString(3),
-                    !reader.IsDBNull(4) && reader.GetInt32(4) == 1, !reader.IsDBNull(5) && Convert.ToInt32(reader.GetValue(5), CultureInfo.InvariantCulture) == 1, !reader.IsDBNull(6) && reader.GetBoolean(6),
-                    reader.IsDBNull(7) ? ExplorerCatalog.MinBand : reader.GetInt32(7), !reader.IsDBNull(8) && reader.GetBoolean(8), reader.IsDBNull(9) ? null : reader.GetString(9),
-                    reader.IsDBNull(10) || reader.GetBoolean(10), reader.IsDBNull(12) ? null : ConnectionPrincipal.FromSid(reader.GetFieldValue<byte[]>(12)),
-                    reader.IsDBNull(11) ? null : reader.GetString(11));
+                return ReadProbe(reader);
         }
         catch (SqlException error) when (CanFallback(error, connection.State)) { }
         catch (InvalidCastException) { }
         token.ThrowIfCancellationRequested();
         return Fallback(connection.ServerVersion);
     }
+
+    internal static ServerProfile ReadProbe(DbDataReader reader) =>
+        new(reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? 3 : reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetString(3),
+            !reader.IsDBNull(4) && reader.GetInt32(4) == 1, !reader.IsDBNull(5) && Convert.ToInt32(reader.GetValue(5), CultureInfo.InvariantCulture) == 1, !reader.IsDBNull(6) && reader.GetBoolean(6),
+            reader.IsDBNull(7) ? ExplorerCatalog.MinBand : reader.GetInt32(7), !reader.IsDBNull(8) && reader.GetBoolean(8), reader.IsDBNull(9) ? null : reader.GetString(9),
+            reader.IsDBNull(10) || reader.GetBoolean(10), reader.IsDBNull(12) ? null : ConnectionPrincipal.FromSid(reader.GetFieldValue<byte[]>(12)),
+            reader.IsDBNull(11) ? null : reader.GetString(11)) { EngineEditionKnown = !reader.IsDBNull(2) };
 
     /// <summary>Managed SNI can report a fatal error before State changes. Authentication errors likewise cannot be
     /// downgraded into optional metadata failures just because the provider still briefly reports an open session.</summary>
@@ -57,7 +64,7 @@ internal sealed record ServerProfile(int Major, string? ProductVersion, int Engi
 
     /// <summary>The major version from the provider's "16.00.4135" form; a sign-in it could not check counts as contained.</summary>
     public static ServerProfile Fallback(string? serverVersion) =>
-        new(int.TryParse(serverVersion?.Split('.')[0], NumberStyles.None, CultureInfo.InvariantCulture, out var major) ? major : 0, null, 3, null, false, false, false, Contained: true);
+        new(int.TryParse(serverVersion?.Split('.')[0], NumberStyles.None, CultureInfo.InvariantCulture, out var major) ? major : 0, null, 3, null, false, false, false, Contained: true) { EngineEditionKnown = false };
 
     /// <summary>Whether the backend's server-scope pools may open in master rather than the connection's database: box editions
     /// and Managed Instance (EngineEdition 1-4 and 8), never a contained database user, who cannot open master.</summary>

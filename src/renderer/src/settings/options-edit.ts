@@ -18,6 +18,7 @@ export interface OptionsEdit {
   readonly base: SettingsValues
   readonly saved: SettingsValues
   readonly expected: SettingsExpected
+  readonly mixed: boolean
 }
 
 /** Other Options still display session toggles. Hints, presets and all write guards use the last saved values. */
@@ -28,13 +29,19 @@ function baseValues(values: SettingsValues, saved: SettingsValues): SettingsValu
 
 export function startOptionsEdit(values: SettingsValues, saved: SettingsValues): OptionsEdit {
   const base = baseValues(values, saved)
-  return { draft: base, hints: new QueryHintDraft(activeHintSettings, saved), base, saved, expected: {} }
+  return { draft: base, hints: new QueryHintDraft(activeHintSettings, saved), base, saved, expected: {}, mixed: false }
+}
+
+// A conflict on a regular setting still needs explicit resolution after the last hint edit is reverted.
+function trackMixed(edit: OptionsEdit): OptionsEdit {
+  const mixed = Object.keys(edit.expected).length > 0 && (edit.mixed || edit.hints.hasEdits)
+  return mixed === edit.mixed ? edit : { ...edit, mixed }
 }
 
 export function editHints(edit: OptionsEdit, change: (hints: QueryHintDraft) => void): OptionsEdit {
   const hints = edit.hints.copy()
   change(hints)
-  return { ...edit, hints, draft: { ...edit.draft, ...hints.fields } }
+  return trackMixed({ ...edit, hints, draft: { ...edit.draft, ...hints.fields } })
 }
 
 function ordinaryGuards(edit: OptionsEdit, draft: OptionsDraft, base: SettingsValues): SettingsExpected {
@@ -49,21 +56,21 @@ export function editOptions(edit: OptionsEdit, update: (draft: OptionsDraft) => 
   const next = { ...edit, draft, expected: ordinaryGuards(edit, draft, edit.base) }
   return changed.length ? editHints(next, hints => {
     for (const { key } of changed) hints.editField(key, draft[key])
-  }) : next
+  }) : trackMixed(next)
 }
 
 export function followOptions(edit: OptionsEdit, values: SettingsValues, saved: SettingsValues): OptionsEdit {
   if (edit.base === values && edit.saved === saved) return edit
   const base = baseValues(values, saved)
   const draft = followValues(edit.draft, edit.base, base)
-  return editHints({ base, saved, draft, hints: edit.hints, expected: ordinaryGuards(edit, draft, base) }, hints => hints.reconcile(saved))
+  return editHints({ ...edit, base, saved, draft, expected: ordinaryGuards(edit, draft, base) }, hints => hints.reconcile(saved))
 }
 
 /** A mixed Apply remains a single write. Never add an untouched setting because a newer snapshot arrived. */
 export function optionsWrite(edit: OptionsEdit, valid: SettingsValues): { patch: SettingsPatch, expected?: SettingsExpected } {
   const patch = patchFrom(edit.base, valid)
   const pending = edit.hints.pending()
-  if (!pending) return { patch }
+  if (!pending) return edit.mixed ? { patch, expected: edit.expected } : { patch }
   return { patch: { ...patch, ...pending.patch }, expected: { ...edit.expected, ...pending.expected } }
 }
 

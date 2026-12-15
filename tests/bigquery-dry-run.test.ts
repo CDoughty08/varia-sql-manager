@@ -197,6 +197,21 @@ describe('matching BigQuery query hint evidence', () => {
     decision.resolve({ run: true })
     expect(await pending).toBeUndefined()
     expect(f.asked).toHaveLength(1)
+    // A stale approval cannot mark the next run's incomplete-estimate warning as seen.
+    f.setAnswer({ run: false })
+    f.replies.push(ok({ incomplete: 'lowerBound' }))
+    expect(await f.service.approveStatement(f.tab.id, 'SELECT 1', 'select', true, false,
+      new AbortController().signal, () => true)).toBeUndefined()
+    expect(f.asked).toHaveLength(2)
+    f.service.dispose()
+  })
+  it('cannot turn repeated moot cost prompts into permission for a guarded statement', async () => {
+    const f = fixture()
+    f.setAnswer({ run: false, moot: true })
+    f.replies.push(ok({ incomplete: 'lowerBound' }))
+    expect(await f.service.approveStatement(f.tab.id, 'SELECT 1', 'select', true, false,
+      new AbortController().signal, () => true)).toBeUndefined()
+    expect(f.asked.length).toBeGreaterThan(1)
     f.service.dispose()
   })
   const enabled = () => ({ enabled: true, schema: true })
@@ -242,6 +257,29 @@ describe('matching BigQuery query hint evidence', () => {
     expect(listener).toHaveBeenCalledTimes(2)
     expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(1)
     stop()
+    f.service.dispose()
+  })
+
+  it('keeps a completed estimate when schema visibility changes without resurrecting discarded fields', async () => {
+    const options = enabled()
+    const f = fixture({}, () => options)
+    f.model.edit('SELECT 1 AS items')
+    f.replies.push(ok({ bytesProcessed: 20 * GiB }))
+    f.tick()
+    await f.settle()
+    expect(f.evidence()?.schema).toEqual(schema)
+    options.schema = false
+    f.service.reconcileHintOptions(f.tab.id)
+    expect(f.evidence()?.bytesProcessed).toBe(20 * GiB)
+    expect(f.evidence()).not.toHaveProperty('schema')
+    options.schema = true
+    f.notify()
+    expect(f.evidence()?.bytesProcessed).toBe(20 * GiB)
+    expect(f.evidence()).not.toHaveProperty('schema')
+    f.setAnswer({ run: false })
+    expect(await f.service.beforeExecute(f.tab.id, 'SELECT 1 AS items')).toBe(false)
+    expect(f.asked[0].prompt).toMatchObject({ kind: 'threshold', bytes: 20 * GiB })
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledOnce()
     f.service.dispose()
   })
 

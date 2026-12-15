@@ -59,8 +59,10 @@ function fieldType(field: BigQueryEstimateField, depth: number): string {
 export function estimateOverlay(facts: QueryHintsResult, scope: number, evidence: BigQueryEstimateEvidence, depth: number) {
   const fields = evidence.schema
   if (!fields?.length || evidence.faked || evidence.incomplete === 'script') return
-  const statement = facts.items.find(item => item.id === scope && item.kind === 'scope')
-  if (!statement) return
+  const roots = facts.items.filter(item => item.kind === 'scope' && item.parent === undefined &&
+    item.span.start < evidence.span.end && evidence.span.start < item.span.end)
+  const statement = roots[0]
+  if (roots.length !== 1 || statement.id !== scope || statement.span.start < evidence.span.start || statement.span.end > evidence.span.end) return
   const columns = facts.items.flatMap(item => {
     if (item.kind !== 'output' || item.scope !== scope || !item.ordinal) return []
     const field = fields[item.ordinal - 1]
@@ -77,7 +79,7 @@ export interface EstimatePresentation {
   view: HintView
   span: Span
   anchor: { lineNumber: number, column: number }
-  caret: number
+  current: boolean
   selections: readonly Span[]
   thresholdGiB: number
   inspect(details: readonly string[]): number
@@ -86,21 +88,22 @@ export interface EstimatePresentation {
 /** Each hint builds its own evidence and accessible label. The details action has no access to raw errors,
  * SQL, credentials, signatures, schema or a cost value that failed its individual visibility checks. */
 export function estimateLabels(evidence: BigQueryEstimateEvidence, context: EstimatePresentation): QueryHintLabel[] {
-  const { settings, view, anchor, caret, span, selections } = context
+  const { settings, view, anchor, current, span, selections } = context
   if (view.provider !== 'bigquery' || !settings['textEditor.googleSql.dryRunDiagnostics'] || evidence.incomplete === 'script') return []
   const labels: QueryHintLabel[] = []
   const bytes = evidence.faked ? undefined : evidence.bytesProcessed
   const partial = !!evidence.incomplete || bytes === undefined
   const threshold = gibibytes(context.thresholdGiB)
   const above = bytes !== undefined && threshold !== undefined && bytes > threshold
-  const current = span.start <= caret && caret <= span.end
   const site = { smart: true, current, hasSelection: selections.some(s => s.start < s.end),
     selected: selections.some(s => s.start < s.end && span.start < s.end && s.start < span.end) }
   const visible = (id: CostHint) => (!partial || settings[`textEditor.queryHints.${id}.incomplete`]) &&
     (!settings[`textEditor.queryHints.${id}.thresholdOnly`] || above) && showsHint(settings, id, view, site)
   const detail = (id: CostHint) => settings[`textEditor.queryHints.${id}.detail`] === 'detailed'
   const full = settings['textEditor.queryHints.appearance.statementDensity'] === 'full'
-  const qualifier = evidence.incomplete === 'lowerBound' ? 'At least ' : partial ? 'Incomplete · ' : 'Estimated '
+  const qualify = (value: string) => (evidence.incomplete === 'lowerBound'
+    ? value.startsWith('<') ? 'Lower bound · ' : 'At least '
+    : partial ? 'Incomplete · ' : 'Estimated ') + value
   const source = evidence.kind === 'document' ? 'Document dry run' : evidence.kind === 'statement' ? 'Statement dry run' : 'Execution estimate'
   const explanation = evidence.faked ? 'The emulator did not provide a real estimate.' : evidence.incomplete
     ? reason[evidence.incomplete] : bytes === undefined ? 'No scan estimate was reported.' : 'The amount processed can change before execution.'
@@ -112,12 +115,12 @@ export function estimateLabels(evidence: BigQueryEstimateEvidence, context: Esti
   const details = [source, explanation]
   if (bytes !== undefined && visible('scanBytes')) {
     const value = size(bytes, settings['textEditor.queryHints.scanBytes.unit'])
-    const label = qualifier + value + (full || detail('scanBytes') ? ' scanned' : '')
+    const label = qualify(value) + (full || detail('scanBytes') ? ' scanned' : '')
     details.push(label)
     add('scanBytes', label, source + ' · ' + explanation)
   }
   if (bytes !== undefined && settings['queryExecution.bigQuery.showCost'] !== 'bytes' && visible('scanCost')) {
-    const label = qualifier + formatDollars(bytes) + (full || detail('scanCost') ? ' on demand' : '')
+    const label = qualify(formatDollars(bytes)) + (full || detail('scanCost') ? ' on demand' : '')
     const note = 'US on-demand pricing. Actual billing depends on location, discounts and capacity.'
     details.push(label, note)
     add('scanCost', label, note + ' ' + explanation)

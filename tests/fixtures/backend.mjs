@@ -87,7 +87,7 @@ import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
 import { parseDirective, shapes } from './backend/shapes.mjs'
-import { cteOutput, hintJob, hintJobDetails, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
+import { cteOutput, describeOutputReply, hintJob, hintJobDetails, hintRead, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
 import { backendMethods } from '../../src/shared/ipc/methods.ts'
 import { nameKey } from '../../src/shared/ordinal-casing.ts'
 import { gunzipSync } from 'node:zlib'
@@ -461,7 +461,8 @@ function sqlServerLookup(request) {
   const key = Object.keys(sqlServerLookupTables).find(name => name.toLowerCase() === objectName.toLowerCase())
   if (!key || resolvedSchema.toLowerCase() !== 'dbo') return { state: 'ready', path: [database, resolvedSchema], items: [], truncated: false }
   const entry = sqlServerLookupTables[key]
-  return { state: 'ready', path: [database, 'dbo', entry.object.name], items: entry.items, truncated: false, object: entry.object }
+  return { state: 'ready', path: [database, 'dbo', entry.object.name], items: entry.items, truncated: false,
+    object: request.prefix ? entry.object : { ...entry.object, starVisibilityKnown: true } }
 }
 const databaseRows = async () => await controlled('spaced-databases') ? [...workbenchDatabases, ...spacedDatabases] : workbenchDatabases
 const serverRoles = ['##MS_DatabaseConnector##', '##MS_LoginManager##', 'bulkadmin', 'dbcreator', 'public', 'securityadmin', 'serveradmin', 'sysadmin']
@@ -2980,15 +2981,18 @@ async function workbench(id, method, params, credit) {
   switch (method) {
     case 'system.health': return respond(id, { protocolVersion: 2, runtime: 'fake', platform: process.platform, smoVersion: 'fake', sqlClientVersion: 'fake', sqliteVersion: '3.0.0' })
     case 'bigquery.dryRun': {
+      if (!workbenchConnections.get(params.connectionId)?.bigQuery) return respond(id, { faked: true, bytesProcessed: 0 })
       const inSession = !!params.sessionId && hintSessions.get(params.sessionId)?.connectionId === params.connectionId
       const sql = params.sql?.replaceAll('\r\n', '\n')
-      if (params.hintEvidence === 'execute' && workbenchConnections.get(params.connectionId)?.bigQuery &&
-          (sql === cteOutput('bigquery') || sql === cteOutput('bigquery', 'basis')))
+      if (params.hintEvidence === 'execute' && (sql === cteOutput('bigquery') || sql === cteOutput('bigquery', 'basis')))
         return respond(id, { bytesProcessed: 1024, bytesPresent: true, statementType: 'SELECT', inSession,
           contextEpoch: 'c'.repeat(params.sessionId ? 64 : 32) })
-      if (!params.hintEvidence || params.sql.replaceAll('\r\n', '\n') !== hintSamples.bigquery) {
-        return respond(id, { faked: true, bytesProcessed: 0 })
+      if (params.hintEvidence === 'execute' && sql === hintRead.bigquery) {
+        return respond(id, { bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true,
+          inSession, contextEpoch: 'b'.repeat(params.sessionId ? 64 : 32) })
       }
+      if (sql !== hintSamples.bigquery) return respond(id, { faked: true, bytesProcessed: 0 })
+      if (!params.hintEvidence) return respond(id, { bytesProcessed: 1024, statementType: 'SELECT' })
       return respond(id, {
         bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true, inSession,
         contextEpoch: 'a'.repeat(params.sessionId ? 64 : 32),
@@ -3292,6 +3296,7 @@ async function workbench(id, method, params, credit) {
       })
     }
     case 'language.queryHints': return respond(id, queryHintReply(params))
+    case 'language.describeOutput': return respond(id, describeOutputReply(params, workbenchConnections.get(params.connectionId)))
     case 'language.status': {
       if (await controlled('language-status-fail')) return fail(id, 'BACKEND_UNAVAILABLE', 'SQL language provider availability check failed.')
       const configured = await controlled('language-enabled')
@@ -3765,10 +3770,6 @@ async function workbench(id, method, params, credit) {
   const connection = workbenchConnections.get(params.connectionId)
   if (!connection) return fail(id, 'NOT_CONNECTED', 'Connect to a SQL Server first.')
   switch (method) {
-    case 'bigquery.dryRun':
-      if (connection.bigQuery && params.sql?.replaceAll('\r\n', '\n') === hintSamples.bigquery)
-        return respond(id, { bytesProcessed: 1024, statementType: 'SELECT' })
-      break
     case 'bigquery.jobs.get':
       if (connection.bigQuery && params.jobId === hintJob.jobId && params.location === hintJob.location)
         return respond(id, hintJobDetails)

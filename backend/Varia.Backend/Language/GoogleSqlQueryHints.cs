@@ -80,9 +80,11 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     (focus.End <= statement.Span.Start || focus.Start >= statement.Span.End):
                     declarations = false;
                     break;
-                case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
+                case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select, allowGrouped: true):
                     declarations = false;
-                    if ((types || nullability || ordinals || Follow) && !Project(select, Span(query), null, null, null, out _)) return;
+                    // Grouped facets need more proof, but must not hide later projections.
+                    if (select.GroupByClause is not null && !ordinals && !Follow) facts.Incomplete("unsupported");
+                    else if ((types || nullability || ordinals || Follow) && !Project(select, Span(query), null, null, null, out _)) return;
                     break;
                 case GoogleSqlQueryStatement query when sets || Follow:
                     declarations = false;
@@ -139,11 +141,11 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return true;
     }
 
-    private bool SimpleProjection(GoogleSqlSelectExpression select) =>
+    private bool SimpleProjection(GoogleSqlSelectExpression select, bool allowGrouped = false) =>
         select is { AsModifier: null, HavingClause: null, QualifyClause: null, WindowClause: null } &&
-        (select.GroupByClause is null || (ordinals || Follow) && SimpleGrouping(select.GroupByClause));
+        (select.GroupByClause is null || (allowGrouped || ordinals || Follow) && SimpleGrouping(select.GroupByClause));
 
-    private bool Flat(GoogleSqlSelectExpression select) => SimpleProjection(select) &&
+    private bool Flat(GoogleSqlSelectExpression select, bool allowGrouped = false) => SimpleProjection(select, allowGrouped) &&
         select.FromClause?.Source is null or GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null };
 
     private static bool Star(GoogleSqlSelectItem item) => item is not GoogleSqlExpressionSelectItem output || Star(output.Expression);
@@ -557,6 +559,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     // Do not interpret escapes as literal names, permit control characters or fold unrelated Unicode names.
     internal static string? Identifier(GoogleSqlToken token)
     {
+        // The parser also represents a niladic CURRENT_* call as an identifier expression.
+        if (token.Role == GoogleSqlTokenRole.FunctionName) return null;
         var name = token.Kind switch
         {
             GoogleSqlTokenKind.Word => token.Text,

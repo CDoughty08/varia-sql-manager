@@ -260,7 +260,7 @@ export type CostGate = (tabId: string, sql: string, origin: { readonly line: num
 export type SafetyGateResult =
   | { readonly allowed: true }
   | { readonly allowed: false; readonly blocked?: readonly ClassifiedStatement[]; readonly summary?: string }
-export type SafetyGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal, lineMap?: readonly LineMapSegment[]) => Promise<SafetyGateResult>
+export type SafetyGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal, lineMap?: readonly LineMapSegment[], guard?: StatementExecuteOverride['lens']) => Promise<SafetyGateResult>
 export class QueryService extends SnapshotStore<QuerySnapshot> implements Disposable {
   runEvidence?: import('./query-run-evidence').QueryRunEvidenceService
   readonly statistics = new ClientStatisticsService()
@@ -1584,8 +1584,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         (connection.providerId ?? 'sqlserver') !== cte.provider || startLine !== 1 || startColumn !== 1 || lineMap ||
         buildCtePreview(cte.provider, model.getValue(), cte.anchor, cte.rows)?.sql !== sql) return
     }
-    // Validate and build session-only BigQuery query parameters ONCE before safety/cost gates so the approved
     if (lens && bigQuery && (!this.costGate || !this.statementEstimate || !this.bigQueryParametersForSql)) return
+    // Validate and build session-only BigQuery query parameters ONCE before safety/cost gates so the approved
     // estimate covers the exact parameter payload sent to query.execute (blocks unset, mixed-mode, or invalid values).
     const paramSlice = { startLine, startColumn, ...lineMap?.length ? { lineMap } : {} }
     let builtParams: Extract<import('../bigquery/BigQueryParameterService').BuiltParametersResult, { readonly ok: true }> | undefined
@@ -1603,7 +1603,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
     // The hint observer takes only an immutable origin and revision. It cannot alter the query or either prompt.
     const observer = !cte && !attach && !preview && !rerunOf && !queryParameters?.length ? this.runEvidence : undefined
-    observer?.capture(tabId, queryId, sql, startLine, startColumn, lineMap)
+    observer?.capture(tabId, queryId, sql, startLine, startColumn, lineMap, lens?.request)
     const provenance: QueryProvenance = Object.freeze({ queryId, connectionId: connection.id, generation: connection.generation, database: document.database, ...cte ? { ctePreview: true as const } : {}, ...connection.targetId ? { targetId: connection.targetId } : {} })
     // A BigQuery query has no SQL Server options (plans, client statistics) and takes the tab's dataset, not a database.
     // Fresh each run: the query runs outside any session and opens none, Preview Rows included (a re-attach takes no session
@@ -1638,7 +1638,13 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       this.gated.set(tabId, { queryId, stop, before })
       const stopped = new Promise<SafetyGateResult>(resolve => { stop.signal.addEventListener('abort', () => resolve({ allowed: false }), { once: true }) })
       let safetyResult: SafetyGateResult = { allowed: true }
-      try { safetyResult = await Promise.race([lineMap ? this.safetyGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, lineMap) : this.safetyGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal), stopped]) } catch { safetyResult = { allowed: false } }
+      try {
+        const origin = { line: startLine, column: startColumn }
+        const gate = lens ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap, lens)
+          : lineMap ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap)
+          : this.safetyGate(tabId, sql, origin, stop.signal)
+        safetyResult = await Promise.race([gate, stopped])
+      } catch { safetyResult = { allowed: false } }
       if (stop.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
         if (this.gated.get(tabId)?.queryId === queryId) this.gated.delete(tabId)
         return
@@ -1693,13 +1699,14 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const planContext = this.retainedPlans && !attach && !cte ? this.planContext(tabId, queryId, sql, startLine, this.now(), undefined, sqlScope) : undefined
     if (sqlServerOnly.includeClientStatistics) this.statistics.begin(tabId, queryId, connection.id, document.database, !!(document.includeActualPlan || document.includeLivePlan), connection.server, !!document.includeLivePlan)
     let summary: QueryResult | undefined, error: string | undefined, code: ErrorCode | undefined
-    let runProof: QueryResult['runProof']
     let submitted = false
+    let runProof: QueryResult['runProof']
     // M7: Measure execution start strictly AFTER safetyGate and costGate complete (excluding user prompt dwell time).
     const execStartedAt = this.now()
     try {
       // The options are read once, so the Results view's discard notice and cell-cap labels describe what this run was asked.
       const options = this.executionOptions(connection)
+      if (cte) options.maxRows = Math.min(options.maxRows || cte.rows, cte.rows)
       const cellCaps = customCellCaps(options.maxTextChars, options.maxDocumentChars, options.maxBinaryBytes)
       // The run's events are followed before the script is sent, so no early result set is missed.
       this.results.begin(tabId, queryId, ({ spid, login }) => {

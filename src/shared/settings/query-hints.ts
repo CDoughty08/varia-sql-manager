@@ -1,5 +1,5 @@
 import { bothProviders, providerIds, type ProviderId } from '../providers'
-import { queryHintCatalog, type QueryHintId } from '../query-hints/catalog'
+import { queryHintCatalog, queryHintSample, type QueryHintId } from '../query-hints/catalog'
 import { choice, hintControls, range, toggle } from './query-hint-controls'
 import type { SettingDef, SettingPage } from './types'
 
@@ -150,7 +150,7 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const label = hint ? `${hint.label} · ${control.label}` : control.label
     const option = key.split('.').at(-1)!
     const guidance = provider ? pageDescriptions[provider] : (id && help[`${id}.${option}`]) || help[option]
-    const description = `${guidance ?? label + ' in the query editor.'}${hint ? ' The editor can show ' + hint.sample + '.' : ''}`
+    const description = `${guidance ?? label + ' in the query editor.'}${id ? ' The editor can show ' + queryHintSample(id, provider) + '.' : ''}`
     const group = provider ? 'Visibility overrides' : hint?.label
     const title = provider ? `${pages[provider]} · ${label}` : undefined
     const def = { ...control, key, page: `${hintPrefix}.${page}`, group, label, title, description, keywords: ['CodeLens', 'inlay', id ?? page, key] }
@@ -193,9 +193,10 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'scanBytes', 'scanCost', 'estimateDetails', 'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob', 'ctePreview'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'describeSchema', 'scanBytes', 'scanCost', 'estimateDetails', 'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob', 'ctePreview'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
+  'textEditor.queryHints.describeSchema.scope',
   'textEditor.queryHints.lastRun.includeBatch', 'textEditor.queryHints.duration.includeBatch',
   'textEditor.queryHints.rowCount.includeBatch', 'textEditor.queryHints.viewResults.includeBatch',
   'textEditor.queryHints.viewJob.children',

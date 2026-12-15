@@ -22,7 +22,7 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
     review: <>
       <p>On a connected tab, try <code>SELECT 42</code>. Clear any selection, show hints and choose <strong>Run this statement</strong>. Check the destination and SQL before continuing. Press Escape to cancel.</p>
       <p>Choose when to show <SettingRef id="textEditor.queryHints.run.mode" />. Leave <SettingRef id="textEditor.queryHints.run.readsOnly" /> on to limit Run to simple reads with no unverified dependencies. Turning it off allows writes too.</p>
-      <p>Run needs a verified session and an exact statement. If formatting changes the SQL, review it again. BigQuery requires a fresh estimate.</p>
+      <p>Run needs a verified session and an exact statement. If formatting changes the SQL or you switch tabs, choose Run again to review it. BigQuery requires a fresh estimate.</p>
     </>,
     revisit: <>
       <p>Enable the run hints you want before using <CommandRef id="query.execute" context="queryEditor" /> on a single statement. Set <SettingRef id="textEditor.queryHints.lastRun.mode" />, <SettingRef id="textEditor.queryHints.duration.mode" /> and <SettingRef id="textEditor.queryHints.rowCount.mode" /> independently.</p>
@@ -31,8 +31,10 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
       <p>With <SettingRef id="textEditor.queryHints.resultSchema" />, labels marked Execution result use metadata from the matching SELECT. Editing the SQL, changing sessions or starting another run can clear the hints. A script or a session with uncertain defaults may have none.</p>
     </>,
     inspect: <>
+      <p>In a new SQL Server query with one simple SELECT without comments or wildcards, clear any selection and choose <CommandRef id="editor.describeOutputSchema" context="queryEditor" />. Check the server and database first. For a supported query, confirming sends the entire document, including literals, to SQL Server for metadata. Cancel leaves it local.</p>
+      <p>Choose <SettingRef id="textEditor.queryHints.describeSchema.mode" /> to show the action in the editor. To use the response beside the outputs, enable both <SettingRef id="textEditor.queryHints.describedSchema" /> and <SettingRef id="textEditor.queryHints.describeSchema.inline" />. The ordinary type and nullability filters still apply.</p>
       <p>In BigQuery, <SettingRef id="textEditor.queryHints.scanBytes.mode" />, <SettingRef id="textEditor.queryHints.scanCost.mode" /> and <SettingRef id="textEditor.queryHints.estimateDetails.mode" /> reuse a matching editor estimate. Choose View estimate for its scope and any caveats. Bytes only also hides prices in details.</p>
-      <p>Use <SettingRef id="textEditor.queryHints.estimatedSchema" /> to include verified dry-run output metadata in type and nullability hints. Enabling it waits for the next ordinary estimate.</p>
+      <p>Use <SettingRef id="textEditor.queryHints.estimatedSchema" /> to include verified dry-run output metadata in type and nullability hints. Turning it off keeps the matching scan estimate. Enabling it waits for the next ordinary estimate.</p>
       <p>In the editor, use <CommandRef id="editor.showQueryHints" context="queryEditor" /> to reveal on-demand labels. Hints set to Off stay off.</p>
       <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to find a label or see its source when space is tight. Choose a label to move the caret, or choose an action to open the grid or job details.</p>
     </>,

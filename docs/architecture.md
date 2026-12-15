@@ -263,6 +263,14 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     contribute across statement boundaries. Keep source paths segmented until presentation. Publish operand
     links atomically per expression so unknown inputs cannot masquerade as a single base column. Bound
     traversal depth and total work, and follow name-based set edges separately from ordinal matches.
+  - `DescribeOutputService` captures a single SQL Server editor before consent and verifies that owner at
+    every step. `language.describeOutput` has its own request limits, restricted batch grammar and metadata
+    SQL. Pass the approved text only as a parameter to `sys.sp_describe_first_result_set`. Fail closed on
+    unsupported source shapes, metadata permission, context or evidence. Never fall back to execution.
+    `mergeOutputSchema` verifies every ordinal, span and known name without mutating local analysis. Charge
+    descriptions, BigQuery estimates, execution observations and local graphs to one `HintCacheBudget`.
+    Discard a description on a target index rebuild or binding change. Keep SQL Server’s backend binding
+    revision distinct from main’s event sequence.
   - Editor-only BigQuery estimates can opt into bounded evidence on an existing dry run. The cost service
     owns live request identity, model revision, connection, session and parameter eligibility. Keep evidence
     out of the execution approval cache, drop it on invalidation and share the in-memory limit with local

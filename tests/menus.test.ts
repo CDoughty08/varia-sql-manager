@@ -367,6 +367,8 @@ describe('menu state', () => {
     const unplaced = ['query.newSpHelp', 'query.newSpWho', 'query.newSpLock', 'file.closeOthers', 'file.closeToRight', 'file.copyPath', 'file.revealInFolder', 'document.pin', 'document.moveLeft', 'document.moveRight', 'document.rename', 'editor.moveToNextGroup', 'editor.moveToPreviousGroup', 'workbench.showContextMenu', 'explorer.refresh', 'preferences.createTheme', 'preferences.openThemesFolder',
       // Only a visible, single-use hint action can invoke this internal command.
       'editor.activateQueryHint',
+      // SQL Server only, available from a statement action and the Command Palette.
+      'editor.describeOutputSchema',
       // Query Hints is an editor context submenu.
       'editor.inspectQueryHints', 'editor.showQueryHints', 'editor.previewQueryCte',
       'editor.traceQueryColumn', 'editor.inspectQueryTrace', 'editor.nextQueryTrace', 'editor.previousQueryTrace', 'editor.returnQueryTrace', 'editor.clearQueryTrace',

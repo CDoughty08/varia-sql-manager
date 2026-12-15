@@ -37,6 +37,11 @@ internal static class QueryCtePreviewChecks
             check(result is { IsIncomplete: false, Items.Count: 0, CtePreviews: [_, _, _,
                 { Name: "picked", VerifiedDependencies: true, Definitions.Length: 3 }] },
                 $"{dialect} nested scalar and derived subqueries bind without a lineage request");
+            string[] actions = bq ? ["run", "ctePreview"] : ["run", "ctePreview", "describeSchema"];
+            check(await Analyze(text, families: actions) is
+                { IsIncomplete: false, Items.Count: 0, Executions: [{ Kind: "insert", VerifiedRead: false }],
+                    CtePreviews: [_, _, _, { Name: "picked", VerifiedDependencies: true }] },
+                $"{dialect} a previewable dependency never promotes a write consumer to a read or a Describe candidate");
             var anchor = result.CtePreviews![^1];
             var parts = anchor.Definitions.Select(d => text[d.Start..d.End]).ToArray();
             check(parts.SequenceEqual([first, middle, picked]) && text[anchor.Identifier.Start..anchor.Identifier.End] == alias &&
@@ -48,6 +53,9 @@ internal static class QueryCtePreviewChecks
             check(await Verified(generated) && !await Verified(generated, 11) &&
                 await Invoke("language.classifySafety", new { sql = generated, dialect, connectionId }) is ClassifySafetyResult { VerifiedCteRead: null },
                 $"{dialect} explicit provider reparse verifies only matching previews, preserving ordinary safety");
+            var maximum = generated.Replace(bq ? "LIMIT 12;" : "TOP (12)", bq ? "LIMIT 1000;" : "TOP (1000)");
+            check(await Verified(maximum, 1_000) && !await Verified(maximum, 999),
+                $"{dialect} only the exact outer limit is proven even at the largest permitted preview");
             var direct = generated.Replace("SELECT fruit FROM bridge", "SELECT b.fruit FROM bridge AS b");
             check(await Verified(direct) &&
                 await Analyze(direct) is { CtePreviews: [_, _, { VerifiedDependencies: true }] },
@@ -99,6 +107,17 @@ internal static class QueryCtePreviewChecks
                 check(!await Verified(altered), $"{dialect} no proof for changed wrapper, unsafe expressions or non-local reads");
 
             const string local = "WITH c AS (SELECT 1 AS n) SELECT n FROM c;";
+            check(await Analyze(local, families: actions) is
+                { IsIncomplete: false, Items.Count: 0, Executions: [{ Kind: "select", VerifiedRead: false }],
+                    CtePreviews: [{ VerifiedDependencies: true }] } &&
+                await Analyze(local, false, actions) is
+                { Items.Count: 0, Executions: null, CtePreviews: [{ VerifiedDependencies: false }] },
+                $"{dialect} a generated read needs independent verification and disconnected analysis cannot offer Run");
+            if (!bq)
+                check(await Analyze("SELECT 1", families: actions) is
+                    { IsIncomplete: false, Items: [{ DescribeCandidate: true }, { Ordinal: 1 }],
+                        Executions: [{ VerifiedRead: true }], CtePreviews: null },
+                    "a preview request preserves the independent SQL Server Describe and Run actions");
             check(await Analyze(local, false) is { CtePreviews: [{ VerifiedDependencies: false }] } &&
                 await Analyze(local, families: ["outputType"]) is { CtePreviews: null } &&
                 await Analyze(local, families: ["outputType", "lineage", "ctePreview"]) is { CtePreviews: [{ VerifiedDependencies: true }] },

@@ -56,6 +56,25 @@ GoogleSQL **Name-based mapping** shows the matching name and position in the fir
 `BY NAME` or `CORRESPONDING` operation. A name match can change position. Disable **Positional mapping**
 to concentrate on those sets, or choose **Only mismatches** to focus on reordered columns.
 
+### Ask SQL Server for the output schema
+
+Open a new connected SQL Server tab with a simple SELECT and clear any selection. Choose **Describe Output
+Schema…** from the Command Palette or reveal the statement action. Check the server, database and full text
+before choosing **Send to SQL Server**. Cancel is the default. For a supported query, Varia sends the
+**entire document**, including literals. SQL Server compiles it for metadata. Varia never runs the query
+to discover its schema.
+
+The action supports one restricted SELECT, optionally preceded by simple local declarations, in a document
+of at most 32,768 characters. Omit comments and wildcards. An active query session, a transaction or an
+unverified table can prevent a description. For a table, use the schema and table name and a login with
+database **VIEW DEFINITION**. The inspector lists up to 128 verified outputs. Choose one to return to its
+expression. **May be null** means SQL Server could not guarantee a non-null value.
+
+Under **Query Hints › Statements**, turn on **Use verified output facts inline** to apply the response to
+matching output types and nullability. Keep **Use SQL Server described schemas** enabled in General.
+An inspection identifies conflicts with local inference. Editing, reconnecting, changing the target or
+rebuilding its index discards the response. Revealing hints and turning on either setting never send a
+description request.
 ### Read a BigQuery estimate
 
 With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,
@@ -68,9 +87,11 @@ threshold or include incomplete estimates. Lower bounds are labelled. A missing 
 appears as a numeric zero. These choices leave execution prompts and billing limits unchanged.
 
 **Use BigQuery dry-run schemas** can supplement type and nullability hints when the returned schema matches
-every output. It takes effect on a subsequent ordinary dry run. An edit, target change, session change or
-unverifiable statement removes stale evidence. Scripts, remote result estimates and ambiguous output lists
-cannot establish a schema for an individual SELECT.
+every output. Turning it off drops the schema and keeps any matching scan estimate. Turning it back on
+waits for the next ordinary dry run. A single statement preview can supply a schema for that SELECT alone.
+An edit, target change, session change or unverifiable statement removes stale evidence. The hints stay
+hidden when the session defaults are unknown. Script estimates, remote result estimates and ambiguous
+output lists cannot establish a schema for an individual SELECT.
 
 ### Review a statement before running it
 
@@ -78,7 +99,9 @@ On a connected tab, clear any selections and choose **Show Query Hints Now**. Ne
 such as `SELECT 42`, choose **Run this statement**. Review the destination, starting position and
 complete SQL. Choose **Cancel** or press Escape to leave the query alone. Choosing **Run statement**
 continues through the usual read-only and safety checks. BigQuery also requires a fresh dry run.
-Cancel and start again if you change the query, target or settings.
+A change to the selection, tab, connection or settings cancels that approval. Start again on the
+intended tab. The action also stops if a safety check fails or the SQL contains directional
+controls that could rearrange the preview.
 
 In **Options › Text Editor › Query Hints › Statements**, **Run statement** starts on demand.
 Change the label to **Run** or include the statement kind. Compact and expanded previews both
@@ -139,6 +162,7 @@ its results as usual. Error lines refer to the generated SQL. A changed editor o
 
 Right-click in the editor and open **Query Hints**. **Show Hints Now** temporarily reveals eligible hints
 for that editor. Press Escape, edit, leave the editor or use the command again to hide the temporary labels.
+Escape dismisses an active editor widget, Peek or a selection first.
 Use **Set Visibility for This Tab** for one kind, **Restore Inherited Visibility** to clear those choices,
 or **Toggle Hints for This Tab** to mute all kinds. Closing the tab or changing dialect clears the temporary
 choices. You can assign shortcuts in Keyboard Shortcuts.
@@ -150,7 +174,8 @@ follows the caret. Always includes every eligible site within the configured lim
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
 Preview a preset before applying it. Include existing customizations only when you want to change them.
-Undo a preset in the draft, or cancel to discard pending changes. **Appearance** controls alignment,
+Undo a preset in the draft, or cancel to discard pending changes. If another option hides an edited field,
+**Modified** still lists its pending value and lets you revert it. **Appearance** controls alignment,
 spacing, font size, opacity and label limits. See [the settings reference](settings.md) for individual controls.
 The existing **Expand `*`** Quick Fix remains available independently.
 
@@ -423,7 +448,8 @@ when the bookmark takes the lightbulb’s place in the margin.
   names; BigQuery `JOIN ... USING (...)` emits coalesced join keys once, unqualified and first (failing closed if a
   later `ON`-joined table exposes a colliding column name); BigQuery `* EXCEPT (...)`
   exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
-  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded; sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
+  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded. SQL Server expansion requires known hidden and
+  column-set status for every indexed column. Sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
   after `JOIN ... ON` or `CROSS JOIN`), ambiguous multi-schema 1-part names, CTE/derived-table nesting deeper than 16
   levels (a CTE wrapping a derived table counts as two levels), and queries exceeding the 64-path lookup or 4,096-source
   traversal cap fail closed with a non-refreshable advisory; identifiers are quoted per dialect (`[col]` on SQL Server,

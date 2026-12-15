@@ -34,7 +34,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     public static readonly string[] MethodNames =
     [
         "plans.parse", "plans.estimate",
-        "language.status", "language.complete", "language.hover", "language.diagnostics", "language.queryHints", "language.refresh", "language.close", "language.definition",
+        "language.status", "language.complete", "language.hover", "language.diagnostics", "language.queryHints", "language.describeOutput", "language.refresh", "language.close", "language.definition",
         "system.health", "connections.connect", "connections.databases", "connections.changePassword", "connections.discover", "connections.preview", "connections.disconnect",
         "connections.identity",
         "databases.list", "tables.columns", "query.execute", "query.executeMulti", "query.parse", "query.cancel", "query.session.close", "query.session.state", "query.transactionAction",
@@ -686,7 +686,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     /// <summary>The methods whose frames may carry a password or a sensitive value: methodPolicies' sensitive entries
     /// (tests/validation.test.ts compares the two lists), zeroed here as main zeroes its copy.</summary>
-    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.changePassword", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "network.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret", "ssisStudio.saveProjectProperties", "ssisStudio.applyPackageXml", "ssisStudio.buildIspac", "ssisStudio.importProject", "ssisStudio.envMatrix.applySync", "ssisStudio.diff.stageChunk", "ssisStudio.diff.semantic"];
+    internal static readonly string[] SensitiveMethods = ["language.describeOutput", "connections.connect", "connections.databases", "connections.changePassword", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "network.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret", "ssisStudio.saveProjectProperties", "ssisStudio.applyPackageXml", "ssisStudio.buildIspac", "ssisStudio.importProject", "ssisStudio.envMatrix.applySync", "ssisStudio.diff.stageChunk", "ssisStudio.diff.semantic"];
     public bool Sensitive(string method) => Array.IndexOf(SensitiveMethods, method) >= 0;
 
     /// <summary>The methods whose responses may carry sensitive values (e.g. decrypted package XML): methodPolicies'
@@ -778,6 +778,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.hover" => (object?)await language.HoverAsync(Read<LanguageRequest>(parameters, json), Token(context), context?.Remaining) ?? null!,
         "language.diagnostics" => await language.DiagnosticsAsync(Read<LanguageDiagnosticsRequest>(parameters, json), Token(context)),
         "language.queryHints" => await language.QueryHintsAsync(QueryHintRequest.Read(parameters), Token(context)),
+        "language.describeOutput" => await DescribeOutputAsync(DescribeOutputRequest.Read(parameters), Token(context)),
         "language.refresh" => await language.RefreshAsync(Read<LanguageRefreshRequest>(parameters, json), Token(context)),
         "language.close" => await language.CloseAsync(Read<LanguageCloseArgs>(parameters, json).DocumentId, Token(context)),
         "language.definition" => (object?)await definitions.ResolveAsync(Read<LanguageRequest>(parameters, json), Token(context)) ?? null!,

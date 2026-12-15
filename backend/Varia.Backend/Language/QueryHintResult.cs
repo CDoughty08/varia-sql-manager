@@ -15,7 +15,7 @@ internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, in
     string[]? Destination = null, string? SetOperator = null, int? ValuesRow = null,
     string[]? Origin = null, string? Qualifier = null, int? Relation = null, string? DeclarationKind = null,
     string? Declaration = null, QueryHintSpan? Identifier = null, int? DefinitionId = null, string? Usage = null,
-    bool? SourceFree = null);
+    bool? SourceFree = null, bool? DescribeCandidate = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
     bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,
@@ -86,6 +86,9 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         if (exhausted || items.Count + previews.Count >= MaxItems) { exhausted = true; return false; }
         if (item.Id < 0 || !item.Span.Valid(request.Text) || items.ContainsKey(item.Id) ||
             !Facet(item.Name) || !Facet(item.Type) || !Facet(item.Nullable)) throw Invalid();
+        if (item.DescribeCandidate is not null && (item.DescribeCandidate != true || item.Kind != "scope" ||
+            item.ReturnsRows != true || item.Parent is not null || request.Context.ProviderId != Providers.SqlServer ||
+            sequence is null || request.Focus is not null || !request.Families.Contains("describeSchema"))) throw Invalid();
         var owner = item.Kind == "scope" ? item.Parent : item.Scope;
         if (owner is { } id && (!items.TryGetValue(id, out var parent) || parent.Kind != "scope" ||
                 item.Span.Start < parent.Span.Start || item.Span.End > parent.Span.End)) throw Invalid();

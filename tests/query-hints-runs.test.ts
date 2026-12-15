@@ -83,6 +83,12 @@ describe('exact execution labels', () => {
       'textEditor.queryHints.viewResults.scope': 'selection' } as const
     expect(show(run, prefs, { caret: start - 1, selections: [{ start: 0, end: start }] }).names).toEqual([])
     expect(show(run, prefs, { caret: end, selections: [{ start: end, end }] }).names).toEqual(['1,234 rows returned'])
+    const first = { ...run, span: { start: 0, end: 9 } }
+    for (const after of ['\r', '\n', ' ', '\t', ';']) {
+      expect(show(first, prefs, { caret: 9, after }).names).toEqual(['1,234 rows returned'])
+    }
+    expect(show(first, prefs, { caret: 9, after: 'S' }).names).toEqual([])
+    expect(show(first, prefs, { caret: 10, after: '\r' }).names).toEqual([])
     expect(show(run, prefs, { caret: 0, selections: [span] }).names).toEqual(['View results'])
     expect(show(run, { ...prefs, 'textEditor.queryHints.rowCount.sqlserver.mode': 'off' },
       { view: { provider: 'sqlserver', reveal: true } }).names).toEqual([])
@@ -189,6 +195,7 @@ describe('run-only editor lifetime', () => {
     let observer: (() => void) | undefined
     const execute = vi.fn(async (_command, args) => { observer?.(); await queryHintActions.accept(args) })
     const controller = new QueryHintController({
+      describeOutput: { ...listen, invalidate: vi.fn(), available: () => false, evidence: () => undefined, dispose: vi.fn() },
       monaco, events, quickInput, runs, commands: () => ({ execute }), connections: listen, objectSearch: listen,
       notifications: { notify: vi.fn() }, editorPeek: { cancelHover: vi.fn() },
       sqlLanguage: { ...listen, queryHints, onForegroundChange: () => () => {}, isForegroundBusy: () => false,

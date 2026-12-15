@@ -2,6 +2,8 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { QueryOptions, QueryResult, ResultDescriptor } from '../src/shared/contracts'
 import { validateRequest, validateResult } from '../src/main/validation'
 import { reviewCte } from '../src/renderer/src/editor/query-hint-cte'
+import { SafetyGuardService } from '../src/renderer/src/services/safety-guard'
+import { defaultSettings } from '../src/shared/settings/catalog'
 import { HintCacheBudget } from '../src/renderer/src/languages/HintCacheBudget'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { ResultSetEntry } from '../src/renderer/src/results/ResultsService'
@@ -16,7 +18,7 @@ const set: ResultDescriptor = {
   columns: [{ name: 'a', dataType: 'formatted', nullable: true, wire: 'text' }], rowsRead: 12, rowsStored: 5,
   rowsAvailable: 5, truncatedCells: 0, bytesStored: 32, incomplete: false, truncated: 'rowLimit'
 }
-function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
+function fixture(sql = select, big = false, hintBudget?: HintCacheBudget, maxRows = 0) {
   const { documents, events, model } = documentFixture()
   const provider = big ? 'bigquery' : 'sqlserver', database = big ? 'ds' : 'master'
   const connection = { generation: 1, server: 'test', providerId: provider, id: crypto.randomUUID(), database, serverVersion: '17',
@@ -52,7 +54,8 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
     execute: vi.fn<QueryApi['execute']>(async request => ({ ok: true, value: reply(request) })),
     cancel: vi.fn(async () => ({ ok: true, value: { cancelled: true } })), confirmSessions: vi.fn(), querySessionState: vi.fn()
   } as QueryApi & { execute: ReturnType<typeof vi.fn<QueryApi['execute']>> }
-  const queries = new QueryService(documents, api, () => connection, events, results)
+  const queries = new QueryService(documents, api, () => connection, events, results, undefined, undefined,
+    () => ({ ...defaultSettings, 'queryResults.grid.maxRows': maxRows }))
   if (big) documents.update(id, { bigQueryMode: 'fresh' })
   const revealGrid = vi.fn((_id: string, _key: string, current: () => boolean) => current())
   const openJob = vi.fn(async () => true)
@@ -79,6 +82,72 @@ describe('guarded statement dispatch', () => {
     return { ...f, run, invalidate: () => { current = false } }
   }
 
+  it.each(['sqlserver', 'bigquery'])('keeps Run independent of disabled display hints on consecutive %s statements', async provider => {
+    const big = provider === 'bigquery'
+    const f = fixture(select, big)
+    f.options.enabled = f.options.schema = false
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    if (big) {
+      f.documents.update(f.id, { bigQueryMode: 'session' })
+      f.queries.setCostGate(async () => true)
+      f.queries.bigQueryParametersForSql = () => ({ ok: true, signature: '' })
+      f.queries.statementEstimate = async () => ({ epoch: 'a'.repeat(64), current: () => true })
+      f.api.execute.mockImplementation(async request => ({ ok: true, value: f.reply(request, {
+        bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' }
+      }) }))
+    }
+    for (const session of ['initial', 'reuse']) {
+      const proof = f.service.executionContext(f.id)!
+      expect(proof.request.session).toBe(session)
+      await f.queries.execute(f.id, undefined, undefined, {
+        sql: select, startLine: 1, startColumn: 1, lens: { kind: 'select', ...proof }
+      })
+      expect(f.evidence()).toBeUndefined()
+      expect(f.api.execute.mock.calls.at(-1)?.[0].runHints).toMatchObject({ session, guarded: true, schema: false })
+      expect(f.service.executionContext(f.id)?.request).toEqual({ session: 'reuse', contextEpoch: epoch, schema: false })
+    }
+    expect(f.api.execute).toHaveBeenCalledTimes(2)
+    f.options.enabled = true
+    expect(f.evidence()).toBeUndefined()
+  })
+
+  it('keeps the session after a positioned SELECT following a write without broadening display evidence', async () => {
+    const prefix = 'DELETE FROM t; '
+    const f = fixture(prefix + select)
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    const startColumn = prefix.length + 1
+    await f.queries.execute(f.id, undefined, undefined, {
+      sql: select, startLine: 1, startColumn,
+      lineMap: [{ effectiveStartLine: 1, sourceStartLine: 1, sourceStartColumn: startColumn, lineCount: 1 }],
+      lens: { kind: 'select', ...f.service.executionContext(f.id)! }
+    })
+    expect(f.api.execute.mock.calls[0][0].runHints).toMatchObject({ session: 'initial', guarded: true, schema: false })
+    expect(f.evidence()).toBeUndefined()
+    expect(f.service.executionContext(f.id)?.request).toMatchObject({ session: 'reuse', contextEpoch: epoch })
+  })
+
+  it('does not assume a session after a guarded run without a matching proof', async () => {
+    const f = positioned()
+    f.options.enabled = false
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, { runProof: undefined }) }))
+    await f.run()
+    expect(f.queries.getSnapshot()[f.id]?.session).toBeDefined()
+    expect(f.service.executionContext(f.id)).toBeUndefined()
+  })
+
+  it.each(['environment', 'lock'])('rejects a changed %s while safety approval is pending', async change => {
+    const f = positioned()
+    f.queries.setSafetyGate(async () => {
+      if (change === 'lock') f.documents.update(f.id, { readOnlyLock: true })
+      else Object.assign(f.connection, { environment: 'Production' })
+      return { allowed: true }
+    })
+    await f.run()
+    expect(f.api.execute).not.toHaveBeenCalled()
+    expect(f.results.begin).not.toHaveBeenCalled()
+  })
+
   it('requires a safety gate and abandons an approval that outlives the clicked scope', async () => {
     const f = positioned()
     await f.run()
@@ -87,6 +156,24 @@ describe('guarded statement dispatch', () => {
     await f.run()
     expect(f.api.execute).not.toHaveBeenCalled()
     expect(f.results.begin).not.toHaveBeenCalled()
+    expect(f.queries.getSnapshot()[f.id]?.running).toBeUndefined()
+  })
+
+  it.each(['approval', 'dispatch'])('does not record a statement cancelled before submission during %s', async step => {
+    const f = positioned(true)
+    const history = vi.fn()
+    f.queries.onQueryRecorded = history
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    f.queries.setCostGate(async () => true)
+    f.queries.bigQueryParametersForSql = () => ({ ok: true, signature: '' })
+    f.queries.statementEstimate = async () => {
+      if (step === 'approval') f.invalidate()
+      return { epoch: 'a'.repeat(64), current: () => true }
+    }
+    f.events.subscribe(event => { if (step === 'dispatch' && event.type === 'query.started') f.invalidate() })
+    await f.run()
+    expect(f.api.execute).not.toHaveBeenCalled()
+    expect(history).not.toHaveBeenCalled()
     expect(f.queries.getSnapshot()[f.id]?.running).toBeUndefined()
   })
 
@@ -120,8 +207,8 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     definitions: [span], verifiedDependencies: true }
   const sql = 'WITH\n' + definition + '\n' + (big ? 'SELECT * FROM `prices` LIMIT 7;' : 'SELECT TOP (7) * FROM [prices];')
 
-  function arrange(change = '') {
-    const f = fixture(change === 'bidi' ? source.replace('5 AS price', '5 AS pr\u202Ece') : source, big)
+  function arrange(change = '', maxRows = 0) {
+    const f = fixture(change === 'bidi' ? source.replace('5 AS price', '5 AS pr\u202Ece') : source, big, undefined, maxRows)
     const { queries, documents, id } = f
     let revision = 1, select = () => {}, swap = () => {}, parameters = (_id: string) => {}, current = true, connected = true
     const changed = new Set<() => void>()
@@ -185,8 +272,12 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     await f.run()
     expect(f.ask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'Run preview', sql,
       target: big ? 'BigQuery · varia-alpha / ds' : 'SQL Server · test / master' }))
-    expect(f.proof).toHaveBeenCalledExactlyOnceWith({ sql, dialect: provider, connectionId: f.connection.id, startLine: 1, ctePreviewRows: 7 })
-    expect(f.safety).toHaveBeenCalledExactlyOnceWith(f.id, sql, { line: 1, column: 1 }, expect.any(AbortSignal))
+    expect(f.proof).toHaveBeenCalledExactlyOnceWith({ sql, dialect: provider, connectionId: f.connection.id, startLine: 1,
+      allowDeclareInReadOnly: false, ctePreviewRows: 7 })
+    expect(f.safety).toHaveBeenCalledExactlyOnceWith(f.id, sql, { line: 1, column: 1 }, expect.any(AbortSignal), undefined, {
+      kind: 'select', current: expect.any(Function), request: { session: big ? 'fresh' : 'initial', schema: false },
+      cte: { anchor, rows: 7, provider, target: expect.any(String) }
+    })
     expect(f.estimate).toHaveBeenCalledTimes(big ? 1 : 0)
     if (big) expect(f.estimate).toHaveBeenCalledWith(f.id, sql, 'select', true, false, expect.any(AbortSignal), expect.any(Function), undefined, true)
     expect(f.changed.size).toBe(0)
@@ -194,7 +285,7 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     expect(f.api.execute).toHaveBeenCalledOnce()
     const submitted = f.api.execute.mock.calls[0][0]
     expect(submitted).toMatchObject({
-      sql, connectionId: f.connection.id, sessionId: f.id, startLine: 1, readOnly: true,
+      sql, connectionId: f.connection.id, sessionId: f.id, startLine: 1, readOnly: true, maxRows: 7,
       ...big ? { dataset: 'ds', noSession: true } : { database: 'master' },
       runHints: { guarded: true, schema: false, ...big && { estimateEpoch: 'b'.repeat(32) } }
     })
@@ -214,6 +305,41 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     expect(f.queries.sourceLine(f.id, submitted.queryId, 3)).toBeUndefined()
     expect(f.queries.revealGeneratedLine(f.id, submitted.queryId, 3)).toBe(true)
     expect(f.show).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a stricter grid row limit without changing the reviewed SQL', async () => {
+    const f = arrange('', 3)
+    await f.run()
+    expect(f.api.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sql, maxRows: 3 }))
+  })
+
+  it.each([false, true])('requires another verified bounded read even with prompts disabled (lock %s)', async readOnlyLock => {
+    const f = arrange()
+    f.documents.update(f.id, { readOnlyLock })
+    const classifySafety = vi.fn()
+    const guard = new SafetyGuardService({
+      api: { classifySafety }, monaco: {} as never, documents: f.documents, queries: f.queries, events: f.events,
+      connections: { get: () => f.connection }, safetyPrompts: { ask: vi.fn() },
+      settings: { getSnapshot: () => ({ values: { ...defaultSettings,
+        'queryExecution.safety.enabled': false, 'queryExecution.safety.allowDeclareInReadOnly': true } }) }
+    })
+    onTestFinished(() => guard.dispose())
+    f.queries.setSafetyGate((...args) => guard.beforeExecute(...args))
+    const read = {
+      dialect: provider, readOnlySafe: true, hasSyntaxErrors: false,
+      statements: [{ category: 'readOnly', readOnlyAllowed: true, kind: big ? 'WITH ... SELECT' : 'SELECT',
+        batchNumber: 1, startLine: 1, startColumn: 1 }]
+    }
+    classifySafety.mockResolvedValueOnce({ ok: true, value: read })
+    await f.run()
+    expect(f.api.execute).not.toHaveBeenCalled()
+    expect(f.estimate).not.toHaveBeenCalled()
+    expect(classifySafety).toHaveBeenCalledExactlyOnceWith({
+      sql, connectionId: f.connection.id, dialect: provider, startLine: 1, allowDeclareInReadOnly: false, ctePreviewRows: 7
+    })
+    classifySafety.mockResolvedValueOnce({ ok: true, value: { ...read, verifiedCteRead: true } })
+    await f.run()
+    expect(f.api.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sql, readOnly: true, maxRows: 7 }))
   })
 
   it.each(['cancel', 'selected', 'unverified', 'bidi', 'target-bidi', 'no-gate', ...big ? ['no-estimate'] : []])('inspection has no side effects (%s)', async change => {
@@ -381,6 +507,37 @@ describe('exact run evidence', () => {
     expect(f.evidence()?.elapsedMs).toBe(95)
     await f.queries.execute(f.id)
     expect(f.evidence()?.schema).toHaveLength(1)
+  })
+
+  it('drops a parked observation immediately when an already dirty model changes', async () => {
+    const f = fixture('SELECT 0')
+    f.model.edit(select)
+    await f.queries.execute(f.id)
+    expect(f.evidence()?.grid).toBeDefined()
+    const changed = vi.fn()
+    f.service.subscribe(changed)
+    f.model.edit('SELECT 2')
+    expect(changed).toHaveBeenCalledExactlyOnceWith(f.id)
+    f.model.undo()
+    f.release()
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(f.evidence()).toBeUndefined()
+  })
+
+  it.each(['schema', 'grid'] as const)('returns released %s bytes to the cache without evicting the run', async facet => {
+    const limit = 2048, budget = new HintCacheBudget(limit)
+    const f = fixture(select, false, budget)
+    await f.queries.execute(f.id)
+    const prior = f.evidence()!
+    expect(prior[facet]).toBeDefined()
+    if (facet === 'grid') f.release()
+    else { f.options.schema = false; f.service.optionsChanged(f.id) }
+    const remaining = f.evidence()!
+    expect(remaining[facet]).toBeUndefined()
+    const other = { pad: '' }
+    other.pad = ' '.repeat(limit - new TextEncoder().encode(JSON.stringify(remaining) + JSON.stringify(other)).length)
+    expect(budget.retain(other, other, vi.fn())).toBe(true)
+    expect(f.evidence()?.queryId).toBe(prior.queryId)
   })
 
   it('keeps settings opt-in and drops the least recently used model on eviction', async () => {

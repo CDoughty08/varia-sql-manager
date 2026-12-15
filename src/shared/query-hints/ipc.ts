@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { bigQueryNameRules, isBigQueryName } from '../bigquery/names'
 import { languageLimits, languageRefreshRequestSchema } from '../language-service'
 import { queryHintCatalog, queryHintIds } from './catalog'
+import { describeLimits } from './describe'
 import { ctePreviewLimits, queryCteAnchorSchema, validCteAnchors } from './cte-preview'
 import { hintBoundary, hintGraphShape, hintLabelSchema, hintSpanSchema, queryHintLimits, validHintGraph } from './facts'
 export type { QueryCteAnchor } from './cte-preview'
@@ -72,6 +73,9 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
   }
   if (result.version !== request.version || result.provider !== request.context.providerId ||
     (!connected && result.attachSequence !== undefined)) return false
+  if ((request.focus || result.attachSequence === undefined || !request.families.includes('describeSchema') ||
+      request.text.length > describeLimits.characters || request.text.includes('\0')) &&
+      result.items.some(item => item.kind === 'scope' && item.describeCandidate)) return false
   const encoder = new TextEncoder()
   let metadataBytes = result.coldDatabases?.reduce((size, key) => size + encoder.encode(key).length, 0) ?? 0
   const anchors = result.ctePreviews

@@ -987,6 +987,7 @@ if (liveGroup is null)
         ("SqlLanguage", () => SqlLanguageChecks.RunAsync(Check)),
         ("QueryHints", () => QueryHintChecks.RunAsync(Check)),
         ("TsqlQueryHints", () => TsqlQueryHintChecks.RunAsync(Check)),
+        ("DescribeOutput", () => DescribeOutputChecks.RunAsync(Check)),
         ("SqlDefinition", () => SqlDefinitionChecks.RunAsync(Check)),
         ("SqlLanguageDiagnostics", () => SqlLanguageDiagnosticChecks.RunAsync(Check)),
         ("SqlCompletion", () => SqlCompletionChecks.RunAsync(Check)),

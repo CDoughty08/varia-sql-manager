@@ -235,7 +235,14 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const bound = connection()
     if (this.disposed || !current() || !bound || !live(bound) || bigQueryProject(bound) !== project) return false
     const generation = ++this.navigation
-    const result = await this.request(() => this.options.api.bigQueryJob({ connectionId, jobId, location }))
+    const { documents } = this.options
+    const source = documents.getSnapshot().activeId
+    // An explicit tab switch supersedes a pending reveal, even if the user then comes back.
+    // Stop watching before our own activation parks the source editor.
+    const stop = documents.subscribe(() => {
+      if (generation === this.navigation && documents.getSnapshot().activeId !== source) this.navigation++
+    })
+    const result = await this.request(() => this.options.api.bigQueryJob({ connectionId, jobId, location })).finally(stop)
     const now = connection()
     if (!result.ok || this.disposed || generation !== this.navigation || !current() || !now || !live(now)
       || now.generation !== bound.generation || bigQueryProject(now) !== project) return false

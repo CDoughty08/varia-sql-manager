@@ -459,6 +459,59 @@ internal static partial class BigQuerySessionChecks
         return true;
     }
 
+    static async Task GuardedStatementAsync(Action<bool, string> check, JsonObject key)
+    {
+        var bq = new Bq();
+        using var harness = new Harness(bq);
+        await harness.ConnectAsync(key);
+        var tab = Tab();
+        const string sql = "SELECT 1";
+        async Task<BigQueryDryRunResult?> Estimate(string id)
+        {
+            var answer = await harness.Call("bigquery.dryRun", new JsonObject
+            {
+                ["connectionId"] = harness.ConnectionId, ["sql"] = sql, ["dataset"] = "sales",
+                ["sessionId"] = id, ["hintEvidence"] = "execute"
+            });
+            return answer.Result as BigQueryDryRunResult;
+        }
+        void Guard(JsonObject args, string? estimateEpoch, string? sessionEpoch)
+        {
+            args["dataset"] = "sales";
+            args["runHints"] = new JsonObject
+            {
+                ["guarded"] = true, ["schema"] = false, ["estimateEpoch"] = estimateEpoch,
+                ["session"] = sessionEpoch is null ? "initial" : "reuse", ["contextEpoch"] = sessionEpoch
+            };
+        }
+
+        var initial = await Estimate(tab);
+        var first = await harness.Execute(tab, sql, args => Guard(args, initial?.ContextEpoch, null));
+        var epoch = first.Result?.RunProof?.ContextEpoch;
+        var session = harness.BigQuery.FindSession(tab);
+        check(initial is { InSession: false, ContextEpoch: not null } && epoch is not null
+            && session is { HasKnownDefaults: true, DefaultProjectSet: false, DefaultDataset: null },
+            "a verified single job creating a new session establishes initially unset defaults");
+        var next = await Estimate(tab);
+        var second = await harness.Execute(tab, sql, args => Guard(args, next?.ContextEpoch, epoch));
+        check(next is { InSession: true, ContextEpoch: not null } && second.Result is { Status: "completed", RunProof.Session: "reuse" }
+            && second.Result.RunProof.ContextEpoch == epoch && bq.UserInserts.Count() == 2 && SessionOf(bq.UserInserts.Last()) == session?.Id,
+            "a second guarded statement estimates and executes in the exact newly established session");
+        var prior = await Estimate(tab);
+        session?.SetDefaults(null, "other", false);
+        session?.SetDefaults(null, null, false);
+        var stale = await harness.Execute(tab, sql, args => Guard(args, prior?.ContextEpoch, epoch));
+        check(stale.Result?.Status != "completed" && bq.UserInserts.Count() == 2,
+            "a session change after approval bars dispatch even after restoring the same defaults");
+
+        var adopted = Tab();
+        var unknown = harness.BigQuery.Session(adopted, harness.BigQuery.Find(harness.ConnectionId)!);
+        unknown.Id = "sess-adopted";
+        var unverified = await Estimate(adopted);
+        check(unverified is { ContextEpoch: null } && !unknown.HasKnownDefaults,
+            "an existing session with unread defaults cannot borrow the first-job proof");
+    }
+
     public static async Task RunAsync(Action<bool, string> check)
     {
         Lint(check);
@@ -467,11 +520,13 @@ internal static partial class BigQuerySessionChecks
         using var rsa = System.Security.Cryptography.RSA.Create(2048);
         var key = BigQueryCredentialChecks.Key(rsa.ExportPkcs8PrivateKeyPem());
         await SessionsAsync(check, key);
+        await FirstObservationAsync(check, key);
         await ScriptsAsync(check, key);
         await RefusalsAsync(check, key);
         await UnknownOutcomeAsync(check, key);
         await ExpiryAsync(check, key);
         await DryRunsAsync(check, key);
+        await GuardedStatementAsync(check, key);
         await StopAsync(check, key);
         await StopWhileDecidingAsync(check, key);
         await DetachAsync(check, key);
@@ -569,6 +624,22 @@ internal static partial class BigQuerySessionChecks
     }
 
     /// <summary>A tab's session: created by its first job, carried by the next, tracked, committed and ended.</summary>
+    static async Task FirstObservationAsync(Action<bool, string> check, JsonObject key)
+    {
+        var bq = new Bq();
+        using var harness = new Harness(bq);
+        await harness.ConnectAsync(key);
+        var tab = Tab();
+        var first = await harness.Execute(tab, "SELECT 1", args =>
+        {
+            args["dataset"] = "sales";
+            args["runHints"] = new JsonObject { ["session"] = "initial", ["schema"] = false };
+        });
+        check(first.Result?.RunProof?.ContextEpoch is not null &&
+            harness.BigQuery.FindSession(tab) is { HasKnownDefaults: true, DefaultProjectSet: false, DefaultDataset: null },
+            "a verified first observation establishes the new session's unset defaults");
+    }
+
     static async Task SessionsAsync(Action<bool, string> check, JsonObject key)
     {
         var bq = new Bq();

@@ -44,7 +44,7 @@ export const guideCatalog = {
   'query-hints': {
     title: 'Read query hints and revisit results',
     summary: 'Inspect SQL Server and BigQuery types and sort positions, trace columns, preview CTEs, check row counts and reopen results.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'trace', 'INSERT', 'VALUES', 'UNION', 'CTE preview'],
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'trace', 'INSERT', 'VALUES', 'UNION', 'CTE preview', 'describe output schema', 'dry run', 'scan cost', 'scan size'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
@@ -60,6 +60,7 @@ export const guideCatalog = {
       { id: 'query.execute', context: 'queryEditor' },
       { id: 'editor.setQueryHintMode', context: 'queryEditor' },
       { id: 'editor.toggleQueryHints', context: 'queryEditor' },
+      { id: 'editor.describeOutputSchema', context: 'queryEditor' },
       { id: 'editor.inspectQueryHints', context: 'queryEditor' },
       { id: 'editor.previewQueryCte', context: 'queryEditor' },
       { id: 'editor.traceQueryColumn', context: 'queryEditor' },
@@ -74,6 +75,7 @@ export const guideCatalog = {
       'textEditor.queryHints.run.mode', 'textEditor.queryHints.run.readsOnly',
       'textEditor.queryHints.lastRun.mode', 'textEditor.queryHints.duration.mode', 'textEditor.queryHints.rowCount.mode',
       'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode',
+      'textEditor.queryHints.describeSchema.mode', 'textEditor.queryHints.describeSchema.inline', 'textEditor.queryHints.describedSchema',
       'textEditor.queryHints.scanBytes.mode', 'textEditor.queryHints.scanCost.mode', 'textEditor.queryHints.estimateDetails.mode',
       'textEditor.queryHints.estimatedSchema', 'textEditor.queryHints.insertTarget.mode',
       'textEditor.queryHints.setMapping.mode', 'textEditor.queryHints.trace.mode', 'textEditor.queryHints.trace.trigger',
@@ -81,6 +83,7 @@ export const guideCatalog = {
       'textEditor.queryHints.ctePreview.mode', 'textEditor.queryHints.ctePreview.rows', 'textEditor.queryHints.ctePreview.review'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
+      'src/renderer/src/languages/DescribeOutputService.ts', 'src/renderer/src/editor/query-hint-estimates.ts',
       'src/renderer/src/editor/query-hint-runs.ts', 'src/renderer/src/services/query-run-evidence.ts', 'backend/Varia.Backend/QueryRunEvidence.cs',
       'src/renderer/src/editor/query-hint-mappings.ts', 'src/renderer/src/editor/query-hint-trace.ts', 'src/renderer/src/editor/query-hint-trace-view.ts',
       'src/renderer/src/editor/query-hint-cte.ts', 'src/shared/query-hints/cte-preview.ts',
