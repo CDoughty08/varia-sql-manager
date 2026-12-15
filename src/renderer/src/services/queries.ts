@@ -314,7 +314,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   /** BigQuery: builds session-only query parameter payloads (never persisted); returns an error when mixed-mode or invalid. */
   bigQueryParametersForSql?: (tabId: string, sql: string, slice?: import('../bigquery/BigQueryParameterService').BigQueryParameterSliceContext) => import('../bigquery/BigQueryParameterService').BuiltParametersResult
   /** BigQuery: invoked when Execute is blocked due to unset, mixed-mode, or invalid parameter values (opens the ParameterPopover). */
-  onBigQueryParametersBlocked?: (tabId: string, error: string) => void
+  onBigQueryParametersBlocked?: (tabId: string, error: string, parameterKey?: string) => void
   /** Optional hook called after each completed/failed/cancelled SQL execution to record local query history. */
   onQueryRecorded?: (record: QueryHistoryRecordInput) => void
   constructor(private documents: DocumentService, private api: QueryApi, private getConnection: (id: string) => QueryConnection | undefined, private events: EventBus,
@@ -1544,7 +1544,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (bigQuery && !attach && !preview && this.bigQueryParametersForSql) {
       const built = this.bigQueryParametersForSql(tabId, sql, paramSlice)
       if (!built.ok) {
-        this.onBigQueryParametersBlocked?.(tabId, built.error)
+        this.onBigQueryParametersBlocked?.(tabId, built.error, built.parameterKey)
         return
       }
       builtParams = built

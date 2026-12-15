@@ -231,21 +231,27 @@ export function validateBigQueryScalarValue(type: BigQueryParameterScalarType, r
   }
 }
 
-/** Validates one `BigQueryQueryParameter` (scalar or `ARRAY<T>`). Returns an error message or undefined. */
-export function validateBigQueryParameter(param: BigQueryQueryParameter): string | undefined {
+/** Keep the failing array index alongside its message so the editor can focus the corresponding value. */
+export function bigQueryParameterIssue(param: BigQueryQueryParameter): { error: string; invalidItemIndex?: number } | undefined {
   if (param.isNull) return undefined
   if (param.isArray) {
     const items = param.arrayValues ?? []
     if (items.length > bigQueryParameterLimits.maxArrayItems) {
-      return `At most ${bigQueryParameterLimits.maxArrayItems.toLocaleString()} array items are allowed.`
+      return { error: `At most ${bigQueryParameterLimits.maxArrayItems.toLocaleString()} array items are allowed.`, invalidItemIndex: bigQueryParameterLimits.maxArrayItems }
     }
     for (let i = 0; i < items.length; i++) {
       const err = validateBigQueryScalarValue(param.type, items[i])
-      if (err) return `Item ${i + 1}: ${err}`
+      if (err) return { error: `Item ${i + 1}: ${err}`, invalidItemIndex: i }
     }
     return undefined
   }
-  return validateBigQueryScalarValue(param.type, param.value ?? '')
+  const error = validateBigQueryScalarValue(param.type, param.value ?? '')
+  return error ? { error } : undefined
+}
+
+/** Validate a scalar or ARRAY parameter when only the message is needed. */
+export function validateBigQueryParameter(param: BigQueryQueryParameter): string | undefined {
+  return bigQueryParameterIssue(param)?.error
 }
 
 /** Default placeholder shown in parameter value inputs by BigQuery scalar type. */

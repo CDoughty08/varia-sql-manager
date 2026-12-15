@@ -159,6 +159,7 @@ describe('BigQuery parameter schema, ARRAY<T>, NULL, validation & provider bound
     expect(validateBigQueryScalarValue('INT64', 'not_int')).toBeDefined()
     expect(validateBigQueryScalarValue('DATE', '2026-02-30')).toBeDefined()
     expect(validateBigQueryScalarValue('JSON', '{broken')).toBeDefined()
+    expect(validateBigQueryParameter({ type: 'STRING', isArray: true, arrayValues: [''] })).toBeUndefined()
     expect(validateBigQueryParameter({ name: 'bad_arr', type: 'INT64', isArray: true, arrayValues: ['1', 'abc'] })).toContain('Item 2')
   })
 
@@ -581,6 +582,9 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
       subscribe: (cb: () => void) => { connListeners.add(cb); return () => { connListeners.delete(cb) } }
     }
     const params = new BigQueryParameterService(docs, { connections })
+    expect(params.buildForSql('tab-1', 'SELECT ? AS second_val;', { startLine: 2 })).toMatchObject({ ok: false, reason: 'unset', parameterKey: 'pos:1' })
+    params.updateBinding('tab-1', 'pos:1', { type: 'INT64', value: 'oops' })
+    expect(params.buildForSql('tab-1', 'SELECT ? AS second_val;', { startLine: 2 })).toMatchObject({ ok: false, reason: 'invalid', parameterKey: 'pos:1' })
     params.updateBinding('tab-1', 'pos:0', { type: 'STRING', value: 'secret-first' })
     params.updateBinding('tab-1', 'pos:1', { type: 'INT64', value: '777' })
 
@@ -984,7 +988,7 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     expect(params.stateFor('tab-u')?.hasErrors).toBe(true)
     expect(params.stateFor('tab-u')?.rows[0].unset).toBe(true)
     expect(params.stateFor('tab-u')?.rows[0].error).toBe('Parameter @email has no value')
-    expect(params.buildForSql('tab-u', sqlText)).toEqual({ ok: false, error: 'Parameter @email has no value', reason: 'unset' })
+    expect(params.buildForSql('tab-u', sqlText)).toEqual({ ok: false, error: 'Parameter @email has no value', reason: 'unset', parameterKey: 'named:email' })
 
     const executeMock = vi.fn(async () => ({
       ok: true as const,
@@ -1029,7 +1033,7 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
 
     // Never-edited @email blocks via onBigQueryParametersBlocked and NEVER calls api.execute!
     await queries.execute('tab-u')
-    expect(blockedMock).toHaveBeenCalledWith('tab-u', 'Parameter @email has no value')
+    expect(blockedMock).toHaveBeenCalledWith('tab-u', 'Parameter @email has no value', 'named:email')
     expect(executeMock).not.toHaveBeenCalled()
     expect(costGateMock).not.toHaveBeenCalled()
 
@@ -1529,7 +1533,7 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     const afterClear = params.stateFor('tab-clear')?.rows[0]
     expect(afterClear?.unset).toBe(true)
     expect(afterClear?.binding.set).toBe(false)
-    expect(params.buildForSql('tab-clear', 'SELECT @email')).toEqual({ ok: false, error: 'Parameter @email has no value', reason: 'unset' })
+    expect(params.buildForSql('tab-clear', 'SELECT @email')).toEqual({ ok: false, error: 'Parameter @email has no value', reason: 'unset', parameterKey: 'named:email' })
 
     // Explicit '' button passes set: true and binds empty string intentionally.
     params.updateBinding('tab-clear', 'named:email', { value: '', set: true })
@@ -1636,7 +1640,7 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     params.updateBinding('tab-bool', 'named:flag', { isNull: false })
     expect(params.stateFor('tab-bool')?.rows[0].unset).toBe(true)
     expect(params.stateFor('tab-bool')?.rows[0].binding.set).toBe(false)
-    expect(params.buildForSql('tab-bool', 'SELECT @flag')).toEqual({ ok: false, error: 'Parameter @flag has no value', reason: 'unset' })
+    expect(params.buildForSql('tab-bool', 'SELECT @flag')).toEqual({ ok: false, error: 'Parameter @flag has no value', reason: 'unset', parameterKey: 'named:flag' })
 
     // Same for ARRAY on -> off on BOOL with empty scalar value
     params.updateBinding('tab-bool', 'named:flag', { isArray: true })
@@ -1697,7 +1701,7 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     const emailAfterNull = params.stateFor('tab-toggles')?.rows.find(r => r.key === 'named:email')
     expect(emailAfterNull?.binding.set).toBe(false)
     expect(emailAfterNull?.unset).toBe(true)
-    expect(params.buildForSql('tab-toggles', 'SELECT @email')).toEqual({ ok: false, error: 'Parameter @email has no value', reason: 'unset' })
+    expect(params.buildForSql('tab-toggles', 'SELECT @email')).toEqual({ ok: false, error: 'Parameter @email has no value', reason: 'unset', parameterKey: 'named:email' })
 
     params.updateBinding('tab-toggles', 'named:raw', { type: 'BYTES' })
     params.updateBinding('tab-toggles', 'named:raw', { isNull: true })
@@ -1719,7 +1723,7 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     const arrRow = params.stateFor('tab-toggles')?.rows.find(r => r.key === 'named:keep_ids')
     expect(arrRow?.unset).toBe(true)
     expect(arrRow?.binding.set).toBe(false)
-    expect(params.buildForSql('tab-toggles', 'SELECT @keep_ids')).toEqual({ ok: false, error: 'Parameter @keep_ids has no value', reason: 'unset' })
+    expect(params.buildForSql('tab-toggles', 'SELECT @keep_ids')).toEqual({ ok: false, error: 'Parameter @keep_ids has no value', reason: 'unset', parameterKey: 'named:keep_ids' })
 
     // Explicit empty-array confirmation allows sending arrayValues: [].
     params.updateBinding('tab-toggles', 'named:keep_ids', { allowEmptyArray: true })

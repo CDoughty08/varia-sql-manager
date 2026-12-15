@@ -252,7 +252,8 @@ Editable SQL Server (`sql`) and BigQuery (`googlesql`) query editors provide cod
 on macOS, **Edit › IntelliSense › Quick Fix…**, or the editor context menu) backed by `src/renderer/src/editor/sql-quick-fixes.ts`
 and the shared `src/shared/completion/expand-star.ts` helper. **Ctrl+Shift+R** (**⇧⌘R**) stays owned by **Refresh Local Cache**.
 Automatic margin lightbulb polling only fires when the caret sits on or inside a `SELECT *` / `t.*` wildcard; explicit
-invocation (**Ctrl+.** / **⌘.**) surfaces all applicable actions below.
+invocation (**Ctrl+.** / **⌘.**) surfaces all applicable actions below. On a bookmarked line, use the shortcut or menu
+when the bookmark takes the lightbulb’s place in the margin.
 
 - **`Expand SELECT *` / `Expand t.*` (`quickfix`):** Detects `SELECT *`, `SELECT t.*`, `SELECT schema.table.*`, and
   `SELECT project.dataset.table.*` (ignoring comments, strings, multiplication, and `COUNT(*)`, and staying quiet on

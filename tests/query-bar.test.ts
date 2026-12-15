@@ -275,6 +275,8 @@ describe('query bar', () => {
     expect(plain).toContain('class="ui-button bigquery-session-chip"')
     expect(plain).toContain('aria-label="Session"')
     expect(plain).toContain('aria-label="Query dataset"')
+    expect(plain).not.toContain('aria-label="Plan"')
+    expect(plain).not.toContain('aria-label="Include Client Statistics"')
     expect(plain).not.toContain('query-session-override')
     const info = { defaultProject: 'acme-analytics', defaultProjectSet: true as const, tempTables: ['recent_orders', 'dim_cache'], tempTableCount: 2, transaction: 'none' as const }
     vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { bigQuerySession: { connectionId: 'bq', info } } })

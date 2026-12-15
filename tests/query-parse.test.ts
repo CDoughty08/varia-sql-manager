@@ -120,7 +120,7 @@ describe('query.parse command, service, and QueryBar', () => {
 
     const bqTab = documents.create('b.sql', 'SELECT 1', 'dataset1', 'bq-1')
     const bqHtml = render(createElement(QueryBar, { tabId: bqTab.id }))
-    expect(bqHtml).toMatch(/aria-label="Parse"[^>]*disabled=""/)
+    expect(bqHtml).not.toContain('aria-label="Parse"')
   })
 
   it('runs Parse on the active selection, shows Commands completed successfully., and keeps the tab session untouched', async () => {

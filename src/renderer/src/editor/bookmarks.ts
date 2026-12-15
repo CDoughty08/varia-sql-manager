@@ -1,3 +1,4 @@
+import type { editor } from 'monaco-editor'
 import type { EventBus } from '../core/events'
 import { focusWindowOf } from '../core/focus'
 import { SnapshotStore } from '../core/store'
@@ -80,6 +81,27 @@ export class BookmarkService extends SnapshotStore<BookmarkSnapshot> implements 
         this.reconcileCrossViews()
       }
     })
+  }
+  /** Monaco falls back to painting Quick Fix over column one when a bookmark occupies its glyph margin. */
+  bindEditor(instance: editor.ICodeEditor): Disposable {
+    const container = instance.getContainerDomNode()
+    let line: number | undefined
+    const refresh = () => {
+      // Code actions are anchored to the normalized selection start, even when the caret is at the other end.
+      line = instance.getSelection()?.startLineNumber
+      const marked = this.tabs.size > 0 && line !== undefined && instance.getLineDecorations(line)?.some(d => d.options.glyphMarginClassName === bookmarkOptions.glyphMarginClassName)
+      container.classList.toggle('bookmark-at-selection-start', !!marked)
+    }
+    const model = instance.onDidChangeModel(refresh)
+    const selection = instance.onDidChangeCursorSelection(event => { if (line !== event.selection.startLineNumber) refresh() })
+    const margins = instance.onDidChangeModelDecorations(event => { if (event.affectsGlyphMargin) refresh() })
+    refresh()
+    return { dispose: () => {
+      margins.dispose()
+      selection.dispose()
+      model.dispose()
+      container.classList.remove('bookmark-at-selection-start')
+    } }
   }
   private modelOf(tabId: string, pane: BookmarkPane): BookmarkModel | undefined {
     return pane === 'secondary' ? this.documents.getSecondaryModel?.(tabId) : this.documents.getModel(tabId)

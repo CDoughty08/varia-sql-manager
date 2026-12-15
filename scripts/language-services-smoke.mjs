@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -485,10 +485,26 @@ try {
 
   // T-SQL Lightbulb Quick Fix menu (Ctrl+. / ⌘.): verifies Expand SELECT *, Normalize AS Aliases, Qualify Unqualified Columns,
   // and Format Statement at Caret rewrite the editor text cleanly with zero error/warning notifications.
-  await setText(page, bottomB, 'SELECT * FROM dbo.Orders o')
-  await editorTextbox(bottomB).focus()
+  await setText(page, bottomB, 'SELECT *\nFROM dbo.Orders o')
+  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(`${mod}+K`)
+  await page.keyboard.press(`${mod}+K`)
+  await expect(editorSurface(bottomB).locator(part.bookmarkGlyph)).toBeVisible()
+  // A forward selection moves the caret to line two while Quick Fix remains anchored on the bookmark.
+  await page.keyboard.press(`${mod}+A`)
+  const inlineBulb = editorSurface(bottomB).locator('[widgetid="LightBulbWidget"][monaco-visible-content-widget="true"]')
+  await expect(inlineBulb).toHaveCount(1)
+  await expect(inlineBulb).toBeHidden()
+  // Join the lines. Monaco's inline fallback must still stay off SELECT on an empty selection.
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('End')
+  await page.keyboard.press('Delete')
+  await page.keyboard.insertText(' ')
+  await expect.poll(() => text(bottomB)).toBe('SELECT * FROM dbo.Orders o')
   await page.keyboard.press('Home')
   for (let i = 0; i < 'SELECT '.length; i++) await page.keyboard.press('ArrowRight')
+  await expect(inlineBulb).toHaveCount(1)
+  await expect(inlineBulb).toBeHidden()
   await page.keyboard.press(`${mod}+Period`)
   const tsqlQf = quickFixMenu(page)
   await expect(tsqlQf).toBeVisible()

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react'
 import {
   BIGQUERY_PARAMETER_SCALAR_TYPES,
   placeholderForParameterType,
@@ -6,6 +6,7 @@ import {
 } from '../../../shared/bigquery/parameters'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import { revealBy } from '../kit/document-frame'
 import StateChipPopover from '../kit/StateChipPopover'
 import type { BigQueryParameterBinding } from './BigQueryParameterService'
 
@@ -16,6 +17,16 @@ const EMPTY_PARAMS_STORE = {
   getSnapshot: () => new Map<string, undefined>()
 }
 
+// StateChipPopover focuses the keyboard trigger’s target and Execute can refocus an open list.
+// In both cases reveal its label and error, or just the input for an array taller than the list.
+function revealParameter({ currentTarget, target }: FocusEvent<HTMLDivElement>) {
+  if (!target.hasAttribute('data-autofocus')) return
+  const view = currentTarget.getBoundingClientRect()
+  const row = target.closest('.bigquery-params-row')?.getBoundingClientRect()
+  const item = row && row.height <= view.height ? row : target.getBoundingClientRect()
+  currentTarget.scrollTop += revealBy(item.top, item.bottom, view.top, view.bottom)
+}
+
 interface ParameterRowProps {
   readonly tabId: string
   readonly rowKey: string
@@ -23,6 +34,7 @@ interface ParameterRowProps {
   readonly binding: BigQueryParameterBinding
   readonly unset: boolean
   readonly error?: string
+  readonly invalidItemIndex?: number
   readonly draft: string
   readonly isAutoFocusRow: boolean
   readonly onUpdate: (key: string, patch: Partial<BigQueryParameterBinding>) => void
@@ -37,6 +49,7 @@ const ParameterRow = memo(function ParameterRow({
   binding,
   unset,
   error,
+  invalidItemIndex,
   draft,
   isAutoFocusRow,
   onUpdate,
@@ -77,6 +90,7 @@ const ParameterRow = memo(function ParameterRow({
           <input
             type="checkbox"
             aria-label={`NULL for ${label}`}
+            data-autofocus={isAutoFocusRow && binding.isNull ? '' : undefined}
             checked={binding.isNull}
             onChange={e => onUpdate(rowKey, { isNull: e.target.checked })}
           />
@@ -94,7 +108,7 @@ const ParameterRow = memo(function ParameterRow({
           disabled
         />
       ) : binding.isArray ? (() => {
-        const firstEmptyIdx = binding.arrayValues.findIndex(item => item.length === 0)
+        const focusAdd = invalidItemIndex === undefined
         return (
           <div className="bigquery-params-array">
             {binding.arrayValues.length > 0 && (
@@ -104,10 +118,10 @@ const ParameterRow = memo(function ParameterRow({
                     <input
                       type="text"
                       className="ui-field bigquery-params-input"
-                      data-autofocus={isAutoFocusRow && idx === firstEmptyIdx ? '' : undefined}
+                      data-autofocus={isAutoFocusRow && idx === invalidItemIndex ? '' : undefined}
                       aria-label={`${label} item ${idx + 1}`}
-                      aria-invalid={error ? true : undefined}
-                      aria-describedby={errorId}
+                      aria-invalid={idx === invalidItemIndex || undefined}
+                      aria-describedby={idx === invalidItemIndex ? errorId : undefined}
                       value={item}
                       placeholder={placeholderForParameterType(binding.type)}
                       onChange={e => {
@@ -135,10 +149,10 @@ const ParameterRow = memo(function ParameterRow({
               <input
                 type="text"
                 className="ui-field bigquery-params-input"
-                data-autofocus={isAutoFocusRow && firstEmptyIdx < 0 ? '' : undefined}
+                data-autofocus={isAutoFocusRow && focusAdd ? '' : undefined}
                 aria-label={`Add item to ${label}`}
-                aria-invalid={error ? true : undefined}
-                aria-describedby={errorId}
+                aria-invalid={error && focusAdd ? true : undefined}
+                aria-describedby={focusAdd ? errorId : undefined}
                 value={draft}
                 placeholder={`Add ${binding.type} item (${placeholderForParameterType(binding.type)})`}
                 onChange={e => onDraftChange(rowKey, e.target.value)}
@@ -249,6 +263,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
       ?? node.querySelector<HTMLElement>('.bigquery-params-row[data-invalid] .bigquery-params-input:not(:disabled)')
       ?? node.querySelector<HTMLElement>('.bigquery-params-row[data-unset] .bigquery-params-input:not(:disabled)')
       ?? node.querySelector<HTMLElement>('.bigquery-params-input:not(:disabled)')
+      ?? node.querySelector<HTMLElement>('select:not(:disabled)')
     if (target) {
       focusedOpenReq.current = seq
       target.focus({ preventScroll: true })
@@ -316,25 +331,32 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
     : state.extracted.mode === 'named'
       ? 'Named (@param)'
       : 'Positional (?)'
+  const paged = state.count > state.rows.length
   const errorRowCount = state.rows.filter(r => r.error).length
   const issueCount = errorRowCount > 0 ? errorRowCount : (state.globalError ? 1 : 0)
+  // A page's invalid rows do not describe the whole document. Report the query limit on every page.
+  const issueLabel = paged ? 'full query exceeds parameter limit' : `${issueCount} ${issueCount === 1 ? 'issue' : 'issues'}`
   const chipLabel = `Parameters (${state.count})`
   const triggerAriaLabel = stale
     ? `${chipLabel} (stale — click to refresh)`
     : mixed
       ? `${chipLabel} (mixed mode error)`
       : state.hasErrors
-        ? `${chipLabel} (${issueCount} ${issueCount === 1 ? 'issue' : 'issues'})`
+        ? `${chipLabel} (${issueLabel})`
         : chipLabel
   const chipTitle = stale
     ? 'Live parameter scan paused above 250K characters. Click to refresh parameters.'
-    : mixed
-      ? state.extracted.error
+    : mixed || paged
+      ? state.globalError
       : state.hasErrors
         ? `Query parameters need attention (${issueCount}): ${state.error}`
         : `${state.count} BigQuery query ${state.count === 1 ? 'parameter' : 'parameters'} (${modeLabel}). Session-only in memory.`
 
-  const firstFocusKey = state.rows.find(r => (r.unset || !!r.error) && !r.binding.isNull)?.key
+  const requested = autoFocusFromRequest && state.openRequestKey
+  const requestedRow = state.rows.find(r => r.key === requested)
+  const alert = requestedRow && !requestedRow.error && state.openRequestError ? state.openRequestError : state.globalError
+  const firstFocusKey = requestedRow?.key
+    ?? state.rows.find(r => (r.unset || !!r.error) && !r.binding.isNull)?.key
     ?? state.rows.find(r => !r.binding.isNull)?.key
 
   return (
@@ -372,7 +394,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
       triggerContent={
         <>
           <Icon name="symbol-parameter" />
-          <span className="bigquery-params-chip-label">{chipLabel}</span>
+          <span className="bigquery-params-chip-count"><span className="bigquery-params-chip-label">Parameters </span>({state.count})</span>
           {showErrorTone && <Icon name="warning" className="bigquery-params-chip-warn" />}
         </>
       }
@@ -388,20 +410,28 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
         <span className="bigquery-params-session-note">Session-only · never saved to disk or history</span>
       </div>
 
-      {state.globalError && (
+      {alert && (
         <div className="bigquery-params-mixed-error" role="alert">
           <Icon name="error" />
-          <span>{state.globalError}</span>
+          <span>{alert}</span>
         </div>
       )}
 
-      {state.count > state.rows.length && (
-        <div className="bigquery-params-session-note">
-          Showing first {state.rows.length} of {state.count} parameters.
+      {paged && (
+        <div className="bigquery-params-title-row" role="group" aria-label="Parameter pages">
+          <button type="button" className="ui-button" data-control-variant="secondary"
+            disabled={state.rowOffset === 0} onClick={() => bigQueryParameters.movePage(tabId, -1)}>Previous</button>
+          <span className="bigquery-params-session-note" role="status">
+            {state.rowOffset > 0
+              ? `Showing parameters ${state.rowOffset + 1}–${state.rowOffset + state.rows.length} of ${state.count}.`
+              : `Showing first ${state.rows.length} of ${state.count} parameters.`}
+          </span>
+          <button type="button" className="ui-button" data-control-variant="secondary"
+            disabled={state.rowOffset + state.rows.length >= state.count} onClick={() => bigQueryParameters.movePage(tabId, 1)}>Next</button>
         </div>
       )}
 
-      <div className="bigquery-params-list" ref={listRef}>
+      <div key={state.rowOffset} className="bigquery-params-list" ref={listRef} onFocus={revealParameter}>
         {state.rows.map(row => (
           <ParameterRow
             key={row.key}
@@ -411,6 +441,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
             binding={row.binding}
             unset={row.unset}
             error={row.error}
+            invalidItemIndex={row.invalidItemIndex}
             draft={draftArrayItem[row.key] ?? ''}
             isAutoFocusRow={row.key === firstFocusKey}
             onUpdate={handleUpdate}
@@ -424,7 +455,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
         <button type="button" className="ui-button" onClick={() => bigQueryParameters.clearTab(tabId)}>
           Reset values
         </button>
-        <button type="button" className="ui-button" onClick={() => setOpen(false)}>
+        <button type="button" className="ui-button" onClick={() => { setOpen(false); setAutoFocusFromRequest(false) }}>
           Close
         </button>
       </div>
