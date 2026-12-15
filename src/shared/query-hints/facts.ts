@@ -35,7 +35,7 @@ const typed = { ...named, type: facet(dataType).optional(), nullable: facet(z.bo
 const ordinal = z.int().positive().max(languageLimits.documentCharacters)
 const item = z.discriminatedUnion('kind', [
   // The adapter must positively identify a returned projection. A root INSERT ... SELECT also has outputs.
-  z.strictObject({ ...anchor, kind: z.literal('scope'), parent: id.optional(), returnsRows: z.literal(true).optional() }),
+  z.strictObject({ ...anchor, kind: z.literal('scope'), parent: id.optional(), returnsRows: z.literal(true).optional(), describeCandidate: z.literal(true).optional() }),
   z.strictObject({ ...named, kind: z.literal('source') }),
   z.strictObject({ ...typed, kind: z.literal('expression') }),
   z.strictObject({ ...typed, kind: z.literal('target'), ordinal }),
@@ -145,6 +145,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
     if (parent !== undefined && (!scope || start < scope.start || end > scope.end)) return false
     if (node.kind === 'scope') {
       if (scope && node.returnsRows) return false
+      if (node.describeCandidate && (!node.returnsRows || value.provider !== 'sqlserver' || passive && !passive.connected)) return false
       if (!scope) {
         if (start < statementEnd) return false
         statementEnd = end

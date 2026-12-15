@@ -87,7 +87,7 @@ import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
 import { parseDirective, shapes } from './backend/shapes.mjs'
-import { hintJob, hintJobDetails, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
+import { describeOutputReply, hintJob, hintJobDetails, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
 import { backendMethods } from '../../src/shared/ipc/methods.ts'
 import { nameKey } from '../../src/shared/ordinal-casing.ts'
 import { gunzipSync } from 'node:zlib'
@@ -2978,6 +2978,19 @@ async function workbench(id, method, params, credit) {
   }
   switch (method) {
     case 'system.health': return respond(id, { protocolVersion: 2, runtime: 'fake', platform: process.platform, smoVersion: 'fake', sqlClientVersion: 'fake', sqliteVersion: '3.0.0' })
+    case 'bigquery.dryRun': {
+      if (!workbenchConnections.get(params.connectionId)?.bigQuery || params.sql?.replaceAll('\r\n', '\n') !== hintSamples.bigquery) {
+        return respond(id, { faked: true, bytesProcessed: 0 })
+      }
+      if (!params.hintEvidence) return respond(id, { bytesProcessed: 1024, statementType: 'SELECT' })
+      return respond(id, {
+        bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true, inSession: false,
+        contextEpoch: 'a'.repeat(params.sessionId ? 64 : 32),
+        ...params.hintEvidence === 'schema' ? { schemaComplete: true, schema: [
+          { name: 'id', type: 'INT64', mode: 'REQUIRED' }, { name: 'customer', type: 'STRING', mode: 'NULLABLE' }
+        ] } : {}
+      })
+    }
     case 'bigquery.account': return respond(id, { kind: 'emulator', account: 'Anonymous (emulator)' })
     case 'language.lookup': {
       const conn = workbenchConnections.get(params.connectionId)
@@ -3266,6 +3279,7 @@ async function workbench(id, method, params, credit) {
       })
     }
     case 'language.queryHints': return respond(id, queryHintReply(params))
+    case 'language.describeOutput': return respond(id, describeOutputReply(params, workbenchConnections.get(params.connectionId)))
     case 'language.status': {
       if (await controlled('language-status-fail')) return fail(id, 'BACKEND_UNAVAILABLE', 'SQL language provider availability check failed.')
       const configured = await controlled('language-enabled')
@@ -3737,10 +3751,6 @@ async function workbench(id, method, params, credit) {
   const connection = workbenchConnections.get(params.connectionId)
   if (!connection) return fail(id, 'NOT_CONNECTED', 'Connect to a SQL Server first.')
   switch (method) {
-    case 'bigquery.dryRun':
-      if (connection.bigQuery && params.sql?.replaceAll('\r\n', '\n') === hintSamples.bigquery)
-        return respond(id, { bytesProcessed: 1024, statementType: 'SELECT' })
-      break
     case 'bigquery.jobs.get':
       if (connection.bigQuery && params.jobId === hintJob.jobId && params.location === hintJob.location)
         return respond(id, hintJobDetails)

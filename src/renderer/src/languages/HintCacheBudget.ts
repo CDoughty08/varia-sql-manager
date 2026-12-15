@@ -35,6 +35,9 @@ export class HintCacheBudget {
   }
 
   touch(owner: object): void {
+    // An eviction can synchronously repaint an editor and read another graph. While making
+    // room, keep the original recency order so those reads cannot evict the incoming entry.
+    if (this.bytes > this.limit) return
     const item = this.order.get(owner)
     if (!item) return
     this.order.delete(owner)

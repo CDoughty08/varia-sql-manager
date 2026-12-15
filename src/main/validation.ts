@@ -7,7 +7,7 @@ import { planParseSchema, planDocumentSchema } from '../shared/plans'
 import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
 import { queryParseRequestSchema, queryParseResultSchema, tooLargeParseScript } from '../shared/query-parse'
 import { indexChangedMaxItems, indexStoreConfigureModes, type RpcMethod } from '../shared/contracts'
-import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema } from '../shared/bigquery/dry-run'
+import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema, editorEstimateSchema } from '../shared/bigquery/dry-run'
 import { bigQueryQueryParametersSchema } from '../shared/bigquery/parameters'
 import { resultsRemoteQuerySchema } from '../shared/bigquery/remote-view'
 import { bigQueryPreviewTargetSchema, bigQueryPropertiesRequestSchema, bigQueryPropertiesSchema } from '../shared/bigquery/objects'
@@ -42,6 +42,7 @@ import { agentErrorLogsResultSchema, agentErrorLogsSchema } from '../shared/agen
 import { languageParseResultSchema, languageParseSchema } from '../shared/agent/parse.ts'
 import { languageCloseSchema, languageRequestSchema, languageCompleteRequestSchema, languageHoverRequestSchema, languageDiagnosticsRequestSchema, languageCompletionsSchema, languageHoverSchema, languageStatusSchema, languageRefreshRequestSchema, languageRefreshResultSchema, languageDiagnosticResultSchema, languageDefinitionSchema } from '../shared/language-service'
 import { matchesQueryHintsRequest, queryHintsRequestSchema, queryHintsResultSchema, type QueryHintsResult } from '../shared/query-hints/ipc'
+import { describeOutputRequestSchema, describeOutputResultSchema, matchesDescribeRequest, type DescribeOutputResult } from '../shared/query-hints/describe'
 export {
   queryHistoryClearSchema,
   queryHistoryDeleteSchema,
@@ -127,6 +128,7 @@ export const requestSchemas = {
   'language.hover': languageHoverRequestSchema,
   'language.diagnostics': languageDiagnosticsRequestSchema,
   'language.queryHints': queryHintsRequestSchema,
+  'language.describeOutput': describeOutputRequestSchema,
   'language.refresh': languageRefreshRequestSchema,
   'language.close': languageCloseSchema,
   'language.definition': languageRequestSchema,
@@ -287,6 +289,7 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'language.hover': languageHoverSchema,
   'language.diagnostics': languageDiagnosticResultSchema,
   'language.queryHints': queryHintsResultSchema,
+  'language.describeOutput': describeOutputResultSchema,
   'language.refresh': languageRefreshResultSchema,
   'language.close': z.object({ closed: z.boolean() }).strict(),
   'language.definition': languageDefinitionSchema,
@@ -359,10 +362,15 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
 
 export function validateResult(method: RpcMethod, value: unknown, params?: unknown): unknown {
   if (method === 'query.execute') return validateRunResult(value, params)
-  const schema = resultSchemas[method]
+  const hintRequest = method === 'bigquery.dryRun' ? (params as { hintEvidence?: unknown } | undefined)?.hintEvidence : undefined
+  const schema = hintRequest === 'estimate' || hintRequest === 'schema' ? editorEstimateSchema(hintRequest) : resultSchemas[method]
   if (!schema) return value
   const parsed = schema.safeParse(value)
   if (!parsed.success) throw new Error('The backend sent an invalid answer.')
+  if (method === 'language.describeOutput') {
+    const request = describeOutputRequestSchema.safeParse(params)
+    if (!request.success || !matchesDescribeRequest(parsed.data as DescribeOutputResult, request.data)) throw new Error('The backend sent an invalid answer.')
+  }
   if (method === 'language.queryHints') {
     const request = queryHintsRequestSchema.safeParse(params)
     if (!request.success || !matchesQueryHintsRequest(parsed.data as QueryHintsResult, request.data)) throw new Error('The backend sent an invalid answer.')

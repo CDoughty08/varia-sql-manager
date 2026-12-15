@@ -631,7 +631,8 @@ export class ConnectionOpenService {
         if (!isStillValid() || this.deps.generation() !== mutation.generation || this.handles.get(key) !== owner) continue
         owner.info = Object.freeze({ ...owner.info, database: change.newDatabase ?? owner.info.database, authentication, bindingRevision: change.bindingRevision })
         owner.initialization = Promise.resolve(owner.info)
-        changes.push({ targetId: before.targetId, handle, revision: ++owner.bindingEventRevision, options: after.options, authentication })
+        changes.push({ targetId: before.targetId, handle, revision: ++owner.bindingEventRevision,
+          bindingRevision: change.bindingRevision, options: after.options, authentication })
       }
       if (changes.length) this.deps.bindingsChanged?.(connectionBindingsChangedSchema.parse({ generation: mutation.generation, changes, ...warning ? { warning } : {} }))
     } catch (error) {

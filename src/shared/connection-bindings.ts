@@ -10,6 +10,8 @@ export const connectionBindingsChangedSchema = z.object({
   warning: z.string().max(512).optional(),
   changes: z.array(z.object({
     targetId: z.uuid(), handle: backendConnectionHandleSchema, revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    // SQL Server's backend epoch is independent of the ordering of main's events.
+    bindingRevision: z.int().positive().optional(),
     options: connectionTargetOptionsSchema, authentication: connectionAuthenticationSchema
   }).strict()).min(1).max(200)
 }).strict().refine(value => value.changes.every(change => change.handle.generation === value.generation), 'Binding updates belong to one backend generation.')

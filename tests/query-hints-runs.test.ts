@@ -195,6 +195,7 @@ describe('run-only editor lifetime', () => {
     let observer: (() => void) | undefined
     const execute = vi.fn(async (_command, args) => { observer?.(); await queryHintActions.accept(args) })
     const controller = new QueryHintController({
+      describeOutput: { ...listen, invalidate: vi.fn(), available: () => false, evidence: () => undefined, dispose: vi.fn() },
       monaco, events, quickInput, runs, commands: () => ({ execute }), connections: listen, objectSearch: listen,
       notifications: { notify: vi.fn() }, editorPeek: { cancelHover: vi.fn() },
       sqlLanguage: { ...listen, queryHints, onForegroundChange: () => () => {}, isForegroundBusy: () => false,

@@ -129,8 +129,8 @@ import { BookmarkService } from '../editor/bookmarks'
 import { EditorDialogs } from '../editor/go-to-line'
 import { StatementPreviewService } from '../editor/statement-preview'
 import { QueryRunEvidenceService } from '../services/query-run-evidence'
-import { HintCacheBudget } from '../languages/HintCacheBudget'
 import { QueryHintController } from '../editor/QueryHintController'
+import { DescribeOutputService } from '../languages/DescribeOutputService'
 import { createFormatOnSaveGate, SqlFormattingService } from '../services/sql-formatting'
 import { SqlQuickFixService } from '../editor/sql-quick-fixes'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
@@ -685,7 +685,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     onJobSettled: api.onBigQueryJobSettled ? cb => api.onBigQueryJobSettled!(cb) : undefined,
     connectionForTab: tabId => documents.get(tabId)?.connectionId
   })
+  let costHints: QueryHintController | undefined
   const bigQueryCost = new BigQueryCostService({
+    queries, hintOptions: id => costHints?.estimateOptions(id) ?? { enabled: false, schema: false },
     api, documents, connections, settings, events, monaco,
     ask: (request, signal, stillAsks, onAnswer) => costPrompts.ask(request, signal, stillAsks, onAnswer),
     optOut,
@@ -1145,7 +1147,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     sqlLanguage, connections, scripting, peek, peekTabs, indexDefinition: indexCompletion,
     openIndexDefinition: indexDefinitionOpener({ api, documents, connections, opened: () => focusLater(() => documents.focusActive()) })
   })
-  const hintBudget = new HintCacheBudget()
+  const hintBudget = bigQueryCost.hintBudget
   const runs: QueryRunEvidenceService = new QueryRunEvidenceService({
     documents, connections, queries, results, settings, events, hintBudget,
     hintOptions: id => queryHints.runOptions(id),
@@ -1153,9 +1155,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     openJob: (job, current) => jobHistory.openOwnJob(job, current)
   })
   const queryHints = new QueryHintController({
-    commands: () => commands, runs, hintBudget, notifications,
+    bigQueryCost,
+    commands: () => commands, runs, notifications,
+    describeOutput: new DescribeOutputService({
+      api, documents, queries, connections, backend, sqlLanguage, objectSearch, settings, quickInput, notifications
+    }, hintBudget),
     monaco, documents, connections, backend, sqlLanguage, objectSearch, settings, quickInput, editorPeek, editorGroups, panes, workspace, queries, events
   })
+  costHints = queryHints
   const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, sqlQuickFixes, bigQueryCostHygiene, queryHints, search: objectSearch })
   // A dependency is shown as Search Objects' Reveal shows a hit; a failed walk says why in the command banner.
   const dependencies = new DependenciesService({

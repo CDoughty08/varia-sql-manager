@@ -3,7 +3,8 @@ import type { IndexChangedEvent } from '../../../shared/contracts'
 import type { ProviderId } from '../../../shared/providers'
 import { queryHintCatalog, queryHintSample } from '../../../shared/query-hints/catalog'
 import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
-import { requestsHint, resolveHintMode, type HintView } from '../../../shared/query-hints/visibility'
+import { describeLimits } from '../../../shared/query-hints/describe'
+import { requestsHint, resolveHintMode, showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
 import { Emitter } from '../core/events'
@@ -11,19 +12,21 @@ import type { KeyDownEvent } from '../core/keybindings'
 import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { isQueryDocument } from '../documents'
-import type { HintCacheBudget } from '../languages/HintCacheBudget'
 import type { QueryRunEvidence, QueryRunEvidenceService } from '../services/query-run-evidence'
+import type { DescribeOutputService, DescribeOwner } from '../languages/DescribeOutputService'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/EditorPeekService'
 import { QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
 import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
 import { isRunHint, runLabels, runOptions, runOverlay } from './query-hint-runs'
-import { projectionLabels } from './query-hint-projections'
+import { activeScope, projectionLabels } from './query-hint-projections'
+import { estimateLabels, estimateOverlay, estimateStatement } from './query-hint-estimates'
+import { mergeOutputSchema } from './query-hint-output-schema'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
 
 type Dependencies = Pick<Workbench, 'monaco' | 'documents' | 'connections' | 'backend' | 'sqlLanguage' | 'objectSearch'
   | 'settings' | 'quickInput' | 'editorPeek' | 'editorGroups' | 'panes' | 'workspace' | 'queries' | 'events' | 'notifications'>
-  & { commands: () => Workbench['commands'], hintBudget: HintCacheBudget, runs?: QueryRunEvidenceService }
+  & { commands: () => Workbench['commands'], bigQueryCost?: Workbench['bigQueryCost'], describeOutput: DescribeOutputService, runs?: QueryRunEvidenceService }
 type Editor = editor.IStandaloneCodeEditor
 type Model = editor.ITextModel
 type Timer = ReturnType<typeof setTimeout>
@@ -61,6 +64,7 @@ interface Slot {
   held: boolean
   reveal: boolean
   picker?: number
+  estimatePicker?: number
   labels?: readonly QueryHintLabel[]
 }
 
@@ -117,7 +121,7 @@ export class QueryHintController implements Disposable {
         const registration = this.demandChanged.subscribe(listener)
         return () => registration.dispose()
       }
-    }, objectSearch, deps)
+    }, objectSearch, deps.describeOutput)
     const bus = events.subscribe(event => {
       if (event.type === 'documents.closed') {
         this.tabs.delete(event.tabId)
@@ -133,7 +137,20 @@ export class QueryHintController implements Disposable {
       deps.runs?.subscribe(id => {
         for (const slot of this.slots.values()) if (slot.binding?.id === id) this.present(slot)
       }) ?? (() => {}),
+      deps.bigQueryCost?.subscribeHintEvidence(id => {
+        for (const slot of this.slots.values()) if (slot.binding?.id === id) {
+          this.clearView(slot)
+          this.queue(slot)
+        }
+      }) ?? (() => {}),
       () => bus.dispose(),
+      deps.describeOutput.subscribe(() => {
+        for (const slot of this.slots.values()) {
+          if (slot.binding?.provider !== 'sqlserver') continue
+          slot.cursor = undefined
+          this.queue(slot)
+        }
+      }),
       ...[documents, connections, backend, sqlLanguage, editorGroups, panes, workspace, queries].map(store => store.subscribe(() => this.sync())),
       deps.quickInput.subscribe(() => {
         const next = deps.quickInput.visible ? deps.quickInput.getSnapshot().session : 0
@@ -144,7 +161,10 @@ export class QueryHintController implements Disposable {
       }),
       settings.subscribe(() => {
         const next = settings.getSnapshot()
-        const repaint = activeHintSettings.definitions.some(({ key }) => previous.values[key] !== next.values[key])
+        const repaint = activeHintSettings.definitions.some(({ key }) => previous.values[key] !== next.values[key]) ||
+          previous.values['queryExecution.bigQuery.costThreshold'] !== next.values['queryExecution.bigQuery.costThreshold'] ||
+          previous.values['queryExecution.bigQuery.showCost'] !== next.values['queryExecution.bigQuery.showCost'] ||
+          previous.values['textEditor.googleSql.dryRunDiagnostics'] !== next.values['textEditor.googleSql.dryRunDiagnostics']
         if (previous.values['textEditor.queryHints.hold'] !== next.values['textEditor.queryHints.hold']) {
           for (const slot of this.slots.values()) this.release(slot)
         }
@@ -172,7 +192,18 @@ export class QueryHintController implements Disposable {
     } }
   }
 
-  indexChanged(event: IndexChangedEvent) { this.service.indexChanged(event) }
+  indexChanged(event: IndexChangedEvent) {
+    const state = this.deps.backend.getSnapshot().state
+    if (event.reason !== 'attached' && state.status === 'ready' && event.generation === state.generation) {
+      for (const slot of this.slots.values()) {
+        const binding = slot.binding
+        if (!binding || this.deps.documents.get(binding.id)?.connectionId !== event.connectionId) continue
+        if (binding.provider === 'bigquery') this.deps.bigQueryCost?.invalidateHintEvidence(binding.id)
+        else if (event.reason === 'invalidated') this.deps.describeOutput.invalidate(slot.editor)
+      }
+    }
+    this.service.indexChanged(event)
+  }
 
   bindEditor(instance: Editor): Disposable & { setVisible(visible: boolean): void } {
     this.slots.get(instance)?.dispose()
@@ -250,10 +281,32 @@ export class QueryHintController implements Disposable {
     return runOptions(prefs.values, tab?.provider === provider ? tab : { provider })
   }
 
+  /** Called only by the existing dry-run scheduler. No setting or editor action starts a request here. */
+  estimateOptions(id: string) {
+    const values = this.deps.settings.getSnapshot().values
+    let schema = false, cost = false
+    if (!this.disposed && values['textEditor.googleSql.dryRunDiagnostics']) {
+      for (const slot of this.slots.values()) {
+        const binding = slot.binding
+        if (binding?.id !== id || binding.provider !== 'bigquery' || !sameBinding(binding, this.binding(slot))) continue
+        const view = this.view(slot, binding)
+        const wants = (hint: ActiveHintId) => requestsHint(resolveHintMode(values, hint, view).mode, view.reveal)
+        schema ||= values['textEditor.queryHints.estimatedSchema'] && (wants('outputType') || wants('nullability'))
+        cost ||= wants('scanBytes') || wants('estimateDetails') || values['queryExecution.bigQuery.showCost'] !== 'bytes' && wants('scanCost')
+      }
+    }
+    return { enabled: schema || cost, schema }
+  }
+
   private requested(slot: Slot, binding: Binding): Demand {
     const { values, revision } = this.deps.settings.getSnapshot()
     const view = this.view(slot, binding)
-    const families = activeHintIds.filter(id => !isRunHint(id) && requestsHint(resolveHintMode(values, id, view).mode, view.reveal))
+    const families = activeHintIds.filter(id => !isRunHint(id) && id !== 'scanBytes' && id !== 'scanCost' && id !== 'estimateDetails'
+      && requestsHint(resolveHintMode(values, id, view).mode, view.reveal)
+      && (id !== 'describeSchema' || this.deps.documents.get(binding.id)?.connectionId && binding.model.getValueLength() <= describeLimits.characters))
+    // The local binder returns grouped statement extents only in the ordinal pass. Their
+    // visibility remains independent of requesting this prerequisite for an estimate.
+    if (binding.provider === 'bigquery' && !families.includes('ordinal') && this.estimateOptions(binding.id).enabled) families.push('ordinal')
     if (!families.length) return
     return { families, settingsRevision: revision, typingPause: values['textEditor.queryHints.typingPause'], analysisKey: binding.key }
   }
@@ -282,8 +335,11 @@ export class QueryHintController implements Disposable {
         slot.binding = next
         changed = true
       }
+      if (next && resolveHintMode(this.deps.settings.getSnapshot().values, 'describeSchema', this.view(slot, next)).mode === 'off')
+        this.deps.describeOutput.invalidate(slot.editor)
       const previous = slot.demand
       slot.demand = next && this.requested(slot, next)
+      if (next?.provider === 'bigquery') this.deps.bigQueryCost?.reconcileHintOptions(next.id)
       if (previous?.families.join() !== slot.demand?.families.join() || previous?.typingPause !== slot.demand?.typingPause) changed = true
       if (!slot.demand) {
         slot.watch?.dispose()
@@ -296,12 +352,16 @@ export class QueryHintController implements Disposable {
       if (!slot.binding) continue
       if (slot.demand) slot.watch ??= this.service.watch(slot.binding.model)
       this.present(slot)
+      if (slot.facts && slot.demand?.families.includes('describeSchema')) this.queue(slot)
     }
   }
 
   private unbind(slot: Slot) {
+    const prior = slot.binding
     this.release(slot)
     slot.binding = slot.demand = undefined
+    this.deps.describeOutput.invalidate(slot.editor)
+    if (prior?.provider === 'bigquery') this.deps.bigQueryCost?.reconcileHintOptions(prior.id)
     slot.reveal = false
     this.clearView(slot)
     this.closePicker(slot)
@@ -321,6 +381,7 @@ export class QueryHintController implements Disposable {
   }
 
   private clearView(slot: Slot) {
+    if (slot.estimatePicker !== undefined && slot.estimatePicker === slot.picker) this.closePicker(slot)
     if (slot.frame !== undefined) slot.page.defaultView?.cancelAnimationFrame(slot.frame)
     slot.frame = undefined
     clearTimeout(slot.clock)
@@ -361,20 +422,68 @@ export class QueryHintController implements Disposable {
       start: model.getOffsetAt(range.getStartPosition()), end: model.getOffsetAt(range.getEndPosition())
     }))
     const caret = model.getOffsetAt(position)
-    const cursor = JSON.stringify([caret, selections])
+    const view = this.view(slot, binding)
+    const owner = this.describeOwner(slot, binding)
+    const describe = this.deps.describeOutput
+    const action = slot.demand?.families.includes('describeSchema') && describe.available(owner)
+    const cursor = JSON.stringify([caret, selections, action])
     if (slot.facts === facts && slot.run === run && slot.cursor === cursor) return
     slot.cursor = cursor
     const actions: QueryHintAction[] = []
-    const view = this.view(slot, binding)
-    const limit = values['textEditor.queryHints.maxItems']
     const text = model.getValue()
-    const overlay = facts && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) : undefined
+    const cost = binding.provider === 'bigquery' ? this.deps.bigQueryCost : undefined
+    const limit = values['textEditor.queryHints.maxItems']
+    const estimate = facts && facts.items.length <= limit && cost?.hintEvidence(binding.id, model)
+    const root = facts && estimate && estimateStatement(facts, estimate.span, text)
+    const schema = facts && binding.provider === 'sqlserver' && values['textEditor.queryHints.describedSchema'] &&
+      values['textEditor.queryHints.describeSchema.inline'] && describe.evidence(owner)
+    const observed = facts && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) : undefined
+    const overlay = observed ?? (facts && schema ? mergeOutputSchema(facts, { ...schema, provider: 'sqlserver', evidence: 'described' })
+      : facts && estimate && root && values['textEditor.queryHints.estimatedSchema']
+        ? estimateOverlay(facts, root.id, estimate, values['textEditor.queryHints.outputType.depth']) : undefined)
     const items: QueryHintLabel[] = facts ? projectionLabels(facts, {
       text, caret, selections, settings: values, view, overlay
     }).map(({ anchor, label, evidence, projection, priority }) => {
       const { lineNumber, column } = model.getPositionAt(anchor)
       return { line: lineNumber, column, label, evidence, projection, priority }
     }) : []
+    if (facts && estimate && root && cost) items.push(...estimateLabels(estimate, {
+      settings: values, view, span: root.span, anchor: model.getPositionAt(root.span.start), selections,
+      current: activeScope(facts.items.filter(item => item.kind === 'scope'), caret) === root.id,
+      thresholdGiB: cost.thresholdFor(binding.id),
+      inspect: details => actions.push(() => {
+        // Repaint already retires the action on relevant settings changes. Other preferences
+        // can replace the settings object without changing this view.
+        if (cost.hintEvidence(binding.id, model) !== estimate) return
+        quickInput.show({
+          purpose: 'queryHints', ariaLabel: 'BigQuery estimate', title: 'BigQuery estimate', placeholder: 'Filter details',
+          items: details.map((label, index) => ({ id: String(index), label })), sort: 'none', noun: 'details',
+          onDidAccept: () => { if (sameBinding(binding, this.binding(slot))) editor.focus() },
+          onDidHide: () => { slot.estimatePicker = slot.picker = undefined }
+        })
+        slot.estimatePicker = slot.picker = quickInput.getSnapshot().session
+      }) - 1
+    }))
+    if (action && facts && facts.items.length <= limit) {
+      const statement = facts.items.find(item => item.kind === 'scope' && item.describeCandidate && item.returnsRows && item.parent === undefined)
+      if (statement) {
+        const { start, end } = statement.span
+        // Only a single SELECT can be a candidate, so no following scope can own its end.
+        const current = caret >= start && caret <= end
+        if (showsHint(values, 'describeSchema', view, { current, smart: current, selected: false, hasSelection: false })) {
+          const { lineNumber, column } = model.getPositionAt(start)
+          const full = values['textEditor.queryHints.appearance.statementDensity'] === 'full'
+          const details = values['textEditor.queryHints.describeSchema.detail'] === 'detailed'
+          items.push({
+            line: lineNumber, column, statement: true, priority: values['textEditor.queryHints.describeSchema.priority'],
+            icon: values['textEditor.queryHints.appearance.icons'] ? 'symbol-structure' : undefined,
+            label: (full ? 'Describe output schema' : 'Describe schema') + (details ? ' · SQL Server' : '') + '…',
+            evidence: 'Ask before sending the entire document to SQL Server for output metadata',
+            action: actions.push(() => describe.describe(owner)) - 1
+          })
+        }
+      }
+    }
     let refresh: number | undefined
     if (run && runs && (!facts || facts.items.length <= limit)) items.push(...runLabels(run, {
       settings: values, view, caret, selections, length: text.length, after: text[run.span.end], anchor: model.getPositionAt(run.span.start),
@@ -415,6 +524,8 @@ export class QueryHintController implements Disposable {
     slot.view = renderQueryHints(monaco, editor, quickInput, {
       current,
       activate: index => {
+        // A selection or caret change may still be waiting for the next animation frame.
+        if (slot.frame !== undefined) this.paint(slot)
         if (actions[index]) void queryHintActions.execute(this.deps.commands(), binding.id, current, actions[index])
       },
       subscribe: listener => {
@@ -446,6 +557,24 @@ export class QueryHintController implements Disposable {
       this.tabs.set(binding.id, tab)
     }
     return tab
+  }
+
+  private describeOwner(slot: Slot, binding: Binding): DescribeOwner {
+    return {
+      editor: slot.editor, id: binding.id,
+      current: () => slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
+        resolveHintMode(this.deps.settings.getSnapshot().values, 'describeSchema', this.view(slot, binding)).mode !== 'off'
+    }
+  }
+
+  canDescribe(id: string) {
+    const slot = this.target(id)
+    return !!slot?.binding && this.deps.describeOutput.available(this.describeOwner(slot, slot.binding))
+  }
+
+  async describe(id: string) {
+    const slot = this.target(id)
+    if (slot?.binding) await this.deps.describeOutput.describe(this.describeOwner(slot, slot.binding))
   }
 
   available(id: string) { return !!this.target(id) }
@@ -637,6 +766,7 @@ export class QueryHintController implements Disposable {
     for (const stop of this.stops) stop()
     for (const slot of this.slots.values()) slot.dispose()
     this.service.dispose()
+    this.deps.describeOutput.dispose()
     this.demandChanged.dispose()
     this.tabs.clear()
     this.sessions.clear()

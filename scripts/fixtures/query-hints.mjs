@@ -430,7 +430,8 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await expect(labels(page)).toHaveCount(0)
 
   await settings(page, {
-    defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null
+    defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
+    'describeSchema.mode': 'off'
   })
   const complete = ['[tinyint]', '[varchar(64)]', '[nullable]', '[b]']
   await expect(labels(page)).toHaveText(complete)
@@ -480,8 +481,80 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await expect(labels(page)).toHaveCount(0)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
   expect(await activity(languageCalls)).toEqual(before)
-  await checkRunHints(page, mod, application, languageCalls, 'sqlserver')
   console.log('Query hints: SQL Server types, keyboard inspection, visibility, presets, conflicts, hold and overflow passed.')
+  await checkDescribeHints(page, mod, application, languageCalls, connectionId)
+  await pasteScript(page, mod, application, hintSamples.sqlserver)
+  await checkRunHints(page, mod, application, languageCalls, 'sqlserver')
+}
+
+async function checkDescribeHints(page, mod, application, languageCalls, connectionId) {
+  const calls = () => languageCalls('language.describeOutput')
+  const before = await activity(languageCalls)
+  expect(await calls()).toHaveLength(0)
+  await pasteScript(page, mod, application, hintSamples.describe)
+  await page.keyboard.press('Escape')
+  await settings(page, {
+    enabled: true, defaultMode: 'always', 'describeSchema.mode': 'onDemand', 'describeSchema.inline': true,
+    'appearance.statementDensity': 'full', 'appearance.icons': true
+  })
+  await expect(labels(page)).toHaveText(['[tinyint]'])
+  const action = queryHintActions(page).filter({ hasText: 'Describe output schema…' })
+  await expect(action).toHaveCount(0)
+  await palette(page, 'Show Query Hints Now')
+  await expect(action).toBeVisible()
+  await captureEditor(page, 'describe-action')
+  expect(await calls()).toHaveLength(0)
+
+  await action.click()
+  await expect(quickInputActive(page)).toContainText('Cancel')
+  const send = option(page, 'Send to SQL Server')
+  await expect(send).toContainText('language-server-a · AppData')
+  await quickInput(page).screenshot({ path: imagePath('describe-prompt') })
+  await page.keyboard.press('Enter')
+  await expect(editorTextbox(page)).toBeFocused()
+  expect(await calls()).toHaveLength(0)
+
+  await settings(page, { 'describeSchema.mode': 'always', 'appearance.statementDensity': 'compact', 'appearance.icons': false })
+  const compact = queryHintActions(page).filter({ hasText: 'Describe schema…' })
+  await expect(compact).toBeVisible()
+  await captureEditor(page, 'describe-compact')
+  await compact.click()
+  await expect(quickInputActive(page)).toContainText('Cancel')
+  await send.click()
+  await expect(option(page, '2 · customer')).toContainText('varchar(64) · May be null')
+  await expect(option(page, '1 · a')).toContainText('tinyint · Not null')
+  await quickInput(page).screenshot({ path: imagePath('describe-result') })
+  await option(page, '2 · customer').click()
+  await expect.poll(async () => (await snapshot(page)).selections[0]).toMatchObject({ positionLineNumber: 3, positionColumn: 5 })
+  await expect(labels(page)).toHaveText(['[tinyint]', '[varchar(64)]', '[may be null]'])
+  await page.mouse.move(0, 0)
+  await expect(quickInput(page)).toBeHidden()
+  await captureEditor(page, 'describe-inline')
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.describe)
+  const requests = await calls()
+  expect(requests).toHaveLength(1)
+  expect(requests[0].params).toMatchObject({ connectionId, database: 'AppData' })
+  expect(requests[0].params.text.replaceAll('\r\n', '\n')).toBe(hintSamples.describe)
+  await palette(page, 'Inspect Query Hints')
+  await expect(option(page, 'varchar(64)')).toContainText('SQL Server result description')
+  await quickInput(page).screenshot({ path: imagePath('describe-inspect') })
+  await page.keyboard.press('Escape')
+
+  await palette(page, 'Describe Output Schema…')
+  await expect(quickInputActive(page)).toContainText('Cancel')
+  await page.keyboard.press('Escape')
+  await expect(editorTextbox(page)).toBeFocused()
+  await expect(labels(page)).toHaveText(['[tinyint]'])
+  await page.keyboard.press(`${mod}+A`)
+  await expect(compact).toHaveCount(0)
+  expect(await calls()).toHaveLength(1)
+  expect(await activity(languageCalls)).toEqual(before)
+  await settings(page, {
+    enabled: false, defaultMode: 'statement', 'describeSchema.mode': null, 'describeSchema.inline': null,
+    'appearance.statementDensity': null, 'appearance.icons': null
+  })
+  await expect(labels(page)).toHaveCount(0)
+  console.log('Describe output schema required consent, matched one SQL Server result and left the editor and execution state intact.')
 }
 
 export async function checkBigQueryHints(page, mod, application, languageCalls, connectionId) {
@@ -502,6 +575,45 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveCount(0)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
   expect(await activity(languageCalls)).toEqual(before)
+  // A normal edit starts one existing diagnostic. Presentation and inspection cannot add more.
+  const actions = queryHintActions(page)
+  const dryRuns = async () => (await languageCalls('bigquery.dryRun')).length
+  const requests = await dryRuns()
+  await settings(page, { enabled: true, 'scanBytes.mode': 'always', 'scanCost.mode': 'always', 'estimateDetails.mode': 'always',
+    'outputType.detail': 'detailed' })
+  expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': true }))).toMatchObject({ ok: true })
+  await expect(actions).toHaveCount(0)
+  await editorTextbox(page).focus()
+  await page.keyboard.press(`${mod}+End`)
+  await page.keyboard.type(' ')
+  await page.keyboard.press('Backspace')
+  await expect(actions).toHaveText(['Estimated 5.00 GiB', 'Estimated $0.03', 'View estimate'])
+  await captureEditor(page, 'estimate')
+  await actions.filter({ hasText: 'View estimate' }).click()
+  await expect(option(page, 'US on-demand pricing')).toBeVisible()
+  await page.screenshot({ path: imagePath('estimate-details') })
+  await page.keyboard.press('Escape')
+  await settings(page, { 'scanBytes.mode': 'off', 'estimateDetails.mode': 'off' })
+  await expect(actions).toHaveText('Estimated $0.03')
+  await captureEditor(page, 'estimate-price')
+  expect(await page.evaluate(() => window.varia.updateSettings({ 'queryExecution.bigQuery.showCost': 'bytes' }))).toMatchObject({ ok: true })
+  await expect(actions).toHaveCount(0)
+  await settings(page, { 'scanBytes.mode': 'always', 'scanBytes.unit': 'mib' })
+  await expect(actions).toHaveText('Estimated 5,120 MiB')
+  await captureEditor(page, 'estimate-bytes')
+  await settings(page, { 'scanBytes.mode': 'off', 'estimateDetails.mode': 'always' })
+  await expect(actions).toHaveText('View estimate')
+  await actions.click()
+  await expect(quickInputRows(page)).toHaveCount(2)
+  await expect(quickInput(page)).not.toContainText(/\$|GiB|MiB|on-demand pricing/)
+  await page.keyboard.press('Escape')
+  expect(await dryRuns()).toBe(requests + 1)
+  await settings(page, { enabled: false, 'scanBytes.mode': null, 'scanCost.mode': null, 'estimateDetails.mode': null,
+    'scanBytes.unit': null, 'outputType.detail': null })
+  await expect(actions).toHaveCount(0)
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': false, 'queryExecution.bigQuery.showCost': null
+  }))).toMatchObject({ ok: true })
   await checkRunHints(page, mod, application, languageCalls, 'bigquery')
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': null }))).toMatchObject({ ok: true })
   console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')

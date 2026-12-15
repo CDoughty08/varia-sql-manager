@@ -193,15 +193,16 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'describeSchema', 'scanBytes', 'scanCost', 'estimateDetails', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
+  'textEditor.queryHints.describeSchema.scope',
   'textEditor.queryHints.lastRun.includeBatch', 'textEditor.queryHints.duration.includeBatch',
   'textEditor.queryHints.rowCount.includeBatch', 'textEditor.queryHints.viewResults.includeBatch',
   'textEditor.queryHints.viewJob.children',
   'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates',
   'textEditor.queryHints.outputType.windows', 'textEditor.queryHints.outputType.ctes',
-  'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin'
+  'textEditor.queryHints.nullability.origin'
 ])
 export type ActiveHintKey = typeof activeHintSettings.definitions[number]['key']

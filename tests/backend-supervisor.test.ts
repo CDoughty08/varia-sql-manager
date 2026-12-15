@@ -10,6 +10,7 @@ import { encodeControl } from '../src/shared/ipc/wire/msgpack'
 import { BackendSupervisor, type SupervisorDeps, firstLaunchWaitMs } from '../src/main/backend/supervisor'
 import { BackendError, sentences } from '../src/main/backend/errors'
 import { queryHintLimits } from '../src/shared/query-hints/facts'
+import { describeLimits } from '../src/shared/query-hints/describe'
 import type { LiveEvent } from '../src/shared/live/schema'
 import { backendSpawnSpec, resultMemoryEnvironment } from '../src/main/backend/spawn-spec'
 import { fakeSpawn, manualClock, settle, type FakeBackend } from './fixtures/fake-process'
@@ -441,6 +442,27 @@ describe('BackendSupervisor restarts', () => {
 })
 
 describe('BackendSupervisor providers', () => {
+  it('scopes Describe to a live generation, caps pending requests and rejects oversized frames', async () => {
+    const { value, backends } = simulated({ configure: backend => backend.held.add('language.describeOutput') })
+    const send = (connectionId: string, generation: number) => value.request('language.describeOutput', {
+      connectionId, generation, requestId: crypto.randomUUID(), sessionId: crypto.randomUUID(), bindingRevision: 0,
+      database: 'master', text: 'SELECT 1', version: 1
+    })
+    expect(await failure(send('old', 1))).toMatchObject({ code: 'CONNECTION_LOST' })
+    expect(backends).toHaveLength(0)
+    const connection = await value.request('connections.connect', { ...options, provider: 'sqlserver' })
+    const generation = value.readyGeneration!
+    expect(await failure(send('forged', generation))).toMatchObject({ code: 'UNSUPPORTED_PROVIDER' })
+    expect(await failure(send(connection.id, generation + 1))).toMatchObject({ code: 'CONNECTION_LOST' })
+    const one = failure(send(connection.id, generation)), two = failure(send(connection.id, generation))
+    expect(await failure(send(connection.id, generation))).toMatchObject({ code: 'TOO_MANY_REQUESTS' })
+    await settle()
+    const backend = backends[0], requests = backend.requests.filter(call => call.method === 'language.describeOutput')
+    expect(requests).toHaveLength(2)
+    for (const call of requests) backend.send(FrameKind.RESPONSE, call.id, 0, { result: 'x'.repeat(describeLimits.responseBytes - 16) })
+    expect(await one).toMatchObject({ code: 'STREAM_PROTOCOL' })
+    expect(await two).toMatchObject({ code: 'STREAM_PROTOCOL' })
+  })
   it('keeps the global queryHints cap through cancellation, bounds the whole frame and releases on generation loss', async () => {
     const { value, backends } = simulated({ configure: backend => backend.held.add('language.queryHints') })
     const send = () => value.request('language.queryHints', {

@@ -61,20 +61,50 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     private volatile bool activeCancelled;
     private Action? detachActive;
     private string? lastJobKey;
+    // A queue owner may change defaults or temp tables and finish entirely during an estimate. Comparing
+    // session ids (or even the resulting table names) misses that race. This token has no provider data.
+    private volatile string hintEpoch = Guid.NewGuid().ToString("N");
+    private volatile bool lostSession;
+    private void InvalidateHints() => hintEpoch = Guid.NewGuid().ToString("N");
+    // Reset, transaction actions and close do not set StopActive. Invalidate even when a job's
+    // outcome is unknown and the remembered session values therefore did not change.
+    internal void ReleaseMutation()
+    {
+        InvalidateHints();
+        Queue.Release();
+    }
+
+    internal string? StableHintEpoch()
+    {
+        var observed = hintEpoch;
+        if (Queue.CurrentCount != 1 || Active || Tail is not null || DefaultsStale || lostSession ||
+            Id is not null && !HasKnownDefaults || observed != hintEpoch) return null;
+        return observed;
+    }
 
     public string TabId { get; } = tabId;
     public BigQueryConnection Connection { get; } = connection;
     public SemaphoreSlim Queue { get; } = new(1, 1);
     internal string? ObservedEpoch { get; set; }
     /// <summary>BigQuery's session id, once a job created it; null before the first execution and in emulator mode.</summary>
-    public string? Id { get => Volatile.Read(ref id); set => Volatile.Write(ref id, value); }
-    public string? Location { get => Volatile.Read(ref location); set => Volatile.Write(ref location, value); }
+    public string? Id
+    {
+        get => Volatile.Read(ref id);
+        set
+        {
+            if (value is not null || Id is not null) lostSession = value is null;
+            Volatile.Write(ref id, value);
+            InvalidateHints();
+        }
+    }
+    public string? Location { get => Volatile.Read(ref location); set { Volatile.Write(ref location, value); InvalidateHints(); } }
     public BigQueryTransaction Transaction
     {
         get => (BigQueryTransaction)Volatile.Read(ref transaction);
         set
         {
             Volatile.Write(ref transaction, (int)value);
+            InvalidateHints();
             if (value == BigQueryTransaction.Open)
                 Interlocked.CompareExchange(ref tranOpenedAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), 0);
             else if (value == BigQueryTransaction.None)
@@ -82,7 +112,7 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
         }
     }
     public long? TranOpenedAt => Volatile.Read(ref tranOpenedAt) is > 0 and var ms ? ms : null;
-    public BigQueryTail? Tail { get => Volatile.Read(ref tail); set => Volatile.Write(ref tail, value); }
+    public BigQueryTail? Tail { get => Volatile.Read(ref tail); set { Volatile.Write(ref tail, value); InvalidateHints(); } }
     /// <summary>A job a stopped re-attach could not cancel (its identity check or the cancel failed): the next close says the
     /// outcome is unknown, naming it.</summary>
     public string? CancelUnconfirmed { get => Volatile.Read(ref cancelUnconfirmed); set => Volatile.Write(ref cancelUnconfirmed, value); }
@@ -92,7 +122,7 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     /// <summary>Whether this session (on its one connection) inserted the job: a re-attach to it needs no jobs.list.</summary>
     public bool HasInserted(string jobId) { lock (inserted) return inserted.Contains(jobId); }
     /// <summary>The execution holding the queue, and whether Varia stopped it; Stop issues its jobs.cancel.</summary>
-    public Action? StopActive { get => Volatile.Read(ref stopActive); set => Volatile.Write(ref stopActive, value); }
+    public Action? StopActive { get => Volatile.Read(ref stopActive); set { Volatile.Write(ref stopActive, value); InvalidateHints(); } }
     public bool ActiveCancelled { get => activeCancelled; set => activeCancelled = value; }
     /// <summary>Leave it running for the execution holding the queue: it ends with status detached, and its job stays the
     /// session's tail (docs/bigquery.md, Re-attaching to jobs).</summary>
@@ -122,8 +152,11 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     public bool DefaultProjectSet => Volatile.Read(ref defaults) is { } read && read.Session == Id && read.ProjectSet;
     /// <summary>Distinguish a project known to be unset from an adopted session with no defaults read.</summary>
     internal bool HasKnownDefaults => Volatile.Read(ref defaults) is { } read && read.Session == Id;
-    public void SetDefaults(string? project, string? dataset, bool projectSet) =>
+    public void SetDefaults(string? project, string? dataset, bool projectSet)
+    {
         Volatile.Write(ref defaults, Id is { } currentId ? new SessionDefaults(currentId, project, dataset, projectSet) : null);
+        InvalidateHints();
+    }
     private StaleState? stale;
     /// <summary>Whether a job that named the defaults ended without Varia reading them (Stop, a failed read): the next job in
     /// the session reads them first. The values last read stay as they are (the query bar shows them); until the read, a
@@ -135,8 +168,9 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
         if (Id is not { } currentId) return;
         var prior = Volatile.Read(ref stale);
         Volatile.Write(ref stale, new StaleState(currentId, project || (prior is not null && prior.Session == currentId && prior.Project)));
+        InvalidateHints();
     }
-    public void DefaultsRead() => Volatile.Write(ref stale, null);
+    public void DefaultsRead() { Volatile.Write(ref stale, null); InvalidateHints(); }
     public void ClearStaleProject()
     {
         var prior = Volatile.Read(ref stale);
@@ -179,6 +213,7 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
                 if (current.Names.Count < MaxTempTables) current.Names.Add(name);
                 else temps = current with { Uncounted = current.Uncounted + 1 };
             }
+            InvalidateHints();
         }
     }
 }
@@ -247,7 +282,11 @@ internal sealed partial class BigQueryService
 
     /// <summary>Removes the tab's session from the map if it is still this one: any close that answers ok does, so the next
     /// state read answers SESSION_CLOSED and the next execution starts a new session.</summary>
-    internal void Forget(BigQueryTabSession session) => ((ICollection<KeyValuePair<string, BigQueryTabSession>>)sessions).Remove(new(session.TabId, session));
+    internal void Forget(BigQueryTabSession session)
+    {
+        if (((ICollection<KeyValuePair<string, BigQueryTabSession>>)sessions).Remove(new(session.TabId, session)))
+            session.Connection.SessionForgotten();
+    }
 
     /// <summary>A Disconnect drops the handle's sessions from the map and answers the idle ones BigQuery made, which it then
     /// ends; a session holding a running or detached job is left to BigQuery.</summary>
@@ -460,7 +499,7 @@ internal sealed partial class BigQueryService
             if (!await ReadDefaultsAsync(session, token)) session.SetDefaults(null, null, false);
             return Info(session);
         }
-        finally { session.Queue.Release(); }
+        finally { session.ReleaseMutation(); }
     }
 
     /// <summary>The default dataset a job of the tab is sent with (docs/bigquery.md, Session defaults). BigQuery refuses a job
@@ -911,7 +950,7 @@ internal sealed partial class BigQueryService
         }
         finally
         {
-            session.Queue.Release();
+            session.ReleaseMutation();
         }
     }
 
@@ -1048,7 +1087,7 @@ internal sealed partial class BigQueryService
             }
             return await EndAsync(session, note, token);
         }
-        finally { if (entered) session.Queue.Release(); }
+        finally { if (entered) session.ReleaseMutation(); }
     }
 
     static RequestException JobRunning(bool commit) => new("JOB_RUNNING", (commit ? "The transaction was not committed" : "The transaction was not rolled back")
