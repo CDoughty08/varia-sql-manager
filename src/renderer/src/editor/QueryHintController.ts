@@ -5,7 +5,7 @@ import { queryHintCatalog } from '../../../shared/query-hints/catalog'
 import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { requestsHint, resolveHintMode, type HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
-import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, activeHintForProvider, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
+import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsActiveHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
 import { Emitter } from '../core/events'
 import type { KeyDownEvent } from '../core/keybindings'
 import type { Disposable } from '../core/types'
@@ -374,14 +374,16 @@ export class QueryHintController implements Disposable {
         // tab and preferences. The run owner independently checks the model and result identity.
         const allowed = () => !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
           settings.getSnapshot().revision === revision &&
-          (!slot.binding || slot.binding === binding && slot.labels === items && slot.frame === undefined)
+          (slot.binding ? slot.binding === binding && slot.labels === items && slot.frame === undefined
+            : kind !== 'viewPlan' || this.deps.documents.getSnapshot().activeId !== id)
         let opened = false
         try {
           if (kind === 'viewResults') opened = await runs.openGrid(id, run.queryId, allowed)
-          else if (kind === 'viewPlan') opened = await runs.openPlan(id, run.queryId, allowed)
+          else if (kind === 'viewPlan') opened = await runs.openJobPlan(id, run.queryId, allowed)
           else opened = await runs.openJob(id, run.queryId, allowed)
         }
         catch { /* Never expose an underlying provider message or identifiers. */ }
+        if (!opened && kind === 'viewPlan' && (slot.binding !== binding || this.deps.documents.getSnapshot().activeId !== id)) return
         if (!opened && allowed() && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
           message: kind === 'viewResults' ? 'These results are no longer available.'
             : kind === 'viewPlan' ? 'No execution plan is available for this BigQuery job.'
@@ -487,7 +489,7 @@ export class QueryHintController implements Disposable {
 
   setMode(id: string, hint: ActiveHintId, mode: HintMode) {
     const slot = this.target(id)
-    if (!slot?.binding || !activeHintIds.includes(hint) || !activeHintForProvider(hint, slot.binding.provider) || !Object.hasOwn(hintModeLabels, mode)) return false
+    if (!slot?.binding || !activeHintIds.includes(hint) || !supportsActiveHint(hint, slot.binding.provider) || !Object.hasOwn(hintModeLabels, mode)) return false
     const tab = this.tab(slot.binding)
     if (mode === 'inherit') delete tab.modes[hint]
     else tab.modes[hint] = mode
@@ -510,7 +512,7 @@ export class QueryHintController implements Disposable {
     const slot = this.target(id)
     if (!slot) return false
     if (!hint) return this.pickKind(slot, 'Configure query hint', selected => this.configure(id, selected))
-    if (!slot.binding || !activeHintIds.includes(hint) || !activeHintForProvider(hint, slot.binding.provider)) return false
+    if (!slot.binding || !activeHintIds.includes(hint) || !supportsActiveHint(hint, slot.binding.provider)) return false
     this.deps.settings.openDialog(undefined, hintModeKey(hint))
     return true
   }
@@ -530,7 +532,7 @@ export class QueryHintController implements Disposable {
   private pickKind(slot: Slot, title: string, choose: (id: ActiveHintId) => void) {
     const provider = slot.binding?.provider
     if (!provider) return false
-    const items = activeHintIds.filter(id => activeHintForProvider(id, provider)).map(id => ({
+    const items = activeHintIds.filter(id => supportsActiveHint(id, provider)).map(id => ({
       id, label: queryHintCatalog[id].label, description: queryHintCatalog[id].sample
     }))
     return this.pick(slot, title, items, choose)

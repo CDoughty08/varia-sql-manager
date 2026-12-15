@@ -202,6 +202,11 @@ async function configure(page, application, failures) {
   await capture('ordinal')
   await ui.control('ordinal.expression').selectOption('alias')
 
+  await move('statement', 'Statements')
+  await expect(ui.control('viewPlan.showJobId')).not.toBeChecked()
+  await ui.control('viewPlan.showJobId').focus()
+  await capture('bigquery-plan')
+
   await move('appearance', 'Appearance')
   await ui.control('appearance.align').check()
   await expect(ui.control('appearance.maxGap')).toBeEnabled()
@@ -217,6 +222,8 @@ async function configure(page, application, failures) {
   await move('bigquery', 'BigQuery overrides')
   await ui.control('outputType.bigquery.mode').selectOption('always')
   await capture('bigquery')
+  await ui.control('viewPlan.bigquery.mode').focus()
+  await capture('bigquery-plan-override')
 
   await move('general', 'General')
   await ui.control('hold').selectOption('ctrlAlt')

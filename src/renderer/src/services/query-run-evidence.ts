@@ -49,7 +49,7 @@ interface Dependencies {
   hintBudget?: HintCacheBudget
   revealGrid?(tabId: string, entryKey: string, current: () => boolean): boolean
   openJob?(job: QueryRunJob, current: () => boolean): Promise<boolean>
-  openPlan?(job: QueryRunJob, statement: PlanStatement, current: () => boolean): Promise<boolean>
+  openJobPlan?(job: QueryRunJob, statement: PlanStatement, current: () => boolean): Promise<boolean>
 }
 
 interface Origin {
@@ -318,11 +318,11 @@ export class QueryRunEvidenceService implements Disposable {
     return current() && await this.deps.openJob(job, current) && current()
   }
 
-  async openPlan(id: string, queryId: string, allowed: () => boolean = () => true): Promise<boolean> {
+  async openJobPlan(id: string, queryId: string, allowed: () => boolean = () => true): Promise<boolean> {
     const { job, planStatement } = this.captures.get(id)?.value ?? {}
-    if (!job || !planStatement || !this.deps.openPlan) return false
+    if (!job || !planStatement || !this.deps.openJobPlan) return false
     const current = () => allowed() && this.current(id, queryId) && this.captures.get(id)?.value?.job === job
-    return current() && await this.deps.openPlan(job, planStatement, current) && current()
+    return current() && await this.deps.openJobPlan(job, planStatement, current) && current()
   }
 
   current(id: string, queryId: string): boolean {

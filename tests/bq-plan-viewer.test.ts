@@ -89,6 +89,26 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+function planDocuments() {
+  let activeId = 'query', serial = 0
+  const listeners = new Set<() => void>()
+  const activate = vi.fn((id: string) => {
+    activeId = id
+    for (const f of listeners) f()
+  })
+  return {
+    getSnapshot: () => ({ activeId }),
+    subscribe(f: () => void) { listeners.add(f); return () => { listeners.delete(f) } },
+    registerProvider: () => ({ dispose: vi.fn() }),
+    openCustom: vi.fn(() => {
+      const id = 'tab-' + ++serial
+      activate(id)
+      return { id } as never
+    }),
+    activate
+  }
+}
+
 async function mount(ui: ReactNode, overrides: Partial<Workbench> = {}) {
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -515,13 +535,9 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     for (const patch of [{ allUsers: true }, { location: undefined }, { statement: 'SCRIPT' }]) {
       expect(bigQueryJobPlanParamsSchema.safeParse({ ...params, ...patch }).success).toBe(false)
     }
-    let serial = 0
     const bigQueryJobPlan = vi.fn(async () => ({ ok: true as const, value: samplePlan }))
-    const activate = vi.fn(), focus = vi.fn()
-    const bigQueryPlans = new BigQueryPlanService({
-      openCustom: () => ({ id: 'tab-' + ++serial }) as never,
-      registerProvider: () => ({ dispose: vi.fn() }), activate
-    }, { api: { bigQueryJobPlan }, focus })
+    const documents = planDocuments(), focus = vi.fn()
+    const bigQueryPlans = new BigQueryPlanService(documents, { api: { bigQueryJobPlan }, focus })
     cleanups.push(() => bigQueryPlans.dispose())
     const all = bigQueryPlans.open({ ...job, allUsers: true })
     const own = bigQueryPlans.open(job)
@@ -546,8 +562,8 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     await act(async () => { expect(await bigQueryPlans.openOwnPlan(job, 'SELECT', () => true)).toBe(true) })
     expect(bigQueryJobPlan).toHaveBeenCalledTimes(1)
     expect(bigQueryJobPlan).toHaveBeenCalledWith(params)
-    expect(activate).toHaveBeenLastCalledWith(own)
-    expect(focus).toHaveBeenCalledWith(own)
+    expect(documents.activate).toHaveBeenLastCalledWith(own)
+    expect(focus).toHaveBeenCalledWith(own, expect.any(Function))
     expect(bigQueryPlans.get(all)?.reveal).toBeUndefined()
     expect(host.querySelector('.bq-plan-child-picker')).toBeNull()
     expect(host.textContent).not.toContain('Old child')
@@ -560,11 +576,10 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
 
   it('rejects absent, mismatched, child, stale and superseded plans without opening tabs or populating the cache', async () => {
     const job = { connectionId: crypto.randomUUID(), project: samplePlan.project, jobId: samplePlan.jobId, location: 'US' }
-    const openCustom = vi.fn(() => ({ id: 'new' }) as never)
+    const documents = planDocuments()
+    const { openCustom } = documents
     const bigQueryJobPlan = vi.fn<VariaApi['bigQueryJobPlan']>(async () => ({ ok: true, value: samplePlan }))
-    const service = new BigQueryPlanService({
-      openCustom, registerProvider: () => ({ dispose: vi.fn() }), activate: vi.fn()
-    }, { api: { bigQueryJobPlan } })
+    const service = new BigQueryPlanService(documents, { api: { bigQueryJobPlan } })
     expect(await service.openOwnPlan(job, 'SELECT', () => false)).toBe(false)
     expect(bigQueryJobPlan).not.toHaveBeenCalled()
     bigQueryJobPlan.mockResolvedValueOnce({ ok: false, error: 'private provider error' })
@@ -590,7 +605,7 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(await first).toBe(false)
     expect(await second).toBe(true)
     expect(openCustom).toHaveBeenCalledTimes(1)
-    const reveal = service.get('new')!.reveal!
+    const reveal = service.get('tab-1')!.reveal!
     expect(service.statementPlan(reveal)).toBe(samplePlan)
     service.disconnected(job.connectionId)
     expect(service.statementPlan(reveal)).toBeUndefined()
@@ -601,16 +616,41 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(getBigQueryPlanCacheCount()).toBe(0)
   })
 
+  it.each(['switch back', 'closed', 'disconnected'])('drops a pending own-plan click on dismissal (%s)', async change => {
+    const documents = planDocuments(), focus = vi.fn()
+    const job = { connectionId: crypto.randomUUID(), project: samplePlan.project, jobId: samplePlan.jobId, location: 'US' }
+    const bigQueryJobPlan = vi.fn(async () => ({ ok: true as const, value: samplePlan }))
+    const service = new BigQueryPlanService(documents, { api: { bigQueryJobPlan }, focus })
+    cleanups.push(() => service.dispose())
+    const own = service.open(job)
+    documents.activate('query')
+    const pending = service.openOwnPlan(job, 'SELECT', () => true)
+    if (change === 'switch back') {
+      documents.activate('another query')
+      documents.activate('query')
+    }
+    if (change === 'closed') service.closed(own)
+    if (change === 'disconnected') service.disconnected(job.connectionId)
+    expect(await pending).toBe(false)
+    expect(documents.getSnapshot().activeId).toBe('query')
+    expect(documents.openCustom).toHaveBeenCalledOnce()
+    expect(focus).not.toHaveBeenCalled()
+    expect(getBigQueryPlanCacheCount()).toBe(0)
+    expect(bigQueryJobPlan).toHaveBeenCalledOnce()
+  })
+
   it('delegates BigQueryPlanService.focus to its focus handler and exposes availableViews / hasBigQueryPlan accurately', () => {
     const focusSpy = vi.fn()
-    const service = new BigQueryPlanService({
-      openCustom: () => ({ id: 'doc_plan_1' }) as never,
-      registerProvider: () => ({ dispose: vi.fn() }),
-      activate: vi.fn()
-    }, { focus: focusSpy })
+    const documents = planDocuments()
+    const service = new BigQueryPlanService(documents, { focus: focusSpy })
     const docId = service.open({ connectionId: 'c1', jobId: 'job_1', location: 'US' })
     service.focus(docId)
-    expect(focusSpy).toHaveBeenCalledWith(docId)
+    expect(focusSpy).toHaveBeenCalledWith(docId, expect.any(Function))
+    const canFocus = focusSpy.mock.calls[0][1]
+    expect(canFocus()).toBe(true)
+    documents.activate('query')
+    documents.activate(docId)
+    expect(canFocus()).toBe(false)
     service.dispose()
 
     const completedBq = { status: 'completed', sets: [], planSets: [], summary: { job: { jobId: 'bq_1' } } } as never

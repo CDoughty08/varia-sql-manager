@@ -1075,12 +1075,13 @@ The link uses the live connection that ran the job and reads metadata only when 
 checks the returned project, location, job ID and statement type. It keeps My jobs and All users tabs
 separate. Known cache hits, attached jobs and scripts have no statement plan link. For scripts, use
 **View Query Plan** in Job History and select a child. If a plan has left the cache, choose **Check plan**
-again on the unchanged query.
+again on the unchanged query. Switching tabs while the plan loads, closing its tab or disconnecting
+cancels the pending navigation.
 
 - **On-demand plan fetch (`bigquery.jobs.plan`, metadata lane, free):** Reads a completed query job's `queryPlan` stages and `timeline` samples via `jobs.get` routed through `SendRawAsync` under the 8 MiB `BigQueryJobHistory.JobBytes` cap using the non-duplicated partial response mask `jobReference,status(state,errorResult),statistics(parentJobId,numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))`. Enforces strict bounds (`maxStages: 1000`, `maxStepsPerStage: 64`, `maxSubstepsPerStep: 64`, `maxTimelineSamples: 2000`, `maxChildJobs: 200`). For multi-statement `SCRIPT` jobs whose top-level `queryPlan` is empty, lists bounded child jobs via `parentJobId` so you can pick any child statement's execution plan.
 - **Pixi Stage DAG & Inspector:** Renders each stage left-to-right on Varia's shared `PixiCanvasHost` with stacked **Wait / Read / Compute / Write** phase bars, slot time, input/output row counts, shuffle bytes, and automatic **Skew** (`max/avg > 4×`), **Shuffle Spill** (`shuffleOutputBytesSpilled > 0`), and **Wait Contention** badges. A docked `ChartView` **Slot Timeline** plots active, pending, and completed units over elapsed time alongside a right-hand `steps[]` inspector showing each step's `kind`, `substeps[]`, phase timings, and clickable `inputStages` links.
 - **Slot timeline.** Short panes start with the timeline collapsed. Expand it to see the chart and sample statistics. Tab into the chart and use Left and Right to step through samples, Home and End to jump to the first or last, and Escape to hide the crosshair. **Last sample** is the time of the last reported point, even when the chart axis extends farther. The graph fits available space until you zoom or pan. After that, resizing keeps the same zoom level and center point. Use **Fit to view** to resume automatic fitting.
-- **Entry points:** Available on the **Execution plan** output tab of any completed BigQuery query and via **View Query Plan** in BigQuery Job History (which opens a dedicated `bigQueryPlan` document tab).
+- **Entry points:** Use the **Execution plan** output tab of a completed query, **View Query Plan** in BigQuery Job History or **Check plan** in the editor.
 
 ## Save Results to BigQuery Table (Zero-Requery Copy)
 

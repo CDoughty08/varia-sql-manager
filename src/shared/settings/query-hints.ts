@@ -207,7 +207,7 @@ export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin'
 ])
 /** The full inventory includes planned provider support. Only registered overrides are actionable. */
-export function activeHintForProvider(id: ActiveHintId, provider: ProviderId) {
+export function supportsActiveHint(id: ActiveHintId, provider: ProviderId) {
   return supportsHint(id, provider) && Object.hasOwn(activeHintSettings.defaults, hintModeKey(id, provider))
 }
 export type ActiveHintKey = typeof activeHintSettings.definitions[number]['key']

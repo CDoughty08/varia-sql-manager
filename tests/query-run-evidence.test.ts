@@ -55,16 +55,16 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
   if (big) documents.update(id, { bigQueryMode: 'fresh' })
   const revealGrid = vi.fn((_id: string, _key: string, current: () => boolean) => current())
   const openJob = vi.fn(async () => true)
-  const openPlan = vi.fn(async () => true)
+  const openJobPlan = vi.fn(async () => true)
   const service = new QueryRunEvidenceService({
     documents, events, queries,
     connections: { get: () => connection, isLive: () => true, subscribe, bindingRevision: () => 1 },
     results: results as never, settings: { get: (() => 'fresh') as never, subscribe },
-    hintOptions: () => options, hintBudget, revealGrid, openJob, openPlan
+    hintOptions: () => options, hintBudget, revealGrid, openJob, openJobPlan
   })
   const evidence = () => service.evidence(id, model(id).asModel())
   onTestFinished(() => { service.dispose(); queries.dispose(); documents.dispose() })
-  return { id, revealGrid, openJob, openPlan, events, queries, api, service, options, publish, evidence, results, reply, connection, model: model(id),
+  return { id, revealGrid, openJob, openJobPlan, events, queries, api, service, options, publish, evidence, results, reply, connection, model: model(id),
     release: () => { released = true; publish() },
     replace: () => { entry = { ...entry, handle: { ...handle } as unknown as ResultSetEntry['handle'] }; publish() } }
 }
@@ -162,14 +162,14 @@ describe('exact run evidence', () => {
     const queryId = f.evidence()!.queryId
     expect(f.evidence()?.planStatement).toBe('SELECT')
     f.release()
-    expect(await f.service.openPlan(f.id, queryId, () => false)).toBe(false)
-    expect(await f.service.openPlan(f.id, 'wrong')).toBe(false)
-    expect(f.openPlan).not.toHaveBeenCalled()
-    expect(await f.service.openPlan(f.id, queryId)).toBe(true)
-    expect(f.openPlan).toHaveBeenCalledWith({ connectionId: f.connection.id, project: 'varia-alpha', jobId: 'job_1', location: 'US' },
+    expect(await f.service.openJobPlan(f.id, queryId, () => false)).toBe(false)
+    expect(await f.service.openJobPlan(f.id, 'wrong')).toBe(false)
+    expect(f.openJobPlan).not.toHaveBeenCalled()
+    expect(await f.service.openJobPlan(f.id, queryId)).toBe(true)
+    expect(f.openJobPlan).toHaveBeenCalledWith({ connectionId: f.connection.id, project: 'varia-alpha', jobId: 'job_1', location: 'US' },
       'SELECT', expect.any(Function))
-    f.openPlan.mockImplementationOnce(async () => { f.connection.generation++; return true })
-    expect(await f.service.openPlan(f.id, queryId)).toBe(false)
+    f.openJobPlan.mockImplementationOnce(async () => { f.connection.generation++; return true })
+    expect(await f.service.openJobPlan(f.id, queryId)).toBe(false)
     expect(f.api.execute).toHaveBeenCalledOnce()
     expect(f.openJob).not.toHaveBeenCalled()
   })
@@ -184,8 +184,8 @@ describe('exact run evidence', () => {
     }) }))
     await f.queries.execute(f.id)
     expect(f.evidence()?.grid).toBeUndefined()
-    expect(await f.service.openPlan(f.id, f.evidence()!.queryId)).toBe(true)
-    expect(f.openPlan).toHaveBeenCalledWith({ connectionId: f.connection.id, project: 'varia-alpha', jobId: 'job_delete', location: 'EU' },
+    expect(await f.service.openJobPlan(f.id, f.evidence()!.queryId)).toBe(true)
+    expect(f.openJobPlan).toHaveBeenCalledWith({ connectionId: f.connection.id, project: 'varia-alpha', jobId: 'job_delete', location: 'EU' },
       'DELETE', expect.any(Function))
   })
 
@@ -204,8 +204,8 @@ describe('exact run evidence', () => {
       await f.queries.execute(f.id)
       if (reason === 'cache') expect(f.evidence()?.job?.jobId).toBe('job_1')
       expect(f.evidence()?.planStatement, reason).toBeUndefined()
-      expect(await f.service.openPlan(f.id, f.api.execute.mock.calls[0][0].queryId)).toBe(false)
-      expect(f.openPlan).not.toHaveBeenCalled()
+      expect(await f.service.openJobPlan(f.id, f.api.execute.mock.calls[0][0].queryId)).toBe(false)
+      expect(f.openJobPlan).not.toHaveBeenCalled()
     }
   })
 

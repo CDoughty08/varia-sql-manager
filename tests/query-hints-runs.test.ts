@@ -195,12 +195,12 @@ describe('run-only editor lifetime', () => {
     const publish = (value?: QueryRunEvidence) => { current = value; listeners.forEach(listener => listener(tab)) }
     const openGrid = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
     const openJob = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
-    const openPlan = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
+    const openJobPlan = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
     const runs = {
       subscribe(listener: (id: string) => void) { listeners.add(listener); return () => listeners.delete(listener) },
       evidence: (id: string, owner: typeof model) => id === tab && owner === model ? current : undefined,
       current: (id: string, query: string) => id === tab && current?.queryId === query,
-      optionsChanged: vi.fn(), openGrid, openJob, openPlan
+      optionsChanged: vi.fn(), openGrid, openJob, openJobPlan
     }
     let observer: (() => void) | undefined
     const execute = vi.fn(async (_command, args) => { observer?.(); await queryHintActions.accept(args) })
@@ -295,11 +295,18 @@ describe('run-only editor lifetime', () => {
     publish({ ...run, provider: 'bigquery', job, planStatement: 'SELECT' })
     await tick()
     expect(inspect()).toEqual(['Check plan'])
-    expect(openPlan).not.toHaveBeenCalled()
+    expect(openJobPlan).not.toHaveBeenCalled()
     quickInput.accept(0)
-    expect(openPlan).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
+    expect(openJobPlan).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
+    expect(openJobPlan.mock.calls[0][2]()).toBe(true)
+    slot.setVisible(false)
+    expect(openJobPlan.mock.calls[0][2]()).toBe(false)
+    slot.setVisible(true)
+    await tick()
+    inspect()
+    quickInput.accept(0)
     controller.toggleMute(tab)
-    expect(openPlan.mock.calls[0][2]()).toBe(false)
+    expect(openJobPlan.mock.calls[1][2]()).toBe(false)
     expect(queryHints).not.toHaveBeenCalled()
     controller.dispose()
     expect(listeners.size).toBe(0)

@@ -950,7 +950,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const bigQueryPlans = new BigQueryPlanService(documents, {
     api,
-    focus: id => focusLater(() => {
+    focus: (id, current) => focusLater(() => {
+      if (!current()) return
       const root = findInWindows(`[data-bq-plan-tab="${CSS.escape(id)}"]`)
       const target = root?.querySelector<HTMLElement>('.bq-plan-canvas-host, .bq-plan-script-chooser button, .bq-plan-fallback-card')
         ?? root?.querySelector<HTMLElement>('.bq-plan-viewer')
@@ -1151,10 +1152,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     hintOptions: id => queryHints.runOptions(id),
     revealGrid: (tabId, entryKey, current) => revealRunGrid({ output, results, settings, documents, queries, editorGroups }, tabId, entryKey, current),
     openJob: (job, current) => jobHistory.openOwnJob(job, current),
-    openPlan: (job, statement, current) => {
-      const origin = documents.getSnapshot().activeId
-      return bigQueryPlans.openOwnPlan(job, statement, () => documents.getSnapshot().activeId === origin && current())
-    }
+    openJobPlan: (job, statement, current) => bigQueryPlans.openOwnPlan(job, statement, current)
   })
   const queryHints = new QueryHintController({
     commands: () => commands, runs, hintBudget, notifications,
