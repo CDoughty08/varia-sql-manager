@@ -1,7 +1,7 @@
 import type { editor } from 'monaco-editor/editor/editor.api.js'
 import type { IndexChangedEvent } from '../../../shared/contracts'
 import type { ProviderId } from '../../../shared/providers'
-import { queryHintCatalog } from '../../../shared/query-hints/catalog'
+import { queryHintCatalog, queryHintSample } from '../../../shared/query-hints/catalog'
 import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { describeLimits } from '../../../shared/query-hints/describe'
 import { requestsHint, resolveHintMode, showsHint, type HintView } from '../../../shared/query-hints/visibility'
@@ -13,6 +13,7 @@ import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { isQueryDocument } from '../documents'
 import type { DescribeOutputService, DescribeOwner } from '../languages/DescribeOutputService'
+import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/EditorPeekService'
 import { QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
 import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
@@ -85,6 +86,14 @@ const sameLabels = (items: readonly QueryHintLabel[], previous?: readonly QueryH
 const heldKeys = (event: KeyDownEvent, gesture: SettingsValues['textEditor.queryHints.hold']) =>
   !event.metaKey && event.altKey && !event.getModifierState?.('AltGraph') &&
   (gesture === 'altShift' ? event.shiftKey && !event.ctrlKey : gesture === 'ctrlAlt' && event.ctrlKey && !event.shiftKey)
+
+// Monaco's scoped service is outside the standalone API. Leave Escape to the editor when its context is unknown.
+function hintEscapeFree(editor: Editor): boolean {
+  const keys = (editor as unknown as { contextKeyService?: { getContextKeyValue(key: string): unknown } }).contextKeyService
+  const selections = editor.getSelections()
+  return !!keys && selections?.length === 1 && selections[0].isEmpty() && !keys.getContextKeyValue(peekCardContextKey)
+    && !monacoEscapeContextKeys.some(key => keys.getContextKeyValue(key))
+}
 
 /** The scheduler shares facts by model. A view owns its reveal state and its Monaco decorations. */
 export class QueryHintController implements Disposable {
@@ -307,6 +316,8 @@ export class QueryHintController implements Disposable {
   }
 
   private edited(slot: Slot) {
+    const model = slot.editor.getModel()
+    if (model) this.service.noteEdit(model)
     if (!slot.binding) { this.sync(); return }
     this.release(slot)
     slot.reveal = false
@@ -527,7 +538,7 @@ export class QueryHintController implements Disposable {
   }
 
   private pickKind(slot: Slot, title: string, choose: (id: ActiveHintId) => void) {
-    const items = activeHintIds.map(id => ({ id, label: queryHintCatalog[id].label, description: queryHintCatalog[id].sample }))
+    const items = activeHintIds.map(id => ({ id, label: queryHintCatalog[id].label, description: queryHintSample(id, slot.binding?.provider) }))
     return this.pick(slot, title, items, choose)
   }
 
@@ -593,7 +604,8 @@ export class QueryHintController implements Disposable {
     for (const slot of this.slots.values()) {
       if (!slot.binding || owner && owner !== slot.page.defaultView) continue
       const focused = slot.editor.hasTextFocus() && !this.deps.quickInput.visible
-      if (focused && event.key === 'Escape') this.clearReveal(slot)
+      if (focused && event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
+        !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey && hintEscapeFree(slot.editor)) this.clearReveal(slot)
       if (!modifier || !focused || event.defaultPrevented || event.isComposing || event.keyCode === 229 || !heldKeys(event, gesture)) {
         if (slot.held || slot.hold !== undefined) this.endHold(slot)
         continue

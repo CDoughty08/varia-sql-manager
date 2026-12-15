@@ -1318,7 +1318,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     keyDown: event => {
       peek.keyDown(event.key, event.repeat); profilePeek.keyDown(event.key, event.repeat); inspector.keyDown(event.key, event.repeat)
       statementPreview.handleKeyDown(event)
-      queryHints.handleKeyDown(event, event.view ?? undefined)
+      if (event.key !== 'Escape' || !(menus.ownsKeyboard() || modalOpen() || quickInput.visible || keybindings.capturing)) {
+        queryHints.handleKeyDown(event, event.view ?? undefined)
+      }
     },
     keyUp: event => {
       peek.keyUp(event.key); profilePeek.keyUp(event.key); inspector.keyUp(event.key)

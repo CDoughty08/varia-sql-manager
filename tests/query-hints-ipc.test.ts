@@ -33,6 +33,20 @@ describe('language.queryHints', () => {
     expect(() => validateResult(method, { ...candidate, items: [{ ...candidate.items[0], returnsRows: undefined }] }, request)).toThrow('invalid answer')
   })
 
+  it('keeps the synthetic BigQuery index honest about missing column modes', async () => {
+    // @ts-expect-error The Electron smoke backend is a JavaScript fixture.
+    const { hintSamples, queryHintReply } = await import('./fixtures/backend/query-hints.mjs')
+    const request = { ...bq, text: hintSamples.bigquery }
+    const reply = queryHintReply(request)
+    expect(validateResult(method, reply, request)).toMatchObject({ isIncomplete: true, reasons: ['incompleteMetadata'] })
+    expect(reply.items).toHaveLength(3)
+    for (const output of reply.items.slice(1)) {
+      expect(output.type.evidence).toBe('index')
+      expect(output).not.toHaveProperty('nullable')
+    }
+    expect(queryHintReply({ ...request, families: ['outputType'] })).toMatchObject({ isIncomplete: false, reasons: [] })
+  })
+
   it('keeps the backend family allowlists in sync with the catalog', () => {
     const source = readFileSync('backend/Varia.Backend/Language/QueryHintRequest.cs', 'utf8')
     for (const [name, engines] of [['Common', 'sqlserver,bigquery'], ['Sql', 'sqlserver'], ['BigQuery', 'bigquery']]) {

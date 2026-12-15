@@ -61,6 +61,7 @@ discards the response. Revealing hints and turning on either setting never send 
 
 Right-click in the editor and open **Query Hints**. **Show Hints Now** temporarily reveals eligible hints
 for that editor. Press Escape, edit, leave the editor or use the command again to hide the temporary labels.
+Escape dismisses an active editor widget, Peek or a selection first.
 Use **Set Visibility for This Tab** for one kind, **Restore Inherited Visibility** to clear those choices,
 or **Toggle Hints for This Tab** to mute all kinds. Closing the tab or changing dialect clears the temporary
 choices. You can assign shortcuts in Keyboard Shortcuts.
@@ -72,7 +73,8 @@ follows the caret. Always includes every eligible site within the configured lim
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
 Preview a preset before applying it. Include existing customizations only when you want to change them.
-Undo a preset in the draft, or cancel to discard pending changes. **Appearance** controls alignment,
+Undo a preset in the draft, or cancel to discard pending changes. If another option hides an edited field,
+**Modified** still lists its pending value and lets you revert it. **Appearance** controls alignment,
 spacing, font size, opacity and label limits. See [the settings reference](settings.md) for individual controls.
 The existing **Expand `*`** Quick Fix remains available independently.
 
