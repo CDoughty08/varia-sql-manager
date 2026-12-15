@@ -1128,10 +1128,10 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       'Format Statement at Caret'
     ])
     expect(list.actions[0].isPreferred).toBe(true)
-    expect(list.actions[0].edit?.edits[0]).toMatchObject({
-      textEdit: { text: 'OrderId, CustomerId, Total' },
-      versionId: 1
-    })
+    expect(list.actions[0].edit).toBeUndefined()
+    expect(list.actions[0].command?.id).toBe(quickFixExpandStarConfirmCommand)
+    expect(await service.runExpandStarConfirm(list.actions[0].command!.arguments![0] as never)).toBe('applied')
+    expect(model.getValue()).toBe('SELECT OrderId, CustomerId, Total FROM dbo.Orders')
 
     service.dispose()
     expect(providers.size).toBe(0)
@@ -1426,9 +1426,8 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       token as never
     )
     expect(list.actions[0].title).toBe('Expand SELECT *')
-    expect(list.actions[0].edit?.edits[0]).toMatchObject({
-      textEdit: { text: 'id, total' }
-    })
+    expect(list.actions[0].edit).toBeUndefined()
+    expect(list.actions[0].command?.id).toBe(quickFixExpandStarConfirmCommand)
     // Second call hits LookupCache -> still only 1 RPC call.
     await setup.service.provideCodeActions(
       setup.model as never,
@@ -1446,6 +1445,11 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       token as never
     )
     expect(setup.api.languageLookup).toHaveBeenCalledTimes(2)
+    expect(await setup.service.runExpandStarConfirm(list.actions[0].command!.arguments![0] as never)).toBe('stale')
+    const fresh = await setup.service.provideCodeActions(setup.model as never,
+      { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 }, {} as never, token as never)
+    expect(await setup.service.runExpandStarConfirm(fresh.actions[0].command!.arguments![0] as never)).toBe('applied')
+    expect(setup.model.getValue()).toContain('SELECT id, total FROM')
     setup.service.dispose()
 
     // Default toast confirmation flow when confirmOverCap is not supplied.
@@ -2984,7 +2988,7 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(calls17[0].length).toBe(16)
     expect(calls17[1].length).toBe(1)
 
-    // Through SqlQuickFixService: direct quickfix edit, NO advisory / NO Refresh action
+    // Through SqlQuickFixService the guarded command applies immediately without a refresh.
     const { token } = makeToken()
     const svc17 = setupService({ text: sql17, tables: tables17 })
     const acts17 = await svc17.service.provideCodeActions(
@@ -2994,8 +2998,9 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       token as never
     )
     expect(acts17.actions).toHaveLength(1)
-    expect(acts17.actions[0].edit).toBeDefined()
-    expect(acts17.actions[0].command).toBeUndefined()
+    expect(acts17.actions[0].edit).toBeUndefined()
+    expect(acts17.actions[0].command?.id).toBe(quickFixExpandStarConfirmCommand)
+    expect(await svc17.service.runExpandStarConfirm(acts17.actions[0].command!.arguments![0] as never)).toBe('applied')
     svc17.service.dispose()
 
     // 2. 9 unqualified tables with non-dbo defaultSchema='sales' produce 18 candidate paths -> batched cleanly (16 + 2)
@@ -3025,8 +3030,9 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       token as never
     )
     expect(actsSales.actions).toHaveLength(1)
-    expect(actsSales.actions[0].edit).toBeDefined()
-    expect(actsSales.actions[0].command).toBeUndefined()
+    expect(actsSales.actions[0].edit).toBeUndefined()
+    expect(actsSales.actions[0].command?.id).toBe(quickFixExpandStarConfirmCommand)
+    expect(await svcSales.service.runExpandStarConfirm(actsSales.actions[0].command!.arguments![0] as never)).toBe('applied')
     svcSales.service.dispose()
 
     // 3. Over the 64-path lookup cap (65 dbo tables): non-refreshable capExceeded naming the 64-path limit, NO Refresh button

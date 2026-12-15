@@ -13,6 +13,7 @@ export interface QueryHintView extends Disposable {
 }
 
 export interface QueryHintOwner {
+  activate?(index: number): void
   current(): boolean
   subscribe(listener: () => void): () => void
   cancelHover(): void
@@ -52,6 +53,11 @@ export function renderQueryHints(
   const current = () => !disposed && !model.isDisposed() && editor.getModel() === model && model.getVersionId() === version
     && !page.hidden && container.isConnected && container.ownerDocument === page && owner.current()
   const hidden = () => appearance.hideCaret ? editor.getPosition()?.lineNumber : undefined
+  const activate = (item: QueryHintLabel) => {
+    if (item.action === undefined || !current() || item.line === hidden()) return
+    editor.focus()
+    if (current()) owner.activate?.(item.action)
+  }
   const inspect = (source: readonly QueryHintLabel[]) => {
     if (!current()) return false
     const omit = hidden()
@@ -66,6 +72,7 @@ export function renderQueryHints(
       items: eligible.map((item, index) => ({ id: String(index), label: item.label, description: describe(item), item })),
       onDidAccept: ({ item }) => {
         if (!current() || item.line === hidden()) return
+        if (item.action !== undefined) { activate(item); return }
         const position = { lineNumber: item.line, column: item.column }
         editor.setPosition(position)
         editor.revealPositionInCenterIfOutsideViewport(position)
@@ -200,7 +207,11 @@ export function renderQueryHints(
         if (more) button.setAttribute('aria-label', button.title)
         else button.setAttribute('aria-description', button.title)
         button.onmousedown = event => { event.preventDefault(); event.stopPropagation() }
-        button.onclick = () => { if (button.isConnected) inspect(items) }
+        button.onclick = () => {
+          if (!button.isConnected) return
+          if (!more && items[0].action !== undefined) activate(items[0])
+          else inspect(items)
+        }
         row.append(button)
         rendered++
       }

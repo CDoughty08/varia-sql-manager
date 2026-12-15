@@ -13,6 +13,8 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
         <p>This fixed example assumes local inference and alias labels. No SQL is sent. Your editor follows the settings below.</p>
       </figure>
       <p>Direct columns need current schema information. An expression with no label may have an unknown type or be outside the visibility filters.</p>
+      <p>For <code>SELECT *</code>, choose <SettingRef id="textEditor.queryHints.starCount.mode" /> for the count and <SettingRef id="textEditor.queryHints.starPreview.mode" /> for an ordered preview. Both require a complete list. Opening the preview leaves the SQL unchanged.</p>
+      <p>Enable <SettingRef id="textEditor.queryHints.starAction.mode" /> for a shortcut to the existing Expand * Quick Fix. It uses the same formatting and confirmation limit. Undo restores the wildcard.</p>
     </>,
     choose: <>
       <p>Start with <SettingRef id="textEditor.queryHints.enabled" />. Choose visibility separately for <SettingRef id="textEditor.queryHints.outputType.mode" />, <SettingRef id="textEditor.queryHints.nullability.mode" /> and <SettingRef id="textEditor.queryHints.ordinal.mode" />.</p>
@@ -21,7 +23,7 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
     </>,
     inspect: <>
       <p>In the editor, use <CommandRef id="editor.showQueryHints" context="queryEditor" /> to reveal on-demand labels. Hints set to Off stay off.</p>
-      <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to find a label or see its source when space is tight. Choose a result to move the caret there.</p>
+      <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to see a label or its source when space is tight. Choosing a label moves the caret there. Choosing an action invokes it.</p>
     </>
   }} />
 }

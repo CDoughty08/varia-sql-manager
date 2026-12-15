@@ -5,12 +5,13 @@ namespace Varia.Backend.Language;
 
 /// <summary>Flat output slots only. Keep lexical context while planning the requested scope(s), then
 /// resolve all catalog keys in a single pass before publishing anything. No semantic guesses from tokens.</summary>
-internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, TsqlQueryHintCatalog? catalog,
+internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? target, TsqlQueryHintCatalog? catalog,
     QueryHintBuilder facts, CancellationToken token)
 {
     private readonly bool types = request.Families.Contains("outputType");
     private readonly bool nullability = request.Families.Contains("nullability");
     private readonly bool ordinals = request.Families.Contains("ordinal");
+    private readonly bool stars = request.WantsStars;
     private readonly List<(QueryHintItem Item, TsqlQueryHintCatalog.Column? Column)> slots = [];
     private readonly Dictionary<string, QueryHintType?> variables = new(StringComparer.Ordinal);
     private string? database = target;
@@ -18,8 +19,9 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
 
     internal void Bind()
     {
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal"))) facts.Incomplete("unsupported");
-        if (!types && !nullability && !ordinals) return;
+        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal") && !QueryHintRequest.IsStar(f)))
+            facts.Incomplete("unsupported");
+        if (!types && !nullability && !ordinals && !stars) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -31,7 +33,7 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
             return;
         }
         Plan(script);
-        if (slots.Count > QueryHintBuilder.MaxItems || catalog?.Resolve() == false)
+        if (slots.Count > QueryHintBuilder.MaxItems || starLinks > QueryHintBuilder.MaxEdges || catalog?.Resolve() == false || !LinkStars())
         {
             facts.Incomplete("budget");
             return;
@@ -51,7 +53,7 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
             foreach (var statement in batch.Statements)
             {
                 token.ThrowIfCancellationRequested();
-                if (slots.Count > QueryHintBuilder.MaxItems) return;
+                if (slots.Count > QueryHintBuilder.MaxItems || starLinks > QueryHintBuilder.MaxEdges) return;
                 if (quotedIdentifiers != true && HasDoubleQuote(statement))
                 {
                     // The parser starts in ON mode. Do not reinterpret a possible string as a column,
@@ -104,16 +106,20 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
 
     private void Projection(SelectStatement select, QueryHintSpan span)
     {
-        if (select.WithCtesAndXmlNamespaces is not null || select.ComputeClauses.Count != 0 ||
-            select.QueryExpression is not QuerySpecification query || query.ForClause is not null ||
-            query.GroupByClause is not null || query.HavingClause is not null ||
-            query.FromClause is not null && query.FromClause.TableReferences is not [NamedTableReference] ||
+        if (select.ComputeClauses.Count != 0 || select.QueryExpression is not QuerySpecification query ||
+            query.ForClause is not null || query.GroupByClause is not null || query.HavingClause is not null ||
             query.SelectElements.Any(element => element is not (SelectScalarExpression or SelectStarExpression)))
         {
             facts.Incomplete("unsupported");
             return;
         }
-        var source = query.FromClause?.TableReferences[0] as NamedTableReference;
+        var withStars = stars && query.SelectElements.Any(element => element is SelectStarExpression);
+        var flat = select.WithCtesAndXmlNamespaces is null &&
+            (query.FromClause is null || query.FromClause.TableReferences is [NamedTableReference]);
+        if (!withStars && !flat) { facts.Incomplete("unsupported"); return; }
+        if (!withStars && !types && !nullability && !ordinals) return;
+        // A proven wildcard source does not establish a binding for a column through CTEs or joins.
+        var source = flat ? query.FromClause?.TableReferences[0] as NamedTableReference : null;
         var scope = slots.Count;
         slots.Add((new(scope, "scope", span, ReturnsRows: true), null));
         int? ordinal = 1;
@@ -170,6 +176,7 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
         }
         if (ordinals && query.OrderByClause is { } orderBy)
             OrderBy(orderBy, scope, query.SelectElements.Count);
+        if (withStars && slots.Count <= QueryHintBuilder.MaxItems) PlanStars(select, query, scope);
     }
 
     private void OrderBy(OrderByClause orderBy, int scope, int count)

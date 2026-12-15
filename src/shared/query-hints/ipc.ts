@@ -54,6 +54,9 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
   const connected = !!request.context.connectionId
   if (result.version !== request.version || result.provider !== request.context.providerId ||
     (!connected && result.attachSequence !== undefined)) return false
+  if (result.projections && (result.attachSequence === undefined || !request.families.some(id =>
+    id === 'starPreview' || id === 'starCount' || id === 'starAction') ||
+    !request.families.includes('starPreview') && result.projections.some(p => p.types))) return false
   const encoder = new TextEncoder()
   const metadataBytes = result.coldDatabases?.reduce((size, key) => size + encoder.encode(key).length, 0) ?? 0
   return validHintGraph(result, request.text, { connected, metadataBytes })

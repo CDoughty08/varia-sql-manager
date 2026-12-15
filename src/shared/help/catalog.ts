@@ -44,7 +44,7 @@ export const guideCatalog = {
   'query-hints': {
     title: 'Read a query without running it',
     summary: 'See output types, nullability and what a numeric sort position means in SQL Server and BigQuery.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL'],
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'wildcard', 'Expand *'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
@@ -58,7 +58,8 @@ export const guideCatalog = {
       { id: 'editor.inspectQueryHints', context: 'queryEditor' }
     ],
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
-      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align'],
+      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align',
+      'textEditor.queryHints.starCount.mode', 'textEditor.queryHints.starPreview.mode', 'textEditor.queryHints.starAction.mode'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']

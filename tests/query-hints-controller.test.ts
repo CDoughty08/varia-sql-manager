@@ -149,7 +149,7 @@ describe('editor query hints', () => {
     expect(queryHints).not.toHaveBeenCalled()
     expect(controller.toggleReveal(tab)).toBe(true)
     await tick()
-    expect(queryHints.mock.calls[0][1]).toEqual(['nullability', 'outputType'])
+    expect(queryHints.mock.calls[0][1]).toEqual(['nullability', 'outputType', 'starAction', 'starCount', 'starPreview'])
     expect(queryHintViews.has(editor)).toBe(true)
     expect(controller.toggleMute(tab)).toBe(true)
     expect(queryHintViews.has(editor)).toBe(false)

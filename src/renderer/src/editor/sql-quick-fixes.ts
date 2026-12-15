@@ -9,6 +9,7 @@ import {
   type ExpandStarDefaults,
   type ExpandStarDialect,
   type ExpandStarIndexState,
+  type ExpandStarResult,
   type ExpandStarStatus,
   type StarTarget
 } from '../../../shared/completion/expand-star'
@@ -17,6 +18,9 @@ import type { IndexLookup } from '../../../shared/completion/model'
 import { sanitizeFormatDatabase, type FormatSqlRange, type SqlFormatStyleOverrides } from '../../../shared/formatting'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import { languageLimits } from '../../../shared/language-service'
+import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
+import { resolveHotStars, type QueryHintStar } from './query-hint-stars'
+export type { QueryHintStar } from './query-hint-stars'
 import type { LanguageLookupPath } from '../../../shared/language-lookup'
 import { maxScriptCharacters } from '../../../shared/files/session'
 import type { ToastInput } from '../core/notifications'
@@ -54,8 +58,8 @@ export interface QuickFixMonaco {
 export interface SqlQuickFixDeps {
   readonly monaco: QuickFixMonaco
   readonly api: QuickFixApi
-  readonly documents: Pick<DocumentService, 'get' | 'getModel'> & Partial<Pick<DocumentService, 'languageContext' | 'ownsModel'>>
-  readonly connections: Pick<ConnectionService, 'get' | 'isLive' | 'subscribe'>
+  readonly documents: Pick<DocumentService, 'get' | 'getModel'> & Partial<Pick<DocumentService, 'languageContext' | 'ownsModel' | 'subscribe' | 'activeEditors'>>
+  readonly connections: Pick<ConnectionService, 'get' | 'isLive' | 'subscribe'> & Partial<Pick<ConnectionService, 'bindingRevision'>>
   readonly indexState?: IndexStateStore
   readonly notify?: (toast: ToastInput) => void
   readonly refreshIntelliSense?: (documentId: string) => Promise<unknown>
@@ -71,6 +75,8 @@ interface ModelTargetContext {
   readonly documentId?: string
   readonly connectionId?: string
   readonly connectionKey?: string
+  readonly targetId?: string
+  readonly rawConnectionId?: string
   readonly defaults: ExpandStarDefaults
   readonly indexState: ExpandStarIndexState
   readonly hasStaleUnits: boolean
@@ -83,14 +89,69 @@ interface PlainRange {
   readonly endColumn: number
 }
 
-export interface ExpandStarConfirmArgs {
-  readonly uri: string
-  readonly version: number
-  readonly range: PlainRange
-  readonly replacement: string
+/** Command arguments are opaque, single-use keys. A URI and version can both recur on a reopened model. */
+export type ExpandStarConfirmArgs = object
+interface StarEdit {
   readonly label: string
   readonly columnCount: number
   readonly maxColumns: number
+  check(): Exclude<ApplyEditOutcome, 'applied'> | undefined
+  apply(): ApplyEditOutcome
+}
+
+const starEdits = new WeakMap<ExpandStarConfirmArgs, StarEdit>()
+export const starEditLifetimeMs = 120_000
+
+export function starEditor(monaco: QuickFixMonaco, model: Monaco.editor.ITextModel): Monaco.editor.ICodeEditor | undefined {
+  const owners = monaco.editor.getEditors?.().filter(editor => editor.getModel() === model) ?? []
+  return owners.find(editor => editor.hasTextFocus?.() || editor.hasWidgetFocus?.()) ?? (owners.length === 1 ? owners[0] : undefined)
+}
+
+export function prepareStarEdit(
+  monaco: QuickFixMonaco, model: Monaco.editor.ITextModel, editor: Monaco.editor.ICodeEditor | undefined,
+  target: StarTarget, expected: string, expanded: ExpandStarResult, current: () => boolean
+): ExpandStarConfirmArgs {
+  const handle = {}
+  const replacement = expanded.replacement
+  if (!editor || !replacement || expanded.budgetExceeded || !current() || model.isDisposed() ||
+    (expanded.status !== 'ok' && expanded.status !== 'capExceeded')) return handle
+  const version = model.getVersionId(), language = model.getLanguageId(), created = Date.now()
+  const { start, end } = target.span
+  const first = model.getPositionAt(start), last = model.getPositionAt(end)
+  const range = { startLineNumber: first.lineNumber, startColumn: first.column, endLineNumber: last.lineNumber, endColumn: last.column }
+  const check = (): Exclude<ApplyEditOutcome, 'applied'> | undefined => {
+    if (model.isDisposed()) return 'disposed'
+    const elapsed = Date.now() - created
+    if (elapsed < 0 || elapsed > starEditLifetimeMs || !current() || editor.getModel() !== model ||
+      !monaco.editor.getEditors?.().includes(editor) || model.getVersionId() !== version || model.getLanguageId() !== language ||
+      !expected.includes('*') || model.getValue().slice(start, end) !== expected ||
+      model.getValueLength() - (end - start) + replacement.length > languageLimits.documentCharacters) return 'stale'
+    if (isModelReadOnly(monaco, model)) return 'readonly'
+  }
+  let used = false
+  starEdits.set(handle, {
+    label: target.qualifier ? target.label : 'SELECT *', columnCount: expanded.columnCount, maxColumns: expanded.maxColumns,
+    check,
+    apply() {
+      if (used) return 'stale'
+      used = true
+      const invalid = check()
+      if (invalid) return invalid
+      editor.pushUndoStop()
+      const stale = check()
+      if (stale) return stale
+      if (!editor.executeEdits('varia.sqlQuickFix', [{ range, text: replacement, forceMoveMarkers: true }])) return 'stale'
+      editor.pushUndoStop()
+      return 'applied'
+    }
+  })
+  return handle
+}
+
+function takeStarEdit(handle: ExpandStarConfirmArgs): StarEdit | undefined {
+  const edit = starEdits.get(handle)
+  starEdits.delete(handle)
+  return edit
 }
 
 interface ExpandStarAdvisoryArgs {
@@ -190,6 +251,9 @@ function compareLineCol(lineA: number, colA: number, lineB: number, colB: number
 
 function sameTargetContext(a: ModelTargetContext, b: ModelTargetContext): boolean {
   return a.dialect === b.dialect
+    && a.documentId === b.documentId
+    && a.targetId === b.targetId
+    && a.rawConnectionId === b.rawConnectionId
     && a.connectionKey === b.connectionKey
     && a.defaults.database === b.defaults.database
     && a.defaults.defaultSchema === b.defaults.defaultSchema
@@ -655,6 +719,8 @@ export class SqlQuickFixService implements Disposable {
   private readonly disposables: Disposable[] = []
   private readonly modelDisposables = new Map<string, Disposable>()
   private readonly lookupCaches = new Map<string, LookupCache>()
+  private readonly starBindings = new Map<Monaco.editor.ITextModel, ModelTargetContext>()
+  private readonly advisoryGuards = new WeakMap<ExpandStarAdvisoryArgs, () => boolean>()
   private readonly indexSignatures = new Map<string, string>()
   private readonly knownModels = new Map<string, Monaco.editor.ITextModel>()
   private readonly starCache = new WeakMap<Monaco.editor.ITextModel, {
@@ -699,7 +765,8 @@ export class SqlQuickFixService implements Disposable {
       )
     }
 
-    this.disposables.push({ dispose: deps.connections.subscribe(() => this.pruneLookupCaches()) })
+    this.disposables.push({ dispose: deps.connections.subscribe(() => { this.pruneLookupCaches(); this.invalidateBindings() }) })
+    if (deps.documents.subscribe) this.disposables.push({ dispose: deps.documents.subscribe(() => this.invalidateBindings()) })
     if (deps.indexState) {
       this.syncIndexState()
       this.disposables.push({ dispose: deps.indexState.subscribe(() => this.syncIndexState()) })
@@ -708,6 +775,7 @@ export class SqlQuickFixService implements Disposable {
 
   /** Clears cached `language.lookup` answers for `connectionId` when the backend invalidates or attaches tiers. */
   clearConnectionCache(connectionId: string): void {
+    for (const [model, binding] of this.starBindings) if (binding.connectionId === connectionId) this.starBindings.delete(model)
     const prefix = `${connectionId}:`
     for (const [key, cache] of this.lookupCaches) {
       if (key.startsWith(prefix)) cache.clear()
@@ -777,6 +845,9 @@ export class SqlQuickFixService implements Disposable {
         starTarget = matchStarAtRange(text, stars, startOffset, endOffset)
       }
       if (starTarget && !(isAutoTrigger && starTarget.inExists)) {
+        const expected = model.getValue().slice(starTarget.span.start, starTarget.span.end)
+        const editor = starEditor(this.deps.monaco, model)
+        const current = this.captureBinding(model, targetCtx, editor)
         const lookup = targetCtx.connectionId && targetCtx.connectionKey && this.deps.api.languageLookup
           ? this.lookupFor(targetCtx.connectionId, targetCtx.connectionKey, token)
           : undefined
@@ -787,7 +858,8 @@ export class SqlQuickFixService implements Disposable {
         const expanded = await expandStarTarget(starTarget, {
           dialect: targetCtx.dialect,
           defaults: targetCtx.defaults,
-          lookup,
+          lookup: lookup && (requests => current() && !isModelReadOnly(this.deps.monaco, model)
+            ? lookup(requests) : Promise.resolve(undefined)),
           indexState: targetCtx.indexState,
           maxColumns: this.deps.maxExpandColumns ?? DEFAULT_EXPAND_STAR_CAP,
           maxReplacementCharacters
@@ -796,57 +868,22 @@ export class SqlQuickFixService implements Disposable {
           return empty
         }
         if (isModelReadOnly(this.deps.monaco, model)) return empty
-        const nextCtx = this.resolveModelContext(model)
-        if (!nextCtx || !sameTargetContext(targetCtx, nextCtx)) return empty
-
-        const startPos = model.getPositionAt(starTarget.span.start)
-        const endPos = model.getPositionAt(starTarget.span.end)
-        const starRange: PlainRange = {
-          startLineNumber: startPos.lineNumber,
-          startColumn: startPos.column,
-          endLineNumber: endPos.lineNumber,
-          endColumn: endPos.column
-        }
+        if (!current()) return empty
 
         const starDiagnostics = context?.markers?.filter(m =>
           m.code === 'select-star-wide' || (typeof m.code === 'object' && m.code !== null && m.code.value === 'select-star-wide')
         )
 
-        if (expanded.status === 'ok' && expanded.replacement) {
-          const title = starTarget.qualifier ? `Expand ${starTarget.label}` : 'Expand SELECT *'
-          actions.push({
-            title,
-            kind: 'quickfix',
-            ...starTarget.inExists ? {} : { isPreferred: true },
-            ...starDiagnostics?.length ? { diagnostics: starDiagnostics } : {},
-            edit: {
-              edits: [{
-                resource: model.uri,
-                textEdit: { range: starRange, text: expanded.replacement },
-                versionId: version
-              }]
-            }
-          })
-        } else if (
-          expanded.status === 'capExceeded'
-          && expanded.replacement
-          && !expanded.budgetExceeded
-          && expanded.replacement.length <= maxReplacementCharacters
-        ) {
+        if ((expanded.status === 'ok' || expanded.status === 'capExceeded') &&
+          expanded.replacement && !expanded.budgetExceeded && expanded.replacement.length <= maxReplacementCharacters) {
           const label = starTarget.qualifier ? starTarget.label : 'SELECT *'
-          const title = `Expand ${label} (${expanded.columnCount} columns — confirm)`
-          const args: ExpandStarConfirmArgs = {
-            uri: model.uri.toString(),
-            version,
-            range: starRange,
-            replacement: expanded.replacement,
-            label,
-            columnCount: expanded.columnCount,
-            maxColumns: expanded.maxColumns
-          }
+          const confirm = expanded.status === 'capExceeded'
+          const title = confirm ? `Expand ${label} (${expanded.columnCount} columns — confirm)` : `Expand ${label}`
+          const args = prepareStarEdit(this.deps.monaco, model, editor, starTarget, expected, expanded, current)
           actions.push({
             title,
             kind: 'quickfix',
+            ...!confirm && !starTarget.inExists ? { isPreferred: true } : {},
             ...starDiagnostics?.length ? { diagnostics: starDiagnostics } : {},
             command: { id: quickFixExpandStarConfirmCommand, title, arguments: [args] }
           })
@@ -876,6 +913,7 @@ export class SqlQuickFixService implements Disposable {
             documentId: targetCtx.documentId,
             canRefresh
           }
+          this.advisoryGuards.set(args, current)
           actions.push({
             title,
             kind: 'quickfix',
@@ -932,60 +970,47 @@ export class SqlQuickFixService implements Disposable {
     return { actions, dispose: () => {} }
   }
 
-  /** Executes the over-cap `Expand SELECT *` confirmation flow (public for direct unit testing). */
+  /** Direct and confirmed commands take the same single-use, owner-side edit. */
   async runExpandStarConfirm(args: ExpandStarConfirmArgs): Promise<ApplyEditOutcome | 'cancelled'> {
     if (this.disposed) return 'disposed'
-    const model = this.findModel(args.uri)
-    if (!model || model.isDisposed()) return 'disposed'
-    if (isModelReadOnly(this.deps.monaco, model)) return 'readonly'
-    if (model.getVersionId() !== args.version) {
-      this.notifyInfo('Skipped Expand SELECT * because the query changed.')
-      return 'stale'
-    }
-
-    if (this.deps.confirmOverCap) {
-      const approved = await this.deps.confirmOverCap({
-        label: args.label,
-        columnCount: args.columnCount,
-        maxColumns: args.maxColumns
-      }).catch(() => false)
-      if (this.disposed || model.isDisposed()) return 'disposed'
-      if (!approved) return 'cancelled'
-      const outcome = applySingleUndoEdit(this.deps.monaco, model, args.version, { range: args.range, text: args.replacement })
-      if (outcome === 'stale') this.notifyInfo('Skipped Expand SELECT * because the query changed while confirming.')
+    const edit = takeStarEdit(args)
+    if (!edit) return 'stale'
+    const invalid = edit.check()
+    if (invalid) return invalid
+    const apply = () => {
+      if (this.disposed) return 'disposed'
+      const outcome = edit.apply()
+      if (outcome === 'stale') this.notifyInfo('Skipped Expand SELECT * because the query or its context changed.')
       else if (outcome === 'readonly') this.notifyInfo('Skipped Expand SELECT * because the editor is read-only.')
       return outcome
     }
-
+    const { label, columnCount, maxColumns } = edit
+    if (columnCount <= maxColumns) return apply()
+    if (this.deps.confirmOverCap) {
+      const approved = await this.deps.confirmOverCap({ label, columnCount, maxColumns }).catch(() => false)
+      return approved ? apply() : 'cancelled'
+    }
     this.deps.notify?.({
       severity: 'warning',
       key: 'sqlQuickFix.expandStarCap',
-      message: `Expanding ${args.label} will insert ${args.columnCount} columns (above the ${args.maxColumns}-column limit).`,
-      actions: [{
-        label: `Expand all ${args.columnCount} columns`,
-        run: () => {
-          if (this.disposed) return
-          const current = this.findModel(args.uri)
-          if (!current || current.isDisposed()) return
-          const outcome = applySingleUndoEdit(this.deps.monaco, current, args.version, { range: args.range, text: args.replacement })
-          if (outcome === 'stale') this.notifyInfo('Skipped Expand SELECT * because the query changed.')
-          else if (outcome === 'readonly') this.notifyInfo('Skipped Expand SELECT * because the editor is read-only.')
-        }
-      }]
+      message: `Expanding ${label} will insert ${columnCount} columns (above the ${maxColumns}-column limit).`,
+      actions: [{ label: `Expand all ${columnCount} columns`, run: () => { apply() } }]
     })
     return 'cancelled'
   }
 
   /** Surfaces an advisory notification for disconnected / stale / unindexed `Expand SELECT *`. */
   runExpandStarAdvisory(args: ExpandStarAdvisoryArgs): void {
-    if (this.disposed) return
+    const current = this.advisoryGuards.get(args)
+    this.advisoryGuards.delete(args)
+    if (this.disposed || !current?.()) return
     const refreshTitle = commandDescriptor('edit.refreshIntelliSense').title
     const shortcut = this.deps.refreshShortcut?.()
     const buttonLabel = shortcut ? `${refreshTitle} (${shortcut})` : refreshTitle
     const actions = args.canRefresh && args.documentId && this.deps.refreshIntelliSense
       ? [{
         label: buttonLabel,
-        run: () => { void this.deps.refreshIntelliSense?.(args.documentId!).catch(() => {}) }
+        run: () => { if (current()) void this.deps.refreshIntelliSense?.(args.documentId!).catch(() => {}) }
       }]
       : undefined
     this.deps.notify?.({
@@ -1312,6 +1337,60 @@ export class SqlQuickFixService implements Disposable {
     return { kind: 'noStatement', message: 'Select complete statements.' }
   }
 
+  private connectionKey(live: NonNullable<ReturnType<ConnectionService['get']>>) {
+    return `${live.id}:${live.generation}:${this.deps.connections.bindingRevision?.(live) ?? 0}`
+  }
+
+  private matchesBinding(model: Monaco.editor.ITextModel, binding: ModelTargetContext): boolean {
+    if (this.disposed || model.isDisposed()) return false
+    const id = binding.documentId
+    if (id && !(this.deps.documents.ownsModel?.(id, model) ?? this.deps.documents.getModel(id) === model)) return false
+    const next = this.resolveModelContext(model)
+    return !!next && sameTargetContext(binding, next)
+  }
+
+  // The binding object is an epoch. A→B→A, disconnect/reconnect, index changes and parking the
+  // model permanently retire existing commands even when all the visible fields match again.
+  private invalidateBindings() {
+    for (const [model, binding] of this.starBindings) {
+      if (!this.matchesBinding(model, binding)) this.starBindings.delete(model)
+    }
+  }
+
+  private captureBinding(model: Monaco.editor.ITextModel, context: ModelTargetContext, editor?: Monaco.editor.ICodeEditor) {
+    this.trackModel(model)
+    const previous = this.starBindings.get(model)
+    const binding = previous && sameTargetContext(context, previous) ? previous : context
+    const version = model.getVersionId(), created = Date.now()
+    this.starBindings.set(model, binding)
+    return () => Date.now() >= created && Date.now() - created <= starEditLifetimeMs &&
+      this.starBindings.get(model) === binding && this.matchesBinding(model, binding) &&
+      model.getVersionId() === version && (!editor || editor.getModel() === model && !!this.deps.monaco.editor.getEditors?.().includes(editor) &&
+        (!binding.documentId || !this.deps.documents.activeEditors ||
+          this.deps.documents.activeEditors(binding.documentId).some(owner => owner === editor)))
+  }
+
+  async resolveQueryHintStars(
+    model: Monaco.editor.ITextModel, graph: QueryHintsResult, editor: Monaco.editor.ICodeEditor,
+    current: () => boolean, eligible?: (star: QueryHintStar['star']) => boolean
+  ): Promise<readonly QueryHintStar[]> {
+    if (this.disposed || model.isDisposed() || model.getVersionId() !== graph.version || editor.getModel() !== model ||
+      model.getValueLength() > languageLimits.documentCharacters || !current() || graph.reasons.includes('budget') ||
+      !graph.items.some(item => item.kind === 'star' && (item.source !== undefined || item.sources))) return []
+    const ctx = this.resolveModelContext(model)
+    if (!ctx || ctx.dialect !== graph.provider || graph.projections && (!ctx.connectionKey || graph.attachSequence === undefined)) return []
+    const bound = this.captureBinding(model, ctx, editor)
+    const valid = () => bound() && current()
+    const text = model.getValue()
+    const targets = this.starsForModel(model, text, graph.version, graph.provider)
+    const invoke = isModelReadOnly(this.deps.monaco, model) ? undefined : async (target: StarTarget, result: ExpandStarResult) => {
+      if (!valid()) return
+      await this.runExpandStarConfirm(prepareStarEdit(this.deps.monaco, model, editor, target, text.slice(target.span.start, target.span.end), result, valid))
+    }
+    return resolveHotStars(graph, targets, ctx.defaults, model.getValueLength(), this.deps.maxExpandColumns ?? DEFAULT_EXPAND_STAR_CAP,
+      valid, invoke, eligible)
+  }
+
   private starsForModel(
     model: Monaco.editor.ITextModel,
     text: string,
@@ -1377,7 +1456,7 @@ export class SqlQuickFixService implements Disposable {
 
     const trustedDefaultSchema = dialect === 'sqlserver'
       && live?.defaultSchema
-      && (!rawDatabase || !live.database || rawDatabase.toLowerCase() === live.database.toLowerCase())
+      && (!rawDatabase || !live.database || rawDatabase === live.database)
       ? live.defaultSchema
       : undefined
     const sanitizedDatabase = sanitizeFormatDatabase(rawDatabase, dialect)
@@ -1396,7 +1475,9 @@ export class SqlQuickFixService implements Disposable {
       dialect,
       documentId,
       connectionId: live?.id,
-      connectionKey: live ? `${live.id}:${live.generation}` : undefined,
+      rawConnectionId,
+      targetId: doc?.targetId,
+      connectionKey: live ? this.connectionKey(live) : undefined,
       defaults,
       indexState,
       hasStaleUnits
@@ -1482,15 +1563,20 @@ export class SqlQuickFixService implements Disposable {
   private trackModel(model: Monaco.editor.ITextModel): void {
     const uri = model.uri.toString()
     if (this.knownModels.get(uri) === model) return
+    const previous = this.knownModels.get(uri)
+    if (previous) this.starBindings.delete(previous)
     this.modelDisposables.get(uri)?.dispose()
     this.modelDisposables.delete(uri)
     this.knownModels.set(uri, model)
     if (typeof model.onWillDispose === 'function') {
-      const sub = model.onWillDispose(() => {
+      const attached = model.onDidChangeAttached?.(() => this.starBindings.delete(model))
+      const closing = model.onWillDispose(() => {
+        this.starBindings.delete(model)
         if (this.knownModels.get(uri) === model) this.knownModels.delete(uri)
         if (this.modelDisposables.get(uri) === sub) this.modelDisposables.delete(uri)
         sub.dispose()
       })
+      const sub = { dispose: () => { attached?.dispose(); closing.dispose() } }
       this.modelDisposables.set(uri, sub)
     }
   }
@@ -1546,7 +1632,7 @@ export class SqlQuickFixService implements Disposable {
       const sep = key.indexOf(':')
       const connectionId = sep >= 0 ? key.slice(0, sep) : key
       const conn = this.deps.connections.get(connectionId)
-      if (!conn || !isLiveConnection(conn) || `${conn.id}:${conn.generation}` !== key) {
+      if (!conn || !isLiveConnection(conn) || this.connectionKey(conn) !== key) {
         this.lookupCaches.delete(key)
       }
     }
@@ -1570,5 +1656,6 @@ export class SqlQuickFixService implements Disposable {
     this.lookupCaches.clear()
     this.indexSignatures.clear()
     this.knownModels.clear()
+    this.starBindings.clear()
   }
 }

@@ -259,6 +259,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     limits concurrent requests to two across windows. The backend separately holds two reservations at most
     until the actual workers finish, even when cancellation releases a caller first. Validate responses against
     the originating text and binding. A missing dialect binder yields incomplete analysis with no fabricated facts.
+  - Visible wildcard sites use `resolveHotStars` with exact parser spans and complete local projections. Keep
+    passive analysis off the foreground lookup path. `WildcardHints` drops results on scroll or owner changes.
+    Both action surfaces use the same Expand * resolver, confirmation and single undoable edit. Bind hint
+    commands to single-use object identity and revalidate the editor before and after asynchronous work.
   - `TsqlQueryHints` uses guarded ScriptDom parsing to keep source spans and ordered projection slots. Resolve
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index
