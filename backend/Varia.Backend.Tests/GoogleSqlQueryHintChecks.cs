@@ -59,6 +59,15 @@ internal static class GoogleSqlQueryHintChecks
 
     private static void Expressions(Action<bool, string> check)
     {
+        foreach (var fn in new[] { "CURRENT_DATE", "CURRENT_DATETIME", "CURRENT_TIME", "CURRENT_TIMESTAMP" })
+        {
+            var query = $"DECLARE `{fn}` STRING; SELECT {fn}, {fn} AS stamp, `{fn}`";
+            check(Bind(query).Items is [_, { Name: null, Type: null, Nullable: null },
+                    { Name.Value: "stamp", Type: null, Nullable: null }, { Type.Value.Base: "STRING" } last] &&
+                last.Name?.Value == fn, "niladic calls cannot bind to an identically named local " + fn);
+        }
+        check(Bind("SELECT t.CURRENT_TIMESTAMP FROM t").Items is [_, { Name.Value: "CURRENT_TIMESTAMP" }],
+            "qualified CURRENT_TIMESTAMP is still a column");
         var result = Bind("SELECT 1");
         check(result is { IsIncomplete: false, Items: [{ Id: 0, ReturnsRows: true },
             { Id: 1, Scope: 0, Span.Start: 7, Span.End: 8, Ordinal: 1, Type.Value.Base: "INT64", Type.Evidence: "inferred",

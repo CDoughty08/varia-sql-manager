@@ -1032,7 +1032,7 @@ internal static class TsqlCompletionService
                         result.Add(new ResolvedColumn(
                             c.Name,
                             c.Type?.TypeText,
-                            c.Type is { } t ? (t.Flags & TypedFlags.Nullable) != 0 : null,
+                            c.Type?.SqlNullable,
                             markers.Count > 0 ? string.Join(" · ", markers) : null,
                             fkTarget));
                     }
