@@ -148,6 +148,7 @@ export function layoutBigQueryPlan(stages: readonly BigQueryPlanStage[]): BigQue
  *  Series: [0] Active units, [1] Pending units, [2] Completed units. */
 export function buildTimelineRing(timeline: readonly BigQueryTimelineSample[]): {
   readonly ring: MetricRing
+  readonly lastSampleMs: number | undefined
   readonly spanMs: number
   readonly endMs: number
   readonly peakActive: number
@@ -178,11 +179,13 @@ export function buildTimelineRing(timeline: readonly BigQueryTimelineSample[]): 
     if ((sample.totalSlotMs ?? 0) > maxSlotMs) maxSlotMs = sample.totalSlotMs ?? 0
     ring.push(baseTime + sample.elapsedMs, [active, pending, completed])
   }
-  const lastElapsed = sorted.length > 0 ? Math.max(1000, sorted[sorted.length - 1].elapsedMs) : 1000
+  const lastSampleMs = sorted.at(-1)?.elapsedMs
+  const spanMs = Math.max(1000, lastSampleMs ?? 0)
   return {
     ring,
-    spanMs: lastElapsed,
-    endMs: baseTime + lastElapsed,
+    lastSampleMs,
+    spanMs,
+    endMs: baseTime + spanMs,
     peakActive,
     peakPending,
     maxCompleted,

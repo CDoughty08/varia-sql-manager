@@ -39,6 +39,8 @@
 
 #### Execution plans
 
+- **BigQuery.** The timeline fits short panes and reports the last sample time. Stage colors match the legend, and zoom controls align with Deadlocks. Overwrite warnings wrap long destinations. Column Profile separates bytes scanned from bytes billed.
+
 - **Plan History.** Open **Window › Plan History** to revisit snapshots after closing your queries. The same tab opens from the Command Palette or a plan in a popout. Switch tabs or open frozen XML and return to the same selection and view settings. Paused and failed comparisons wait for you to resume or retry. Closing the tab ends the comparison and keeps the snapshots until the window closes or reloads.
 - **Actionable missing-index scripts in Execution Plans:** Statements with Showplan missing-index suggestions now expose **Script Missing Index…** and **Copy Script** (plus **Copy All** and **Open All** for multiple suggestions) in both the **Missing indexes** Properties section and a zero-shift **Missing Index** toolbar chip popover. Generated `CREATE NONCLUSTERED INDEX` scripts unquote and re-escape identifiers safely, order `EQUALITY` before `INEQUALITY` and `INCLUDE` columns, avoid `USE [db];`, and open directly in a query tab bound to the plan's connection and database.
 

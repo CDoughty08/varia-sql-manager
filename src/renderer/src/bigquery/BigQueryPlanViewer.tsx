@@ -1,6 +1,6 @@
 // Interactive BigQuery Query Plan viewer: Pixi Stage DAG canvas + docked ChartView Slot Timeline + right-hand steps[]
 // inspector + multi-statement SCRIPT child-job switcher. Used in both Query Output ("Execution plan" tab) and Job History.
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { formatBytes, formatSlotTime } from '../../../shared/bigquery/cost'
 import {
   formatPlanCount, formatPlanMs, stageBadges, stagePhaseShares,
@@ -10,7 +10,9 @@ import type { VariaApi } from '../../../shared/contracts'
 import { chartCategorical } from '../../../shared/theme/charts'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
+import { observeResize } from '../core/windows'
 import Icon from '../Icon'
+import { ZoomButton, ZoomStore } from '../kit/GraphZoom'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import { ChartView, type ChartSeries } from '../live/ChartView'
@@ -40,32 +42,6 @@ export interface BigQueryPlanViewerProps {
 const fallbackColors: BigQueryPlanCanvasColors = bigQueryPlanCanvasColors(resolveBuiltin('dark').colors)
 const fallbackPalette = resolveBuiltin('dark').colors
 
-class ZoomStore {
-  private scale = 1
-  private readonly listeners = new Set<() => void>()
-  readonly subscribe = (listener: () => void) => {
-    this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
-  }
-  readonly getSnapshot = () => this.scale
-  set(scale: number): void {
-    if (this.scale === scale) return
-    this.scale = scale
-    for (const listener of this.listeners) listener()
-  }
-}
-
-const ZoomButton = memo(function ZoomButton({ store, disabled, onReset }: {
-  readonly store: ZoomStore
-  readonly disabled: boolean
-  readonly onReset: () => void
-}) {
-  const scale = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
-  const pct = scale * 100
-  const label = pct > 0 && pct < 1 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`
-  return <button type="button" className="bq-plan-zoom-btn" aria-label="Reset zoom to 100%" title="Reset zoom to 100%" disabled={disabled} onClick={onReset}>{label}</button>
-})
-
 const timelineSeries: readonly ChartSeries[] = [
   { index: 0, label: 'Active units', color: chartCategorical[0], style: 'area' },
   { index: 1, label: 'Pending units', color: chartCategorical[2], style: 'line' },
@@ -78,7 +54,28 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
   const themeService = workbench?.theme
   const rootRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const [collapsed, setCollapsed] = useState(false)
+  const dockRef = useRef<HTMLElement>(null)
+  const [compact, setCompact] = useState(false)
+  const [override, setOverride] = useState<boolean>()
+  const collapsed = override ?? compact
+
+  useLayoutEffect(() => {
+    const pane = dockRef.current?.parentElement
+    if (!pane) return
+    // Leave space for the stage graph, the 132 px chart and up to two lines of statistics.
+    const measure = () => setCompact(pane.clientHeight < 360)
+    measure()
+    const observer = observeResize([pane], measure)
+    return () => observer.dispose()
+  }, [timeline.length > 0])
+
+  useLayoutEffect(() => {
+    const dock = dockRef.current, pane = dock?.parentElement
+    if (!dock || !pane || override !== false) return
+    // In short panes reveal the chart without scrolling any surrounding editor or hiding its toggle.
+    pane.scrollTop += Math.min(dock.getBoundingClientRect().top - pane.getBoundingClientRect().top,
+      Math.max(0, dock.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom))
+  }, [override, compact])
 
   const built = useMemo(() => buildTimelineRing(timeline), [timeline])
   const [palette, setPalette] = useState(() => themeService?.getSnapshot?.().active.colors ?? fallbackPalette)
@@ -111,9 +108,9 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
 
   if (!timeline.length) return null
 
-  return <section className="bq-plan-timeline" aria-label="Slot timeline" data-collapsed={collapsed || undefined}>
+  return <section ref={dockRef} className="bq-plan-timeline" aria-label="Slot timeline" data-collapsed={collapsed || undefined}>
     <div className="bq-plan-timeline-head">
-      <button type="button" className="bq-plan-timeline-toggle" aria-expanded={!collapsed} onClick={() => setCollapsed(v => !v)}>
+      <button type="button" className="bq-plan-timeline-toggle" aria-expanded={!collapsed} onClick={() => setOverride(!collapsed)}>
         <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
         <strong>Slot Timeline</strong>
       </button>
@@ -122,7 +119,7 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
         <span>Peak pending: <strong>{formatPlanCount(built.peakPending)}</strong></span>
         <span>Completed: <strong>{formatPlanCount(built.maxCompleted)}</strong></span>
         <span>Slot time: <strong>{formatSlotTime(totalSlotMs ?? built.maxSlotMs)}</strong></span>
-        <span>Elapsed: <strong>{formatPlanMs(built.spanMs)}</strong></span>
+        <span>Last sample: <strong>{formatPlanMs(built.lastSampleMs)}</strong></span>
       </div>
     </div>
     {!collapsed && <div className="bq-plan-timeline-chart" ref={rootRef}>
@@ -412,7 +409,13 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
     canvasRef.current?.select(id, true)
   }, [])
 
-  return <div ref={viewerRootRef} className="bq-plan-viewer" data-testid="bq-plan-viewer" tabIndex={-1}>
+  const phaseColors = {
+    '--bq-phase-wait': canvasColors.phaseWait,
+    '--bq-phase-read': canvasColors.phaseRead,
+    '--bq-phase-compute': canvasColors.phaseCompute,
+    '--bq-phase-write': canvasColors.phaseWrite
+  } as CSSProperties
+  return <div ref={viewerRootRef} className="bq-plan-viewer" style={phaseColors} data-testid="bq-plan-viewer" tabIndex={-1}>
     <div className="bq-plan-toolbar" role="toolbar" aria-label="BigQuery query plan toolbar">
       <div className="bq-plan-summary">
         <span className="bq-plan-job-id" title={activeJob.jobId}>{activePlan?.statementType ?? 'QUERY'} · <code>{activeJob.jobId}</code></span>

@@ -17,7 +17,7 @@ import {
   snapWorldPosition
 } from '../core/pixi-canvas'
 import { uiFontFamily } from '../fonts'
-import { SpatialIndex, fit, intersects, viewport, zoomAt, type Camera } from '../plans/geometry'
+import { SpatialIndex, fit, intersects, resizeCamera, viewport, zoomAt, type Camera } from '../plans/geometry'
 import type { LabelPool } from '../plans/labels'
 import type { BigQueryPlanLayout, BigQueryPlanLayoutEdge, BigQueryPlanLayoutNode } from './BigQueryPlanLayout'
 
@@ -67,7 +67,6 @@ export function bigQueryPlanCanvasColors(colors: Readonly<Record<string, string>
   const errorFg = pick('errorForeground')
   const warningFg = pick('warningForeground')
   const infoFg = colors.infoForeground ?? pick('charts.blue')
-  const successFg = colors['charts.green'] ?? pick('charts.green')
 
   const badgeSkewBg = opaqueHex(composite(hexColor(colors['statusPill.warningBackground'] ?? colors['banner.warningBackground'] ?? headerBg), surface))
   const badgeSkewFg = colors['statusPill.warningForeground'] ?? warningFg
@@ -88,9 +87,9 @@ export function bigQueryPlanCanvasColors(colors: Readonly<Record<string, string>
     edgeActive: accent,
     phaseTrack,
     phaseWait: pick('charts.orange'),
-    phaseRead: infoFg,
-    phaseCompute: accent,
-    phaseWrite: successFg,
+    phaseRead: pick('charts.blue'),
+    phaseCompute: pick('charts.purple'),
+    phaseWrite: pick('charts.green'),
     badgeSkewBg,
     badgeSkewFg,
     badgeSpillBg,
@@ -129,6 +128,7 @@ export class BigQueryPlanCanvas {
   private index: SpatialIndex<BigQueryPlanLayoutNode>
   private edgeIndex: SpatialIndex<BigQueryPlanLayoutEdge>
   private byId: Map<string, BigQueryPlanLayoutNode>
+  private autoFit = true
   private camera: Camera = { x: 0, y: 0, scale: 1 }
   private selectedId: string
   private hoveredId = ''
@@ -153,6 +153,7 @@ export class BigQueryPlanCanvas {
 
     this.host = new PixiCanvasHost({
       root: options.root,
+      onBeforeResize: (width, height) => { this.camera = resizeCamera(this.camera, this.host, width, height) },
       ignoreZeroSize: true,
       onReady: app => {
         this.world = new Container()
@@ -173,9 +174,7 @@ export class BigQueryPlanCanvas {
         this.cardsGfx = undefined
         this.labels = undefined
       },
-      onInitialized: () => {
-        this.fit()
-      },
+      onResize: () => { if (this.autoFit) this.fit() },
       onDraw: () => this.draw(),
       onFailed: () => this.options.failed()
     })
@@ -206,6 +205,7 @@ export class BigQueryPlanCanvas {
       if (node && this.host.width > 1 && this.host.height > 1) {
         const cx = node.x + node.width / 2
         const cy = node.y + node.height / 2
+        this.autoFit = false
         this.camera = {
           scale: this.camera.scale,
           x: this.host.width / 2 - cx * this.camera.scale,
@@ -219,6 +219,7 @@ export class BigQueryPlanCanvas {
 
   fit(): void {
     if (this.host.width <= 1 || this.host.height <= 1) return
+    this.autoFit = true
     this.camera = fit(this.options.layout.bounds, this.host.width, this.host.height)
     this.options.cameraChanged(this.camera)
     this.host.invalidate()
@@ -227,12 +228,14 @@ export class BigQueryPlanCanvas {
   actualSize(): void {
     const cx = this.host.width / 2
     const cy = this.host.height / 2
+    this.autoFit = false
     this.camera = zoomAt(this.camera, cx, cy, 1 / this.camera.scale)
     this.options.cameraChanged(this.camera)
     this.host.invalidate()
   }
 
   zoom(factor: number): void {
+    this.autoFit = false
     this.camera = zoomAt(this.camera, this.host.width / 2, this.host.height / 2, factor)
     this.options.cameraChanged(this.camera)
     this.host.invalidate()
@@ -470,6 +473,7 @@ export class BigQueryPlanCanvas {
     event.preventDefault()
     const rect = this.options.root.getBoundingClientRect()
     const factor = Math.exp(-event.deltaY * 0.0015)
+    this.autoFit = false
     this.camera = zoomAt(this.camera, event.clientX - rect.left, event.clientY - rect.top, factor)
     this.options.cameraChanged(this.camera)
     this.host.invalidate()
@@ -501,6 +505,7 @@ export class BigQueryPlanCanvas {
     state.lastY = event.clientY
     if (this.dragMoved) {
       this.options.root.style.cursor = 'grabbing'
+      this.autoFit = false
       this.camera = { ...this.camera, x: this.camera.x + dx, y: this.camera.y + dy }
       this.options.cameraChanged(this.camera)
       this.host.invalidate()

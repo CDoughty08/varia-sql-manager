@@ -483,6 +483,17 @@ try {
   await outputView(page, 'Execution plan').click()
   await expect(page.getByRole('toolbar', { name: 'BigQuery query plan toolbar', exact: true })).toBeVisible({ timeout: 15000 })
   await expect(page.getByRole('complementary', { name: 'Stage inspector', exact: true })).toContainText('S00: Input', { timeout: 15000 })
+  const timeline = page.getByRole('region', { name: 'Slot timeline', exact: true })
+  const timelineToggle = timeline.getByRole('button', { name: 'Slot Timeline', exact: true })
+  await expect(timelineToggle).toBeInViewport({ ratio: 1 })
+  await expect(timeline).toContainText('Last sample: 200 ms')
+  await expect(timelineToggle).toHaveAttribute('aria-expanded', 'false')
+  await timelineToggle.click()
+  await expect(timeline.getByRole('img', { name: /^BigQuery Slot Timeline/ })).toBeInViewport()
+  await timelineToggle.click()
+  const zoomReset = planToolbar.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
+  await expect(zoomReset).toBeVisible()
+  expect((await zoomReset.boundingBox()).height).toBe((await planToolbar.getByRole('button', { name: 'Zoom in', exact: true }).boundingBox()).height)
   console.log('Output Execution plan passed: running a query renders BigQueryPlanViewer toolbar and inspector in OutputPane.')
 
   step = 'save to table'
@@ -499,10 +510,18 @@ try {
   await saveDialog.getByLabel('Write mode', { exact: true }).selectOption('WRITE_TRUNCATE')
   const overwriteBtn = saveDialog.getByRole('button', { name: 'Overwrite Table', exact: true })
   await expect(overwriteBtn).toBeDisabled()
+  const longName = 'saved_orders_'.repeat(28) + 'verified_suffix'
+  await saveDialog.getByLabel('Table', { exact: true }).fill(longName)
+  const warning = saveDialog.getByRole('alert').filter({ hasText: longName })
+  await expect(warning).toBeVisible()
+  expect(await warning.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  await saveDialog.getByLabel('Table', { exact: true }).fill('saved_orders')
   await saveDialog.getByRole('checkbox').check()
   await expect(overwriteBtn).toBeEnabled()
   await overwriteBtn.click()
   await copyStarted.promise
+  // The emulator can see the request before React disables the submit button and restores focus to the form.
+  await expect(saveDialog).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(saveDialog).toHaveCount(0)
   allowCopyDone = true
@@ -526,6 +545,7 @@ try {
   await outputView(page, /^Results/).click()
   await expect(profileCard(page, 'order_id')).toBeVisible({ timeout: 20000 })
   await expect(profileCard(page, 'order_id')).toContainText('999')
+  await expect(profilePanel).toContainText('Scanned 4.00 KiB · Billed 10.00 MiB')
   await expect(profileCard(page, 'region')).toContainText('APAC')
   expect(requests.some(r => r.method === 'POST' && r.path.endsWith(`/jobs/${profileJobId}/cancel`))).toBe(false)
   console.log('Windowed profile passed: billed push-down profile survived switching to Messages mid-run and rendered cards on return.')
