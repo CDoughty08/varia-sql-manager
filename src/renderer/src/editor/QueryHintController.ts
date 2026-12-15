@@ -376,6 +376,8 @@ export class QueryHintController implements Disposable {
   private present(slot: Slot) {
     const graph = slot.binding && slot.demand && slot.watch && this.service.get(slot.binding.model)
     if (slot.facts === graph || graph && slot.frame !== undefined && !slot.facts) return
+    // Only an attachment recheck can replace a cached graph without an intervening invalidation.
+    if (slot.facts && graph) slot.trace.suspendPin({ previous: slot.facts, next: graph })
     this.clearView(slot)
     if (graph) this.queue(slot)
   }
@@ -498,6 +500,7 @@ export class QueryHintController implements Disposable {
   }
 
   hasTrace(id: string) { return !!this.target(id)?.trace.visible }
+  canClearTrace(id: string) { return !!this.target(id)?.trace.canClear }
   canStepTrace(id: string) { return !!this.target(id)?.trace.navigable }
   trace(id: string, onMissing?: () => void) { return this.requestTrace(id, false, onMissing) }
   inspectTrace(id: string, onMissing?: () => void) { return this.target(id)?.trace.inspect() || this.requestTrace(id, true, onMissing) }

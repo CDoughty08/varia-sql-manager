@@ -117,7 +117,7 @@ export function editorContribution({ commands, documents, editorOptions, editorG
     commands.register('editor.nextQueryTrace', hintCommand(id => { queryHints?.stepTrace(id, 1) }, false, id => !!queryHints?.canStepTrace(id))),
     commands.register('editor.previousQueryTrace', hintCommand(id => { queryHints?.stepTrace(id, -1) }, false, id => !!queryHints?.canStepTrace(id))),
     commands.register('editor.returnQueryTrace', hintCommand(id => { queryHints?.returnTrace(id) }, false, id => !!queryHints?.hasTrace(id))),
-    commands.register('editor.clearQueryTrace', hintCommand(id => { queryHints?.clearTrace(id) }, false, id => !!queryHints?.hasTrace(id))),
+    commands.register('editor.clearQueryTrace', hintCommand(id => { queryHints?.clearTrace(id) }, false, id => !!queryHints?.canClearTrace(id))),
     commands.register('editor.toggleQueryHints', hintCommand(id => { queryHints?.toggleMute(id) }, true)),
     commands.register('editor.setQueryHintMode', hintCommand(id => { queryHints?.chooseMode(id) }, true)),
     commands.register('editor.hideQueryHint', hintCommand(id => { queryHints?.chooseMode(id, 'off') }, true)),
