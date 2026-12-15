@@ -29,6 +29,16 @@ export class HintCacheBudget {
     this.order.set(owner, item)
   }
 
+  /** Return the space of discarded facets without promoting an idle editor. */
+  shrink(owner: object, result: object): void {
+    const item = this.order.get(owner)
+    if (!item) return
+    const bytes = new TextEncoder().encode(JSON.stringify(result)).length
+    if (bytes >= item.bytes) return
+    this.bytes -= item.bytes - bytes
+    item.bytes = bytes
+  }
+
   release(owner: object): void {
     const item = this.order.get(owner)
     if (item) {

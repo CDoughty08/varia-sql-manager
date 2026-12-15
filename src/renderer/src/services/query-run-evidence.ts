@@ -3,6 +3,7 @@ import type { QueryResult, ResultDescriptor } from '../../../shared/contracts'
 import { jobIdSchema, jobLocationSchema, jobProjectSchema } from '../../../shared/bigquery/jobs'
 import { scanGoogleSql } from '../../../shared/googlesql/lexer'
 import { lexSql } from '../../../shared/sql/lexer'
+import { hintBoundary } from '../../../shared/query-hints/facts'
 import { validatedRunProof, type QueryRunHints, type QueryRunProof } from '../../../shared/query-hints/run-evidence'
 import { maxLineMapSegments, type LineMapSegment } from '../../../shared/statement-scope'
 import type { EventBus } from '../core/events'
@@ -58,12 +59,23 @@ interface Origin {
   binding: number; model: Model; version: number; execution: number; source: SourceOffsets; length: number
   session?: object; request: QueryRunHints; dispatched?: boolean; omitSchema?: boolean
   value?: QueryRunEvidence
-  handles: Map<string, { handle: ResultSetEntry['handle']; stop: () => void }>
+  handles: Map<string, { handle: ResultSetEntry['handle']; index: number; batch: number; width: number; stop: () => void }>
 }
 
 const count = (n: number | undefined): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0
 const maximum = 262_144
 const tokenize = (provider: Provider, text: string) => provider === 'bigquery' ? scanGoogleSql(text) : lexSql(text)
+
+// A changed separator is safe between statements, never inside a string, quoted name or comment.
+function sameTokens(provider: Provider, left: string, right: string) {
+  if (left === right) return true
+  const tokens = (text: string) => tokenize(provider, text).filter(t => t.kind !== 'space' && t.kind !== 'newline' && t.kind !== 'whitespace')
+  const source = tokens(left), effective = tokens(right)
+  return source.length === effective.length && source.every((t, i) => {
+    const other = effective[i]
+    return t.kind === other.kind && left.slice(t.start, t.end) === right.slice(other.start, other.end)
+  })
+}
 
 interface SourceOffsets {
   start: number
@@ -112,8 +124,9 @@ function sourceOffsets(model: Model, provider: Provider, sql: string, line: numb
       effective += text.length + (lines[n * 2 + 1]?.length ?? 0)
     }
   }
-  if (n * 2 - 1 !== lines.length || primary < start || primary >= end ||
-    offset(model, provider, source.slice(start, end), first.sourceStartLine, first.sourceStartColumn ?? 1) !== start) return
+  const original = source.slice(start, end)
+  if (n * 2 - 1 !== lines.length || primary < start || primary >= end || !sameTokens(provider, original, sql) ||
+    offset(model, provider, original, first.sourceStartLine, first.sourceStartColumn ?? 1) !== start) return
   return { start, primary, shifts }
 }
 
@@ -164,20 +177,41 @@ function matchingParts(summary: QueryResult, proof: QueryRunProof, o: Origin, jo
   const parts = proof.parts
   if (!parts || parts.length !== summary.resultSets.length || summary.discardedResultSets !== 0 ||
     summary.planSets?.length || summary.planOrder?.length || (o.provider === 'bigquery' && !job)) return
-  const source = o.model.getValue()
-  const boundary = (offset: number) => {
-    const at = mapped(o.source, offset), next = source.charCodeAt(at)
-    return !(next >= 0xdc00 && next <= 0xdfff) && !(next === 10 && source.charCodeAt(at - 1) === 13)
+  // The optional destination list can be sparse, but cannot contradict a child receipt.
+  const listed = new Set<number>()
+  for (const child of summary.job?.childTables ?? []) {
+    const part = parts.find(p => p.index + 1 === child.resultIndex)
+    if (!part || listed.has(part.index) || child.jobId !== part.jobId ||
+      child.location !== undefined && child.location !== job?.location) return
+    listed.add(part.index)
   }
+  const source = o.model.getValue()
   for (const p of parts) {
     const set = summary.resultSets[p.index]
+    const start = mapped(o.source, p.start), end = mapped(o.source, p.end)
     if (!set || set.resultId !== p.resultId || set.generation !== o.generation || set.kind !== 'rows' ||
       set.state !== 'complete' || set.incomplete !== false || set.batchNumber !== p.batchNumber ||
       set.index !== p.index || set.iteration !== 1 || set.columns.length !== p.width || set.targetKey || set.rolledBackPreview ||
-      !boundary(p.start) || !boundary(p.end) || (!!job !== !!p.jobId) || (job && job.jobId === p.jobId)
+      start >= end || !hintBoundary(source, start) || !hintBoundary(source, end) || (!!job !== !!p.jobId) || (job && job.jobId === p.jobId)
       || p.schema?.some((column, i) => column.name !== undefined && set.columns[i]?.name !== column.name)) return
   }
   return parts
+}
+
+function originalGrid(entry: ResultSetEntry, index: number, batch: number, width: number) {
+  const d = entry.descriptor
+  return !entry.sample && !entry.capturedPlan && !d.targetKey && !d.rolledBackPreview && d.kind === 'rows' &&
+    d.state === 'complete' && !d.incomplete && d.index === index && d.batchNumber === batch && d.iteration === 1 &&
+    d.columns.length === width && entry.handle.getSnapshot().state === 'complete'
+}
+
+// Ambiguous retained entries can never authorize navigation, even for two identical SELECTs.
+function uniqueGrid(sets: readonly ResultSetEntry[], set: ResultDescriptor) {
+  const matches = sets.filter(({ descriptor: d }) => d.generation === set.generation && d.resultId === set.resultId)
+  const [entry] = matches
+  if (matches.length !== 1 || !originalGrid(entry, set.index, set.batchNumber, set.columns.length) ||
+    sets.some(other => other !== entry && (other.key === entry.key || other.handle === entry.handle))) return
+  return entry
 }
 
 function total(parts: readonly RunPart[], key: 'returnedRows' | 'retainedRows' | 'remoteRows') {
@@ -229,6 +263,7 @@ export class QueryRunEvidenceService implements Disposable {
       if (o.value && (o.value.schema || o.value.parts?.some(p => p.schema))) {
         const { schema: _schema, ...summary } = o.value
         o.value = summary.parts ? { ...summary, parts: summary.parts.map(({ schema: _fields, ...part }) => part) } : summary
+        this.budget.shrink(o, o.value)
         this.emit(id)
       }
     }
@@ -313,11 +348,14 @@ export class QueryRunEvidenceService implements Disposable {
 
     if (o.source.primary !== o.source.start && !proof.parts?.some(part => mapped(o.source, part.start) === o.source.primary))
       return this.invalidate(id)
+    const source = o.model.getValue(), start = mapped(o.source, proof.start), end = mapped(o.source, proof.end)
+    if (start >= end || !hintBoundary(source, start) || !hintBoundary(source, end)) return this.invalidate(id)
     const session = activeSession(state, o.provider)
     const job = summary.job
     const big = o.provider === 'bigquery'
     if (big) {
-      if (job?.project !== o.project || !job || !jobIdSchema.safeParse(job.jobId).success || !jobProjectSchema.safeParse(job.project).success
+      if (job?.project !== o.project || !job || job.parentJobId !== undefined || job.useLegacySql ||
+        !jobIdSchema.safeParse(job.jobId).success || !jobProjectSchema.safeParse(job.project).success
         || (proof.kind === 'select' ? job.statementType !== 'SELECT' : proof.kind === 'batch' ? job.statementType !== 'SCRIPT' || !proof.jobVerified : !['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(job.statementType ?? ''))
         || (o.mode ? session || summary.bigQuerySession : !summary.bigQuerySession || state.bigQuerySession?.info !== summary.bigQuerySession)
         || (o.location && job.location !== o.location)) return this.invalidate(id)
@@ -336,11 +374,8 @@ export class QueryRunEvidenceService implements Disposable {
           ...proof.kind === 'batch' ? { script: true } : {} } : undefined
     const retained: ResultSetEntry[] = []
     const observe = (set: ResultDescriptor | undefined, schema: Part['schema']) => {
-      const entry = set && result?.queryId === queryId
-        ? result.sets.find(item => item.descriptor.resultId === set.resultId && item.descriptor.generation === o.generation)
-        : undefined
-      const grid = entry && set && entry.handle.getSnapshot().state === 'complete'
-        ? { entryKey: entry.key, resultId: set.resultId, generation: o.generation } : undefined
+      const entry = set && result?.queryId === queryId ? uniqueGrid(result.sets, set) : undefined
+      const grid = entry && set ? { entryKey: entry.key, resultId: set.resultId, generation: o.generation } : undefined
       if (grid && entry) retained.push(entry)
       return {
         truncated: !!set && (!!set.truncated || set.truncatedCells > 0),
@@ -358,25 +393,29 @@ export class QueryRunEvidenceService implements Disposable {
         jobId: part.jobId, parentJobId: parent.jobId } } : {}
     }))
     const value: QueryRunEvidence = {
-      ...identity, ...time, kind: proof.kind, span: span(proof),
+      ...identity, ...time, kind: proof.kind, span: { start, end },
       ...parent ? { job: parent } : {},
       ...proof.kind === 'dml' && count(summary.recordsAffected) ? { affectedRows: summary.recordsAffected } : {},
       ...parts ? { parts, truncated: parts.some(part => part.truncated), returnedRows: total(parts, 'returnedRows'),
         retainedRows: total(parts, 'retainedRows'), remoteRows: total(parts, 'remoteRows') }
         : observe(boundGrid(summary, proof, o.generation), proof.schema)
     }
+    o.source.shifts.length = 0
     if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
     o.value = value
-    for (const { key, handle } of retained) o.handles.set(key, { handle, stop: handle.subscribe(() => this.releaseStaleGrids(o)) })
+    for (const { key, handle, descriptor } of retained) o.handles.set(key, {
+      handle, index: descriptor.index, batch: descriptor.batchNumber, width: descriptor.columns.length,
+      stop: handle.subscribe(() => this.releaseStaleGrids(o))
+    })
     this.emit(id)
   }
 
   private gridLive(o: Origin, grid: Grid) {
-    const handle = o.handles.get(grid.entryKey)?.handle
-    if (!handle || this.deps.results.getSnapshot()[o.tabId]?.queryId !== o.queryId) return false
+    const held = o.handles.get(grid.entryKey)
+    if (!held || this.deps.results.getSnapshot()[o.tabId]?.queryId !== o.queryId) return false
     const entry = this.deps.results.currentEntry(o.tabId, grid.entryKey)
-    return entry?.handle === handle && entry.descriptor.resultId === grid.resultId
-      && entry.descriptor.generation === grid.generation && handle.getSnapshot().state === 'complete'
+    return entry?.handle === held.handle && entry.descriptor.resultId === grid.resultId
+      && entry.descriptor.generation === grid.generation && originalGrid(entry, held.index, held.batch, held.width)
   }
 
   private releaseStaleGrids(o: Origin) {
@@ -393,6 +432,7 @@ export class QueryRunEvidenceService implements Disposable {
     const single = check(o.value), parts = single.parts?.map(check)
     if (!changed) return
     o.value = parts ? { ...single, parts } : single
+    this.budget.shrink(o, o.value)
     this.emit(o.tabId)
   }
 

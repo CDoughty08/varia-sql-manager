@@ -52,6 +52,14 @@ describe('exact execution labels', () => {
   const batch: QueryRunEvidence = { ...run, kind: 'batch', span: { start: 0, end }, grid: undefined, schema: undefined,
     parts, returnedRows: 2468, retainedRows: 2468 }
   const positionAt = (offset: number) => ({ lineNumber: offset ? 2 : 1, column: 1 })
+  it('includes the statement end at a line break and gives a directly adjacent SELECT precedence', () => {
+    const prefs = { ...off, 'textEditor.queryHints.viewResults.mode': 'statement' } as const
+    const context = { positionAt, caret: parts[0].span.end }
+    expect(show(batch, prefs, context).names).toEqual(['Result 1 · View results'])
+    const adjacent = { ...batch, parts: [parts[0], { ...parts[1], span: { start: context.caret, end } }] }
+    expect(show(adjacent, prefs, context).names).toEqual(['Result 2 · View results · truncated'])
+  })
+
   it('identifies each result, separates measured run time and independently gates batch controls', () => {
     const base = show(batch, {}, { positionAt })
     expect(base.names).toEqual(['Result 1 · 1,234 rows returned', 'Result 1 · View results',

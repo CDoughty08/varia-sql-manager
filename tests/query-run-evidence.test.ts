@@ -66,8 +66,9 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
   const evidence = () => service.evidence(id, model(id).asModel())
   onTestFinished(() => { service.dispose(); queries.dispose(); documents.dispose() })
   return { id, revealGrid, openJob, events, queries, api, service, options, publish, evidence, results, reply, connection, model: model(id),
-    add: (descriptor: ResultDescriptor) => extra.push({ ...entry, key: 'e2', descriptor,
+    add: (descriptor: ResultDescriptor, key = 'e2') => extra.push({ ...entry, key, descriptor,
       handle: { ...handle } as unknown as ResultSetEntry['handle'] }),
+    update: (descriptor: ResultDescriptor) => { entry = { ...entry, descriptor }; publish() },
     release: () => { released = true; publish() },
     replace: () => { entry = { ...entry, handle: { ...handle } as unknown as ResultSetEntry['handle'] }; publish() } }
 }
@@ -82,6 +83,46 @@ describe('exact run evidence', () => {
   const batch = (request: QueryOptions) => ({
     queryId: request.queryId, session: request.runHints!.session, contextEpoch: epoch, kind: 'batch' as const,
     start: 0, end: pair.length, batches: 1, parts
+  })
+
+  it('does not pick a duplicate result, share an entry key, or follow a reassigned descriptor', async () => {
+    for (const mode of ['duplicate id', 'duplicate key', 'changed index', 'incomplete']) {
+      const f = fixture(pair)
+      f.add(other, mode === 'duplicate key' ? 'e1' : 'e2')
+      if (mode === 'duplicate id') f.add(set, 'copy')
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        resultSets: [set, other], runProof: batch(request)
+      }) }))
+      await f.queries.execute(f.id)
+      if (mode === 'changed index') f.update({ ...set, index: 1 })
+      if (mode === 'incomplete') f.update({ ...set, incomplete: true })
+      const value = f.evidence()!
+      expect(value.returnedRows).toBe(26)
+      expect(value.parts?.[0].grid, mode).toBeUndefined()
+      expect(await f.service.openGrid(f.id, value.queryId, undefined, 0)).toBe(false)
+      expect(await f.service.openGrid(f.id, value.queryId, undefined, 1)).toBe(mode !== 'duplicate key')
+    }
+  })
+
+  it('reclaims shared observation space as batch schema and grid permissions retire', async () => {
+    const limit = 2048, budget = new HintCacheBudget(limit)
+    const f = fixture(pair, false, budget)
+    f.add(other)
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      resultSets: [set, other], runProof: batch(request)
+    }) }))
+    await f.queries.execute(f.id)
+    for (const drop of [() => { f.options.schema = false; f.publish() }, f.replace]) {
+      const previous = f.evidence()!
+      drop()
+      const current = f.evidence()!
+      expect(current).not.toBe(previous)
+      const bytes = new TextEncoder().encode(JSON.stringify(current)).length
+      const sibling = {}
+      expect(budget.retain(sibling, { v: 'x'.repeat(limit - bytes - 8) }, () => {})).toBe(true)
+      expect(f.evidence()).toBe(current)
+      budget.release(sibling)
+    }
   })
 
   it('binds same-line duplicate shapes by exact span and grid and retires each independently', async () => {
@@ -149,6 +190,28 @@ describe('exact run evidence', () => {
     }
   })
 
+  it('rejects whitespace maps that change a quoted value or expose commented SQL', async () => {
+    for (const [prefix, suffix] of [["DECLARE @x nvarchar(9) = N'abc;", "d'; SELECT @x;"], ['SELECT 1; -- ;', 'SELECT 2;']]) {
+      const f = fixture(prefix + suffix)
+      await f.queries.execute(f.id, undefined, undefined, { sql: prefix + '\n' + suffix, startLine: 1, startColumn: prefix.length + 1,
+        lineMap: [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 },
+          { effectiveStartLine: 2, sourceStartLine: 1, sourceStartColumn: prefix.length + 1, lineCount: 1 }] })
+      expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
+      expect(f.evidence()).toBeUndefined()
+    }
+  })
+
+  it('does not retain batch summaries starting inside a surrogate pair or CRLF', async () => {
+    for (const prefix of ['-- 😀', '-- line\r\n']) {
+      const f = fixture(prefix + pair)
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        runProof: { ...batch(request), start: prefix.length - 1, end: request.sql.length, parts: undefined }
+      }) }))
+      await f.queries.execute(f.id)
+      expect(f.evidence()).toBeUndefined()
+    }
+  })
+
   it('validates all nested bounds, identities, position permutations and schema budgets before delivery', async () => {
     const f = fixture(pair)
     await f.queries.execute(f.id)
@@ -189,6 +252,28 @@ describe('exact run evidence', () => {
     f.openJob.mockImplementationOnce(async () => { f.connection.generation++; f.publish(); return true })
     expect(await f.service.openJob(f.id, value.queryId, undefined, 0)).toBe(false)
     expect(f.api.execute).toHaveBeenCalledOnce()
+  })
+
+  it('checks sparse destination metadata against the child grid and rejects child-as-parent scripts', async () => {
+    for (const mode of ['matching', 'wrong job', 'wrong location', 'nested', 'legacy']) {
+      const f = fixture(pair, true)
+      f.add(other)
+      const job = { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT',
+        parentJobId: mode === 'nested' ? 'other_parent' : undefined, useLegacySql: mode === 'legacy',
+        childTables: [{ resultIndex: 2, jobId: mode === 'wrong job' ? 'child0' : 'child1', location: mode === 'wrong location' ? 'EU' : 'US',
+          destination: { project: 'varia-alpha', dataset: 'ds', table: 't', temporary: true } }] }
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        resultSets: [set, other], job, runProof: { ...batch(request), jobVerified: true,
+          parts: parts.map(part => ({ ...part, jobId: 'child' + part.index })) }
+      }) }))
+      await f.queries.execute(f.id)
+      const value = f.evidence()
+      if (mode === 'nested' || mode === 'legacy') expect(value, mode).toBeUndefined()
+      else {
+        expect(value?.job?.jobId).toBe('parent')
+        expect(value?.parts?.length, mode).toBe(mode === 'matching' ? 2 : undefined)
+      }
+    }
   })
 
   it('records a bounded typed observation, independently retires the grid and proves session continuity', async () => {

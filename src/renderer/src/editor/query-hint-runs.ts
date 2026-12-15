@@ -71,7 +71,10 @@ const rows = (count: number) => formatCount(count) + ' ' + plural(count, 'row')
 export function runLabels(run: QueryRunEvidence, context: RunPresentation): QueryHintLabel[] {
   const labels = sliceLabels(run, context)
   if (run.kind === 'batch' && context.positionAt && run.span.end <= context.length) {
-    for (const part of run.parts ?? []) labels.push(...sliceLabels(part, { ...context, anchor: context.positionAt(part.span.start) }))
+    const parts = run.parts ?? []
+    for (const [i, part] of parts.entries()) {
+      labels.push(...sliceLabels(part, { ...context, anchor: context.positionAt(part.span.start) }, parts[i + 1]?.span.start))
+    }
   }
   return labels
 }
@@ -80,7 +83,7 @@ export function batchResults(run: QueryRunEvidence, settings: SettingsValues) {
   return run.parts?.filter(part => part.grid && (!part.truncated || settings['textEditor.queryHints.viewResults.truncated'])) ?? []
 }
 
-function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation): QueryHintLabel[] {
+function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation, nextStart?: number): QueryHintLabel[] {
   const { settings, view, anchor, selections, caret, length } = context
   const index = 'index' in run ? run.index : undefined
   const batch = run.kind === 'batch'
@@ -88,7 +91,7 @@ function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation):
   const { start, end } = run.span
   if (view.provider !== run.provider || start < 0 || start >= end || end > length) return []
   const site = {
-    smart: true, current: start <= caret && (caret < end || caret === end && end === length),
+    smart: true, current: start <= caret && (caret < end || caret === end && caret !== nextStart),
     hasSelection: selections.some(s => s.start < s.end),
     selected: selections.some(s => s.start < s.end && start < s.end && s.start < end)
   }
