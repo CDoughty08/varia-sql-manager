@@ -19,6 +19,7 @@ import { WildcardHints } from './query-hint-wildcards'
 import { projectionLabels } from './query-hint-projections'
 import { QueryHintTrace } from './query-hint-trace-view'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
+import { HintCacheBudget } from '../languages/HintCacheBudget'
 
 type Dependencies = Pick<Workbench, 'monaco' | 'documents' | 'connections' | 'backend' | 'sqlLanguage' | 'objectSearch'
   | 'settings' | 'quickInput' | 'editorPeek' | 'editorGroups' | 'panes' | 'workspace' | 'queries' | 'events'>
@@ -98,6 +99,7 @@ function hintEscapeFree(editor: Editor): boolean {
 
 /** The scheduler shares facts by model. A view owns its reveal state and its Monaco decorations. */
 export class QueryHintController implements Disposable {
+  private readonly hintBudget = new HintCacheBudget()
   private readonly service: QueryHintsService
   private readonly demandChanged = new Emitter<void>()
   private readonly slots = new Map<Editor, Slot>()
@@ -116,7 +118,7 @@ export class QueryHintController implements Disposable {
         const registration = this.demandChanged.subscribe(listener)
         return () => registration.dispose()
       }
-    }, objectSearch)
+    }, objectSearch, { hintBudget: this.hintBudget })
     const bus = events.subscribe(event => {
       if (event.type === 'documents.closed') {
         this.tabs.delete(event.tabId)
@@ -387,7 +389,7 @@ export class QueryHintController implements Disposable {
       facts.items.length <= values['textEditor.queryHints.maxItems'] && facts.items.some(node => node.kind === 'star')) {
       if (!slot.stars) {
         const stars: WildcardHints = new WildcardHints({
-          editor, model, facts, resolver: this.deps.sqlQuickFixes, quickInput,
+          editor, model, facts, resolver: this.deps.sqlQuickFixes, quickInput, budget: this.hintBudget,
           current: () => slot.stars === stars && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
             this.service.get(model) === facts && model.getVersionId() === facts.version,
           repaint: () => { slot.cursor = undefined; this.queue(slot) }

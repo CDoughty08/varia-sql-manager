@@ -1,9 +1,9 @@
 import { expect } from './smoke.mjs'
-import { hintSamples, importSample, starSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { hintSamples, importSample, starSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
-  quickInput, quickInputActive, quickInputBox, quickInputRows
+  quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
 
 const snapshot = page => page.evaluate(() => window.__variaQueryHints.snapshot())
@@ -188,6 +188,11 @@ async function configure(page, application, failures) {
   await mode.selectOption('always')
   await expect(mode).toHaveAttribute('aria-description', /SQL Server · Always \(inline setting\)/)
   await capture('inline')
+  for (const [control, name] of [['starCount.duplicates', 'star-count'], ['starPreview.maxColumns', 'star-preview'], ['starAction.qualified', 'star-action']]) {
+    await ui.control(control).focus()
+    await expect(ui.control(control)).toBeInViewport()
+    await capture(name)
+  }
   await ui.button('Reset Output type including provider overrides').click()
   await expect(mode).toHaveValue('inherit')
   const states = ui.control('nullability.states')
@@ -309,6 +314,7 @@ async function checkWildcards(page, mod, application, languageCalls) {
   const actions = queryHintActions(page)
   await expect(actions).toHaveText('Preview columns')
   await expect(labels(page)).toHaveCount(0)
+  await captureEditor(page, 'star-preview-action')
   await actions.click()
   await expect(quickInputRows(page)).toHaveCount(4)
   await expect(option(page, 'TotalAmount')).toContainText('decimal(19,4)')
@@ -323,10 +329,43 @@ async function checkWildcards(page, mod, application, languageCalls) {
   expect(await languageCalls('language.lookup')).toHaveLength(lookups)
   await actions.click()
   await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe('SELECT OrderId, CustomerId, PlacedAt, TotalAmount\nFROM dbo.Orders o')
+  await expect(editorLines(page).first()).toHaveText('SELECT OrderId, CustomerId, PlacedAt, TotalAmount')
+  await expect(actions).toHaveCount(0)
+  await captureEditor(page, 'star-expanded')
   await page.keyboard.press(`${mod}+Z`)
   await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(starSample)
-  await settings(page, { enabled: false, defaultMode: 'statement', 'starPreview.mode': null, 'starCount.mode': null, 'starAction.mode': null })
+  await checkWideStar(page, mod, application)
+  await settings(page, { enabled: false, defaultMode: 'statement', 'starPreview.mode': null, 'starCount.mode': null, 'starAction.mode': null, 'starAction.detail': null })
   await expect(actions).toHaveCount(0)
+}
+
+async function checkWideStar(page, mod, application) {
+  await settings(page, { 'starAction.detail': 'detailed' })
+  await pasteScript(page, mod, application, wideStarSample)
+  await page.keyboard.press('Escape')
+  const action = queryHintActions(page)
+  await expect(action).toHaveText('Expand * · 201 columns')
+  await captureEditor(page, 'star-wide')
+  const { text, version, selections } = await snapshot(page)
+  const { notice, approve, cancel } = starExpansionNotice(page, 201)
+  await action.click()
+  await expect(notice).toContainText('Expanding SELECT * will insert 201 columns (above the 200-column limit).')
+  await notice.screenshot({ path: imagePath('star-confirm') })
+  expect(await snapshot(page)).toMatchObject({ text, version, selections })
+  await cancel.click()
+  await expect(notice).toBeHidden()
+  expect(await snapshot(page)).toMatchObject({ text, version, selections })
+
+  // A second invocation must request fresh consent and make exactly one undoable edit.
+  await action.click()
+  await expect(notice).toBeVisible()
+  expect(await snapshot(page)).toMatchObject({ text, version, selections })
+  await approve.click()
+  await expect(notice).toBeHidden()
+  await expect.poll(async () => (await snapshot(page)).text).toBe(text.replace('*', wideStarColumns.join(', ')))
+  await editorTextbox(page).focus()
+  await page.keyboard.press(mod + '+Z')
+  await expect.poll(async () => (await snapshot(page)).text).toBe(text)
 }
 
 /** Use only Varia's normal commands, settings and model. No proof labels are mounted in the activated checks. */

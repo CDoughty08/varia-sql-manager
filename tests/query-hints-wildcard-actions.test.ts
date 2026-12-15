@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { HintCacheBudget } from '../src/renderer/src/languages/HintCacheBudget'
 import type { CommandArgs } from '../src/renderer/src/core/types'
 import { queryHintActions, type QueryHintAction } from '../src/renderer/src/editor/query-hint-actions'
 import { WildcardHints } from '../src/renderer/src/editor/query-hint-wildcards'
@@ -48,7 +49,7 @@ describe('actions from a query hint', () => {
   })
 })
 
-function fixture() {
+function fixture(budget = new HintCacheBudget()) {
   type Context = ConstructorParameters<typeof WildcardHints>[0]
   const star: QueryHintStar['star'] = { id: 1, scope: 0, kind: 'star', span: { start: 7, end: 8 } }
   const invoke = vi.fn(async () => {})
@@ -58,6 +59,7 @@ function fixture() {
   const repaint = vi.fn()
   let visible = true, live = true
   const owner = new WildcardHints({
+    budget,
     editor: { getVisibleRanges: () => visible ? [{ startLineNumber: 1, endLineNumber: 1 }] : [], focus: vi.fn() } as unknown as Context['editor'],
     model: { getPositionAt: (offset: number) => ({ column: offset + 1, lineNumber: 1 }), getValueLength: () => 16 } as Context['model'],
     facts: {
@@ -116,6 +118,24 @@ describe('wildcard hint lifetimes', () => {
     f.rebind()
     await done
     expect(f.invoke).toHaveBeenCalledTimes(1)
+  })
+
+  it('charges repeated columns to the workbench budget and retires stale actions on eviction', async () => {
+    const budget = new HintCacheBudget(512)
+    const f = fixture(budget)
+    f.owner.refresh()
+    await Promise.resolve()
+    const run = f.actions[f.labels().at(-1)!.action!]
+    expect(budget.retain({}, { text: 'x'.repeat(450) }, () => {})).toBe(true)
+    expect(f.labels()).toEqual([])
+    await run()
+    expect(f.invoke).not.toHaveBeenCalled()
+    f.owner.refresh()
+    expect(f.resolve).toHaveBeenCalledTimes(1)
+    const tiny = fixture(new HintCacheBudget(1))
+    tiny.owner.refresh()
+    await Promise.resolve()
+    expect(tiny.labels()).toEqual([])
   })
 
   it('discards a late expansion after disposal', async () => {

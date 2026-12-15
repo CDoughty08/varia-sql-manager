@@ -6,8 +6,10 @@ import type { QuickInputService } from '../quickinput/QuickInputService'
 import type { QueryHintAction } from './query-hint-actions'
 import type { QueryHintLabel } from './query-hint-layout'
 import type { QueryHintStar, SqlQuickFixService } from './sql-quick-fixes'
+import type { HintCacheBudget } from '../languages/HintCacheBudget'
 
 interface Context {
+  budget: HintCacheBudget
   editor: editor.IStandaloneCodeEditor
   model: editor.ITextModel
   facts: QueryHintsResult
@@ -27,7 +29,7 @@ const readable = (text: string, limit: number) => {
 
 /** One hot-only expansion per visible set. Never retain a result past a binding, settings or graph change. */
 export class WildcardHints {
-  private sites: readonly QueryHintStar[] = []
+  private sites: readonly (Omit<QueryHintStar, 'invoke'> & { writable: boolean })[] = []
   private visible?: string
   private generation = 0
   private picker?: number
@@ -40,6 +42,7 @@ export class WildcardHints {
 
   dispose() {
     this.generation++
+    this.context.budget.release(this)
     this.sites = []
     this.close()
   }
@@ -63,16 +66,27 @@ export class WildcardHints {
       if (line >= ranges[range].startLineNumber) visible.add(node.id)
     }
     const key = [...visible].join(',')
-    if (key === this.visible) return
+    if (key === this.visible) { this.context.budget.touch(this); return }
     this.visible = key
     const generation = ++this.generation
+    this.context.budget.release(this)
     this.sites = []
     this.close()
     if (!visible.size) return
     const valid = () => generation === this.generation && current()
     void resolver.resolveQueryHintStars(model, facts, editor, valid, site => visible.has(site.id)).then(sites => {
       if (!valid()) return
-      this.sites = sites
+      // Never retain the edit closure. It captures the parsed block, model text and replacement.
+      // A click builds a fresh ticket after rechecking the visible site and binding.
+      const retained = sites.map(({ star, columns, qualified, invoke }) => ({ star, columns, qualified, writable: !!invoke }))
+      if (!retained.length || !this.context.budget.retain(this, retained, () => {
+        this.sites = []
+        this.close()
+        repaint()
+      })) return
+      // The new entry may itself have retired the source graph.
+      if (!valid()) { this.context.budget.release(this); return }
+      this.sites = retained
       repaint()
     }).catch(() => { /* No passive retry or fallback to the foreground lookup path. */ })
   }
@@ -127,7 +141,7 @@ export class WildcardHints {
           this.picker = quickInput.getSnapshot().session
         })
       }
-      if (site.invoke && visible('starAction')) {
+      if (site.writable && visible('starAction')) {
         const detail = settings['textEditor.queryHints.starAction.detail'] === 'detailed'
         add('starAction', detail ? 'Expand * · ' + count : 'Expand *', 'Replace this wildcard using the Expand * Quick Fix', async () => {
           // Authorize at invocation. The displayed count may outlive the Quick Fix ticket.
