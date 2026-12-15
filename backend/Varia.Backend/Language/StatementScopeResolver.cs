@@ -919,6 +919,13 @@ internal static class StatementScopeResolver
                     }
                 }
 
+                if (docLine < primarySpan.StartLine || docLine > primarySpan.EndLine
+                    || (docLine == primarySpan.StartLine && docColumn < primarySpan.StartColumn && !onlyWsBeforeCaret))
+                {
+                    result = Empty(Providers.SqlServer, "No statement at the caret", ["No statement at the caret."]);
+                    return false;
+                }
+
                 // Routine/view definitions (CREATE/ALTER PROCEDURE, FUNCTION, TRIGGER, VIEW) span the full batch;
                 // refuse instead of returning a truncated fragment when the narrowed window stopped before batch end.
                 if (IsRoutineOrViewDefinition(primaryStmt)
@@ -928,13 +935,6 @@ internal static class StatementScopeResolver
                     result = Refused(Providers.SqlServer, "Statement exceeds formatting parse limit",
                         [$"Cannot isolate statement for formatting: statement exceeds the {ResultNames.MaxParseChars.ToString("N0", CultureInfo.InvariantCulture)}-character parse limit. Select the statement to format."]);
                     return true;
-                }
-
-                if (docLine < primarySpan.StartLine || docLine > primarySpan.EndLine
-                    || (docLine == primarySpan.StartLine && docColumn < primarySpan.StartColumn && !onlyWsBeforeCaret))
-                {
-                    result = Empty(Providers.SqlServer, "No statement at the caret", ["No statement at the caret."]);
-                    return false;
                 }
 
                 var fmtRange = new StatementRange(primarySpan.StartLine, primarySpan.StartColumn, primarySpan.EndLine, primarySpan.EndColumn, StatementKindLabel(primaryStmt));

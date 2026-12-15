@@ -3159,5 +3159,19 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(workRes.replacement).toBeUndefined()
     expect(workRes.message).toContain('CTE expansion work limit')
     expect(workRes.message).not.toContain('10,000 columns')
+
+    // PR1001 R4 Cert L2: SELECT * EXCEPT (dup) over a CTE exposing many duplicate excluded columns does NOT
+    // spuriously trip the 10,000-column budget when the non-excluded column count is small.
+    const dupCols = Array.from({ length: 2_500 }, () => '1 AS dup').join(', ')
+    const dupJoins = Array.from({ length: 10 }, (_, i) => `c a${i}`).join(', ')
+    const dupExceptSql = `WITH c AS (SELECT ${dupCols}, 2 AS keep_a, 3 AS keep_b)\nSELECT * EXCEPT (dup) FROM ${dupJoins}`
+    const dupExceptRes = await expandStarAtOffset(dupExceptSql, dupExceptSql.lastIndexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'proj', dataset: 'ds' },
+      indexState: 'ready'
+    })
+    expect(dupExceptRes.status).toBe('ok')
+    expect(dupExceptRes.columnCount).toBe(20)
+    expect(dupExceptRes.replacement).toBe(Array.from({ length: 10 }, (_, i) => `a${i}.keep_a, a${i}.keep_b`).join(', '))
   })
 })

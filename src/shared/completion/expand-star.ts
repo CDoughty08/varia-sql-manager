@@ -2678,6 +2678,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   let anyTruncated = false
   let anyRefreshable = false
   let resolvedColumnsSoFar = 0
+  let nonExcludedColumnsSoFar = 0
 
   for (const src of targetSources) {
     const resolved = resolveSourceColumns(src, target.block.cteScope, options.dialect, options.defaults, answersByKey, new Set<ParsedCte>(), 0, budget, cteMemo)
@@ -2699,13 +2700,20 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
       continue
     }
     resolvedColumnsSoFar += resolved.columns.length
-    if (resolvedColumnsSoFar > maxColumnsBudget && exceptSet.size === 0 && !target.block.usingJoins?.length) {
-      return budgetExceededResult('columns', resolvedColumnsSoFar)
-    }
-    if (exceptSet.size > 0 && !target.block.usingJoins?.length
-      && resolvedColumnsSoFar - exceptSet.size * (resolvedPerSource.length + 1) > maxColumnsBudget
-      && resolvedColumnsSoFar > maxColumnsBudget * 2) {
-      return budgetExceededResult('columns', resolvedColumnsSoFar - exceptSet.size * (resolvedPerSource.length + 1))
+    if (exceptSet.size === 0 && !target.block.usingJoins?.length) {
+      if (resolvedColumnsSoFar > maxColumnsBudget) {
+        return budgetExceededResult('columns', resolvedColumnsSoFar)
+      }
+    } else if (exceptSet.size > 0 && !target.block.usingJoins?.length) {
+      for (const col of resolved.columns) {
+        if (!exceptSet.has(col.toLowerCase())) {
+          if (++nonExcludedColumnsSoFar > maxColumnsBudget) {
+            return budgetExceededResult('columns', nonExcludedColumnsSoFar)
+          }
+        } else if (++budget.workColumns > budget.maxWorkColumns) {
+          return budgetExceededResult('work', 0)
+        }
+      }
     }
     if (budget.workColumns > budget.maxWorkColumns) {
       return budgetExceededResult('work', 0)

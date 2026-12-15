@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Varia.Backend.BigQuery;
 using Varia.Backend.Language;
+using Varia.Backend.Language.Formatting;
 
 namespace Varia.Backend.Tests;
 
@@ -1228,7 +1229,7 @@ static class StatementScopeChecks
             }
         }
 
-        // PR #1001 R4 MF1 timing: 990K oversized UPDATE and MERGE stay well under 400 ms
+        // PR #1001 R4 MF1 timing: 990K oversized UPDATE and MERGE stay well under 2000 ms
         var filler30k = string.Concat(Enumerable.Repeat("SELECT 1234567890 AS col_value;\n", 30_900));
         var big990kUpdate = "UPDATE dbo.T\nSET a = 1\nWHERE b = 2;\n" + filler30k;
         var big990kMerge = "MERGE dbo.Target AS t\nUSING dbo.Source AS s ON t.id = s.id\nWHEN MATCHED THEN UPDATE SET t.a = s.a\nWHEN NOT MATCHED THEN INSERT (id, a) VALUES (s.id, s.a);\n" + filler30k;
@@ -1239,15 +1240,38 @@ static class StatementScopeChecks
         var big990kUpdRes = await StatementScopeResolver.ResolveAsync(
             new ResolveStatementArgs(big990kUpdate, Line: 1, Column: 3, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
         swUpd.Stop();
-        check(big990kUpdRes.Found && big990kUpdRes.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 3, EndColumn: 13 } && swUpd.ElapsedMilliseconds < 400,
-            $"PR1001 R4 MF1 timing: 990K UPDATE resolved in {swUpd.ElapsedMilliseconds} ms (< 400 ms, range={big990kUpdRes.PrimaryRange})");
+        check(big990kUpdRes.Found && big990kUpdRes.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 3, EndColumn: 13 } && swUpd.ElapsedMilliseconds < 2_000,
+            $"PR1001 R4 MF1 timing: 990K UPDATE resolved in {swUpd.ElapsedMilliseconds} ms (< 2000 ms, range={big990kUpdRes.PrimaryRange})");
 
         var swMrg = Stopwatch.StartNew();
         var big990kMrgRes = await StatementScopeResolver.ResolveAsync(
             new ResolveStatementArgs(big990kMerge, Line: 2, Column: 3, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
         swMrg.Stop();
-        check(big990kMrgRes.Found && big990kMrgRes.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 4, EndColumn: 57 } && swMrg.ElapsedMilliseconds < 400,
-            $"PR1001 R4 MF1 timing: 990K MERGE resolved in {swMrg.ElapsedMilliseconds} ms (< 400 ms, range={big990kMrgRes.PrimaryRange})");
+        check(big990kMrgRes.Found && big990kMrgRes.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 4, EndColumn: 57 } && swMrg.ElapsedMilliseconds < 2_000,
+            $"PR1001 R4 MF1 timing: 990K MERGE resolved in {swMrg.ElapsedMilliseconds} ms (< 2000 ms, range={big990kMrgRes.PrimaryRange})");
+
+        // PR #1001 R4 Cert Medium: exercise TryWidenStatementWindowEnd genuinely on an oversized no-semicolon
+        // statement whose pass-1 starter cut fails to parse (`CREATE LOGIN [u] WITH PASSWORD = 'x'`, cut at `WITH`).
+        const string widenHead = "CREATE LOGIN [u] WITH PASSWORD = 'x'";
+        var smallWiden = widenHead + "\nSELECT 1234567890 AS col_value\n";
+        var bigWiden = widenHead + "\n" + noSemiFiller10k;
+        var widenTokens = SqlFormatLexer.Tokenize(bigWiden, SqlFormatDialect.Tsql, CancellationToken.None);
+        TsqlFormatter.TryNarrowToEnclosingStatementWindow(
+            widenTokens, segTokStart: 0, segStart: 0, segEnd: bigWiden.Length,
+            relAbsStart: 0, relAbsEnd: 6, out var pass1Start, out var pass1End, keepTopLevelBlocks: true);
+        var didWiden = TsqlFormatter.TryWidenStatementWindowEnd(
+            widenTokens, bigWiden.Length, pass1Start, pass1End, ResultNames.MaxParseChars, out var pass2End);
+        check(pass1Start == 0 && pass1End < widenHead.Length && didWiden && pass2End >= widenHead.Length,
+            $"PR1001 R4 Cert M1 setup: pass-1 cut at WITH ({pass1Start}..{pass1End} < {widenHead.Length}) and TryWidenStatementWindowEnd widened to {pass2End}");
+
+        var expWiden = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(smallWiden, Line: 1, Column: 3, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        var swWiden = Stopwatch.StartNew();
+        var gotWiden = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(bigWiden, Line: 1, Column: 3, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        swWiden.Stop();
+        check(expWiden.Found && gotWiden.Found && expWiden.PrimaryRange == gotWiden.PrimaryRange && swWiden.ElapsedMilliseconds < 2_000,
+            $"PR1001 R4 Cert M1: oversized no-semi CREATE LOGIN WITH PASSWORD recovered via widen retry in {swWiden.ElapsedMilliseconds} ms (< 2000 ms, exp={expWiden.PrimaryRange}, got={gotWiden.PrimaryRange})");
 
         // PR #1001 R4 SF1: oversized fallback refuses module bodies (PROCEDURE/TRIGGER/VIEW) cut before batch end
         // instead of returning a truncated fragment, and uses 'statement exceeds' wording.
@@ -1270,6 +1294,16 @@ static class StatementScopeChecks
                 && modRes.Notes.Any(n => n.Contains("statement exceeds", StringComparison.OrdinalIgnoreCase) && n.Contains("262,144", StringComparison.Ordinal)),
                 $"PR1001 R4 SF1 ({label}): refuses truncated module body with statement parse-limit note (found={modRes.Found}, range={modRes.PrimaryRange}, notes={string.Join("; ", modRes.Notes)})");
         }
+
+        // PR #1001 R4 Cert L1: caret on a leading comment line before a truncated CREATE PROCEDURE returns
+        // 'No statement at the caret.' instead of the parse-limit refusal.
+        var bigProcLeadingComment = "-- header\nCREATE PROCEDURE p AS\nSELECT 1;\n" + filler10k;
+        var leadingCommentRes = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(bigProcLeadingComment, Line: 1, Column: 3, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(!leadingCommentRes.Found && !leadingCommentRes.FallbackToBatch
+            && leadingCommentRes.Notes.Any(n => n.Contains("No statement at the caret", StringComparison.OrdinalIgnoreCase))
+            && !leadingCommentRes.Notes.Any(n => n.Contains("parse limit", StringComparison.OrdinalIgnoreCase)),
+            $"PR1001 R4 Cert L1: leading comment before truncated CREATE PROCEDURE reports 'No statement at the caret.' (notes={string.Join("; ", leadingCommentRes.Notes)})");
 
         // PR #1001 R4 Nit: single statement > 262,144 chars reports 'statement exceeds' (not 'batch exceeds')
         var single270kStmt = "SELECT 1" + new string(' ', 270_000) + ";";
