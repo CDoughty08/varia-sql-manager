@@ -7,7 +7,7 @@ import type { QueryRunEvidence, RunPart } from '../services/query-run-evidence'
 import type { QueryHintLabel } from './query-hint-layout'
 import { mergeOutputSchema } from './query-hint-output-schema'
 
-const runHints = ['lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'] as const
+const runHints = ['lastRun', 'duration', 'rowCount', 'viewResults', 'viewHistory', 'viewPlan', 'viewJob'] as const
 type RunHint = typeof runHints[number]
 export const isRunHint = (id: string): id is RunHint => runHints.some(key => key === id)
 
@@ -17,7 +17,16 @@ export function runOptions(values: SettingsValues, view: HintView) {
   const allowed = (id: RunHint | 'outputType' | 'nullability') => resolveHintMode(values, id, view).mode !== 'off'
   const schema = values['textEditor.queryHints.resultSchema'] && (allowed('outputType') || allowed('nullability'))
   const counts = values['textEditor.queryHints.rowCount.returned'] || values['textEditor.queryHints.rowCount.affected']
-  return { enabled: schema || runHints.some(id => (id !== 'rowCount' || counts) && allowed(id)), schema }
+  return { enabled: schema || runHints.some(id => id !== 'viewPlan' && (id !== 'rowCount' || counts) &&
+    (id !== 'viewHistory' || values['environment.queryHistory.enabled']) && allowed(id)), schema }
+}
+
+export function runLinks(values: SettingsValues, view: HintView) {
+  const history = values['environment.queryHistory.enabled'] && resolveHintMode(values, 'viewHistory', view).mode !== 'off'
+  const plans = view.provider === 'sqlserver' && resolveHintMode(values, 'viewPlan', view).mode !== 'off'
+  const kind = values['textEditor.queryHints.viewPlan.kind']
+  return { history, historyBatch: history && values['textEditor.queryHints.viewHistory.includeBatch'],
+    actual: plans && kind !== 'estimated', estimated: plans && kind !== 'actual' }
 }
 
 /** The run owner already checked the model, dispatch and generation. A matching row count or result
@@ -53,7 +62,7 @@ interface RunPresentation {
   caret: number
   selections: readonly Span[]
   positionAt?(offset: number): { lineNumber: number; column: number }
-  action(id: 'viewResults' | 'viewJob', index?: number): number
+  action(id: 'viewResults' | 'viewJob' | 'viewPlan' | 'viewHistory', target?: number | string): number
   refresh?(delay: number): void
 }
 
@@ -97,14 +106,16 @@ function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation, 
   }
   const visible = (id: RunHint) => showsHint(settings, id, view, site) &&
     (id === 'viewJob' ? index === undefined || settings['textEditor.queryHints.viewJob.children']
-      : !batch || settings[`textEditor.queryHints.${id}.includeBatch`])
+      : id === 'viewPlan' || !batch || settings[`textEditor.queryHints.${id}.includeBatch`])
   const detailed = (id: RunHint) => settings['textEditor.queryHints.appearance.statementDensity'] === 'full' ||
     settings[`textEditor.queryHints.${id}.detail`] === 'detailed'
   const labels: QueryHintLabel[] = []
-  const add = (id: RunHint, label: string, evidence: string) => {
-    const action = id === 'viewResults' || id === 'viewJob' ? context.action(id, index) : undefined
+  const add = (id: RunHint, label: string, evidence: string, snapshot?: string) => {
+    const action = id === 'viewResults' || id === 'viewJob' ? context.action(id, index)
+      : id === 'viewHistory' || id === 'viewPlan' ? context.action(id, snapshot) : undefined
     labels.push({ statement: true, line: anchor.lineNumber, column: anchor.column, label: prefix + label, evidence: prefix + evidence, action,
-      icon: action !== undefined && settings['textEditor.queryHints.appearance.icons'] ? id === 'viewJob' ? 'history' : 'output' : undefined,
+      icon: action !== undefined && settings['textEditor.queryHints.appearance.icons'] ? id === 'viewResults' ? 'output'
+        : id === 'viewPlan' ? 'graph' : 'history' : undefined,
       priority: settings[`textEditor.queryHints.${id}.priority`] })
   }
   if ('completedAt' in run && visible('lastRun') && valid(run.completedAt)) {
@@ -145,6 +156,23 @@ function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation, 
   if (run.kind === 'batch' && visible('viewResults')) {
     const count = batchResults(run, settings).length
     if (count) add('viewResults', 'View results (' + count + ')', 'Choose a retained result grid')
+  }
+  if ('historyId' in run && run.historyId && run.kind !== 'estimate' && visible('viewHistory') && settings['environment.queryHistory.enabled']
+    && (run.kind !== 'run' || settings['textEditor.queryHints.viewHistory.includeBatch'])) {
+    const prefix = run.kind === 'run' ? 'Run · ' : ''
+    add('viewHistory', prefix + (detailed('viewHistory') ? 'View in Query History' : 'View in history'),
+      prefix + 'Open the saved Query History entry for this execution')
+  }
+  if (run.provider === 'sqlserver' && 'plans' in run && run.plans && visible('viewPlan')) {
+    const filter = settings['textEditor.queryHints.viewPlan.kind']
+    for (const plan of run.plans) {
+      if (filter !== 'both' && filter !== plan.kind || (plan.kind === 'estimated') !== (run.kind === 'estimate')) continue
+      const prefix = !plan.wholeRun || batch ? '' : plan.kind === 'estimated' ? 'Estimate · ' : 'Run · '
+      const number = plan.wholeRun ? ' ' + (plan.index + 1) : ''
+      const where = plan.wholeRun || detailed('viewPlan') ? ' · Batch ' + plan.batch + ', iteration ' + plan.iteration : ''
+      add('viewPlan', prefix + 'View ' + plan.kind + ' plan' + number + (detailed('viewPlan') ? where : ''),
+        prefix + 'Open this retained ' + plan.kind + ' plan in Plan History' + where, plan.id)
+    }
   }
   if (run.provider === 'bigquery' && run.job && visible('viewJob')) {
     const id = run.job.jobId

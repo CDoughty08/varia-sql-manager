@@ -6,7 +6,7 @@
 
 #### Workbench
 
-- **Query hints.** See types, nullability and the columns behind numeric sort positions in the SQL Server and BigQuery editors. Check elapsed time and row counts, jump from each verified SELECT to its grid or open a BigQuery script or child job. Choose each hint independently by engine or tab.
+- **Query hints.** See types, nullability and the columns behind numeric sort positions in the SQL Server and BigQuery editors. Check elapsed time and row counts, jump from each verified SELECT to its grid or open a BigQuery script or child job. Follow links to saved Query History entries and retained SQL Server actual or estimated plans. Choose each hint independently by engine or tab.
 - **Output per query.** Keep results, messages, execution plans and client statistics with their query in split groups and separate windows. Choose Below or Right, switch focus with F6 and show or hide output with Ctrl+R (⌘R on macOS). The Query Bar marks new output while hidden. Upgrading SQL layouts removes the old output panels and their docking commands `pane.tabWithResults`, `pane.tabWithMessages` and `pane.tabWithPlan`. Move the query to place its output on a different monitor.
 - Varia copies your connections, remembered SQL passwords, settings, open queries and recovery files into a separate workbench profile on first launch. If you return to 0.11.2, it opens its own copies. Later changes in either version stay with that version.
 

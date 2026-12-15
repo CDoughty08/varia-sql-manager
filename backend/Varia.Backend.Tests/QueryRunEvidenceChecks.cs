@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Varia.Backend.BigQuery;
+using Varia.Backend.Plans;
 
 namespace Varia.Backend.Tests;
 
@@ -22,6 +23,22 @@ internal static class QueryRunEvidenceChecks
             && QueryRunEvidence.GoogleSql("SELECT 1", "DELETE") is null
             && QueryRunEvidence.GoogleSql("DELETE FROM t WHERE true", "DELETE") is { Kind: "dml" },
             "GoogleSQL requires a single matching completed job kind");
+
+        var estimate = new EstimatedPlanArgs("con", "tab", Guid.NewGuid().ToString(), "db", sql, ObserveScope: true);
+        var response = new EstimatedPlanResult([new("<plan/>", 1, 1)], "db");
+        static Task<EstimatedPlanResult> Scope(EstimatedPlanArgs request, EstimatedPlanResult result, CancellationToken token = default) =>
+            SqlService.EstimateScopeAsync(request, EstimatedPlanScript.Parse(request.Sql, 1), result, token);
+        check((await Scope(estimate, response)).Scope is { WholeRun: false } scope && scope.RequestId == estimate.RequestId &&
+            scope.Start == parsed?.Start && scope.End == sql.Length, "the estimate request owns the exact UTF-16 statement");
+        check((await Scope(estimate with { ObserveScope = false }, response)).Scope is null
+            && (await Scope(estimate, response with { Plans = [] })).Scope is null
+            && (await Scope(estimate, response, new CancellationToken(true))).Scope is null,
+            "disabled, empty or cancelled estimates have no scope");
+        foreach (var source in new[] { "SELECT 1; SELECT 2", "SELECT 1\nGO 2", "EXEC p", "DECLARE @v int; SELECT @v" })
+            check((await Scope(estimate with { Sql = source }, response)).Scope is { Start: 0, WholeRun: true } whole
+                && whole.End == source.Length, "ambiguous estimates remain labelled as a whole compilation");
+        check((await Scope(estimate, response with { Plans = [response.Plans[0], response.Plans[0]] })).Scope?.WholeRun == true,
+            "multiple retained documents never imply a position within the source");
 
         var args = new QueryArgs("con", "tab", "db", sql, Guid.NewGuid().ToString(), 0, 0, RunHints: new("initial", true));
         var epoch = QueryRunEvidence.Begin(args, false, null);

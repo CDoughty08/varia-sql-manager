@@ -26,9 +26,10 @@ it('registers the working projection controls and no future settings', () => {
   expectTypeOf<Extract<SettingKey, `textEditor.queryHints.${string}`>>().toEqualTypeOf<ActiveHintKey>()
   expectTypeOf<SettingsValues[typeof output]>().toEqualTypeOf<'inherit' | 'off' | 'smart' | 'onDemand' | 'statement' | 'always'>()
   expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.outputType.depth' | 'textEditor.queryHints.run.mode'>>().toBeNever()
-  expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'])
+  expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewHistory', 'viewPlan', 'viewJob'])
   expect(settingKeys.filter(key => key.startsWith('textEditor.queryHints.'))).toEqual(activeHintSettings.definitions.map(def => def.key))
-  for (const key of ['outputType.computed', 'outputType.depth', 'outputType.aggregates', 'outputType.windows', 'outputType.ctes', 'nullability.origin', 'run.mode']) {
+  for (const key of ['outputType.computed', 'outputType.depth', 'outputType.aggregates', 'outputType.windows', 'outputType.ctes', 'nullability.origin', 'run.mode',
+    'viewPlan.bigquery.mode', 'viewPlan.children', 'viewPlan.showJobId']) {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(false)
     expect(Object.hasOwn(defaultSettings, 'textEditor.queryHints.' + key)).toBe(false)
   }
@@ -37,6 +38,8 @@ it('registers the working projection controls and no future settings', () => {
   expect(defaultSettings['textEditor.queryHints.viewJob.children']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.enabled']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.defaultMode']).toBe('smart')
+  expect(defaultSettings['textEditor.queryHints.viewHistory.includeBatch']).toBe(false)
+  expect(defaultSettings['textEditor.queryHints.viewPlan.kind']).toBe('both')
 })
 
 it('guards all keys in a mixed save from first touch, including unfinished numbers, and skips session fallbacks', () => {

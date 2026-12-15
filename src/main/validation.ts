@@ -4,7 +4,7 @@ import { maxSafetyScriptCharacters, safetyCategories } from '../shared/safety/gu
 import { lineMapSchema, resolveStatementResultSchema } from '../shared/statement-scope'
 import { deleteProfileRequestSchema, formatSqlRequestSchema, formatSqlResultSchema, setScopedDefaultRequestSchema, sqlFormatProfileSchema } from '../shared/formatting'
 import { planParseSchema, planDocumentSchema } from '../shared/plans'
-import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
+import { estimatedPlanRequestSchema, estimatedPlanResultSchema, validateEstimateScope } from '../shared/estimated-plans'
 import { queryParseRequestSchema, queryParseResultSchema, tooLargeParseScript } from '../shared/query-parse'
 import { indexChangedMaxItems, indexStoreConfigureModes, type RpcMethod } from '../shared/contracts'
 import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema } from '../shared/bigquery/dry-run'
@@ -359,6 +359,7 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
 
 export function validateResult(method: RpcMethod, value: unknown, params?: unknown): unknown {
   if (method === 'query.execute') return validateRunResult(value, params)
+  if (method === 'plans.estimate') value = validateEstimateScope(value, params)
   const schema = resultSchemas[method]
   if (!schema) return value
   const parsed = schema.safeParse(value)

@@ -317,7 +317,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   /** BigQuery: invoked when Execute is blocked due to unset, mixed-mode, or invalid parameter values (opens the ParameterPopover). */
   onBigQueryParametersBlocked?: (tabId: string, error: string, parameterKey?: string) => void
   /** Optional hook called after each completed/failed/cancelled SQL execution to record local query history. */
-  onQueryRecorded?: (record: QueryHistoryRecordInput) => void
+  onQueryRecorded?: (record: QueryHistoryRecordInput, stored?: (entryId: string) => void) => void
   constructor(private documents: DocumentService, private api: QueryApi, private getConnection: (id: string) => QueryConnection | undefined, private events: EventBus,
     private results: MultiResultsSink, private now: () => number = () => Date.now(), private wait: (ms: number) => Promise<void> = ms => new Promise(resolve => { setTimeout(resolve, ms) }),
     private settings: () => SettingsValues = () => defaultSettings, private retainedPlans?: RetainedPlansService,
@@ -1463,16 +1463,20 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   }
   private async runEstimate(tabId: string, mode: EstimatedPlanMode): Promise<void> {
     const document = this.documents.get(tabId)!, connectionId = document.connectionId!
-    const { sql, startLine } = this.documents.getExecuteText(tabId)
+    const { sql, startLine, startColumn } = this.documents.getExecuteText(tabId)
     if (!sql.trim()) return
     const requestId = crypto.randomUUID()
+    const observer = this.runEvidence
+    observer?.capture(tabId, requestId, sql, startLine, startColumn, undefined, mode)
     const planContext = this.retainedPlans ? this.planContext(tabId, requestId, sql, startLine, this.now(), mode) : undefined
     this.update(tabId, { ...this.getSnapshot()[tabId], running: { queryId: requestId, connectionId, startedAt: this.now(), kind: 'estimate', estimateMode: mode }, estimated: { requestId, connectionId, mode, loading: true, view: 'plan' } })
     this.events.emit({ type: 'query.estimateStarted', tabId })
     let result: EstimatedPlanResult | undefined, error: string | undefined, code: ErrorCode | undefined
     try {
       if (!this.api.estimatePlan) throw new Error('This SQL backend does not support estimated execution plans.')
-      const response = await this.api.estimatePlan({ connectionId, sessionId: tabId, database: document.database, sql, startLine, requestId, ...mode === 'session' ? { mode } : {} })
+      const observeScope = observer?.dispatchEstimate(tabId, requestId)
+      const response = await this.api.estimatePlan({ connectionId, sessionId: tabId, database: document.database, sql, startLine, requestId,
+        ...mode === 'session' ? { mode } : {}, ...observeScope ? { observeScope: true as const } : {} })
       if (response.ok) result = response.value
       else { error = response.error; code = response.code }
     } catch (failure) { error = errorText(failure) }
@@ -1493,6 +1497,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const session = mode === 'session' && result?.session && this.documents.get(tabId)?.connectionId === connectionId && this.connected(tabId)
       ? { connectionId, ...result.session } : undefined
     const characters = result?.plans.reduce((sum, plan) => sum + plan.xml.length, 0) ?? 0
+    // The optional source observation belongs only to this request's hint owner.
+    const observed = result
+    if (result && 'scope' in result) {
+      const { scope: _scope, ...estimate } = result
+      result = estimate
+    }
     const estimated: EstimatedPlanState = {
       requestId, connectionId, mode, result, error, view: current.estimated?.view,
       ...characters ? { retention: { characters, order: ++this.estimateOrder } } : {}
@@ -1500,6 +1510,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const next = { ...snapshot, [tabId]: { ...current, ...session ? { session } : {}, running: undefined, estimated } }
     if (characters) this.trimEstimates(next, tabId)
     this.publish(next)
+    observer?.completeEstimate(tabId, requestId, observed)
     if (this.getSnapshot()[tabId]?.estimated?.requestId === requestId && this.documents.get(tabId))
       this.events.emit({ type: 'query.estimateFinished', tabId, requestId })
   }
@@ -1732,7 +1743,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         ...bytesProcessed !== undefined ? { bytesProcessed } : {},
         ...errorSummary ? { errorSummary } : {},
         executedAt: execStartedAt
-      })
+      }, observer?.historyReceipt(tabId, queryId))
     }
     this.statistics.finish(tabId, queryId, summary)
     if (sessionGone.has(code) || summary && summary.spid === undefined) this.statistics.sessionEnded(tabId)

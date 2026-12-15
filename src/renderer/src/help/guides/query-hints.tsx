@@ -26,11 +26,13 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
       <p>For a sequence of SELECTs, use the result number beside a statement to open its grid. The number follows the Results pane. Turn on <SettingRef id="textEditor.queryHints.viewResults.includeBatch" /> for a picker with the line and column of each available result.</p>
       <p>Choose whole-run labels separately for Last run with <SettingRef id="textEditor.queryHints.lastRun.includeBatch" />, Duration with <SettingRef id="textEditor.queryHints.duration.includeBatch" /> and Row count with <SettingRef id="textEditor.queryHints.rowCount.includeBatch" />. Time covers the entire run. A total needs a verified result for every SELECT.</p>
       <p>In BigQuery, follow the script link to the parent job. Use <SettingRef id="textEditor.queryHints.viewJob.children" /> to show each verified child job. Missing children or uncertain source locations can leave only a script summary.</p>
+      <p>When <SettingRef id="environment.queryHistory.enabled" /> is on, <SettingRef id="textEditor.queryHints.viewHistory.mode" /> links to the saved entry. Choose <SettingRef id="textEditor.queryHints.viewHistory.includeBatch" /> for a link to a whole run. Use Show all entries to return to the full list.</p>
+      <p>For SQL Server, enable <SettingRef id="textEditor.queryHints.viewPlan.mode" /> and choose <SettingRef id="textEditor.queryHints.viewPlan.kind" />. Use <CommandRef id="query.includeActualPlan" context="queryEditor" /> before running SQL or <CommandRef id="query.estimatePlan" context="queryEditor" /> to compile it. The links open retained snapshots in Plan History. Turning off a plan hint clears its links and keeps the snapshots. An estimate has no execution time or row count.</p>
       <p>With <SettingRef id="textEditor.queryHints.resultSchema" />, labels marked Execution result use metadata from the matching SELECT. Editing the SQL, changing sessions or starting another run can clear the hints. A script that mixes reads and writes or a session with uncertain defaults may have none.</p>
     </>,
     inspect: <>
       <p>In the editor, use <CommandRef id="editor.showQueryHints" context="queryEditor" /> to reveal on-demand labels. Hints set to Off stay off.</p>
-      <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to find a label or see its source when space is tight. Choose a label to move the caret, or choose an action to open the grid or job details.</p>
+      <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to find a label or see its source when space is tight. Choose a label to move the caret, or choose an action to open a grid, plan, history entry or job details.</p>
     </>
   }} />
 }

@@ -5,7 +5,7 @@ import { queryHintCatalog } from '../../../shared/query-hints/catalog'
 import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { requestsHint, resolveHintMode, type HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
-import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
+import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsActiveHint as supportsHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
 import { Emitter } from '../core/events'
 import type { KeyDownEvent } from '../core/keybindings'
 import type { Disposable } from '../core/types'
@@ -16,7 +16,7 @@ import type { QueryRunEvidence, QueryRunEvidenceService } from '../services/quer
 import { QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
 import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
-import { batchResults, isRunHint, runLabels, runOptions, runOverlay } from './query-hint-runs'
+import { batchResults, isRunHint, runLabels, runOptions, runLinks, runOverlay } from './query-hint-runs'
 import { projectionLabels } from './query-hint-projections'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
 
@@ -242,6 +242,13 @@ export class QueryHintController implements Disposable {
     return runOptions(prefs.values, tab?.provider === provider ? tab : { provider })
   }
 
+  runLinks(id: string) {
+    const doc = this.deps.documents.get(id), prefs = this.deps.settings.getSnapshot()
+    if (this.disposed || !doc || !isQueryDocument(doc) || doc.multiMode || prefs.revision <= 0) return {}
+    const provider = doc.provider ?? 'sqlserver', tab = this.tabs.get(id)
+    return runLinks(prefs.values, tab?.provider === provider ? tab : { provider })
+  }
+
   private requested(slot: Slot, binding: Binding): Demand {
     const { values, revision } = this.deps.settings.getSnapshot()
     const view = this.view(slot, binding)
@@ -370,31 +377,36 @@ export class QueryHintController implements Disposable {
       settings: values, view, caret, selections, length: model.getValueLength(), anchor: model.getPositionAt(run.span.start),
       refresh: delay => { refresh = delay },
       positionAt: offset => model.getPositionAt(offset),
-      action: (kind, index) => actions.push(async () => {
+      action: (kind, target) => actions.push(async () => {
         if (runs.evidence(id, model) !== run || slot.frame !== undefined) return
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
-        // Opening Job History may park this editor. Retain its permission only for the original
+        // Opening another document may park this editor. Retain its permission only for the original
         // tab and preferences. The run owner independently checks the model and result identity.
         const allowed = () => !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
           settings.getSnapshot().revision === revision &&
           (!slot.binding || slot.binding === binding && slot.labels === items && slot.frame === undefined)
         const open = async (part?: number) => {
           if (!allowed() || runs.evidence(id, model) !== run) return
+          const args: [] | [number] = part === undefined ? [] : [part]
           let opened = false
-          const target: [] | [number] = part === undefined ? [] : [part]
-          try { opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed, ...target) : runs.openJob(id, run.queryId, allowed, ...target)) }
-          catch { /* Never expose an underlying provider message or identifiers. */ }
+          try {
+            if (kind === 'viewHistory') opened = await runs.openHistory(id, run.queryId, allowed)
+            else if (kind === 'viewPlan') opened = typeof target === 'string' && runs.openPlan(id, run.queryId, target, allowed)
+            else opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed, ...args) : runs.openJob(id, run.queryId, allowed, ...args))
+          } catch { /* Never expose an underlying provider message or identifiers. */ }
           if (!opened && allowed() && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
-            message: kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
+            message: kind === 'viewHistory' ? 'This query history entry is no longer available.'
+              : kind === 'viewPlan' ? 'This plan is unavailable. Close any active Plan History comparison and try again.'
+              : kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
         }
-        if (kind === 'viewResults' && run.kind === 'batch' && index === undefined) {
+        if (kind === 'viewResults' && run.kind === 'batch' && target === undefined) {
           const choices = batchResults(run, values).map(part => {
             const at = model.getPositionAt(part.span.start)
             return { id: String(part.index), label: 'Result ' + (part.index + 1) + (part.truncated ? ' · truncated' : ''),
               description: 'Line ' + at.lineNumber + ', column ' + at.column }
           })
           slot.batchPicker = this.pick(slot, 'View results from this run', choices, choice => { void open(Number(choice)) })
-        } else await open(index)
+        } else await open(typeof target === 'number' ? target : undefined)
       }) - 1
     }))
     if (items.length > limit) {

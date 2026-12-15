@@ -193,12 +193,17 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewHistory', 'viewPlan', 'viewJob'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
+  'textEditor.queryHints.viewPlan.bigquery.mode', 'textEditor.queryHints.viewPlan.children',
+  'textEditor.queryHints.viewPlan.showJobId',
   'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates',
   'textEditor.queryHints.outputType.windows', 'textEditor.queryHints.outputType.ctes',
   'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin'
 ])
+export function supportsActiveHint(id: ActiveHintId, provider: ProviderId) {
+  return supportsHint(id, provider) && Object.hasOwn(activeHintSettings.defaults, hintModeKey(id, provider))
+}
 export type ActiveHintKey = typeof activeHintSettings.definitions[number]['key']

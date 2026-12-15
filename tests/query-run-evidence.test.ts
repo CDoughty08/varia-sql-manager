@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { QueryOptions, QueryResult, ResultDescriptor } from '../src/shared/contracts'
 import { validateRequest, validateResult } from '../src/main/validation'
+import { RetainedPlansService } from '../src/renderer/src/plans/RetainedPlansService'
 import { HintCacheBudget } from '../src/renderer/src/languages/HintCacheBudget'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { ResultSetEntry } from '../src/renderer/src/results/ResultsService'
@@ -33,7 +34,7 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
     getSnapshot: () => ({ [id]: { queryId: query, sets: [entry, ...extra] } }),
     currentEntry: (_id: string, key: string) => [entry, ...extra].find(item => item.key === key)
   }
-  const options = { enabled: true, schema: true }
+  const options = { enabled: true, schema: true, history: false, historyBatch: false, actual: false, estimated: false }
   function reply(request: QueryOptions, patch: Partial<QueryResult> = {}): QueryResult {
     return {
       resultSets: [set], discardedResultSets: 0, status: 'completed', completedBatches: 1, totalBatches: 1, database,
@@ -53,7 +54,10 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
     execute: vi.fn<QueryApi['execute']>(async request => ({ ok: true, value: reply(request) })),
     cancel: vi.fn(async () => ({ ok: true, value: { cancelled: true } })), confirmSessions: vi.fn(), querySessionState: vi.fn()
   } as QueryApi & { execute: ReturnType<typeof vi.fn<QueryApi['execute']>> }
-  const queries = new QueryService(documents, api, () => connection, events, results)
+  const retainedPlans = new RetainedPlansService()
+  const queries = new QueryService(documents, api, () => connection, events, results, undefined, undefined, undefined, retainedPlans)
+  const revealHistory = vi.fn(async (_entry: string, current: () => boolean) => current())
+  const revealPlan = vi.fn((_plan: string, current: () => boolean) => current())
   if (big) documents.update(id, { bigQueryMode: 'fresh' })
   const revealGrid = vi.fn((_id: string, _key: string, current: () => boolean) => current())
   const openJob = vi.fn(async () => true)
@@ -61,17 +65,216 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
     documents, events, queries,
     connections: { get: () => connection, isLive: () => true, subscribe, bindingRevision: () => 1 },
     results: results as never, settings: { get: (() => 'fresh') as never, subscribe },
-    hintOptions: () => options, hintBudget, revealGrid, openJob
+    hintOptions: () => options, hintBudget, revealGrid, openJob, retainedPlans, revealHistory, revealPlan
   })
   const evidence = () => service.evidence(id, model(id).asModel())
-  onTestFinished(() => { service.dispose(); queries.dispose(); documents.dispose() })
-  return { id, revealGrid, openJob, events, queries, api, service, options, publish, evidence, results, reply, connection, model: model(id),
+  onTestFinished(() => { service.dispose(); queries.dispose(); retainedPlans.dispose(); documents.dispose() })
+  return { id, documents, retainedPlans, revealHistory, revealPlan, revealGrid, openJob, events, queries, api, service, options, publish, evidence, results, reply, connection, model: model(id),
     add: (descriptor: ResultDescriptor, key = 'e2') => extra.push({ ...entry, key, descriptor,
       handle: { ...handle } as unknown as ResultSetEntry['handle'] }),
     update: (descriptor: ResultDescriptor) => { entry = { ...entry, descriptor }; publish() },
     release: () => { released = true; publish() },
     replace: () => { entry = { ...entry, handle: { ...handle } as unknown as ResultSetEntry['handle'] }; publish() } }
 }
+
+describe('independent retained execution links', () => {
+  it.each([false, true])('accepts only the stored ID for the current dispatch, even without a grid, BigQuery=%s', async big => {
+    const f = fixture(select, big)
+    f.options.history = true
+    const record = vi.fn<NonNullable<QueryService['onQueryRecorded']>>()
+    f.queries.onQueryRecorded = record
+    await f.queries.execute(f.id)
+    const [input, late] = record.mock.calls[0]
+    expect(input).not.toHaveProperty('queryId')
+    expect(f.evidence()?.historyId).toBeUndefined()
+    await f.queries.execute(f.id)
+    const q = f.evidence()!.queryId, stored = record.mock.calls[1][1]!, id = crypto.randomUUID()
+    late!(id)
+    stored('not an ID')
+    expect(f.evidence()?.historyId).toBeUndefined()
+    f.release()
+    stored(id)
+    expect(f.evidence()?.historyId).toBe(id)
+    expect(JSON.stringify(f.evidence())).not.toContain(select)
+    expect(await f.service.openHistory(f.id, q, () => false)).toBe(false)
+    expect(f.revealHistory).not.toHaveBeenCalled()
+    expect(await f.service.openHistory(f.id, q, () => true)).toBe(true)
+    expect(f.revealHistory).toHaveBeenCalledWith(id, expect.any(Function))
+    f.service.releaseHistory(id)
+    stored(id)
+    expect(await f.service.openHistory(f.id, q, () => true)).toBe(false)
+    expect(f.evidence()?.elapsedMs).toBe(95)
+    expect(f.api.execute).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps whole-run history opt-in and separate from unsupported statement timings', async () => {
+    for (const enabled of [false, true]) {
+      const f = fixture('SELECT 1; SELECT 2')
+      const id = crypto.randomUUID()
+      f.options.history = true
+      f.options.historyBatch = enabled
+      f.queries.onQueryRecorded = (_record, receipt) => receipt?.(id)
+      f.api.execute.mockImplementationOnce(async req => ({ ok: true, value: f.reply(req, { runProof: undefined }) }))
+      await f.queries.execute(f.id)
+      if (!enabled) expect(f.evidence()).toBeUndefined()
+      else {
+        expect(f.evidence()).toMatchObject({ historyId: id, kind: 'run' })
+        expect(f.evidence()?.elapsedMs).toBeUndefined()
+        f.options.historyBatch = false
+        expect(await f.service.openHistory(f.id, f.evidence()!.queryId, () => true)).toBe(false)
+      }
+    }
+  })
+
+  it.each(['ok', 'wrong owner', 'wrong handle', 'truncated', 'disabled during capture', 'disabled after capture'])('verifies a captured actual plan by execution and handle, %s', async mode => {
+    const f = fixture()
+    f.documents.update(f.id, { includeActualPlan: true })
+    f.options.actual = true
+    f.api.execute.mockImplementationOnce(async req => {
+      if (mode === 'disabled during capture') {
+        f.options.actual = false
+        f.publish()
+        f.options.actual = true
+        f.publish()
+      }
+      const value = f.reply(req, { planSets: [{ ...set, kind: 'executionPlan', resultId: 25, rowsRead: 1, rowsStored: 1, rowsAvailable: 1,
+        truncated: undefined, columns: [{ ...set.columns[0], role: 'plan' }] }] })
+      const resultId = mode === 'wrong handle' ? 26 : 25
+      await f.retainedPlans.capture({
+        executionId: mode === 'wrong owner' ? crypto.randomUUID() : req.queryId, tabId: f.id, name: 'query',
+        connectionId: f.connection.id, database: 'master', sql: req.sql, sqlScope: 'document',
+        startLine: 1, startedAt: 1, includeActualPlan: true, includeLivePlan: false
+      }, { status: 'completed', endedAt: 2, spid: 42, database: 'master', completedAt: value.completedAt }, [{
+        key: '1:' + resultId + ':0', label: 'Actual', captureType: 'actual', generation: 1, resultId, row: 0,
+        batchNumber: 1, iteration: 1, read: async () => ({ text: '<secret/>', truncated: mode === 'truncated' })
+      }])
+      return { ok: true, value }
+    })
+    await f.queries.execute(f.id)
+    expect(f.evidence()?.elapsedMs).toBe(95)
+    if (mode !== 'ok' && mode !== 'disabled after capture') return expect(f.evidence()?.plans).toBeUndefined()
+    const q = f.evidence()!.queryId, id = f.retainedPlans.getSnapshot().entries[0].id
+    f.release()
+    expect(f.evidence()?.plans).toMatchObject([{ id, kind: 'actual', wholeRun: false }])
+    expect(JSON.stringify(f.evidence())).not.toContain('secret')
+    f.retainedPlans.pin(id, true)
+    expect(f.service.openPlan(f.id, q, id, () => true)).toBe(true)
+    expect(f.revealPlan).toHaveBeenCalledWith(id, expect.any(Function))
+    if (mode === 'disabled after capture') {
+      f.options.actual = false
+      f.publish()
+      f.options.actual = true
+      f.publish()
+    } else f.retainedPlans.remove(id)
+    expect(f.service.openPlan(f.id, q, id, () => true)).toBe(false)
+    expect(f.evidence()?.plans).toBeUndefined()
+    expect(f.evidence()?.elapsedMs).toBe(95)
+  })
+
+  it.each(['GO', 'preamble'])('keeps plans and history for a whole run without attaching plan rows to SELECTs, %s', async mode => {
+    const declare = 'SET NOCOUNT ON;'
+    const mapped = mode === 'preamble', batches = mapped ? 1 : 2
+    const sql = mapped ? declare + '   ' + select : select + '\nGO\n' + select
+    const budget = new HintCacheBudget(2048), f = fixture(sql, false, budget)
+    const historyId = crypto.randomUUID()
+    f.documents.update(f.id, { includeActualPlan: true })
+    f.options.actual = f.options.history = f.options.historyBatch = true
+    f.queries.onQueryRecorded = (_, receipt) => receipt?.(historyId)
+    f.api.execute.mockImplementationOnce(async req => {
+      const value = f.reply(req, {
+        completedBatches: batches, totalBatches: batches,
+        runProof: { queryId: req.queryId, session: 'initial', contextEpoch: epoch, kind: 'batch', start: 0, end: req.sql.length, batches },
+        planSets: [{ ...set, kind: 'executionPlan', resultId: 25, rowsRead: 1, rowsStored: 1, rowsAvailable: 1,
+          batchNumber: batches, truncated: undefined, columns: [{ ...set.columns[0], role: 'plan' }] }]
+      })
+      await f.retainedPlans.capture({
+        executionId: req.queryId, tabId: f.id, name: 'query', connectionId: f.connection.id, database: 'master',
+        sql: req.sql, sqlScope: 'document', startLine: 1, startedAt: 1, includeActualPlan: true, includeLivePlan: false
+      }, { status: 'completed', endedAt: 2, spid: 42, database: 'master', completedAt: value.completedAt }, [{
+        key: '1:25:0', label: 'Actual', captureType: 'actual', generation: 1, resultId: 25, row: 0,
+        batchNumber: batches, iteration: 1, read: async () => ({ text: '<secret/>' })
+      }])
+      return { ok: true, value }
+    })
+    const startColumn = declare.length + 4
+    await f.queries.execute(f.id, undefined, undefined, mapped ? {
+      sql: declare + '\n' + select, startLine: 1, startColumn, lineMap: [
+        { effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 },
+        { effectiveStartLine: 2, sourceStartLine: 1, sourceStartColumn: startColumn, lineCount: 1 }
+      ]
+    } : undefined)
+    const run = f.evidence()!, id = f.retainedPlans.getSnapshot().entries[0].id
+    expect(run).toMatchObject({ kind: 'batch', historyId, elapsedMs: 95, span: { start: 0, end: sql.length },
+      plans: [{ id, kind: 'actual', batch: batches, wholeRun: true }] })
+    expect(run.parts).toBeUndefined()
+    expect(run.returnedRows).toBeUndefined()
+    expect(await f.service.openGrid(f.id, run.queryId, undefined, 0)).toBe(false)
+    expect(f.service.openPlan(f.id, run.queryId, id, () => true)).toBe(true)
+    f.retainedPlans.remove(id)
+    expect(f.service.openPlan(f.id, run.queryId, id, () => true)).toBe(false)
+    const bytes = new TextEncoder().encode(JSON.stringify(f.evidence())).length
+    expect(budget.retain({}, { v: 'x'.repeat(2048 - bytes - 8) }, () => {})).toBe(true)
+    expect(await f.service.openHistory(f.id, run.queryId, () => true)).toBe(true)
+    budget.retain({}, { v: 'x'.repeat(2000) }, () => {})
+    expect(f.evidence()).toBeUndefined()
+    expect(await f.service.openHistory(f.id, run.queryId, () => true)).toBe(false)
+  })
+
+  it('does not request run facts just to present SQL Server estimates or inactive actual captures', async () => {
+    const f = fixture()
+    f.options.enabled = false
+    f.options.actual = f.options.estimated = true
+    await f.queries.execute(f.id)
+    expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
+    expect(f.evidence()).toBeUndefined()
+  })
+
+  it('rejects estimated plan anchors inside a UTF-16 surrogate or line separator', async () => {
+    for (const prefix of ['-- 😀', '-- line\r\n']) {
+      const f = fixture(prefix + '\n' + select)
+      f.options.estimated = true
+      f.api.estimatePlan = async req => ({ ok: true, value: { database: 'master',
+        plans: [{ xml: '<secret/>', batchNumber: 1, iteration: 1 }],
+        scope: { requestId: req.requestId, start: prefix.length - 1, end: req.sql.length, wholeRun: false } } })
+      await f.queries.estimate(f.id)
+      expect(f.evidence()).toBeUndefined()
+    }
+  })
+
+  it.each(['isolated', 'session', 'whole', 'late', 'wrong request', 'generation', 'off', 'missing', 'mismatched batch'])('anchors an estimate independently, %s', async mode => {
+    const f = fixture()
+    f.options.enabled = false
+    f.options.estimated = mode !== 'off'
+    const api = vi.fn<NonNullable<QueryApi['estimatePlan']>>(async req => {
+      if (mode === 'late') { f.model.edit('SELECT 3'); f.model.undo() }
+      if (mode === 'generation') f.connection.generation++
+      return { ok: true, value: { database: 'master', ...mode === 'session' ? { session: { spid: 42 } } : {},
+        plans: [{ xml: '<secret/>', batchNumber: mode === 'mismatched batch' ? 2 : 1, iteration: 1 }],
+        scope: mode === 'missing' ? undefined : { requestId: mode === 'wrong request' ? crypto.randomUUID() : req.requestId,
+          start: 0, end: req.sql.length, wholeRun: mode === 'whole' } } }
+    })
+    f.api.estimatePlan = api
+    await f.queries.estimate(f.id, mode === 'session' ? 'session' : 'isolated')
+    const req = api.mock.calls[0][0]
+    expect(req.observeScope).toBe(mode === 'off' ? undefined : true)
+    expect(f.queries.getSnapshot()[f.id].estimated?.result).not.toHaveProperty('scope')
+    expect(f.api.execute).not.toHaveBeenCalled()
+    if (!['session', 'isolated', 'whole'].includes(mode)) return expect(f.evidence()).toBeUndefined()
+    const id = f.retainedPlans.getSnapshot().entries[0].id
+    expect(f.evidence()).toMatchObject({ kind: 'estimate', queryId: req.requestId, plans: [{ id, kind: 'estimated', wholeRun: mode === 'whole' }] })
+    expect(f.evidence()?.completedAt).toBeUndefined()
+    expect(JSON.stringify(f.evidence())).not.toContain('secret')
+    expect(f.service.openPlan(f.id, req.requestId, id, () => true)).toBe(true)
+    if (mode === 'whole') f.retainedPlans.remove(id)
+    else {
+      f.options.estimated = false
+      f.publish()
+    }
+    expect(f.evidence()).toBeUndefined()
+    expect(f.service.openPlan(f.id, req.requestId, id, () => true)).toBe(false)
+    expect(api).toHaveBeenCalledOnce()
+  })
+})
 
 describe('exact run evidence', () => {
   const other = { ...set, resultId: 15, index: 1, rowsRead: 14, rowsStored: 14, truncated: undefined }
@@ -86,7 +289,7 @@ describe('exact run evidence', () => {
   })
 
   it('does not pick a duplicate result, share an entry key, or follow a reassigned descriptor', async () => {
-    for (const mode of ['duplicate id', 'duplicate key', 'changed index', 'incomplete']) {
+    for (const mode of ['duplicate id', 'duplicate key', 'late duplicate', 'changed index', 'incomplete']) {
       const f = fixture(pair)
       f.add(other, mode === 'duplicate key' ? 'e1' : 'e2')
       if (mode === 'duplicate id') f.add(set, 'copy')
@@ -94,6 +297,7 @@ describe('exact run evidence', () => {
         resultSets: [set, other], runProof: batch(request)
       }) }))
       await f.queries.execute(f.id)
+      if (mode === 'late duplicate') f.add(set, 'copy')
       if (mode === 'changed index') f.update({ ...set, index: 1 })
       if (mode === 'incomplete') f.update({ ...set, incomplete: true })
       const value = f.evidence()!
@@ -104,15 +308,46 @@ describe('exact run evidence', () => {
     }
   })
 
+  it('keeps batch receipt permission separate from results, even across delayed history writes', async () => {
+    for (const mode of ['disabled', 'revoked', 'saved']) {
+      const f = fixture(pair)
+      f.add(other)
+      f.options.history = true
+      f.options.historyBatch = mode !== 'disabled'
+      const record = vi.fn<NonNullable<QueryService['onQueryRecorded']>>()
+      f.queries.onQueryRecorded = record
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        resultSets: [set, other], runProof: batch(request)
+      }) }))
+      await f.queries.execute(f.id)
+      const receipt = record.mock.calls[0][1], id = crypto.randomUUID()
+      expect(!!receipt).toBe(mode !== 'disabled')
+      if (mode === 'revoked') { f.options.historyBatch = false; f.publish() }
+      f.options.historyBatch = true
+      f.publish()
+      receipt?.(id)
+      const run = f.evidence()!
+      expect(run.historyId).toBe(mode === 'saved' ? id : undefined)
+      expect(await f.service.openHistory(f.id, run.queryId, () => true)).toBe(mode === 'saved')
+      f.options.historyBatch = false
+      f.publish()
+      expect(f.evidence()?.historyId).toBeUndefined()
+      expect(await f.service.openGrid(f.id, run.queryId, undefined, 1)).toBe(true)
+    }
+  })
+
   it('reclaims shared observation space as batch schema and grid permissions retire', async () => {
     const limit = 2048, budget = new HintCacheBudget(limit)
     const f = fixture(pair, false, budget)
+    const historyId = crypto.randomUUID()
+    f.options.history = f.options.historyBatch = true
+    f.queries.onQueryRecorded = (_, receipt) => receipt?.(historyId)
     f.add(other)
     f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
       resultSets: [set, other], runProof: batch(request)
     }) }))
     await f.queries.execute(f.id)
-    for (const drop of [() => { f.options.schema = false; f.publish() }, f.replace]) {
+    for (const drop of [() => f.service.releaseHistory(historyId), () => { f.options.schema = false; f.publish() }, f.replace]) {
       const previous = f.evidence()!
       drop()
       const current = f.evidence()!
@@ -173,6 +408,20 @@ describe('exact run evidence', () => {
         expect(f.evidence()).toBeUndefined()
       } else expect(f.evidence()?.parts?.[0].span).toEqual({ start: raw.lastIndexOf(select), end: raw.length })
     }
+  })
+
+  it('rejects a synthetic primary inside a quote even without individual SELECT receipts', async () => {
+    const sql = "DECLARE @v varchar(8) = 'SELECT 1'; SELECT @v;"
+    const f = fixture(sql)
+    f.options.history = f.options.historyBatch = true
+    f.queries.onQueryRecorded = (_, receipt) => receipt?.(crypto.randomUUID())
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      runProof: { ...batch(request), end: sql.length, parts: undefined }
+    }) }))
+    await f.queries.execute(f.id, undefined, undefined, { sql, startLine: 1, startColumn: sql.indexOf('SELECT') + 1,
+      lineMap: [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 }] })
+    expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
+    expect(f.evidence()).toBeUndefined()
   })
 
   it('requires a whole set of matching descriptors before offering any aggregate, links or schemas', async () => {

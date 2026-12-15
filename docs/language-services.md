@@ -52,6 +52,8 @@ visibility, level of detail and priority separately. The **Appearance** page lim
 | Duration | Show elapsed time in milliseconds or seconds, or let Varia choose the unit. |
 | Row count | Choose returned rows, affected rows or both. For truncated results, check the detailed label for rows read and retained at completion. A windowed BigQuery result can show the total in BigQuery without fetching pages. Changes made by triggers can contribute to the affected count. An unknown count stays blank. |
 | View results | Return to the [retained grid](results-tools.md#output-travels-with-the-query), even after hiding output. Closing the grid removes the link. Timing and counts can remain. Choose separately whether to include truncated grids and counts. |
+| View query history | With [Query History](query-history.md#opening-query-history) recording on, **View in history** opens just this entry. Choose **Show all entries** to clear that filter. **Include whole-run summaries** also allows a link to the saved entry for an entire batch or script. |
+| View execution plan | Choose actual plans, estimates or both for SQL Server. Each link opens its retained snapshot in [Plan History](execution-plans.md#plan-history). A **Batch**, **Run** or **Estimate** prefix marks a whole submission. Detailed labels include the batch and iteration. |
 | View BigQuery job | Choose **View job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
 
 For several SELECTs, use the result number beside each statement. **Result 2 · View results** opens the
@@ -59,7 +61,7 @@ second retained grid even if the two SELECTs have identical columns. The number 
 Results. BigQuery can deliver those grids in a different order from the statements. Use **Inspect Query
 Hints** to see all the links when several statements share a line.
 
-Turn on **Include whole-run summaries** separately for Last run, Duration, Row count or View results.
+Turn on **Include whole-run summaries** separately for Last run, Duration, Row count, View results or View query history.
 Look for **Batch** on SQL Server or **Script** on BigQuery. Time belongs to the entire execution.
 The result picker lists each available grid with its line and column. A total requires complete coverage
 and comparable counts across the run. **Include verified child jobs** controls the BigQuery job links
@@ -69,8 +71,10 @@ Varia checks up to 16 SELECTs with explicit output lists, including SQL Server b
 unrepeated `GO`. Simple leading scalar declarations and SQL Server `SET NOCOUNT` are supported.
 Writes mixed with reads, branches, dynamic SQL, repeated batches and procedures prevent this mapping.
 Missing results, uncertain shapes or an incomplete BigQuery child listing can leave only a run summary.
+With actual or live plan collection on, a SQL Server batch can show a saved plan or history link without
+assigning result grids to individual statements.
 
-Neither link runs the query again. An INSERT, UPDATE, DELETE or MERGE can show its time and affected rows
+These links never run the query again or start recording history. An INSERT, UPDATE, DELETE or MERGE can show its time and affected rows
 without a grid link. When the editor can match every output of one SELECT to the result in order,
 **Use exact result metadata** on the General page lets returned types and nullability take precedence. Look for **Execution result**
 in the inspector. Turning this option off drops those details. Turning it back on applies to future runs.
