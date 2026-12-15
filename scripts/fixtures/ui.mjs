@@ -719,10 +719,11 @@ export const peekCard = (page, name) => page.getByRole('dialog', { name: `Peek: 
 /** Whether a Peek card is drawn beside a name in a query editor rather than beside an Object Explorer row. */
 export const peekCardInEditor = card => card.evaluate(element => element.getAttribute('data-peek-placement') === 'editor')
 /** The window point in the middle of `word`'s first appearance in the text of the editor inside `scope`, for pointer gestures. */
-export const editorWordPoint = (scope, word) => editorSurface(scope).evaluateAll((editors, word) => {
+const visibleWordPoint = (scope, word) => editorSurface(scope).evaluateAll((editors, word) => {
   for (const editor of editors) {
     const lines = editor.querySelector('.view-lines')
     if (!lines || !editor.getClientRects().length) continue
+    const viewport = editor.getBoundingClientRect()
     const walker = editor.ownerDocument.createTreeWalker(lines, NodeFilter.SHOW_TEXT)
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const at = node.nodeValue.indexOf(word)
@@ -731,11 +732,21 @@ export const editorWordPoint = (scope, word) => editorSurface(scope).evaluateAll
       range.setStart(node, at)
       range.setEnd(node, at + word.length)
       const box = range.getBoundingClientRect()
-      if (box.width) return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+      const x = box.left + box.width / 2, y = box.top + box.height / 2
+      if (box.width && box.height && x >= viewport.left && x < viewport.right && y >= viewport.top && y < viewport.bottom) return { x, y }
     }
   }
-  throw new Error('No editor shows ' + word + '.')
 }, word)
+
+export async function editorWordPoint(scope, word) {
+  // Monaco's model can update before its visible lines. Use the coordinates from the successful paint.
+  let point
+  await expect.poll(async () => {
+    point = await visibleWordPoint(scope, word)
+    return point
+  }, { message: 'Waiting for the editor to show ' + word, timeout: 15_000 }).toBeTruthy()
+  return point
+}
 
 // Panes: the dock's panels, each with a tab in its group's header
 

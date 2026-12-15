@@ -292,14 +292,24 @@ internal static class TsqlQueryHintChecks
         two.Lookup(service.Search.Budget);
         var cross = await Bind(service, "SELECT Id FROM Thing; USE Two;\nGO\nSELECT Id FROM Thing; " +
             "SELECT t.Id FROM app.Thing AS t; SELECT id FROM app.Thing; SELECT Code FROM One.app.Thing;", id);
-        check(two.HasLookup && Outputs(cross) is [{ Type.Value.Base: "int", Nullable: null }, { Type: null },
-            { Type.Value.Base: "int", Nullable: null }, { Type: null }, { Type.Value.Base: "nvarchar" }],
+        check(two.HasLookup && Outputs(cross) is [{ Type.Value.Base: "int", Nullable.Value: false }, { Type: null },
+            { Type.Value.Base: "int", Nullable.Value: false }, { Type: null }, { Type.Value.Base: "nvarchar" }],
             "USE persists across GO, only home gets the default schema and exact cross-database reads use the target collation");
         check(await Bind(service, "SELECT Negative, Uncertain FROM Thing", id) is
             { Items: [_, { Type: null, Nullable.Value: true }, { Type.Value.Base: "int", Nullable: null }], Reasons: ["incompleteMetadata"] },
             "a corrupt Unicode byte length cannot turn into MAX and absent nullability cannot prove NOT NULL");
         check(Outputs(await Bind(service, "SELECT Id FROM app.Thing; SELECT Id FROM app.thing", id, database: "Two")) is
             [{ Type.Value.Base: "int" }, { Type: null }], "case variants reuse one name bucket without false ambiguity");
+        index.Put(Catalog("Legacy", "app", "Thing", metadata: false));
+        foreach (var sql in new[] { "SELECT Uncertain FROM Thing", "SELECT Id FROM Legacy.app.Thing" })
+        {
+            check(await Bind(service, sql, id) is
+                { IsIncomplete: true, Items: [_, { Type.Value.Base: "int", Nullable: null }], Reasons: ["incompleteMetadata"] },
+                "a missing nullability field or legacy snapshot retains the type without asserting NOT NULL");
+            check(await Bind(service, sql, id, ["outputType"]) is
+                { IsIncomplete: false, Items: [_, { Type.Value.Base: "int", Nullable: null }] },
+                "unknown nullability does not degrade a type-only request");
+        }
         var ambiguous = Catalog("Folded", "app", "Thing", duplicate: true);
         index.Put(ambiguous);
         check(await Bind(service, "SELECT Id FROM Folded.app.Thing", id) is
@@ -352,7 +362,7 @@ internal static class TsqlQueryHintChecks
             [{ Type: null }, { Type.Value.Base: "int" }], "a dropped home database cannot lend its default schema to master");
     }
 
-    private static DatabaseIndex Catalog(string database, string schema, string name, bool caseSensitive = false, int extra = 0, bool duplicate = false)
+    private static DatabaseIndex Catalog(string database, string schema, string name, bool caseSensitive = false, int extra = 0, bool duplicate = false, bool metadata = true)
     {
         var b = new ObjectTable.Builder();
         b.Text(schema);
@@ -370,6 +380,7 @@ internal static class TsqlQueryHintChecks
             b.Add("view", "Views", null, schema, name.ToLowerInvariant(), null, false);
         }
         var details = b.Details;
+        details.IncludeSqlMetadata = metadata;
         var number = details.AddType(b.Text("int"), -1, 56, 56, false, false);
         var text = details.AddType(b.Text("nvarchar"), -1, 231, 231, false, false);
         var money = details.AddType(b.Text("decimal"), -1, 106, 106, false, false);
@@ -380,11 +391,11 @@ internal static class TsqlQueryHintChecks
             b.Attach(at, parent, false);
             return at;
         }
-        details.SetTyped(Column("Id"), number, 4, 10, 0, 1, TypedFlags.None);
-        details.SetTyped(Column("Code"), text, 64, 0, 0, 2, TypedFlags.Nullable);
-        details.SetTyped(Column("Odd"), text, 3, 0, 0, 3, TypedFlags.Nullable);
-        details.SetTyped(Column("Price"), money, 9, 18, 2, 4, TypedFlags.None);
-        details.SetTyped(Column("Negative"), text, -2, 0, 0, 6, TypedFlags.Nullable);
+        details.SetTyped(Column("Id"), number, 4, 10, 0, 1, TypedFlags.None, SqlColumnFlags.NullableKnown);
+        details.SetTyped(Column("Code"), text, 64, 0, 0, 2, TypedFlags.Nullable, SqlColumnFlags.NullableKnown);
+        details.SetTyped(Column("Odd"), text, 3, 0, 0, 3, TypedFlags.Nullable, SqlColumnFlags.NullableKnown);
+        details.SetTyped(Column("Price"), money, 9, 18, 2, 4, TypedFlags.None, SqlColumnFlags.NullableKnown);
+        details.SetTyped(Column("Negative"), text, -2, 0, 0, 6, TypedFlags.Nullable, SqlColumnFlags.NullableKnown);
         details.SetTyped(Column("Uncertain"), number, 4, 10, 0, 5, TypedFlags.None);
         Column("Missing");
         return new(database, b.Build(), 0, 0, 0) { CaseSensitive = caseSensitive };

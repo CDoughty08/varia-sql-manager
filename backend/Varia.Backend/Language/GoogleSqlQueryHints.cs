@@ -66,7 +66,8 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
                     break;
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
                     declarations = false;
-                    if ((types || nullability || ordinals || trace) && !Project(select, Span(query))) return;
+                    if (select.GroupByClause is not null && !ordinals) facts.Incomplete("unsupported");
+                    else if ((types || nullability || ordinals || trace) && !Project(select, Span(query))) return;
                     break;
                 case GoogleSqlQueryStatement query when sets || trace:
                     declarations = false;
@@ -118,7 +119,7 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
 
     private bool Flat(GoogleSqlSelectExpression select) =>
         select is { AsModifier: null, HavingClause: null, QualifyClause: null, WindowClause: null } &&
-        (select.GroupByClause is null || ordinals && SimpleGrouping(select.GroupByClause)) &&
+        (select.GroupByClause is null || SimpleGrouping(select.GroupByClause)) &&
         select.FromClause?.Source is null or GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null };
 
     private static bool Star(GoogleSqlSelectItem item) => item is not GoogleSqlExpressionSelectItem output || Star(output.Expression);
@@ -571,6 +572,8 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
     // Do not interpret escapes as literal names, permit control characters or fold unrelated Unicode names.
     internal static string? Identifier(GoogleSqlToken token)
     {
+        // The parser also represents a niladic CURRENT_* call as an identifier expression.
+        if (token.Role == GoogleSqlTokenRole.FunctionName) return null;
         var name = token.Kind switch
         {
             GoogleSqlTokenKind.Word => token.Text,

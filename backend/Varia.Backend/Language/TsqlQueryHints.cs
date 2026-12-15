@@ -267,8 +267,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             return item;
         }
         var type = types ? TsqlQueryHintTypes.Indexed(detail) : null;
-        // A missing is_nullable field and a known false share the same legacy representation.
-        bool? nullable = nullability && (detail.Flags & Search.TypedFlags.Nullable) != 0 ? true : null;
+        var nullable = nullability ? detail.SqlNullable : null;
         if (types && type is null || nullability && nullable is null) facts.Incomplete("incompleteMetadata");
         return item with
         {

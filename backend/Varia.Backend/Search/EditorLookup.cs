@@ -63,7 +63,9 @@ internal static class EditorLookup
         + (shown.ColumnsCut is null ? 0 : 12)
         + (shown.Modified is null ? 0 : 48)
         + (shown.Description is null ? 0 : 12 + StrBytes(shown.Description))
-        + (shown.RequirePartitionFilter is null ? 0 : 25);
+        + (shown.RequirePartitionFilter is null ? 0 : 25)
+        + (shown.Ambiguous is null ? 0 : 11)
+        + (shown.StarVisibilityKnown is null ? 0 : 21);
 
     private static int AnswerOverheadBytes(IReadOnlyList<string> path, string? skip, LanguageLookupObject? shown = null)
     {
@@ -357,9 +359,13 @@ internal static class EditorLookup
                 var resolvedPath = new List<string> { summary.Database.Database, resolvedSchema, entry.Name };
                 var detailed = !summary.Database.Gaps.HasFlag(LookupGaps.ChildrenLeftOut);
                 var signature = SqlSignature(summary);
+                // Show the existing HIDDEN and COLUMN_SET markers, but do not treat an unmarked
+                // column as visible unless the complete object has both catalog facts for each column.
+                var visibility = detailed && string.IsNullOrEmpty(prefix) && summary.Columns.Count > 0 &&
+                    summary.Columns.All(c => c.Type is { Hidden: not null, ColumnSet: not null });
                 var shown = new LanguageLookupObject(entry.Name, entry.Kind, entry.Subtype, detailed,
                     Signature: signature is null ? null : ClipDetail(signature), Modified: entry.Table.Modified(entry.At),
-                    Ambiguous: summary.Ambiguous ? true : null);
+                    Ambiguous: summary.Ambiguous ? true : null, StarVisibilityKnown: visibility ? true : null);
                 var answerState = IsLoading(summary.Database, needChildren: request.Details == true) ? "loading" : State(summary.Database.State);
                 var baseOverhead = AnswerOverheadBytes(resolvedPath, summary.Database.Skip?.Code);
                 var availableForObject = Math.Max(0, bytesLeft - reserveForLater - baseOverhead);
@@ -437,7 +443,7 @@ internal static class EditorLookup
             yield return new LanguageLookupItem(
                 column.Name, "column", column.Entry.Subtype,
                 Type: column.Type?.TypeText,
-                Nullable: column.Type is { } type ? (type.Flags & TypedFlags.Nullable) != 0 : null,
+                Nullable: column.Type?.SqlNullable,
                 Detail: markers.Count > 0 ? ClipDetail(string.Join(" · ", markers)) : null);
         }
         foreach (var parameter in summary.Parameters)
@@ -450,7 +456,6 @@ internal static class EditorLookup
             yield return new LanguageLookupItem(
                 parameter.Name, "parameter", parameter.Entry.Subtype,
                 Type: parameter.Type?.TypeText,
-                Nullable: parameter.Type is { } type ? (type.Flags & TypedFlags.Nullable) != 0 : null,
                 Detail: markers.Count > 0 ? ClipDetail(string.Join(" · ", markers)) : null);
         }
         foreach (var index in summary.Indexes)
