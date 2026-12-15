@@ -68,7 +68,7 @@ internal sealed partial class GoogleSqlQueryHints
         var width = branches[0].Query.Items.Count;
         var known = branches.All(b => !b.Query.Items.Any(Star));
         var named = branches.Any(b => b.Operator?.ColumnMatchKeywords.Count > 0);
-        var stable = known && (insert is null || insert.Columns.Count == width);
+        var stable = known && (insert is null || Width(insert) == width);
         List<(int From, int To)>[]? links = null;
         if (known && named)
         {

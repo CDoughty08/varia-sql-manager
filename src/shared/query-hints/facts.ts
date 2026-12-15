@@ -28,6 +28,16 @@ const dataType = z.strictObject({
   collation: hintLabelSchema.optional()
 }).refine(t => t.precision === undefined || t.scale === undefined || t.scale <= t.precision)
 
+const argument = z.strictObject({
+  routine: z.enum(['procedure', 'udf', 'builtIn']), parameter: hintLabelSchema, literal: z.boolean(), sameName: z.boolean(),
+  type: hintLabelSchema.optional(), mode: z.enum(['IN', 'OUT', 'INOUT']).optional()
+})
+const key = z.strictObject({
+  child: hintLabelSchema, parent: hintLabelSchema, name: hintLabelSchema.optional(),
+  enforcement: z.enum(['enforced', 'declared', 'unenforced']), unique: z.literal(true).optional(),
+  pairs: z.array(z.strictObject({ child: hintLabelSchema, parent: hintLabelSchema, matched: z.boolean() })).min(1).max(32)
+})
+
 const anchor = { id, span: hintSpanSchema }
 const site = { ...anchor, scope: id }
 const named = { ...site, name: facet(hintLabelSchema).optional() }
@@ -49,7 +59,10 @@ const item = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ ...named, kind: z.literal('source'), definitionId: id.optional(), usage: z.enum(['read', 'write']).optional() }),
   z.strictObject({ ...operand, kind: z.literal('expression') }),
-  z.strictObject({ ...typed, kind: z.literal('target'), ordinal }),
+  z.strictObject({ ...typed, kind: z.literal('target'), ordinal, implicit: z.literal(true).optional() }),
+  z.strictObject({ ...site, kind: z.literal('argument'), argument }),
+  z.strictObject({ ...site, kind: z.literal('relationship'), key }),
+  z.strictObject({ ...site, kind: z.literal('partialKey'), key }),
   z.strictObject({
     ...operand, kind: z.literal('output'), ordinal: ordinal.optional(),
     // Keep the expression range for inspection and mapping. Place a label after any explicit alias.
@@ -90,6 +103,7 @@ interface ScopeState {
   next: number | undefined
   targetEnd: number
   target: number
+  implicit?: { start: number, evidence: string, names: Set<string> }
   row?: number
   rowEnd?: number
   names: Map<string, number>
@@ -145,7 +159,7 @@ export function hintBoundary(text: string, at: number): boolean {
 }
 
 /** Passive analysis cannot claim provider evidence. Index evidence requires a live binding. */
-export function validHintGraph(value: QueryHintGraph, text: string, passive?: { connected: boolean; metadataBytes: number }): boolean {
+export function validHintGraph(value: QueryHintGraph, text: string, passive?: { connected: boolean; metadataBytes: number; families: readonly string[] }): boolean {
   if (value.isIncomplete !== (value.reasons.length > 0) || new Set(value.reasons).size !== value.reasons.length) return false
   if (passive && !passive.connected && value.edges.some(edge => edge.evidence === 'index')) return false
   const items = new Map<number, QueryHintItem>()
@@ -193,9 +207,36 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         projectionEnd: start, next: 1, targetEnd: start, target: 1, names: new Map()
       })
     } else if (scope) {
+      if (node.kind === 'argument') {
+        if (passive && (!passive.families.includes(node.kind) || node.argument.routine !== 'builtIn' && !passive.connected)) return false
+        metadataBytes += encoder.encode(node.argument.parameter).length + encoder.encode(node.argument.type ?? '').length
+      }
+      if (node.kind === 'relationship' || node.kind === 'partialKey') {
+        const { child, parent, name, enforcement, unique, pairs } = node.key
+        if (passive && (!passive.connected || !passive.families.includes(node.kind)) ||
+          nameKey(child) === nameKey(parent) || (value.provider === 'bigquery') !== (enforcement === 'unenforced') ||
+          unique && (enforcement !== 'enforced' || node.kind === 'partialKey') ||
+          !pairs.some(pair => pair.matched) || (node.kind === 'partialKey') !== pairs.some(pair => !pair.matched) ||
+          new Set(pairs.map(pair => nameKey(pair.child))).size !== pairs.length ||
+          new Set(pairs.map(pair => nameKey(pair.parent))).size !== pairs.length) return false
+        for (const part of [child, parent, name ?? '']) metadataBytes += encoder.encode(part).length
+        for (const pair of pairs) metadataBytes += encoder.encode(pair.child).length + encoder.encode(pair.parent).length
+      }
       if (node.kind === 'target') {
         // DML result projections would need their own identity, separate from the value inputs.
-        if (scopes.get(scope.root)?.returnsRows || node.ordinal !== scope.target || start < scope.targetEnd) return false
+        if (scopes.get(scope.root)?.returnsRows || node.ordinal !== scope.target) return false
+        if (node.implicit) {
+          const owner = items.get(node.scope)
+          if (owner?.kind !== 'scope' || !owner.destination || !node.name || !('value' in node.name) ||
+            !['index', 'syntax'].includes(node.name.evidence) ||
+            passive && !passive.families.some(id => id === 'trace' || id === 'insertTarget')) return false
+          if (node.ordinal === 1) scope.implicit = { start, evidence: node.name.evidence, names: new Set() }
+          else if (!scope.implicit || start !== scope.implicit.start || end !== scope.targetEnd ||
+            node.name.evidence !== scope.implicit.evidence) return false
+          const column = nameKey(node.name.value)
+          if (scope.implicit.names.has(column)) return false
+          scope.implicit.names.add(column)
+        } else if (scope.implicit || start < scope.targetEnd) return false
         scope.targetEnd = end
         scope.target++
       }
@@ -282,6 +323,7 @@ function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, sc
     seen.add(key)
     if (link.kind === 'contributes') continue
     if (from.kind !== 'output' || (to.kind !== 'target' && to.kind !== 'output')) return false
+    if (to.kind === 'target' && to.implicit && link.evidence !== scopes.get(to.scope)?.implicit?.evidence) return false
     if (scopes.get(from.scope)?.returnsRows) return false
     const route = routes.get(from.scope)
     if (route && (route.kind !== link.kind || route.destination !== to.scope)) return false

@@ -5,7 +5,7 @@ using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
 
-internal static class GoogleSqlQueryHintChecks
+internal static partial class GoogleSqlQueryHintChecks
 {
     private const string Project = "varia-emulator";
     private const string Dataset = "Sales";
@@ -62,6 +62,15 @@ internal static class GoogleSqlQueryHintChecks
 
     private static void Expressions(Action<bool, string> check)
     {
+        foreach (var fn in new[] { "CURRENT_DATE", "CURRENT_DATETIME", "CURRENT_TIME", "CURRENT_TIMESTAMP" })
+        {
+            var query = $"DECLARE `{fn}` STRING; SELECT {fn}, {fn} AS stamp, `{fn}`";
+            check(Bind(query).Items is [_, { Name: null, Type: null, Nullable: null },
+                    { Name.Value: "stamp", Type: null, Nullable: null }, { Type.Value.Base: "STRING" } last] &&
+                last.Name?.Value == fn, "niladic calls cannot bind to an identically named local " + fn);
+        }
+        check(Bind("SELECT t.CURRENT_TIMESTAMP FROM t").Items is [_, { Name.Value: "CURRENT_TIMESTAMP" }],
+            "qualified CURRENT_TIMESTAMP is still a column");
         var result = Bind("SELECT 1");
         check(result is { IsIncomplete: false, Items: [{ Id: 0, ReturnsRows: true },
             { Id: 1, Scope: 0, Span.Start: 7, Span.End: 8, Ordinal: 1, Type.Value.Base: "INT64", Type.Evidence: "inferred",
@@ -70,7 +79,7 @@ internal static class GoogleSqlQueryHintChecks
             Bind("SELECT NULL", ["nullability"]) is { IsIncomplete: false, Items: [_, { Type: null, Nullable.Value: true }] } &&
             Bind("SELECT mystery FROM Orders", ["ordinal"]) is { IsIncomplete: false, Items: [_, { Ordinal: 1, Type: null, Nullable: null }] } &&
             Bind("SELECT 1", ["lineage"]) is { Items.Count: 2, IsIncomplete: false } &&
-            Bind("SELECT 1", ["outputType", "lineage", "argument"]) is { Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "INT64" }] },
+            Bind("SELECT 1", ["outputType", "lineage", "cteSchema"]) is { Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "INT64" }] },
             "GoogleSQL supports independent families and marks partial family coverage");
         const string focused = "DECLARE x INT64; SELECT 1; SELECT x; SELECT 2;";
         var at = focused.IndexOf("SELECT x", StringComparison.Ordinal);
@@ -437,6 +446,17 @@ internal static class GoogleSqlQueryHintChecks
         ]);
         BigQueryEntry Entry(string name, BigQueryDetail? value) => new("bqTable", "bqTables", null, name, 1, null, Detail: value);
         var read = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, Dataset, [
+            Entry("KeyOrders", OrdersWithKey()), Entry("Customers", CustomerKey()),
+            CallEntry("SaveAmount", "procedure", """
+                {"routineType":"PROCEDURE","arguments":[{"name":"amount","mode":"IN","dataType":{"typeKind":"INT64"}},
+                    {"name":"result","mode":"OUT","dataType":{"typeKind":"INT64"}}]}
+                """),
+            CallEntry("fee", "scalar", """
+                {"routineType":"SCALAR_FUNCTION","arguments":[{"name":"price","dataType":{"typeKind":"NUMERIC"}}]}
+                """),
+            CallEntry("unverified", "scalar", """
+                {"routineType":"SCALAR_FUNCTION","arguments":[{"name":"x","argumentKind":"ANY_TYPE"}]}
+                """),
             Entry("Orders", detail), Entry("Listed", null), Entry("Bulk", detail with { Bulk = true }),
             Entry("Prior", detail with { Carried = true, Stale = true }), Entry("Cut", detail with { ColumnsCut = true })
         ], children: true, definitions: true)!;
@@ -449,6 +469,7 @@ internal static class GoogleSqlQueryHintChecks
         bool Current(DatabaseIndex held) => search.BigQueryHintsCurrent(connection.Id, held);
         QueryHintResult Local(string sql, string? dataset = Dataset, string[]? families = null) =>
             Bind(sql, families ?? ["outputType"], lookup, connection.Id, _ => session, dataset, Current);
+        Relationships(check, (sql, families) => Local(sql, families: families));
         bool Known(string sql) => Local(sql) is { IsIncomplete: false, Items: [_, { Type.Value.Base: "INT64", Type.Evidence: "index" }] };
         bool Unknown(string sql) => Local(sql) is { IsIncomplete: true } result && result.Items.All(i => i.Type is null && i.Nullable is null);
         foreach (var path in new[] { "Orders", "Sales.Orders", "`varia-emulator.Sales.Orders`", "`varia-emulator`.Sales.Orders",

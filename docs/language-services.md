@@ -75,6 +75,27 @@ Undo a preset in the draft, or cancel to discard pending changes. **Appearance**
 spacing, font size, opacity and label limits. See [the settings reference](settings.md) for individual controls.
 The existing **Expand `*`** Quick Fix remains available independently.
 
+### Check arguments and joins
+
+Use **Positional argument names** to see what each value supplies. In SQL Server,
+`SUBSTRING('Seattle', 2, 3)` uses 2 for the start and 3 for the length. In GoogleSQL,
+`SUBSTR('Seattle', 2, 3)` labels those positions `position` and `length`. Limit labels to literals,
+hide names that match the expression or choose built-ins, user-defined functions and procedures
+separately. Qualified functions and `EXEC` or `CALL` need one known, complete signature. Named or
+dynamic calls, uncertain overloads and unsupported built-ins can leave the arguments unlabelled.
+
+Use **Join relationship** to follow a declared foreign key (FK) from the referencing alias to the
+referenced alias. For example, `o.CustomerId = c.Id AND o.TenantId = c.TenantId` can match both
+columns of a composite key. A **Unique target** label requires a verified SQL Server unique key
+covering the referenced columns. A declared key alone cannot predict the number of returned rows.
+BigQuery keys always appear as unenforced.
+
+**Partial composite key** works independently. If a query joins the same tables only on
+`o.CustomerId = c.Id`, the hint can show `FK also uses TenantId`. Choose missing names or a matched
+count. Hover or use **Inspect Query Hints** to preview the other comparison without changing the query.
+A partial join may be intentional. The editor needs a single unambiguous key and direct equality
+comparisons between two qualified tables. Casts, OR conditions and competing keys can hide the hint.
+
 ### Review INSERT and set operations
 
 Use **INSERT destination** to see the name of the target beside each SELECT expression or VALUES item.
@@ -84,6 +105,11 @@ or all rows. **Set operation mapping** compares each branch with the first one. 
 and branches to include, or show only mismatched names. A type on a branch describes that expression
 before the set operation combines inputs. An unknown wildcard width, a missing target list or unequal
 column counts can leave positions blank.
+
+When you leave out the column list, **Include omitted target lists** uses a plain local table
+declaration or verified SQL Server table order. Identity, hidden or generated columns and uncertain
+write rules can prevent a match. For a permanent BigQuery table, specify the columns explicitly.
+A shared table name never acts as the trace location for an individual omitted target.
 
 Under **Query Hints › Tracing**, choose caret, selection or command activation. **Trace Query Column**
 follows the focused column through proven inputs, set branches and destinations. Use **Inspect Column Trace**
@@ -344,7 +370,8 @@ when the bookmark takes the lightbulb’s place in the margin.
   names; BigQuery `JOIN ... USING (...)` emits coalesced join keys once, unqualified and first (failing closed if a
   later `ON`-joined table exposes a colliding column name); BigQuery `* EXCEPT (...)`
   exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
-  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded; sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
+  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded. SQL Server expansion requires known hidden and
+  column-set status for every indexed column. Sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
   after `JOIN ... ON` or `CROSS JOIN`), ambiguous multi-schema 1-part names, CTE/derived-table nesting deeper than 16
   levels (a CTE wrapping a derived table counts as two levels), and queries exceeding the 64-path lookup or 4,096-source
   traversal cap fail closed with a non-refreshable advisory; identifiers are quoted per dialect (`[col]` on SQL Server,

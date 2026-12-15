@@ -7,7 +7,8 @@ internal sealed partial class TsqlQueryHints
     private void Insert(InsertStatement statement)
     {
         var insert = statement.InsertSpecification;
-        if (insert.Columns.Count == 0 && (lineage || trace))
+        implicitList = insert.Columns.Count == 0 ? OmittedList(statement) : null;
+        if (Width(insert) == 0 && (lineage || trace))
         {
             // A known local write is useful even without a proven destination list. Never pair by table order.
             var id = slots.Count;
@@ -17,7 +18,7 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || insert.Columns.Count == 0 ||
+        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || Width(insert) == 0 ||
             insert.Target is not (NamedTableReference or VariableTableReference))
         {
             facts.Incomplete("unsupported");
@@ -37,7 +38,7 @@ internal sealed partial class TsqlQueryHints
         }
         var root = slots.Count;
         if (!Targets(insert, Span(statement))) return;
-        var width = insert.Columns.Count;
+        var width = Width(insert);
         var matches = values.RowValues.All(row => row.ColumnValues.Count == width);
         if (!matches) facts.Incomplete("unsupported");
         for (var i = 0; i < values.RowValues.Count && !OverBudget; i++)
@@ -60,7 +61,7 @@ internal sealed partial class TsqlQueryHints
 
     private bool Targets(InsertSpecification insert, QueryHintSpan span)
     {
-        if (insert.Columns.Count >= QueryHintBuilder.MaxItems - slots.Count)
+        if (Width(insert) >= QueryHintBuilder.MaxItems - slots.Count)
         {
             oversized = true;
             return false;
@@ -92,6 +93,10 @@ internal sealed partial class TsqlQueryHints
 
         var root = slots.Count;
         slots.Add((new(root, "scope", span, Destination: path), null));
+        if (implicitList is { } omitted)
+            foreach (var label in omitted.Columns)
+                slots.Add((new(slots.Count, "target", omitted.Span, Scope: root, Ordinal: slots.Count - root,
+                    Name: new(label, omitted.Evidence), Implicit: true), null));
         foreach (var column in insert.Columns)
         {
             token.ThrowIfCancellationRequested();
@@ -120,7 +125,7 @@ internal sealed partial class TsqlQueryHints
 
         // Prove the entire route before publishing even a matching prefix. Each nested output keeps
         // its own input facets. A set result or write conversion would require separate evidence.
-        var width = insert?.Columns.Count ?? branches[0].Query.SelectElements.Count;
+        var width = insert is null ? branches[0].Query.SelectElements.Count : Width(insert);
         var known = !branches.Any(b => b.Query.SelectElements.Any(element => element is SelectStarExpression));
         var matches = known && branches.All(b => b.Query.SelectElements.Count == width);
         if (known && !matches) facts.Incomplete("unsupported");
@@ -175,7 +180,7 @@ internal sealed partial class TsqlQueryHints
         for (var i = 0; i < width && !OverBudget; i++)
         {
             token.ThrowIfCancellationRequested();
-            edges.Add(new(kind, from + i, to + i, "syntax"));
+            edges.Add(new(kind, from + i, to + i, kind == "assigns" && implicitList is { } omitted ? omitted.Evidence : "syntax"));
         }
     }
 

@@ -76,7 +76,7 @@ internal sealed class IndexStub
             ForeignKeys = table.Details?.ForeignKeyCount ?? 0;
             Objects = facts?.Objects ?? Math.Max(0, table.NamesCount - (Provider == IndexProvider.BigQuery ? 1 : 0));
             HasDefinitions = unit.Modules > 0 && !unit.DefinitionsLeftOut;
-            HasDetailChildren = ChildEntries > 0 || table.Details is not null;
+            HasDetailChildren = ChildEntries > 0 || table.Details is not null || facts is { Metadata.Count: > 0 };
         }
         DefinitionsLeftOut = unit.DefinitionsLeftOut;
         ChildrenLeftOut = unit.ChildrenLeftOut;

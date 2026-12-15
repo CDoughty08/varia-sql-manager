@@ -35,7 +35,7 @@ internal sealed record GoogleSqlHintContext(string? Project, string? Dataset, st
 
 /// <summary>A request-scoped single-table reader. The caller holds the snapshot lease scope. Never hydrate
 /// metadata or construct index lookup arrays on a background hint request.</summary>
-internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSqlHintContext> readContext,
+internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSqlHintContext> readContext,
     Func<DatabaseIndex, bool> current, QueryHintBuilder facts, CancellationToken token)
 {
     private readonly Dictionary<GoogleSqlTableReference, Source> sources = new(ReferenceEqualityComparer.Instance);
@@ -145,7 +145,9 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
                     var pieces = part.Text[1..^1].Split('.');
                     return pieces.Length <= 3 ? pieces : [string.Join('.', pieces[..^2]), pieces[^2], pieces[^1]];
                 }
-                if (Identifier(part) is not { } value) return null;
+                var label = Identifier(part) ?? (part.Kind == GoogleSqlTokenKind.Word && part.Role == GoogleSqlTokenRole.FunctionName
+                    ? part.Text : null);
+                if (label is not { } value) return null;
                 path[at] = value;
             }
             else

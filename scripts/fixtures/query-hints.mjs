@@ -1,5 +1,5 @@
 import { expect } from './smoke.mjs'
-import { hintSamples, importSample, namedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { fullKeySample, hintSamples, implicitSample, keySample, importSample, namedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
@@ -256,6 +256,49 @@ async function configure(page, application, failures) {
   await editorTextbox(page).focus()
 }
 
+async function checkKeyHints(page, mod, application, google = false) {
+  const script = sample => google ? sample.replace('SUBSTRING', 'SUBSTR') : sample
+  const paste = async sample => {
+    await pasteScript(page, mod, application, script(sample))
+    await page.keyboard.press('Escape')
+  }
+  await paste(keySample)
+  await settings(page, { enabled: true, defaultMode: 'off', 'argument.mode': 'always', 'partialKey.mode': 'always',
+    'relationship.mode': 'off', 'appearance.maxWidth': 480, 'appearance.labels': 4 })
+  const partial = google ? '[Unenforced FK also uses TenantId]' : '[FK also uses TenantId]'
+  const roles = google ? ['[value]', '[position]', '[length]'] : ['[expression]', '[start]', '[length]']
+  await expect(labels(page)).toHaveText([...roles, partial])
+  const prefix = google ? 'bigquery' : 'sqlserver'
+  await captureEditor(page, prefix + '-arguments-partial-key')
+  await settings(page, { 'argument.literalsOnly': true })
+  await expect(labels(page)).toHaveText([...roles.slice(1), partial])
+  await settings(page, { 'argument.mode': 'off' })
+  await expect(labels(page)).toHaveText([partial])
+  await palette(page, 'Inspect Query Hints')
+  await expect(quickInputRows(page)).toContainText('Preview')
+  await quickInput(page).screenshot({ path: imagePath(prefix + '-missing-key-preview') })
+  await page.keyboard.press('Escape')
+  await paste(fullKeySample)
+  await settings(page, { 'relationship.mode': 'always', 'partialKey.mode': 'off' })
+  await expect(labels(page)).toHaveText([google ? '[Unenforced FK · FK_Sales · o → c]' : '[Enforced FK · FK_Sales · o → c · Unique target]'])
+  await captureEditor(page, prefix + '-relationship')
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(script(fullKeySample))
+  if (google) {
+    await settings(page, { 'relationship.unenforced': false })
+    await expect(labels(page)).toHaveCount(0)
+  } else {
+    await paste(implicitSample)
+    await settings(page, { 'insertTarget.mode': 'always' })
+    await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ TenantId]'])
+    await captureEditor(page, 'implicit-destinations')
+    await settings(page, { 'insertTarget.implicit': false })
+    await expect(labels(page)).toHaveCount(0)
+  }
+  await settings(page, { enabled: !google, defaultMode: google ? 'statement' : 'off', 'argument.mode': null,
+    'argument.literalsOnly': null, 'relationship.mode': null, 'partialKey.mode': null, 'relationship.unenforced': null,
+    'insertTarget.mode': null, 'insertTarget.implicit': null, 'appearance.maxWidth': null, 'appearance.labels': null })
+}
+
 async function checkMappings(page, mod, application) {
   await settings(page, { defaultMode: 'off', 'insertTarget.mode': 'always' })
   await pasteScript(page, mod, application, importSample)
@@ -401,7 +444,8 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
 
   await settings(page, {
     defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
-    'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null
+    'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null,
+    'argument.mode': null, 'partialKey.mode': null, 'relationship.mode': null
   })
   const complete = ['[tinyint]', '[varchar(64)]', '[nullable]', '[b]']
   await expect(labels(page)).toHaveText(complete)
@@ -440,6 +484,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await palette(page, 'Toggle Query Hints for This Tab')
   await expect(labels(page)).toHaveText(complete)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
+  await checkKeyHints(page, mod, application)
   await checkMappings(page, mod, application)
   await expect(labels(page)).toHaveCount(0)
   expect(await activity(languageCalls)).toEqual(before)
@@ -458,7 +503,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveText(['[INT64]', '[STRING]', '[customer]'])
   await captureEditor(page, 'bigquery')
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
-  expect(calls.at(-1).params).toMatchObject({ families: ['insertTarget', 'lineage', 'ordinal', 'outputType', 'setMapping', 'trace'], context: { providerId: 'bigquery', connectionId } })
+  expect(calls.at(-1).params).toMatchObject({ families: ['argument', 'insertTarget', 'lineage', 'ordinal', 'outputType', 'partialKey', 'relationship', 'setMapping', 'trace'], context: { providerId: 'bigquery', connectionId } })
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
   await settings(page, { enabled: false })
   await expect(labels(page)).toHaveCount(0)
@@ -471,6 +516,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await settings(page, { 'setMapping.byName': false })
   await expect(labels(page)).toHaveCount(0)
   await settings(page, { enabled: false, 'setMapping.mode': null, 'setMapping.positions': null, 'setMapping.byName': null })
+  await checkKeyHints(page, mod, application, true)
   await pasteScript(page, mod, application, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)

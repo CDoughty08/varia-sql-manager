@@ -35,13 +35,17 @@ function vertices(graph: QueryHintGraph) {
   if (cached) return cached
   const entries = new Map<number, Vertex>()
   for (const node of graph.items) {
-    if (node.kind === 'scope' || node.kind === 'ordinal' || node.kind === 'star') continue
+    if (node.kind !== 'source' && node.kind !== 'expression' && node.kind !== 'output' && node.kind !== 'target') continue
+    // A table name shared by every omitted target cannot serve as a unique navigation destination.
+    if (node.kind === 'target' && node.implicit) continue
     const span = node.kind === 'output' ? { start: node.aliasStart ?? node.span.start, end: node.aliasEnd ?? node.span.end } : node.span
     entries.set(node.id, { node, span, inputs: [], outputs: [] })
   }
   for (const edge of graph.edges) {
-    entries.get(edge.from)?.outputs.push(edge)
-    entries.get(edge.to)?.inputs.push(edge)
+    const from = entries.get(edge.from), to = entries.get(edge.to)
+    if (!from || !to) continue
+    from.outputs.push(edge)
+    to.inputs.push(edge)
   }
   indexes.set(graph, entries)
   return entries

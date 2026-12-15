@@ -87,6 +87,12 @@ const help: Record<string, string> = {
   'outputType.numericFacets': 'Show numeric precision and scale when known.',
   'outputType.length': 'Include known lengths, such as varchar(64).',
   'outputType.casing': 'Use the dialect’s type names or force uppercase or lowercase.',
+  'insertTarget.implicit': 'Use declared table order only when every writable target is known.',
+  'relationship.multiplicity': 'Mark a referenced key as unique only when a usable unique index covers all matched columns.',
+  'relationship.unenforced': 'Include declared-only keys and unenforced BigQuery constraints.',
+  'partialKey.predicate': 'Show a read-only preview of missing comparisons in the hint details.',
+  'partialKey.declared': 'Include declared-only keys and unenforced BigQuery constraints.',
+  'argument.literalsOnly': 'Show parameter names only beside literal values.',
   'nullability.states': 'Choose Both states to include known non-nullable results.',
   'nullability.style': 'Use words or a compact symbol to indicate nullability.',
   'ordinal.orderBy': 'Identify the projected column referenced by a position in ORDER BY.',
@@ -193,7 +199,7 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'argument', 'relationship', 'partialKey'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.appearance.hideEditing',

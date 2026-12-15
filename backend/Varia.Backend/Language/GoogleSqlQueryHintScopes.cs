@@ -175,6 +175,11 @@ internal sealed partial class GoogleSqlQueryHints
                 if (!facts.Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
                     Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"), Form: "column"))) return false;
             }
+            if (create.Columns.Elements.Count > 0 && create.Columns.Elements.All(item =>
+                    item is GoogleSqlColumnDefinition { Type: GoogleSqlSimpleTypeNode { Parameters: null } simple,
+                        ConstraintsAndOptions.Count: 0 } && Scalar(simple.TypeName.Text) is not null))
+                declaredTargets[temp.Scope] = [.. create.Columns.Elements.Cast<GoogleSqlColumnDefinition>()
+                    .Select(column => Identifier(column.Name)!)];
         }
         temporary[key] = temp;
         return true;

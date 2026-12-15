@@ -5,7 +5,7 @@ namespace Varia.Backend.Language;
 
 /// <summary>A request-local set of exact column probes. The broker owns the lease scope.
 /// Never allocate lookup arrays, request a tier load or use a completion result as evidence.</summary>
-internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, string? defaultSchema, bool contained,
+internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? home, string? defaultSchema, bool contained,
     Func<DatabaseIndex, bool> stale, QueryHintBuilder facts, CancellationToken token)
 {
     private const int MaxVisits = 128_000;
@@ -120,6 +120,8 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
                 foreach (var source in parents.Values)
                     foreach (var column in source.Columns.Values) column.Reason = "incompleteMetadata";
         }
+        if (heavyLookup && databases.Values.Any(db => db?.Info.Held is { } read && stale(read)))
+            throw new RequestException("STALE", "The query analysis context changed.");
         return true;
 
         bool Visit()

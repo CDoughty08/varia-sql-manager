@@ -41,6 +41,7 @@ export const hintControls = {
     rows: choice('VALUES rows', { first: 'First row', all: 'All rows' }, 'first'),
     qualification: choice('Name qualification', { short: 'Column', alias: 'Table and column', full: 'Full target path' }, 'short'),
     skipIdentical: toggle('Hide matching names', false),
+    implicit: toggle('Include omitted target lists'),
     targetType: toggle('Show target type', false), ordinal: toggle('Show target number', false)
   },
   implicitConversion: {
