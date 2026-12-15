@@ -61,4 +61,8 @@ export const queryHintCatalog = {
 } as const satisfies Record<string, QueryHintDescriptor>
 
 export type QueryHintId = keyof typeof queryHintCatalog
+export function queryHintSample(id: QueryHintId, provider?: ProviderId): string {
+  return id === 'outputType' && provider === 'bigquery' ? '[INT64]' : queryHintCatalog[id].sample
+}
+
 export const queryHintIds = Object.keys(queryHintCatalog) as readonly QueryHintId[]

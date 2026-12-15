@@ -76,6 +76,36 @@ internal static partial class GoogleSqlQueryHintChecks
             check(result.Items.LastOrDefault(item => item.Kind == "output") is { Type: null } &&
                 result.Items.All(item => item.Type?.Evidence != "index"), "local declarations still shadow persistent metadata without trace or lineage");
         }
+        const string projection = "SELECT s.* REPLACE (SUBSTR(s.b, 1) AS b) FROM (SELECT 1 AS a, 'abc' AS b) s";
+        var independent = Bind(projection, ["argument", "starPreview"]);
+        check(independent.Items.Count(i => i.Argument is not null) == 2 &&
+            independent.Items.Single(i => i.Kind == "star") is { Source: { } src, Replacements: null } &&
+            independent.Items[src] is { Local: true, Name.Value: "s" } && independent.Edges.Count == 0,
+            "argument review does not suppress a derived star or request trace expressions");
+        var joined = run(join.Replace("c.Id", "o.*, SUBSTR('abc', 1)") + predicate,
+            ["relationship", "partialKey", "argument", "starCount"]);
+        check(joined.Items.Single(i => i.Key is not null).Key?.Enforcement == "unenforced" &&
+            joined.Items.Count(i => i.Argument is not null) == 2 &&
+            joined.Items.Single(i => i.Kind == "star") is { Source: null, Sources: null },
+            "a missing persistent wildcard shape cannot erase independent key and argument facts");
+
+        const string script = "CREATE TEMP TABLE temp_rows(a INT64, b STRING); SELECT REPEAT('x', 2); INSERT temp_rows " + projection;
+        var at = script.IndexOf("INSERT", StringComparison.Ordinal);
+        var mapped = Bind(script, ["trace", "insertTarget", "argument"], focus: new(at, at + 6));
+        check(mapped.Items.Where(i => i.Kind == "target").ToArray() is
+                [{ Name.Value: "a", Implicit: true }, { Name.Value: "b", Implicit: true }] &&
+            mapped.Items.Any(i => i.WildcardMatch == "position") && mapped.Items.Any(i => i.Usage == "write") &&
+            mapped.Items.Count(i => i.Argument is not null) == 2 &&
+            mapped.Items.Single(i => i.Kind == "star") is { Source: { } source, Replacements: [var replacement] } &&
+            mapped.Items[source] is { Local: true, DefinitionId: not null } &&
+            mapped.Items[replacement] is { Kind: "expression", Name.Value: "b", Type: null } &&
+            mapped.Edges.All(e => e.Kind != "assigns") && mapped.Edges.Any(e => e.To == replacement &&
+                mapped.Items[e.From].Origin is ["s", "b"]),
+            "focused local writes preserve replacement origins and arguments without pairing an opaque width");
+        foreach (var unpaired in new[] { Bind(script, ["starPreview"]), run("INSERT Sales.Customers " + projection, ["insertTarget", "starCount"]) })
+            check(unpaired.Items.Single(i => i.Kind == "star").Source is not null &&
+                unpaired.Items.All(i => i.Kind != "target" && i.Destination is null) && unpaired.Edges.Count == 0,
+                "a disabled or unproved target leaves independent local star evidence intact");
         const string insert = "CREATE TEMP TABLE temp_rows(a INT64, b STRING); INSERT temp_rows VALUES (1,'foo'),(2,'bar')";
         var write = Bind(insert, ["insertTarget"]);
         check(write.Items.Where(i => i.Kind == "target").ToArray() is [{ Name.Value: "a", Implicit: true },

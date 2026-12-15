@@ -68,6 +68,37 @@ internal static partial class TsqlQueryHintChecks
             [{ Implicit: true, Name: { Value: "first", Evidence: "index" } }, { Implicit: true, Name.Value: "second" }] &&
             implicitWrite.Edges is [{ To: 1, Evidence: "index" }, { To: 2 }, { To: 1 }, { To: 2 }],
             "verified ordered SQL table columns bind every VALUES row independent of index traversal order");
+        const string projected = "INSERT app.Plain SELECT o.* FROM app.Orders AS o";
+        var mapped = await Run(projected, "insertTarget", "starPreview", "argument");
+        check(mapped.Items.Where(i => i.Kind == "target").ToArray() is
+                [{ Implicit: true, Name: { Value: "first", Evidence: "index" } }, { Implicit: true, Name.Value: "second" }] &&
+            mapped.Items.Any(i => i is { Parent: 0, WildcardMatch: "position" }) &&
+            mapped.Items.Single(i => i.Kind == "star").Source is { } src &&
+            mapped.Items[src].Path is ["Keys", "app", "Orders"] &&
+            mapped.Projections is [{ Columns: ["CustomerId", "Tenant"] }] && mapped.Edges.Count == 0,
+            "implicit INSERT keeps an ordered hot projection and waits for the entire wildcard before assigning");
+        foreach (var unpaired in new[] { await Run(projected, "starCount"),
+            await Run(projected.Replace("app.Plain", "app.IdentityTable"), "insertTarget", "starCount") })
+            check(unpaired.Projections is [{ Columns: ["CustomerId", "Tenant"] }] &&
+                unpaired.Items.All(i => i.Kind != "target" && i.Destination is null && i.ReturnsRows is null) &&
+                unpaired.Edges.Count == 0, "a disabled or unproved target leaves independent star evidence intact");
+
+        var reviewed = await Run(join.Replace("c.Id", "o.*, SUBSTRING('abc', 1, 2)") + predicate,
+            "relationship", "partialKey", "argument", "starCount");
+        check(reviewed.Items.Count(i => i.Argument is not null) == 3 && reviewed.Items.Single(i => i.Key is not null).Key?.Unique is true &&
+            reviewed.Items.Single(i => i.Kind == "star").Source is { } reviewedSource &&
+            reviewed.Items[reviewedSource].Path is ["Keys", "app", "Orders"],
+            "late review sites do not shift a joined wildcard's source identity");
+
+        const string script = "DECLARE @t TABLE (a int, b int); SELECT SUBSTRING('abc', 1, 2); " +
+            "INSERT @t SELECT s.* FROM (SELECT 1 AS x, 2 AS y) AS s";
+        var at = script.IndexOf("INSERT", StringComparison.Ordinal);
+        var focused = await Bind(service, script, families: ["trace", "argument"], focus: new(at, at + 6));
+        check(focused.Items.Count(i => i.Implicit == true && i.Name?.Evidence == "syntax") == 2 &&
+            focused.Items.Any(i => i.Usage == "write") && focused.Items.All(i => i.Argument is null) &&
+            focused.Items.Single(i => i.Kind == "star").Source is { } local && focused.Items[local].Local == true &&
+            focused.Edges.All(e => e.Kind != "assigns"),
+            "focus retains the table variable and wildcard source without a previous statement's argument roles");
         foreach (var name in new[] { "Generated", "IdentityTable", "HiddenTable", "UnknownShape", "ComputedTable", "RowVersionTable" })
             check((await Run("INSERT app." + name + " VALUES (1)", "insertTarget")).Edges.Count == 0,
                 "uncertain write eligibility or generated columns suppress implicit targets");

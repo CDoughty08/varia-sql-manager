@@ -263,6 +263,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     contribute across statement boundaries. Keep source paths segmented until presentation. Publish operand
     links atomically per expression so unknown inputs cannot masquerade as a single base column. Bound
     traversal depth and total work, and follow name-based set edges separately from ordinal matches.
+  - Visible wildcard sites use `resolveHotStars` with exact parser spans and complete local projections. Keep
+    passive analysis off the foreground lookup path. `WildcardHints` drops results on scroll or owner changes.
+    Both action surfaces use the same Expand * resolver, confirmation and single undoable edit. Bind hint
+    commands to single-use object identity and revalidate the editor before and after asynchronous work.
   - `TsqlQueryHints` uses guarded ScriptDom parsing to keep source spans and ordered projection slots. Resolve
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index

@@ -31,7 +31,7 @@ Use a single-target SQL Server or GoogleSQL query. A supported literal or cast c
 disconnected. A column needs current, unambiguous metadata. A missing hint means the editor could not prove
 the fact, the site is filtered out or there was no room. **Inspect Query Hints** in the Command Palette
 lists eligible labels with their source, including labels that would wrap or overlap SQL. Choose an entry
-to move to the expression.
+to move to the expression, or select an action to invoke it.
 
 | Inline hint | What to look for |
 | --- | --- |
@@ -56,10 +56,29 @@ GoogleSQL **Name-based mapping** shows the matching name and position in the fir
 `BY NAME` or `CORRESPONDING` operation. A name match can change position. Disable **Positional mapping**
 to concentrate on those sets, or choose **Only mismatches** to focus on reordered columns.
 
+### Inspect a wildcard
+
+For `SELECT *` or `SELECT t.*`, choose **Wildcard column count**, **Wildcard column list** and **Expand wildcard**
+independently. Each has separate switches for qualified and unqualified stars. **Preview columns** opens an ordered
+list you can filter without editing the query. Choose the maximum preview length and whether to show available types
+and warn about repeated names. The total always describes the entire expansion.
+
+Only a complete list from the local editor and available index can produce a hint. A missing hint leaves the
+existing Quick Fix available under its usual conditions. **Expand \*** invokes the same edit with the same
+formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
+
+An INSERT or set mapping can cross a visible wildcard when every branch has a complete, matching shape.
+Start a trace at the destination to follow one particular column through a multi-column star.
+**Column source** prefixes each label with its output name, such as `price ← Orders.price`. Both source labels
+and mappings work with the three wildcard controls off. In GoogleSQL, `USING` can contribute more than
+one source. A `REPLACE` column follows the replacement expression. If any input is unresolved,
+the base source label stays hidden.
+
 ### Control what appears
 
 Right-click in the editor and open **Query Hints**. **Show Hints Now** temporarily reveals eligible hints
 for that editor. Press Escape, edit, leave the editor or use the command again to hide the temporary labels.
+Escape dismisses an active editor widget, Peek or a selection first.
 Use **Set Visibility for This Tab** for one kind, **Restore Inherited Visibility** to clear those choices,
 or **Toggle Hints for This Tab** to mute all kinds. Closing the tab or changing dialect clears the temporary
 choices. You can assign shortcuts in Keyboard Shortcuts.
@@ -71,7 +90,8 @@ follows the caret. Always includes every eligible site within the configured lim
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
 Preview a preset before applying it. Include existing customizations only when you want to change them.
-Undo a preset in the draft, or cancel to discard pending changes. **Appearance** controls alignment,
+Undo a preset in the draft, or cancel to discard pending changes. If another option hides an edited field,
+**Modified** still lists its pending value and lets you revert it. **Appearance** controls alignment,
 spacing, font size, opacity and label limits. See [the settings reference](settings.md) for individual controls.
 The existing **Expand `*`** Quick Fix remains available independently.
 

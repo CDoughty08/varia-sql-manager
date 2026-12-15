@@ -1,0 +1,184 @@
+import { hintLabelSchema, queryHintLimits, type QueryHintEdge, type QueryHintItem } from '../../../shared/query-hints/facts'
+import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
+import type { QueryHintStar } from './query-hint-stars'
+
+type Item<K extends QueryHintItem['kind']> = Extract<QueryHintItem, { kind: K }>
+type Output = Item<'output'>
+type Origin = Pick<Output, 'origin' | 'qualifier' | 'relation'>
+// A USING key can have several nearest relations, including two aliases of the same definition.
+const expandedNodes = new WeakMap<Output, { width: number, sources: Origin[] }>()
+export const wildcardDetails = (node: Output) => expandedNodes.get(node)
+type Source = Item<'source'>
+const sourceKey = (s: Source, span = s.span) => [s.scope, span.start, span.end].join('/')
+const value = (s: Item<'expression' | 'output' | 'source'>) => s.name && 'value' in s.name ? s.name.value : undefined
+const append = <T>(map: Map<number, T[]>, key: number, item: T) => {
+  let list = map.get(key)
+  if (!list) map.set(key, list = [])
+  list.push(item)
+}
+const nameKey = (node: Output) => {
+  const name = value(node)
+  return name && /^[\x20-\x7e]+$/.test(name) ? name.toLowerCase() : undefined
+}
+
+/** A render-only view. The validated broker graph remains the owner and the only source of permissions.
+ * Never infer widths from a prefix, a replacement string, a source's spelling or a parser recovery. */
+export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly QueryHintStar[], limit: number): QueryHintsResult {
+  if (!sites.length || facts.items.length > limit) return facts
+  const nodes = new Map(facts.items.map(node => [node.id, node]))
+  const projections = new Map<number, Item<'output' | 'star'>[]>()
+  const targets = new Map<number, Item<'target'>[]>()
+  const groups = new Map<number, Item<'scope'>[]>()
+  const locals = new Map<string, Source | undefined>()
+  const resolved = new Map(sites.map(site => [site.star.id, site]))
+  let next = 0
+  for (const item of facts.items) {
+    next = Math.max(next, item.id + 1)
+    if (item.kind === 'scope' && item.parent !== undefined && item.wildcardMatch) append(groups, item.parent, item)
+    if (item.kind === 'target') append(targets, item.scope, item)
+    if (item.kind === 'output' || item.kind === 'star') append(projections, item.scope, item)
+    if (item.kind === 'source' && item.definitionId !== undefined && item.usage !== 'write') {
+      // ScriptDom's read spans only a derived alias, but Expand * spans the whole derived table.
+      const definition = nodes.get(item.definitionId)
+      const derived = definition?.kind === 'scope' && definition.declarationKind === 'derived' && definition.parent === item.scope
+      const key = sourceKey(item, derived ? definition.span : item.span)
+      locals.set(key, locals.has(key) ? undefined : item)
+    }
+  }
+  const complete = new Map<number, Output[]>()
+  const replacements = new Map<number, Output[]>()
+  const edges = [...facts.edges]
+  let edgeLimit: number = queryHintLimits.edges
+  const origins: { node: Output, star: QueryHintStar['star'], column: QueryHintStar['columns'][number] }[] = []
+  let size = facts.items.length
+  const cap = Math.min(queryHintLimits.items, limit)
+  for (const [scope, slots] of projections) {
+    const row: Output[] = []
+    let knownWidth = true
+    for (const slot of slots) {
+      const ordinal = knownWidth ? row.length + 1 : undefined
+      if (slot.kind === 'output') {
+        const item = slot.ordinal === ordinal ? slot : { ...slot, ordinal }
+        row.push(item)
+        if (item !== slot) replacements.set(item.id, [item])
+        continue
+      }
+      const site = resolved.get(slot.id)
+      // A gap ends positional claims. Later qualified stars can still have independent origins.
+      if (!site || site.star !== slot || !site.columns.length) {
+        // Unexpanded stars retain their symbolic source and replacement links in the render graph.
+        edgeLimit -= (slot.sources?.length ?? (slot.source === undefined ? 0 : 1)) + (slot.replacements?.length ?? 0)
+        knownWidth = false
+        continue
+      }
+      size += site.columns.length - 1
+      if (size > cap) return facts
+      const expanded: Output[] = []
+      for (const column of site.columns) {
+        if (!hintLabelSchema.safeParse(column.name).success) return facts
+        const node: Output = { id: next++, kind: 'output', span: slot.span, scope, ordinal: knownWidth ? row.length + 1 : undefined,
+          name: { value: column.name, evidence: 'syntax' } }
+        expandedNodes.set(node, { width: site.columns.length, sources: [] })
+        row.push(node)
+        expanded.push(node)
+        origins.push({ node, star: slot, column })
+      }
+      replacements.set(slot.id, expanded)
+    }
+    if (row.length && knownWidth) complete.set(scope, row)
+  }
+  if (!origins.length) return facts
+  let work = queryHintLimits.edges * 4
+  const link = (from: number, to: number, kind: QueryHintEdge['kind'] = 'contributes', evidence: QueryHintEdge['evidence'] = 'syntax') => {
+    edges.push({ from, to, kind, evidence })
+  }
+  for (const { node, star, column } of origins) {
+    if (column.replaced) {
+      const span = column.replacementSpan
+      if (!span) continue
+      for (const id of star.replacements ?? []) {
+        if (--work < 0) return facts
+        const expr = nodes.get(id)
+        if (expr?.kind === 'expression' && expr.span.start === span.start && expr.span.end === span.end &&
+          expr.scope === node.scope && value(expr) === column.name) {
+          node.form = 'expression'
+          link(id, node.id)
+          break
+        }
+      }
+      continue
+    }
+    const ids = star.sources ?? [star.source]
+    const inputs = column.inputs ?? []
+    const seen = new Set<number>()
+    const contributors = new Set<number>()
+    const paths: Origin[] = []
+    for (const input of inputs) {
+      if (--work < 0) return facts
+      const id = ids[input.sourceIndex]
+      const source = id === undefined ? undefined : nodes.get(id)
+      if (source?.kind !== 'source' || source.scope !== star.scope || !input.span || seen.has(source.id) ||
+        source.span.start !== input.span.start || source.span.end !== input.span.end) break
+      const local = source.definitionId === undefined ? locals.get(sourceKey(source)) : source
+      const definition = local?.definitionId === undefined ? undefined : nodes.get(local.definitionId)
+      if (definition?.kind === 'scope') {
+        const origin = complete.get(definition.id)?.[input.ordinal - 1]
+        if (!origin || value(origin) !== input.name) break
+        contributors.add(origin.id)
+        if (definition.declarationKind === 'cte') contributors.add(source.id)
+        if (definition.declaration) paths.push({ origin: [definition.declaration, input.name], relation: source.id, qualifier: value(source) })
+      } else {
+        contributors.add(source.id)
+        if (source.path) paths.push({ origin: [...source.path, input.name], relation: source.id, qualifier: value(source) })
+      }
+      seen.add(source.id)
+    }
+    // A USING column can have multiple contributors. Do not imply a unique source when one is missing.
+    if (contributors.size && seen.size === inputs.length) {
+      for (const from of contributors) link(from, node.id)
+      if (paths.length === inputs.length) {
+        node.form = 'column'
+        expandedNodes.get(node)!.sources = paths
+      }
+    }
+    if (edges.length > edgeLimit) return facts
+  }
+  for (const [root, arms] of groups) {
+    const first = complete.get(arms[0].id)
+    const destination = targets.get(root)
+    if (!first || arms[0].setOperator || destination && destination.length !== first.length ||
+      arms.some((arm, i) => arm.wildcardMatch !== arms[0].wildcardMatch || i && !arm.setOperator ||
+        complete.get(arm.id)?.length !== first.length)) continue
+    const named = arms[0].wildcardMatch === 'name'
+    const route: [number, number][] = []
+    const index = new Map<string, number>()
+    let valid = true
+    for (const [i, arm] of arms.entries()) {
+      const row = complete.get(arm.id)!
+      const seen = new Set<string>()
+      for (const [j, slot] of row.entries()) {
+        let to = first[j].id
+        if (named) {
+          const name = nameKey(slot)
+          if (!name || seen.has(name)) { valid = false; break }
+          seen.add(name)
+          if (!i) index.set(name, slot.id)
+          const match = index.get(name)
+          if (match === undefined) { valid = false; break }
+          to = match
+        }
+        if (i) route.push([slot.id, to])
+      }
+      if (!valid) break
+    }
+    if (!valid) continue
+    for (const [from, to] of route) link(from, to, named ? 'branchByName' : 'branch')
+    destination?.forEach((target, i) => {
+      const indexed = target.implicit && target.name && 'value' in target.name && target.name.evidence === 'index'
+      link(first[i].id, target.id, 'assigns', indexed ? 'index' : 'syntax')
+    })
+    if (edges.length > edgeLimit) return facts
+  }
+  if (edges.length > edgeLimit) return facts
+  return { ...facts, items: facts.items.flatMap(item => replacements.get(item.id) ?? [item]), edges }
+}
