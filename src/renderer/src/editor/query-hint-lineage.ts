@@ -50,7 +50,19 @@ export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
       }
       const parents = inputs.get(node.id)
       const expanded = node.kind === 'output' && wildcardDetails(node)
-      if (expanded && expanded.sources.length && (nearest || !parents)) return expanded.sources.every(collect)
+      if (expanded && expanded.sources.length) {
+        // A mixed USING key can have both a physical contributor and a local output.
+        // Walk the exact contributors in input order, even when only one has a parent.
+        if (nearest) return expanded.sources.every(collect)
+        path.add(node.id)
+        const complete = expanded.sources.every(source => {
+          if (source.output === undefined) return collect(source)
+          const parent = nodes.get(source.output)
+          return parent?.kind === 'output' && visit(parent, depth + 1)
+        })
+        path.delete(node.id)
+        return complete
+      }
       if (parents && !(nearest && node.origin)) {
         path.add(node.id)
         const complete = parents.every(input => visit(input, depth + 1))

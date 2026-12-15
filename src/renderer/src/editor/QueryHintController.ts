@@ -566,7 +566,12 @@ export class QueryHintController implements Disposable {
     if (slot.binding !== binding) return false
     if (this.service.get(binding.model)) {
       this.paint(slot)
-      return !!slot.stars?.resolving || slot.trace.visible
+      // A viewport change can defer even a cached command until its stars resolve.
+      if (slot.stars?.resolving) {
+        command.onMissing = onMissing
+        return true
+      }
+      return slot.trace.visible
     }
     // Cached failures are reported by the caller. A pending command owns its deferred feedback.
     command.onMissing = onMissing

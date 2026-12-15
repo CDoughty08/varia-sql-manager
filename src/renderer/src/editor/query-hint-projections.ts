@@ -147,16 +147,23 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     }
     if (item.kind !== 'output') continue
     const span = { start: item.aliasStart ?? item.span.start, end: item.aliasEnd ?? item.span.end }
-    const input = wildcardDetails(item) && item.name && 'value' in item.name ? item.name.value + ' ' : ''
+    // Keep room for the arrow and its destination, even with a long wildcard column name.
+    const limit = compact ? 64 : 384
+    const input = wildcardDetails(item) && item.name && 'value' in item.name ? item.name.value : undefined
+    const prefixed = (label: string) => {
+      if (!input) return short(label, limit)
+      const name = short(input, Math.max(limit / 2, limit - label.length - 1))
+      return short(name + ' ' + label, limit)
+    }
     if (accept('lineage', item, true, span)) {
       const source = lineage(item)
       if (source && accept('lineage', item, source.smart, span)) {
-        add('lineage', span, short(input + source.label, compact ? 64 : 384), short(source.evidence, hintEvidenceLimit), item.scope)
+        add('lineage', span, prefixed(source.label), short(source.evidence, hintEvidenceLimit), item.scope)
       }
     }
     for (const mapping of mappings(item)) {
       if (!mapping || !accept(mapping.id, item, mapping.smart, span)) continue
-      add(mapping.id, span, short(input + mapping.label, compact ? 64 : 384), mapping.evidence, item.scope)
+      add(mapping.id, span, prefixed(mapping.label), mapping.evidence, item.scope)
     }
     const smart = item.form !== 'column' || item.aliasEnd !== undefined || item.aliasStart !== undefined ||
       caret >= span.start && caret <= span.end

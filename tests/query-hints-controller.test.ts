@@ -263,6 +263,38 @@ describe('column trace in Monaco', () => {
     expect(queryHints).toHaveBeenCalledOnce()
   })
 
+  it.each(['editor.traceQueryColumn', 'editor.inspectQueryTrace'])('reports an ambiguous %s after the cached wildcard enters view', async name => {
+    const sql = 'SELECT * FROM (SELECT 1 AS x, 2 AS y) d'
+    const star = sql.indexOf('*')
+    const { slot, editor, controller, documents, queryHints, resolveStars } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'always',
+      'textEditor.queryHints.trace.trigger': 'caret'
+    }, 1, { text: sql, graph: queryHintGraphSchema(sql).parse({
+      provider: 'sqlserver', isIncomplete: true, reasons: ['unknownWidth'], edges: [], items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: sql.length }, returnsRows: true },
+        { kind: 'star', id: 1, scope: 0, span: { start: star, end: star + 1 }, source: 2 },
+        { kind: 'source', id: 2, scope: 0, name: { value: 'd', evidence: 'syntax' }, local: true,
+          span: { start: sql.indexOf('(SELECT'), end: sql.length } }
+      ]
+    }) })
+    const ranges = vi.spyOn(editor, 'getVisibleRanges').mockReturnValue([])
+    editor.setPosition({ lineNumber: 1, column: star + 1 })
+    slot.setVisible(true)
+    await tick()
+    expect(resolveStars).not.toHaveBeenCalled()
+    ranges.mockReturnValue([new monaco.Range(1, 1, 1, sql.length + 1)])
+    const { command, reportWarning } = hintCommands({ controller, documents })
+    const { run } = command(name)
+    run()
+    expect(resolveStars).toHaveBeenCalledOnce()
+    expect(reportWarning).not.toHaveBeenCalled()
+    await tick()
+    expect(reportWarning).toHaveBeenCalledOnce()
+    run()
+    expect(reportWarning).toHaveBeenCalledTimes(2)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
   it.each(['caret', 'focus', 'picker', 'edit'])('withholds a deferred no-links warning after a change to %s', async change => {
     const { slot, controller, editor, focus, quickInput, model } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'always',
