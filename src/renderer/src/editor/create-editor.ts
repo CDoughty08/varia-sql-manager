@@ -5,6 +5,7 @@ import type { MonacoEditorOptions } from '../services/editor-options'
 import { editorFontFamily } from '../fonts'
 import { bindExplorerDrop } from '../explorer/drop'
 import { bindPeekCardKey } from '../languages/EditorPeekService'
+import { isQueryHintHit, queryHintViews } from './query-hint-target'
 
 /** A query editor: an editor group's Monaco instance, with Tools › Options applied and Object Explorer drops bound. */
 export interface QueryEditorInstance extends Disposable { readonly instance: editor.IStandaloneCodeEditor; contains(target: Node | null): boolean; setVisible(visible: boolean): void }
@@ -111,7 +112,10 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   // follow that pane too, since it no longer inherits the editor container's visibility.
   let visible = true
   const inMainDocument = typeof document === 'undefined' || container.ownerDocument === document
-  const syncVisibility = () => { overflow.hidden = !visible || (use.inEditorPane !== false && inMainDocument && !workbench.panes.getSnapshot().editor) }
+  const syncVisibility = () => {
+    overflow.hidden = !visible || (use.inEditorPane !== false && inMainDocument && !workbench.panes.getSnapshot().editor)
+    if (overflow.hidden) queryHintViews.get(instance)?.dispose()
+  }
   const visibility = use.inEditorPane !== false && inMainDocument ? workbench.panes.subscribe(syncVisibility) : undefined
   syncVisibility()
   // Object Explorer rows dropped on the editor insert their names, where it takes text.
@@ -154,6 +158,7 @@ export function bindDefinitionPointer(workbench: Partial<Pick<Workbench, 'gestur
   instance.getContribution<Disposable>(monacoDefinitionLink)?.dispose()
   if (!gestures || !commands || !monaco) return { dispose() {} }
   const up = instance.onMouseUp(event => {
+    if (isQueryHintHit(instance, event.target)) { editorPeek?.cancelHover(); return }
     const pointer = event.event
     if (!pointer.leftButton || pointer.detail !== 1 || event.target.type !== monaco.editor.MouseTargetType.CONTENT_TEXT) return
     if (!gestures.matches('editor.goToDefinition', pointer.browserEvent)) return
@@ -167,7 +172,7 @@ export function bindDefinitionPointer(workbench: Partial<Pick<Workbench, 'gestur
   // Only a still pointer with the modifier held and no button down rests on a name; anything else forgets the hover.
   const move = instance.onMouseMove(event => {
     const model = instance.getModel(), position = event.target.position
-    if (!model || !position || event.target.type !== monaco.editor.MouseTargetType.CONTENT_TEXT || event.event.browserEvent.buttons || !gestures.matches('editor.peekHover', event.event.browserEvent)) {
+    if (!model || !position || event.target.type !== monaco.editor.MouseTargetType.CONTENT_TEXT || isQueryHintHit(instance, event.target) || event.event.browserEvent.buttons || !gestures.matches('editor.peekHover', event.event.browserEvent)) {
       editorPeek.cancelHover()
       return
     }

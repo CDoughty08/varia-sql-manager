@@ -299,6 +299,12 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     the Search Objects index with completion's dialect (`shared/completion/definition.ts`, `language.lookup` only). F12 opens
     only `bigquery.properties`' free definition (`indexDefinitionOpener`, views, materialized views and routines), never
     Script As' billed CREATE; Peek opens on that Definition tab (`peekAt`'s and `PeekTabService.open`'s `tab`).
+  - Query hint labels belong to one editor, model, version and binding. The selective Monaco bundle has no native
+    inlay or CodeLens contribution. `editor/query-hint-renderer.ts` uses an editor-owned decoration collection
+    for injected text and an overlay for end-of-line actions and overflow. Neither changes the SQL or adds a view
+    zone. Limit drawing to visible lines and at most 100 rows. Recheck ownership before navigating from the keyboard
+    inspector. Retire on edit, rebind, composition or disposal, including any open picker. Tagged hits bypass
+    definition gestures. The unpackaged smoke hook supplies positions and labels without a language request.
 - **Query languages.** A query document's `provider` (absent for SQL Server) picks its Monaco language (`queryLanguages`:
   Monaco's `sql`, or Varia's `googlesql` from `languages/googlesql.ts`); the document kind stays `sql`, so
   `isQueryDocument` is unchanged. `DocumentService` sets it from the connection a query opens on or moves to, switches
