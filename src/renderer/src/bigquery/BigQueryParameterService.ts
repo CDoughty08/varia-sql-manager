@@ -7,6 +7,7 @@ import {
 import { extractGoogleSqlParameters, type ExtractedGoogleSqlParameters } from '../../../shared/googlesql/parameters'
 import { languageLimits } from '../../../shared/language-service'
 import type { LineMapSegment } from '../../../shared/statement-scope'
+import type { EventBus } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { documentProvider, isQueryDocument } from '../documents'
@@ -116,13 +117,13 @@ function shapeSignature(ext: ExtractedGoogleSqlParameters): string {
   return `${ext.mode}|${names}|${ext.positional.length}`
 }
 
-function extractLive(model: TabModel): ExtractedGoogleSqlParameters {
+function extractLive(model: TabModel): ExtractedGoogleSqlParameters | undefined {
   if (typeof model.getValueLength === 'function' && model.getValueLength() > languageLimits.documentCharacters) {
-    return EMPTY_EXTRACTED
+    return undefined
   }
   const sql = model.getValue()
   if (sql.length > languageLimits.documentCharacters) {
-    return EMPTY_EXTRACTED
+    return undefined
   }
   return extractGoogleSqlParameters(sql)
 }
@@ -368,6 +369,12 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
   private runExtraction(entry: TabEntry): void {
     if (this.disposed || this.entries.get(entry.id) !== entry || !entry.model || entry.model.isDisposed()) return
     const nextExtracted = extractLive(entry.model)
+    if (nextExtracted === undefined) {
+      // Live background extraction pauses above 250K chars: keep the previous extracted rows/shape marked stale
+      // instead of clearing the chip/popover; requestOpen and buildForSql extract on demand.
+      entry.dirty = true
+      return
+    }
     const nextSig = shapeSignature(nextExtracted)
     entry.extracted = nextExtracted
     entry.dirty = false
@@ -425,12 +432,13 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
       const nextTargetKey = this.targetKeyFor(doc.connectionId, doc.targetId)
       let entry = this.entries.get(doc.id)
       if (!entry) {
-        const extracted = extractLive(model)
+        const live = extractLive(model)
+        const extracted = live ?? EMPTY_EXTRACTED
         entry = {
           id: doc.id,
           connectionId: doc.connectionId,
           targetKey: nextTargetKey,
-          dirty: false,
+          dirty: live === undefined,
           bindings: new Map(),
           extracted,
           shapeSig: shapeSignature(extracted),
@@ -468,10 +476,11 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
           if (!cur || cur.model !== model || model.isDisposed()) return
           this.scheduleExtraction(cur)
         })
-        const extracted = extractLive(model)
+        const live = extractLive(model)
+        const extracted = live ?? EMPTY_EXTRACTED
         entry.extracted = extracted
         entry.shapeSig = shapeSignature(extracted)
-        entry.dirty = false
+        entry.dirty = live === undefined
         changed = true
       }
     }
@@ -518,9 +527,14 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     const entry = this.entries.get(tabId)
     if (!entry) return
     const prev = entry.bindings.get(key) ?? DEFAULT_BINDING
-    // Only an explicit scalar value edit or explicit `set` flag changes scalar `set`.
+    // Only a non-empty scalar value edit or an explicit `set` flag marks a scalar bound.
+    // Clearing a scalar input back to '' returns the row to unset unless the explicit '' button passes `set: true`.
     // Ticking NULL or ARRAY never mutates scalar `set`, so unchecking restores the prior scalar state.
-    const nextSet = patch.set !== undefined ? patch.set : (patch.value !== undefined ? true : prev.set)
+    const nextSet = patch.set !== undefined
+      ? patch.set
+      : patch.value !== undefined
+        ? patch.value.length > 0
+        : prev.set
     let next: BigQueryParameterBinding = {
       ...prev,
       ...patch,
@@ -675,5 +689,46 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     this.entries.clear()
     this.changeListeners.clear()
     this.clearListeners()
+  }
+}
+
+export const BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY = 'bigquery.parameters.invalid'
+
+/**
+ * Wires Execute's blocked-parameter callback to open the parameter popover (falling back to a keyed error toast
+ * only when the popover cannot open) and dismisses any stale toast once bindings validate or execution proceeds.
+ */
+export function wireBigQueryParameterBlockHandler(deps: {
+  readonly queries: { onBigQueryParametersBlocked?: (tabId: string, error: string) => void }
+  readonly parameters: Pick<BigQueryParameterService, 'requestOpen' | 'onDidChangeParameters' | 'stateFor'>
+  readonly notifications: {
+    notify(input: { readonly severity: 'error'; readonly key: string; readonly message: string }): unknown
+    dismissByKey(key: string, options?: { readonly silent?: boolean }): void
+  }
+  readonly events?: Pick<EventBus, 'subscribe'>
+}): Disposable {
+  deps.queries.onBigQueryParametersBlocked = (tabId, error) => {
+    if (deps.parameters.requestOpen(tabId)) {
+      deps.notifications.dismissByKey(BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY, { silent: true })
+    } else {
+      deps.notifications.notify({ severity: 'error', key: BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY, message: error })
+    }
+  }
+  const stopParam = deps.parameters.onDidChangeParameters(tabId => {
+    const state = deps.parameters.stateFor(tabId)
+    if (!state || !state.hasErrors) {
+      deps.notifications.dismissByKey(BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY, { silent: true })
+    }
+  })
+  const stopEvents = deps.events?.subscribe(event => {
+    if (event.type === 'query.started' || event.type === 'documents.closed') {
+      deps.notifications.dismissByKey(BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY, { silent: true })
+    }
+  })
+  return {
+    dispose: () => {
+      stopParam.dispose()
+      stopEvents?.dispose()
+    }
   }
 }

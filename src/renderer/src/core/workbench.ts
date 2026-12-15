@@ -178,7 +178,7 @@ import { ProxyDocumentService } from '../agent/ProxyDocumentService'
 import { CredentialDocumentService } from '../agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../contributions/bigquery-jobs'
 import { JobHistoryService } from '../bigquery/JobHistoryService'
-import { BigQueryParameterService } from '../bigquery/BigQueryParameterService'
+import { BigQueryParameterService, wireBigQueryParameterBlockHandler } from '../bigquery/BigQueryParameterService'
 import { BigQueryCostHygieneService } from '../bigquery/BigQueryCostHygieneService'
 import { BigQuerySpendService } from '../bigquery/BigQuerySpendService'
 import type { JobsWithoutTabReview } from '../../../shared/bigquery/jobs'
@@ -674,10 +674,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   costChoiceChanged = () => bigQueryCost.optOutChanged()
   queries.estimateOf = (id, sql, slice, prebuiltParams) => bigQueryCost.estimateFor(id, sql, slice, prebuiltParams)
   queries.bigQueryParametersForSql = (tabId, sql, slice) => bigQueryParameters.buildForSql(tabId, sql, slice)
-  queries.onBigQueryParametersBlocked = (tabId, error) => {
-    bigQueryParameters.requestOpen(tabId)
-    notifications.notify({ severity: 'error', key: 'bigquery.parameters.invalid', message: error })
-  }
+  const bigQueryParamBlockSub = wireBigQueryParameterBlockHandler({ queries, parameters: bigQueryParameters, notifications, events })
   queries.setCostGate((tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams))
   const safetyPrompts = new SafetyPromptService()
   const safetyGuard = new SafetyGuardService({ api, monaco, documents, connections, queries, settings, safetyPrompts, events })
@@ -1539,6 +1536,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       restore.dispose()
       sqlDiagnostics.dispose()
       bigQueryCost.dispose()
+      bigQueryParamBlockSub.dispose()
       bigQueryParameters.dispose()
       bigQueryCostHygiene.dispose()
       bigQuerySpend.dispose()

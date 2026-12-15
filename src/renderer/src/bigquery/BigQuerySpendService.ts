@@ -83,7 +83,7 @@ export function formatTodaySpendLabel(totalBytesBilled: number, prices: boolean)
 /**
  * Tracks local-day completed BigQuery spend across this workbench session.
  * Invariants:
- * 1. Accumulates ONLY terminal top-level jobs started by Varia in this session where `parentJobId == null` (never double-counting multi-statement `SCRIPT` children, ignoring non-terminal `detached`/`superseded` stubs, and skipping Job History Open Results, Job History Re-attach, and Hot Exit restore attaches).
+ * 1. Accumulates ONLY terminal top-level jobs started by Varia in this session where `parentJobId == null` (never double-counting multi-statement `SCRIPT` children, ignoring non-terminal `detached`/`superseded` stubs, and skipping Job History Open Results, Job History Re-attach, and Hot Exit restore attaches while still counting in-session recoveries with `origin: 'recover'`).
  * 2. Deduplicates strictly by BigQuery job identity (`${project.toLowerCase()}:${jobId}`) with bounded memory (`MAX_SEEN_KEYS`), so reconnects, location omissions, or multiple connection handles never double-count the same job.
  * 3. Uses billed bytes strictly (`cacheHit ? 0 : bytesBilled ?? 0`), never inflating spend from `bytesProcessed`.
  * 4. Counts single-tab executions, multi-target BigQuery executions, remote view/sort/filter/distinct/sample/rerun jobs, and settled cancelled/timed-out/detached jobs once DONE.
@@ -121,7 +121,8 @@ export class BigQuerySpendService extends SnapshotStore<BigQuerySpendSnapshot> i
       this.stopEvents = deps.events.subscribe(event => {
         if (event.type !== 'query.finished') return
         // Skip non-adopting attaches (Job History > Open Results), Job History Re-attaches (may be Console/bq jobs),
-        // and Hot Exit restores (jobs from before startup/reload) so Today's Spend counts only jobs started by Varia in this session.
+        // and Hot Exit restores (jobs from before startup/reload) so Today's Spend counts only jobs started by Varia in this session
+        // (in-session recoveries after BACKEND_LOST / CONNECTION_LOST carry `origin: 'recover'` and ARE counted once).
         if (event.attach && (!event.attach.adopt || event.attach.origin === 'jobHistory' || event.attach.origin === 'restore')) return
         const connectionId = deps.connectionForTab?.(event.tabId)
         if (event.summary) {

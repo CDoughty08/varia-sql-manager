@@ -396,7 +396,7 @@ const EMPTY_PARAM_STORE = {
 
 const EMPTY_HYGIENE_STORE = {
   subscribe: () => () => {},
-  getSnapshot: () => new Map<string, readonly unknown[]>()
+  getSnapshot: () => new Map<string, { readonly hints: readonly unknown[] }>()
 }
 
 /**
@@ -412,7 +412,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
   const queryKey = tab?.id ?? ''
   const bqParamCount = useServiceSelector(bigQueryParameters ?? EMPTY_PARAM_STORE, snapshot => snapshot.get(queryKey)?.count ?? 0)
   const bqHygieneEnabled = useServiceSelector(settings, snapshot => snapshot.values['textEditor.googleSql.costHygieneHints'] !== false)
-  const bqHygieneCount = useServiceSelector(bigQueryCostHygiene ?? EMPTY_HYGIENE_STORE, snapshot => (bqHygieneEnabled ? (snapshot.get(queryKey)?.length ?? 0) : 0))
+  const bqHygieneCount = useServiceSelector(bigQueryCostHygiene ?? EMPTY_HYGIENE_STORE, snapshot => (bqHygieneEnabled ? (snapshot.get(queryKey)?.hints.length ?? 0) : 0))
   const tranState = useServiceSelector(queries, snapshot => snapshot[queryKey]?.transaction?.tranState)
   const tranCount = useServiceSelector(queries, snapshot => snapshot[queryKey]?.transaction?.tranCount)
   const readOnlyBlocked = useServiceSelector(queries, snapshot => (tabId ?? tab?.id) ? snapshot[(tabId ?? tab?.id)!]?.readOnlyBlocked : undefined)

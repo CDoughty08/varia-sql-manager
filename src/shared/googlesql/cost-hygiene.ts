@@ -13,6 +13,11 @@ export const COST_HYGIENE_WIDE_TABLE_MIN_COLUMNS = 15
 export const COST_HYGIENE_WIDE_TABLE_MIN_BYTES = 50 * 1024 * 1024
 /** Maximum distinct table lookups per query analysis pass. */
 export const COST_HYGIENE_MAX_TABLES = 32
+/** Maximum cost-hygiene hints emitted per query analysis pass (with exact total kept for truncation UI). */
+export const COST_HYGIENE_MAX_HINTS = 200
+/** Maximum query blocks analyzed per pass to bound work on adversarial scripts. */
+export const COST_HYGIENE_MAX_BLOCKS = 8_192
+const COST_HYGIENE_MAX_OUTER_PREDS_PER_NODE = 64
 
 export type CostHygieneHintCode = 'unfiltered-partition' | 'select-star-wide' | 'clustering-prefix'
 
@@ -26,6 +31,12 @@ export interface CostHygieneHint {
   readonly column?: string
   readonly leadingColumn?: string
   readonly starLabel?: string
+}
+
+export interface CostHygieneAnalysisResult {
+  readonly hints: readonly CostHygieneHint[]
+  readonly totalHints: number
+  readonly truncated: boolean
 }
 
 interface Tok extends GoogleSqlToken {
@@ -52,6 +63,51 @@ interface QueryBlockInfo {
   readonly outerPredicateRefs: PredicateRef[]
   /** True when this block sits inside a CTE or derived subquery whose outer query has a WHERE/ON predicate. */
   hasOuterWhere: boolean
+}
+
+interface CteEntry {
+  node?: BlockNode
+  readonly order: number
+}
+
+/** O(1) parent-pointer lexical CTE scope avoiding quadratic Set/Map copying across large WITH chains. */
+interface CteScope {
+  readonly parent?: CteScope
+  readonly entries?: ReadonlyMap<string, CteEntry>
+  readonly visibleUpTo: number
+}
+
+const EMPTY_CTE_SCOPE: CteScope = { visibleUpTo: -1 }
+
+function lookupCte(scope: CteScope | undefined, nameLower: string): { readonly found: boolean; readonly node?: BlockNode } {
+  let cur = scope
+  while (cur) {
+    const hit = cur.entries?.get(nameLower)
+    if (hit && hit.order <= cur.visibleUpTo) return { found: true, node: hit.node }
+    cur = cur.parent
+  }
+  return { found: false }
+}
+
+interface NestedBlockEdge {
+  readonly target: BlockNode
+  readonly aliasLower?: string
+  readonly cteNameLower?: string
+  readonly predicates: readonly PredicateRef[]
+}
+
+/** Lazy DAG node for one analyzed query range so transitive CTE/subquery predicate pushdown runs once in linear time. */
+interface BlockNode {
+  readonly ownBlocks: QueryBlockInfo[]
+  readonly edges: NestedBlockEdge[]
+  hasOuterWhere: boolean
+  outerPredicates?: PredicateRef[]
+  outerPredCols?: Set<string>
+}
+
+interface AnalysisContext {
+  readonly blocks: QueryBlockInfo[]
+  readonly nodes: BlockNode[]
 }
 
 const RESERVED: ReadonlySet<string> = new Set(googleSqlReservedKeywords)
@@ -222,9 +278,8 @@ function collectPredicateRefs(
   from: number,
   end: number,
   out: PredicateRef[],
-  blocks: QueryBlockInfo[],
-  ctes: ReadonlySet<string>,
-  cteBlockMap: ReadonlyMap<string, readonly QueryBlockInfo[]>
+  ctx: AnalysisContext,
+  ctes: CteScope
 ): void {
   let i = from
   while (i < end) {
@@ -234,9 +289,9 @@ function collectPredicateRefs(
       if (close > i && close < end) {
         const first = toks[i + 1]
         if (isWord(first, 'SELECT', 'WITH')) {
-          analyzeRange(toks, match, i + 1, close, ctes, blocks, cteBlockMap)
+          analyzeRange(toks, match, i + 1, close, ctes, ctx)
         } else {
-          collectPredicateRefs(toks, match, i + 1, close, out, blocks, ctes, cteBlockMap)
+          collectPredicateRefs(toks, match, i + 1, close, out, ctx, ctes)
         }
         i = close + 1
         continue
@@ -291,22 +346,23 @@ function analyzeRange(
   match: Int32Array,
   from: number,
   end: number,
-  outerCtes: ReadonlySet<string>,
-  blocks: QueryBlockInfo[],
-  outerCteBlocks: ReadonlyMap<string, readonly QueryBlockInfo[]> = new Map()
-): readonly QueryBlockInfo[] {
-  if (from >= end) return []
+  outerCtes: CteScope,
+  ctx: AnalysisContext
+): BlockNode | undefined {
+  if (from >= end || ctx.blocks.length >= COST_HYGIENE_MAX_BLOCKS || ctx.nodes.length >= COST_HYGIENE_MAX_BLOCKS * 2) {
+    return undefined
+  }
   let i = from
-  const ctes = new Set(outerCtes)
-  const cteBlockMap = new Map<string, readonly QueryBlockInfo[]>(outerCteBlocks)
-  const rangeStart = blocks.length
-  const nestedFromRange: QueryBlockInfo[] = []
+  let ctes = outerCtes
 
-  // Parse leading WITH [RECURSIVE] cte AS (...), ...
+  // Parse leading WITH [RECURSIVE] cte AS (...), ... using one shared frame map in O(N).
   if (isWord(toks[i], 'WITH')) {
     i++
     if (i < end && isWord(toks[i], 'RECURSIVE')) i++
+    const frameEntries = new Map<string, CteEntry>()
+    let order = 0
     while (i < end && isName(toks[i])) {
+      if (ctx.blocks.length >= COST_HYGIENE_MAX_BLOCKS || ctx.nodes.length >= COST_HYGIENE_MAX_BLOCKS * 2) break
       const cteName = partsOf(toks[i]).at(-1)!.toLowerCase()
       i++
       if (i < end && isPunct(toks[i], '(')) {
@@ -322,15 +378,16 @@ function analyzeRange(
       const bodyOpen = i
       const bodyClose = match[bodyOpen]
       if (bodyClose < 0 || bodyClose >= end) break
-      const bodyCtes = new Set(ctes)
-      bodyCtes.add(cteName)
-      const cteBodyBlocks = analyzeRange(toks, match, bodyOpen + 1, bodyClose, bodyCtes, blocks, cteBlockMap)
-      ctes.add(cteName)
-      cteBlockMap.set(cteName, cteBodyBlocks)
+      const cteOrder = order++
+      const cteEntry: CteEntry = { order: cteOrder }
+      frameEntries.set(cteName, cteEntry)
+      const bodyScope: CteScope = { parent: outerCtes, entries: frameEntries, visibleUpTo: cteOrder }
+      cteEntry.node = analyzeRange(toks, match, bodyOpen + 1, bodyClose, bodyScope, ctx)
       i = bodyClose + 1
       if (i < end && isPunct(toks[i], ',')) { i++; continue }
       break
     }
+    if (order > 0) ctes = { parent: outerCtes, entries: frameEntries, visibleUpTo: order - 1 }
   }
 
   // Split top-level UNION / INTERSECT / EXCEPT segments (ignoring `* EXCEPT (...)`).
@@ -347,16 +404,13 @@ function analyzeRange(
   }
   segments.push([segStart, end])
 
+  const node: BlockNode = { ownBlocks: [], edges: [], hasOuterWhere: false }
   for (const [sFrom, sEnd] of segments) {
-    if (sFrom >= sEnd) continue
-    const transitive = analyzeSingleBlock(toks, match, sFrom, sEnd, ctes, blocks, cteBlockMap)
-    for (const blk of transitive) nestedFromRange.push(blk)
+    if (sFrom >= sEnd || ctx.blocks.length >= COST_HYGIENE_MAX_BLOCKS) continue
+    analyzeSingleBlock(toks, match, sFrom, sEnd, ctes, ctx, node)
   }
-  const ownBlocks = blocks.slice(rangeStart)
-  if (nestedFromRange.length === 0) return ownBlocks
-  const seen = new Set<QueryBlockInfo>(ownBlocks)
-  for (const blk of nestedFromRange) seen.add(blk)
-  return [...seen]
+  ctx.nodes.push(node)
+  return node
 }
 
 function analyzeSingleBlock(
@@ -364,13 +418,13 @@ function analyzeSingleBlock(
   match: Int32Array,
   from: number,
   end: number,
-  ctes: ReadonlySet<string>,
-  blocks: QueryBlockInfo[],
-  cteBlockMap: ReadonlyMap<string, readonly QueryBlockInfo[]>
-): readonly QueryBlockInfo[] {
+  ctes: CteScope,
+  ctx: AnalysisContext,
+  node: BlockNode
+): void {
   const sources: BlockTableSource[] = []
   const predicateRefs: PredicateRef[] = []
-  const referencedNested: { readonly alias?: string; readonly cteName?: string; readonly childBlocks: readonly QueryBlockInfo[] }[] = []
+  const referencedNested: { readonly alias?: string; readonly cteName?: string; readonly target: BlockNode }[] = []
   const lead = toks[from]
 
   const addObjectSource = (read: { parts: string[]; next: number; span: TextSpan }): number => {
@@ -384,11 +438,9 @@ function analyzeSingleBlock(
       next++
     }
     next = skipModifiers(toks, next, end, match)
-    const isCte = read.parts.length === 1 && ctes.has(read.parts[0].toLowerCase())
-    if (isCte) {
-      const cteName = read.parts[0].toLowerCase()
-      const childBlocks = cteBlockMap.get(cteName)
-      if (childBlocks?.length) referencedNested.push({ alias, cteName, childBlocks })
+    const cteHit = read.parts.length === 1 ? lookupCte(ctes, read.parts[0].toLowerCase()) : { found: false }
+    if (cteHit.found) {
+      if (cteHit.node) referencedNested.push({ alias, cteName: read.parts[0].toLowerCase(), target: cteHit.node })
     } else if (!(next < end && isPunct(toks[read.next], '('))) {
       const refName = alias ?? read.parts[read.parts.length - 1]
       sources.push({ parts: read.parts, alias, refName, span: read.span })
@@ -410,7 +462,7 @@ function analyzeSingleBlock(
     if (isPunct(tok, '(')) {
       const close = match[i]
       if (close > i && close < end) {
-        if (isWord(toks[i + 1], 'SELECT', 'WITH')) analyzeRange(toks, match, i + 1, close, ctes, blocks, cteBlockMap)
+        if (isWord(toks[i + 1], 'SELECT', 'WITH')) analyzeRange(toks, match, i + 1, close, ctes, ctx)
         i = close + 1
         continue
       }
@@ -439,7 +491,7 @@ function analyzeSingleBlock(
             if (isPunct(t, ',')) break
             onEnd++
           }
-          collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, blocks, ctes, cteBlockMap)
+          collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, ctes)
           i = onEnd
           continue
         }
@@ -447,7 +499,7 @@ function analyzeSingleBlock(
           const open = i + 1
           const close = match[open]
           if (close > open && close < end) {
-            collectPredicateRefs(toks, match, open + 1, close, predicateRefs, blocks, ctes, cteBlockMap)
+            collectPredicateRefs(toks, match, open + 1, close, predicateRefs, ctx, ctes)
             i = close + 1
             continue
           }
@@ -455,9 +507,9 @@ function analyzeSingleBlock(
         if (isPunct(cur, '(')) {
           const close = match[i]
           if (close > i && close < end) {
-            let derivedBlocks: readonly QueryBlockInfo[] = []
+            let derivedNode: BlockNode | undefined
             if (isWord(toks[i + 1], 'SELECT', 'WITH')) {
-              derivedBlocks = analyzeRange(toks, match, i + 1, close, ctes, blocks, cteBlockMap)
+              derivedNode = analyzeRange(toks, match, i + 1, close, ctes, ctx)
             }
             i = close + 1
             let derivedAlias: string | undefined
@@ -468,8 +520,8 @@ function analyzeSingleBlock(
               derivedAlias = partsOf(toks[i]).at(-1)
               i++
             }
-            if (derivedBlocks.length > 0) {
-              referencedNested.push({ alias: derivedAlias, childBlocks: derivedBlocks })
+            if (derivedNode) {
+              referencedNested.push({ alias: derivedAlias, target: derivedNode })
             }
             if (isMergeUsing) break
             continue
@@ -510,7 +562,7 @@ function analyzeSingleBlock(
         }
         onEnd++
       }
-      collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, blocks, ctes, cteBlockMap)
+      collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, ctes)
       i = onEnd
       continue
     }
@@ -536,7 +588,7 @@ function analyzeSingleBlock(
         at++
       }
       if (andPos >= 0 && thenPos > andPos + 1) {
-        collectPredicateRefs(toks, match, andPos + 1, thenPos, predicateRefs, blocks, ctes, cteBlockMap)
+        collectPredicateRefs(toks, match, andPos + 1, thenPos, predicateRefs, ctx, ctes)
       }
       i = thenPos >= 0 ? thenPos + 1 : at
       continue
@@ -562,7 +614,7 @@ function analyzeSingleBlock(
         }
         clauseEnd++
       }
-      collectPredicateRefs(toks, match, clauseStart, clauseEnd, predicateRefs, blocks, ctes, cteBlockMap)
+      collectPredicateRefs(toks, match, clauseStart, clauseEnd, predicateRefs, ctx, ctes)
       i = clauseEnd
       continue
     }
@@ -570,36 +622,70 @@ function analyzeSingleBlock(
     i++
   }
 
-  // Push down outer WHERE/ON predicates into referenced CTEs and derived subqueries.
-  const transitiveNested: QueryBlockInfo[] = []
-  if (referencedNested.length > 0) {
-    for (const nested of referencedNested) {
-      const aliasLow = nested.alias?.toLowerCase()
-      const cteLow = nested.cteName
-      for (const child of nested.childBlocks) {
-        transitiveNested.push(child)
-        if (predicateRefs.length > 0) {
-          child.hasOuterWhere = true
-          for (const ref of predicateRefs) {
-            const qParts = ref.qualifierParts
-            const matchesNested = !qParts || qParts.length === 0
-              || (qParts.length === 1 && (
-                (aliasLow !== undefined && qParts[0].toLowerCase() === aliasLow)
-                || (aliasLow === undefined && cteLow !== undefined && qParts[0].toLowerCase() === cteLow)
-              ))
-            if (matchesNested) {
-              child.outerPredicateRefs.push({ column: ref.column, span: ref.span })
-            }
-          }
+  for (const nested of referencedNested) {
+    node.edges.push({
+      target: nested.target,
+      aliasLower: nested.alias?.toLowerCase(),
+      cteNameLower: nested.cteName,
+      predicates: predicateRefs
+    })
+  }
+
+  if (sources.length > 0 && ctx.blocks.length < COST_HYGIENE_MAX_BLOCKS) {
+    const blk: QueryBlockInfo = { sources, predicateRefs, outerPredicateRefs: [], hasOuterWhere: false }
+    ctx.blocks.push(blk)
+    node.ownBlocks.push(blk)
+  }
+}
+
+function addOuterPredicate(node: BlockNode, ref: PredicateRef): void {
+  const colLow = ref.column.toLowerCase()
+  if (!node.outerPredCols) {
+    node.outerPredCols = new Set()
+    node.outerPredicates = []
+  }
+  if (node.outerPredCols.size >= COST_HYGIENE_MAX_OUTER_PREDS_PER_NODE || node.outerPredCols.has(colLow)) return
+  node.outerPredCols.add(colLow)
+  node.outerPredicates!.push(ref)
+}
+
+/** Propagates outer WHERE/ON predicates lazily down the CTE/subquery DAG in a single reverse-topological pass. */
+function propagateOuterPredicates(nodes: readonly BlockNode[]): void {
+  for (let idx = nodes.length - 1; idx >= 0; idx--) {
+    const node = nodes[idx]
+    if (node.hasOuterWhere && node.ownBlocks.length > 0) {
+      const preds = node.outerPredicates
+      for (const blk of node.ownBlocks) {
+        blk.hasOuterWhere = true
+        if (preds) {
+          for (const ref of preds) blk.outerPredicateRefs.push(ref)
+        }
+      }
+    }
+    if (node.edges.length === 0) continue
+    const inherited = node.outerPredicates
+    for (const edge of node.edges) {
+      const target = edge.target
+      if (edge.predicates.length > 0) {
+        target.hasOuterWhere = true
+        for (const ref of edge.predicates) {
+          const qParts = ref.qualifierParts
+          const matchesNested = !qParts || qParts.length === 0
+            || (qParts.length === 1 && (
+              (edge.aliasLower !== undefined && qParts[0].toLowerCase() === edge.aliasLower)
+              || (edge.aliasLower === undefined && edge.cteNameLower !== undefined && qParts[0].toLowerCase() === edge.cteNameLower)
+            ))
+          if (matchesNested) addOuterPredicate(target, { column: ref.column, span: ref.span })
+        }
+      }
+      if (node.hasOuterWhere) {
+        target.hasOuterWhere = true
+        if (inherited) {
+          for (const ref of inherited) addOuterPredicate(target, ref)
         }
       }
     }
   }
-
-  if (sources.length > 0) {
-    blocks.push({ sources, predicateRefs, outerPredicateRefs: [], hasOuterWhere: false })
-  }
-  return transitiveNested
 }
 
 function resolveTablePath(parts: readonly string[], defaults: Pick<ExpandStarDefaults, 'project' | 'dataset'>): readonly [string, string, string] | undefined {
@@ -655,18 +741,32 @@ function isStructWildcardStar(star: StarTarget, metaByKey: ReadonlyMap<string, R
   return true
 }
 
+function indexPredicatesByColumn(block: QueryBlockInfo): Map<string, PredicateRef[]> {
+  const byCol = new Map<string, PredicateRef[]>()
+  const add = (ref: PredicateRef) => {
+    const key = ref.column.toLowerCase()
+    let list = byCol.get(key)
+    if (!list) { list = []; byCol.set(key, list) }
+    list.push(ref)
+  }
+  for (const ref of block.predicateRefs) add(ref)
+  for (const ref of block.outerPredicateRefs) add(ref)
+  return byCol
+}
+
 function matchesSourceFilter(
   source: BlockTableSource,
   resolvedPath: readonly [string, string, string],
-  refs: readonly PredicateRef[],
+  predsByCol: ReadonlyMap<string, readonly PredicateRef[]>,
   colLower: string
 ): PredicateRef | undefined {
+  const refs = predsByCol.get(colLower)
+  if (!refs) return undefined
   const aliasLower = source.alias?.toLowerCase()
   const projectLower = resolvedPath[0].toLowerCase()
   const datasetLower = resolvedPath[1].toLowerCase()
   const tableLower = resolvedPath[2].toLowerCase()
   for (const ref of refs) {
-    if (ref.column.toLowerCase() !== colLower) continue
     const qParts = ref.qualifierParts
     if (!qParts || qParts.length === 0) return ref
     if (qParts.length === 1) {
@@ -681,35 +781,42 @@ function matchesSourceFilter(
   return undefined
 }
 
+const EMPTY_RESULT: CostHygieneAnalysisResult = { hints: [], totalHints: 0, truncated: false }
+
 /**
- * Analyzes a GoogleSQL script against Varia's cached `language.lookup` metadata (0 bytes billed) and emits calm
- * cost-hygiene hints for:
+ * Analyzes a GoogleSQL script against Varia's cached `language.lookup` metadata (0 bytes billed) and returns bounded
+ * cost-hygiene hints (capped at `COST_HYGIENE_MAX_HINTS` with exact `totalHints` for explicit truncation UI) for:
  * 1. Unfiltered partitioned tables (`requirePartitionFilter === true`, or partitioned tables `>= 100 MiB`)
  * 2. `SELECT *` on wide tables (`>= 15` top-level columns AND `>= 50 MiB`), reusing `expand-star.ts` and skipping struct wildcards
  * 3. Non-leading clustering column filters (`clusterCols[1..]` filtered while omitting `clusterCols[0]`).
  */
-export async function analyzeBigQueryCostHygiene(
+export async function analyzeBigQueryCostHygieneResult(
   sql: string,
   defaults: Pick<ExpandStarDefaults, 'project' | 'dataset'>,
   lookup: IndexLookup
-): Promise<readonly CostHygieneHint[]> {
-  if (!sql.trim()) return []
+): Promise<CostHygieneAnalysisResult> {
+  if (!sql.trim()) return EMPTY_RESULT
 
   const toks = tokenize(sql)
-  if (toks.length === 0) return []
+  if (toks.length === 0) return EMPTY_RESULT
   const match = buildParenMatch(toks)
 
-  // Split statements by top-level `;` and analyze every query block.
-  const blocks: QueryBlockInfo[] = []
+  // Split statements by top-level `;` and analyze every query block under COST_HYGIENE_MAX_BLOCKS.
+  const ctx: AnalysisContext = { blocks: [], nodes: [] }
   let stmtStart = 0
   for (let i = 0; i < toks.length; i++) {
     if (isPunct(toks[i], '(')) { i = match[i] >= 0 ? match[i] : toks.length; continue }
     if (isPunct(toks[i], ';')) {
-      if (i > stmtStart) analyzeRange(toks, match, stmtStart, i, new Set(), blocks)
+      if (i > stmtStart) analyzeRange(toks, match, stmtStart, i, EMPTY_CTE_SCOPE, ctx)
       stmtStart = i + 1
+      if (ctx.blocks.length >= COST_HYGIENE_MAX_BLOCKS) break
     }
   }
-  if (stmtStart < toks.length) analyzeRange(toks, match, stmtStart, toks.length, new Set(), blocks)
+  if (stmtStart < toks.length && ctx.blocks.length < COST_HYGIENE_MAX_BLOCKS) {
+    analyzeRange(toks, match, stmtStart, toks.length, EMPTY_CTE_SCOPE, ctx)
+  }
+  propagateOuterPredicates(ctx.nodes)
+  const { blocks } = ctx
 
   // Reuse QOL-08's `findStarsInQuery` for accurate `SELECT *` / `alias.*` / `EXCEPT` / `REPLACE` detection.
   const stars = findStarsInQuery(sql, 'bigquery')
@@ -731,7 +838,7 @@ export async function analyzeBigQueryCostHygiene(
       if (source.kind === 'object') addPath(source.parts)
     }
   }
-  if (uniquePaths.size === 0) return []
+  if (uniquePaths.size === 0) return EMPTY_RESULT
 
   // Batch `language.lookup` requests in chunks of `languageLookupLimits.requests` (16).
   const entries = [...uniquePaths.entries()]
@@ -765,19 +872,23 @@ export async function analyzeBigQueryCostHygiene(
     }
   }
 
-  if (metaByKey.size === 0) return []
+  if (metaByKey.size === 0) return EMPTY_RESULT
 
-  const hints: CostHygieneHint[] = []
+  const blockHints: CostHygieneHint[] = []
+  const starHints: CostHygieneHint[] = []
   const seen = new Set<string>()
-  const pushHint = (hint: CostHygieneHint) => {
+  let totalHints = 0
+  const pushHint = (bucket: CostHygieneHint[], hint: CostHygieneHint) => {
     const dedupeKey = `${hint.code}:${hint.span.start}:${hint.span.end}:${hint.tableName}`
     if (seen.has(dedupeKey)) return
-    seen.add(dedupeKey)
-    hints.push(hint)
+    if (seen.size < 20_000) seen.add(dedupeKey)
+    totalHints++
+    if (bucket.length < COST_HYGIENE_MAX_HINTS) bucket.push(hint)
   }
 
   // 1 & 3. Partition filter & clustering prefix checks per query block.
   for (const block of blocks) {
+    let predsByCol: Map<string, PredicateRef[]> | undefined
     for (const source of block.sources) {
       const path = resolveTablePath(source.parts, defaults)
       if (!path) continue
@@ -792,6 +903,7 @@ export async function analyzeBigQueryCostHygiene(
       const needsPartitionHint = obj.requirePartitionFilter === true
         || (partCol !== undefined && bytes >= COST_HYGIENE_PARTITION_MIN_BYTES)
       if (needsPartitionHint) {
+        predsByCol ??= indexPredicatesByColumn(block)
         const acceptedCols = new Set<string>()
         if (partCol) acceptedCols.add(partCol.toLowerCase())
         if (!partCol || partCol.toLowerCase() === '_partitiontime') {
@@ -800,13 +912,9 @@ export async function analyzeBigQueryCostHygiene(
         }
         if (isWildcard) acceptedCols.add('_table_suffix')
 
-        const allPredicates = block.outerPredicateRefs.length > 0
-          ? [...block.predicateRefs, ...block.outerPredicateRefs]
-          : block.predicateRefs
-
         let hasFilter = false
         for (const col of acceptedCols) {
-          if (matchesSourceFilter(source, path, allPredicates, col)) { hasFilter = true; break }
+          if (matchesSourceFilter(source, path, predsByCol, col)) { hasFilter = true; break }
         }
         if (!hasFilter) {
           const targetCol = partCol ?? '_PARTITIONDATE'
@@ -821,7 +929,7 @@ export async function analyzeBigQueryCostHygiene(
               ? `BigQuery requires a WHERE/ON predicate that prunes \`${targetCol}\` on \`${displayName}\`. An outer WHERE predicate exists, which may satisfy this if BigQuery pushes it down.`
               : `BigQuery will reject queries on \`${displayName}\` unless a WHERE/ON predicate filters \`${targetCol}\`.`)
             : `Adding a WHERE/ON filter on \`${targetCol}\` prunes partitions and reduces bytes scanned.`
-          pushHint({
+          pushHint(blockHints, {
             code: 'unfiltered-partition',
             severity: 'info',
             message,
@@ -836,17 +944,15 @@ export async function analyzeBigQueryCostHygiene(
       // Rule 3: Non-leading clustering column filter.
       const clusterCols = parseClusteringColumns(obj.clustering)
       if (clusterCols.length >= 2) {
-        const allPredicates = block.outerPredicateRefs.length > 0
-          ? [...block.predicateRefs, ...block.outerPredicateRefs]
-          : block.predicateRefs
+        predsByCol ??= indexPredicatesByColumn(block)
         const leading = clusterCols[0]
-        const leadFiltered = !!matchesSourceFilter(source, path, allPredicates, leading.toLowerCase())
+        const leadFiltered = !!matchesSourceFilter(source, path, predsByCol, leading.toLowerCase())
         if (!leadFiltered) {
           for (let c = 1; c < clusterCols.length; c++) {
             const nonLeading = clusterCols[c]
-            const ref = matchesSourceFilter(source, path, allPredicates, nonLeading.toLowerCase())
+            const ref = matchesSourceFilter(source, path, predsByCol, nonLeading.toLowerCase())
             if (ref) {
-              pushHint({
+              pushHint(blockHints, {
                 code: 'clustering-prefix',
                 severity: 'hint',
                 message: `Filters clustering column \`${nonLeading}\` without leading column \`${leading}\` on \`${displayName}\`.`,
@@ -879,7 +985,7 @@ export async function analyzeBigQueryCostHygiene(
       const bytes = meta.object.bytes ?? 0
       if (meta.topLevelColumnCount >= COST_HYGIENE_WIDE_TABLE_MIN_COLUMNS && bytes >= COST_HYGIENE_WIDE_TABLE_MIN_BYTES) {
         const starExpr = star.qualifier ? `SELECT ${star.label}` : 'SELECT *'
-        pushHint({
+        pushHint(starHints, {
           code: 'select-star-wide',
           severity: 'hint',
           message: `\`${starExpr}\` on wide table \`${meta.displayName}\` (${meta.topLevelColumnCount} columns, ${formatBytes(bytes)}).`,
@@ -892,6 +998,17 @@ export async function analyzeBigQueryCostHygiene(
     }
   }
 
-  hints.sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end)
-  return hints
+  const merged = starHints.length === 0 ? blockHints : blockHints.length === 0 ? starHints : [...blockHints, ...starHints]
+  merged.sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end)
+  const hints = merged.length > COST_HYGIENE_MAX_HINTS ? merged.slice(0, COST_HYGIENE_MAX_HINTS) : merged
+  return { hints, totalHints, truncated: totalHints > hints.length }
+}
+
+/** Convenience wrapper returning the bounded hint list from `analyzeBigQueryCostHygieneResult`. */
+export async function analyzeBigQueryCostHygiene(
+  sql: string,
+  defaults: Pick<ExpandStarDefaults, 'project' | 'dataset'>,
+  lookup: IndexLookup
+): Promise<readonly CostHygieneHint[]> {
+  return (await analyzeBigQueryCostHygieneResult(sql, defaults, lookup)).hints
 }

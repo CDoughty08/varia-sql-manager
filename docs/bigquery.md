@@ -771,10 +771,12 @@ Messages).
   across single-tab queries, multi-server BigQuery targets, remote grid sorts/filters/value lists/samples/reruns, and
   cancelled, timed-out, or detached jobs once BigQuery reports their final billed bytes—deduplicated by BigQuery job
   identity (`project`, `jobId`) and excluding script child jobs so multi-statement scripts are never double-counted.
-  Background watchers for detached non-session jobs back off up to 30 s per poll, stop immediately on Disconnect, and are
-  capped at 64 concurrent watchers. **Job History › Re-attach**, **Job History › Open Results**, Hot Exit restored jobs,
-  and background metadata or index queries are not counted. The popover notes
-  `"On-demand estimate ($0 on slot reservations)"`.
+  Background watchers for detached non-session jobs back off up to 30 s per poll (up to 60 s after transient errors),
+  stop at the next poll after Disconnect (no request is sent after Disconnect), and are capped at 64 concurrent
+  watchers. **Job History › Re-attach**, **Job History › Open Results**, Hot Exit / AutoRecover restored jobs from prior
+  sessions, a job disconnected during a slow (>30 s) cancel, and background metadata or index queries are not counted
+  (in-session recoveries after backend or connection loss for jobs started in this session are still counted once). The
+  popover notes `"On-demand estimate ($0 on slot reservations)"`.
 
 ## Object Explorer
 
