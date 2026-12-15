@@ -39,7 +39,8 @@ export const hintControls = {
   },
   insertTarget: {
     rows: choice('VALUES rows', { first: 'First row', all: 'All rows' }, 'first'),
-    qualification, skipIdentical: toggle('Hide matching names', false),
+    qualification: choice('Name qualification', { short: 'Column', alias: 'Table and column', full: 'Full target path' }, 'short'),
+    skipIdentical: toggle('Hide matching names', false),
     targetType: toggle('Show target type', false), ordinal: toggle('Show target number', false)
   },
   implicitConversion: {

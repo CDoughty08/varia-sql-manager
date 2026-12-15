@@ -11,7 +11,8 @@ internal sealed record QueryHintType(string Base, QueryHintCapacity? Capacity = 
 internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, int? Parent = null, bool? ReturnsRows = null,
     int? Scope = null, int? Source = null, int? Ordinal = null, QueryHintFacet<string>? Name = null,
     QueryHintFacet<QueryHintType>? Type = null, QueryHintFacet<bool?>? Nullable = null,
-    string? Form = null, int? AliasEnd = null, int? Output = null, string? Clause = null, int? AliasStart = null);
+    string? Form = null, int? AliasEnd = null, int? Output = null, string? Clause = null, int? AliasStart = null,
+    string[]? Destination = null, string? SetOperator = null, int? ValuesRow = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
     bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,
@@ -67,11 +68,17 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 item.Span.Start < parent.Span.Start || item.Span.End > parent.Span.End)) throw Invalid();
         if (item.Kind == "scope")
         {
+            if (item.Destination is { } path && (path.Length is < 1 or > 4 || item.Parent is not null || item.ReturnsRows is true) ||
+                item.SetOperator is not null && (item.SetOperator is not ("union" or "intersect" or "except") ||
+                    item.Parent is null || item.ValuesRow is not null) ||
+                item.ValuesRow is { } row && (row is < 1 or > MaxItems || item.Parent is null ||
+                    items[item.Parent.Value].ReturnsRows is true)) throw Invalid();
             if (item.ReturnsRows is false || item.Parent is not null && item.ReturnsRows is true ||
                 item.Scope is not null || item.Name is not null || item.Type is not null || item.Nullable is not null) throw Invalid();
         }
         else if (item.Kind is not ("output" or "expression" or "target" or "source" or "star" or "ordinal") ||
             item.Parent is not null || item.ReturnsRows is not null || item.Scope is null ||
+            item.SetOperator is not null || item.Destination is not null || item.ValuesRow is not null ||
             item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
             item.Kind is "star" or "ordinal" && item.Name is not null) throw Invalid();
         if (item.Kind != "output" && (item.Form is not null || item.AliasEnd is not null || item.AliasStart is not null) ||
@@ -95,6 +102,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.Kind is not ("output" or "target") && item.Ordinal is not null ||
             item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();
         var bytes = item.Name?.Value is { } name ? LabelBytes(name) : 0;
+        if (item.Destination is not null)
+            foreach (var part in item.Destination) bytes += LabelBytes(part);
         if (item.Type?.Value is { } type)
         {
             if (type.Precision == 0 || type.Scale > type.Precision || type.Capacity is { } capacity &&

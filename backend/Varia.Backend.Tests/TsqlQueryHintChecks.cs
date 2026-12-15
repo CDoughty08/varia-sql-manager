@@ -32,6 +32,7 @@ internal static class TsqlQueryHintChecks
         await Goldens(service, check);
         await Local(service, check);
         await Ordinals(service, check);
+        await Mappings(service, check);
         await Indexed(service, check);
     }
 
@@ -104,9 +105,9 @@ internal static class TsqlQueryHintChecks
         check(Outputs(await Bind(service, "SELECT 7", families: ["nullability"])) is [{ Type: null, Nullable.Value: false }] &&
             Outputs(await Bind(service, "SELECT 7", families: ["outputType"])) is [{ Type.Value.Base: "int", Nullable: null }] &&
             Outputs(await Bind(service, "SELECT 7", families: ["ordinal"])) is [{ Ordinal: 1, Type: null, Nullable: null }] &&
-            await Bind(service, "SELECT 7", families: ["trace"]) is { Reasons: ["unsupported"], Items.Count: 0 },
+            await Bind(service, "SELECT 7", families: ["lineage"]) is { Reasons: ["unsupported"], Items.Count: 0 },
             "select local families independently and avoid unrequested analysis");
-        check(await Bind(service, "SELECT 7", families: ["outputType", "trace"]) is
+        check(await Bind(service, "SELECT 7", families: ["outputType", "lineage"]) is
             { IsIncomplete: true, Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "int", Nullable: null }] },
             "an unsupported family does not erase known output types or claim a complete analysis");
         var unknown = await Bind(service, "SELECT NULL, 2147483648, 'é', CAST(NULL AS varchar(9000)), 1+1, 2 AS [a" + '\u202e' + "b]");
@@ -159,6 +160,110 @@ internal static class TsqlQueryHintChecks
             "ordinal sites count against the same item budget as projections");
     }
 
+    private static async Task Mappings(SqlService service, Action<bool, string> check)
+    {
+        var columns = Enumerable.Range(1, 80).Select(i => "c" + i).ToArray();
+        var swapped = columns.ToArray();
+        (swapped[38], swapped[39]) = (swapped[39], swapped[38]);
+        var text = $"INSERT INTO [sales.db].dbo.[order] ({string.Join(", ", columns)})\r\n" +
+            $"SELECT {string.Join(", ", swapped.Select(name => "s." + name))} FROM stage AS s;";
+        var result = await Bind(service, text, families: ["insertTarget"]);
+        check(!result.IsIncomplete && result.Items[0] is
+            { Destination: ["sales.db", "dbo", "order"], ReturnsRows: null, Parent: null } &&
+            result.Items[81] is { Kind: "scope", Parent: 0, ReturnsRows: null } && result.Edges.Count == 80 &&
+            result.Edges.Select((edge, i) => edge is { Kind: "assigns", Evidence: "syntax" } &&
+                result.Items[edge.From] is { Kind: "output", Scope: 81, Type: null } input && input.Ordinal == i + 1 &&
+                input.Name?.Value == swapped[i] && text[input.Span.Start..input.Span.End] == "s." + swapped[i] &&
+                result.Items[edge.To] is { Kind: "target", Scope: 0 } target && target.Ordinal == i + 1 &&
+                target.Name?.Value == columns[i] && text[target.Span.Start..target.Span.End] == columns[i]).All(ok => ok),
+            "all 80 import positions map to the written list even when two adjacent source names are swapped");
+
+        const string set = "SELECT 1 AS a, 2 AS b UNION ALL SELECT 3 AS b, 4 AS a " +
+            "INTERSECT SELECT 5, 6 EXCEPT SELECT 7 AS x, 8 AS x";
+        var union = await Bind(service, set, families: ["setMapping"]);
+        check(!union.IsIncomplete && union.Items[0] is { Kind: "scope", ReturnsRows: true } &&
+            union.Items[0].Span == new QueryHintSpan(0, set.Length) &&
+            union.Items.Where(i => i.Parent == 0).Select(i => i.SetOperator).ToArray() is [null, "union", "intersect", "except"] &&
+            union.Edges.Count == 6 && union.Edges.All(edge => edge is { Kind: "branch", Evidence: "syntax" } &&
+                union.Items[edge.From].Scope > 1 && union.Items[edge.To].Scope == 1 &&
+                union.Items[edge.From].Ordinal == union.Items[edge.To].Ordinal),
+            "set mapping preserves mixed operator order and pairs by position through repeated and reversed aliases");
+
+        var insertSet = "INSERT dbo.T (a, b) " + set;
+        foreach (var family in new[] { "insertTarget", "trace", "setMapping" })
+        {
+            var mapped = await Bind(service, insertSet, families: [family]);
+            var assignments = mapped.Edges.Where(e => e.Kind == "assigns").ToArray();
+            check(!mapped.IsIncomplete && mapped.Edges.Count(e => e.Kind == "branch") == 6 &&
+                (family == "setMapping" ? assignments.Length == 0 :
+                 assignments is [{ From: 4, To: 1 }, { From: 5, To: 2 }]),
+                family + " works independently and later branches only reach the destination through the first");
+        }
+        var combined = await Bind(service, "SELECT CAST(1 AS tinyint) AS n UNION SELECT 2",
+            families: ["outputType", "nullability", "ordinal", "setMapping"]);
+        check(Outputs(combined) is [{ Type.Value.Base: "tinyint", Nullable.Value: false }, { Type.Value.Base: "int" }] &&
+            combined.Items.Where(i => i.Kind == "output").All(i => i.Scope != 0) && combined.Edges is [{ Kind: "branch" }],
+            "keep local branch facts distinct without inventing a combined output type");
+
+        var ordered = await Bind(service, "SELECT 1 AS first_name UNION SELECT 2 AS last_name ORDER BY 1",
+            families: ["setMapping", "ordinal"]);
+        check(ordered.Items.All(item => item.Kind != "ordinal") && ordered.Edges is [{ Kind: "branch" }],
+            "a set-wide ORDER BY cannot reference the last branch's output");
+
+        const string values = "INSERT dbo.[T]]1] ([a]]b], [value]) VALUES (N'🧭', CAST(NULL AS int)),\r\n('x', 8 + 9)";
+        var rows = await Bind(service, values, families: ["insertTarget", "trace", "outputType", "nullability"]);
+        var scopes = rows.Items.Where(i => i.Parent == 0).ToArray();
+        check(rows.Items[0].Destination is ["dbo", "T]1"] && rows.Items[1].Name?.Value == "a]b" &&
+            scopes is [{ ValuesRow: 1 }, { ValuesRow: 2 }] &&
+            values[scopes[0].Span.Start..scopes[0].Span.End] == "(N'🧭', CAST(NULL AS int))" &&
+            Outputs(rows) is [{ Ordinal: 1, Type.Value.Capacity.Size: 2 }, { Ordinal: 2, Nullable.Value: true },
+                { Ordinal: 1 }, { Ordinal: 2, Type: null }] &&
+            rows.Edges.Where(e => e.Kind == "assigns").Select(e => e.To).ToArray() is [1, 2, 1, 2] &&
+            rows.Items.Where(i => i.Kind == "expression").Select(i => values[i.Span.Start..i.Span.End]).ToArray() is ["NULL", "8", "9"],
+            "VALUES carries one scoped list per row with UTF-16 spans, escaped names and independent operands");
+
+        const string trace = "INSERT dbo.T (total, code) SELECT CAST(s.price * (s.units + 1) AS int) AS cost, s.code FROM dbo.S s";
+        var traced = await Bind(service, trace, families: ["trace"]);
+        var parts = traced.Items.Where(item => item.Kind == "expression").ToArray();
+        var source = traced.Items.Single(i => i.Kind == "source");
+        check(!traced.IsIncomplete && trace[source.Span.Start..source.Span.End] == "dbo.S" &&
+            parts.Select(i => trace[i.Span.Start..i.Span.End]).ToArray() is ["s.price", "s.units", "1"] &&
+            parts.Select(i => i.Name?.Value).ToArray() is ["price", "units", null] &&
+            parts.All(i => traced.Edges.Contains(new QueryHintEdge("contributes", i.Id, 4, "syntax"))) &&
+            traced.Edges.Where(e => e.From == source.Id).Select(e => e.To).ToArray()
+                .SequenceEqual([parts[0].Id, parts[1].Id, 5]) && traced.Edges.Count(e => e.Kind == "assigns") == 2,
+            "trace-only follows direct and nested operand ranges to their output and INSERT target, excluding the type name");
+        var local = await Bind(service, "SELECT old.id, t.code FROM old t ORDER BY 2", families: ["ordinal", "trace"]);
+        check(local.Items.Any(i => i is { Kind: "ordinal", Output: 2 }) &&
+            local.Edges is [{ Kind: "contributes", To: 2 }], "a hidden source name cannot claim an alias's contribution");
+
+        var star = await Bind(service, "INSERT dbo.T (x, y) SELECT 1, 2 UNION ALL SELECT s.*, 3 FROM S s",
+            families: ["insertTarget", "setMapping", "trace", "outputType"]);
+        check(star.Reasons.Contains("unknownWidth") && star.Edges.All(e => e.Kind == "contributes") &&
+            Outputs(star) is [_, _, { Kind: "star", Source: not null }, { Ordinal: null, Type.Value.Base: "int" }],
+            "an unresolved wildcard anywhere blocks the whole route but preserves independent source and type facts");
+
+        foreach (var sql in new[]
+        {
+            "INSERT T (a,b) VALUES (1,2),(3)", "INSERT T (a) SELECT 1, 2",
+            "INSERT T (a,b) SELECT 1,2 UNION SELECT 3,4 UNION SELECT 5",
+            "INSERT T (a,) SELECT 1", "INSERT T (a, A) SELECT 1,2", "INSERT T (a) VALUES (1),",
+            "INSERT T ([bad\u202ename]) VALUES (1)", "INSERT [bad\u202ename] (a) VALUES (1)",
+            "INSERT T VALUES (1)", "INSERT T DEFAULT VALUES", "INSERT T (a) EXEC procname",
+            "INSERT db..T (a) SELECT 1", "INSERT T (a) SELECT 1 FOR JSON AUTO",
+            "INSERT T (a) OUTPUT inserted.a SELECT 1", "SET LANGUAGE British; INSERT T (a) SELECT 1",
+            "INSERT T (a) SELECT t.x FROM X t JOIN Y y ON t.id=y.id", "SELECT 1 UNION SELECT 2, 3"
+        })
+        {
+            var bad = await Bind(service, sql, families: ["trace", "insertTarget", "setMapping"]);
+            check(bad.IsIncomplete && !bad.Edges.Any(e => e.Kind is "assigns" or "branch"),
+                "never publish even a matching prefix for malformed, mismatched or unsupported mappings: " + sql);
+        }
+        var wide = string.Join(',', Enumerable.Repeat("1", 1000));
+        check(await Bind(service, $"SELECT {wide} UNION ALL SELECT {wide}", families: ["setMapping"]) is
+            { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"] }, "graph exhaustion discards every column and edge together");
+    }
+
     private static async Task Indexed(SqlService service, Action<bool, string> check)
     {
         var profile = ServerProfile.Fallback("16.0") with { Contained = false, DefaultSchema = "app" };
@@ -178,6 +283,12 @@ internal static class TsqlQueryHintChecks
             { Type: { Evidence: "index", Value: { Base: "nvarchar", Capacity: { Size: 32, Unit: "utf16" } } },
                 Nullable: { Value: true, Evidence: "index" } }),
             "denied arrays, thousands of tables and repeated requests share one bounded probe without retaining leases");
+        const string focused = "DECLARE @n int; SELECT 8; INSERT dbo.T (a,b) SELECT Code, @n FROM Thing";
+        var at = focused.IndexOf("Code", StringComparison.Ordinal);
+        var mapping = await Bind(service, focused, id, families: ["trace", "outputType"], focus: new(at, at + 1));
+        check(Outputs(mapping) is [{ Type: { Value.Base: "nvarchar", Evidence: "index" } }, { Type.Value.Base: "int" }] &&
+            mapping.Edges.Count(e => e.Kind == "assigns") == 2 && !one.Leased(IndexLedgerTier.Children),
+            "focus requests retain the complete route and declarations with independent hot-index evidence");
         two.Lookup(service.Search.Budget);
         var cross = await Bind(service, "SELECT Id FROM Thing; USE Two;\nGO\nSELECT Id FROM Thing; " +
             "SELECT t.Id FROM app.Thing AS t; SELECT id FROM app.Thing; SELECT Code FROM One.app.Thing;", id);

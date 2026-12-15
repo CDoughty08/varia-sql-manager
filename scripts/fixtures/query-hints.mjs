@@ -1,8 +1,8 @@
 import { expect } from './smoke.mjs'
-import { hintSamples } from '../../tests/fixtures/backend/query-hints.mjs'
+import { hintSamples, importSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
-  clickToClose, dialogClosed, dialogWindow, editorLines, editorSurface, editorTextbox, openMenus,
-  queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
+  clickToClose, dialogClosed, dialogWindow, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
+  queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   quickInput, quickInputActive, quickInputBox, quickInputRows
 } from './ui.mjs'
 
@@ -230,6 +230,46 @@ async function configure(page, application, failures) {
   await editorTextbox(page).focus()
 }
 
+async function checkMappings(page, mod, application) {
+  await settings(page, { defaultMode: 'off', 'insertTarget.mode': 'always' })
+  await pasteScript(page, mod, application, importSample)
+  await page.keyboard.press('Escape')
+  const word = await editorWordPoint(page, 'account')
+  await page.mouse.click(word.x, word.y)
+  const capture = async name => {
+    const box = await editorSurface(page).boundingBox()
+    await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, 670), height: Math.min(box.height, 280) } })
+  }
+  await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ PostalCode]', '[→ CustomerId]', '[→ PostalCode]'])
+  await capture('insert-target')
+  await settings(page, { 'insertTarget.mode': 'off', 'setMapping.mode': 'always' })
+  await expect(labels(page)).toHaveText(['[→ id]', '[→ code]'])
+  await capture('set-mapping')
+  await settings(page, { 'setMapping.mode': null, 'insertTarget.mode': null, 'trace.mode': 'onDemand', 'trace.trigger': 'command' })
+  await expect(labels(page)).toHaveCount(0)
+  await editorTextbox(page).focus()
+  const origin = (await snapshot(page)).selections
+  for (const style of ['background', 'underline', 'outline']) {
+    await settings(page, { 'trace.style': style })
+    await palette(page, 'Trace Query Column')
+    const marks = queryTraceHighlights(page, style)
+    await expect(marks).toHaveCount(3)
+    await capture('trace-' + style)
+    await palette(page, 'Inspect Column Trace…')
+    await expect(option(page, 'Destination 1')).toBeVisible()
+    if (style === 'background') await page.screenshot({ path: imagePath('trace-inspector') })
+    await page.keyboard.press('Escape')
+    await palette(page, 'Next Trace Hop')
+    await expect.poll(async () => (await snapshot(page)).selections).not.toEqual(origin)
+    await palette(page, 'Return to Trace Origin')
+    await expect.poll(async () => (await snapshot(page)).selections).toEqual(origin)
+    await page.keyboard.press('Escape')
+    await expect(marks).toHaveCount(0)
+  }
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(importSample)
+  await settings(page, { enabled: false, 'trace.style': null, 'trace.trigger': null, 'trace.mode': null, defaultMode: 'statement' })
+}
+
 /** Use only Varia's normal commands, settings and model. No proof labels are mounted in the activated checks. */
 export async function checkSqlServerHints(page, mod, application, languageCalls, connectionId, failures) {
   const requests = () => languageCalls('language.queryHints')
@@ -319,7 +359,8 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await expect(labels(page)).toHaveCount(0)
 
   await settings(page, {
-    defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null
+    defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
+    'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null
   })
   const complete = ['[tinyint]', '[varchar(64)]', '[nullable]', '[b]']
   await expect(labels(page)).toHaveText(complete)
@@ -357,9 +398,9 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await expect(labels(page)).toHaveCount(0)
   await palette(page, 'Toggle Query Hints for This Tab')
   await expect(labels(page)).toHaveText(complete)
-  await settings(page, { enabled: false })
-  await expect(labels(page)).toHaveCount(0)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
+  await checkMappings(page, mod, application)
+  await expect(labels(page)).toHaveCount(0)
   expect(await activity(languageCalls)).toEqual(before)
   console.log('Query hints: SQL Server types, keyboard inspection, visibility, presets, conflicts, hold and overflow passed.')
 }
@@ -376,7 +417,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveText(['[INT64]', '[STRING]', '[customer]'])
   await captureEditor(page, 'bigquery')
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
-  expect(calls.at(-1).params).toMatchObject({ families: ['ordinal', 'outputType'], context: { providerId: 'bigquery', connectionId } })
+  expect(calls.at(-1).params).toMatchObject({ families: ['insertTarget', 'ordinal', 'outputType', 'setMapping', 'trace'], context: { providerId: 'bigquery', connectionId } })
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
   await settings(page, { enabled: false })
   await expect(labels(page)).toHaveCount(0)

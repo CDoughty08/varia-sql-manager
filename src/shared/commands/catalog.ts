@@ -1056,6 +1056,36 @@ export const commandCatalog = {
     precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
     menus: [{ menu: 'editor.queryHints', group: '1_inspect', order: 2, title: 'Show Hints Now', mnemonic: 's' }]
   },
+  'editor.traceQueryColumn': {
+    title: 'Trace Query Column', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Select a column in a single-target query and enable tracing in Query Hints.',
+    menus: [{ menu: 'editor.queryHints', group: '1_trace', order: 1, title: 'Trace Query Column', mnemonic: 'a' }]
+  },
+  'editor.inspectQueryTrace': {
+    title: 'Inspect Column Trace…', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Select a column in a single-target query and enable tracing in Query Hints.',
+    menus: [{ menu: 'editor.queryHints', group: '1_trace', order: 2, title: 'Inspect Column Trace…', mnemonic: 'o' }]
+  },
+  'editor.nextQueryTrace': {
+    title: 'Next Trace Hop', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Trace a query column first.',
+    menus: [{ menu: 'editor.queryHints', group: '1_trace', order: 3, title: 'Next Trace Hop', mnemonic: 'n' }]
+  },
+  'editor.previousQueryTrace': {
+    title: 'Previous Trace Hop', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Trace a query column first.',
+    menus: [{ menu: 'editor.queryHints', group: '1_trace', order: 4, title: 'Previous Trace Hop', mnemonic: 'p' }]
+  },
+  'editor.returnQueryTrace': {
+    title: 'Return to Trace Origin', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Trace a query column first.',
+    menus: [{ menu: 'editor.queryHints', group: '1_trace', order: 5, title: 'Return to Trace Origin', mnemonic: 'g' }]
+  },
+  'editor.clearQueryTrace': {
+    title: 'Clear Column Trace', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Trace a query column first.',
+    menus: [{ menu: 'editor.queryHints', group: '1_trace', order: 6, title: 'Clear Column Trace', mnemonic: 'l' }]
+  },
   'editor.toggleQueryHints': {
     title: 'Toggle Query Hints for This Tab', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
     precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
