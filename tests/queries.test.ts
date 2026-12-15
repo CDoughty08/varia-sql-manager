@@ -1376,6 +1376,7 @@ describe('BigQuery session state (docs/bigquery.md, Session defaults)', () => {
     })
     const recoverEv = f.events.find(e => e.type === 'query.finished' && e.attach?.origin === 'recover')
     expect(recoverEv).toMatchObject({ type: 'query.finished', attach: { adopt: true, origin: 'recover' } })
+    expect(attachMock).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'job_rec_1', owned: true }))
     expect(spend.getSnapshot().jobCount).toBe(1)
     expect(spend.getSnapshot().totalBytesBilled).toBe(billed)
 

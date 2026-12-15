@@ -495,12 +495,13 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   private attachKey(job: TabJob, connection: QueryConnection): string { return `${jobIdentity(job)}@${connection.id}:${connection.generation}` }
   /** A detached job only holds the session's queue and reads no results. */
   private attachRequest(tabId: string, queryId: string, connectionId: string, jobKey: string, job: TabJob,
-    options: { maxRows: number; maxResultSets: number; residence?: 'automatic' | 'memory' | 'windowed'; windowCacheMiB?: number; prices?: boolean }) {
+    options: { maxRows: number; maxResultSets: number; residence?: 'automatic' | 'memory' | 'windowed'; windowCacheMiB?: number; prices?: boolean }, owned = false) {
     return this.api.attach!({
       connectionId, sessionId: tabId, queryId, jobKey, jobId: job.jobId, project: job.project, ...job.location ? { location: job.location } : {},
       maxRows: options.maxRows, maxResultSets: Math.max(1, options.maxResultSets), adoptSession: job.adopt !== false, transaction: job.transaction,
       ...job.detached ? { detached: true } : {}, ...options.residence ? { residence: options.residence } : {},
-      ...options.windowCacheMiB ? { windowCacheMiB: options.windowCacheMiB } : {}, ...options.prices === false ? { prices: false } : {}
+      ...options.windowCacheMiB ? { windowCacheMiB: options.windowCacheMiB } : {}, ...options.prices === false ? { prices: false } : {},
+      ...owned ? { owned: true } : {}
     })
   }
   /**
@@ -1655,7 +1656,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       // A BigQuery error names a column too, so a selection's first column maps it back to the editor.
       const readOnly = !!this.documents.get(tabId)?.readOnlyLock
       const allowDeclareInReadOnly = readOnly && this.settings()['queryExecution.safety.allowDeclareInReadOnly']
-      const response = attach ? await this.attachRequest(tabId, queryId, connection.id, jobKey!, attach, options)
+      const response = attach ? await this.attachRequest(tabId, queryId, connection.id, jobKey!, attach, options, origin === 'recover')
         : await this.api.execute({ connectionId: connection.id, sessionId: tabId, ...target, sql, startLine, ...bigQuery && startColumn > 1 ? { startColumn } : {}, queryId, ...jobKey ? { jobKey } : {},
         ...options, ...sqlServerOnly.includeActualPlan ? { includeActualPlan: true } : {},
         ...sqlServerOnly.includeClientStatistics ? { includeClientStatistics: true } : {}, ...sqlServerOnly.includeLivePlan ? { includeLivePlan: true } : {}, ...preview ? { preview } : {}, ...fresh ? { noSession: true as const } : {},

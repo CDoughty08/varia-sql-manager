@@ -93,84 +93,88 @@ const ParameterRow = memo(function ParameterRow({
           placeholder="NULL"
           disabled
         />
-      ) : binding.isArray ? (
-        <div className="bigquery-params-array">
-          {binding.arrayValues.length > 0 && (
-            <div className="bigquery-params-array-items">
-              {binding.arrayValues.map((item, idx) => (
-                <div key={`${rowKey}-${idx}`} className="bigquery-params-array-item">
-                  <input
-                    type="text"
-                    className="ui-field bigquery-params-input"
-                    aria-label={`${label} item ${idx + 1}`}
-                    aria-invalid={error ? true : undefined}
-                    aria-describedby={errorId}
-                    value={item}
-                    placeholder={placeholderForParameterType(binding.type)}
-                    onChange={e => {
-                      const next = [...binding.arrayValues]
-                      next[idx] = e.target.value
-                      onUpdate(rowKey, { arrayValues: next })
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="ui-button bigquery-params-array-remove"
-                    aria-label={`Remove ${label} item ${idx + 1}`}
-                    onClick={() => {
-                      const next = binding.arrayValues.filter((_, i) => i !== idx)
-                      onUpdate(rowKey, { arrayValues: next })
-                    }}
-                  >
-                    <Icon name="close" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="bigquery-params-array-add">
-            <input
-              type="text"
-              className="ui-field bigquery-params-input"
-              data-autofocus={isAutoFocusRow ? '' : undefined}
-              aria-label={`Add item to ${label}`}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={errorId}
-              value={draft}
-              placeholder={`Add ${binding.type} item (${placeholderForParameterType(binding.type)})`}
-              onChange={e => onDraftChange(rowKey, e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  onAddArrayItem(rowKey, binding.arrayValues, draft)
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="ui-button"
-              aria-label={`Add to ${label}`}
-              onClick={() => onAddArrayItem(rowKey, binding.arrayValues, draft)}
-            >
-              <Icon name="add" /> Add
-            </button>
-            {binding.arrayValues.length === 0 && !binding.allowEmptyArray && (
+      ) : binding.isArray ? (() => {
+        const firstEmptyIdx = binding.arrayValues.findIndex(item => item.length === 0)
+        return (
+          <div className="bigquery-params-array">
+            {binding.arrayValues.length > 0 && (
+              <div className="bigquery-params-array-items">
+                {binding.arrayValues.map((item, idx) => (
+                  <div key={`${rowKey}-${idx}`} className="bigquery-params-array-item">
+                    <input
+                      type="text"
+                      className="ui-field bigquery-params-input"
+                      data-autofocus={isAutoFocusRow && idx === firstEmptyIdx ? '' : undefined}
+                      aria-label={`${label} item ${idx + 1}`}
+                      aria-invalid={error ? true : undefined}
+                      aria-describedby={errorId}
+                      value={item}
+                      placeholder={placeholderForParameterType(binding.type)}
+                      onChange={e => {
+                        const next = [...binding.arrayValues]
+                        next[idx] = e.target.value
+                        onUpdate(rowKey, { arrayValues: next })
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="ui-button bigquery-params-array-remove"
+                      aria-label={`Remove ${label} item ${idx + 1}`}
+                      onClick={() => {
+                        const next = binding.arrayValues.filter((_, i) => i !== idx)
+                        onUpdate(rowKey, { arrayValues: next })
+                      }}
+                    >
+                      <Icon name="close" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="bigquery-params-array-add">
+              <input
+                type="text"
+                className="ui-field bigquery-params-input"
+                data-autofocus={isAutoFocusRow && firstEmptyIdx < 0 ? '' : undefined}
+                aria-label={`Add item to ${label}`}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={errorId}
+                value={draft}
+                placeholder={`Add ${binding.type} item (${placeholderForParameterType(binding.type)})`}
+                onChange={e => onDraftChange(rowKey, e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    onAddArrayItem(rowKey, binding.arrayValues, draft)
+                  }
+                }}
+              />
               <button
                 type="button"
-                className="ui-button bigquery-params-set-empty"
-                title={`Explicitly bind ${label} to an empty ARRAY<${binding.type}>`}
-                aria-label={`Confirm empty array for ${label}`}
-                onClick={() => onUpdate(rowKey, { allowEmptyArray: true })}
+                className="ui-button"
+                aria-label={`Add to ${label}`}
+                onClick={() => onAddArrayItem(rowKey, binding.arrayValues, draft)}
               >
-                []
+                <Icon name="add" /> Add
               </button>
+              {binding.arrayValues.length === 0 && !binding.allowEmptyArray && (
+                <button
+                  type="button"
+                  className="ui-button bigquery-params-set-empty"
+                  title={`Explicitly bind ${label} to an empty ARRAY<${binding.type}>`}
+                  aria-label={`Confirm empty array for ${label}`}
+                  onClick={() => onUpdate(rowKey, { allowEmptyArray: true })}
+                >
+                  []
+                </button>
+              )}
+            </div>
+            {binding.arrayValues.length === 0 && binding.allowEmptyArray && (
+              <div className="bigquery-params-session-note">Bound as empty array ([])</div>
             )}
           </div>
-          {binding.arrayValues.length === 0 && binding.allowEmptyArray && (
-            <div className="bigquery-params-session-note">Bound as empty array ([])</div>
-          )}
-        </div>
-      ) : binding.type === 'BOOL' ? (() => {
+        )
+      })() : binding.type === 'BOOL' ? (() => {
         const normalizedBool = binding.value.trim().toLowerCase()
         const boolValue = !unset && (normalizedBool === 'true' || normalizedBool === 'false') ? normalizedBool : ''
         return (
@@ -235,8 +239,8 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
   const [open, setOpen] = useState(false)
   const [autoFocusFromRequest, setAutoFocusFromRequest] = useState(false)
   const [draftArrayItem, setDraftArrayItem] = useState<Record<string, string>>({})
-  const lastOpenReq = useRef(state?.openRequestSeq ?? 0)
-  const focusedOpenReq = useRef(state?.openRequestSeq ?? 0)
+  const prevTabIdRef = useRef(tabId)
+  const focusedOpenReq = useRef(state?.consumedOpenSeq ?? 0)
   const listRef = useRef<HTMLDivElement | null>(null)
 
   const focusFirstInput = useCallback((node: HTMLDivElement | null, seq: number) => {
@@ -266,28 +270,28 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
   }, [bigQueryParameters, tabId])
 
   useEffect(() => {
-    setOpen(false)
-    setAutoFocusFromRequest(false)
-    setDraftArrayItem({})
-    const seq = bigQueryParameters?.stateFor(tabId)?.openRequestSeq ?? 0
-    lastOpenReq.current = seq
-    focusedOpenReq.current = seq
+    if (prevTabIdRef.current !== tabId) {
+      prevTabIdRef.current = tabId
+      setOpen(false)
+      setAutoFocusFromRequest(false)
+      setDraftArrayItem({})
+      focusedOpenReq.current = bigQueryParameters?.stateFor(tabId)?.consumedOpenSeq ?? 0
+    }
   }, [tabId, bigQueryParameters])
 
   useEffect(() => {
     if (!state) {
       setOpen(false)
       setAutoFocusFromRequest(false)
-      lastOpenReq.current = 0
       focusedOpenReq.current = 0
       return
     }
-    if (state.openRequestSeq > lastOpenReq.current) {
-      lastOpenReq.current = state.openRequestSeq
+    if (tabId && state.openRequestSeq > state.consumedOpenSeq) {
       setAutoFocusFromRequest(true)
       setOpen(true)
+      bigQueryParameters?.acknowledgeOpenRequest?.(tabId, state.openRequestSeq)
     }
-  }, [state])
+  }, [state, tabId, bigQueryParameters])
 
   useLayoutEffect(() => {
     if (!open || !autoFocusFromRequest || !state) return
@@ -304,7 +308,9 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
   if (!tabId || !state || state.extracted.mode === 'none') return null
 
   const mixed = state.extracted.mode === 'mixed'
-  const tone = mixed || state.hasErrors ? 'error' : 'info'
+  const stale = state.stale === true
+  const showErrorTone = !stale && (mixed || state.hasErrors)
+  const tone = showErrorTone ? 'error' : 'info'
   const modeLabel = mixed
     ? 'Mixed mode (invalid)'
     : state.extracted.mode === 'named'
@@ -313,16 +319,20 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
   const errorRowCount = state.rows.filter(r => r.error).length
   const issueCount = errorRowCount > 0 ? errorRowCount : (state.globalError ? 1 : 0)
   const chipLabel = `Parameters (${state.count})`
-  const triggerAriaLabel = mixed
-    ? `${chipLabel} (mixed mode error)`
-    : state.hasErrors
-      ? `${chipLabel} (${issueCount} ${issueCount === 1 ? 'issue' : 'issues'})`
-      : chipLabel
-  const chipTitle = mixed
-    ? state.extracted.error
-    : state.hasErrors
-      ? `Query parameters need attention (${issueCount}): ${state.error}`
-      : `${state.count} BigQuery query ${state.count === 1 ? 'parameter' : 'parameters'} (${modeLabel}). Session-only in memory.`
+  const triggerAriaLabel = stale
+    ? `${chipLabel} (stale — click to refresh)`
+    : mixed
+      ? `${chipLabel} (mixed mode error)`
+      : state.hasErrors
+        ? `${chipLabel} (${issueCount} ${issueCount === 1 ? 'issue' : 'issues'})`
+        : chipLabel
+  const chipTitle = stale
+    ? 'Live parameter scan paused above 250K characters. Click to refresh parameters.'
+    : mixed
+      ? state.extracted.error
+      : state.hasErrors
+        ? `Query parameters need attention (${issueCount}): ${state.error}`
+        : `${state.count} BigQuery query ${state.count === 1 ? 'parameter' : 'parameters'} (${modeLabel}). Session-only in memory.`
 
   const firstFocusKey = state.rows.find(r => (r.unset || !!r.error) && !r.binding.isNull)?.key
     ?? state.rows.find(r => !r.binding.isNull)?.key
@@ -331,6 +341,14 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
     <StateChipPopover
       open={open}
       onOpenChange={next => {
+        if (next && tabId) {
+          const extracted = bigQueryParameters?.extractOnDemand?.(tabId)
+          if (extracted && extracted.mode === 'none') {
+            setOpen(false)
+            setAutoFocusFromRequest(false)
+            return
+          }
+        }
         setOpen(next)
         if (!next) setAutoFocusFromRequest(false)
       }}
@@ -347,14 +365,15 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
       triggerDataAttributes={{
         'data-tab-id': tabId,
         'data-bq-params-mode': state.extracted.mode,
-        'data-has-errors': state.hasErrors ? '' : undefined
+        'data-has-errors': showErrorTone ? '' : undefined,
+        'data-stale': stale ? '' : undefined
       }}
       triggerOnPointerDown={keepFocus}
       triggerContent={
         <>
           <Icon name="symbol-parameter" />
           <span className="bigquery-params-chip-label">{chipLabel}</span>
-          {(mixed || state.hasErrors) && <Icon name="warning" className="bigquery-params-chip-warn" />}
+          {showErrorTone && <Icon name="warning" className="bigquery-params-chip-warn" />}
         </>
       }
       popoverClassName="bigquery-params-popover"

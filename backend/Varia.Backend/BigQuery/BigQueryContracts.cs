@@ -267,7 +267,7 @@ internal sealed record BigQueryProperties(
 /// </summary>
 internal sealed record BigQueryAttachArgs(string ConnectionId, string SessionId, string QueryId, string JobKey, string JobId, string Project, string? Location = null,
     int MaxRows = 0, int MaxResultSets = 10, bool AdoptSession = false, string? Transaction = null, bool Detached = false, string? Residence = null,
-    int? WindowCacheMiB = null, bool? Prices = null);
+    int? WindowCacheMiB = null, bool? Prices = null, bool Owned = false);
 
 /// <summary>bigquery.endIdleSessions (main only, before every backend stop main makes): KeepJobKeys are the job keys of
 /// tabs kept at quit, whose idle sessions with an open or unknown transaction are left for the next start.</summary>

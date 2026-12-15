@@ -263,8 +263,9 @@ invocation (**Ctrl+.** / **⌘.**) surfaces all applicable actions below.
   later `ON`-joined table exposes a colliding column name); BigQuery `* EXCEPT (...)`
   exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
   nested BigQuery `STRUCT` fields, and pseudo-columns are excluded; sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
-  after `JOIN ... ON` or `CROSS JOIN`), and ambiguous
-  multi-schema 1-part names fail closed with an advisory; identifiers are quoted per dialect (`[col]` on SQL Server,
+  after `JOIN ... ON` or `CROSS JOIN`), ambiguous multi-schema 1-part names, CTE/derived-table nesting deeper than 16
+  levels (a CTE wrapping a derived table counts as two levels), and queries exceeding the 64-path lookup or 4,096-source
+  traversal cap fail closed with a non-refreshable advisory; identifiers are quoted per dialect (`[col]` on SQL Server,
   `` `col` `` on BigQuery when reserved or special). Expansions above the fixed 200-column cap show a warning toast with
   an **Expand all N columns** action (skipping replacements that exceed the safe expansion budget or 250,000-character
   document limit), and disconnected, missing, or unresolvable lookups while index units are stale surface an advisory
@@ -281,8 +282,9 @@ invocation (**Ctrl+.** / **⌘.**) surfaces all applicable actions below.
 - **`Format Statement at Caret` (`refactor.rewrite`, explicit invoke):** Resolves the enclosing top-level statement (or
   enclosing `CREATE`/`ALTER PROCEDURE`, `IF`, or `BEGIN ... END` block/module when the caret sits inside one; blank or
   comment lines between statements report **No statement at the caret.**) via `language.resolveStatement` (`mode: 'format'`)
-  and range-formats it with `language.formatSql` (up to 1,000,000 characters), preserving base indentation outside
-  top-level blocks.
+  and range-formats it with `language.formatSql` (up to 1,000,000 characters; in an oversized GO-less T-SQL batch, a
+  single statement or top-level block longer than 262,144 characters is refused with an advisory to select the statement),
+  preserving base indentation outside top-level blocks.
 
 Every Quick Fix checks read-only state and model version before applying a single undo-stop edit (with surrogate-pair and
 CRLF-safe minimal diffing) so typing while an async request runs never clobbers edits.

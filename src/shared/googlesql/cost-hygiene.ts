@@ -17,7 +17,8 @@ export const COST_HYGIENE_MAX_TABLES = 32
 export const COST_HYGIENE_MAX_HINTS = 200
 /** Maximum query blocks analyzed per pass to bound work on adversarial scripts. */
 export const COST_HYGIENE_MAX_BLOCKS = 8_192
-const COST_HYGIENE_MAX_OUTER_PREDS_PER_NODE = 64
+/** Maximum subquery/CTE/parenthesis recursion depth before deeper ranges are treated as opaque. */
+export const COST_HYGIENE_MAX_DEPTH = 256
 
 export type CostHygieneHintCode = 'unfiltered-partition' | 'select-star-wide' | 'clustering-prefix'
 
@@ -100,9 +101,9 @@ interface NestedBlockEdge {
 interface BlockNode {
   readonly ownBlocks: QueryBlockInfo[]
   readonly edges: NestedBlockEdge[]
+  incomingEdgeCount: number
   hasOuterWhere: boolean
-  outerPredicates?: PredicateRef[]
-  outerPredCols?: Set<string>
+  outerPredMap?: Map<string, PredicateRef>
 }
 
 interface AnalysisContext {
@@ -279,8 +280,10 @@ function collectPredicateRefs(
   end: number,
   out: PredicateRef[],
   ctx: AnalysisContext,
-  ctes: CteScope
+  ctes: CteScope,
+  depth: number
 ): void {
+  if (depth > COST_HYGIENE_MAX_DEPTH) return
   let i = from
   while (i < end) {
     const tok = toks[i]
@@ -289,9 +292,9 @@ function collectPredicateRefs(
       if (close > i && close < end) {
         const first = toks[i + 1]
         if (isWord(first, 'SELECT', 'WITH')) {
-          analyzeRange(toks, match, i + 1, close, ctes, ctx)
+          analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1)
         } else {
-          collectPredicateRefs(toks, match, i + 1, close, out, ctx, ctes)
+          collectPredicateRefs(toks, match, i + 1, close, out, ctx, ctes, depth + 1)
         }
         i = close + 1
         continue
@@ -347,9 +350,10 @@ function analyzeRange(
   from: number,
   end: number,
   outerCtes: CteScope,
-  ctx: AnalysisContext
+  ctx: AnalysisContext,
+  depth = 0
 ): BlockNode | undefined {
-  if (from >= end || ctx.blocks.length >= COST_HYGIENE_MAX_BLOCKS || ctx.nodes.length >= COST_HYGIENE_MAX_BLOCKS * 2) {
+  if (depth > COST_HYGIENE_MAX_DEPTH || from >= end || ctx.blocks.length >= COST_HYGIENE_MAX_BLOCKS || ctx.nodes.length >= COST_HYGIENE_MAX_BLOCKS * 2) {
     return undefined
   }
   let i = from
@@ -382,7 +386,7 @@ function analyzeRange(
       const cteEntry: CteEntry = { order: cteOrder }
       frameEntries.set(cteName, cteEntry)
       const bodyScope: CteScope = { parent: outerCtes, entries: frameEntries, visibleUpTo: cteOrder }
-      cteEntry.node = analyzeRange(toks, match, bodyOpen + 1, bodyClose, bodyScope, ctx)
+      cteEntry.node = analyzeRange(toks, match, bodyOpen + 1, bodyClose, bodyScope, ctx, depth + 1)
       i = bodyClose + 1
       if (i < end && isPunct(toks[i], ',')) { i++; continue }
       break
@@ -404,10 +408,10 @@ function analyzeRange(
   }
   segments.push([segStart, end])
 
-  const node: BlockNode = { ownBlocks: [], edges: [], hasOuterWhere: false }
+  const node: BlockNode = { ownBlocks: [], edges: [], incomingEdgeCount: 0, hasOuterWhere: false }
   for (const [sFrom, sEnd] of segments) {
     if (sFrom >= sEnd || ctx.blocks.length >= COST_HYGIENE_MAX_BLOCKS) continue
-    analyzeSingleBlock(toks, match, sFrom, sEnd, ctes, ctx, node)
+    analyzeSingleBlock(toks, match, sFrom, sEnd, ctes, ctx, node, depth)
   }
   ctx.nodes.push(node)
   return node
@@ -420,7 +424,8 @@ function analyzeSingleBlock(
   end: number,
   ctes: CteScope,
   ctx: AnalysisContext,
-  node: BlockNode
+  node: BlockNode,
+  depth: number
 ): void {
   const sources: BlockTableSource[] = []
   const predicateRefs: PredicateRef[] = []
@@ -462,7 +467,7 @@ function analyzeSingleBlock(
     if (isPunct(tok, '(')) {
       const close = match[i]
       if (close > i && close < end) {
-        if (isWord(toks[i + 1], 'SELECT', 'WITH')) analyzeRange(toks, match, i + 1, close, ctes, ctx)
+        if (isWord(toks[i + 1], 'SELECT', 'WITH')) analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1)
         i = close + 1
         continue
       }
@@ -491,7 +496,7 @@ function analyzeSingleBlock(
             if (isPunct(t, ',')) break
             onEnd++
           }
-          collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, ctes)
+          collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, ctes, depth + 1)
           i = onEnd
           continue
         }
@@ -499,7 +504,7 @@ function analyzeSingleBlock(
           const open = i + 1
           const close = match[open]
           if (close > open && close < end) {
-            collectPredicateRefs(toks, match, open + 1, close, predicateRefs, ctx, ctes)
+            collectPredicateRefs(toks, match, open + 1, close, predicateRefs, ctx, ctes, depth + 1)
             i = close + 1
             continue
           }
@@ -509,7 +514,7 @@ function analyzeSingleBlock(
           if (close > i && close < end) {
             let derivedNode: BlockNode | undefined
             if (isWord(toks[i + 1], 'SELECT', 'WITH')) {
-              derivedNode = analyzeRange(toks, match, i + 1, close, ctes, ctx)
+              derivedNode = analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1)
             }
             i = close + 1
             let derivedAlias: string | undefined
@@ -562,7 +567,7 @@ function analyzeSingleBlock(
         }
         onEnd++
       }
-      collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, ctes)
+      collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, ctes, depth + 1)
       i = onEnd
       continue
     }
@@ -588,7 +593,7 @@ function analyzeSingleBlock(
         at++
       }
       if (andPos >= 0 && thenPos > andPos + 1) {
-        collectPredicateRefs(toks, match, andPos + 1, thenPos, predicateRefs, ctx, ctes)
+        collectPredicateRefs(toks, match, andPos + 1, thenPos, predicateRefs, ctx, ctes, depth + 1)
       }
       i = thenPos >= 0 ? thenPos + 1 : at
       continue
@@ -614,7 +619,7 @@ function analyzeSingleBlock(
         }
         clauseEnd++
       }
-      collectPredicateRefs(toks, match, clauseStart, clauseEnd, predicateRefs, ctx, ctes)
+      collectPredicateRefs(toks, match, clauseStart, clauseEnd, predicateRefs, ctx, ctes, depth + 1)
       i = clauseEnd
       continue
     }
@@ -638,36 +643,33 @@ function analyzeSingleBlock(
   }
 }
 
-function addOuterPredicate(node: BlockNode, ref: PredicateRef): void {
-  const colLow = ref.column.toLowerCase()
-  if (!node.outerPredCols) {
-    node.outerPredCols = new Set()
-    node.outerPredicates = []
-  }
-  if (node.outerPredCols.size >= COST_HYGIENE_MAX_OUTER_PREDS_PER_NODE || node.outerPredCols.has(colLow)) return
-  node.outerPredCols.add(colLow)
-  node.outerPredicates!.push(ref)
-}
-
-/** Propagates outer WHERE/ON predicates lazily down the CTE/subquery DAG in a single reverse-topological pass. */
+/**
+ * Propagates outer WHERE/ON predicates lazily down the CTE/subquery DAG in a single reverse-topological pass.
+ * When a CTE is referenced more than once (e.g. `UNION ALL` or self-join), outer predicates are intersected across all
+ * incoming edges so one filtered reference never hides a second unfiltered scan.
+ */
 function propagateOuterPredicates(nodes: readonly BlockNode[]): void {
   for (let idx = nodes.length - 1; idx >= 0; idx--) {
     const node = nodes[idx]
     if (node.hasOuterWhere && node.ownBlocks.length > 0) {
-      const preds = node.outerPredicates
+      const preds = node.outerPredMap
       for (const blk of node.ownBlocks) {
         blk.hasOuterWhere = true
         if (preds) {
-          for (const ref of preds) blk.outerPredicateRefs.push(ref)
+          for (const ref of preds.values()) blk.outerPredicateRefs.push(ref)
         }
       }
     }
     if (node.edges.length === 0) continue
-    const inherited = node.outerPredicates
+    const inherited = node.outerPredMap
     for (const edge of node.edges) {
       const target = edge.target
-      if (edge.predicates.length > 0) {
-        target.hasOuterWhere = true
+      const edgeHasWhere = edge.predicates.length > 0 || node.hasOuterWhere
+      let edgeMap: Map<string, PredicateRef> | undefined
+      if (edge.predicates.length === 0) {
+        edgeMap = inherited
+      } else {
+        edgeMap = inherited ? new Map(inherited) : new Map()
         for (const ref of edge.predicates) {
           const qParts = ref.qualifierParts
           const matchesNested = !qParts || qParts.length === 0
@@ -675,13 +677,34 @@ function propagateOuterPredicates(nodes: readonly BlockNode[]): void {
               (edge.aliasLower !== undefined && qParts[0].toLowerCase() === edge.aliasLower)
               || (edge.aliasLower === undefined && edge.cteNameLower !== undefined && qParts[0].toLowerCase() === edge.cteNameLower)
             ))
-          if (matchesNested) addOuterPredicate(target, { column: ref.column, span: ref.span })
+          if (matchesNested) {
+            const colLow = ref.column.toLowerCase()
+            if (!edgeMap.has(colLow)) edgeMap.set(colLow, { column: ref.column, span: ref.span })
+          }
         }
+        if (edgeMap.size === 0) edgeMap = undefined
       }
-      if (node.hasOuterWhere) {
-        target.hasOuterWhere = true
-        if (inherited) {
-          for (const ref of inherited) addOuterPredicate(target, ref)
+
+      if (target.incomingEdgeCount === 0) {
+        target.incomingEdgeCount = 1
+        target.hasOuterWhere = edgeHasWhere
+        target.outerPredMap = edgeMap
+      } else {
+        target.incomingEdgeCount++
+        target.hasOuterWhere = target.hasOuterWhere && edgeHasWhere
+        if (target.outerPredMap) {
+          if (!edgeMap || edgeMap.size === 0) {
+            target.outerPredMap = undefined
+          } else if (target.outerPredMap !== edgeMap) {
+            const [smaller, larger] = target.outerPredMap.size <= edgeMap.size
+              ? [target.outerPredMap, edgeMap]
+              : [edgeMap, target.outerPredMap]
+            const inter = new Map<string, PredicateRef>()
+            for (const [k, ref] of smaller) {
+              if (larger.has(k)) inter.set(k, target.outerPredMap.get(k) ?? ref)
+            }
+            target.outerPredMap = inter.size > 0 ? inter : undefined
+          }
         }
       }
     }

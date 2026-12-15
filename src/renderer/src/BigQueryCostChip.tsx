@@ -121,7 +121,7 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
           <span>Free metadata check · 0 B billed</span>
         </div>
         {totalHints > hints.length && (
-          <div className="bigquery-params-session-note">
+          <div className="bigquery-hygiene-truncated-note">
             Showing first {hints.length} of {totalHints} hints.
           </div>
         )}

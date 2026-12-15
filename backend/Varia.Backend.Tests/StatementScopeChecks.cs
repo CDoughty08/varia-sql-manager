@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Varia.Backend.BigQuery;
 using Varia.Backend.Language;
+using Varia.Backend.Language.Formatting;
 
 namespace Varia.Backend.Tests;
 
@@ -1180,6 +1181,138 @@ static class StatementScopeChecks
             new ResolveStatementArgs(inlineBlockComment, Line: 2, Column: 8, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
         check(!inlineNormal.Found && !inlineOversized.Found && !inlineBq.Found,
             $"PR1001 R3 L8: caret inside leading /* comment */ returns Found=false across normal/oversized T-SQL and BigQuery (n={inlineNormal.Found}, o={inlineOversized.Found}, bq={inlineBq.Found})");
+
+        // PR #1001 R4 MF1: oversized GO-less batches (both with `;` filler and without `;` filler) must match under-limit
+        // ranges for UPDATE, multi-line UPDATE, CTE + UPDATE, MERGE (every line), INSERT ... EXEC, ALTER DATABASE ... SET,
+        // and ALTER TABLE ... ALTER COLUMN.
+        var noSemiFiller10k = string.Concat(Enumerable.Repeat("SELECT 1234567890 AS col_value\n", 10_000));
+        var mf1Cases = new (string Label, string Head, (int Line, int Column)[] Carets)[]
+        {
+            ("one-line UPDATE", "UPDATE dbo.T SET a = 1 WHERE b = 2;", [(1, 1), (1, 3), (1, 10)]),
+            ("multi-line UPDATE", "UPDATE dbo.T\nSET a = 1\nWHERE b = 2;", [(1, 3)]),
+            ("UPDATE ... FROM", "UPDATE o\nSET o.a = 1\nFROM dbo.Orders o\nWHERE o.b = 2;", [(1, 3)]),
+            ("CTE + UPDATE", "WITH c AS (SELECT 1 AS a)\nUPDATE c\nSET a = 1;", [(1, 3), (2, 3)]),
+            ("MERGE", "MERGE dbo.Target AS t\nUSING dbo.Source AS s ON t.id = s.id\nWHEN MATCHED THEN UPDATE SET t.a = s.a\nWHEN NOT MATCHED THEN INSERT (id, a) VALUES (s.id, s.a);", [(1, 3), (2, 3), (3, 3), (4, 3)]),
+            ("INSERT ... EXEC", "SELECT 1;\nINSERT INTO dbo.T (a) EXEC dbo.p;", [(2, 2)]),
+            ("ALTER DATABASE ... SET", "ALTER DATABASE CURRENT\nSET RECOVERY SIMPLE;", [(1, 3)]),
+            ("ALTER TABLE ... ALTER COLUMN", "ALTER TABLE dbo.T\nALTER COLUMN a INT NOT NULL;", [(1, 3)]),
+            // Semicolon-less variants exercise starter-cut narrowing + continuation classification directly
+            ("one-line UPDATE (no-semi)", "UPDATE dbo.T SET a = 1 WHERE b = 2", [(1, 1), (1, 10)]),
+            ("multi-line UPDATE (no-semi)", "UPDATE dbo.T\nSET a = 1\nWHERE b = 2", [(1, 3)]),
+            ("CTE + UPDATE (no-semi)", "WITH c AS (SELECT 1 AS a)\nUPDATE c\nSET a = 1", [(1, 3), (2, 3)]),
+            ("INSERT ... EXEC (no-semi)", "SELECT 1\nINSERT INTO dbo.T (a) EXEC dbo.p", [(2, 2)]),
+            ("ALTER DATABASE ... SET (no-semi)", "ALTER DATABASE CURRENT\nSET RECOVERY SIMPLE", [(1, 3)]),
+            ("ALTER TABLE ... ALTER COLUMN (no-semi)", "ALTER TABLE dbo.T\nALTER COLUMN a INT NOT NULL", [(1, 3)])
+        };
+        foreach (var (label, head, carets) in mf1Cases)
+        {
+            var smallWithSemi = head + "\nSELECT 1234567890 AS col_value;\n";
+            var bigWithSemi = head + "\n" + filler10k;
+            var smallNoSemi = head + "\nSELECT 1234567890 AS col_value\n";
+            var bigNoSemi = head + "\n" + noSemiFiller10k;
+
+            foreach (var (line, col) in carets)
+            {
+                var expSemi = await StatementScopeResolver.ResolveAsync(
+                    new ResolveStatementArgs(smallWithSemi, Line: line, Column: col, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+                var gotSemi = await StatementScopeResolver.ResolveAsync(
+                    new ResolveStatementArgs(bigWithSemi, Line: line, Column: col, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+                check(expSemi.Found && gotSemi.Found && expSemi.PrimaryRange == gotSemi.PrimaryRange,
+                    $"PR1001 R4 MF1 ({label}, semi-filler, {line}:{col}): matches under-limit range (exp={expSemi.PrimaryRange}, got={gotSemi.PrimaryRange}, notes={string.Join("; ", gotSemi.Notes)})");
+
+                var expNoSemi = await StatementScopeResolver.ResolveAsync(
+                    new ResolveStatementArgs(smallNoSemi, Line: line, Column: col, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+                var gotNoSemi = await StatementScopeResolver.ResolveAsync(
+                    new ResolveStatementArgs(bigNoSemi, Line: line, Column: col, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+                check(expNoSemi.Found && gotNoSemi.Found && expNoSemi.PrimaryRange == gotNoSemi.PrimaryRange,
+                    $"PR1001 R4 MF1 ({label}, no-semi-filler, {line}:{col}): matches under-limit range (exp={expNoSemi.PrimaryRange}, got={gotNoSemi.PrimaryRange}, notes={string.Join("; ", gotNoSemi.Notes)})");
+            }
+        }
+
+        // PR #1001 R4 MF1 timing: 990K oversized UPDATE and MERGE stay well under 2000 ms
+        var filler30k = string.Concat(Enumerable.Repeat("SELECT 1234567890 AS col_value;\n", 30_900));
+        var big990kUpdate = "UPDATE dbo.T\nSET a = 1\nWHERE b = 2;\n" + filler30k;
+        var big990kMerge = "MERGE dbo.Target AS t\nUSING dbo.Source AS s ON t.id = s.id\nWHEN MATCHED THEN UPDATE SET t.a = s.a\nWHEN NOT MATCHED THEN INSERT (id, a) VALUES (s.id, s.a);\n" + filler30k;
+        check(big990kUpdate.Length > 980_000 && big990kUpdate.Length < 1_000_000,
+            $"PR1001 R4 MF1 timing setup: 990K UPDATE length is {big990kUpdate.Length}");
+
+        var swUpd = Stopwatch.StartNew();
+        var big990kUpdRes = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(big990kUpdate, Line: 1, Column: 3, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        swUpd.Stop();
+        check(big990kUpdRes.Found && big990kUpdRes.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 3, EndColumn: 13 } && swUpd.ElapsedMilliseconds < 2_000,
+            $"PR1001 R4 MF1 timing: 990K UPDATE resolved in {swUpd.ElapsedMilliseconds} ms (< 2000 ms, range={big990kUpdRes.PrimaryRange})");
+
+        var swMrg = Stopwatch.StartNew();
+        var big990kMrgRes = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(big990kMerge, Line: 2, Column: 3, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        swMrg.Stop();
+        check(big990kMrgRes.Found && big990kMrgRes.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 4, EndColumn: 57 } && swMrg.ElapsedMilliseconds < 2_000,
+            $"PR1001 R4 MF1 timing: 990K MERGE resolved in {swMrg.ElapsedMilliseconds} ms (< 2000 ms, range={big990kMrgRes.PrimaryRange})");
+
+        // PR #1001 R4 Cert Medium: exercise TryWidenStatementWindowEnd genuinely on an oversized no-semicolon
+        // statement whose pass-1 starter cut fails to parse (`CREATE LOGIN [u] WITH PASSWORD = 'x'`, cut at `WITH`).
+        const string widenHead = "CREATE LOGIN [u] WITH PASSWORD = 'x'";
+        var smallWiden = widenHead + "\nSELECT 1234567890 AS col_value\n";
+        var bigWiden = widenHead + "\n" + noSemiFiller10k;
+        var widenTokens = SqlFormatLexer.Tokenize(bigWiden, SqlFormatDialect.Tsql, CancellationToken.None);
+        TsqlFormatter.TryNarrowToEnclosingStatementWindow(
+            widenTokens, segTokStart: 0, segStart: 0, segEnd: bigWiden.Length,
+            relAbsStart: 0, relAbsEnd: 6, out var pass1Start, out var pass1End, keepTopLevelBlocks: true);
+        var didWiden = TsqlFormatter.TryWidenStatementWindowEnd(
+            widenTokens, bigWiden.Length, pass1Start, pass1End, ResultNames.MaxParseChars, out var pass2End);
+        check(pass1Start == 0 && pass1End < widenHead.Length && didWiden && pass2End >= widenHead.Length,
+            $"PR1001 R4 Cert M1 setup: pass-1 cut at WITH ({pass1Start}..{pass1End} < {widenHead.Length}) and TryWidenStatementWindowEnd widened to {pass2End}");
+
+        var expWiden = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(smallWiden, Line: 1, Column: 3, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        var swWiden = Stopwatch.StartNew();
+        var gotWiden = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(bigWiden, Line: 1, Column: 3, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        swWiden.Stop();
+        check(expWiden.Found && gotWiden.Found && expWiden.PrimaryRange == gotWiden.PrimaryRange && swWiden.ElapsedMilliseconds < 2_000,
+            $"PR1001 R4 Cert M1: oversized no-semi CREATE LOGIN WITH PASSWORD recovered via widen retry in {swWiden.ElapsedMilliseconds} ms (< 2000 ms, exp={expWiden.PrimaryRange}, got={gotWiden.PrimaryRange})");
+
+        // PR #1001 R4 SF1: oversized fallback refuses module bodies (PROCEDURE/TRIGGER/VIEW) cut before batch end
+        // instead of returning a truncated fragment, and uses 'statement exceeds' wording.
+        var bigProcSemi = "CREATE PROCEDURE p AS\nSELECT a b FROM t x\nSELECT 2 two\n" + filler10k;
+        var bigProcNoSemi = "CREATE PROCEDURE p AS\nSELECT a b FROM t x\nSELECT 2 two\n" + noSemiFiller10k;
+        var bigTrig = "CREATE TRIGGER tr ON dbo.T AFTER INSERT AS\nSELECT a b FROM t x\nSELECT 2 two\n" + filler10k;
+        var bigMidView = "SELECT 1;\nCREATE VIEW v AS SELECT 2 AS x;\n" + filler10k;
+
+        foreach (var (label, sql, line, col) in new[]
+        {
+            ("CREATE PROCEDURE (semi filler)", bigProcSemi, 2, 3),
+            ("CREATE PROCEDURE (no-semi filler)", bigProcNoSemi, 2, 3),
+            ("CREATE TRIGGER", bigTrig, 2, 3),
+            ("mid-batch CREATE VIEW", bigMidView, 2, 5)
+        })
+        {
+            var modRes = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(sql, Line: line, Column: col, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+            check(!modRes.Found && !modRes.FallbackToBatch
+                && modRes.Notes.Any(n => n.Contains("statement exceeds", StringComparison.OrdinalIgnoreCase) && n.Contains("262,144", StringComparison.Ordinal)),
+                $"PR1001 R4 SF1 ({label}): refuses truncated module body with statement parse-limit note (found={modRes.Found}, range={modRes.PrimaryRange}, notes={string.Join("; ", modRes.Notes)})");
+        }
+
+        // PR #1001 R4 Cert L1: caret on a leading comment line before a truncated CREATE PROCEDURE returns
+        // 'No statement at the caret.' instead of the parse-limit refusal.
+        var bigProcLeadingComment = "-- header\nCREATE PROCEDURE p AS\nSELECT 1;\n" + filler10k;
+        var leadingCommentRes = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(bigProcLeadingComment, Line: 1, Column: 3, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(!leadingCommentRes.Found && !leadingCommentRes.FallbackToBatch
+            && leadingCommentRes.Notes.Any(n => n.Contains("No statement at the caret", StringComparison.OrdinalIgnoreCase))
+            && !leadingCommentRes.Notes.Any(n => n.Contains("parse limit", StringComparison.OrdinalIgnoreCase)),
+            $"PR1001 R4 Cert L1: leading comment before truncated CREATE PROCEDURE reports 'No statement at the caret.' (notes={string.Join("; ", leadingCommentRes.Notes)})");
+
+        // PR #1001 R4 Nit: single statement > 262,144 chars reports 'statement exceeds' (not 'batch exceeds')
+        var single270kStmt = "SELECT 1" + new string(' ', 270_000) + ";";
+        var single270kRes = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(single270kStmt, Line: 1, Column: 3, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(!single270kRes.Found && !single270kRes.FallbackToBatch
+            && single270kRes.Notes.Any(n => n.Contains("statement exceeds", StringComparison.OrdinalIgnoreCase))
+            && !single270kRes.Notes.Any(n => n.Contains("batch exceeds", StringComparison.OrdinalIgnoreCase)),
+            $"PR1001 R4 Nit: >262K single statement reports 'statement exceeds' (notes={string.Join("; ", single270kRes.Notes)})");
     }
 
     private static async Task RpcDispatchAndValidationAsync(Action<bool, string> check)

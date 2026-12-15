@@ -2971,6 +2971,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                                 topWindowStart = lastTopSemiEnd;
                                 topWindowEnd = semiEnd;
                                 foundTopEnd = true;
+                                if (keepTopLevelBlocks && (topWindowEnd - topWindowStart) <= ResultNames.MaxParseChars)
+                                    break;
                             }
                         }
 
@@ -3117,9 +3119,9 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
             if (keepTopLevelBlocks)
             {
-                if (foundTopEnd && (topWindowEnd - topWindowStart) <= 8_192)
+                if (foundTopEnd && (topWindowEnd - topWindowStart) <= ResultNames.MaxParseChars)
                     break;
-                if (foundTopStarterEnd)
+                if (foundTopStarterEnd && (foundTopEnd || (t.Start - lastTopSemiEnd) > ResultNames.MaxParseChars))
                     break;
             }
             else if (foundTopEnd && (foundMatchingSemiEnd || targetBeginDepth == 0) && (foundMatchingStarterEnd || (topWindowEnd - topWindowStart) <= 8_192))
@@ -3139,6 +3141,31 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var topLen = topWindowEnd - topWindowStart;
         var selLen = Math.Max(1, relAbsEnd - relAbsStart);
 
+        // 1. In keepTopLevelBlocks mode (format-mode statement isolation), prefer the exact enclosing depth-0 `;`
+        //    window whenever it contains the target and fits MaxParseChars; otherwise fall back to depth-0 starters.
+        if (keepTopLevelBlocks)
+        {
+            if (topWindowStart <= relAbsStart && topWindowEnd >= relAbsEnd
+                && topLen < segEnd - segStart && topLen <= ResultNames.MaxParseChars)
+            {
+                windowStart = topWindowStart;
+                windowEnd = topWindowEnd;
+                return false;
+            }
+
+            if (sawRelStart && topStarterStart <= relAbsStart && topStarterEnd >= relAbsEnd
+                && (topStarterEnd - topStarterStart) < topLen)
+            {
+                windowStart = topStarterStart;
+                windowEnd = topStarterEnd;
+                return true;
+            }
+
+            windowStart = topWindowStart;
+            windowEnd = topWindowEnd;
+            return false;
+        }
+
         // 1. Prefer exact top-level `;` narrowing whenever it already narrowed the slice cleanly.
         if (topLen < segEnd - segStart && (topLen <= 8_192 || topLen <= selLen * 4))
         {
@@ -3148,17 +3175,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         }
 
         // 2. Inside BEGIN...END or in a no-semicolon batch: pick the tightest safe window.
-        if (keepTopLevelBlocks)
-        {
-            if (sawRelStart && topStarterStart <= relAbsStart && topStarterEnd >= relAbsEnd
-                && (topStarterEnd - topStarterStart) < topLen)
-            {
-                windowStart = topStarterStart;
-                windowEnd = topStarterEnd;
-                return true;
-            }
-        }
-        else if (sawRelStart && targetParenDepth == 0 && targetCaseDepth == 0 && !selectionDropsBelowTargetBegin)
+        if (sawRelStart && targetParenDepth == 0 && targetCaseDepth == 0 && !selectionDropsBelowTargetBegin)
         {
             var semiLen = matchingSemiEnd - matchingSemiStart;
             var starterLen = matchingStarterEnd - matchingStarterStart;
@@ -3182,6 +3199,157 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
         windowStart = topWindowStart;
         windowEnd = topWindowEnd;
+        return false;
+    }
+
+    /// <summary>
+    /// Extends an enclosing statement window <c>[winStart, currentWinEnd)</c> to the next depth-0 <c>;</c>
+    /// or top-level statement starter past <paramref name="currentWinEnd"/>, capped at <paramref name="maxWindowChars"/>.
+    /// Used as a single wider-window retry when heuristic narrowing cuts a statement short.
+    /// </summary>
+    internal static bool TryWidenStatementWindowEnd(
+        IReadOnlyList<SqlFormatToken> fullTokens,
+        int segEnd,
+        int winStart,
+        int currentWinEnd,
+        int maxWindowChars,
+        out int widerEnd)
+    {
+        widerEnd = currentWinEnd;
+        if (currentWinEnd >= segEnd) return false;
+
+        var lo = 0;
+        var hi = fullTokens.Count;
+        while (lo < hi)
+        {
+            var mid = lo + ((hi - lo) >> 1);
+            if (fullTokens[mid].Start + fullTokens[mid].Length <= winStart) lo = mid + 1;
+            else hi = mid;
+        }
+
+        var parenDepth = 0;
+        var beginDepth = 0;
+        var caseDepth = 0;
+        var blockKindStack = new Stack<bool>();
+        var lastStmtStarterWordByBegin = new Dictionary<int, string>();
+        SqlFormatToken? prevSig = null;
+
+        var nextStarterEnd = -1;
+        var maxEndOffset = Math.Min(segEnd, winStart + maxWindowChars);
+
+        for (var i = lo; i < fullTokens.Count; i++)
+        {
+            var t = fullTokens[i];
+            if (t.Start >= segEnd || t.Start > maxEndOffset) break;
+            if (t.IsTrivia || t.IsComment) continue;
+
+            if (t.Kind == SqlTokenKind.Punctuation)
+            {
+                if (t.Text == "(") parenDepth++;
+                else if (t.Text == ")" && parenDepth > 0) parenDepth--;
+                else if (t.Text == ";" && parenDepth == 0 && caseDepth == 0)
+                {
+                    var nextWord = FindNextWord(fullTokens, i + 1);
+                    var followedByElse = nextWord is not null && nextWord.Equals("ELSE", StringComparison.OrdinalIgnoreCase);
+                    if (!followedByElse)
+                    {
+                        var semiEnd = t.Start + t.Length;
+                        lastStmtStarterWordByBegin.Remove(beginDepth);
+                        if (beginDepth == 0 && semiEnd > currentWinEnd && semiEnd <= maxEndOffset)
+                        {
+                            widerEnd = semiEnd;
+                            return true;
+                        }
+                    }
+                }
+                prevSig = t;
+                continue;
+            }
+
+            if (t.Kind != SqlTokenKind.Word)
+            {
+                prevSig = t;
+                continue;
+            }
+
+            if (parenDepth == 0 && caseDepth == 0 && IsExpressionBoundaryAllowed(prevSig))
+            {
+                if (t.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase))
+                {
+                    lastStmtStarterWordByBegin[beginDepth] = "ELSE";
+                }
+                else
+                {
+                    var prevStarter = lastStmtStarterWordByBegin.GetValueOrDefault(beginDepth);
+                    var starterKind = ClassifyRangeNarrowingStarter(t.Text, tokens: fullTokens, index: i, prevSig: prevSig, prevStarter);
+                    if (starterKind == RangeStarterKind.SafeCutPoint)
+                    {
+                        if (beginDepth == 0 && t.Start > currentWinEnd && t.Start <= maxEndOffset && nextStarterEnd < 0)
+                            nextStarterEnd = t.Start;
+                        lastStmtStarterWordByBegin[beginDepth] = t.Text;
+                    }
+                    else if (starterKind == RangeStarterKind.ContinuationAdvance)
+                    {
+                        lastStmtStarterWordByBegin[beginDepth] = t.Text;
+                    }
+                }
+            }
+
+            if (t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+            {
+                var nextWord = FindNextWord(fullTokens, i + 1);
+                if (nextWord is null
+                    || (!nextWord.Equals("TRAN", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("DISTRIBUTED", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("DIALOG", StringComparison.OrdinalIgnoreCase)))
+                {
+                    beginDepth++;
+                    blockKindStack.Push(true);
+                    lastStmtStarterWordByBegin.Remove(beginDepth);
+                }
+            }
+            else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase) && prevSig is not { Kind: SqlTokenKind.Punctuation, Text: "." })
+            {
+                caseDepth++;
+                blockKindStack.Push(false);
+            }
+            else if (t.Text.Equals("END", StringComparison.OrdinalIgnoreCase))
+            {
+                var nextWord = FindNextWord(fullTokens, i + 1);
+                if (nextWord is null || !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (blockKindStack.Count > 0)
+                    {
+                        if (blockKindStack.Pop())
+                        {
+                            if (beginDepth > 0) beginDepth--;
+                            lastStmtStarterWordByBegin.Remove(beginDepth);
+                        }
+                        else if (caseDepth > 0) caseDepth--;
+                    }
+                    else if (beginDepth > 0)
+                    {
+                        beginDepth--;
+                        lastStmtStarterWordByBegin.Remove(beginDepth);
+                    }
+                }
+            }
+
+            prevSig = t;
+        }
+
+        if (segEnd <= maxEndOffset && segEnd > currentWinEnd)
+        {
+            widerEnd = segEnd;
+            return true;
+        }
+        if (nextStarterEnd > currentWinEnd)
+        {
+            widerEnd = nextStarterEnd;
+            return true;
+        }
         return false;
     }
 
@@ -3258,10 +3426,17 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     ? RangeStarterKind.ContinuationAdvance
                     : RangeStarterKind.None;
             }
+            if (word.Equals("SET", StringComparison.OrdinalIgnoreCase)
+                && pw.Text.Equals("UPDATE", StringComparison.OrdinalIgnoreCase))
+            {
+                // `MERGE ... WHEN MATCHED THEN UPDATE SET ...` keeps lastStmtStarter as MERGE.
+                return RangeStarterKind.None;
+            }
         }
 
-        // Never split `WITH cte AS (...) SELECT/INSERT/UPDATE/DELETE/MERGE ...`, `INSERT INTO t SELECT ...`,
-        // `IF ... <stmt>`, `WHILE ... <stmt>`, or `ELSE <stmt>` — but advance `lastStmtStarter` so later
+        // Never split `WITH cte AS (...) SELECT/INSERT/UPDATE/DELETE/MERGE ...`, `INSERT INTO t SELECT/EXEC ...`,
+        // `UPDATE t SET ...`, `ALTER DATABASE/TABLE ... SET/ALTER COLUMN/DROP COLUMN|CONSTRAINT/ENABLE|DISABLE ...`,
+        // `IF ... <stmt>`, `WHILE ... <stmt>`, or `ELSE <stmt>` — advance `lastStmtStarter` so later
         // independent top-level statements in the same batch CAN narrow cleanly!
         if (lastStmtStarter is not null)
         {
@@ -3278,9 +3453,38 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     || word.Equals("MERGE", StringComparison.OrdinalIgnoreCase)))
                 return RangeStarterKind.ContinuationAdvance;
 
-            if (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
-                && lastStmtStarter.Equals("INSERT", StringComparison.OrdinalIgnoreCase))
+            if (lastStmtStarter.Equals("INSERT", StringComparison.OrdinalIgnoreCase)
+                && (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("EXEC", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("EXECUTE", StringComparison.OrdinalIgnoreCase)))
                 return RangeStarterKind.ContinuationAdvance;
+
+            if (word.Equals("SET", StringComparison.OrdinalIgnoreCase)
+                && (lastStmtStarter.Equals("UPDATE", StringComparison.OrdinalIgnoreCase)
+                    || lastStmtStarter.Equals("ALTER", StringComparison.OrdinalIgnoreCase)))
+                return RangeStarterKind.ContinuationAdvance;
+
+            if (lastStmtStarter.Equals("ALTER", StringComparison.OrdinalIgnoreCase))
+            {
+                var nextWord = FindNextWord(tokens, index + 1);
+                if (nextWord is not null)
+                {
+                    if (word.Equals("ALTER", StringComparison.OrdinalIgnoreCase)
+                        && nextWord.Equals("COLUMN", StringComparison.OrdinalIgnoreCase))
+                        return RangeStarterKind.ContinuationAdvance;
+
+                    if (word.Equals("DROP", StringComparison.OrdinalIgnoreCase)
+                        && (nextWord.Equals("COLUMN", StringComparison.OrdinalIgnoreCase)
+                            || nextWord.Equals("CONSTRAINT", StringComparison.OrdinalIgnoreCase)))
+                        return RangeStarterKind.ContinuationAdvance;
+
+                    if ((word.Equals("ENABLE", StringComparison.OrdinalIgnoreCase)
+                            || word.Equals("DISABLE", StringComparison.OrdinalIgnoreCase))
+                        && (nextWord.Equals("TRIGGER", StringComparison.OrdinalIgnoreCase)
+                            || nextWord.Equals("CHANGE_TRACKING", StringComparison.OrdinalIgnoreCase)))
+                        return RangeStarterKind.ContinuationAdvance;
+                }
+            }
         }
 
         return RangeStarterKind.SafeCutPoint;
