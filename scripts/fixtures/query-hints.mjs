@@ -1,8 +1,8 @@
 import { expect } from './smoke.mjs'
-import { hintSamples } from '../../tests/fixtures/backend/query-hints.mjs'
+import { hintInsert, hintJob, hintSamples } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
-  queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
+  hideOutput, outputPane, queryHintActions, queryHintJobDetails, resultGrid, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
   quickInput, quickInputActive, quickInputBox, quickInputRows
 } from './ui.mjs'
 
@@ -256,6 +256,91 @@ async function configure(page, application, failures) {
   await editorTextbox(page).focus()
 }
 
+async function checkRunHints(page, mod, application, languageCalls, provider) {
+  const big = provider === 'bigquery', original = hintSamples[provider]
+  const actions = queryHintActions(page)
+  const shows = text => actions.filter({ hasText: text })
+  const runs = async () => (await languageCalls('query.execute')).length
+  const before = await runs(), jobs = (await languageCalls('bigquery.jobs.get')).length
+  const execute = async () => {
+    await editorTextbox(page).focus()
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('F5')
+  }
+  const hide = async () => {
+    await hideOutput(page).click()
+    await expect(outputPane(page)).toBeHidden()
+  }
+  const modes = {
+    'lastRun.mode': 'always', 'duration.mode': 'always', 'rowCount.mode': 'always',
+    'viewResults.mode': 'always', 'viewJob.mode': 'always', 'appearance.actionCap': 8
+  }
+  await settings(page, { enabled: true, resultSchema: true, ...modes })
+  await expect(labels(page).first()).toBeVisible()
+  await expect(actions).toHaveCount(0)
+  expect(await runs()).toBe(before)
+  await execute()
+  await expect(resultGrid(page)).toBeVisible()
+  await expect(shows('Ran just now')).toBeVisible()
+  await expect(shows('42 ms')).toBeVisible()
+  await expect(shows('1 row returned')).toBeVisible()
+  await expect(shows('View results')).toBeVisible()
+  if (big) await expect(shows('View job')).toBeVisible()
+  expect((await languageCalls('query.execute')).at(-1).params.runHints).toMatchObject({ schema: true })
+  await hide()
+  await captureEditor(page, provider + '-last-run')
+  await palette(page, 'Inspect Query Hints')
+  await expect(option(page, big ? 'STRING' : 'varchar(96)')).toContainText('Execution result')
+  await quickInput(page).screenshot({ path: imagePath(provider + '-observed') })
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  await shows('View results').click()
+  await expect(resultGrid(page)).toBeVisible()
+  await page.screenshot({ path: imagePath(provider + '-view-results') })
+  await hide()
+  expect(await languageCalls('bigquery.jobs.get')).toHaveLength(jobs)
+  if (big) {
+    await shows('View job').click()
+    await expect(queryHintJobDetails(page)).toContainText(hintJob.jobId)
+    await expect(queryHintJobDetails(page)).toContainText('orders')
+    await page.screenshot({ path: imagePath('bigquery-view-job') })
+    const lookups = (await languageCalls('bigquery.jobs.get')).slice(jobs)
+    expect(lookups).toHaveLength(1)
+    expect(lookups[0].params).toMatchObject({ jobId: hintJob.jobId, location: hintJob.location })
+    await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
+    await expect(queryHintJobDetails(page)).toBeHidden()
+    await expect(shows('View results')).toBeVisible()
+  }
+  // Revoking just the schema permission must not discard independent run facts or resurrect metadata.
+  await settings(page, { resultSchema: false })
+  if (!big) await expect(labels(page).filter({ hasText: 'varchar(64)' })).toBeVisible()
+  await expect(shows('View results')).toBeVisible()
+  await settings(page, { resultSchema: true })
+  if (!big) await expect(labels(page).filter({ hasText: 'varchar(64)' })).toBeVisible()
+  await pasteScript(page, mod, application, original + ' ')
+  await expect(actions).toHaveCount(0)
+  await pasteScript(page, mod, application, original)
+  await expect(labels(page).first()).toBeVisible()
+  await expect(actions).toHaveCount(0)
+  expect(await runs()).toBe(before + 1)
+
+  if (!big) {
+    await pasteScript(page, mod, application, hintInsert)
+    await execute()
+    await expect(shows('1 row affected')).toBeVisible()
+    await expect(shows('View results')).toHaveCount(0)
+    await expect(shows('42 ms')).toBeVisible()
+    await hide()
+    await captureEditor(page, 'sqlserver-affected')
+  }
+  await settings(page, { enabled: false, resultSchema: null, ...Object.fromEntries(Object.keys(modes).map(key => [key, null])) })
+  await expect(actions).toHaveCount(0)
+  await expect(labels(page)).toHaveCount(0)
+  if (!big) await pasteScript(page, mod, application, original)
+  expect(await runs()).toBe(before + (big ? 1 : 2))
+  console.log('Query hints: ' + provider + ' execution metadata, timing, rows, navigation and invalidation passed.')
+}
+
 /** Use only Varia's normal commands, settings and model. No proof labels are mounted in the activated checks. */
 export async function checkSqlServerHints(page, mod, application, languageCalls, connectionId, failures) {
   const requests = () => languageCalls('language.queryHints')
@@ -387,6 +472,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await expect(labels(page)).toHaveCount(0)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
   expect(await activity(languageCalls)).toEqual(before)
+  await checkRunHints(page, mod, application, languageCalls, 'sqlserver')
   console.log('Query hints: SQL Server types, keyboard inspection, visibility, presets, conflicts, hold and overflow passed.')
 }
 
@@ -408,6 +494,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveCount(0)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
   expect(await activity(languageCalls)).toEqual(before)
+  await checkRunHints(page, mod, application, languageCalls, 'bigquery')
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': null }))).toMatchObject({ ok: true })
   console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
 }

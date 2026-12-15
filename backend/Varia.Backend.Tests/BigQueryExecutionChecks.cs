@@ -391,6 +391,7 @@ internal static partial class BigQueryExecutionChecks
         await InsertAsync(check);
         Trace("PollAndPageAsync");
         await PollAndPageAsync(check);
+        await RunEvidenceAsync(check);
         Trace("TruncationAsync");
         await TruncationAsync(check);
         Trace("FailuresAsync");
@@ -772,6 +773,28 @@ internal static partial class BigQueryExecutionChecks
             && Says(result, "(0 rows affected)"),
             $"a page with a schema and no rows is one empty result set: {code} {message} {Texts(result?.Messages ?? [])}");
         check(harness.Fake.Unmatched.IsEmpty, "execution sends nothing the scripted BigQuery does not answer: " + string.Join(", ", harness.Fake.Unmatched.Select(request => request.Method + " " + request.Url)));
+    }
+
+    static async Task RunEvidenceAsync(Action<bool, string> check)
+    {
+        var jobs = new Jobs { Schema = Schema(Field("n", "INTEGER")), Rows = [Row("1")], Location = "US" };
+        using var harness = new Harness(jobs);
+        await harness.ConnectAsync();
+        void Request(JsonObject args)
+        {
+            args["noSession"] = true;
+            args["noDefaultDataset"] = true;
+            args["runHints"] = new JsonObject { ["session"] = "fresh", ["schema"] = true };
+        }
+        var (code, result, message) = await harness.Execute("SELECT 1 AS n", Request);
+        check(code == "ok" && result?.RunProof is { Kind: "select", Session: "fresh", JobVerified: true,
+            Schema: [{ Name: "n", Type: "INT64", Ordinal: 1, Nullable: true }] } proof
+            && proof.ResultId == result.ResultSets.Single().ResultId && jobs.Created.Count == 1,
+            $"one existing job and its original page supply an exact grid, schema and verified job: {code} {message}");
+        var unsupported = await harness.Execute("SELECT 1; SELECT 2", Request);
+        check(unsupported.Result is { Status: "completed", RunProof: null }, "a successful job is insufficient evidence of a single statement");
+        var ordinary = await harness.Execute("SELECT 1 AS n");
+        check(ordinary.Result is { Status: "completed", RunProof: null }, "normal execution does not opt into any result observations");
     }
 
     static async Task PollAndPageAsync(Action<bool, string> check)

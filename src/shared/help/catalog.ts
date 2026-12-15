@@ -42,25 +42,30 @@ export const guideCatalog = {
     sourceAreas: ['src/renderer/src/contributions/query.ts', 'src/renderer/src/plans/', 'src/renderer/src/services/queries.ts', 'src/renderer/src/services/documents.ts', 'src/renderer/src/services/targets.ts', 'src/renderer/src/services/session.ts', 'src/renderer/src/editor/create-editor.ts', 'src/renderer/src/editor/statement-preview.ts', 'src/renderer/src/editor/sql-quick-fixes.ts', 'src/shared/completion/expand-star.ts', 'src/renderer/src/editor/FormatProfileWidget.ts', 'src/renderer/src/services/sql-formatting.ts', 'src/renderer/src/settings/SqlFormattingStudio.tsx', 'src/renderer/src/settings/SqlFormattingPreview.tsx', 'src/shared/formatting/', 'src/shared/settings/sql-formatting.ts', 'src/main/sql-format-trust.ts', 'src/main/varia-format-config.ts', 'backend/Varia.Backend/Language/StatementScopeResolver.cs', 'src/renderer/src/OpenTransactionPopover.tsx', 'src/renderer/src/services/safety-guard.ts', 'src/renderer/src/safety/SafetyGuardDialog.tsx', 'src/shared/safety/guardrails.ts', 'src/renderer/src/editor-groups/SqlDocumentTab.tsx', 'src/renderer/src/settings/EditorTabOptionsPreview.tsx', 'src/shared/query-history.ts', 'src/main/query-history-store.ts', 'src/renderer/src/services/query-history.ts', 'src/renderer/src/history/QueryHistoryPanel.tsx']
   },
   'query-hints': {
-    title: 'Read a query without running it',
-    summary: 'See output types, nullability and what a numeric sort position means in SQL Server and BigQuery.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL'],
+    title: 'Read query hints and revisit results',
+    summary: 'Inspect SQL Server and BigQuery types and sort positions, check row counts and reopen results.',
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'last run', 'duration', 'view results', 'view job', 'result metadata'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
+      { id: 'revisit', title: 'Revisit a completed statement' },
       { id: 'inspect', title: 'Inspect labels from the keyboard' }
     ],
-    related: ['run-query', 'bigquery'],
+    related: ['run-query', 'query-output', 'bigquery'],
     commands: [
       { id: 'editor.showQueryHints', context: 'queryEditor' },
+      { id: 'query.execute', context: 'queryEditor' },
       { id: 'editor.setQueryHintMode', context: 'queryEditor' },
       { id: 'editor.toggleQueryHints', context: 'queryEditor' },
       { id: 'editor.inspectQueryHints', context: 'queryEditor' }
     ],
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
-      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align'],
+      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.resultSchema',
+      'textEditor.queryHints.lastRun.mode', 'textEditor.queryHints.duration.mode', 'textEditor.queryHints.rowCount.mode',
+      'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
+      'src/renderer/src/editor/query-hint-runs.ts', 'src/renderer/src/services/query-run-evidence.ts', 'backend/Varia.Backend/QueryRunEvidence.cs',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
   },
   'query-output': {

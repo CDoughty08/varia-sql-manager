@@ -36,6 +36,7 @@ internal static class QueryHintChecks
         await Cancellation(check);
         await ResetDuringCancellation(check);
         Bounds(check);
+        await QueryRunEvidenceChecks.RunAsync(check);
     }
 
     private static async Task Dispatch(Action<bool, string> check)

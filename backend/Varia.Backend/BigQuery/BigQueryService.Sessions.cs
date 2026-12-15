@@ -65,6 +65,7 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     public string TabId { get; } = tabId;
     public BigQueryConnection Connection { get; } = connection;
     public SemaphoreSlim Queue { get; } = new(1, 1);
+    internal string? ObservedEpoch { get; set; }
     /// <summary>BigQuery's session id, once a job created it; null before the first execution and in emulator mode.</summary>
     public string? Id { get => Volatile.Read(ref id); set => Volatile.Write(ref id, value); }
     public string? Location { get => Volatile.Read(ref location); set => Volatile.Write(ref location, value); }

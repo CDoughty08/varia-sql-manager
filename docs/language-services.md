@@ -30,14 +30,39 @@ FROM dbo.Sample
 Use a single-target SQL Server or GoogleSQL query. A supported literal or cast can have a type even when
 disconnected. A column needs current, unambiguous metadata. A missing hint means the editor could not prove
 the fact, the site is filtered out or there was no room. **Inspect Query Hints** in the Command Palette
-lists eligible labels with their source, including labels that would wrap or overlap SQL. Choose an entry
-to move to the expression.
+lists eligible labels with their source, including labels that would wrap or overlap SQL. Choose a label
+to move to the expression or an action to open its grid or job details.
 
 | Inline hint | What to look for |
 | --- | --- |
 | Output type | Smart highlights the current column, renamed outputs and supported expressions. Choose whether to include literals, casts, direct columns, length, precision and scale. |
 | Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
+
+### Revisit a completed statement
+
+In **Options › Text Editor › Query Hints › Statements**, enable the hints you want before running SQL.
+After a successful single statement on one connection, look beside its first line. For example, after a
+SELECT you might see `Ran just now`, `42 ms`, `1 row returned` and **View results**. Choose each hint's
+visibility, level of detail and priority separately. The **Appearance** page limits how many fit on one line.
+
+| Statement hint | How to use it |
+| --- | --- |
+| Last run | Switch between relative time and the completion date and time. |
+| Duration | Show elapsed time in milliseconds or seconds, or let Varia choose the unit. |
+| Row count | Choose returned rows, affected rows or both. For truncated results, check the detailed label for rows read and retained at completion. A windowed BigQuery result can show the total in BigQuery without fetching pages. Changes made by triggers can contribute to the affected count. An unknown count stays blank. |
+| View results | Return to the [retained grid](results-tools.md#output-travels-with-the-query), even after hiding output. Closing the grid removes the link. Timing and counts can remain. Choose separately whether to include truncated grids and counts. |
+| View BigQuery job | Choose **View job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
+
+Neither link runs the query again. An INSERT, UPDATE, DELETE or MERGE can show its time and affected rows
+without a grid link. When the editor can match every output of one SELECT to the result in order,
+**Use exact result metadata** on the General page lets returned types and nullability take precedence. Look for **Execution result**
+in the inspector. Turning this option off drops those details. Turning it back on applies to future runs.
+
+Run hints last only in memory. Editing the text, changing targets or sessions, or starting another run can
+clear them. Undoing an edit cannot restore them. A selection must match a complete statement in the editor.
+Scripts, parameterized BigQuery jobs, previews and sessions with uncertain defaults can have no run hints.
+If an earlier run changed the session in ways Varia cannot verify, use a new query tab for your next run.
 
 ### Control what appears
 

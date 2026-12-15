@@ -67,6 +67,7 @@ describe('Getting Started registration and dependencies', () => {
   })
   it('searches all words across guide metadata and refuses inherited/unknown route names', () => {
     expect(matchingGuides('codelens ordinal')).toEqual(['query-hints'])
+    expect(matchingGuides('last run view job')).toEqual(['query-hints'])
     expect(matchingGuides('hidden output')).toEqual(['query-output'])
     expect(matchingGuides('split resize')).toEqual(['query-output'])
     expect(matchingGuides('client statistics')).toEqual(['query-output'])

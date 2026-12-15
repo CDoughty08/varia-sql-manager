@@ -5,19 +5,24 @@ import { queryHintCatalog } from '../../../shared/query-hints/catalog'
 import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { requestsHint, resolveHintMode, type HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
-import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
+import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
 import { Emitter } from '../core/events'
 import type { KeyDownEvent } from '../core/keybindings'
 import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { isQueryDocument } from '../documents'
+import type { HintCacheBudget } from '../languages/HintCacheBudget'
+import type { QueryRunEvidence, QueryRunEvidenceService } from '../services/query-run-evidence'
 import { QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
 import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
+import { queryHintActions, type QueryHintAction } from './query-hint-actions'
+import { isRunHint, runLabels, runOptions, runOverlay } from './query-hint-runs'
 import { projectionLabels } from './query-hint-projections'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
 
 type Dependencies = Pick<Workbench, 'monaco' | 'documents' | 'connections' | 'backend' | 'sqlLanguage' | 'objectSearch'
-  | 'settings' | 'quickInput' | 'editorPeek' | 'editorGroups' | 'panes' | 'workspace' | 'queries' | 'events'>
+  | 'settings' | 'quickInput' | 'editorPeek' | 'editorGroups' | 'panes' | 'workspace' | 'queries' | 'events' | 'notifications'>
+  & { commands: () => Workbench['commands'], hintBudget: HintCacheBudget, runs?: QueryRunEvidenceService }
 type Editor = editor.IStandaloneCodeEditor
 type Model = editor.ITextModel
 type Timer = ReturnType<typeof setTimeout>
@@ -47,6 +52,8 @@ interface Slot {
   demand?: Demand
   view?: QueryHintView
   facts?: QueryHintsResult
+  run?: QueryRunEvidence
+  clock?: Timer
   frame?: number
   cursor?: string
   hold?: Timer
@@ -60,7 +67,7 @@ const appearance = (values: SettingsValues): QueryHintAppearance => ({
   align: values['textEditor.queryHints.appearance.align'],
   maxGap: values['textEditor.queryHints.appearance.maxGap'],
   labels: values['textEditor.queryHints.appearance.labels'],
-  actionCap: 0,
+  actionCap: values['textEditor.queryHints.appearance.actionCap'],
   fontSize: values['textEditor.queryHints.appearance.fontSize'],
   maxWidth: values['textEditor.queryHints.appearance.maxWidth'],
   hideCaret: values['textEditor.queryHints.appearance.hideCaret'],
@@ -74,7 +81,8 @@ const sameLabels = (items: readonly QueryHintLabel[], previous?: readonly QueryH
   previous?.length === items.length && items.every((label, i) => {
     const old = previous[i]
     return old.line === label.line && old.column === label.column && old.label === label.label &&
-      old.evidence === label.evidence && old.priority === label.priority && old.projection === label.projection
+      old.evidence === label.evidence && old.priority === label.priority && old.projection === label.projection &&
+      old.statement === label.statement && old.action === label.action && old.icon === label.icon
   })
 const heldKeys = (event: KeyDownEvent, gesture: SettingsValues['textEditor.queryHints.hold']) =>
   !event.metaKey && event.altKey && !event.getModifierState?.('AltGraph') &&
@@ -100,7 +108,7 @@ export class QueryHintController implements Disposable {
         const registration = this.demandChanged.subscribe(listener)
         return () => registration.dispose()
       }
-    }, objectSearch)
+    }, objectSearch, deps)
     const bus = events.subscribe(event => {
       if (event.type === 'documents.closed') {
         this.tabs.delete(event.tabId)
@@ -113,12 +121,16 @@ export class QueryHintController implements Disposable {
     let previous = settings.getSnapshot()
     let session = 0
     this.stops = [
+      deps.runs?.subscribe(id => {
+        for (const slot of this.slots.values()) if (slot.binding?.id === id) this.present(slot)
+      }) ?? (() => {}),
       () => bus.dispose(),
       ...[documents, connections, backend, sqlLanguage, editorGroups, panes, workspace, queries].map(store => store.subscribe(() => this.sync())),
       deps.quickInput.subscribe(() => {
         const next = deps.quickInput.visible ? deps.quickInput.getSnapshot().session : 0
         if (session === next) return
         session = next
+        if (!next) for (const slot of this.slots.values()) if (slot.run && !slot.cursor) this.queue(slot)
         if (this.focused && (this.focused.reveal || this.focused.held)) this.focusLost(this.focused)
       }),
       settings.subscribe(() => {
@@ -220,10 +232,19 @@ export class QueryHintController implements Disposable {
     return { provider: binding.provider, muted: tab?.muted, modes: tab?.modes, reveal: slot.reveal || slot.held }
   }
 
+  /** The source tab may be parked during execution or when Job History takes focus. Eligibility
+   * follows the document and its settings. Display and invocation still require an active editor. */
+  runOptions(id: string) {
+    const doc = this.deps.documents.get(id), prefs = this.deps.settings.getSnapshot()
+    if (this.disposed || !doc || !isQueryDocument(doc) || doc.multiMode || prefs.revision <= 0) return { enabled: false, schema: false }
+    const provider = doc.provider ?? 'sqlserver', tab = this.tabs.get(id)
+    return runOptions(prefs.values, tab?.provider === provider ? tab : { provider })
+  }
+
   private requested(slot: Slot, binding: Binding): Demand {
     const { values, revision } = this.deps.settings.getSnapshot()
     const view = this.view(slot, binding)
-    const families = activeHintIds.filter(id => requestsHint(resolveHintMode(values, id, view).mode, view.reveal))
+    const families = activeHintIds.filter(id => !isRunHint(id) && requestsHint(resolveHintMode(values, id, view).mode, view.reveal))
     if (!families.length) return
     return { families, settingsRevision: revision, typingPause: values['textEditor.queryHints.typingPause'], analysisKey: binding.key }
   }
@@ -256,15 +277,15 @@ export class QueryHintController implements Disposable {
       slot.demand = next && this.requested(slot, next)
       if (previous?.families.join() !== slot.demand?.families.join() || previous?.typingPause !== slot.demand?.typingPause) changed = true
       if (!slot.demand) {
-        this.clearView(slot)
         slot.watch?.dispose()
         slot.watch = undefined
-      } else if (repaint === true || repaint === slot || repaint === next?.id) this.clearView(slot)
+      }
+      if (repaint === true || repaint === slot || repaint === next?.id) this.clearView(slot)
     }
     if (changed) this.demandChanged.emit()
     for (const slot of this.slots.values()) {
-      if (!slot.demand || !slot.binding) continue
-      slot.watch ??= this.service.watch(slot.binding.model)
+      if (!slot.binding) continue
+      if (slot.demand) slot.watch ??= this.service.watch(slot.binding.model)
       this.present(slot)
     }
   }
@@ -291,20 +312,24 @@ export class QueryHintController implements Disposable {
   private clearView(slot: Slot) {
     if (slot.frame !== undefined) slot.page.defaultView?.cancelAnimationFrame(slot.frame)
     slot.frame = undefined
+    clearTimeout(slot.clock)
+    slot.clock = undefined
     slot.view?.dispose()
-    slot.view = slot.facts = slot.labels = undefined
+    slot.view = slot.facts = slot.labels = slot.run = undefined
   }
 
   private present(slot: Slot) {
     const graph = slot.binding && slot.demand && slot.watch && this.service.get(slot.binding.model)
-    if (slot.facts === graph || graph && slot.frame !== undefined && !slot.facts) return
+    const run = slot.binding && this.deps.runs?.evidence(slot.binding.id, slot.binding.model)
+    if (slot.facts === graph && slot.run === run || (graph || run) && slot.frame !== undefined && !slot.facts && !slot.run) return
     this.clearView(slot)
-    if (graph) this.queue(slot)
+    if (graph || run) this.queue(slot)
   }
 
   /** Coalesce selection and caret changes. Scrolling, wrapping, folds and font changes belong to the view. */
   private queue(slot: Slot) {
-    if (!slot.demand || !slot.binding || slot.frame !== undefined || !this.service.get(slot.binding.model)) return
+    if (!slot.binding || slot.frame !== undefined) return
+    if (!slot.run && !this.service.get(slot.binding.model) && !this.deps.runs?.evidence(slot.binding.id, slot.binding.model)) return
     slot.frame = slot.page.defaultView?.requestAnimationFrame(() => {
       slot.frame = undefined
       this.paint(slot)
@@ -313,10 +338,12 @@ export class QueryHintController implements Disposable {
 
   private paint(slot: Slot) {
     const { binding, editor } = slot
-    if (!slot.demand || !binding || !sameBinding(binding, this.binding(slot))) return
-    const { model } = binding
-    const facts = this.service.get(model), position = editor.getPosition()
-    if (!facts || facts.version !== model.getVersionId() || !position) { this.clearView(slot); return }
+    if (!binding || !sameBinding(binding, this.binding(slot))) return
+    const { model, id } = binding
+    const version = model.getVersionId(), position = editor.getPosition()
+    const facts = slot.demand && this.service.get(model), runs = this.deps.runs
+    const run = runs?.evidence(id, model)
+    if (!position || !facts && !run || facts && facts.version !== version) { this.clearView(slot); return }
     const { settings, monaco, quickInput, editorPeek } = this.deps
     const values = settings.getSnapshot().values
     const selections = (editor.getSelections() ?? []).map(range => ({
@@ -324,24 +351,67 @@ export class QueryHintController implements Disposable {
     }))
     const caret = model.getOffsetAt(position)
     const cursor = JSON.stringify([caret, selections])
-    if (slot.facts === facts && slot.cursor === cursor) return
+    if (slot.facts === facts && slot.run === run && slot.cursor === cursor) return
     slot.cursor = cursor
-    const items = projectionLabels(facts, {
-      text: model.getValue(), caret, selections, settings: values, view: this.view(slot, binding)
+    const actions: QueryHintAction[] = []
+    const view = this.view(slot, binding)
+    const limit = values['textEditor.queryHints.maxItems']
+    const overlay = facts && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) : undefined
+    const items: QueryHintLabel[] = facts ? projectionLabels(facts, {
+      text: model.getValue(), caret, selections, settings: values, view, overlay
     }).map(({ anchor, label, evidence, projection, priority }) => {
       const { lineNumber, column } = model.getPositionAt(anchor)
       return { line: lineNumber, column, label, evidence, projection, priority }
-    })
-    if (slot.facts === facts && sameLabels(items, slot.labels)) return
-    this.clearView(slot)
+    }) : []
+    let refresh: number | undefined
+    if (run && runs && (!facts || facts.items.length <= limit)) items.push(...runLabels(run, {
+      settings: values, view, caret, selections, length: model.getValueLength(), anchor: model.getPositionAt(run.span.start),
+      refresh: delay => { refresh = delay },
+      action: kind => actions.push(async () => {
+        if (runs.evidence(id, model) !== run || slot.frame !== undefined) return
+        const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
+        // Opening Job History may park this editor. Retain its permission only for the original
+        // tab and preferences. The run owner independently checks the model and result identity.
+        const allowed = () => !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
+          settings.getSnapshot().revision === revision &&
+          (!slot.binding || slot.binding === binding && slot.labels === items && slot.frame === undefined)
+        let opened = false
+        try { opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed) : runs.openJob(id, run.queryId, allowed)) }
+        catch { /* Never expose an underlying provider message or identifiers. */ }
+        if (!opened && allowed() && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
+          message: kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
+      }) - 1
+    }))
+    if (items.length > limit) {
+      items.sort((a, b) => (b.priority ?? 50) - (a.priority ?? 50))
+      items.length = limit
+    }
+    const same = slot.facts === facts && slot.run === run && sameLabels(items, slot.labels)
+    if (!same) this.clearView(slot)
+    // Repaint only at the next relative-time boundary. Do not close a picker while it owns focus.
+    if (refresh !== undefined && !slot.clock && items.length) slot.clock = setTimeout(() => {
+      slot.clock = undefined
+      slot.cursor = undefined
+      if (!quickInput.visible) this.queue(slot)
+    }, refresh)
+    if (same) return
     slot.labels = items
     slot.facts = facts
+    slot.run = run
+    const current = () => slot.labels === items && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
+      model.getVersionId() === version && slot.run === run && (!slot.demand || this.service.get(model) === facts)
     slot.view = renderQueryHints(monaco, editor, quickInput, {
-      current: () => slot.facts === facts && slot.binding === binding && sameBinding(binding, this.binding(slot))
-        && this.service.get(model) === facts,
+      current,
+      activate: index => {
+        if (actions[index]) void queryHintActions.execute(this.deps.commands(), binding.id, current, actions[index])
+      },
       subscribe: listener => {
         const stop = this.service.subscribe(listener)
-        return () => { stop(); slot.view = slot.facts = slot.labels = undefined }
+        return () => {
+          stop()
+          clearTimeout(slot.clock)
+          slot.view = slot.facts = slot.labels = slot.run = slot.clock = undefined
+        }
       },
       cancelHover: () => editorPeek.cancelHover()
     }, items, appearance(values))
@@ -384,6 +454,7 @@ export class QueryHintController implements Disposable {
       other.reveal = false
       this.closePicker(other)
     }
+    this.deps.runs?.optionsChanged(id)
     this.sync(id)
     return true
   }
@@ -410,10 +481,11 @@ export class QueryHintController implements Disposable {
 
   setMode(id: string, hint: ActiveHintId, mode: HintMode) {
     const slot = this.target(id)
-    if (!slot?.binding || !activeHintIds.includes(hint) || !Object.hasOwn(hintModeLabels, mode)) return false
+    if (!slot?.binding || !activeHintIds.includes(hint) || !supportsHint(hint, slot.binding.provider) || !Object.hasOwn(hintModeLabels, mode)) return false
     const tab = this.tab(slot.binding)
     if (mode === 'inherit') delete tab.modes[hint]
     else tab.modes[hint] = mode
+    this.deps.runs?.optionsChanged(id)
     this.sync(id)
     return true
   }
@@ -423,6 +495,7 @@ export class QueryHintController implements Disposable {
     if (!slot?.binding) return false
     const tab = this.tab(slot.binding)
     for (const hint of activeHintIds) delete tab.modes[hint]
+    this.deps.runs?.optionsChanged(id)
     this.sync(id)
     return true
   }
@@ -431,7 +504,7 @@ export class QueryHintController implements Disposable {
     const slot = this.target(id)
     if (!slot) return false
     if (!hint) return this.pickKind(slot, 'Configure query hint', selected => this.configure(id, selected))
-    if (!activeHintIds.includes(hint)) return false
+    if (!slot.binding || !activeHintIds.includes(hint) || !supportsHint(hint, slot.binding.provider)) return false
     this.deps.settings.openDialog(undefined, hintModeKey(hint))
     return true
   }
@@ -449,7 +522,11 @@ export class QueryHintController implements Disposable {
   }
 
   private pickKind(slot: Slot, title: string, choose: (id: ActiveHintId) => void) {
-    const items = activeHintIds.map(id => ({ id, label: queryHintCatalog[id].label, description: queryHintCatalog[id].sample }))
+    const provider = slot.binding?.provider
+    if (!provider) return false
+    const items = activeHintIds.filter(id => supportsHint(id, provider)).map(id => ({
+      id, label: queryHintCatalog[id].label, description: queryHintCatalog[id].sample
+    }))
     return this.pick(slot, title, items, choose)
   }
 

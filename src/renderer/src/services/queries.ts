@@ -248,6 +248,7 @@ export type SafetyGateResult =
   | { readonly allowed: false; readonly blocked?: readonly ClassifiedStatement[]; readonly summary?: string }
 export type SafetyGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal, lineMap?: readonly LineMapSegment[]) => Promise<SafetyGateResult>
 export class QueryService extends SnapshotStore<QuerySnapshot> implements Disposable {
+  runEvidence?: import('./query-run-evidence').QueryRunEvidenceService
   readonly statistics = new ClientStatisticsService()
   private disposed = false
   private lastReadOnlyBlockedAt = -1
@@ -455,6 +456,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const gated = this.gated.get(tabId)
     if (gated?.queryId !== queryId) return false
     this.gated.delete(tabId)
+    this.runEvidence?.invalidate(tabId)
     gated.stop.abort()
     const current = this.getSnapshot()[tabId]
     if (current?.running?.queryId === queryId) {
@@ -1551,6 +1553,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       queryParameters = built.parameters
     }
     const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
+    // The hint observer takes only an immutable origin and revision. It cannot alter the query or either prompt.
+    const observer = !attach && !preview && !rerunOf && !queryParameters?.length ? this.runEvidence : undefined
+    observer?.capture(tabId, queryId, sql, startLine, startColumn, lineMap)
     const provenance: QueryProvenance = Object.freeze({ queryId, connectionId: connection.id, generation: connection.generation, database: document.database, ...connection.targetId ? { targetId: connection.targetId } : {} })
     // A BigQuery query has no SQL Server options (plans, client statistics) and takes the tab's dataset, not a database.
     // Fresh each run: the query runs outside any session and opens none, Preview Rows included (a re-attach takes no session
@@ -1635,6 +1640,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const planContext = this.retainedPlans && !attach ? this.planContext(tabId, queryId, sql, startLine, this.now(), undefined, sqlScope) : undefined
     if (sqlServerOnly.includeClientStatistics) this.statistics.begin(tabId, queryId, connection.id, document.database, !!(document.includeActualPlan || document.includeLivePlan), connection.server, !!document.includeLivePlan)
     let summary: QueryResult | undefined, error: string | undefined, code: ErrorCode | undefined
+    let runProof: QueryResult['runProof']
     // M7: Measure execution start strictly AFTER safetyGate and costGate complete (excluding user prompt dwell time).
     const execStartedAt = this.now()
     try {
@@ -1656,15 +1662,21 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       // A BigQuery error names a column too, so a selection's first column maps it back to the editor.
       const readOnly = !!this.documents.get(tabId)?.readOnlyLock
       const allowDeclareInReadOnly = readOnly && this.settings()['queryExecution.safety.allowDeclareInReadOnly']
+      const runHints = observer?.dispatch(tabId, queryId, fresh)
       const response = attach ? await this.attachRequest(tabId, queryId, connection.id, jobKey!, attach, options, origin === 'recover')
         : await this.api.execute({ connectionId: connection.id, sessionId: tabId, ...target, sql, startLine, ...bigQuery && startColumn > 1 ? { startColumn } : {}, queryId, ...jobKey ? { jobKey } : {},
         ...options, ...sqlServerOnly.includeActualPlan ? { includeActualPlan: true } : {},
         ...sqlServerOnly.includeClientStatistics ? { includeClientStatistics: true } : {}, ...sqlServerOnly.includeLivePlan ? { includeLivePlan: true } : {}, ...preview ? { preview } : {}, ...fresh ? { noSession: true as const } : {},
         ...readOnly ? { readOnly: true, ...allowDeclareInReadOnly ? { allowDeclareInReadOnly: true } : {} } : {},
         ...lineMap ? { lineMap } : {},
-        ...queryParameters?.length ? { parameters: queryParameters } : {} })
+        ...runHints ? { runHints } : {}, ...queryParameters?.length ? { parameters: queryParameters } : {} })
       if (response.ok) {
-        summary = response.value
+        // Never place observation metadata in retained summaries, history, result entries or events.
+        if (response.value.runProof !== undefined) {
+          const { runProof: evidence, ...rest } = response.value
+          runProof = evidence
+          summary = rest
+        } else summary = response.value
         if (summary.status === 'failed' && summary.error?.code === 'READ_ONLY_VIOLATION' && readOnly) {
           this.setReadOnlyBlocked(tabId, [], summary.error.message)
         }
@@ -1874,6 +1886,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       this.detachedHere.set(tabId, here)
     }
     if (jobs.length) this.reattach()
+    observer?.complete(tabId, queryId, summary, runProof)
     this.events.emit({ type: 'query.finished', tabId, queryId, summary, ...attach ? { attach: { adopt: attach.adopt !== false, origin } } : {}, error })
     recordSingleHistory()
   }
@@ -1931,6 +1944,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   async cancel(tabId = this.documents.getSnapshot().activeId): Promise<void> {
     const running = this.getSnapshot()[tabId]?.running
     if (!running || this.disposed) return
+    this.runEvidence?.invalidate(tabId)
     // Still waiting on its estimate or cost prompt: nothing was sent, so stopping it is local.
     if (this.stopGated(tabId, running.queryId)) return
     try {

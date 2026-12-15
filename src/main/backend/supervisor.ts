@@ -7,6 +7,7 @@ import type { ProviderId } from '../../shared/providers'
 import { hintAnalysisLimits } from '../../shared/query-hints/ipc'
 import { endIdleResultSchema, jobLimits } from '../../shared/bigquery/jobs'
 import { jobProgressSchema, operationProgressSchema, queryEventSchema, queryMultiResultSchema, queryResultSchema, sessionCloseResultSchema, type JobProgressEvent, type OperationProgressEvent } from '../../shared/ipc/port-messages'
+import { validateRunResult } from '../../shared/query-hints/run-evidence'
 import { actionProgressEventSchema, type ActionProgressEvent } from '../../shared/actions/schema.ts'
 import { objectIndexProgressEventSchema, type ObjectIndexProgressEvent } from '../../shared/explorer/search.ts'
 import { liveEndSchema, liveEventFits, liveEventSchema, liveUpdateResultSchema, stampLive, type LiveEvent, type LiveSubscribeParams } from '../../shared/live/schema'
@@ -490,7 +491,7 @@ export class BackendSupervisor {
     // The summary's descriptors name results this generation holds, and its budget's seq counts in this generation; main
     // stamps the generation on both. A remote query (Load into memory) and a re-attached BigQuery job answer a query's summary.
     if (method === 'query.execute' || method === 'results.remoteQuery' || method === 'query.attach') {
-      const parsed = queryResultSchema.safeParse(result)
+      const parsed = queryResultSchema.safeParse(validateRunResult(result, method === 'query.execute' ? params : undefined))
       if (!parsed.success) throw new BackendError('BACKEND_ERROR', sentences.invalid)
       const { planSets, resultSets, budget, ...summary } = parsed.data
       return { ...summary, resultSets: resultSets.map(descriptor => stamp(descriptor, connection.generation)),
