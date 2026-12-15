@@ -411,6 +411,11 @@ Choose what to show beside each expression. Complex expressions can have unknown
 | `textEditor.queryHints.viewJob.detail` | View BigQuery job · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show View job. |
 | `textEditor.queryHints.viewJob.priority` | View BigQuery job · Display priority | Integer 0–100 | 50 | All | At once | Higher values take precedence when labels compete for space. The editor can show View job. |
 | `textEditor.queryHints.viewJob.showJobId` | View BigQuery job · Show job ID | Boolean | False | All | At once | View BigQuery job · Show job ID in the query editor. The editor can show View job. |
+| `textEditor.queryHints.viewPlan.mode` | View execution plan · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Check for stages of the exact BigQuery job. Choosing the action reads job metadata. Some jobs have no stages. The editor can show Check plan. |
+| `textEditor.queryHints.viewPlan.scope` | View execution plan · Limit to | One of `all` (All eligible sites), `statement` (Current statement), `selection` (Selection) | All eligible sites | All | At once | Narrow the eligible sites. Selection shows nothing when there is no selection. The editor can show Check plan. |
+| `textEditor.queryHints.viewPlan.detail` | View execution plan · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show Check plan. |
+| `textEditor.queryHints.viewPlan.priority` | View execution plan · Display priority | Integer 0–100 | 50 | All | At once | Higher values take precedence when labels compete for space. The editor can show Check plan. |
+| `textEditor.queryHints.viewPlan.showJobId` | View execution plan · Show job ID | Boolean | False | All | At once | View execution plan · Show job ID in the query editor. The editor can show Check plan. |
 
 ### Text Editor › Query Hints › Appearance
 
@@ -461,6 +466,7 @@ Override visibility for BigQuery. Inherit follows each inline setting, then the 
 | `textEditor.queryHints.rowCount.bigquery.mode` | Row count · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show 120 rows returned. Named "BigQuery overrides · Row count · Visibility" outside its section. |
 | `textEditor.queryHints.viewResults.bigquery.mode` | View results · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show View results. Named "BigQuery overrides · View results · Visibility" outside its section. |
 | `textEditor.queryHints.viewJob.bigquery.mode` | View BigQuery job · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show View job. Named "BigQuery overrides · View BigQuery job · Visibility" outside its section. |
+| `textEditor.queryHints.viewPlan.bigquery.mode` | View execution plan · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show Check plan. Named "BigQuery overrides · View execution plan · Visibility" outside its section. |
 
 ### Query Execution › General
 
@@ -710,4 +716,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (339 today).
+A patch holds at most one entry per setting (345 today).

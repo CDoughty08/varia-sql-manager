@@ -87,7 +87,7 @@ import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
 import { parseDirective, shapes } from './backend/shapes.mjs'
-import { hintJob, hintJobDetails, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
+import { hintJob, hintJobDetails, hintJobPlan, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
 import { backendMethods } from '../../src/shared/ipc/methods.ts'
 import { nameKey } from '../../src/shared/ordinal-casing.ts'
 import { gunzipSync } from 'node:zlib'
@@ -3739,6 +3739,10 @@ async function workbench(id, method, params, credit) {
     case 'bigquery.dryRun':
       if (connection.bigQuery && params.sql?.replaceAll('\r\n', '\n') === hintSamples.bigquery)
         return respond(id, { bytesProcessed: 1024, statementType: 'SELECT' })
+      break
+    case 'bigquery.jobs.plan':
+      if (connection.bigQuery && params.jobId === hintJob.jobId && params.location === hintJob.location
+        && params.allUsers === false && params.statement === 'SELECT') return respond(id, hintJobPlan)
       break
     case 'bigquery.jobs.get':
       if (connection.bigQuery && params.jobId === hintJob.jobId && params.location === hintJob.location)

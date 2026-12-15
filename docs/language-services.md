@@ -53,8 +53,9 @@ visibility, level of detail and priority separately. The **Appearance** page lim
 | Row count | Choose returned rows, affected rows or both. For truncated results, check the detailed label for rows read and retained at completion. A windowed BigQuery result can show the total in BigQuery without fetching pages. Changes made by triggers can contribute to the affected count. An unknown count stays blank. |
 | View results | Return to the [retained grid](results-tools.md#output-travels-with-the-query), even after hiding output. Closing the grid removes the link. Timing and counts can remain. Choose separately whether to include truncated grids and counts. |
 | View BigQuery job | Choose **View job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
+| View execution plan | Choose **Check plan** to look for [BigQuery execution stages](bigquery.md#query-plan-stages--slot-timeline). The job ID option is independent of View BigQuery job. A job may have no stages. |
 
-Neither link runs the query again. An INSERT, UPDATE, DELETE or MERGE can show its time and affected rows
+These actions leave the original query untouched and never rerun it. An INSERT, UPDATE, DELETE or MERGE can show its time and affected rows
 without a grid link. When the editor can match every output of one SELECT to the result in order,
 **Use exact result metadata** on the General page lets returned types and nullability take precedence. Look for **Execution result**
 in the inspector. Turning this option off drops those details. Turning it back on applies to future runs.

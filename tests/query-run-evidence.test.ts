@@ -55,15 +55,16 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
   if (big) documents.update(id, { bigQueryMode: 'fresh' })
   const revealGrid = vi.fn((_id: string, _key: string, current: () => boolean) => current())
   const openJob = vi.fn(async () => true)
+  const openPlan = vi.fn(async () => true)
   const service = new QueryRunEvidenceService({
     documents, events, queries,
     connections: { get: () => connection, isLive: () => true, subscribe, bindingRevision: () => 1 },
     results: results as never, settings: { get: (() => 'fresh') as never, subscribe },
-    hintOptions: () => options, hintBudget, revealGrid, openJob
+    hintOptions: () => options, hintBudget, revealGrid, openJob, openPlan
   })
   const evidence = () => service.evidence(id, model(id).asModel())
   onTestFinished(() => { service.dispose(); queries.dispose(); documents.dispose() })
-  return { id, revealGrid, openJob, events, queries, api, service, options, publish, evidence, results, reply, connection, model: model(id),
+  return { id, revealGrid, openJob, openPlan, events, queries, api, service, options, publish, evidence, results, reply, connection, model: model(id),
     release: () => { released = true; publish() },
     replace: () => { entry = { ...entry, handle: { ...handle } as unknown as ResultSetEntry['handle'] }; publish() } }
 }
@@ -153,6 +154,59 @@ describe('exact run evidence', () => {
     f.openJob.mockImplementationOnce(async () => { f.model.edit('SELECT 2'); return true })
     expect(await f.service.openJob(f.id, queryId)).toBe(false)
     expect(f.api.execute).toHaveBeenCalledOnce()
+  })
+
+  it('retains only a verified candidate and rechecks it after a click, independently of the grid and job history', async () => {
+    const f = fixture(select, true)
+    await f.queries.execute(f.id)
+    const queryId = f.evidence()!.queryId
+    expect(f.evidence()?.planStatement).toBe('SELECT')
+    f.release()
+    expect(await f.service.openPlan(f.id, queryId, () => false)).toBe(false)
+    expect(await f.service.openPlan(f.id, 'wrong')).toBe(false)
+    expect(f.openPlan).not.toHaveBeenCalled()
+    expect(await f.service.openPlan(f.id, queryId)).toBe(true)
+    expect(f.openPlan).toHaveBeenCalledWith({ connectionId: f.connection.id, project: 'varia-alpha', jobId: 'job_1', location: 'US' },
+      'SELECT', expect.any(Function))
+    f.openPlan.mockImplementationOnce(async () => { f.connection.generation++; return true })
+    expect(await f.service.openPlan(f.id, queryId)).toBe(false)
+    expect(f.api.execute).toHaveBeenCalledOnce()
+    expect(f.openJob).not.toHaveBeenCalled()
+  })
+
+  it('checks a verified DML job by its exact kind even when it returned no grid', async () => {
+    const f = fixture('DELETE FROM t WHERE flag', true)
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      resultSets: [], recordsAffected: 1,
+      job: { project: 'varia-alpha', jobId: 'job_delete', location: 'EU', statementType: 'DELETE' },
+      runProof: { queryId: request.queryId, contextEpoch: epoch, session: request.runHints!.session,
+        kind: 'dml', jobVerified: true, start: 0, end: request.sql.length }
+    }) }))
+    await f.queries.execute(f.id)
+    expect(f.evidence()?.grid).toBeUndefined()
+    expect(await f.service.openPlan(f.id, f.evidence()!.queryId)).toBe(true)
+    expect(f.openPlan).toHaveBeenCalledWith({ connectionId: f.connection.id, project: 'varia-alpha', jobId: 'job_delete', location: 'EU' },
+      'DELETE', expect.any(Function))
+  })
+
+  it('withholds plan candidates for cache hits, script parents and jobs with no reference proof', async () => {
+    for (const reason of ['cache', 'script', 'unverified', 'unknown location', 'wrong project']) {
+      const f = fixture(select, true)
+      f.api.execute.mockImplementationOnce(async request => {
+        const value = f.reply(request)
+        if (reason === 'cache') value.job!.cacheHit = true
+        if (reason === 'script') value.job!.statementType = 'SCRIPT'
+        if (reason === 'unverified') delete value.runProof!.jobVerified
+        if (reason === 'unknown location') delete value.job!.location
+        if (reason === 'wrong project') value.job!.project = 'varia-other'
+        return { ok: true, value }
+      })
+      await f.queries.execute(f.id)
+      if (reason === 'cache') expect(f.evidence()?.job?.jobId).toBe('job_1')
+      expect(f.evidence()?.planStatement, reason).toBeUndefined()
+      expect(await f.service.openPlan(f.id, f.api.execute.mock.calls[0][0].queryId)).toBe(false)
+      expect(f.openPlan).not.toHaveBeenCalled()
+    }
   })
 
   it('keeps BigQuery job and windowed counts independent from output disposal and from cost approval', async () => {

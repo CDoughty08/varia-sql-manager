@@ -185,7 +185,6 @@ import { CredentialDocumentService } from '../agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../contributions/bigquery-jobs'
 import { JobHistoryService } from '../bigquery/JobHistoryService'
 import { BigQueryPlanService } from '../bigquery/BigQueryPlanService'
-import { clearBigQueryPlanCacheForConnection } from '../bigquery/BigQueryPlanCache'
 import { clearWindowedProfileCache, releaseWindowedProfiles } from '../bigquery/WindowedProfileCache'
 import { SaveToTableService } from '../bigquery/SaveToTableService'
 import { TimeTravelService } from '../bigquery/TimeTravelService'
@@ -950,6 +949,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     })
   })
   const bigQueryPlans = new BigQueryPlanService(documents, {
+    api,
     focus: id => focusLater(() => {
       const root = findInWindows(`[data-bq-plan-tab="${CSS.escape(id)}"]`)
       const target = root?.querySelector<HTMLElement>('.bq-plan-canvas-host, .bq-plan-script-chooser button, .bq-plan-fallback-card')
@@ -963,7 +963,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     for (const id of [...liveBigQueryPlanConnections]) {
       if (!current.has(id)) {
         liveBigQueryPlanConnections.delete(id)
-        clearBigQueryPlanCacheForConnection(id)
+        bigQueryPlans.disconnected(id)
       }
     }
     for (const id of current) liveBigQueryPlanConnections.add(id)
@@ -1150,7 +1150,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     documents, connections, queries, results, settings, events, hintBudget,
     hintOptions: id => queryHints.runOptions(id),
     revealGrid: (tabId, entryKey, current) => revealRunGrid({ output, results, settings, documents, queries, editorGroups }, tabId, entryKey, current),
-    openJob: (job, current) => jobHistory.openOwnJob(job, current)
+    openJob: (job, current) => jobHistory.openOwnJob(job, current),
+    openPlan: (job, statement, current) => {
+      const origin = documents.getSnapshot().activeId
+      return bigQueryPlans.openOwnPlan(job, statement, () => documents.getSnapshot().activeId === origin && current())
+    }
   })
   const queryHints = new QueryHintController({
     commands: () => commands, runs, hintBudget, notifications,

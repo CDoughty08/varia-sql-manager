@@ -49,6 +49,9 @@ describe('exact execution labels', () => {
     const sql: HintView = { provider: 'sqlserver' }
     expect(runOptions(settings(off), sql)).toEqual({ enabled: false, schema: false })
     expect(runOptions(settings({ ...off, 'textEditor.queryHints.viewJob.mode': 'always' }), sql).enabled).toBe(false)
+    const plan = settings({ ...off, 'textEditor.queryHints.viewPlan.mode': 'always' })
+    expect(runOptions(plan, sql)).toEqual({ enabled: false, schema: false })
+    expect(runOptions(plan, { provider: 'bigquery' })).toEqual({ enabled: true, schema: false })
     expect(runOptions(settings({ ...off, 'textEditor.queryHints.viewResults.mode': 'always' }), sql)).toEqual({ enabled: true, schema: false })
     expect(runOptions(settings({ ...off, 'textEditor.queryHints.localInference': false, 'textEditor.queryHints.nullability.mode': 'onDemand' }), sql))
       .toEqual({ enabled: true, schema: true })
@@ -155,6 +158,18 @@ describe('observed projection overlays', () => {
   })
 })
 
+it('separates the plan action, its job ID, visibility and provider from job history', () => {
+  const big: QueryRunEvidence = { ...run, provider: 'bigquery', job, planStatement: 'SELECT' }
+  const prefs = { ...off, 'textEditor.queryHints.viewPlan.mode': 'always', 'textEditor.queryHints.viewJob.showJobId': true } as const
+  expect(show(big, prefs)).toMatchObject({ names: ['Check plan'], actions: ['viewPlan'] })
+  expect(show(big, { ...prefs, 'textEditor.queryHints.viewPlan.showJobId': true, 'textEditor.queryHints.viewPlan.detail': 'detailed' }).names)
+    .toEqual(['Check BigQuery plan · job-123'])
+  expect(show(big, { ...prefs, 'textEditor.queryHints.viewPlan.bigquery.mode': 'off' }).actions).toEqual([])
+  expect(show({ ...big, planStatement: undefined }, prefs).actions).toEqual([])
+  expect(show({ ...big, job: undefined }, prefs).actions).toEqual([])
+  expect(show({ ...big, provider: 'sqlserver' }, prefs).actions).toEqual([])
+})
+
 describe('run-only editor lifetime', () => {
   let monaco: LoadedMonaco['monaco']
   beforeAll(async () => { monaco = (await loadMonaco()).monaco }, 120_000)
@@ -180,11 +195,12 @@ describe('run-only editor lifetime', () => {
     const publish = (value?: QueryRunEvidence) => { current = value; listeners.forEach(listener => listener(tab)) }
     const openGrid = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
     const openJob = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
+    const openPlan = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
     const runs = {
       subscribe(listener: (id: string) => void) { listeners.add(listener); return () => listeners.delete(listener) },
       evidence: (id: string, owner: typeof model) => id === tab && owner === model ? current : undefined,
       current: (id: string, query: string) => id === tab && current?.queryId === query,
-      optionsChanged: vi.fn(), openGrid, openJob
+      optionsChanged: vi.fn(), openGrid, openJob, openPlan
     }
     let observer: (() => void) | undefined
     const execute = vi.fn(async (_command, args) => { observer?.(); await queryHintActions.accept(args) })
@@ -254,6 +270,7 @@ describe('run-only editor lifetime', () => {
     expect(quickInput.visible).toBe(false)
     slot.setVisible(true)
     expect(controller.setMode(tab, 'viewJob', 'always')).toBe(false)
+    expect(controller.setMode(tab, 'viewPlan', 'always')).toBe(false)
     slot.setVisible(false)
     doc.provider = 'bigquery'
     values = settings({ ...off, 'textEditor.queryHints.viewJob.mode': 'always' })
@@ -274,6 +291,15 @@ describe('run-only editor lifetime', () => {
     quickInput.accept(0)
     controller.setMode(tab, 'viewJob', 'off')
     expect(openJob.mock.calls[1][2]()).toBe(false)
+    expect(controller.setMode(tab, 'viewPlan', 'always')).toBe(true)
+    publish({ ...run, provider: 'bigquery', job, planStatement: 'SELECT' })
+    await tick()
+    expect(inspect()).toEqual(['Check plan'])
+    expect(openPlan).not.toHaveBeenCalled()
+    quickInput.accept(0)
+    expect(openPlan).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
+    controller.toggleMute(tab)
+    expect(openPlan.mock.calls[0][2]()).toBe(false)
     expect(queryHints).not.toHaveBeenCalled()
     controller.dispose()
     expect(listeners.size).toBe(0)

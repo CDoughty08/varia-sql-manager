@@ -44,7 +44,7 @@ export const guideCatalog = {
   'query-hints': {
     title: 'Read query hints and revisit results',
     summary: 'Inspect SQL Server and BigQuery types and sort positions, check row counts and reopen results.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'last run', 'duration', 'view results', 'view job', 'result metadata'],
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'last run', 'duration', 'view results', 'view job', 'check plan', 'execution plan', 'result metadata'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
@@ -62,10 +62,11 @@ export const guideCatalog = {
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
       'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.resultSchema',
       'textEditor.queryHints.lastRun.mode', 'textEditor.queryHints.duration.mode', 'textEditor.queryHints.rowCount.mode',
-      'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode'],
+      'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode', 'textEditor.queryHints.viewPlan.mode'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
       'src/renderer/src/editor/query-hint-runs.ts', 'src/renderer/src/services/query-run-evidence.ts', 'backend/Varia.Backend/QueryRunEvidence.cs',
+      'src/renderer/src/bigquery/BigQueryPlanService.ts', 'backend/Varia.Backend/BigQuery/BigQueryJobPlan.cs',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
   },
   'query-output': {

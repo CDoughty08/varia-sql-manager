@@ -77,6 +77,7 @@ const help: Record<string, string> = {
   hover: 'Show details when the pointer rests on a hint.',
   hideCaret: 'Keep the line containing the text cursor clear of hints.',
   hideEditing: 'Temporarily hide hints during edits.',
+  'viewPlan.mode': 'Check for stages of the exact BigQuery job. Choosing the action reads job metadata. Some jobs have no stages.',
   mode: 'Inherit uses the general visibility setting unless a provider overrides it.',
   scope: 'Narrow the eligible sites. Selection shows nothing when there is no selection.',
   priority: 'Higher values take precedence when labels compete for space.',
@@ -193,15 +194,20 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob', 'viewPlan'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.lastRun.includeBatch', 'textEditor.queryHints.duration.includeBatch',
   'textEditor.queryHints.rowCount.includeBatch', 'textEditor.queryHints.viewResults.includeBatch',
   'textEditor.queryHints.viewJob.children',
+  'textEditor.queryHints.viewPlan.children', 'textEditor.queryHints.viewPlan.kind', 'textEditor.queryHints.viewPlan.sqlserver.mode',
   'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates',
   'textEditor.queryHints.outputType.windows', 'textEditor.queryHints.outputType.ctes',
   'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin'
 ])
+/** The full inventory includes planned provider support. Only registered overrides are actionable. */
+export function activeHintForProvider(id: ActiveHintId, provider: ProviderId) {
+  return supportsHint(id, provider) && Object.hasOwn(activeHintSettings.defaults, hintModeKey(id, provider))
+}
 export type ActiveHintKey = typeof activeHintSettings.definitions[number]['key']

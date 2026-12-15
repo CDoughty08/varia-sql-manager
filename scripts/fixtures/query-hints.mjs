@@ -2,7 +2,7 @@ import { expect } from './smoke.mjs'
 import { hintInsert, hintJob, hintSamples } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
-  hideOutput, outputPane, queryHintActions, queryHintJobDetails, resultGrid, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
+  hideOutput, outputPane, queryHintActions, queryHintJobDetails, queryHintPlan, resultGrid, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
   quickInput, quickInputActive, quickInputBox, quickInputRows
 } from './ui.mjs'
 
@@ -256,12 +256,13 @@ async function configure(page, application, failures) {
   await editorTextbox(page).focus()
 }
 
-async function checkRunHints(page, mod, application, languageCalls, provider) {
+async function checkRunHints(page, mod, application, languageCalls, provider, connectionId) {
   const big = provider === 'bigquery', original = hintSamples[provider]
   const actions = queryHintActions(page)
   const shows = text => actions.filter({ hasText: text })
   const runs = async () => (await languageCalls('query.execute')).length
   const before = await runs(), jobs = (await languageCalls('bigquery.jobs.get')).length
+  const plans = (await languageCalls('bigquery.jobs.plan')).length
   const execute = async () => {
     await editorTextbox(page).focus()
     await page.keyboard.press('Escape')
@@ -273,7 +274,8 @@ async function checkRunHints(page, mod, application, languageCalls, provider) {
   }
   const modes = {
     'lastRun.mode': 'always', 'duration.mode': 'always', 'rowCount.mode': 'always',
-    'viewResults.mode': 'always', 'viewJob.mode': 'always', 'appearance.actionCap': 8
+    'viewResults.mode': 'always', 'viewJob.mode': 'always', 'appearance.actionCap': 8,
+    'viewPlan.mode': 'off', 'viewPlan.showJobId': false
   }
   await settings(page, { enabled: true, resultSchema: true, ...modes })
   await expect(labels(page).first()).toBeVisible()
@@ -309,6 +311,31 @@ async function checkRunHints(page, mod, application, languageCalls, provider) {
     expect(lookups[0].params).toMatchObject({ jobId: hintJob.jobId, location: hintJob.location })
     await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
     await expect(queryHintJobDetails(page)).toBeHidden()
+    await expect(shows('View results')).toBeVisible()
+    await expect(shows('Check plan')).toHaveCount(0)
+
+    // The statement link uses its own settings and a single metadata read, independent of Job History.
+    await settings(page, { 'viewJob.mode': 'off', 'viewPlan.mode': 'always', 'viewPlan.priority': 100 })
+    await expect(shows('Check plan')).toBeVisible()
+    await expect(shows('View job')).toHaveCount(0)
+    await expect(shows('Check plan')).not.toContainText(hintJob.jobId)
+    await captureEditor(page, 'bigquery-check-plan')
+    await settings(page, { 'viewPlan.showJobId': true, 'appearance.maxWidth': 500 })
+    await expect(shows('Check plan')).toContainText(hintJob.jobId)
+    await captureEditor(page, 'bigquery-plan-id')
+    expect(await languageCalls('bigquery.jobs.plan')).toHaveLength(plans)
+    await shows('Check plan').click()
+    await expect(queryHintPlan(page)).toContainText(hintJob.jobId)
+    await expect(queryHintPlan(page)).toContainText('S00: Input')
+    await expect(queryHintPlan(page)).toContainText('varia-fake.sales.orders')
+    await queryHintPlan(page).screenshot({ path: imagePath('bigquery-view-plan') })
+    const reads = (await languageCalls('bigquery.jobs.plan')).slice(plans)
+    expect(reads).toHaveLength(1)
+    expect(reads[0].params).toMatchObject({ connectionId, jobId: hintJob.jobId, location: hintJob.location, statement: 'SELECT', allUsers: false })
+    expect(await languageCalls('bigquery.jobs.get')).toHaveLength(jobs + 1)
+    await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
+    await expect(queryHintPlan(page)).toBeHidden()
+    await settings(page, { 'viewPlan.showJobId': false, 'viewPlan.priority': null, 'appearance.maxWidth': null })
     await expect(shows('View results')).toBeVisible()
   }
   // Revoking just the schema permission must not discard independent run facts or resurrect metadata.
@@ -494,7 +521,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveCount(0)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
   expect(await activity(languageCalls)).toEqual(before)
-  await checkRunHints(page, mod, application, languageCalls, 'bigquery')
+  await checkRunHints(page, mod, application, languageCalls, 'bigquery', connectionId)
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': null }))).toMatchObject({ ok: true })
   console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
 }

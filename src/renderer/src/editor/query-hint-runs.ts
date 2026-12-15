@@ -7,7 +7,7 @@ import type { QueryRunEvidence } from '../services/query-run-evidence'
 import type { QueryHintLabel } from './query-hint-layout'
 import { mergeOutputSchema } from './query-hint-output-schema'
 
-const runHints = ['lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'] as const
+const runHints = ['lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob', 'viewPlan'] as const
 type RunHint = typeof runHints[number]
 export const isRunHint = (id: string): id is RunHint => runHints.some(key => key === id)
 
@@ -45,7 +45,7 @@ interface RunPresentation {
   length: number
   caret: number
   selections: readonly Span[]
-  action(id: 'viewResults' | 'viewJob'): number
+  action(id: 'viewResults' | 'viewJob' | 'viewPlan'): number
   refresh?(delay: number): void
 }
 
@@ -74,9 +74,10 @@ export function runLabels(run: QueryRunEvidence, context: RunPresentation): Quer
     settings[`textEditor.queryHints.${id}.detail`] === 'detailed'
   const labels: QueryHintLabel[] = []
   const add = (id: RunHint, label: string, evidence: string) => {
-    const action = id === 'viewResults' || id === 'viewJob' ? context.action(id) : undefined
+    const action = id === 'viewResults' || id === 'viewJob' || id === 'viewPlan' ? context.action(id) : undefined
     labels.push({ statement: true, line: anchor.lineNumber, column: anchor.column, label, evidence, action,
-      icon: action !== undefined && settings['textEditor.queryHints.appearance.icons'] ? id === 'viewJob' ? 'history' : 'output' : undefined,
+      icon: action !== undefined && settings['textEditor.queryHints.appearance.icons']
+        ? id === 'viewJob' ? 'history' : id === 'viewPlan' ? 'graph' : 'output' : undefined,
       priority: settings[`textEditor.queryHints.${id}.priority`] })
   }
   if (visible('lastRun') && valid(run.completedAt)) {
@@ -114,10 +115,13 @@ export function runLabels(run: QueryRunEvidence, context: RunPresentation): Quer
     const suffix = run.truncated ? ' · truncated' : ''
     add('viewResults', (detailed('viewResults') ? 'View retained results' : 'View results') + suffix, 'Open the retained result grid' + suffix)
   }
-  if (run.provider === 'bigquery' && run.job && visible('viewJob')) {
+  if (run.provider === 'bigquery' && run.job) {
     const id = run.job.jobId
-    const suffix = settings['textEditor.queryHints.viewJob.showJobId'] ? ' · ' + (id.length <= 96 ? id : id.slice(0, 72) + '…' + id.slice(-16)) : ''
-    add('viewJob', (detailed('viewJob') ? 'View BigQuery job' : 'View job') + suffix, 'Open this execution in Job History')
+    const suffix = ' · ' + (id.length <= 96 ? id : id.slice(0, 72) + '…' + id.slice(-16))
+    if (visible('viewJob')) add('viewJob', (detailed('viewJob') ? 'View BigQuery job' : 'View job')
+      + (settings['textEditor.queryHints.viewJob.showJobId'] ? suffix : ''), 'Open this execution in Job History')
+    if (run.planStatement && visible('viewPlan')) add('viewPlan', (detailed('viewPlan') ? 'Check BigQuery plan' : 'Check plan')
+      + (settings['textEditor.queryHints.viewPlan.showJobId'] ? suffix : ''), 'Fetch stages for this job if BigQuery recorded a plan')
   }
   return labels
 }

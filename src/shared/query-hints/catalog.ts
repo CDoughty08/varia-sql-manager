@@ -41,7 +41,7 @@ export const queryHintCatalog = {
   rowCount: { ...statement, topic: 'reviewExecution', label: 'Row count', sample: '120 rows returned' },
   viewResults: { ...statement, topic: 'reviewExecution', label: 'View results', sample: 'View results' },
   viewHistory: { ...statement, topic: 'reviewExecution', label: 'View query history', sample: 'View in history' },
-  viewPlan: { ...statement, topic: 'reviewExecution', label: 'View execution plan', sample: 'View plan' },
+  viewPlan: { ...statement, topic: 'reviewExecution', label: 'View execution plan', sample: 'Check plan' },
   viewJob: { ...statement, topic: 'reviewExecution', providers: bigQueryOnly, label: 'View BigQuery job', sample: 'View job' },
   cteColumns: { ...statement, topic: 'exploreSchema', label: 'CTE column count', sample: '4 columns' },
   cteReferences: { ...statement, topic: 'exploreSchema', label: 'CTE references', sample: '2 references' },

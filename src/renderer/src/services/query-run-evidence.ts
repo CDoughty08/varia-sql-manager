@@ -1,5 +1,6 @@
 import type { editor } from 'monaco-editor'
 import type { QueryResult, ResultDescriptor } from '../../../shared/contracts'
+import { planStatements, type PlanStatement } from '../../../shared/bigquery/plan'
 import { jobIdSchema, jobLocationSchema, jobProjectSchema } from '../../../shared/bigquery/jobs'
 import { scanGoogleSql } from '../../../shared/googlesql/lexer'
 import { lexSql } from '../../../shared/sql/lexer'
@@ -32,6 +33,8 @@ export interface QueryRunEvidence {
   readonly truncated: boolean
   readonly grid?: { readonly entryKey: string; readonly generation: number; readonly resultId: number }
   readonly job?: QueryRunJob
+  /** A candidate for a click-only lookup. No stages or promise of availability are retained. */
+  readonly planStatement?: PlanStatement
   readonly schema?: readonly { readonly name?: string; readonly type?: string; readonly nullable?: boolean }[]
 }
 
@@ -46,6 +49,7 @@ interface Dependencies {
   hintBudget?: HintCacheBudget
   revealGrid?(tabId: string, entryKey: string, current: () => boolean): boolean
   openJob?(job: QueryRunJob, current: () => boolean): Promise<boolean>
+  openPlan?(job: QueryRunJob, statement: PlanStatement, current: () => boolean): Promise<boolean>
 }
 
 interface Origin {
@@ -247,13 +251,16 @@ export class QueryRunEvidenceService implements Disposable {
       : undefined
     const grid = entry && set && entry.handle.getSnapshot().state === 'complete'
       ? { entryKey: entry.key, resultId: set.resultId, generation: o.generation } : undefined
+    const verified = big && job && proof.jobVerified && job.location && jobLocationSchema.safeParse(job.location).success
+      ? { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId } : undefined
+    const planStatement = verified && !job?.cacheHit ? planStatements.find(kind => kind === job?.statementType) : undefined
     const value: QueryRunEvidence = {
       queryId, provider: o.provider, kind: proof.kind, span: { start: o.start + proof.start, end: o.start + proof.end },
       completedAt: Date.parse(summary.completedAt), elapsedMs: summary.elapsedMs,
       truncated: !!set && (!!set.truncated || set.truncatedCells > 0),
       ...grid ? { grid } : {},
-      ...big && job && proof.jobVerified && job.location && jobLocationSchema.safeParse(job.location).success
-        ? { job: { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId } } : {},
+      ...verified ? { job: verified } : {},
+      ...planStatement ? { planStatement } : {},
       ...set && set.residence !== 'remote' && count(set.rowsRead) ? { returnedRows: set.rowsRead } : {},
       ...set && set.residence !== 'remote' && count(set.rowsStored) ? { retainedRows: set.rowsStored } : {},
       ...big && set && count(set.rowsTotal) ? { remoteRows: set.rowsTotal } : {},
@@ -309,6 +316,13 @@ export class QueryRunEvidenceService implements Disposable {
     if (!job || !this.deps.openJob) return false
     const current = () => allowed() && this.current(id, queryId) && this.captures.get(id)?.value?.job === job
     return current() && await this.deps.openJob(job, current) && current()
+  }
+
+  async openPlan(id: string, queryId: string, allowed: () => boolean = () => true): Promise<boolean> {
+    const { job, planStatement } = this.captures.get(id)?.value ?? {}
+    if (!job || !planStatement || !this.deps.openPlan) return false
+    const current = () => allowed() && this.current(id, queryId) && this.captures.get(id)?.value?.job === job
+    return current() && await this.deps.openPlan(job, planStatement, current) && current()
   }
 
   current(id: string, queryId: string): boolean {
