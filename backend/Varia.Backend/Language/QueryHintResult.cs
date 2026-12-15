@@ -120,7 +120,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         }
         if (item.Path is not null) bytes += item.Path.Sum(LabelBytes);
         starReferences += item.Sources?.Length ?? (item.Source is null ? 0 : 1);
-        if (starReferences > MaxEdges) { exhausted = true; return false; }
+        if (starReferences > MaxEdges - edges.Count) { exhausted = true; return false; }
         if (!Fits(bytes)) return false;
         if (item.Kind == "star") Incomplete("unknownWidth");
         items.Add(item.Id, item);
@@ -129,7 +129,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
 
     internal bool Add(QueryHintEdge edge)
     {
-        if (exhausted || edges.Count >= MaxEdges) { exhausted = true; return false; }
+        if (exhausted || edges.Count >= MaxEdges - starReferences) { exhausted = true; return false; }
         if (edge.From == edge.To || !items.ContainsKey(edge.From) || !items.ContainsKey(edge.To) ||
             edge.Kind is not ("contributes" or "branch" or "branchByName" or "assigns") ||
             edge.Kind == "branchByName" && request.Context.ProviderId != Providers.BigQuery || !Evidence(edge.Evidence)) throw Invalid();

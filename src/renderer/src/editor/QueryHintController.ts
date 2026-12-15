@@ -222,7 +222,10 @@ export class QueryHintController implements Disposable {
       instance.onDidChangeModel(sync),
       instance.onDidChangeModelLanguage(sync),
       instance.onDidChangeModelContent(() => this.edited(slot)),
-      instance.onDidChangeCursorSelection(() => this.queue(slot)),
+      instance.onDidChangeCursorSelection(({ selection, secondarySelections }) => {
+        slot.trace.selectionChanged(selection, secondarySelections.length > 0)
+        this.queue(slot)
+      }),
       instance.onDidCompositionStart(() => { slot.composing = true; sync() }),
       instance.onDidCompositionEnd(() => { slot.composing = false; sync() }),
       instance.onDidFocusEditorText(() => { this.focused = slot }),
@@ -301,6 +304,7 @@ export class QueryHintController implements Disposable {
       if (next?.id !== this.deps.documents.getSnapshot().activeId) {
         this.closePicker(slot)
         slot.trace.closePicker()
+        slot.stars?.closePicker()
       }
       if (repaint === true || repaint === next?.id) slot.trace.reset()
       if (!sameBinding(slot.binding, next)) {
@@ -310,14 +314,16 @@ export class QueryHintController implements Disposable {
       }
       const previous = slot.demand
       slot.demand = next && this.requested(slot, next)
-      if (previous?.families.join() !== slot.demand?.families.join() || previous?.typingPause !== slot.demand?.typingPause) changed = true
+      const familiesChanged = previous?.families.join() !== slot.demand?.families.join()
+      if (familiesChanged || previous?.typingPause !== slot.demand?.typingPause) changed = true
+      if (previous?.families.includes('trace') && !slot.demand?.families.includes('trace')) slot.trace.reset()
       if (!slot.demand) {
         this.clearView(slot)
         slot.watch?.dispose()
         slot.watch = undefined
       } else if (repaint === slot && previous?.families.includes('trace') && slot.demand.families.includes('trace')) {
-        // A temporary reveal repaints labels. Preserve the origin and hop on the same verified trace.
-        // present() still retires the trace if the service replaces or withdraws its graph.
+        // Changing the requested families can evict this graph synchronously in demandChanged.
+        if (familiesChanged) slot.trace.suspendPin()
         slot.cursor = undefined
         this.queue(slot)
       } else if (repaint === true || repaint === slot || repaint === next?.id) this.clearView(slot)
@@ -513,26 +519,33 @@ export class QueryHintController implements Disposable {
 
   hasTrace(id: string) { return !!this.target(id)?.trace.visible }
   canStepTrace(id: string) { return !!this.target(id)?.trace.navigable }
-  trace(id: string) { return this.requestTrace(id, false) }
-  inspectTrace(id: string) { return this.target(id)?.trace.inspect() || this.requestTrace(id, true) }
+  trace(id: string, onMissing?: () => void) { return this.requestTrace(id, false, onMissing) }
+  inspectTrace(id: string, onMissing?: () => void) { return this.target(id)?.trace.inspect() || this.requestTrace(id, true, onMissing) }
   stepTrace(id: string, delta: 1 | -1) { return !!this.target(id)?.trace.step(delta) }
   returnTrace(id: string) { return !!this.target(id)?.trace.returnToOrigin() }
 
-  private requestTrace(id: string, inspect: boolean) {
+  private requestTrace(id: string, inspect: boolean, onMissing?: () => void) {
     const slot = this.target(id)
-    if (!slot?.binding || !this.canTrace(id) || !slot.trace.request(inspect)) return false
+    if (!slot?.binding || !this.canTrace(id)) return false
+    const binding = slot.binding
+    const command = slot.trace.request(inspect)
+    if (!command) return false
     slot.cursor = undefined
     this.sync()
-    if (slot.binding && this.service.get(slot.binding.model)) {
+    if (slot.binding !== binding) return false
+    if (this.service.get(binding.model)) {
       this.paint(slot)
       return slot.trace.visible
     }
+    // Cached failures are reported by the caller. A pending command owns its deferred feedback.
+    command.onMissing = onMissing
+    this.service.requestMissing(binding.model)
     return true
   }
 
   clearTrace(id: string) {
     const slot = this.target(id)
-    if (!slot || !(slot.trace.visible || slot.trace.explicit)) return false
+    if (!slot?.trace.canClear) return false
     slot.trace.reset(true)
     this.sync()
     return true
@@ -637,6 +650,7 @@ export class QueryHintController implements Disposable {
     for (const slot of this.slots.values()) if (!owner || owner === slot.page.defaultView) {
       this.closePicker(slot)
       slot.trace.closePicker()
+      slot.stars?.closePicker()
       this.clearReveal(slot)
     }
   }

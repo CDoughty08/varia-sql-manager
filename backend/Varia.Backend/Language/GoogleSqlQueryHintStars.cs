@@ -83,7 +83,7 @@ internal sealed partial class GoogleSqlQueryHints
         {
             token.ThrowIfCancellationRequested();
             if (item is not GoogleSqlExpressionSelectItem output ||
-                output.Expression is GoogleSqlStarExpression or GoogleSqlMemberAccessExpression { Member.Kind: GoogleSqlTokenKind.Star } ||
+                InvalidScalarStar(output.Expression) ||
                 OutputName(output) is not { } name || !names.Add(name)) return null;
         }
         return names;
@@ -120,7 +120,7 @@ internal sealed partial class GoogleSqlQueryHints
             Source: ids is [var single] ? single : null, Sources: ids is { Length: > 1 } ? ids : null));
     }
 
-    private static bool ValidModifiers(GoogleSqlStarSelectItem star, List<StarInput> inputs)
+    private bool ValidModifiers(GoogleSqlStarSelectItem star, List<StarInput> inputs)
     {
         if (star.ExceptClause is null && star.ReplaceClause is null) return true;
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -130,7 +130,7 @@ internal sealed partial class GoogleSqlQueryHints
                     !inputs.Any(i => i.Columns.Contains(name))) return false;
         if (star.ReplaceClause is { } replace)
             foreach (var column in replace.Items)
-                if (Identifier(column.Alias) is not { } name || !used.Add(name) ||
+                if (InvalidScalarStar(column.Expression) || Identifier(column.Alias) is not { } name || !used.Add(name) ||
                     inputs.Count(i => i.Columns.Contains(name)) != 1) return false;
         return true;
     }

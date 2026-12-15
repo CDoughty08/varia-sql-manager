@@ -247,7 +247,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
     items.set(node.id, node)
   }
   if (unknownWidth && !value.reasons.includes('unknownWidth')) return false
-  let sourceRefs = 0
+  let sourceRefs = value.edges.length
   for (const node of items.values()) {
     if (node.kind !== 'star') continue
     if (node.sources && (node.source !== undefined || new Set(node.sources).size !== node.sources.length)) return false

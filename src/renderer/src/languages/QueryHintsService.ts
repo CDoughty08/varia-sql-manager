@@ -118,6 +118,13 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     return entry.result
   }
 
+  /** A new command may retry a failed analysis without resetting the automatic retry budget. */
+  requestMissing(model: Model): void {
+    const entry = this.entries.get(model)
+    if (!entry?.plan || entry.active || entry.timer !== undefined || this.ready.has(entry) || entry.result) return
+    this.schedule(entry, true)
+  }
+
   /** The existing, generation-checked index event fanout calls this once for each change. */
   indexChanged(event: IndexChangedEvent): void {
     for (const entry of this.entries.values()) {
@@ -186,7 +193,8 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     const index = connection && this.indexes ? this.indexes.getSnapshot().indexes[connection] : undefined
     const status = index?.status
     const key = JSON.stringify([binding.documentId, model.getVersionId(), binding.key, binding.epoch, backend.generation,
-      doc?.targetId, doc?.bigQueryMode, demand.analysisKey, families, index?.requestId, status?.state, status?.builtAt, status?.indexed, status?.objects])
+      doc?.targetId, doc?.bigQueryMode, demand.analysisKey, families, index?.requestId, status?.state, status?.builtAt,
+      status?.indexed, status?.objects, status?.stale, status?.staleMark])
     const pause = demand.typingPause
     const typingPause = pause !== undefined && Number.isSafeInteger(pause) ? Math.max(100, Math.min(pause, 5000)) : hintAnalysisLimits.editMs
     return { key, binding, families, typingPause }

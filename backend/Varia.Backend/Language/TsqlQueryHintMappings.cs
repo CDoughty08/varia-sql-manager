@@ -7,6 +7,8 @@ internal sealed partial class TsqlQueryHints
     private void Insert(InsertStatement statement)
     {
         var insert = statement.InsertSpecification;
+        if (insert.InsertSource is ValuesInsertSource && !types && !nullability && !inserts && !trace) return;
+        if (insert.InsertSource is SelectInsertSource { Select: QuerySpecification } && !Projections && !inserts && !trace) return;
         if (statement.WithCtesAndXmlNamespaces is not null || insert.OutputClause is not null ||
             insert.OutputIntoClause is not null || insert.Columns.Count == 0 || insert.Target is not NamedTableReference)
         {
@@ -15,10 +17,9 @@ internal sealed partial class TsqlQueryHints
         }
         if (insert.InsertSource is SelectInsertSource select)
         {
-            if (inserts || sets || trace) MapSelect(select.Select, Span(statement), insert);
+            MapSelect(select.Select, Span(statement), insert);
             return;
         }
-        if (!inserts && !trace) return;
         if (insert.InsertSource is not ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 } values)
         {
             facts.Incomplete("unsupported");
@@ -40,7 +41,7 @@ internal sealed partial class TsqlQueryHints
                 token.ThrowIfCancellationRequested();
                 Output(row.ColumnValues[j], scope, j + 1);
             }
-            if (matches) Pair("assigns", scope, root, width);
+            if (matches && (inserts || trace)) Pair("assigns", scope, root, width);
             if (trace)
                 for (var j = 0; j < row.ColumnValues.Count && !OverBudget; j++)
                     Trace(row.ColumnValues[j], scope, scope + 1 + j);
@@ -97,7 +98,7 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert is not null && !inserts && !trace && branches.Count == 1) return;
+        if (!Projections && !trace && (insert is null || !inserts) && branches.Count == 1) return;
         var root = slots.Count;
         if (insert is null) slots.Add((new(root, "scope", span, ReturnsRows: true), null));
         else if (!Targets(insert, span)) return;
@@ -108,6 +109,7 @@ internal sealed partial class TsqlQueryHints
         var known = !branches.Any(b => b.Query.SelectElements.Any(element => element is SelectStarExpression));
         var matches = known && branches.All(b => b.Query.SelectElements.Count == width);
         if (known && !matches) facts.Incomplete("unsupported");
+        var route = matches && (sets || trace || insert is not null && inserts);
         var first = slots.Count;
         foreach (var (query, operation) in branches)
         {
@@ -115,7 +117,7 @@ internal sealed partial class TsqlQueryHints
             var scope = slots.Count;
             Projection(query, Span(query), root, operation);
             if (OverBudget) return;
-            if (!matches) continue;
+            if (!route) continue;
             if (scope != first) Pair("branch", scope, first, width);
             else if (insert is not null && (inserts || trace)) Pair("assigns", scope, root, width);
         }

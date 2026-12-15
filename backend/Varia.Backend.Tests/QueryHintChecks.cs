@@ -336,7 +336,23 @@ internal static class QueryHintChecks
         for (int i = 0; i <= QueryHintBuilder.MaxEdges / inputs.Length; i++)
             links.Add(new QueryHintItem(inputs.Length + i + 1, "star", new(7, 8), Scope: 0, Sources: inputs));
         check(links.Build() is { Items.Count: 0, Reasons: ["budget"] },
-            "many stars sharing a small set of sources cannot bypass the separate reference budget");
+            "many stars sharing a small set of sources cannot bypass the reference budget");
+        foreach (var addStar in new[] { true, false })
+        {
+            var combined = NewFacts();
+            foreach (var id in inputs) combined.Add(new QueryHintItem(id, "source", new(7, 8), Scope: 0, Local: true));
+            combined.Add(new QueryHintItem(100, "expression", new(7, 8), Scope: 0));
+            for (int i = 0; i < QueryHintBuilder.MaxEdges / inputs.Length; i++)
+                combined.Add(new QueryHintItem(101 + i, "star", new(7, 8), Scope: 0, Sources: inputs));
+            for (int i = 1; i <= QueryHintBuilder.MaxEdges % inputs.Length; i++)
+                combined.Add(new QueryHintEdge("contributes", i, 100, "syntax"));
+            check(combined.Build().Items.Count > 0, "mixed references fit exactly at the graph edge limit");
+            var accepted = addStar
+                ? combined.Add(new QueryHintItem(200, "star", new(7, 8), Scope: 0, Source: 1))
+                : combined.Add(new QueryHintEdge("contributes", inputs[^1], 100, "syntax"));
+            check(!accepted && combined.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"] },
+                "a star or edge beyond the combined graph limit drops the entire graph");
+        }
         foreach (var invalid in new QueryHintItem[]
         {
             new(1, "source", new(7, 8), Scope: 0, Name: new("a\u202eb", "syntax")),
