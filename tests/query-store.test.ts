@@ -395,6 +395,51 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     service.dispose()
   })
 
+  it('retires the refresh notice when unforcing the last matching query leaves the ranked list empty', async () => {
+    const { service, api, queriesOpened } = createHarness()
+    const docId = service.open(connId, 'SalesDb', 'forcedPlans')
+    const doc = () => service.getSnapshot().documents[docId]
+    await vi.waitFor(() => expect(doc().planXml).toBeTruthy())
+    service.toggleScriptDrawer(docId)
+    await vi.waitFor(() => expect(doc().script.content.state).toBe('ready'))
+    const query = vi.mocked(api.queryStoreQuery)
+    const respond = query.getMockImplementation()!
+    query.mockImplementation(req => req.operation === 'ranked' ? Promise.resolve({ ok: true, value: {
+      operation: 'ranked', database: 'SalesDb', elapsedMs: 1, rows: []
+    } }) : respond(req))
+    expect(await service.executePlanAction(docId, 'queryStoreUnforcePlan', 42, 107)).toBe(true)
+    expect(doc().selectedQueryId).toBeUndefined()
+    expect(doc().awaitingPlanRefresh).toBeFalsy()
+    expect(doc().script).toMatchObject({ open: true, content: { state: 'idle', message: expect.stringContaining('Select a query') } })
+    await service.refresh(docId)
+    await service.deliverActionScript(docId, 'newQuery')
+    expect(queriesOpened).toHaveLength(0)
+    expect(api.scriptObjectAction).toHaveBeenCalledOnce()
+    service.dispose()
+  })
+
+  it('retains the stale plan guard on a failed ranked refresh until a tracked search succeeds with no matches', async () => {
+    const { service, api } = createHarness()
+    const docId = service.open(connId, 'SalesDb', 'tracked')
+    const doc = () => service.getSnapshot().documents[docId]
+    await vi.waitFor(() => expect(doc().planXml).toBeTruthy())
+    service.toggleScriptDrawer(docId)
+    const query = vi.mocked(api.queryStoreQuery)
+    const respond = query.getMockImplementation()!
+    query.mockImplementation(req => req.operation === 'ranked' ? Promise.resolve({ ok: false, error: 'Refresh failed' }) : respond(req))
+    await service.executePlanAction(docId, 'queryStoreUnforcePlan', 42, 107)
+    expect(doc()).toMatchObject({ awaitingPlanRefresh: true, selectedPlanId: 107, rankedError: { message: 'Refresh failed' } })
+    await service.previewActionScript(docId, 'queryStoreUnforcePlan', 42, 107)
+    expect(api.scriptObjectAction).toHaveBeenCalledOnce()
+    query.mockResolvedValueOnce({ ok: true, value: { operation: 'ranked', database: 'SalesDb', elapsedMs: 1, rows: [] } })
+    service.setSearchText(docId, 'no matches')
+    service.submitTrackedSearch(docId)
+    await vi.waitFor(() => expect(doc().selectedQueryId).toBeUndefined())
+    expect(doc().awaitingPlanRefresh).toBeFalsy()
+    expect(doc().script).toMatchObject({ open: true, content: { state: 'idle', message: expect.stringContaining('Select a query') } })
+    service.dispose()
+  })
+
   it('loads overview, ranked, detail, scripts via ActionService, executes via ActionService, and opens native Plan Comparison', async () => {
     const { service, api, opened, queriesOpened, notices } = createHarness()
     const docId = service.open(connId, 'SalesDb', 'regressed')

@@ -704,6 +704,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
         metric: nextMetric,
         lastRefreshedAt: Date.now(),
         ...(isOff ? {
+          awaitingPlanRefresh: undefined,
           rankedError: undefined,
           rows: [],
           rowsTruncated: false,
@@ -795,7 +796,9 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
         rowsTruncated: !!data.truncated,
         selectedQueryId: nextSelected,
         lastRefreshedAt: Date.now(),
+        // The old query's plan state is discarded. An empty list will never request fresh detail.
         ...(nextSelected === undefined || selectionChanged ? {
+          awaitingPlanRefresh: undefined,
           loadingDetail: false,
           loadingPlanXml: false,
           detail: undefined,
@@ -820,6 +823,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.cancelSlot(documentId, 'planXml')
     this.updateDoc(documentId, {
       selectedQueryId: queryId,
+      awaitingPlanRefresh: undefined,
       loadingPlanXml: false,
       detail: undefined,
       detailError: undefined,
