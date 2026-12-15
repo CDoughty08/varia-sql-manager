@@ -169,6 +169,38 @@ describe('editor query hints', () => {
     expect(send).toHaveBeenCalledTimes(2)
   })
 
+  it('presents an approved schema across display changes without sending again, and drops it on Off', async () => {
+    const { slot, controller, send, quickInput, settings } = fixture({
+      'textEditor.queryHints.defaultMode': 'always', 'textEditor.queryHints.describeSchema.inline': false
+    }, 1, true)
+    slot.setVisible(true)
+    await tick()
+    const pending = controller.describe(tab)
+    quickInput.accept(1)
+    await pending
+    quickInput.hide('cancel')
+    const labels = async () => {
+      await tick()
+      expect(controller.inspect(tab)).toBe(true)
+      const labels = quickInput.getSnapshot().rows.map(row => row.item.label)
+      quickInput.hide('cancel')
+      return labels
+    }
+    expect(await labels()).toContain('tinyint')
+    settings.set({ 'textEditor.queryHints.describeSchema.inline': true })
+    expect(await labels()).toContain('varchar(64)')
+    settings.set({ 'textEditor.queryHints.outputType.casing': 'upper' })
+    expect(await labels()).toContain('VARCHAR(64)')
+    settings.set({ 'textEditor.queryHints.describedSchema': false })
+    expect(await labels()).toContain('TINYINT')
+    settings.set({ 'textEditor.queryHints.describedSchema': true })
+    expect(await labels()).toContain('VARCHAR(64)')
+    controller.setMode(tab, 'describeSchema', 'off')
+    controller.restoreModes(tab)
+    expect(await labels()).toContain('TINYINT')
+    expect(send).toHaveBeenCalledOnce()
+  })
+
   it('offers Describe at the end of a SELECT before a newline and leaves the following blank line alone', async () => {
     const { slot, controller, editor, model, quickInput, send } = fixture({
       'textEditor.queryHints.defaultMode': 'statement', 'textEditor.queryHints.describeSchema.mode': 'statement'

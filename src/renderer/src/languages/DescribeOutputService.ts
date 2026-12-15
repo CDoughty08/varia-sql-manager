@@ -22,6 +22,7 @@ interface Ticket {
   owner: DescribeOwner
   model: editor.ITextModel
   key: string
+  settingsRevision: number
   subscriptions: Disposable[]
   picker?: number
   sent?: string
@@ -78,9 +79,9 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
     // Ordinary rebuilds change the local graph without publishing an index reset.
     const index = this.deps.objectSearch.getSnapshot().indexes[connection.id]
     const status = index?.status
-    const key = JSON.stringify([target, doc.targetId, binding.key, binding.epoch, prefs.revision, queries.executionVersion(id),
+    const key = JSON.stringify([target, doc.targetId, connection.server, binding.key, binding.epoch, queries.executionVersion(id),
       index?.requestId, status?.state, status?.builtAt, status?.indexed, status?.objects])
-    return { target, key, model, server: connection.server }
+    return { target, key, model, server: connection.server, settingsRevision: prefs.revision }
   }
 
   available(owner: DescribeOwner) { return !!this.capture(owner) }
@@ -88,7 +89,10 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
   private valid(ticket: Ticket) {
     if (ticket !== this.ticket) return false
     const current = this.capture(ticket.owner, !!ticket.schema)
-    return current?.model === ticket.model && current.key === ticket.key
+    // Freeze preferences through consent and dispatch. Afterward, formatting and inline visibility
+    // only change how we present the same schema. The owner still enforces Off and tab mute.
+    return current?.model === ticket.model && current.key === ticket.key &&
+      (ticket.schema !== undefined || current.settingsRevision === ticket.settingsRevision)
   }
 
   evidence(owner: DescribeOwner): DescribedSchema | undefined {
@@ -105,10 +109,10 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
     if (!captured) return
     this.invalidate()
     const { api, quickInput, notifications } = this.deps
-    const { model, target, key, server } = captured
+    const { model, target, key, server, settingsRevision } = captured
     const { editor } = owner
     const cancel = () => this.invalidate(editor)
-    const ticket: Ticket = { owner, model, key, subscriptions: [] }
+    const ticket: Ticket = { owner, model, key, settingsRevision, subscriptions: [] }
     this.ticket = ticket
     ticket.subscriptions.push(
       model.onWillDispose(cancel), model.onDidChangeContent(cancel), editor.onWillChangeModel(cancel), editor.onDidDispose(cancel),

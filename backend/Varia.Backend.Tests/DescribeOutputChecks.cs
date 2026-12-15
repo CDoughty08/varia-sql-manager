@@ -58,6 +58,7 @@ internal static class DescribeOutputChecks
         SqlLint(check);
         await Metadata(check);
         await Dispatch(check);
+        await DocumentBinding(check);
     }
 
     private static void SqlLint(Action<bool, string> check)
@@ -155,6 +156,61 @@ internal static class DescribeOutputChecks
         await service.DispatchAsync("language.close", JsonSerializer.SerializeToElement(new { documentId = request.SessionId }), Wire);
         check(await pending.WaitAsync(TimeSpan.FromSeconds(5)) is DescribeOutputResult { Status: "unavailable" },
             "language close cancels isolated work even when no passive binding exists");
+    }
+
+    private static async Task DocumentBinding(Action<bool, string> check)
+    {
+        using var service = new SqlService(CheckStores.Unprobed());
+        var profile = ServerProfile.Fallback("16.0") with { Contained = false };
+        var id = service.Register("Server=unused;Database=One", profile, "One");
+        var other = service.Register("Server=unused;Database=One", profile, "One");
+        var request = Sample(id, "DECLARE @n int=2;\r\nSELECT N'📦' AS cargo, @n") with { Version = 2 };
+        Task<object> Describe(DescribeOutputRequest input) =>
+            service.DispatchAsync("language.describeOutput", JsonSerializer.SerializeToElement(input, Wire), Wire);
+        Task<object> Bind(DescribeOutputRequest input, object context) =>
+            service.DispatchAsync("language.queryHints", JsonSerializer.SerializeToElement(new
+            {
+                requestId = Id(), documentId = input.SessionId, input.Version, input.Text, context, families = new[] { "outputType" }
+            }, Wire), Wire);
+
+        var opens = 0;
+        service.Open = (_, _) => { opens++; throw new InvalidOperationException("offline"); };
+        var sql = new { providerId = Providers.SqlServer, connectionId = id, database = "One" };
+        await Bind(request, sql);
+        foreach (var mismatch in new[]
+        {
+            request with { Version = 1 }, request with { Text = request.Text.Replace("\r\n", "\n") },
+            request with { Text = "SELECT 2" }, request with { Database = "Two" }, request with { ConnectionId = other }
+        })
+            check(await Describe(mismatch) is DescribeOutputResult { Status: "unavailable" } && opens == 0,
+                "reject a stale version, same-version text change or target mismatch before opening");
+
+        var implicitHome = request with { SessionId = Id() };
+        await Bind(implicitHome, new { providerId = Providers.SqlServer, connectionId = id });
+        check(await Describe(implicitHome with { Database = "Two" }) is DescribeOutputResult { Status: "unavailable" } && opens == 0,
+            "the binding's omitted database is its connection home");
+        foreach (var providerId in new[] { Providers.BigQuery, Providers.SqlServer })
+        {
+            var disconnected = Sample(id);
+            await Bind(disconnected, new { providerId });
+            check(await Describe(disconnected) is DescribeOutputResult { Status: "unavailable" } && opens == 0,
+                "a known disconnected or different-dialect document cannot acquire an arbitrary SQL Server target");
+        }
+
+        var edited = request with { Version = 3, Text = "SELECT 123" };
+        foreach (var valid in new[] { request, implicitHome, edited })
+            await Describe(valid with { RequestId = Id() });
+        check(opens == 3, "allow an exact full-model fingerprint, connection home and edits newer than passive analysis");
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.Open = async (_, token) => { entered.SetResult(); await Task.Delay(Timeout.InfiniteTimeSpan, token); };
+        var pending = Describe(edited with { RequestId = Id() });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Bind(edited, sql);
+        check(!pending.IsCompleted, "passive analysis of the approved text can run alongside Describe");
+        await Bind(edited with { Version = 4, Text = "SELECT 456" }, sql);
+        check(await pending.WaitAsync(TimeSpan.FromSeconds(5)) is DescribeOutputResult { Status: "unavailable" },
+            "a newer document cancels the old isolated open without blocking foreground binding");
     }
 
     private static JsonObject WithSpoof(this JsonObject request)
