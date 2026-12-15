@@ -4,6 +4,48 @@ export const hintSamples = {
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
 }
 
+export const inferenceSample = 'SELECT\n' +
+  '    s.price * s.rate AS fee,\n' +
+  '    SUM(s.price) AS total,\n' +
+  '    ROW_NUMBER() OVER (ORDER BY s.price) AS row_no,\n' +
+  '    p.code AS promo\n' +
+  'FROM dbo.Sales AS s\n' +
+  'LEFT JOIN dbo.Promos AS p ON p.id = s.promo_id\n' +
+  'GROUP BY s.price, s.rate, p.code'
+
+function inferenceReply(result, text, families) {
+  const { items } = result
+  items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })
+  // The fixture's price and rate are decimal(12,2) and decimal(10,4). Promos.code is NOT NULL.
+  const projections = [
+    ['s.price * s.rate', 'fee', { base: 'decimal', precision: 23, scale: 6 }],
+    ['SUM(s.price)', 'total', { base: 'decimal', precision: 38, scale: 2 }, 'aggregate'],
+    ['ROW_NUMBER() OVER (ORDER BY s.price)', 'row_no', { base: 'bigint' }, 'window', false],
+    ['p.code', 'promo', { base: 'varchar', capacity: { size: 12, unit: 'bytes' } }, undefined, true]
+  ]
+  for (const [expression, alias, type, computation, nullable] of projections) {
+    const start = text.indexOf(expression)
+    const column = alias === 'promo'
+    const item = {
+      id: items.length, ordinal: items.length, kind: 'output', form: column ? 'column' : 'expression', scope: 0,
+      span: { start, end: start + expression.length }, aliasEnd: text.indexOf('AS ' + alias, start) + 3 + alias.length,
+      name: { value: alias, evidence: 'syntax' }
+    }
+    if (computation) item.computation = computation
+    if (families.includes('outputType')) item.type = { value: type, evidence: column ? 'index' : 'inferred' }
+    if (families.includes('nullability') && nullable !== undefined) {
+      item.nullable = { value: nullable, evidence: 'inferred' }
+      if (column) item.nullExtended = true
+    }
+    items.push(item)
+  }
+  if (families.includes('nullability')) {
+    result.isIncomplete = true
+    result.reasons.push('unsupported')
+  }
+  return result
+}
+
 export const importSample = 'INSERT INTO Contacts (CustomerId, PostalCode)\n' +
   'SELECT\n    account AS id,\n    zip AS code\nFROM Customers\n' +
   'UNION ALL\nSELECT\n    customer_id,\n    postcode\nFROM Subscribers'
@@ -27,11 +69,29 @@ function importReply(result, text, families) {
     { id: 7, kind: 'output', scope: 6, ordinal: 1, name: name('customer_id'), form: 'column', span: span('customer_id') },
     { id: 8, kind: 'output', scope: 6, ordinal: 2, name: name('postcode'), form: 'column', span: span('postcode') }
   )
+  if (result.provider === 'sqlserver' && result.attachSequence !== undefined) {
+    const postal = size => ({ base: 'varchar', capacity: { size, unit: 'bytes' }, collation: 'Latin1_General_100_BIN2' })
+    const indexed = value => ({ value, evidence: 'index' })
+    if (families.includes('insertTarget')) {
+      items[1].type = indexed({ base: 'bigint' })
+      items[2].type = indexed(postal(12))
+    }
+    if (families.includes('setMapping') || families.includes('outputType')) {
+      items[4].setType = { value: { base: 'bigint' }, evidence: 'inferred' }
+      items[5].setType = { value: postal(10), evidence: 'inferred' }
+    }
+    if (families.includes('outputType')) {
+      items[4].type = indexed({ base: 'int' })
+      items[5].type = indexed(postal(5))
+      items[7].type = indexed({ base: 'bigint' })
+      items[8].type = indexed(postal(10))
+    }
+  }
   if (families.includes('trace') || families.includes('insertTarget')) {
     link('assigns', 4, 1)
     link('assigns', 5, 2)
   }
-  if (families.some(id => ['setMapping', 'trace', 'insertTarget'].includes(id))) {
+  if (families.some(id => ['setMapping', 'trace', 'insertTarget'].includes(id)) || items[4].setType) {
     link('branch', 7, 4)
     link('branch', 8, 5)
   }
@@ -84,6 +144,8 @@ export function queryHintReply({ context, version, text, families }) {
   const provider = context.providerId
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
+  if (provider === 'sqlserver' && context.connectionId && text.replaceAll('\r\n', '\n') === inferenceSample)
+    return inferenceReply(result, text, families)
   if (text.replaceAll('\r\n', '\n') === importSample) return importReply(result, text, families)
   if (text.replaceAll('\r\n', '\n') === scopeSample) return scopeReply(result, text, false)
   if (provider === 'bigquery' && text.replaceAll('\r\n', '\n') === namedSample) return scopeReply(result, text, true)

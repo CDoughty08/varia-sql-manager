@@ -124,6 +124,21 @@ internal static partial class TsqlQueryHintChecks
                 [{ Type: { Value.Precision: 18, Evidence: "index" } }, { Type: null }, { Type.Value: { Precision: 19, Scale: 2 } }],
             "APPLY, grouped reductions and a scalar function's indexed return bind without catalog text heuristics");
 
+        check(await Fields("""
+            SELECT Code + Code, Code + OtherCode, Code + OtherCode COLLATE Latin1_General_100_BIN2, Code + N'!'
+            FROM Thing
+            """) is [
+            { Type.Value: { Capacity.Size: 64, Collation: "Latin1_General_100_BIN2" } }, { Type: null },
+            { Type.Value.Collation: "Latin1_General_100_BIN2" }, { Type.Value: { Capacity.Size: 33, Collation: "Latin1_General_100_BIN2" } }],
+            "indexed collations combine when equal and yield to explicit COLLATE, while conflicting implicit labels stay unknown");
+        check(await Fields("SELECT a.Uncertain, b.Uncertain FROM Thing a LEFT JOIN Thing b ON a.Id=b.Id") is
+            [{ Nullable: null }, { Nullable: { Value: true, Evidence: "inferred" }, NullExtended: null }],
+            "absence of a source nullability flag never proves that an outer join changed it");
+        service.Search.Held(id).Put(Catalog("LegacyInference", "app", "Thing", metadata: false));
+        check(await Fields("SELECT Code, Code + Code FROM LegacyInference.app.Thing") is
+            [{ Type.Value: { Collation: null, Capacity.Size: 32 }, Nullable: null }, { Type: null }],
+            "legacy metadata can retain a direct string width without proving nullability or collation compatibility");
+
         await ConversionChecks(service, id, check);
         var depth = "SELECT " + string.Join('+', Enumerable.Repeat("1", 80));
         check(await Bind(service, depth) is { Items.Count: 0, Reasons: ["budget"] } &&
@@ -165,6 +180,12 @@ internal static partial class TsqlQueryHintChecks
             "assignment uses target metadata even when the target has lower precedence and output types are off");
 
         const string combined = "SELECT CAST(1 AS tinyint) AS x UNION ALL SELECT CAST(2 AS bigint)";
+        var setOnly = await Bind(service, combined, families: ["setMapping"]);
+        var assignmentOnly = await Bind(service, writes, id, ["insertTarget"]);
+        check(Outputs(setOnly) is [{ SetType.Value.Base: "bigint", Type: null }, { SetType: null, Type: null }] &&
+            Outputs(assignmentOnly).All(item => item.Type is null && item.SetType is null) &&
+            assignmentOnly.Items.Any(i => i is { Kind: "target", Type.Value.Base: "int" }),
+            "set and destination types work independently with output type switched off");
         var set = await Bind(service, combined, families: ["outputType", "implicitConversion"]);
         check(Outputs(set) is [{ Type.Value.Base: "tinyint", SetType.Value.Base: "bigint" }, { Type.Value.Base: "bigint", SetType: null }] &&
             set.Items.Where(i => i.Conversion is not null).ToArray() is

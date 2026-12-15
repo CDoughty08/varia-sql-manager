@@ -198,10 +198,6 @@ export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.trace.priority',
-  'textEditor.queryHints.insertTarget.targetType',
-  'textEditor.queryHints.setMapping.typeDetail',
-  'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates',
-  'textEditor.queryHints.outputType.windows',
-  'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin'
+  'textEditor.queryHints.outputType.depth'
 ])
 export type ActiveHintKey = typeof activeHintSettings.definitions[number]['key']

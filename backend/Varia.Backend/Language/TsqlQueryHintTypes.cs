@@ -28,7 +28,7 @@ internal static partial class TsqlQueryHintTypes
         scale is >= 0 and <= 7 ? new(name, Scale: (byte)scale) : null;
 
     internal static (bool? Nullable, string? Collation) Metadata(TypedDetail detail) =>
-        ((detail.Flags & TypedFlags.Nullable) != 0, null);
+        (detail.SqlNullable, detail.Collation);
 
     internal static QueryHintType? Indexed(TypedDetail column)
     {
@@ -37,7 +37,7 @@ internal static partial class TsqlQueryHintTypes
         if (Sized(name))
         {
             var bytes = column.MaxLength;
-            if (Unicode(name) && bytes != -1 && bytes % 2 != 0) return null;
+            if (Unicode(name) && bytes != -1 && (bytes <= 0 || bytes % 2 != 0)) return null;
             var type = Capacity(name, Unicode(name) && bytes != -1 ? bytes / 2 : bytes);
             return type is not null && Text(type) && Metadata(column).Collation is { } collation &&
                 QueryHintRequest.SafeLabel(collation, 128) ? type with { Collation = collation } : type;

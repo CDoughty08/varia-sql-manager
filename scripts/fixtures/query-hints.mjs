@@ -1,5 +1,5 @@
 import { expect } from './smoke.mjs'
-import { hintSamples, importSample, namedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { hintSamples, importSample, inferenceSample, namedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
@@ -230,6 +230,31 @@ async function configure(page, application, failures) {
   await editorTextbox(page).focus()
 }
 
+async function checkInference(page, mod, application) {
+  await settings(page, {
+    defaultMode: 'off', 'outputType.mode': 'always', 'nullability.mode': 'always', 'nullability.origin': true,
+    'outputType.direct': false, 'outputType.computed': true, 'outputType.aggregates': true, 'outputType.windows': true
+  })
+  await pasteScript(page, mod, application, inferenceSample)
+  await page.keyboard.press('Escape')
+  const extended = '[nullable · source not null]'
+  await expect(labels(page)).toHaveText(['[decimal(23,6)]', '[decimal(38,2)]', '[bigint]', extended])
+  const box = await editorSurface(page).boundingBox()
+  await page.screenshot({ path: imagePath('sqlserver-inference'), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, 220) } })
+  await settings(page, { 'outputType.computed': false })
+  await expect(labels(page)).toHaveText(['[decimal(38,2)]', '[bigint]', extended])
+  await settings(page, { 'outputType.aggregates': false })
+  await expect(labels(page)).toHaveText(['[bigint]', extended])
+  await settings(page, { 'outputType.windows': false, 'nullability.origin': false })
+  await expect(labels(page)).toHaveText(['[nullable]'])
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(inferenceSample)
+  await settings(page, {
+    'outputType.mode': null, 'nullability.mode': null, 'nullability.origin': null,
+    'outputType.direct': null, 'outputType.computed': null, 'outputType.aggregates': null, 'outputType.windows': null
+  })
+  await expect(labels(page)).toHaveCount(0)
+}
+
 async function checkMappings(page, mod, application) {
   await settings(page, { defaultMode: 'off', 'insertTarget.mode': 'always' })
   await pasteScript(page, mod, application, importSample)
@@ -242,10 +267,17 @@ async function checkMappings(page, mod, application) {
   }
   await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ PostalCode]', '[→ CustomerId]', '[→ PostalCode]'])
   await capture('insert-target')
-  await settings(page, { 'insertTarget.mode': 'off', 'setMapping.mode': 'always' })
+  await settings(page, { 'insertTarget.targetType': true })
+  const typedTargets = ['[→ CustomerId · bigint]', '[→ PostalCode · varchar(12)]']
+  await expect(labels(page)).toHaveText([...typedTargets, ...typedTargets])
+  await capture('insert-target-types')
+  await settings(page, { 'insertTarget.mode': 'off', 'insertTarget.targetType': null, 'setMapping.mode': 'always', 'setMapping.typeDetail': false })
   await expect(labels(page)).toHaveText(['[→ id]', '[→ code]'])
   await capture('set-mapping')
-  await settings(page, { 'setMapping.mode': null, 'insertTarget.mode': null, 'trace.mode': 'onDemand', 'trace.trigger': 'command' })
+  await settings(page, { 'setMapping.typeDetail': true })
+  await expect(labels(page)).toHaveText(['[→ id · result bigint]', '[→ code · result varchar(10)]'])
+  await capture('set-result-types')
+  await settings(page, { 'setMapping.typeDetail': null, 'setMapping.mode': null, 'insertTarget.mode': null, 'trace.mode': 'onDemand', 'trace.trigger': 'command' })
   await expect(labels(page)).toHaveCount(0)
   await editorTextbox(page).focus()
   const origin = (await snapshot(page)).selections
@@ -414,6 +446,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await palette(page, 'Toggle Query Hints for This Tab')
   await expect(labels(page)).toHaveText(complete)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
+  await checkInference(page, mod, application)
   await checkMappings(page, mod, application)
   await expect(labels(page)).toHaveCount(0)
   expect(await activity(languageCalls)).toEqual(before)

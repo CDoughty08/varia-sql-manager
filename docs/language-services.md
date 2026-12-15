@@ -46,14 +46,29 @@ The inferred result is `decimal(23,6)`. A `SUM(@price)` in that query's place yi
 These are SQL Server's [precision and scale rules](https://learn.microsoft.com/en-us/sql/t-sql/data-types/precision-scale-and-length-transact-sql).
 A type describes the result shape. A calculation can still overflow or fail.
 
-The editor also handles supported casts, concatenation, `CASE`, `ISNULL`, `COALESCE`, aggregates and
-window functions. A schema-qualified scalar function needs an indexed return type. String widths use
+Under **Output type**, choose **Computed expressions**, **Aggregates** and **Window functions** separately.
+For example, you can keep `SUM(price)` and `ROW_NUMBER() OVER (ORDER BY price)` visible while hiding the
+type of `price * rate`. The editor also handles supported casts, concatenation, `CASE`, `ISNULL` and
+`COALESCE`. A schema-qualified scalar function needs an indexed return type. String widths use
 bytes for `varchar` and UTF-16 code units for `nvarchar`. The editor may omit a type when lengths use
 different units, collations conflict, or a parameterization choice could affect precision.
 
 In a `LEFT JOIN` or `OUTER APPLY`, a column on the right can be null even when declared `NOT NULL`.
 A `RIGHT JOIN` can extend the left side with nulls and a `FULL JOIN` can extend both. The editor marks
-a change only when it knows the source was non-nullable. Qualify columns in joins to make their source clear.
+a change only when it knows the source was non-nullable. Turn on **Include source nullability** to see
+`[nullable · source not null]` in the default style. Qualify columns in joins to make their source clear.
+
+### Compare SQL Server input and destination types
+
+For `INSERT INTO Contacts (PostalCode) SELECT zip FROM Customers`, **Show target type** can add the
+declared type of `PostalCode` to the destination label. The editor needs an explicit target list and a
+known type from a local declaration or the available index.
+
+For positional `UNION`, `INTERSECT` and `EXCEPT`, choose **Show types** in the set mapping settings to see
+the combined result. For example, `SELECT 1 AS id UNION ALL SELECT CAST(2 AS bigint)` combines an
+`int` and a `bigint` into a `bigint`. Both mapping options work with **Output type** turned off. Unknown
+wildcard widths or different column counts can prevent matching. A verified position can still have
+an unknown result type.
 
 ### Find the source of an output
 
@@ -344,7 +359,8 @@ when the bookmark takes the lightbulb’s place in the margin.
   names; BigQuery `JOIN ... USING (...)` emits coalesced join keys once, unqualified and first (failing closed if a
   later `ON`-joined table exposes a colliding column name); BigQuery `* EXCEPT (...)`
   exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
-  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded; sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
+  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded. SQL Server expansion requires known hidden and
+  column-set status for every indexed column. Sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
   after `JOIN ... ON` or `CROSS JOIN`), ambiguous multi-schema 1-part names, CTE/derived-table nesting deeper than 16
   levels (a CTE wrapping a derived table counts as two levels), and queries exceeding the 64-path lookup or 4,096-source
   traversal cap fail closed with a non-refreshable advisory; identifiers are quoted per dialect (`[col]` on SQL Server,

@@ -247,7 +247,8 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           if (node.setType) {
             const owner = items.get(node.scope)
             if (node.ordinal === undefined || owner?.kind !== 'scope' || owner.parent === undefined ||
-              owner.setOperator || owner.valuesRow || passive && !passive.families.includes('outputType')) return false
+              owner.setOperator || owner.valuesRow || passive && !passive.families.includes('outputType') &&
+                !passive.families.includes('setMapping')) return false
             metadataBytes += typeBytes(node.setType.value)
           }
           if (node.ordinal !== scope.next) return false

@@ -28,6 +28,24 @@ function labels(prefs: HintOverrides = {}, context: Partial<Omit<ProjectionConte
 const always = { 'textEditor.queryHints.defaultMode': 'always' } as const
 
 describe('inline query projection labels', () => {
+  it('separates computed expressions, aggregates, windows and source nullability', () => {
+    const values = (prefs: HintOverrides) => projectionLabels({
+      ...graph, items: [
+        graph.items[0],
+        ...(['aggregate', 'window', undefined] as const).map((computation, i) => ({
+          kind: 'output' as const, form: 'expression' as const, id: i + 1, computation, scope: 0,
+          span: { start: 7 + i, end: 8 + i }, type: { value: { base: ['int', 'bigint', 'real'][i] }, evidence: 'inferred' as const }
+        })),
+        { kind: 'output', id: 4, scope: 0, form: 'column', span: { start: 10, end: 11 },
+          nullable: { value: true, evidence: 'inferred' }, nullExtended: true }
+      ]
+    }, { text, caret: 0, selections: [], view: { provider: 'sqlserver' }, settings: { ...activeHintSettings.defaults, ...always, ...prefs } })
+      .map(item => item.label)
+    expect(values({ 'textEditor.queryHints.outputType.computed': false })).toEqual(['int', 'bigint', 'nullable'])
+    expect(values({ 'textEditor.queryHints.outputType.aggregates': false, 'textEditor.queryHints.outputType.windows': false,
+      'textEditor.queryHints.nullability.origin': true })).toEqual(['real', 'nullable · source not null'])
+    expect(values({ 'textEditor.queryHints.localInference': false })).toEqual([])
+  })
   it('retains the source expression but displays the type after the alias and before the next clause', () => {
     expect(labels().map(item => item.label)).toEqual(['varchar(64)', 'nullable', 'name'])
     expect(labels()[0]).toMatchObject({ anchor: aliasEnd, projection: 0, span: { start, end: aliasEnd } })

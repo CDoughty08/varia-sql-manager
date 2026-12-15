@@ -141,7 +141,7 @@ internal sealed partial class TsqlQueryHints
         }
         if (!matches) return;
         if (insert is not null && (inserts || trace || conversions)) Pair("assigns", starts[0], root + 1, width);
-        if (types || conversions) afterValues.Add(() => Results(starts, width, insert is null ? null : root + 1));
+        if (types || sets || conversions) afterValues.Add(() => Results(starts, width, insert is null ? null : root + 1));
         foreach (var other in starts.Skip(1)) Pair("branch", other, starts[0], width);
     }
 

@@ -62,6 +62,15 @@ internal static class GoogleSqlQueryHintChecks
 
     private static void Expressions(Action<bool, string> check)
     {
+        foreach (var fn in new[] { "CURRENT_DATE", "CURRENT_DATETIME", "CURRENT_TIME", "CURRENT_TIMESTAMP" })
+        {
+            var query = $"DECLARE `{fn}` STRING; SELECT {fn}, {fn} AS stamp, `{fn}`";
+            check(Bind(query).Items is [_, { Name: null, Type: null, Nullable: null },
+                    { Name.Value: "stamp", Type: null, Nullable: null }, { Type.Value.Base: "STRING" } last] &&
+                last.Name?.Value == fn, "niladic calls cannot bind to an identically named local " + fn);
+        }
+        check(Bind("SELECT t.CURRENT_TIMESTAMP FROM t").Items is [_, { Name.Value: "CURRENT_TIMESTAMP" }],
+            "qualified CURRENT_TIMESTAMP is still a column");
         var result = Bind("SELECT 1");
         check(result is { IsIncomplete: false, Items: [{ Id: 0, ReturnsRows: true },
             { Id: 1, Scope: 0, Span.Start: 7, Span.End: 8, Ordinal: 1, Type.Value.Base: "INT64", Type.Evidence: "inferred",
@@ -521,6 +530,9 @@ internal static class GoogleSqlQueryHintChecks
         check(Local("SELECT Id FROM Orders") is { IsIncomplete: true, ColdDatabases: ["varia-emulator.Sales"], ColdCount: 1,
             Reasons: ["incompleteMetadata"], Items: [_, { Type: null }] } && read.Table.ChildrenCold,
             "a cold BigQuery tier records its exact attach key without loading columns");
+        search.Store.RaiseCopyDroppedAt(read, search.Store.NextFetchNumber());
+        check(!Current(read) && Local("SELECT Id FROM Orders") is { ColdDatabases: null, IsIncomplete: true },
+            "a held copy that missed newer details cannot publish cold notifications");
         var fresh = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, Dataset,
             [Entry("Orders", detail)], children: true, definitions: true)!;
         index.Put(fresh);
@@ -528,6 +540,26 @@ internal static class GoogleSqlQueryHintChecks
             "a replaced dataset cannot publish facts or cold notifications through an old lookup");
         lookup = search.LookupBigQuery(connection.Id, Project);
         check(Known("SELECT Id FROM Orders"), "a new lookup observes the replacement dataset");
+
+        // A pending update dropped for space no longer appears in the overlay. Its slot still carries the drop.
+        var scope = index.Sink?.Scope;
+        calls = 0;
+        try
+        {
+            Bind("SELECT Id FROM Sales.Orders", ["outputType"], lookup, connection.Id, current: held =>
+            {
+                if (++calls == 2) search.Store.RaiseDroppedAt(scope, IndexUnitKind.Dataset, Project, Dataset, search.Store.NextFetchNumber());
+                return Current(held);
+            });
+            check(false, "a dropped pending schema update returned a stale hint");
+        }
+        catch (RequestException error) { check(error.Code == "STALE", "a dropped update during binding retires GoogleSQL hints"); }
+        check(Unknown("SELECT Id FROM Sales.Orders"), "a dropped update blocks old types even with a hot dataset and no pending overlay");
+        fresh.BuiltByNumber = search.Store.NextFetchNumber();
+        fresh.ClearsDroppedAt = true;
+        search.Store.ClearDroppedAtOnPass(scope, IndexUnitKind.Dataset, Project, Dataset, fresh);
+        check(Known("SELECT Id FROM Orders"), "a newer full pass can supply GoogleSQL hints again");
+
         calls = 0;
         try
         {

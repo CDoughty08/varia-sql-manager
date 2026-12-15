@@ -245,7 +245,11 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             SourceFree: (trace || lineage) && SourceFree(expression) ? true : null);
         if (EvaluateTypes && expression is FunctionCall { CallTarget: null } call)
             item = item with { Computation = Computation(call) };
-        slots.Add((item, EvaluateTypes ? Compile(expression, inputs ?? [], scope) : null));
+        // Set mapping may need an input's type while output labels are off. Include preceding
+        // definitions but do not probe unrelated top-level SELECT lists or INSERT VALUES rows.
+        var owner = slots[scope].Item;
+        var infer = EvaluateTypes || sets && (owner.DeclarationKind is not null || owner.Parent is not null && owner.ValuesRow is null);
+        slots.Add((item, infer ? Compile(expression, inputs ?? [], scope) : null));
     }
 
     private void OrderBy(OrderByClause orderBy, int scope, int first, int count)
@@ -265,5 +269,6 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             if (output.Kind != "output" || output.Scope != scope || output.Ordinal != position) continue;
             slots.Add((new(slots.Count, "ordinal", span, Scope: scope, Output: output.Id, Clause: "orderBy"), null));
         }
+
     }
 }
