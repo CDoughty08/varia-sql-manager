@@ -347,6 +347,7 @@ Show information alongside SQL without changing the query. Hints use local analy
 | `textEditor.queryHints.hold` | Hold to reveal | One of `none` (Use the command only), `altShift` (Alt + Shift), `ctrlAlt` (Ctrl + Alt) | Use the command only | All | At once | Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture. |
 | `textEditor.queryHints.maxItems` | Maximum items to display | Integer 100–2,000 | 2,000 | All | At once | Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels. |
 | `textEditor.queryHints.localInference` | Use local type inference | Boolean | True | All | At once | Infer types locally from the SQL and metadata already available to the editor. |
+| `textEditor.queryHints.describedSchema` | Use SQL Server described schemas | Boolean | True | All | At once | Use SQL Server described schemas in the query editor. |
 | `textEditor.queryHints.estimatedSchema` | Use BigQuery dry-run schemas | Boolean | True | All | At once | Use BigQuery dry-run schemas in the query editor. |
 
 ### Text Editor › Query Hints › Inline
@@ -385,6 +386,10 @@ Choose what to show beside each expression. Complex expressions can have unknown
 
 | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- |
+| `textEditor.queryHints.describeSchema.mode` | Describe output schema · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | On demand | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show Describe output schema. |
+| `textEditor.queryHints.describeSchema.detail` | Describe output schema · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show Describe output schema. |
+| `textEditor.queryHints.describeSchema.priority` | Describe output schema · Display priority | Integer 0–100 | 50 | All | At once | Higher values take precedence when labels compete for space. The editor can show Describe output schema. |
+| `textEditor.queryHints.describeSchema.inline` | Describe output schema · Use verified output facts inline | Boolean | False | All | At once | Describe output schema · Use verified output facts inline in the query editor. The editor can show Describe output schema. |
 | `textEditor.queryHints.scanBytes.mode` | Estimated bytes scanned · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show Estimated 5 GiB. |
 | `textEditor.queryHints.scanBytes.scope` | Estimated bytes scanned · Limit to | One of `all` (All eligible sites), `statement` (Current statement), `selection` (Selection) | All eligible sites | All | At once | Narrow the eligible sites. Selection shows nothing when there is no selection. The editor can show Estimated 5 GiB. |
 | `textEditor.queryHints.scanBytes.detail` | Estimated bytes scanned · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show Estimated 5 GiB. |
@@ -435,6 +440,7 @@ Override visibility for SQL Server. Inherit follows each inline setting, then th
 | `textEditor.queryHints.outputType.sqlserver.mode` | Output type · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show [tinyint]. Named "SQL Server overrides · Output type · Visibility" outside its section. |
 | `textEditor.queryHints.nullability.sqlserver.mode` | Nullability · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show [nullable]. Named "SQL Server overrides · Nullability · Visibility" outside its section. |
 | `textEditor.queryHints.ordinal.sqlserver.mode` | Ordinal column references · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show [Revenue]. Named "SQL Server overrides · Ordinal column references · Visibility" outside its section. |
+| `textEditor.queryHints.describeSchema.sqlserver.mode` | Describe output schema · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show Describe output schema. Named "SQL Server overrides · Describe output schema · Visibility" outside its section. |
 
 ### Text Editor › Query Hints › BigQuery overrides
 
@@ -697,4 +703,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (326 today).
+A patch holds at most one entry per setting (332 today).

@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (692)
+## Commands (693)
 
 ### File
 
@@ -219,6 +219,7 @@ keys it uses are listed below.
 | Disconnect | `query.disconnect` | — | — | — | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Connection › Disconnect |
 | Disconnect All Queries | `query.disconnectAll` | — | — | — | `anyDocumentConnected && !documentBusy` | Query › Connection › Disconnect All Queries |
 | Change Database… | `query.changeDatabase` | Ctrl+U | Ctrl+U | ⌘U | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Change Database… |
+| Describe Output Schema… | `editor.describeOutputSchema` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | — |
 | Copy (not in the palette) | `output.copy` | Ctrl+C (`outputGridFocus`) | Ctrl+C (`outputGridFocus`) | ⌘C (`outputGridFocus`) | Always | Query Output context menu › Copy |
 | Copy with Headers (not in the palette) | `output.copyWithHeaders` | Ctrl+Shift+C (`outputGridFocus`) | Ctrl+Shift+C (`outputGridFocus`) | ⇧⌘C (`outputGridFocus`) | Always | Query Output context menu › Copy with Headers |
 | Copy Raw (not in the palette) | `output.copyRaw` | — | — | — | Always | Query Output context menu › Copy Raw |

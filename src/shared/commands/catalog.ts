@@ -1050,6 +1050,11 @@ export const commandCatalog = {
     title: 'Activate Query Hint', category: 'View', palette: false, providers: both,
     precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer'
   },
+  'editor.describeOutputSchema': {
+    title: 'Describe Output Schema…', category: 'Query', keywords: ['codelens', 'query', 'hints', 'types', 'metadata'],
+    providers: ['sqlserver'], precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer',
+    unavailableHint: 'Connect a single SQL Server query, clear the selection and enable Describe output schema under Query Hints.'
+  },
   'editor.inspectQueryHints': {
     title: 'Inspect Query Hints', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
     precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',

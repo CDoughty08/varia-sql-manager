@@ -129,6 +129,7 @@ import { BookmarkService } from '../editor/bookmarks'
 import { EditorDialogs } from '../editor/go-to-line'
 import { StatementPreviewService } from '../editor/statement-preview'
 import { QueryHintController } from '../editor/QueryHintController'
+import { DescribeOutputService } from '../languages/DescribeOutputService'
 import { createFormatOnSaveGate, SqlFormattingService } from '../services/sql-formatting'
 import { SqlQuickFixService } from '../editor/sql-quick-fixes'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
@@ -1148,6 +1149,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const queryHints = new QueryHintController({
     bigQueryCost,
     commands: () => commands,
+    describeOutput: new DescribeOutputService({
+      api, documents, queries, connections, backend, sqlLanguage, objectSearch, settings, quickInput, notifications
+    }, bigQueryCost.hintBudget),
     monaco, documents, connections, backend, sqlLanguage, objectSearch, settings, quickInput, editorPeek, editorGroups, panes, workspace, queries, events
   })
   costHints = queryHints

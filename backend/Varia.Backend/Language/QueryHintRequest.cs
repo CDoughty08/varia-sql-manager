@@ -74,7 +74,7 @@ internal sealed record QueryHintRequest(string RequestId, string DocumentId, int
                 throw Invalid();
     }
 
-    private static bool Uuid(string? value) => value is { Length: 36 } && Guid.TryParseExact(value, "D", out var id) &&
+    internal static bool Uuid(string? value) => value is { Length: 36 } && Guid.TryParseExact(value, "D", out var id) &&
         (id == Guid.Empty || id == Guid.AllBitsSet ||
             value[14] is >= '1' and <= '8' && char.ToLowerInvariant(value[19]) is '8' or '9' or 'a' or 'b');
 

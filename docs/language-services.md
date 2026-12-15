@@ -39,6 +39,26 @@ to move to the expression.
 | Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
 
+### Ask SQL Server for the output schema
+
+Open a new connected SQL Server tab with a simple SELECT and clear any selection. Choose **Describe Output
+Schema…** from the Command Palette or reveal the statement action. Check the server, database and full text
+before choosing **Send to SQL Server**. Cancel is the default. For a supported query, Varia sends the
+**entire document**, including literals. SQL Server compiles it for metadata. Varia never runs the query
+to discover its schema.
+
+The action supports one restricted SELECT, optionally preceded by simple local declarations, in a document
+of at most 32,768 characters. Omit comments and wildcards. An active query session, a transaction or an
+unverified table can prevent a description. For a table, use the schema and table name and a login with
+database **VIEW DEFINITION**. The inspector lists up to 128 verified outputs. Choose one to return to its
+expression. **May be null** means SQL Server could not guarantee a non-null value.
+
+Under **Query Hints › Statements**, turn on **Use verified output facts inline** to apply the response to
+matching output types and nullability. Keep **Use SQL Server described schemas** enabled in General.
+An inspection identifies conflicts with local inference. Editing, reconnecting, changing the target or
+rebuilding its index discards the response. Revealing hints and turning on either setting never send a
+description request.
+
 ### Read a BigQuery estimate
 
 With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,
