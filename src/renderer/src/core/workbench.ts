@@ -1147,7 +1147,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     openIndexDefinition: indexDefinitionOpener({ api, documents, connections, opened: () => focusLater(() => documents.focusActive()) })
   })
   const queryHints = new QueryHintController({
-    bigQueryCost,
+    bigQueryCost, sqlQuickFixes,
     commands: () => commands,
     describeOutput: new DescribeOutputService({
       api, documents, queries, connections, backend, sqlLanguage, objectSearch, settings, quickInput, notifications
@@ -1758,6 +1758,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const listeners = [
     workspaceFocusListeners,
+    queryHints.trackMenus(menus),
     commands.onWillExecute(({ id, source }) => {
       if (source === 'palette' && id !== 'editor.inspectQueryHints' && id !== 'editor.showQueryHints') queryHints.blur()
     }),

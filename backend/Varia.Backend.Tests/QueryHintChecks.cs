@@ -36,6 +36,7 @@ internal static class QueryHintChecks
         await Cancellation(check);
         await ResetDuringCancellation(check);
         Bounds(check);
+        ProjectionTypes(check);
     }
 
     private static async Task Dispatch(Action<bool, string> check)
@@ -297,6 +298,62 @@ internal static class QueryHintChecks
         }
     }
 
+    private static void ProjectionTypes(Action<bool, string> check)
+    {
+        var request = Request() with { Text = "SELECT * FROM t", Focus = null, Families = ["narrowing"] };
+        string[] path = ["d", "s", "t"], columns = ["a", "b", "c"];
+        QueryHintType?[] types = [new("nvarchar", new(8, "utf16"), Collation: "Latin1_General_100_BIN2"),
+            null, new("decimal", Precision: 8, Scale: 2)];
+        foreach (var (family, invalid) in new (string, QueryHintType?[])[]
+        {
+            ("starPreview", types), ("narrowing", types[..2]),
+            ("implicitConversion", [null, new("nvarchar", new(8, "bytes")), null])
+        })
+        {
+            var facts = new QueryHintBuilder(request with { Families = [family] }, 0);
+            try { facts.Project(new(path, columns, DataTypes: invalid)); check(false, "invalid wildcard type proof escaped"); }
+            catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "check projection type permissions, order and units"); }
+        }
+
+        var inspection = new QueryHintItem(1, "source", new(14, 15), Scope: 0, Name: new("t", "index"),
+            Usage: "read", Object: new(path, "table"));
+        foreach (var mixed in new[] { inspection with { Path = path }, inspection with { Local = true } })
+        {
+            var facts = new QueryHintBuilder(request with { Families = ["narrowing", "objectPeek"] }, 0);
+            facts.Add(new QueryHintItem(0, "scope", new(0, request.Text.Length)));
+            try { facts.Add(mixed); check(false, "a wildcard source claimed a second inspection identity"); }
+            catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "keep wildcard and inspected sources separate"); }
+        }
+
+        QueryHintResult Filled(int extra, bool inspect = false)
+        {
+            var facts = new QueryHintBuilder(inspect ? request with { Families = ["narrowing", "objectPeek"] } : request, 0);
+            facts.Project(new(path, columns, DataTypes: types));
+            facts.Add(new QueryHintItem(0, "scope", new(0, request.Text.Length)));
+            facts.Add(new QueryHintItem(1, "star", new(7, 8), Scope: 0, Source: 2));
+            facts.Add(new QueryHintItem(2, "source", new(14, 15), Scope: 0, Path: path));
+            // Each ASCII path component counts twice (projection + source), each column once.
+            var remaining = QueryHintBuilder.MaxMetadataBytes + extra - 2 * path.Length - columns.Length -
+                JsonSerializer.SerializeToUtf8Bytes(types, Wire).Length;
+            if (inspect)
+            {
+                facts.Add(new QueryHintItem(3, "source", new(14, 15), Scope: 0, Name: new("t", "index"), Usage: "read",
+                    Object: new(path, "table", Alias: "x")));
+                remaining -= path.Length + 2; // object path, name and alias
+            }
+            for (var i = inspect ? 4 : 3; remaining > 0; i++, remaining -= 1024)
+                facts.Add(new QueryHintItem(i, "source", new(14, 15), Scope: 0,
+                    Name: new(new string('a', Math.Min(remaining, 1024)), "syntax")));
+            return facts.Build();
+        }
+        check(Filled(0) is { Projections: [{ DataTypes: [not null, null, not null] }] } &&
+            Filled(1) is { Projections: null, Items.Count: 0, Reasons: ["budget"] },
+            "canonical type arrays include null placeholders and punctuation in the shared byte limit");
+        check(Filled(0, inspect: true) is { Projections.Count: 1 } &&
+            Filled(1, inspect: true) is { Projections: null, Items.Count: 0, Reasons: ["budget"] },
+            "object inspection and typed wildcard metadata must fit together or the entire answer is suppressed");
+    }
+
     private static void Bounds(Action<bool, string> check)
     {
         var request = Request();
@@ -316,18 +373,124 @@ internal static class QueryHintChecks
         var metadata = NewFacts();
         var name = new string('界', 1024);
         for (int i = 1; i <= 86; i++) metadata.Add(new QueryHintItem(i, "source", new(7, 8), Scope: 0, Name: new(name, "syntax")));
-        check(new[] { items, edges, metadata }.All(f => f.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"], IsIncomplete: true }),
+        var conversions = new QueryHintBuilder(request with { Families = ["narrowing"] }, null);
+        conversions.Add(new QueryHintItem(0, "scope", new(0, 8)));
+        for (int i = 1; i <= 360; i++)
+            conversions.Add(new QueryHintItem(i, "conversion", new(7, 8), Scope: 0, Conversion: new(
+                new("varchar", new(80, "bytes"), Collation: name[..128]), new("nvarchar", new(32, "utf16"), Collation: name[..128]),
+                "write", true, false)));
+        check(new[] { items, edges, metadata, conversions }.All(f => f.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"], IsIncomplete: true }),
             "item, edge and UTF-8 metadata budgets drop whole graphs");
+        foreach (var provider in new[] { Providers.SqlServer, Providers.BigQuery })
+        {
+            foreach (var family in new[] { "implicitConversion", "narrowing", "outputType" })
+            {
+                foreach (var evidence in new[] { "syntax", "index" })
+                {
+                    const string sql = "INSERT t SELECT 1";
+                    var query = Request(provider) with { Text = sql, Focus = null, Families = [family] };
+                    var route = new QueryHintBuilder(query, evidence == "index" ? 0 : null);
+                    route.Add(new QueryHintItem(0, "scope", new(0, sql.Length), Destination: ["t"]));
+                    var allowed = family != "outputType" && (provider == Providers.SqlServer || evidence == "syntax");
+                    try
+                    {
+                        route.Add(new QueryHintItem(1, "target", new(7, 8), Scope: 0, Ordinal: 1, Name: new("id", evidence), Implicit: true));
+                        check(allowed, "only SQL Server can prove implicit target order from an index, and only for a relevant family");
+                    }
+                    catch (RequestException ex)
+                    {
+                        check(!allowed && ex.Code == "BACKEND_ERROR", "declared destinations work for either conversion family in both dialects");
+                    }
+                }
+            }
+        }
+        var preview = new QueryHintBuilder(request with { Families = ["starPreview"] }, 0);
+        var labels = Enumerable.Range(0, 100).Select(i => "col" + i).ToArray();
+        check(!preview.Project(new(["db", "dbo", "t"], labels, [.. Enumerable.Repeat(name, labels.Length)])) &&
+            preview.Build() is { Projections: null, Reasons: ["budget"] }, "star preview types count against the UTF-8 metadata budget");
+        var count = new QueryHintBuilder(request with { Families = ["starCount"] }, 0);
+        var many = Enumerable.Range(0, QueryHintBuilder.MaxItems).Select(i => "col" + i).ToArray();
+        check(count.Project(new(["db", "dbo", "T"], many)) && !count.Project(new(["db", "dbo", "t"], ["extra"])) &&
+            count.Build() is { Projections: null, Reasons: ["budget"] }, "projection limits are cumulative across exact paths");
+        var review = new QueryHintBuilder(request with { Families = ["starPreview", "argument"] }, 0);
+        review.Add(new QueryHintItem(0, "scope", new(0, 8)));
+        for (var i = 1; i <= 85; i++)
+            review.Add(new QueryHintItem(i, "argument", new(7, 8), Scope: 0, Argument: new("builtIn", name, true, false)));
+        check(!review.Project(new(["db", "dbo", "T"], ["n"], [name])) &&
+            review.Build() is { Items.Count: 0, Projections: null, Reasons: ["budget"] },
+            "argument labels and wildcard metadata share one UTF-8 budget");
+        var orphan = new QueryHintBuilder(request with { Families = ["starAction"] }, 0);
+        orphan.Project(new(["db", "schema", "T"], ["x"]));
+        try { orphan.Build(); check(false, "unreferenced projection escaped"); }
+        catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "only a linked star may carry a complete projection"); }
+        var conflicting = new QueryHintBuilder(request with { Families = ["trace"] }, 0);
+        conflicting.Add(new QueryHintItem(0, "scope", new(0, 8), DeclarationKind: "cte", Declaration: "x", Identifier: new(7, 8)));
+        try
+        {
+            conflicting.Add(new QueryHintItem(1, "source", new(7, 8), Scope: 0, Path: ["db", "dbo", "x"], DefinitionId: 0));
+            check(false, "a local definition claimed an indexed wildcard path");
+        }
+        catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "local and indexed source identities are mutually exclusive"); }
+        var links = NewFacts();
+        int[] inputs = [.. Enumerable.Range(1, QueryHintBuilder.MaxStarSources)];
+        foreach (var id in inputs) links.Add(new QueryHintItem(id, "source", new(7, 8), Scope: 0, Local: true));
+        for (int i = 0; i <= QueryHintBuilder.MaxEdges / inputs.Length; i++)
+            links.Add(new QueryHintItem(inputs.Length + i + 1, "star", new(7, 8), Scope: 0, Sources: inputs));
+        check(links.Build() is { Items.Count: 0, Reasons: ["budget"] },
+            "many stars sharing a small set of sources cannot bypass the reference budget");
+        foreach (var addStar in new[] { true, false })
+        {
+            var combined = NewFacts();
+            foreach (var id in inputs) combined.Add(new QueryHintItem(id, "source", new(7, 8), Scope: 0, Local: true));
+            var target = inputs.Length + 1;
+            combined.Add(new QueryHintItem(target, "output", new(7, 8), Scope: 0));
+            var full = QueryHintBuilder.MaxEdges / inputs.Length;
+            for (var i = 1; i <= full; i++)
+                combined.Add(new QueryHintItem(target + i, "star", new(7, 8), Scope: 0, Sources: inputs));
+            var rest = QueryHintBuilder.MaxEdges % inputs.Length;
+            for (var i = 1; i <= rest; i++) combined.Add(new QueryHintEdge("contributes", i, target, "syntax"));
+            check(combined.Build().Edges.Count == rest, "exact combined source and trace budget is available");
+            var accepted = addStar
+                ? combined.Add(new QueryHintItem(target + full + 1, "star", new(7, 8), Scope: 0, Source: 1))
+                : combined.Add(new QueryHintEdge("contributes", rest + 1, target, "syntax"));
+            check(!accepted && combined.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"] },
+                "one extra wildcard reference or trace edge drops the entire graph");
+        }
+        var replaced = new QueryHintBuilder(Request(Providers.BigQuery) with { Families = ["trace", "argument"] }, null);
+        replaced.Add(new QueryHintItem(0, "scope", new(0, 8)));
+        replaced.Add(new QueryHintItem(1, "source", new(7, 8), Scope: 0, Local: true));
+        replaced.Add(new QueryHintItem(2, "argument", new(7, 8), Scope: 0, Argument: new("builtIn", "text", true, false)));
+        int[] expressions = [.. Enumerable.Range(3, 63)];
+        foreach (var expr in expressions)
+            replaced.Add(new QueryHintItem(expr, "expression", new(7, 8), Scope: 0, Name: new("x" + expr, "syntax")));
+        var used = expressions.Length + 1;
+        for (var i = 0; i < QueryHintBuilder.MaxEdges / used; i++)
+            replaced.Add(new QueryHintItem(100 + i, "star", new(7, 8), Scope: 0, Source: 1, Replacements: expressions));
+        var remainder = QueryHintBuilder.MaxEdges % used;
+        foreach (var expr in expressions.Take(remainder)) replaced.Add(new QueryHintEdge("contributes", 1, expr, "syntax"));
+        check(replaced.Build().Edges.Count == remainder &&
+            !replaced.Add(new QueryHintEdge("contributes", 1, expressions[remainder], "syntax")) &&
+            replaced.Build() is { Items.Count: 0, Reasons: ["budget"] },
+            "replacement expressions, source IDs and ordinary edges still share the limit with argument sites present");
         foreach (var invalid in new QueryHintItem[]
         {
             new(1, "source", new(7, 8), Scope: 0, Name: new("a\u202eb", "syntax")),
             new(1, "source", new(7, 8), Scope: 0, Name: new("x", "index")),
             new(1, "output", new(7, 8), Scope: 0, Ordinal: 1, Type: new(new("int"), "observed")),
             new(1, "output", new(7, 8), Scope: 0, Form: "unknown"),
+            new(1, "output", new(7, 8), Scope: 0, Form: "column", Computation: "window"),
+            new(1, "output", new(7, 8), Scope: 0, Form: "column", NullExtended: true),
+            new(1, "output", new(7, 8), Scope: 0, SetType: new(new("int"), "inferred")),
+            new(1, "conversion", new(7, 8), Scope: 0),
+            new(1, "conversion", new(7, 8), Scope: 0, Conversion: new(new("int"), new("bigint"), "expression", false, false)),
             new(1, "output", new(7, 8), Scope: 0, Form: "literal", AliasEnd: 9),
             new(1, "output", new(7, 8), Scope: 0, Form: "column", AliasEnd: 7),
             new(1, "ordinal", new(7, 8), Scope: 0, Output: 2, Clause: "orderBy"),
             new(1, "source", new(7, 8), Scope: 0, Output: 2, Clause: "orderBy"),
+            new(1, "source", new(7, 8), Scope: 0, Path: ["db", "dbo", "t"]),
+            new(1, "star", new(7, 8), Scope: 0, Sources: [1, 1]),
+            new(1, "star", new(7, 8), Scope: 0, Source: 1, Sources: [1, 2]),
+            new(1, "output", new(7, 8), Scope: 0, Local: true),
             new(1, "output", new(7, 9), Scope: 0), new(1, "expression", new(7, 8), Scope: 9)
         })
         {

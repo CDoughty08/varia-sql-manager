@@ -21,7 +21,9 @@ In a single GoogleSQL query, [query hints](language-services.md#query-hints) sho
 nullability and the columns referenced by numeric `ORDER BY` and `GROUP BY` positions. Use the BigQuery
 overrides in Options to change visibility just for this dialect. A session default, temporary table or
 incomplete field path can make a column uncertain. The editor skips those labels. Revealing a hint does
-not submit a job, run a dry run or request additional schema data.
+not submit a job, run a dry run or request additional schema data. A complete cached schema lets the editor
+count top-level fields, including one for each record regardless of how many members it contains.
+Choose **Peek** on a table, view or routine to open its metadata.
 
 ## Connect dialog
 

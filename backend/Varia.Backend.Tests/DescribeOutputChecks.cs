@@ -167,16 +167,18 @@ internal static class DescribeOutputChecks
         var request = Sample(id, "DECLARE @n int=2;\r\nSELECT N'📦' AS cargo, @n") with { Version = 2 };
         Task<object> Describe(DescribeOutputRequest input) =>
             service.DispatchAsync("language.describeOutput", JsonSerializer.SerializeToElement(input, Wire), Wire);
-        Task<object> Bind(DescribeOutputRequest input, object context) =>
+        Task<object> Bind(DescribeOutputRequest input, object context, string[]? families = null) =>
             service.DispatchAsync("language.queryHints", JsonSerializer.SerializeToElement(new
             {
-                requestId = Id(), documentId = input.SessionId, input.Version, input.Text, context, families = new[] { "outputType" }
+                requestId = Id(), documentId = input.SessionId, input.Version, input.Text, context, families = families ?? ["outputType"]
             }, Wire), Wire);
 
         var opens = 0;
         service.Open = (_, _) => { opens++; throw new InvalidOperationException("offline"); };
         var sql = new { providerId = Providers.SqlServer, connectionId = id, database = "One" };
-        await Bind(request, sql);
+        check(await Bind(request, sql, ["describeSchema"]) is QueryHintResult
+            { IsIncomplete: false, Items: [{ DescribeCandidate: true }, { Ordinal: 1 }, { Ordinal: 2 }] } && opens == 0,
+            "Describe alone identifies the final projection through passive dispatch without opening a connection");
         foreach (var mismatch in new[]
         {
             request with { Version = 1 }, request with { Text = request.Text.Replace("\r\n", "\n") },
