@@ -83,8 +83,9 @@ It does not verify that the source exists or describe the data returned.
 
 Follow supported CTEs, derived tables and temporary objects using the same column trace commands. Set a
 source limit or summarize several inputs with a count. Ambiguous names, incomplete expressions and paths
-beyond the hop limit can leave an output unlabelled. The output type option for CTEs controls labels
-inside the definition separately from types in the outer query.
+beyond the hop limit can leave an output unlabelled. After a write can change which rows a temporary
+table contains, **Base** stops at that table. You can still trace a read to a declared column.
+The output type option for CTEs controls labels inside the definition separately from types in the outer query.
 
 GoogleSQL **Name-based mapping** shows the matching name and position in the first branch of a supported
 `BY NAME` or `CORRESPONDING` operation. A name match can change position. Disable **Positional mapping**
@@ -97,7 +98,9 @@ independently. Each has separate switches for qualified and unqualified stars. *
 list you can filter without editing the query. Choose the maximum preview length and whether to show available types
 and warn about repeated names. The total always describes the entire expansion.
 
-Only a complete list from the local editor and available index can produce a hint. A missing hint leaves the
+Only a complete list from the local editor and available index can produce a hint. In BigQuery the count
+includes each top-level field once, including a repeated field. A partial schema, a sample shard or a list
+of nested paths alone cannot establish that order. A missing hint leaves the
 existing Quick Fix available under its usual conditions. **Expand \*** invokes the same edit with the same
 formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
 

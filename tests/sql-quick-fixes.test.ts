@@ -321,11 +321,19 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     expect(result.replacement).toBeUndefined()
   })
 
+  it.each(['[r.a, r.b]', 'ARRAY<STRUCT<a INT64, b INT64>>[STRUCT(r.a, r.b)]'])('keeps a derived GoogleSQL %s as one named column', async expression => {
+    const sql = `SELECT * FROM (SELECT ${expression} AS arr, 9 AS a FROM (SELECT 1 AS a, 2 AS b) r) d`
+    const result = await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'bigquery', defaults: {} })
+    expect(result.replacement).toBe('arr, a')
+  })
+
   it('rejects ambiguous REPLACE names and invalid nested substitutions', async () => {
     for (const sql of [
       'WITH t AS (SELECT 1 AS `prefix.x`) SELECT * REPLACE (2 AS x) FROM t',
       'WITH t AS (SELECT 1 AS x) SELECT * REPLACE (2 AS x) FROM t a CROSS JOIN t b',
-      'WITH t AS (SELECT 1 AS x), u AS (SELECT * REPLACE (2 AS y) FROM t) SELECT * FROM u'
+      'WITH t AS (SELECT 1 AS x), u AS (SELECT * REPLACE (2 AS y) FROM t) SELECT * FROM u',
+      'WITH t AS (SELECT 1 AS x), u AS (SELECT * EXCEPT (absent) FROM t) SELECT * FROM u',
+      'SELECT * FROM (SELECT [r.a, r.b AS arr FROM (SELECT 1 AS a, 2 AS b) r) d'
     ]) {
       const result = await expandStarAtOffset(sql, sql.lastIndexOf('*'), { dialect: 'bigquery', defaults: {} })
       expect(result.replacement).toBeUndefined()
@@ -3198,11 +3206,11 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     const workDefs: string[] = []
     for (let i = 1; i <= 16; i++) {
       const prevA = i === 1 ? 'ds.wideA' : `a${i - 1}`
-      workDefs.push(`a${i} AS (SELECT * EXCEPT (nonexistent) FROM ${prevA})`)
+      workDefs.push(`a${i} AS (SELECT * EXCEPT (c${i}) FROM ${prevA})`)
     }
     for (let i = 1; i <= 16; i++) {
       const prevB = i === 1 ? 'ds.wideB' : `b${i - 1}`
-      workDefs.push(`b${i} AS (SELECT * EXCEPT (nonexistent) FROM ${prevB})`)
+      workDefs.push(`b${i} AS (SELECT * EXCEPT (c${i}) FROM ${prevB})`)
     }
     const workSql = `WITH ${workDefs.join(', ')}\nSELECT * FROM a16 JOIN b16 USING (c0)`
     const workRes = await expandStarAtOffset(workSql, workSql.lastIndexOf('*'), {

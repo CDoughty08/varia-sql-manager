@@ -1,13 +1,19 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Emitter, EventBus } from '../src/renderer/src/core/events'
+import { editorContribution } from '../src/renderer/src/contributions/editor'
 import { QueryHintController } from '../src/renderer/src/editor/QueryHintController'
 import { queryHintViews } from '../src/renderer/src/editor/query-hint-target'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../src/renderer/src/languages/EditorPeekService'
 import { MenuController } from '../src/renderer/src/menus/MenuController'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
+import { resolveHotStars, type QueryHintStar } from '../src/renderer/src/editor/query-hint-stars'
+import { findStarsInQuery } from '../src/shared/completion/expand-star'
+import { previousWelcomeQueryText, welcomeQueryText } from '../src/renderer/src/services/documents'
+import { languageLimits } from '../src/shared/language-service'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
 import type { QueryHintId } from '../src/shared/query-hints/catalog'
+import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
 
@@ -38,7 +44,7 @@ function signal() {
   }
 }
 
-function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { text, graph }) {
+function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { text, graph }, connectionId?: string) {
   const root = document.createElement('div')
   document.body.append(root)
   const model = monaco.editor.createModel(sample.text, 'sql')
@@ -73,13 +79,17 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
     getSnapshot: () => ({ revision, values }),
     set(changes: Partial<SettingsValues>) { revision++; values = { ...values, ...changes }; settings.notify() }
   }
-  const queryHints = vi.fn(async (source: typeof model, _ids: readonly QueryHintId[], _signal: AbortSignal) =>
-    ({ ...sample.graph, version: source.getVersionId() }))
+  const queryHints = vi.fn(async (source: typeof model, _ids: readonly QueryHintId[], _signal: AbortSignal):
+    Promise<QueryHintsResult | 'preempted' | undefined> => ({ ...sample.graph, version: source.getVersionId() }))
   const sqlLanguage = {
     ...signal(), queryHints, isForegroundBusy: () => false, onForegroundChange: () => () => {},
-    hintBinding: () => ({ documentId: tab, context: { providerId: doc.provider }, key: doc.provider, epoch: 1 })
+    hintBinding: () => ({ documentId: tab, context: { providerId: doc.provider, connectionId }, generation: connectionId ? 1 : undefined, key: doc.provider, epoch: 1 })
   }
+  const resolveStars = vi.fn((source: typeof model, graph: QueryHintsResult, _editor: typeof editor, current: () => boolean,
+    eligible: (star: QueryHintStar['star']) => boolean) =>
+    resolveHotStars(graph, findStarsInQuery(source.getValue(), graph.provider), {}, source.getValueLength(), 200, current, undefined, eligible))
   const controller = new QueryHintController({
+    sqlQuickFixes: { resolveQueryHintStars: resolveStars },
     monaco, quickInput, settings, documents, events, queries, workspace, sqlLanguage,
     editorGroups: { ...signal(), groupOf: () => group }, panes: { ...signal(), getSnapshot: () => ({ editor: true }) },
     backend: { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }, connections: signal(),
@@ -97,7 +107,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
     vi.restoreAllMocks()
     vi.useRealTimers()
   })
-  return { controller, slot, editor, other, focus, model, queries, queryHints, settings, doc, group, documents, workspace, events, quickInput }
+  return { controller, slot, editor, other, focus, model, queries, queryHints, resolveStars, settings, doc, group, documents, workspace, events, quickInput }
 }
 
 const insert = 'INSERT INTO t(a) SELECT b'
@@ -120,6 +130,19 @@ function traceFixture(prefs: Partial<SettingsValues> = {}) {
   const highlights = (owner = setup.editor) =>
     owner.getLineDecorations(1)?.filter(d => d.options.className?.includes('query-hint-trace-'))
   return { ...setup, highlights }
+}
+
+function hintCommands({ controller, documents }: Pick<ReturnType<typeof fixture>, 'controller' | 'documents'>) {
+  const reportWarning = vi.fn()
+  type Command = { run(): void; when(): boolean }
+  const specs = new Map<string, Command>()
+  const commands = { reportWarning, register(id: string, spec: Command) {
+    specs.set(id, spec)
+    return { dispose() {} }
+  } }
+  const registration = editorContribution({ commands, documents, queryHints: controller } as unknown as Parameters<typeof editorContribution>[0])
+  onTestFinished(() => registration.dispose())
+  return { reportWarning, command: (id: string) => specs.get(id)! }
 }
 
 describe('column trace in Monaco', () => {
@@ -157,9 +180,113 @@ describe('column trace in Monaco', () => {
     expect(highlights()).toHaveLength(0)
   })
 
+  it('rejects blank, welcome and oversized text at invocation without reading text for menu state', async () => {
+    const { controller, queryHints, model } = traceFixture({ 'textEditor.queryHints.trace.trigger': 'command' })
+    const read = vi.spyOn(model, 'getValue')
+    for (const sql of ['', ' \r\n ', welcomeQueryText, previousWelcomeQueryText.replaceAll('\n', '\r\n')]) {
+      model.setValue(sql)
+      read.mockClear()
+      expect(controller.canTrace(tab)).toBe(true)
+      expect(read).not.toHaveBeenCalled()
+      expect(controller.trace(tab)).toBe(false)
+      expect(controller.inspectTrace(tab)).toBe(false)
+      expect(controller.clearTrace(tab)).toBe(false)
+    }
+    model.setValue(insert)
+    vi.spyOn(model, 'getValueLength').mockReturnValue(languageLimits.documentCharacters + 1)
+    read.mockClear()
+    expect(controller.trace(tab)).toBe(false)
+    expect(controller.inspectTrace(tab)).toBe(false)
+    expect(read).not.toHaveBeenCalled()
+    await tick()
+    expect(queryHints).not.toHaveBeenCalled()
+  })
+
+  it.each(['missing', 'failed', 'preempted'])('allows a new explicit request after %s analysis without looping', async outcome => {
+    const { controller, queryHints, quickInput } = traceFixture({ 'textEditor.queryHints.trace.trigger': 'command' })
+    if (outcome === 'preempted') queryHints.mockResolvedValueOnce('preempted').mockResolvedValueOnce('preempted')
+    else if (outcome === 'failed') queryHints.mockRejectedValueOnce(new Error('unavailable'))
+    else queryHints.mockResolvedValueOnce(undefined)
+    expect(controller.inspectTrace(tab)).toBe(true)
+    await tick(2000)
+    const attempts = outcome === 'preempted' ? 2 : 1
+    expect(queryHints).toHaveBeenCalledTimes(attempts)
+    expect(quickInput.visible).toBe(false)
+    expect(controller.inspectTrace(tab)).toBe(true)
+    await tick(50)
+    expect(controller.inspectTrace(tab)).toBe(true)
+    await tick(70)
+    expect(queryHints).toHaveBeenCalledTimes(attempts + 1)
+    expect(quickInput.visible).toBe(true)
+  })
+
+  it.each(['extra cursor', 'move and return'])('cancels pending inspection after a transient %s', async change => {
+    const { controller, editor, quickInput, highlights, queryHints } = traceFixture({ 'textEditor.queryHints.trace.trigger': 'command' })
+    const origin = new monaco.Selection(1, 15, 1, 15)
+    expect(controller.inspectTrace(tab)).toBe(true)
+    if (change === 'extra cursor') {
+      editor.setSelections([origin, new monaco.Selection(1, 25, 1, 25)])
+      await tick()
+    } else editor.setPosition({ lineNumber: 1, column: 25 })
+    editor.setSelection(origin)
+    await tick()
+    expect(quickInput.visible).toBe(false)
+    expect(highlights()).toHaveLength(0)
+    expect(controller.inspectTrace(tab)).toBe(true)
+    expect(quickInput.visible).toBe(true)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
+  it.each(['editor.traceQueryColumn', 'editor.inspectQueryTrace'])('reports an unlinked %s equally on a fresh and cached analysis', async name => {
+    const sql = 'SELECT 1'
+    const { slot, editor, controller, documents, queryHints } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'always',
+      'textEditor.queryHints.trace.trigger': 'command'
+    }, 1, { text: sql, graph: queryHintGraphSchema(sql).parse({
+      provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [], items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: sql.length }, returnsRows: true },
+        { kind: 'output', form: 'literal', id: 1, ordinal: 1, scope: 0, span: { start: 7, end: 8 } }
+      ]
+    }) })
+    editor.setPosition({ lineNumber: 1, column: 8 })
+    slot.setVisible(true)
+    const { command, reportWarning } = hintCommands({ controller, documents })
+    const { run } = command(name)
+    run()
+    expect(reportWarning).not.toHaveBeenCalled()
+    await tick()
+    expect(reportWarning).toHaveBeenCalledOnce()
+    run()
+    expect(reportWarning).toHaveBeenCalledTimes(2)
+    expect(reportWarning.mock.calls[1]).toEqual(reportWarning.mock.calls[0])
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
+  it.each(['caret', 'focus', 'picker', 'edit'])('withholds a deferred no-links warning after a change to %s', async change => {
+    const { slot, controller, editor, focus, quickInput, model } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'always',
+      'textEditor.queryHints.trace.trigger': 'command'
+    })
+    editor.setPosition({ lineNumber: 1, column: 8 })
+    slot.setVisible(true)
+    const missing = vi.fn()
+    expect(controller.inspectTrace(tab, missing)).toBe(true)
+    if (change === 'caret') editor.setPosition({ lineNumber: 1, column: 1 })
+    if (change === 'focus') focus.mockReturnValue(false)
+    if (change === 'picker') controller.chooseMode(tab)
+    if (change === 'edit') model.setValue(text + ' ')
+    await tick()
+    quickInput.hide('cancel')
+    focus.mockReturnValue(true)
+    editor.setPosition({ lineNumber: 1, column: 8 })
+    await tick()
+    expect(missing).not.toHaveBeenCalled()
+  })
+
   it('keeps an explicit pinned trace and its original selection across temporary label reveals', async () => {
     const { editor, controller, highlights, queryHints } = traceFixture({
-      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command',
+      'textEditor.queryHints.outputType.mode': 'onDemand'
     })
     const origin = new monaco.Selection(1, 16, 1, 15)
     editor.setSelection(origin)
@@ -168,14 +295,241 @@ describe('column trace in Monaco', () => {
     expect(controller.stepTrace(tab, 1)).toBe(true)
     for (let n = 0; n < 2; n++) {
       expect(controller.toggleReveal(tab)).toBe(true)
+      expect(highlights()).toHaveLength(0)
+      expect(controller.returnTrace(tab)).toBe(false)
       await tick()
       expect(highlights()).toHaveLength(2)
       expect(controller.canStepTrace(tab)).toBe(true)
       expect(editor.getPosition()?.column).toBe(25)
     }
+    expect(queryHints.mock.calls.map(call => call[1])).toEqual([['trace'], ['outputType', 'trace'], ['trace']])
+    expect(controller.stepTrace(tab, -1)).toBe(true)
+    expect(editor.getSelection()).toEqual(origin)
+    expect(controller.stepTrace(tab, 1)).toBe(true)
     expect(controller.returnTrace(tab)).toBe(true)
     expect(editor.getSelection()).toEqual(origin)
+  })
+
+  it('keeps the same pinned trace without a new request when reveal uses the same families', async () => {
+    const { controller, editor, highlights, queryHints } = traceFixture({
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+    })
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    controller.toggleReveal(tab)
+    expect(highlights()).toHaveLength(2)
+    await tick()
     expect(queryHints).toHaveBeenCalledOnce()
+    expect(controller.returnTrace(tab)).toBe(true)
+    expect(editor.getPosition()?.column).toBe(15)
+  })
+
+  it('retains a pin across unrelated provider, presentation and tab overrides', async () => {
+    const { editor, controller, settings, queryHints, highlights } = traceFixture({
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+    })
+    const origin = new monaco.Selection(1, 16, 1, 15)
+    editor.setSelection(origin)
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    settings.set({ 'textEditor.queryHints.outputType.bigquery.mode': 'always' })
+    expect(controller.canStepTrace(tab)).toBe(true)
+    await tick()
+    settings.set({ 'textEditor.queryHints.appearance.brackets': false, 'textEditor.queryHints.trace.bigquery.mode': 'off' })
+    expect(highlights()).toHaveLength(2)
+    await tick()
+    expect(controller.setMode(tab, 'trace', 'always')).toBe(true)
+    expect(controller.canStepTrace(tab)).toBe(true)
+    expect(queryHints).toHaveBeenCalledOnce()
+    controller.setMode(tab, 'outputType', 'always')
+    expect(highlights()).toHaveLength(0)
+    await tick()
+    expect(highlights()).toHaveLength(2)
+    expect(editor.getPosition()?.column).toBe(25)
+    controller.restoreModes(tab)
+    await tick()
+    expect(controller.stepTrace(tab, -1)).toBe(true)
+    expect(editor.getSelection()).toEqual(origin)
+    expect(queryHints.mock.calls.map(call => call[1])).toEqual([['trace'], ['outputType', 'trace'], ['trace']])
+  })
+
+  it.each(['trace settings', 'disabled', 'mute'])('clears a pinned command when changing %s', async change => {
+    const { controller, highlights, settings } = traceFixture({
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+    })
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    if (change === 'trace settings') settings.set({ 'textEditor.queryHints.trace.direction': 'inputs' })
+    if (change === 'disabled') controller.setMode(tab, 'trace', 'off')
+    if (change === 'mute') controller.toggleMute(tab)
+    expect(highlights()).toHaveLength(0)
+    await tick()
+    expect(controller.returnTrace(tab)).toBe(false)
+  })
+
+  it('does not restore a pin onto a different editor sharing the same model', async () => {
+    const { controller, other, focus, highlights } = traceFixture({
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command',
+      'textEditor.queryHints.outputType.mode': 'onDemand'
+    })
+    const sibling = controller.bindEditor(other)
+    sibling.setVisible(true)
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    controller.toggleReveal(tab)
+    focus.mockReturnValue(false)
+    vi.mocked(other.hasTextFocus).mockReturnValue(true)
+    await tick()
+    expect(highlights()).toHaveLength(0)
+    expect(highlights(other)).toHaveLength(0)
+    expect(controller.returnTrace(tab)).toBe(false)
+    sibling.dispose()
+  })
+
+  it.each(['clear', 'edit', 'rebind'] as const)('drops a suspended pin after %s, even if the cancelled analysis returns', async action => {
+    const { editor, model, controller, highlights, queryHints, queries, documents } = traceFixture({
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command',
+      'textEditor.queryHints.outputType.mode': 'onDemand'
+    })
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    const version = model.getVersionId()
+    let resume!: () => void
+    const blocked = new Promise<void>(resolve => { resume = resolve })
+    queryHints.mockImplementationOnce(async () => {
+      await blocked
+      return { ...traceGraph, version }
+    })
+    controller.toggleReveal(tab)
+    await tick()
+    const signal = queryHints.mock.calls[1][2]
+    expect(signal.aborted).toBe(false)
+    expect(highlights()).toHaveLength(0)
+    if (action === 'clear') {
+      const { command } = hintCommands({ controller, documents })
+      expect(command('editor.returnQueryTrace').when()).toBe(false)
+      const clear = command('editor.clearQueryTrace')
+      expect(clear.when()).toBe(true)
+      clear.run()
+      expect(clear.when()).toBe(false)
+    } else if (action === 'edit') model.setValue(insert + ' ')
+    else { queries.version++; queries.notify() }
+    expect(signal.aborted).toBe(true)
+    resume()
+    await tick()
+    if (!controller.isRevealed(tab)) controller.toggleReveal(tab)
+    await tick()
+    expect(controller.hasTrace(tab)).toBe(false)
+    expect(controller.returnTrace(tab)).toBe(false)
+    expect(highlights()).toHaveLength(0)
+    if (action !== 'edit') expect(editor.getPosition()?.column).toBe(25)
+  })
+
+  it('requires the same origin and hop in the replacement graph before restoring a pin', async () => {
+    const { model, controller, highlights, queryHints } = traceFixture({
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command',
+      'textEditor.queryHints.outputType.mode': 'onDemand'
+    })
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    queryHints.mockResolvedValueOnce({
+      ...traceGraph, version: model.getVersionId(),
+      items: traceGraph.items.map(item => item.kind === 'output' ? { ...item, span: { start: 17, end: 25 } } : item)
+    })
+    controller.toggleReveal(tab)
+    await tick()
+    expect(highlights()).toHaveLength(0)
+    expect(controller.returnTrace(tab)).toBe(false)
+    controller.toggleReveal(tab)
+    await tick()
+    expect(controller.hasTrace(tab)).toBe(false)
+  })
+
+  it('re-proves a pinned origin and hop when a different wildcard enters or leaves the viewport', async () => {
+    const sql = insert + ';\nSELECT * FROM (SELECT 1 AS x) d'
+    const start = sql.indexOf('(SELECT')
+    const star = sql.indexOf('*')
+    const graph = queryHintGraphSchema(sql).parse({
+      ...traceGraph, isIncomplete: true, reasons: ['unknownWidth'], items: [
+        ...traceGraph.items,
+        { kind: 'scope', id: 3, span: { start: insert.length + 2, end: sql.length }, returnsRows: true },
+        { kind: 'star', id: 4, scope: 3, source: 5, span: { start: star, end: star + 1 } },
+        { kind: 'source', id: 5, scope: 3, name: { value: 'd', evidence: 'syntax' }, local: true, span: { start, end: sql.length } }
+      ]
+    })
+    const { editor, controller, slot, model, queryHints, resolveStars } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'onDemand',
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+    }, 1, { text: sql, graph })
+    const origin = new monaco.Selection(1, 16, 1, 15)
+    const ranges = vi.spyOn(editor, 'getVisibleRanges').mockReturnValue([new monaco.Range(1, 1, 1, 26)])
+    editor.setSelection(origin)
+    slot.setVisible(true)
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    expect(resolveStars).not.toHaveBeenCalled()
+    ranges.mockReturnValue([new monaco.Range(1, 1, 2, 30)])
+    await tick()
+    expect(resolveStars).toHaveBeenCalledOnce()
+    expect(controller.stepTrace(tab, -1)).toBe(true)
+    expect(editor.getSelection()).toEqual(origin)
+    ranges.mockReturnValue([new monaco.Range(1, 1, 1, 26)])
+    await tick()
+    expect(controller.hasTrace(tab)).toBe(true)
+    expect(queryHints).toHaveBeenCalledOnce()
+    let finish!: (sites: readonly QueryHintStar[]) => void
+    resolveStars.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    ranges.mockReturnValue([new monaco.Range(1, 1, 2, 30)])
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    await tick()
+    expect(controller.hasTrace(tab)).toBe(false)
+    expect(resolveStars).toHaveBeenCalledTimes(2)
+    model.setValue(sql + ' ')
+    finish([])
+    await tick()
+    expect(controller.returnTrace(tab)).toBe(false)
+  })
+
+  it('does not revive a pinned route after the wildcard hop loses its visible proof', async () => {
+    const sql = 'INSERT INTO t(a) SELECT * FROM (SELECT 1 AS x) d'
+    const star = sql.indexOf('*')
+    const graph = queryHintGraphSchema(sql).parse({
+      provider: 'sqlserver', isIncomplete: true, reasons: ['unknownWidth'], edges: [], items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: sql.length }, destination: ['t'] },
+        traceGraph.items[1],
+        { kind: 'scope', id: 2, parent: 0, span: { start: sql.indexOf('SELECT'), end: sql.length }, wildcardMatch: 'position' },
+        { kind: 'star', id: 3, scope: 2, source: 4, span: { start: star, end: star + 1 } },
+        { kind: 'source', id: 4, scope: 2, name: { value: 'd', evidence: 'syntax' }, local: true,
+          span: { start: sql.indexOf('(SELECT'), end: sql.length } }
+      ]
+    })
+    const { editor, controller, slot, resolveStars } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'onDemand',
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+    }, 1, { text: sql, graph })
+    const visible = [new monaco.Range(1, 1, 1, sql.length + 1)]
+    const ranges = vi.spyOn(editor, 'getVisibleRanges').mockReturnValue(visible)
+    editor.setPosition({ lineNumber: 1, column: 15 })
+    slot.setVisible(true)
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    expect(editor.getPosition()?.column).toBe(star + 1)
+    ranges.mockReturnValue([])
+    await tick()
+    expect(controller.hasTrace(tab)).toBe(false)
+    ranges.mockReturnValue(visible)
+    editor.setPosition({ lineNumber: 1, column: 15 })
+    await tick()
+    expect(resolveStars).toHaveBeenCalledTimes(2)
+    expect(controller.returnTrace(tab)).toBe(false)
   })
 
   it('pins until edit and leaves Escape to Peek, selections and the current picker', async () => {
@@ -208,6 +562,63 @@ describe('column trace in Monaco', () => {
     quickInput.accept(1, session)
     expect(controller.returnTrace(tab)).toBe(false)
     expect(highlights()).toHaveLength(0)
+  })
+
+  it.each(['matching links', 'changed hop', 'evicted', 'rebound', 'other owner'])('rechecks the live pin on cold metadata attachment with %s', async outcome => {
+    const connectionId = crypto.randomUUID()
+    const sql = insert + ' FROM dbo.S'
+    const linked = queryHintGraphSchema(sql).parse({
+      ...traceGraph,
+      items: [
+        { ...traceGraph.items[0], span: { start: 0, end: sql.length } }, ...traceGraph.items.slice(1),
+        { kind: 'source', id: 3, scope: 0, span: { start: sql.indexOf('dbo.S'), end: sql.length }, name: { value: 'S', evidence: 'syntax' } }
+      ],
+      edges: [...traceGraph.edges, { from: 3, to: 2, kind: 'contributes', evidence: 'syntax' }]
+    })
+    const { controller, model, editor, other, focus, slot, queryHints, queries } = fixture({
+      'textEditor.queryHints.outputType.mode': 'always', 'textEditor.queryHints.trace.trigger': 'command',
+      'textEditor.queryHints.trace.pin': true
+    }, 1, { text: sql, graph: linked }, connectionId)
+    const version = model.getVersionId()
+    queryHints.mockResolvedValueOnce({
+      ...linked, version, attachSequence: 1, isIncomplete: true, reasons: ['incompleteMetadata'], coldDatabases: ['Sales'], coldCount: 1
+    })
+    const refreshed = { ...linked, version, attachSequence: 2 }
+    queryHints.mockResolvedValueOnce(outcome === 'changed hop' ? { ...refreshed, edges: traceGraph.edges } : refreshed)
+    const sibling = controller.bindEditor(other)
+    const origin = new monaco.Selection(1, 16, 1, 15)
+    editor.setSelection(origin)
+    slot.setVisible(true)
+    sibling.setVisible(true)
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, -1)).toBe(true)
+    expect(editor.getPosition()?.column).toBe(sql.indexOf('dbo.S') + 1)
+    const connection = { connectionId, generation: 1 }
+    controller.indexChanged({ ...connection, reason: 'attached', databases: ['Sales'], sequence: 2 })
+    if (outcome === 'other owner') {
+      focus.mockReturnValue(false)
+      vi.mocked(other.hasTextFocus).mockReturnValue(true)
+    }
+    await tick(100)
+    expect(queryHints).toHaveBeenCalledTimes(2)
+    expect(controller.hasTrace(tab)).toBe(false)
+    // A same-version invalidation can arrive between the replacement and its first paint.
+    if (outcome === 'evicted') controller.indexChanged({ ...connection, reason: 'evicted', targets: [], truncated: true, sequence: 3 })
+    if (outcome === 'rebound') { queries.version++; queries.notify() }
+    focus.mockReturnValue(true)
+    vi.mocked(other.hasTextFocus).mockReturnValue(false)
+    await tick()
+    if (outcome === 'matching links') {
+      expect(controller.stepTrace(tab, -1)).toBe(true)
+      expect(editor.getPosition()?.column).toBe(25)
+      expect(controller.returnTrace(tab)).toBe(true)
+      expect(editor.getSelection()).toEqual(origin)
+    } else {
+      expect(controller.hasTrace(tab)).toBe(false)
+      expect(controller.returnTrace(tab)).toBe(false)
+    }
+    sibling.dispose()
   })
 
   it('requires one selection in selection mode and disables stepping without disabling inspection', async () => {

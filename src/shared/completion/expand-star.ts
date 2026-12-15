@@ -854,6 +854,19 @@ function parseWithCtes(
   return { ctes: finalScope, next: i }
 }
 
+// SELECT lists and REPLACE lists share comma rules, including ARRAY<STRUCT<...>>[...].
+function googleSqlNesting(tokens: readonly NormToken[], at: number, closing: string[]): boolean {
+  const t = tokens[at]
+  if (isPunct(t, '(')) closing.push(')')
+  else if (isPunct(t, '[')) closing.push(']')
+  else if (isPunct(t, '<') && isWord(tokens[at - 1], 'ARRAY', 'STRUCT', 'RANGE') &&
+    !isPunct(tokens[at - 2], '.')) closing.push('>')
+  else if (isPunct(t, ')', ']') || isPunct(t, '>') && closing.at(-1) === '>') {
+    if (closing.pop() !== t.text) return false
+  }
+  return closing.length <= MAX_PARSE_DEPTH && !isPunct(t, ';')
+}
+
 /** Parses BigQuery `EXCEPT (c1, c2)` and `REPLACE (expr AS c1, ...)` clauses immediately after `*`. */
 function parseBigQueryStarModifiers(
   sql: string,
@@ -883,14 +896,7 @@ function parseBigQueryStarModifiers(
     for (let k = start; k <= close; k++) {
       const t = tokens[k]
       if (k !== close) {
-        if (isPunct(t, '(')) closing.push(')')
-        else if (isPunct(t, '[')) closing.push(']')
-        else if (isPunct(t, '<') && isWord(tokens[k - 1], 'ARRAY', 'STRUCT', 'RANGE') &&
-          !isPunct(tokens[k - 2], '.')) closing.push('>')
-        else if (isPunct(t, ')', ']') || isPunct(t, '>') && closing.at(-1) === '>') {
-          if (closing.pop() !== t.text) return invalid()
-        }
-        if (closing.length > MAX_PARSE_DEPTH || isPunct(t, ';')) return invalid()
+        if (!googleSqlNesting(tokens, k, closing)) return invalid()
         if (closing.length) continue
         if (isWord(t, 'AS') && (!replace || !isIdent(tokens[k + 1]) ||
           !(k + 2 === close || isPunct(tokens[k + 2], ',')))) return invalid()
@@ -1634,15 +1640,26 @@ function parseQueryRange(
 
     // Split SELECT list into top-level comma-separated items.
     const selectItems: ParsedSelectItem[] = []
+    const closing: string[] = []
     let itemStart = listStart
     for (let k = listStart; k < listEnd; k++) {
-      if (isPunct(tokens[k], '(')) { k = match[k] >= 0 && match[k] < listEnd ? match[k] : listEnd; continue }
+      if (dialect === 'bigquery') {
+        if (!googleSqlNesting(tokens, k, closing)) {
+          // Do not let a malformed nested projection expose a named prefix to an outer wildcard.
+          closing.push('invalid')
+          break
+        }
+        if (closing.length) continue
+      } else if (isPunct(tokens[k], '(')) { k = match[k] >= 0 && match[k] < listEnd ? match[k] : listEnd; continue }
       if (isPunct(tokens[k], ',')) {
         selectItems.push(parseSelectItem(sql, tokens, match, itemStart, k, dialect, ctes, databaseOverride, collectedStars, depth + 1))
         itemStart = k + 1
       }
     }
-    if (itemStart < listEnd) {
+    if (closing.length) {
+      selectItems.length = 0
+      selectItems.push({ kind: 'column' })
+    } else if (itemStart < listEnd) {
       selectItems.push(parseSelectItem(sql, tokens, match, itemStart, listEnd, dialect, ctes, databaseOverride, collectedStars, depth + 1))
     }
 
@@ -2153,6 +2170,7 @@ function resolveBlockColumns(
     if (item.invalidModifiers || item.qualifier && matching.length !== 1 || collidingAliases(block.sources)) return { unresolvedReason: 'ambiguous' }
     const first = out.length
     const exceptSet = new Set(item.exceptColumns.map(name => name.toLowerCase()))
+    const unmatchedExclusions = new Set(exceptSet)
     const useUsingPlan = !item.qualifier && !!block.usingJoins?.length
     const resolvedList: (readonly string[])[] = []
     let blockColsSoFar = out.length
@@ -2160,6 +2178,7 @@ function resolveBlockColumns(
       // Depth is charged once per CTE/derived entry inside `resolveSourceColumns`, not doubled here.
       const resolved = resolveSourceColumns(src, block.cteScope, dialect, defaults, answersByKey, seenCtes, depth, budget, cteMemo)
       if (!resolved.columns) return resolved
+      if (unmatchedExclusions.size) for (const name of resolved.columns) unmatchedExclusions.delete(name.toLowerCase())
       maxChildHeight = Math.max(maxChildHeight, resolved.subtreeHeight ?? 0)
       resolvedList.push(resolved.columns)
       blockColsSoFar += resolved.columns.length
@@ -2212,7 +2231,8 @@ function resolveBlockColumns(
         }
       }
     }
-    if (item.replaceItems.length && !uniqueReplacements(item.replaceItems, out.slice(first))) return { unresolvedReason: 'ambiguous' }
+    if (unmatchedExclusions.size || item.replaceItems.length &&
+      !uniqueReplacements(item.replaceItems, out.slice(first))) return { unresolvedReason: 'ambiguous' }
   }
   return out.length ? { columns: out, subtreeHeight: maxChildHeight } : { unresolvedReason: 'noColumns' }
 }
