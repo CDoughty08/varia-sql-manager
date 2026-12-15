@@ -21,8 +21,10 @@ import {
   quickFixFormatStatementCommand,
   quickFixNormalizeAsCommand,
   quickFixQualifyColumnsCommand,
-  SqlQuickFixService
+  SqlQuickFixService,
+  type BigQueryStarQueries
 } from '../src/renderer/src/editor/sql-quick-fixes'
+import type { QueryState } from '../src/renderer/src/services/queries'
 import { registerSqlModel, unregisterSqlModel } from '../src/renderer/src/explorer/peek-editor'
 import { listenIndexChanged } from '../src/renderer/src/search/index-changed'
 import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
@@ -986,6 +988,7 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
   function setupService(overrides: {
     text?: string
     languageId?: 'sql' | 'googlesql'
+    queries?: BigQueryStarQueries
     readOnly?: boolean
     connected?: boolean
     providerId?: 'sqlserver' | 'bigquery'
@@ -1122,6 +1125,7 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     }
 
     const service = new SqlQuickFixService({
+      queries: overrides.queries,
       monaco: monaco as never,
       api: api as never,
       documents: {
@@ -1458,6 +1462,71 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 9 },
       text: 'SELECT 2'
     })).toBe('disposed')
+  })
+
+  it.each(['orders', 'sales.orders'])('retires Expand * after a BigQuery execution and withholds unproven %s', async table => {
+    let execution = 0, state: QueryState = {}
+    const listeners = new Set<() => void>()
+    const queries = {
+      getSnapshot: () => ({ 'doc-1': state }), executionVersion: () => execution, sessionLocation: () => undefined,
+      subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }
+    }
+    const text = `SELECT * FROM ${table}; SET @@dataset_id = 'other'`
+    const { service, model, notifications, editorExecuteEdits, api } = setupService({
+      text, languageId: 'googlesql', queries, maxExpandColumns: 1,
+      tables: { 'my-proj.sales.orders': makeAnswer(['my-proj', 'sales', 'orders'], [bqCol('id'), bqCol('total')]) }
+    })
+    const offer = async () => {
+      const list = await service.provideCodeActions(model as never,
+        { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 }, {} as never, makeToken().token as never)
+      return list.actions.find(item => item.command?.id === quickFixExpandStarConfirmCommand)?.command?.arguments?.[0]
+    }
+    const first = await offer()
+    expect(first).toBeDefined()
+    await service.runExpandStarConfirm(first as object)
+    expect(notifications[0].actions?.[0].label).toBe('Expand all 2 columns')
+    // Executing only SET changes neither the tab's selected dataset nor the editor version.
+    execution++
+    state = { bigQuerySession: { connectionId: '11111111-1111-4111-8111-111111111111',
+      info: { defaultDataset: 'other', tempTables: [], tempTableCount: 0, transaction: 'none' } } }
+    for (const fn of listeners) fn()
+    notifications[0].actions![0].run()
+    expect(editorExecuteEdits).not.toHaveBeenCalled()
+    expect(model.getValue()).toBe(text)
+    expect(await offer()).toBeUndefined()
+    state = {}
+    for (const fn of listeners) fn()
+    expect(await offer()).toBeUndefined()
+    expect(api.languageLookup).toHaveBeenCalledOnce()
+    service.dispose()
+    expect(listeners.size).toBe(0)
+  })
+
+  it('keeps explicit BigQuery paths available but retires commands across a session reset', async () => {
+    let state: QueryState = { bigQuerySession: { connectionId: '11111111-1111-4111-8111-111111111111',
+      info: { defaultProjectSet: true, tempTables: [], tempTableCount: 3, transaction: 'none' } } }
+    let changed!: () => void
+    const { service, model } = setupService({
+      text: 'SELECT * FROM `my-proj.sales.orders`', languageId: 'googlesql',
+      queries: { getSnapshot: () => ({ 'doc-1': state }), executionVersion: () => 1, sessionLocation: () => 'US',
+        subscribe: fn => { changed = fn; return () => {} } },
+      tables: { 'my-proj.sales.orders': makeAnswer(['my-proj', 'sales', 'orders'], [bqCol('id')]) }
+    })
+    const offer = async () => {
+      const list = await service.provideCodeActions(model as never,
+        { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 }, {} as never, makeToken().token as never)
+      expect(list.actions[0]?.command?.id).toBe(quickFixExpandStarConfirmCommand)
+      return list.actions[0].command!.arguments![0] as object
+    }
+    const pending = await offer()
+    const before = state
+    state = { ...state, resettingBigQuery: true }
+    changed()
+    state = before
+    changed()
+    expect(await service.runExpandStarConfirm(pending)).toBe('stale')
+    expect(await service.runExpandStarConfirm(await offer())).toBe('applied')
+    service.dispose()
   })
 
   it('supports BigQuery googlesql models, toast over-cap confirmation, and cache invalidation', async () => {

@@ -1081,6 +1081,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const sqlQuickFixes = new SqlQuickFixService({
     monaco,
+    queries,
+    settings,
     api,
     documents,
     connections,
@@ -1093,6 +1095,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const bigQueryCostHygiene = new BigQueryCostHygieneService({
     api,
+    queries,
     documents,
     connections,
     settings,
