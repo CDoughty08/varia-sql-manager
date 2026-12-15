@@ -454,6 +454,12 @@ internal static partial class GoogleSqlQueryHintChecks
             CallEntry("fee", "scalar", """
                 {"routineType":"SCALAR_FUNCTION","arguments":[{"name":"price","dataType":{"typeKind":"NUMERIC"}}]}
                 """),
+            CallEntry("Ambiguous", "scalar", """
+                {"routineType":"SCALAR_FUNCTION","arguments":[{"name":"rate","dataType":{"typeKind":"INT64"}}]}
+                """),
+            CallEntry("Ambiguous", "scalar", """
+                {"routineType":"SCALAR_FUNCTION","arguments":[{"name":"price","dataType":{"typeKind":"NUMERIC"}}]}
+                """),
             CallEntry("unverified", "scalar", """
                 {"routineType":"SCALAR_FUNCTION","arguments":[{"name":"x","argumentKind":"ANY_TYPE"}]}
                 """),

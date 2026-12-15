@@ -55,6 +55,9 @@ internal sealed partial class GoogleSqlQueryHints
             else roles = catalog.Parameters(name, args.Count, procedure);
             if (roles is null) return true;
             for (var i = 0; i < args.Count; i++)
+                if (roles[i].Mode is "OUT" or "INOUT" && (args[i].Expression is not GoogleSqlIdentifierExpression variable ||
+                    Identifier(variable.Identifier) is null)) return true;
+            for (var i = 0; i < args.Count; i++)
             {
                 var actual = args[i].Expression;
                 var role = roles[i];
@@ -72,7 +75,7 @@ internal sealed partial class GoogleSqlQueryHints
                 Right: GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } right,
                 Condition: GoogleSqlOnJoinCondition on } || Alias(left) is not { } a || Alias(right) is not { } b ||
             TablePath(right.Name) is { Length: > 1 } path && Key(path[0]) == Key(a)) return null;
-        List<HintColumnPair> pairs = [];
+        List<HintEquality> pairs = [];
         Stack<GoogleSqlExpressionNode> pending = new();
         pending.Push(on.Predicate);
         while (pending.TryPop(out var expression))
@@ -88,7 +91,7 @@ internal sealed partial class GoogleSqlQueryHints
                 case GoogleSqlBinaryExpression { Operators: [{ Kind: GoogleSqlTokenKind.Equal }],
                     Left: GoogleSqlMemberAccessExpression { Target: GoogleSqlIdentifierExpression x } first,
                     Right: GoogleSqlMemberAccessExpression { Target: GoogleSqlIdentifierExpression y } second }:
-                    if (!Equality(pairs, a, b, Identifier(x.Identifier), Identifier(first.Member),
+                    if (!Equality(pairs, Identifier(x.Identifier), Identifier(first.Member),
                         Identifier(y.Identifier), Identifier(second.Member))) return null;
                     break;
                 default: return null;

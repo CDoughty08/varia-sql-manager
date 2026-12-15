@@ -27,10 +27,11 @@ internal sealed partial class TsqlQueryHintCatalog
         var source = db.Table;
         var keys = db.Info.Held!.ExistingLookup(source);
         var owner = -1;
-        foreach (var at in keys?.Named(table) ?? Enumerable.Range(0, source.NamesCount))
+        var candidates = keys is not null && !db.Info.DottedI ? keys.Named(table) : Enumerable.Range(0, source.NamesCount);
+        foreach (var at in candidates)
         {
             if (!Charge()) return null;
-            if (source.Parent(at) >= 0 || source.Name(at) != table || source.Schema(at) != schema) continue;
+            if (source.Parent(at) >= 0 || !db.Comparer.Equals(source.Name(at), table) || !db.Comparer.Equals(source.Schema(at), schema)) continue;
             if (owner >= 0) return owners[key] = null;
             owner = at;
         }
@@ -69,7 +70,8 @@ internal sealed partial class TsqlQueryHintCatalog
             var parameter = table.Name(at);
             if (!IdentifierOk(parameter) || !parameter.StartsWith('@') || !seen.Add(parameter) ||
                 table.Typed(at) is not { } type || type.Ordinal < 1 || type.Ordinal > count ||
-                roles[type.Ordinal - 1] is not null || !QueryHintRequest.SafeLabel(type.TypeText)) return null;
+                roles[type.Ordinal - 1] is not null || !QueryHintRequest.SafeLabel(type.TypeText) ||
+                !procedure && (type.Flags & TypedFlags.Output) != 0) return null;
             roles[type.Ordinal - 1] = new(parameter, type.TypeText, (type.Flags & TypedFlags.Output) != 0 ? "INOUT" : "IN");
         }
         return roles.All(role => role is not null) ? roles : null;
@@ -88,12 +90,13 @@ internal sealed partial class TsqlQueryHintCatalog
         if (table.Kind(owner.Id) != "table") return null;
         Dictionary<short, string> fields = [];
         HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+        var catalogNames = new HashSet<string>(owner.Database.Comparer);
         foreach (var at in owner.Children)
         {
             if (!Charge()) return null;
             if (table.Kind(at) != "column") continue;
             var column = table.Name(at);
-            if (!IdentifierOk(column) || !seen.Add(column) || table.Typed(at) is not { Ordinal: > 0 } field ||
+            if (!IdentifierOk(column) || !seen.Add(column) || !catalogNames.Add(column) || table.Typed(at) is not { Ordinal: > 0 } field ||
                 !fields.TryAdd(field.Ordinal, column)) return null;
             if (writes && (field is not { Hidden: false, ColumnSet: false, Sparse: false, GeneratedAlwaysType: 0 } ||
                 (field.Flags & (TypedFlags.Identity | TypedFlags.Computed)) != 0 ||
@@ -103,13 +106,15 @@ internal sealed partial class TsqlQueryHintCatalog
     }
 
     internal QueryHintItem? Join(string? current, int scope, QueryHintSpan span, NamedTableReference left, NamedTableReference right,
-        string a, string b, List<HintColumnPair> equalities, bool complete, bool partial)
+        string a, string b, List<HintEquality> equalities, bool complete, bool partial)
     {
         if (Detail(current, left.SchemaObject, qualify: false) is not { } l ||
             Detail(current, right.SchemaObject, qualify: false) is not { } r || l.Database != r.Database || l.Id == r.Id ||
             Columns(l, false) is not { } first || Columns(r, false) is not { } second ||
             References(l, r, first, second) is not { } forward || References(r, l, second, first) is not { } reverse) return null;
-        return QueryHintRelationships.Match(scope, span, a, b, equalities, forward, reverse, complete, partial);
+        var aliases = current == l.Database.Info.Database ? l.Database.Comparer : StringComparer.Ordinal;
+        return QueryHintRelationships.Match(scope, span, a, b, equalities, forward, reverse, complete, partial,
+            l.Database.Comparer, aliases);
     }
 
     private List<HintConstraint>? References(Owner child, Owner parent, Dictionary<short, string> from, Dictionary<short, string> to)

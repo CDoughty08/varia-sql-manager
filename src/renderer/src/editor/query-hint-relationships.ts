@@ -1,5 +1,6 @@
 import type { QueryHintGraph, QueryHintItem } from '../../../shared/query-hints/facts'
 import type { HintOverrides } from '../../../shared/settings/query-hints'
+import { hintEvidenceLimit } from './query-hint-layout'
 
 type Review = Extract<QueryHintItem, { kind: 'argument' | 'partialKey' | 'relationship' }>
 
@@ -38,7 +39,8 @@ export function reviewLabel(node: Review, provider: QueryHintGraph['provider'], 
       const preview = missing.map(pair =>
         quote(key.child) + '.' + quote(pair.child) + ' = ' + quote(key.parent) + '.' + quote(pair.parent)).join(' AND ')
       // Never show a cut-off predicate as an apparent complete suggestion.
-      if (preview.length <= 384) evidence += ' · Preview · ' + preview
+      const detail = evidence + ' · Preview · ' + preview
+      if (detail.length <= hintEvidenceLimit) evidence = detail
     }
     return { label, evidence, smart: true }
   }

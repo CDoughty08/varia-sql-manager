@@ -13,7 +13,10 @@ internal sealed partial class GoogleSqlHintCatalog
     // A flattened column, rendered routine signature or a bulk row cannot establish a key or a call.
     private Metadata? ReviewDetail(GoogleSqlNameNode name, string kind)
     {
-        if (lookup is null || Path(name) is not { } parts || kind != "table" && parts.Length < 2) return null;
+        if (lookup is null || Path(name) is not { } parts ||
+            kind != "table" && (parts.Length < 2 || !BqNames.IsRoutine(parts[^1]))) return null;
+        // SAFE. can modify a built-in function. A same-named dataset does not prove a UDF call.
+        if (kind == "scalar" && parts.Length == 2 && Key(parts[0]) == "SAFE") return null;
         context ??= readContext();
         if (context.Resolve(parts) is not { } path) return null;
         var key = (path.Project, path.Dataset, path.Table, kind);
@@ -63,8 +66,12 @@ internal sealed partial class GoogleSqlHintCatalog
         return result;
     }
 
+    private static readonly IEqualityComparer<string> Identifiers = EqualityComparer<string>.Create(
+        (a, b) => a is null ? b is null : b is not null && Key(a) == Key(b),
+        name => StringComparer.Ordinal.GetHashCode(Key(name)));
+
     internal QueryHintItem? Join(int scope, QueryHintSpan span, GoogleSqlNameNode left, GoogleSqlNameNode right,
-        string a, string b, List<HintColumnPair> equalities, bool complete, bool partial)
+        string a, string b, List<HintEquality> equalities, bool complete, bool partial)
     {
         if (ReviewDetail(left, "table") is not { } l || ReviewDetail(right, "table") is not { } r || l == r ||
             !l.Schema.PathsComplete || !r.Schema.PathsComplete ||
@@ -73,15 +80,16 @@ internal sealed partial class GoogleSqlHintCatalog
         var second = Columns(r);
         if (References(l, r, first, second) is not { } forward || References(r, l, second, first) is not { } reverse) return null;
         return Match(scope, span, a, b, equalities, forward, reverse, complete,
-            partial && l.Schema.ForeignKeys is not null && r.Schema.ForeignKeys is not null);
+            partial && l.Schema.ForeignKeys is not null && r.Schema.ForeignKeys is not null, Identifiers, Identifiers);
 
         HashSet<string> Columns(Metadata entry)
         {
-            HashSet<string> fields = new(StringComparer.Ordinal);
+            HashSet<string> fields = new(Identifiers);
             foreach (var field in entry.Schema.Fields!)
             {
                 token.ThrowIfCancellationRequested();
-                if (field.Parent < 0 && field.Mode is "NULLABLE" or "REQUIRED" && field.Type is not null) fields.Add(field.Name);
+                if (field.Parent < 0 && field.Mode is "NULLABLE" or "REQUIRED" &&
+                    field.Type is { } type && Scalar(type) is not null) fields.Add(field.Name);
             }
             return fields;
         }
@@ -96,9 +104,15 @@ internal sealed partial class GoogleSqlHintCatalog
                 if (key.Project != parent.Project || key.Dataset != parent.Dataset || key.Table != parent.Name) continue;
                 if (key.Pairs.Length > MaxPairs || key.Name is not null && !QueryHintRequest.SafeLabel(key.Name) ||
                     parent.Schema.PrimaryKey is not { } pk || pk.Length != key.Pairs.Length ||
-                    !pk.ToHashSet(StringComparer.Ordinal).SetEquals(key.Pairs.Select(p => p.ReferencedColumn)) ||
-                    !key.Pairs.All(p => from.Contains(p.Column) && to.Contains(p.ReferencedColumn))) return null;
-                keys.Add(new(key.Name, "unenforced", [.. key.Pairs.Select(p => new HintColumnPair(p.Column, p.ReferencedColumn))], false));
+                    !pk.ToHashSet(Identifiers).SetEquals(key.Pairs.Select(p => p.ReferencedColumn))) return null;
+                List<HintColumnPair> pairs = [];
+                foreach (var pair in key.Pairs)
+                {
+                    if (!from.TryGetValue(pair.Column, out var column) ||
+                        !to.TryGetValue(pair.ReferencedColumn, out var target)) return null;
+                    pairs.Add(new(column, target));
+                }
+                keys.Add(new(key.Name, "unenforced", [.. pairs], false));
             }
             return keys;
         }

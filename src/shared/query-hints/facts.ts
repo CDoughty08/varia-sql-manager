@@ -208,7 +208,9 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
       })
     } else if (scope) {
       if (node.kind === 'argument') {
-        if (passive && (!passive.families.includes(node.kind) || node.argument.routine !== 'builtIn' && !passive.connected)) return false
+        const { mode, routine, literal } = node.argument
+        if (passive && (!passive.families.includes(node.kind) || routine !== 'builtIn' && !passive.connected) ||
+          (mode === 'OUT' || mode === 'INOUT') && (routine !== 'procedure' || value.provider === 'bigquery' && literal)) return false
         metadataBytes += encoder.encode(node.argument.parameter).length + encoder.encode(node.argument.type ?? '').length
       }
       if (node.kind === 'relationship' || node.kind === 'partialKey') {

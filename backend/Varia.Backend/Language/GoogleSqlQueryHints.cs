@@ -83,6 +83,13 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     declarations = false;
                     if ((types || nullability || ordinals || Follow) && !Project(select, Span(query), null, null, null, out _)) return;
                     break;
+                // A single JOIN or grouped query can still have an independently provable key or call
+                // when the requested mapping families cannot bind its projection.
+                case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression other } when ReviewEnabled &&
+                    (!Follow || !SimpleProjection(other)):
+                    declarations = false;
+                    if (types || nullability || ordinals || Follow) facts.Incomplete("unsupported");
+                    break;
                 case GoogleSqlQueryStatement query when sets || Follow:
                     declarations = false;
                     if (!MapSelect(query.Query, Span(query))) return;

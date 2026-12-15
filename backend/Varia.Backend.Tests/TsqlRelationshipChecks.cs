@@ -22,6 +22,15 @@ internal static partial class TsqlQueryHintChecks
             Enforcement: "enforced", Pairs: [{ Child: "CustomerId", Parent: "Id", Matched: true }, { Matched: true }] } }] &&
             full.Items[1].Span == new QueryHintSpan(join.Length, join.Length + predicate.Length),
             "SQL Server recognizes an exact reversed predicate with a verified usable unique key");
+        const string folded = "O.customerid=C.ID AND C.tenant=O.TENANT";
+        check((await Run(join + folded, "relationship", "setMapping")).Items.Any(i => i.Key?.Unique is true) &&
+            (await Run("SELECT 1 FROM app.Customers c JOIN app.Orders o ON " + folded, "relationship"))
+                .Items.Any(i => i.Key is { Child: "o", Parent: "c", Unique: true }),
+            "SQL Server uses the current database comparer, preserving key direction on either side of JOIN");
+        check((await Run(join + "o.CustomerId=c.Id AND o.Tenant COLLATE Latin1_General_CI_AS=c.Tenant", "relationship"))
+                .Items.All(i => i.Key is null) &&
+            (await Run(join.Replace("app.Customers c", "app.Customers FOR SYSTEM_TIME ALL AS c") + predicate, "relationship"))
+                .Items.All(i => i.Key is null), "a changed comparison or historical source cannot prove key multiplicity");
         var missing = await Run(join + "o.CustomerId=c.Id", "partialKey");
         check(missing.Items is [_, { Kind: "partialKey", Key: { Unique: null, Pairs: [{ Matched: true },
             { Matched: false, Child: "Tenant", Parent: "Tenant" }] } }] &&
@@ -52,7 +61,7 @@ internal static partial class TsqlQueryHintChecks
         check((await Run("SELECT app.Tax(42)", "argument")).Items is [_, { Argument: { Routine: "udf", Parameter: "@amount" } }],
             "SQL Server scalar routine uses an exact schema and typed ordinal");
         foreach (var sql in new[] { "EXEC app.SaveAmount @amount=7, @status=1", "EXEC ('SELECT 1')", "EXEC app.SaveAmount 1",
-            "EXEC @name 1", "SELECT app.Tax(1,2)", "SELECT app.Ambiguous(1)", "SELECT app.Unknown(5)" })
+            "EXEC @name 1", "EXEC app.SaveAmount 1,2 OUTPUT", "SELECT app.Tax(1,2)", "SELECT app.Ambiguous(1)", "SELECT app.Unknown(5)" })
             check((await Run(sql, "argument")).Items.All(i => i.Argument is null), "no guessed overload, named, missing or dynamic argument");
         var implicitWrite = await Run("INSERT app.Plain VALUES (1,2), (3,4)", "insertTarget");
         check(implicitWrite.Items.Where(i => i.Kind == "target").ToArray() is
@@ -67,6 +76,21 @@ internal static partial class TsqlQueryHintChecks
             "only plain temporary column declarations prove a target list");
         check(before == (data.Recency.NamesStamp, data.Recency.ChildrenStamp) && !data.HasLookup && !data.Leased(IndexLedgerTier.Children),
             "relationship probes neither admit index arrays nor touch hot-tier recency");
+        check((await Run("INSERT app.BadOrder VALUES (1,2)", "insertTarget")).Edges.Count == 0 &&
+            (await Run("INSERT app.Ordinals VALUES (2,5)", "insertTarget")).Items.Where(x => x.Kind == "target")
+                .Select(x => x.Name?.Value).SequenceEqual(["two", "five"]),
+            "omitted targets require distinct column IDs ordered numerically even when dropped columns leave gaps");
+        index.Put(RelationshipCatalog(caseSensitive: true));
+        check((await Run(join + folded, "relationship")).Items.All(i => i.Key is null) &&
+            (await Run(join + predicate, "relationship")).Items.Any(i => i.Key?.Unique is true),
+            "case-sensitive databases require exact spelling");
+        foreach (var status in new[] { SqlKeyFlags.NotTrusted, SqlKeyFlags.NotForReplication })
+        {
+            index.Put(RelationshipCatalog(foreignStatus: status));
+            check((await Run(join + predicate, "relationship")).Items.Any(i => i.Key is { Enforcement: "declared", Unique: null }) &&
+                (await Run(join + "o.CustomerId=c.Id", "partialKey")).Items.Any(i => i.Key is { Enforcement: "declared", Unique: null }),
+                "untrusted or replication-dependent references remain declared-only");
+        }
         index.Put(RelationshipCatalog(filtered: true));
         check((await Run(join + predicate, "relationship")).Items.Any(i => i.Key is { Unique: null }),
             "a filtered index cannot support declared multiplicity");
@@ -78,7 +102,8 @@ internal static partial class TsqlQueryHintChecks
             "two competing references suppress partial-key hints");
     }
 
-    private static DatabaseIndex RelationshipCatalog(bool filtered = false, bool disabled = false, bool conflict = false)
+    private static DatabaseIndex RelationshipCatalog(bool filtered = false, bool disabled = false, bool conflict = false,
+        bool caseSensitive = false, SqlKeyFlags foreignStatus = 0)
     {
         var b = new ObjectTable.Builder();
         var d = b.Details;
@@ -111,7 +136,7 @@ internal static partial class TsqlQueryHintChecks
         for (int i = 0; i < (conflict ? 2 : 1); i++)
         {
             d.StartKey(Add("key", i == 0 ? "fk_orders" : "other", orders, "foreign"), customer,
-                SqlKeyFlags.ForeignKey | (disabled ? SqlKeyFlags.Disabled : 0));
+                SqlKeyFlags.ForeignKey | foreignStatus | (disabled ? SqlKeyFlags.Disabled : 0));
             d.AddKeyColumn(1, 1, 0);
             d.AddKeyColumn(2, 2, 0);
         }
@@ -123,12 +148,18 @@ internal static partial class TsqlQueryHintChecks
         var plain = Add("table", "Plain");
         Field(plain, "second", 2);
         Field(plain, "first", 1);
+        var gapped = Add("table", "Ordinals");
+        Field(gapped, "five", 5);
+        Field(gapped, "two", 2);
+        var duplicate = Add("table", "BadOrder");
+        Field(duplicate, "x", 1);
+        Field(duplicate, "y", 1);
         Field(Add("table", "Generated"), "v", 1, generated: 1);
         Field(Add("table", "IdentityTable"), "v", 1, TypedFlags.Identity);
         Field(Add("table", "ComputedTable"), "v", 1, TypedFlags.Computed);
         Field(Add("table", "HiddenTable"), "v", 1, TypedFlags.Hidden);
         Field(Add("table", "UnknownShape"), "v", 1, generated: null);
         Field(Add("table", "RowVersionTable"), "v", 1, timestamp: true);
-        return new("Keys", b.Build(), 0, 0, 0) { CaseSensitive = false };
+        return new("Keys", b.Build(), 0, 0, 0) { CaseSensitive = caseSensitive };
     }
 }

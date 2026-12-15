@@ -13,13 +13,13 @@ internal static partial class GoogleSqlQueryHintChecks
         "tableConstraints":{"foreignKeys":[{"name":"fk_customer",
           "referencedTable":{"projectId":"varia-emulator","datasetId":"Sales","tableId":"Customers"},
           "columnReferences":[{"referencingColumn":"CustomerId","referencedColumn":"Id"},
-            {"referencingColumn":"Tenant","referencedColumn":"Tenant"}]}]}}
+            {"referencingColumn":"TENANT","referencedColumn":"tenant"}]}]}}
         """));
 
     private static BigQueryDetail CustomerKey() => BigQueryEntries.FromTable(NewtonsoftJsonSerializer.Instance.Deserialize<Table>("""
         {"type":"TABLE","schema":{"fields":[
           {"name":"Id","type":"INTEGER","mode":"REQUIRED"},{"name":"Tenant","type":"INTEGER","mode":"REQUIRED"}]},
-        "tableConstraints":{"primaryKey":{"columns":["Id","Tenant"]},"foreignKeys":[]}}
+        "tableConstraints":{"primaryKey":{"columns":["id","TENANT"]},"foreignKeys":[]}}
         """));
 
     private static BigQueryEntry CallEntry(string name, string type, string json) =>
@@ -35,6 +35,12 @@ internal static partial class GoogleSqlQueryHintChecks
             Child: "o", Parent: "c", Name: "fk_customer", Pairs: [{ Matched: true }, { Matched: true }] } }] &&
             full.Items[1].Span == new QueryHintSpan(join.Length, join.Length + predicate.Length),
             "GoogleSQL key joins are always declared and unenforced");
+        const string folded = "O.customerid=C.ID AND C.tenant=O.TENANT";
+        check(run(join + folded, ["relationship", "setMapping"]).Items.Any(i => i.Key?.Name == "fk_customer") &&
+            run("SELECT 1 FROM Sales.Customers c JOIN Sales.KeyOrders o ON " + folded, ["relationship"])
+                .Items.Any(i => i.Key is { Child: "o", Parent: "c", Enforcement: "unenforced" }) &&
+            run(join + "O.customerid=C.ID", ["partialKey", "setMapping"]).Items.Any(i => i.Kind == "partialKey"),
+            "GoogleSQL compares columns and aliases case-insensitively without changing exact table identity or key direction");
         check(run(join + "o.CustomerId=c.Id", ["partialKey"]).Items is
             [_, { Kind: "partialKey", Key: { Enforcement: "unenforced", Pairs: [{ Matched: true }, { Child: "Tenant", Matched: false }] } }] &&
             run(join + "o.CustomerId=c.Id", ["relationship"]).Items.All(i => i.Key is null) &&
@@ -58,9 +64,12 @@ internal static partial class GoogleSqlQueryHintChecks
             nested[slots[2].Span.Start..slots[2].Span.End] == "'abc'",
             "built-ins support exact arities and nested argument spans");
         foreach (var sql in new[] { "SELECT Sales.fee(price => 5)", "SELECT Sales.fee(5,6)", "SELECT Sales.unverified(5)",
-            "SELECT Sales.Wrong(7)", "CALL Sales.SaveAmount(amount => 2, result => status)", "EXECUTE IMMEDIATE 'CALL p(1)'",
+            "SELECT Sales.Wrong(7)", "SELECT Sales.Ambiguous(7)", "CALL Sales.SaveAmount(2, 3)", "CALL Sales.SaveAmount(amount => 2, result => status)", "EXECUTE IMMEDIATE 'CALL p(1)'",
             "SELECT SUBSTR('a')" })
             check(run(sql, ["argument"]).Items.All(i => i.Argument is null), "GoogleSQL skips unproven or named calls");
+        check(run("SELECT SUBSTR('abc', 1) FROM Sales.KeyOrders o JOIN Sales.Customers c ON " + predicate,
+                ["argument", "setMapping", "relationship"]).Items.Count(i => i.Argument is not null) == 2,
+            "other enabled families cannot suppress argument roles in a joined query");
         foreach (var family in new[] { "insertTarget", "argument", "relationship", "partialKey" })
         {
             var result = run("CREATE TEMP TABLE Orders(Id STRING); SELECT Id FROM Orders", ["outputType", family]);
@@ -75,6 +84,9 @@ internal static partial class GoogleSqlQueryHintChecks
         check(Bind("CREATE TEMP TABLE temp_rows(a INT64, b STRING); INSERT temp_rows SELECT 1, 'a'", ["insertTarget"]).Edges.Count == 2 &&
             Bind("CREATE TEMP TABLE t(a INT64, b STRING); INSERT t SELECT 1", ["insertTarget"]).Edges.Count == 0 &&
             run("INSERT Sales.Customers VALUES(1,2)", ["insertTarget"]).Edges.Count == 0 &&
+            Bind("CREATE TEMP TABLE t(a INT64,); INSERT t VALUES (1)", ["insertTarget"]).Edges.Count == 0 &&
+            Bind("CREATE TEMP TABLE t(`x.y` INT64); INSERT t VALUES (1)", ["insertTarget"]).Edges.Count == 0 &&
+            Bind("CREATE TEMP TABLE t(a INT64 DEFAULT 42); INSERT t VALUES (1)", ["insertTarget"]).Edges.Count == 0 &&
             Bind("CREATE TEMP TABLE t AS SELECT 1 a; INSERT t VALUES(1)", ["insertTarget"]).Edges.Count == 0,
             "BigQuery rejects unknown write rules, unknown declarations and mismatched widths");
     }

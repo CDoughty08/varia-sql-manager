@@ -185,6 +185,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         {
             if (argument.Routine is not ("procedure" or "udf" or "builtIn") ||
                 argument.Mode is not (null or "IN" or "OUT" or "INOUT") ||
+                argument.Mode is "OUT" or "INOUT" && (argument.Routine != "procedure" ||
+                    request.Context.ProviderId == Providers.BigQuery && argument.Literal) ||
                 argument.Routine != "builtIn" && sequence is null) throw Invalid();
             return LabelBytes(argument.Parameter) + (argument.Type is null ? 0 : LabelBytes(argument.Type));
         }

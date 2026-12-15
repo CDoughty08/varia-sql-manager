@@ -2,6 +2,7 @@ namespace Varia.Backend.Language;
 
 internal sealed record HintParameter(string Name, string? Type = null, string? Mode = null);
 internal sealed record HintColumnPair(string Child, string Parent);
+internal sealed record HintEquality(string FirstAlias, string FirstColumn, string SecondAlias, string SecondColumn);
 internal sealed record HintConstraint(string? Name, string Enforcement, HintColumnPair[] Pairs, bool Unique);
 
 /// <summary>Arguments and declared relationships have their own bounded evidence. No parsed signature
@@ -36,23 +37,28 @@ internal static class QueryHintRelationships
     internal static bool SameName(string? actual, string parameter) => actual is not null &&
         string.Equals(actual.TrimStart('@'), parameter.TrimStart('@'), StringComparison.OrdinalIgnoreCase);
 
-    // Normalize every equality to a left/right pair before considering either foreign key direction.
-    internal static bool Equality(List<HintColumnPair> pairs, string left, string right,
-        string? a, string? first, string? b, string? second)
+    internal static bool Equality(List<HintEquality> pairs, string? a, string? first, string? b, string? second)
     {
-        if (pairs.Count >= MaxPairs || !QueryHintRequest.SafeLabel(first) || !QueryHintRequest.SafeLabel(second)) return false;
-        var pair = a == left && b == right ? new HintColumnPair(first!, second!) :
-            b == left && a == right ? new HintColumnPair(second!, first!) : null;
-        if (pair is null || pairs.Any(p => p.Child == pair.Child || p.Parent == pair.Parent)) return false;
-        pairs.Add(pair);
+        if (pairs.Count >= MaxPairs || !QueryHintRequest.SafeLabel(a) || !QueryHintRequest.SafeLabel(b) ||
+            !QueryHintRequest.SafeLabel(first) || !QueryHintRequest.SafeLabel(second)) return false;
+        pairs.Add(new(a!, first!, b!, second!));
         return true;
     }
 
     internal static QueryHintItem? Match(int scope, QueryHintSpan span, string left, string right,
-        List<HintColumnPair> equalities, IReadOnlyList<HintConstraint> forward, IReadOnlyList<HintConstraint> reverse,
-        bool complete, bool partial)
+        List<HintEquality> predicates, IReadOnlyList<HintConstraint> forward, IReadOnlyList<HintConstraint> reverse,
+        bool complete, bool partial, IEqualityComparer<string> columns, IEqualityComparer<string> aliases)
     {
-        if (equalities.Count == 0 || string.Equals(left, right, StringComparison.OrdinalIgnoreCase)) return null;
+        if (predicates.Count == 0 || string.Equals(left, right, StringComparison.OrdinalIgnoreCase) || aliases.Equals(left, right)) return null;
+        // Normalize orientation only after the catalog has established which comparisons are valid.
+        var equalities = new Dictionary<string, string>(columns);
+        var used = new HashSet<string>(columns);
+        foreach (var (a, x, b, y) in predicates)
+        {
+            var direct = aliases.Equals(a, left) && aliases.Equals(b, right);
+            if (!direct && !(aliases.Equals(b, left) && aliases.Equals(a, right))) return null;
+            if (!equalities.TryAdd(direct ? x : y, direct ? y : x) || !used.Add(direct ? y : x)) return null;
+        }
         QueryHintKey? hit = null;
         if (!Check(forward, false) || !Check(reverse, true) || hit is null) return null;
         var all = hit.Pairs.Length == equalities.Count;
@@ -64,7 +70,8 @@ internal static class QueryHintRelationships
             foreach (var key in keys)
             {
                 if (key.Pairs.Length is 0 or > MaxPairs) return false;
-                bool Includes(HintColumnPair p) => equalities.Contains(reversed ? new(p.Parent, p.Child) : p);
+                bool Includes(HintColumnPair p) => equalities.TryGetValue(reversed ? p.Parent : p.Child, out var target) &&
+                    columns.Equals(target, reversed ? p.Child : p.Parent);
                 int count = key.Pairs.Count(Includes);
                 if (count == 0) continue;
                 if (hit is not null || count != equalities.Count) return false;

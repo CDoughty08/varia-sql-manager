@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { prepareHints } from '../src/renderer/src/editor/query-hint-layout'
 import { projectionLabels } from '../src/renderer/src/editor/query-hint-projections'
 import { columnTrace } from '../src/renderer/src/editor/query-hint-trace'
 import { queryHintGraphSchema, type QueryHintGraph } from '../src/shared/query-hints/facts'
@@ -51,6 +52,19 @@ describe('argument and declared-key hints', () => {
     expect(labels(bq)[0].label).toBe('Unenforced FK also uses org')
     expect(labels(bq)[0].evidence).toContain('`a`.`org` = `b`.`tenant`')
     expect(labels(bq, { 'textEditor.queryHints.partialKey.declared': false })).toEqual([])
+    const untrusted = schema.parse(build({ kind: 'partialKey', key: { ...key, enforcement: 'declared' } }))
+    expect(labels(untrusted, { 'textEditor.queryHints.partialKey.declared': false })).toEqual([])
+    expect(labels(graph, { 'textEditor.queryHints.partialKey.mode': 'off', 'textEditor.queryHints.relationship.mode': 'always' })).toEqual([])
+  })
+
+  it('keeps the partial-key warning if the entire predicate cannot fit in the inspector', () => {
+    const wide = schema.parse(build({ kind: 'partialKey', key: { ...key, pairs: [
+      key.pairs[0], { ...key.pairs[1], child: 'x'.repeat(100), parent: 'y'.repeat(100) }
+    ] } }))
+    const [warning] = labels(wide)
+    expect(warning.evidence).toBe('Enforced FK · Partial match')
+    expect(prepareHints({ getLineCount: () => 1, getLineContent: () => text },
+      [{ ...warning, line: 1, column: warning.anchor + 1 }])).toHaveLength(1)
   })
 
   it('separates relationship details, enforcement and target uniqueness', () => {
@@ -76,6 +90,11 @@ describe('argument and declared-key hints', () => {
     expect(labels(call({ sameName: true }))).toEqual([])
     expect(labels(call({ routine: 'builtIn' }), { 'textEditor.queryHints.argument.builtIns': false })).toEqual([])
     expect(labels(call({ routine: 'udf' }), { 'textEditor.queryHints.argument.udfs': false })).toEqual([])
+    for (const mode of ['OUT', 'INOUT']) {
+      for (const routine of ['udf', 'builtIn'])
+        expect(schema.safeParse(build({ kind: 'argument', argument: { ...arg, mode, routine } })).success).toBe(false)
+      expect(schema.safeParse(build({ kind: 'argument', argument: { ...arg, mode, literal: true } }, 'bigquery')).success).toBe(false)
+    }
   })
 
   it('allows one shared implicit target span without treating it as a unique trace location', () => {

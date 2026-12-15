@@ -88,13 +88,15 @@ Use **Join relationship** to follow a declared foreign key (FK) from the referen
 referenced alias. For example, `o.CustomerId = c.Id AND o.TenantId = c.TenantId` can match both
 columns of a composite key. A **Unique target** label requires a verified SQL Server unique key
 covering the referenced columns. A declared key alone cannot predict the number of returned rows.
-BigQuery keys always appear as unenforced.
+SQL Server keys that are disabled or untrusted appear as declared. BigQuery keys always appear as unenforced.
 
 **Partial composite key** works independently. If a query joins the same tables only on
 `o.CustomerId = c.Id`, the hint can show `FK also uses TenantId`. Choose missing names or a matched
 count. Hover or use **Inspect Query Hints** to preview the other comparison without changing the query.
-A partial join may be intentional. The editor needs a single unambiguous key and direct equality
-comparisons between two qualified tables. Casts, OR conditions and competing keys can hide the hint.
+If the full comparison is too long, the warning stays visible without a preview. A partial join
+may be intentional. The editor needs a single unambiguous key and direct equality comparisons
+between two qualified tables. Casts, explicit collations, temporal queries, OR conditions and
+competing keys can hide the hint.
 
 ### Review INSERT and set operations
 

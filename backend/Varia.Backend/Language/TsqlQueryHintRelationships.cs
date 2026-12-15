@@ -68,7 +68,7 @@ internal sealed partial class TsqlQueryHints
                 parameters.Count is 0 or > MaxArguments || parameters.Any(p => p.Variable is not null || p.ParameterValue is null or DefaultLiteral) ||
                 binder.Routine(proc.Name, parameters.Count, true) is not { } roles) return;
             for (var i = 0; i < parameters.Count; i++)
-                if (parameters[i].IsOutput && roles[i].Mode != "INOUT") return;
+                if (parameters[i].IsOutput && (roles[i].Mode != "INOUT" || parameters[i].ParameterValue is not VariableReference)) return;
             for (var i = 0; i < parameters.Count; i++) Emit(parameters[i].ParameterValue, roles[i], "procedure");
         }
 
@@ -89,12 +89,12 @@ internal sealed partial class TsqlQueryHints
 
     private QueryHintItem? Relationship(QualifiedJoin join, int scope)
     {
-        if (catalog is null || join.FirstTableReference is not NamedTableReference left ||
-            join.SecondTableReference is not NamedTableReference right) return null;
+        if (catalog is null || join.FirstTableReference is not NamedTableReference { TemporalClause: null } left ||
+            join.SecondTableReference is not NamedTableReference { TemporalClause: null } right) return null;
         var a = left.Alias?.Value ?? left.SchemaObject.BaseIdentifier.Value;
         var b = right.Alias?.Value ?? right.SchemaObject.BaseIdentifier.Value;
         if (!Safe(a) || !Safe(b)) return null;
-        List<HintColumnPair> pairs = [];
+        List<HintEquality> pairs = [];
         Stack<BooleanExpression> pending = new();
         pending.Push(join.SearchCondition);
         while (pending.TryPop(out var expression))
@@ -108,11 +108,11 @@ internal sealed partial class TsqlQueryHints
                     pending.Push(binary.FirstExpression);
                     break;
                 case BooleanComparisonExpression { ComparisonType: BooleanComparisonType.Equals,
-                    FirstExpression: ColumnReferenceExpression { ColumnType: ColumnType.Regular,
+                    FirstExpression: ColumnReferenceExpression { ColumnType: ColumnType.Regular, Collation: null,
                         MultiPartIdentifier.Identifiers: [var x, var first] },
-                    SecondExpression: ColumnReferenceExpression { ColumnType: ColumnType.Regular,
+                    SecondExpression: ColumnReferenceExpression { ColumnType: ColumnType.Regular, Collation: null,
                         MultiPartIdentifier.Identifiers: [var y, var second] } }:
-                    if (!Equality(pairs, a, b, x.Value, first.Value, y.Value, second.Value)) return null;
+                    if (!Equality(pairs, x.Value, first.Value, y.Value, second.Value)) return null;
                     break;
                 default: return null;
             }
