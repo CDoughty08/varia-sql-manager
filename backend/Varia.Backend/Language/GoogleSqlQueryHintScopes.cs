@@ -28,7 +28,7 @@ internal sealed partial class GoogleSqlQueryHints
     }
 
     private sealed record Relation(string[] Path, string? Alias, QueryHintSpan Span, Definition? Definition,
-        GoogleSqlTableReference? Table)
+        GoogleSqlTableReference? Table, GoogleSqlTableFunctionExpression? Function = null)
     {
         internal string? KeyName { get; } = Path.Length == 0 ? null : Key(Alias ?? Path[^1]);
         internal int Id;
@@ -67,6 +67,12 @@ internal sealed partial class GoogleSqlQueryHints
                     // A path rooted in a preceding alias can denote an implicit correlated UNNEST.
                     if (path.Length > 1 && names.Contains(Key(path[0]))) return Reject("ambiguous");
                     sources.Add(new(path, alias, Span(table.Name), definition, definition is null ? table : null));
+                    break;
+                case GoogleSqlTableFunctionExpression function when request.Objects &&
+                    TablePath(function.Name) is { Length: >= 2 } functionPath:
+                    var labelName = function.Alias is null ? null : Identifier(function.Alias.Alias);
+                    if (function.Alias is not null && labelName is null) return Reject("unsupported");
+                    sources.Add(new(functionPath, labelName, Span(function.Name), null, null, function));
                     break;
                 case GoogleSqlSubqueryTableExpression subquery:
                     var derived = new Definition(null, null, null);
@@ -172,9 +178,13 @@ internal sealed partial class GoogleSqlQueryHints
                 if (element is not GoogleSqlColumnDefinition { Type: not null } column ||
                     Identifier(column.Name) is not { } name) return Reject("unsupported");
                 if (!temp.Columns.TryAdd(Key(name), next)) return Reject("ambiguous");
+                var type = request.Families.Contains("tempSchema") && column.Type is GoogleSqlSimpleTypeNode simple
+                    ? Scalar(simple.TypeName.Text) : null;
                 if (!facts.Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
-                    Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"), Form: "column"))) return false;
+                    Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"), Form: "column",
+                    Type: type is null ? null : new(new(type), "syntax")))) return false;
             }
+            if (inspect && temp.Columns.Count > 0) facts.CompleteColumns(temp.Scope);
         }
         temporary[key] = temp;
         return true;
@@ -198,7 +208,15 @@ internal sealed partial class GoogleSqlQueryHints
 
     private bool TempWrite(GoogleSqlInsertStatement insert, int scope, string[] path)
     {
-        if (!Follow || !TempPath(path) || temporary.GetValueOrDefault(Key(path[^1])) is not { } temp) return true;
+        if (!Track) return true;
+        if (!TempPath(path) || temporary.GetValueOrDefault(Key(path[^1])) is not { } temp)
+        {
+            if (!inspect) return true;
+            var shadow = TempPath(path) && temporary.ContainsKey(Key(path[^1]));
+            var target = !shadow && request.Objects ? catalog.Inspect(insert.Target) : null;
+            return facts.Add(new QueryHintItem(next++, "source", Span(insert.Target), Scope: scope,
+                Name: new(path[^1], "syntax"), Usage: "write", Object: target));
+        }
         return temp.Name != path[^1] ? Reject("unresolved") :
             facts.Add(new QueryHintItem(next++, "source", Span(insert.Target), Scope: scope, Name: new(temp.Name, "syntax"),
                 DefinitionId: temp.Scope, Usage: "write"));

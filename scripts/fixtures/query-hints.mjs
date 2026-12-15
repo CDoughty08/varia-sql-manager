@@ -1,7 +1,7 @@
 import { expect } from './smoke.mjs'
-import { hintSamples, importSample, namedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { hintSamples, importSample, inspectionSample, namedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
-  clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
+  clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus, peekCard,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   quickInput, quickInputActive, quickInputBox, quickInputRows
 } from './ui.mjs'
@@ -202,6 +202,14 @@ async function configure(page, application, failures) {
   await capture('ordinal')
   await ui.control('ordinal.expression').selectOption('alias')
 
+  await move('statement', 'Statements')
+  await ui.control('cteReferences.list').focus()
+  await capture('statement-cte')
+  await ui.control('tempReads.countBy').focus()
+  await capture('statement-temp')
+  await ui.control('objectPeek.tables').focus()
+  await capture('statement-object')
+
   await move('appearance', 'Appearance')
   await ui.control('appearance.align').check()
   await expect(ui.control('appearance.maxGap')).toBeEnabled()
@@ -254,6 +262,63 @@ async function configure(page, application, failures) {
   await dialogClosed(view, 'Options')
   await page.bringToFront()
   await editorTextbox(page).focus()
+}
+
+async function checkInspection(page, mod, application, languageCalls, provider) {
+  const sql = provider === 'sqlserver'
+  const script = inspectionSample(provider)
+  await pasteScript(page, mod, application, script)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press(`${mod}+Home`)
+  const stage = sql ? '#stage' : 'stage', table = sql ? 'Orders' : 'orders'
+  const cases = [
+    ['cteColumns', 'sales · 1 column'], ['cteReferences', 'sales · 1 reference'], ['cteSchema', 'sales · View schema'],
+    ['tempColumns', stage + ' · 1 column'], ['tempReads', stage + ' · 1 read statement'],
+    ['tempWrites', stage + ' · 1 write statement'], ['tempSchema', stage + ' · View schema'],
+    ['objectKind', table + ' · table'], ['objectColumns', table + ' · 4 columns'],
+    ...sql ? [['objectIndexes', table + ' · 2 indexes']] : [], ['objectPeek', 'Peek ' + table]
+  ]
+  const modeKey = id => [id, 'mode'].join('.')
+  const modes = Object.fromEntries(cases.map(([id]) => [modeKey(id), 'onDemand']))
+  const definitions = (await languageCalls('language.definition')).length
+  const peeks = (await languageCalls('explorer.peek')).length
+  for (const [id, label] of cases) {
+    await settings(page, { enabled: true, defaultMode: 'off', ...modes, [modeKey(id)]: 'always' })
+    const button = queryHintActions(page)
+    await expect(button).toHaveText([label])
+    await expect(labels(page)).toHaveCount(0)
+    const file = (sql ? '' : 'bigquery-') + id.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase())
+    const box = await editorSurface(page).boundingBox()
+    await page.screenshot({ path: imagePath(file), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, 230) } })
+    if (id === 'cteReferences' || id === 'tempReads' || id === 'tempWrites') {
+      const line = id === 'cteReferences' ? 6 : id === 'tempReads' ? 4 : 2
+      await button.click()
+      await expect(quickInputRows(page)).toContainText([`Line ${line}, column`])
+      await quickInput(page).screenshot({ path: imagePath(file + '-list') })
+      await page.keyboard.press('Enter')
+      await expect.poll(async () => (await snapshot(page)).selections[0]).toMatchObject({ positionLineNumber: line })
+    } else if (id === 'cteSchema' || id === 'tempSchema') {
+      await palette(page, 'Inspect Query Hints')
+      await option(page, label).click()
+      await expect(quickInputRows(page)).toContainText([sql ? '1. id · int' : '1. id · INT64'])
+      await quickInput(page).screenshot({ path: imagePath(file + '-list') })
+      await page.keyboard.press('Escape')
+    } else if (sql && id === 'objectPeek') {
+      expect(await languageCalls('explorer.peek')).toHaveLength(peeks)
+      await button.click()
+      const card = peekCard(page, 'dbo.Orders')
+      await expect(card).toBeVisible()
+      await expect.poll(async () => (await languageCalls('explorer.peek')).at(-1)?.params.target)
+        .toMatchObject({ kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' })
+      await page.screenshot({ path: imagePath('object-peek-card') })
+      await page.keyboard.press('Escape')
+      await expect(card).toBeHidden()
+    }
+    expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(script)
+  }
+  expect(await languageCalls('language.definition')).toHaveLength(definitions)
+  await settings(page, { enabled: false, defaultMode: 'statement', ...modes })
+  await expect(queryHintActions(page)).toHaveCount(0)
 }
 
 async function checkMappings(page, mod, application) {
@@ -441,6 +506,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await expect(labels(page)).toHaveText(complete)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
   await checkMappings(page, mod, application)
+  await checkInspection(page, mod, application, languageCalls, 'sqlserver')
   await expect(labels(page)).toHaveCount(0)
   expect(await activity(languageCalls)).toEqual(before)
   console.log('Query hints: SQL Server types, keyboard inspection, visibility, presets, conflicts, hold and overflow passed.')
@@ -471,6 +537,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await settings(page, { 'setMapping.byName': false })
   await expect(labels(page)).toHaveCount(0)
   await settings(page, { enabled: false, 'setMapping.mode': null, 'setMapping.positions': null, 'setMapping.byName': null })
+  await checkInspection(page, mod, application, languageCalls, 'bigquery')
   await pasteScript(page, mod, application, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)

@@ -30,7 +30,7 @@ const source = {
   described: 'SQL Server result description', estimated: 'BigQuery estimate', observed: 'Execution result'
 } as const
 
-function short(value: string, max: number) {
+export function short(value: string, max: number) {
   if (value.length <= max) return value
   const count = max - 1
   return value.slice(0, /[\uD800-\uDBFF]/.test(value[count - 1]) ? count - 1 : count) + '…'
@@ -62,7 +62,7 @@ function eligibleOutput(item: Output, settings: HintOverrides) {
 }
 
 /** Keep selection intersection checks logarithmic even on large multi-cursor edits. */
-function selectionState(selections: readonly Span[]) {
+export function selectionState(selections: readonly Span[]) {
   const ranges: Span[] = []
   for (const { start, end } of selections.filter(s => s.start < s.end).sort((a, b) => a.start - b.start)) {
     const previous = ranges.at(-1)
@@ -83,7 +83,7 @@ function selectionState(selections: readonly Span[]) {
   }
 }
 
-function activeScope(scopes: Scope[], caret: number, length: number) {
+export function activeScope(scopes: Scope[], caret: number, length: number) {
   let current: Scope | undefined
   for (const scope of scopes) {
     const { start, end } = scope.span

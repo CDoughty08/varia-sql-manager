@@ -8,7 +8,10 @@ namespace Varia.Backend.Language;
 internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? target, TsqlQueryHintCatalog? catalog,
     QueryHintBuilder facts, CancellationToken token)
 {
-    private readonly bool types = request.Families.Contains("outputType");
+    private readonly bool types = request.Families.Contains("outputType") || request.Schema;
+    private readonly bool inspect = request.Inspect;
+    private readonly bool objects = request.Objects;
+    private bool Track => trace || lineage || inspect;
     private readonly bool nullability = request.Families.Contains("nullability");
     private readonly bool ordinals = request.Families.Contains("ordinal");
     private readonly bool inserts = request.Families.Contains("insertTarget");
@@ -26,9 +29,9 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
 
     internal void Bind()
     {
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage")))
+        if (request.Families.Any(f => !QueryHintRequest.IsInspection(f) && f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage")))
             facts.Incomplete("unsupported");
-        if (!types && !nullability && !ordinals && !inserts && !sets && !trace && !lineage) return;
+        if (!types && !nullability && !ordinals && !inserts && !sets && !Track) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -50,6 +53,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             token.ThrowIfCancellationRequested();
             var (item, column) = slots[i];
             if (column is not null) item = Indexed(item, column);
+            if (inspections.TryGetValue(i, out var inspection)) item = Inspect(item, inspection);
             // Definitions always precede uses. Propagate only a proven direct type, never a nullable flag.
             if (inheritedTypes.TryGetValue(i, out var source))
             {
@@ -64,6 +68,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             token.ThrowIfCancellationRequested();
             if (!facts.Add(edge)) return;
         }
+        if (references is not null && traversed) facts.CompleteReferences(references);
     }
 
     private void Plan(TSqlScript script)
@@ -85,6 +90,10 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                     return;
                 }
                 ctes.Clear();
+                var root = slots.Count;
+                cteTarget = statement is InsertStatement { WithCtesAndXmlNamespaces: { } with, InsertSpecification.Target:
+                    NamedTableReference { SchemaObject.Identifiers: [var namePart] } } &&
+                    with.CommonTableExpressions.Any(cte => string.Equals(Key(cte.ExpressionName.Value), Key(namePart.Value), StringComparison.OrdinalIgnoreCase));
                 switch (statement)
                 {
                     case PredicateSetStatement set when (set.Options & ~(SetOptions.QuotedIdentifier | SetOptions.NoCount)) == 0:
@@ -126,6 +135,11 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                     case SelectStatement { Into: { } into } select when Temp(into):
                         Into(select);
                         break;
+                    case ExecuteStatement execute when request.Objects:
+                        Procedure(execute);
+                        // A call may change temp state. Do not inspect later statements through it.
+                        if (statement != batch.Statements.Last() || batch != script.Batches.Last()) facts.Incomplete("unsupported");
+                        return;
                     case SelectStatement { Into: null } select:
                         if (InFocus(select)) Select(select);
                         break;
@@ -139,8 +153,11 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         facts.Incomplete("unsupported");
                         return;
                 }
+                if (inspect && (references is not null || request.Objects) && InFocus(statement))
+                    statement.Accept(new InspectionVisitor(this, root));
             }
         }
+        traversed = request.Focus is null;
     }
 
     private bool InFocus(TSqlStatement statement) => request.Focus is not { } focus ||
@@ -164,8 +181,8 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         }
         if (select.QueryExpression is QuerySpecification query && SimpleProjection(query))
         {
-            if (!types && !nullability && !ordinals && !trace && !lineage) return;
-            if (!Flat(query) && !trace && !lineage && query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])
+            if (!types && !nullability && !ordinals && !Track) return;
+            if (!Flat(query) && !Track && query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])
             {
                 facts.Incomplete("unsupported");
                 return;
@@ -174,7 +191,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             slots.Add((new(scope, "scope", Span(select), ReturnsRows: true), null));
             if (With(select.WithCtesAndXmlNamespaces, scope)) Project(query, scope, 0);
         }
-        else if (sets || trace || lineage) MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
+        else if (sets || Track) MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
         else facts.Incomplete("unsupported");
     }
 
@@ -207,7 +224,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         }
         if (ordinals && query.OrderByClause is { } orderBy)
             OrderBy(orderBy, scope, first, query.SelectElements.Count);
-        if ((trace || lineage) && !OverBudget) TraceProjection(query, scope, first, inputs);
+        if (Track && !OverBudget) TraceProjection(query, scope, first, inputs);
         return first;
     }
 
@@ -322,8 +339,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             return item;
         }
         var type = types ? TsqlQueryHintTypes.Indexed(detail) : null;
-        // A missing is_nullable field and a known false share the same legacy representation.
-        bool? nullable = nullability && (detail.Flags & Search.TypedFlags.Nullable) != 0 ? true : null;
+        var nullable = nullability ? detail.SqlNullable : null;
         if (types && type is null || nullability && nullable is null) facts.Incomplete("incompleteMetadata");
         return item with
         {

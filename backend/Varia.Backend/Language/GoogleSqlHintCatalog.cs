@@ -36,18 +36,22 @@ internal sealed record GoogleSqlHintContext(string? Project, string? Dataset, st
 /// <summary>A request-scoped single-table reader. The caller holds the snapshot lease scope. Never hydrate
 /// metadata or construct index lookup arrays on a background hint request.</summary>
 internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSqlHintContext> readContext,
-    Func<DatabaseIndex, bool> current, QueryHintBuilder facts, CancellationToken token)
+    Func<DatabaseIndex, bool> current, QueryHintBuilder facts, CancellationToken token, QueryHintRequest request)
 {
-    private readonly Dictionary<GoogleSqlTableReference, Source> sources = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<GoogleSqlNameNode, Source> sources = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<DatabaseIndex> reads = new(ReferenceEqualityComparer.Instance);
     private GoogleSqlHintContext? context;
     private int visits = 250_000;
+    private int remainingBytes = BigQueryMetadata.MaxBytes;
+    private readonly Dictionary<BigQueryMetadata, int?> counts = new(ReferenceEqualityComparer.Instance);
+    private readonly bool countsRequested = request.Families.Contains("objectColumns");
+    private readonly bool inferColumns = request.Schema || request.Families.Any(id => id is "outputType" or "nullability");
     private const int MaxSources = 64;
     private static readonly Value Missing = new(null, null, Reason: "incompleteMetadata");
     private static readonly Value Ambiguous = new(null, null, Reason: "ambiguous");
     private static readonly Value Budget = new(null, null, Reason: "budget");
 
-    private sealed record Source(string? Alias, Dictionary<string, Value>? Columns, Value Fallback);
+    private sealed record Source(string? Alias, Dictionary<string, Value>? Columns, Value Fallback, QueryHintObject? Object = null);
 
     internal void CheckContext()
     {
@@ -59,11 +63,7 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
     internal Value Column(GoogleSqlTableReference table, string? qualifier, string column)
     {
         if (!BqNames.IsColumn(column)) return Unsupported;
-        if (!sources.TryGetValue(table, out var source))
-        {
-            if (sources.Count >= MaxSources) return Budget;
-            sources.Add(table, source = Read(table));
-        }
+        var source = Find(table.Name, table.Alias?.Alias);
         if (source.Columns is null) return source.Fallback;
         var key = Key(column);
         if (qualifier is not null && Key(qualifier) != source.Alias) return Unresolved;
@@ -71,13 +71,29 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
         return source.Columns.GetValueOrDefault(key, source.Fallback);
     }
 
-    private Source Read(GoogleSqlTableReference table)
+    internal QueryHintObject? Inspect(GoogleSqlNameNode name, GoogleSqlToken? alias = null, string? routine = null)
+    {
+        var source = Find(name, alias, routine);
+        if (source.Object is null) facts.Incomplete(source.Fallback.Reason);
+        return source.Object;
+    }
+
+    private Source Find(GoogleSqlNameNode name, GoogleSqlToken? alias, string? routine = null)
+    {
+        if (sources.TryGetValue(name, out var source)) return source;
+        if (sources.Count >= MaxSources) return new(null, null, Budget);
+        sources.Add(name, source = Read(name, alias, routine));
+        return source;
+    }
+
+    private Source Read(GoogleSqlNameNode nameNode, GoogleSqlToken? writtenAlias, string? routine)
     {
         if (lookup is null) return new(null, null, Unresolved);
-        if (Path(table.Name) is not { } parts) return new(null, null, Unsupported);
+        if (Path(nameNode) is not { } parts || routine is not null && (parts.Length < 2 || !BqNames.IsRoutine(parts[^1])))
+            return new(null, null, Unsupported);
         context ??= readContext();
         if (context.Resolve(parts) is not { } path) return new(null, null, Unresolved);
-        var alias = table.Alias is { } explicitAlias ? Identifier(explicitAlias.Alias) : path.Table;
+        var alias = writtenAlias is null ? path.Table : Identifier(writtenAlias);
         if (alias is null) return new(null, null, Unsupported);
         if (lookup.ExactHintDataset(path.Project, path.Dataset) is not { } read || !current(read)) return new(null, null, Missing);
         reads.Add(read);
@@ -96,13 +112,26 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
         for (var at = 0; at < objects.Count; at++)
         {
             if ((at & 255) == 0) token.ThrowIfCancellationRequested();
-            if (objects.Kind(at) != "bqTable" || objects.Name(at) != path.Table) continue;
+            if (objects.Name(at) != path.Table ||
+                (routine is not null ? objects.Kind(at) != "bqRoutine" : objects.Kind(at) is not ("bqTable" or "bqView"))) continue;
             if (owner >= 0) return new(null, null, Ambiguous);
             owner = at;
         }
         if (owner < 0 || details.ShardGroups.ContainsKey(owner) || details.Of(owner) is not
             { Detailed: true, Whole: true, ColumnsCut: false, Stale: false, Unconfirmed: false, PutBack: false })
             return new(null, null, Missing);
+
+        if (routine is not null && (routine == "expression" ? objects.Subtype(owner) is not ("scalar" or "aggregate")
+            : objects.Subtype(owner) != routine)) return new(null, null, Unsupported);
+        var kind = objects.Kind(owner) switch { "bqTable" => "table", "bqView" => "view", _ => "routine" };
+        var target = new QueryHintObject([path.Project, path.Dataset, path.Table], kind, writtenAlias is null ? null : alias);
+        if (kind != "routine" && countsRequested)
+        {
+            var metadata = lookup.HintMetadata(read, objects, owner, current);
+            if (metadata is not null) target = target with { Columns = Count(metadata) };
+            if (target.Columns is null) facts.Incomplete("incompleteMetadata");
+        }
+        if (kind != "table" || !inferColumns) return new(Key(alias), null, Missing, target);
 
         Dictionary<string, Value> columns = new(StringComparer.Ordinal);
         for (var at = 0; at < objects.Count; at++)
@@ -117,7 +146,20 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
             var value = type is null ? Missing : new Value(type, null, "index", "incompleteMetadata");
             if (!columns.TryAdd(key, value)) columns[key] = Ambiguous;
         }
-        return new(Key(alias), columns, Missing);
+        return new(Key(alias), columns, Missing, target);
+    }
+
+    // Decoding every owner of a wide join can dwarf a background pass. Charge the
+    // uncompressed size across the request and retain only one count per distinct owner.
+    private int? Count(BigQueryMetadata metadata)
+    {
+        if (counts.TryGetValue(metadata, out var count)) return count;
+        if (metadata.DecodedBytes > remainingBytes) { facts.Incomplete("budget"); return null; }
+        remainingBytes -= metadata.DecodedBytes;
+        token.ThrowIfCancellationRequested();
+        var schema = metadata.Read();
+        token.ThrowIfCancellationRequested();
+        return counts[metadata] = schema.PathsComplete ? schema.Fields!.Count(f => f.Parent == -1) : null;
     }
 
     private static string? ColumnType(string text)
@@ -145,7 +187,7 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
                     var pieces = part.Text[1..^1].Split('.');
                     return pieces.Length <= 3 ? pieces : [string.Join('.', pieces[..^2]), pieces[^2], pieces[^1]];
                 }
-                if (Identifier(part) is not { } value) return null;
+                if (Identifier(part, callablePath: true) is not { } value) return null;
                 path[at] = value;
             }
             else

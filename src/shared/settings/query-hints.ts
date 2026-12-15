@@ -52,10 +52,11 @@ const pages = {
 
 const pageDescriptions: Partial<Record<keyof typeof pages, string>> = {
   general: 'Show information alongside SQL without changing the query. Hints use local analysis and available metadata.',
+  statement: 'Inspect local declarations and indexed objects. A reference list opens at the original source range.',
   inline: 'Choose what to show beside each expression. Complex expressions can have unknown types and receive no label.',
   appearance: 'Adjust label spacing, readability and visibility while you work.',
-  sqlserver: 'Override visibility for SQL Server. Inherit follows each inline setting, then the general default.',
-  bigquery: 'Override visibility for BigQuery. Inherit follows each inline setting, then the general default.'
+  sqlserver: 'Override visibility for SQL Server. Inherit follows each hint setting, then the general default.',
+  bigquery: 'Override visibility for BigQuery. Inherit follows each hint setting, then the general default.'
 }
 
 const help: Record<string, string> = {
@@ -66,6 +67,13 @@ const help: Record<string, string> = {
   maxItems: 'Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels.',
   localInference: 'Infer types locally from the SQL and metadata already available to the editor.',
   inlineDensity: 'Choose how much space inline labels use.',
+  statementDensity: 'Use compact rows or include more context in statement labels.',
+  icons: 'Add an icon to actions on statement rows.',
+  actionCap: 'Move excess labels to the statement row’s overflow menu.',
+  objectSite: 'Place indexed object facts on the statement’s first line or the line containing each reference.',
+  countDetail: 'Include available names or explain which items were counted when inspecting a hint.',
+  countBy: 'Count distinct statements or individual references. The list always includes each original reference.',
+  firstOnly: 'Show only the first eligible mention of each object in a statement.',
   compactNames: 'Shorten names in labels where possible.',
   brackets: 'Enclose labels in square brackets, such as [tinyint].',
   align: 'Line up labels on consecutive projections where space allows.',
@@ -193,7 +201,9 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage',
+  'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
+  'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.appearance.hideEditing',

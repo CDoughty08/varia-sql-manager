@@ -40,6 +40,22 @@ function fixture(answer: () => Promise<FoundDefinition | null | undefined>, opti
 }
 
 describe('Go To Definition', () => {
+  it('opens only the inspected object while its source and connection are current', async () => {
+    const expected = definitionNode(customer)
+    const f = fixture(async () => procedure)
+    const current = vi.fn(() => true)
+    expect(await f.editorPeek.run('card', f.place as never, 'keyboard', current, expected)).toBe(true)
+    expect(f.peek.peekAt).toHaveBeenCalledWith(expected, expect.anything(), 'keyboard', undefined)
+    current.mockReturnValueOnce(true).mockReturnValueOnce(false)
+    expect(await f.editorPeek.run('card', f.place as never, 'keyboard', current, expected)).toBe(false)
+    expect(await f.editorPeek.run('script', f.place as never, 'keyboard', current, expected)).toBe(false)
+    expect(f.peek.peekAt).toHaveBeenCalledOnce()
+    expect(f.definition).not.toHaveBeenCalled()
+    expect(f.scripting.run).not.toHaveBeenCalled()
+    const gone = fixture(async () => customer, { live: false })
+    expect(await gone.editorPeek.run('card', gone.place as never, 'keyboard', current, expected)).toBe(false)
+    expect(gone.peek.peekAt).not.toHaveBeenCalled()
+  })
   it('scripts the object under the caret of the focused SQL editor as CREATE to a new query (F12)', async () => {
     const f = fixture(async () => customer)
     expect(f.handlers['edit.goToDefinition']!.when!()).toBe(true)

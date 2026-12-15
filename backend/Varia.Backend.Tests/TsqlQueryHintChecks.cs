@@ -34,6 +34,7 @@ internal static class TsqlQueryHintChecks
         await Ordinals(service, check);
         await Mappings(service, check);
         await Scopes(service, check);
+        await Inspection(service, check);
         await Indexed(service, check);
     }
 
@@ -106,9 +107,9 @@ internal static class TsqlQueryHintChecks
         check(Outputs(await Bind(service, "SELECT 7", families: ["nullability"])) is [{ Type: null, Nullable.Value: false }] &&
             Outputs(await Bind(service, "SELECT 7", families: ["outputType"])) is [{ Type.Value.Base: "int", Nullable: null }] &&
             Outputs(await Bind(service, "SELECT 7", families: ["ordinal"])) is [{ Ordinal: 1, Type: null, Nullable: null }] &&
-            await Bind(service, "SELECT 7", families: ["cteSchema"]) is { Reasons: ["unsupported"], Items.Count: 0 },
+            await Bind(service, "SELECT 7", families: ["ctePreview"]) is { Reasons: ["unsupported"], Items.Count: 0 },
             "select local families independently and avoid unrequested analysis");
-        check(await Bind(service, "SELECT 7", families: ["outputType", "cteSchema"]) is
+        check(await Bind(service, "SELECT 7", families: ["outputType", "ctePreview"]) is
             { IsIncomplete: true, Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "int", Nullable: null }] },
             "an unsupported family does not erase known output types or claim a complete analysis");
         var unknown = await Bind(service, "SELECT NULL, 2147483648, 'é', CAST(NULL AS varchar(9000)), 1+1, 2 AS [a" + '\u202e' + "b]");
@@ -383,6 +384,44 @@ internal static class TsqlQueryHintChecks
         check((await Bind(service, deep, families: ["lineage"])).IsIncomplete, "hostile nesting is bounded");
     }
 
+    private static async Task Inspection(SqlService service, Action<bool, string> check)
+    {
+        const string cte = "WITH c (n, v) AS (SELECT CAST(1 AS tinyint), 'x')\r\nSELECT a.n FROM c a JOIN c b ON a.n=b.n";
+        foreach (var family in new[] { "cteColumns", "cteReferences", "cteSchema" })
+        {
+            var result = await Bind(service, cte, families: [family]);
+            var owner = result.Items.Single(i => i.DeclarationKind == "cte");
+            var outputs = result.Items.Where(i => i.Kind == "output" && i.Scope == owner.Id).ToArray();
+            check((owner.ColumnsComplete == true) == (family != "cteReferences") &&
+                (owner.ReferencesComplete == true) == (family == "cteReferences") &&
+                outputs is [{ Name.Value: "n", Ordinal: 1 }, { Name.Value: "v", Ordinal: 2 }] &&
+                (outputs[0].Type?.Value?.Base == "tinyint") == (family == "cteSchema") &&
+                result.Items.Count(i => i.DefinitionId == owner.Id && i.Usage == "read" && cte[i.Span.Start..i.Span.End] == "c") == 2,
+                $"T-SQL {family} independently certifies the explicit schema or the complete reference list");
+        }
+        var gap = await Bind(service, "WITH c AS (SELECT * FROM t) SELECT * FROM c", families: ["cteColumns", "cteReferences"]);
+        check(gap.Items.Single(i => i.DeclarationKind == "cte") is { ColumnsComplete: null, ReferencesComplete: true },
+            "a wildcard leaves a referenceable CTE without a proven column count");
+        var missing = await Bind(service, "WITH c AS (SELECT 1 AS x) SELECT x FROM c WHERE EXISTS (SELECT x FROM c)",
+            families: ["cteColumns", "cteReferences"]);
+        check(missing.Items.Single(i => i.DeclarationKind == "cte") is { ColumnsComplete: true, ReferencesComplete: null },
+            "a hidden predicate use never becomes a misleading partial reference count");
+
+        const string temps = "CREATE TABLE #t (id int); INSERT #t VALUES (1); SELECT id FROM #t; DROP TABLE #t; " +
+            "SELECT 'abc' AS label INTO #t; SELECT label FROM #t; DECLARE @v TABLE (n int); INSERT @v(n) VALUES (4); SELECT n FROM @v";
+        foreach (var family in new[] { "tempReads", "tempWrites", "tempColumns", "tempSchema" })
+        {
+            var result = await Bind(service, temps, families: [family]);
+            var definitions = result.Items.Where(i => i.DeclarationKind is "temp" or "tableVariable").ToArray();
+            check(definitions.Length == 3 && definitions.All(i => (i.ColumnsComplete == true) == (family is "tempColumns" or "tempSchema")
+                && (i.ReferencesComplete == true) == (family is "tempReads" or "tempWrites")) &&
+                definitions.All(d => result.Items.Count(i => i.DefinitionId == d.Id && i.Usage == "read") == 1) &&
+                result.Items.Where(i => i.Usage == "write").Select(i => i.DefinitionId).SequenceEqual([definitions[0].Id, definitions[2].Id]) &&
+                (result.Items.Single(i => i.Scope == definitions[1].Id && i.Kind == "output").Type?.Value?.Base == "varchar") == (family == "tempSchema"),
+                $"T-SQL {family} distinguishes redefinitions, table variables, implicit writes and SELECT INTO");
+        }
+    }
+
     private static async Task Indexed(SqlService service, Action<bool, string> check)
     {
         var profile = ServerProfile.Fallback("16.0") with { Contained = false, DefaultSchema = "app" };
@@ -392,6 +431,23 @@ internal static class TsqlQueryHintChecks
         var two = Catalog("Two", "app", "Thing", caseSensitive: true);
         index.Put(one);
         index.Put(two);
+        index.Put(Catalog("Objects", "app", "Thing", inspection: true));
+        foreach (var family in new[] { "objectKind", "objectColumns", "objectIndexes", "objectPeek" })
+        {
+            var result = await Bind(service, "SELECT 1 FROM Objects.app.Thing AS t", id, [family]);
+            check(result.Items.Single(i => i.Kind == "source").Object is
+                { Path: ["Objects", "app", "Thing"], Kind: "table", Alias: "t" } obj &&
+                obj.Columns == (family == "objectColumns" ? 7 : null) && obj.Indexes == (family == "objectIndexes" ? 2 : null),
+                $"T-SQL {family} binds an exact object and excludes PK/UQ constraint entries from physical indexes");
+        }
+        foreach (var (sql, kind) in new[] { ("SELECT * FROM Objects.app.V", "view"),
+            ("EXEC Objects.app.P", "procedure"), ("SELECT Objects.app.F(1)", "function") })
+            check((await Bind(service, sql, id, ["objectPeek"])).Items.Any(i => i.Object?.Kind == kind),
+                "static catalog kind is proven before Peek for " + sql);
+        foreach (var sql in new[] { "WITH Thing AS (SELECT 1 AS id) SELECT * FROM Thing", "SELECT * FROM [remote].One.app.Thing",
+            "SELECT * FROM Objects.app.P", "EXEC Objects.app.Thing", "SELECT * FROM ##shared", "SELECT * FROM Two.app.thing" })
+            check((await Bind(service, sql, id, ["objectKind", "objectPeek"])).Items.All(i => i.Object is null),
+                "local, unsupported or mismatched objects cannot offer Peek: " + sql);
         check(one.Lookup(new IndexBudget(0)) is null, "deny lookup array admission for the scan-path check");
         var before = (one.Recency.NamesStamp, one.Recency.ChildrenStamp);
         var many = "SELECT " + string.Join(',', Enumerable.Repeat("t.Code", 150)) + " FROM thing AS t";
@@ -417,14 +473,24 @@ internal static class TsqlQueryHintChecks
         two.Lookup(service.Search.Budget);
         var cross = await Bind(service, "SELECT Id FROM Thing; USE Two;\nGO\nSELECT Id FROM Thing; " +
             "SELECT t.Id FROM app.Thing AS t; SELECT id FROM app.Thing; SELECT Code FROM One.app.Thing;", id);
-        check(two.HasLookup && Outputs(cross) is [{ Type.Value.Base: "int", Nullable: null }, { Type: null },
-            { Type.Value.Base: "int", Nullable: null }, { Type: null }, { Type.Value.Base: "nvarchar" }],
+        check(two.HasLookup && Outputs(cross) is [{ Type.Value.Base: "int", Nullable.Value: false }, { Type: null },
+            { Type.Value.Base: "int", Nullable.Value: false }, { Type: null }, { Type.Value.Base: "nvarchar" }],
             "USE persists across GO, only home gets the default schema and exact cross-database reads use the target collation");
         check(await Bind(service, "SELECT Negative, Uncertain FROM Thing", id) is
             { Items: [_, { Type: null, Nullable.Value: true }, { Type.Value.Base: "int", Nullable: null }], Reasons: ["incompleteMetadata"] },
             "a corrupt Unicode byte length cannot turn into MAX and absent nullability cannot prove NOT NULL");
         check(Outputs(await Bind(service, "SELECT Id FROM app.Thing; SELECT Id FROM app.thing", id, database: "Two")) is
             [{ Type.Value.Base: "int" }, { Type: null }], "case variants reuse one name bucket without false ambiguity");
+        index.Put(Catalog("Legacy", "app", "Thing", metadata: false));
+        foreach (var sql in new[] { "SELECT Uncertain FROM Thing", "SELECT Id FROM Legacy.app.Thing" })
+        {
+            check(await Bind(service, sql, id) is
+                { IsIncomplete: true, Items: [_, { Type.Value.Base: "int", Nullable: null }], Reasons: ["incompleteMetadata"] },
+                "a missing nullability field or legacy snapshot retains the type without asserting NOT NULL");
+            check(await Bind(service, sql, id, ["outputType"]) is
+                { IsIncomplete: false, Items: [_, { Type.Value.Base: "int", Nullable: null }] },
+                "unknown nullability does not degrade a type-only request");
+        }
         var ambiguous = Catalog("Folded", "app", "Thing", duplicate: true);
         index.Put(ambiguous);
         check(await Bind(service, "SELECT Id FROM Folded.app.Thing", id) is
@@ -475,7 +541,7 @@ internal static class TsqlQueryHintChecks
             [{ Type: null }, { Type.Value.Base: "int" }], "a dropped home database cannot lend its default schema to master");
     }
 
-    private static DatabaseIndex Catalog(string database, string schema, string name, bool caseSensitive = false, int extra = 0, bool duplicate = false)
+    private static DatabaseIndex Catalog(string database, string schema, string name, bool caseSensitive = false, int extra = 0, bool duplicate = false, bool metadata = true, bool inspection = false)
     {
         var b = new ObjectTable.Builder();
         b.Text(schema);
@@ -492,7 +558,26 @@ internal static class TsqlQueryHintChecks
             b.Text(name.ToLowerInvariant());
             b.Add("view", "Views", null, schema, name.ToLowerInvariant(), null, false);
         }
+        if (inspection)
+        {
+            foreach (var (kind, label) in new[] { ("procedure", "P"), ("function", "F"), ("view", "V") })
+            {
+                b.Text(label);
+                b.Add(kind, "Objects", null, schema, label, null, false);
+            }
+            foreach (var (kind, label, subtype) in new[]
+            {
+                ("index", "IX", "nonclustered"), ("index", "PK", "clustered"),
+                ("key", "PK", "primary"), ("key", "UK", "unique")
+            })
+            {
+                b.Text(label);
+                var child = b.Add(kind, "Objects", subtype, null, label, null, false);
+                b.Attach(child, parent, false);
+            }
+        }
         var details = b.Details;
+        details.IncludeSqlMetadata = metadata;
         var number = details.AddType(b.Text("int"), -1, 56, 56, false, false);
         var text = details.AddType(b.Text("nvarchar"), -1, 231, 231, false, false);
         var money = details.AddType(b.Text("decimal"), -1, 106, 106, false, false);
@@ -503,11 +588,11 @@ internal static class TsqlQueryHintChecks
             b.Attach(at, parent, false);
             return at;
         }
-        details.SetTyped(Column("Id"), number, 4, 10, 0, 1, TypedFlags.None);
-        details.SetTyped(Column("Code"), text, 64, 0, 0, 2, TypedFlags.Nullable);
-        details.SetTyped(Column("Odd"), text, 3, 0, 0, 3, TypedFlags.Nullable);
-        details.SetTyped(Column("Price"), money, 9, 18, 2, 4, TypedFlags.None);
-        details.SetTyped(Column("Negative"), text, -2, 0, 0, 6, TypedFlags.Nullable);
+        details.SetTyped(Column("Id"), number, 4, 10, 0, 1, TypedFlags.None, SqlColumnFlags.NullableKnown);
+        details.SetTyped(Column("Code"), text, 64, 0, 0, 2, TypedFlags.Nullable, SqlColumnFlags.NullableKnown);
+        details.SetTyped(Column("Odd"), text, 3, 0, 0, 3, TypedFlags.Nullable, SqlColumnFlags.NullableKnown);
+        details.SetTyped(Column("Price"), money, 9, 18, 2, 4, TypedFlags.None, SqlColumnFlags.NullableKnown);
+        details.SetTyped(Column("Negative"), text, -2, 0, 0, 6, TypedFlags.Nullable, SqlColumnFlags.NullableKnown);
         details.SetTyped(Column("Uncertain"), number, 4, 10, 0, 5, TypedFlags.None);
         Column("Missing");
         return new(database, b.Build(), 0, 0, 0) { CaseSensitive = caseSensitive };

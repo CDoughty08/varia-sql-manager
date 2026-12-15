@@ -43,12 +43,13 @@ export const guideCatalog = {
   },
   'query-hints': {
     title: 'Read a query without running it',
-    summary: 'See output types, nullability and sort positions. Trace columns through INSERT and set operations in SQL Server and BigQuery.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION'],
+    summary: 'See output types and sort positions, trace imported columns, and inspect temporary tables and indexed objects.',
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'CTE', 'temporary table', 'Peek'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
       { id: 'inspect', title: 'Inspect labels from the keyboard' },
+      { id: 'schema', title: 'Explore schemas and references' },
       { id: 'trace', title: 'Check the order of imported columns' }
     ],
     related: ['run-query', 'bigquery'],
@@ -67,10 +68,16 @@ export const guideCatalog = {
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
       'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.insertTarget.mode',
       'textEditor.queryHints.setMapping.mode', 'textEditor.queryHints.trace.mode', 'textEditor.queryHints.trace.trigger',
-      'textEditor.queryHints.lineage.mode', 'textEditor.queryHints.setMapping.byName'],
+      'textEditor.queryHints.lineage.mode', 'textEditor.queryHints.setMapping.byName',
+      'textEditor.queryHints.cteColumns.mode', 'textEditor.queryHints.cteReferences.mode', 'textEditor.queryHints.cteSchema.mode',
+      'textEditor.queryHints.tempColumns.mode', 'textEditor.queryHints.tempReads.mode', 'textEditor.queryHints.tempWrites.mode',
+      'textEditor.queryHints.tempSchema.mode', 'textEditor.queryHints.tempReads.countBy', 'textEditor.queryHints.objectKind.mode',
+      'textEditor.queryHints.objectColumns.mode', 'textEditor.queryHints.objectIndexes.mode', 'textEditor.queryHints.objectPeek.mode',
+      'textEditor.queryHints.appearance.objectSite'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
       'src/renderer/src/editor/query-hint-mappings.ts', 'src/renderer/src/editor/query-hint-trace.ts', 'src/renderer/src/editor/query-hint-trace-view.ts',
+      'src/renderer/src/editor/query-hint-inspection.ts', 'src/renderer/src/editor/query-hint-inspection-actions.ts',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
   },
   'query-output': {

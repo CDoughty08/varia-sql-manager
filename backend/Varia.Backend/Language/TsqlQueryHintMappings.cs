@@ -7,7 +7,7 @@ internal sealed partial class TsqlQueryHints
     private void Insert(InsertStatement statement)
     {
         var insert = statement.InsertSpecification;
-        if (insert.Columns.Count == 0 && (lineage || trace))
+        if (insert.Columns.Count == 0 && (lineage || trace) && !inspect)
         {
             // A known local write is useful even without a proven destination list. Never pair by table order.
             var id = slots.Count;
@@ -17,7 +17,7 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || insert.Columns.Count == 0 ||
+        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || insert.Columns.Count == 0 && !inspect ||
             insert.Target is not (NamedTableReference or VariableTableReference))
         {
             facts.Incomplete("unsupported");
@@ -25,10 +25,10 @@ internal sealed partial class TsqlQueryHints
         }
         if (insert.InsertSource is SelectInsertSource select)
         {
-            if (inserts || sets || trace || lineage) MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
+            if (inserts || sets || Track) MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
             return;
         }
-        if (!inserts && !trace && !lineage) return;
+        if (!inserts && !Track) return;
         if (statement.WithCtesAndXmlNamespaces is not null) { facts.Incomplete("unsupported"); return; }
         if (insert.InsertSource is not ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 } values)
         {
@@ -51,7 +51,7 @@ internal sealed partial class TsqlQueryHints
                 token.ThrowIfCancellationRequested();
                 Output(row.ColumnValues[j], scope, j + 1);
             }
-            if (matches) Pair("assigns", scope + 1, root + 1, width);
+            if (matches && (inserts || trace || lineage)) Pair("assigns", scope + 1, root + 1, width);
             if (trace)
                 for (var j = 0; j < row.ColumnValues.Count && !OverBudget; j++)
                     Trace(row.ColumnValues[j], scope, scope + 1 + j);
@@ -112,7 +112,7 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert is not null && !inserts && !trace && !lineage && branches.Count == 1) return;
+        if (insert is not null && !inserts && !Track && branches.Count == 1) return;
         var root = slots.Count;
         if (insert is null) slots.Add((new(root, "scope", span, ReturnsRows: true), null));
         else if (!Targets(insert, span)) return;
@@ -150,7 +150,7 @@ internal sealed partial class TsqlQueryHints
         if (expression is QuerySpecification query)
         {
             if (!Flat(query) && (!SimpleProjection(query) ||
-                query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])) return false;
+                !inspect && query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])) return false;
             branches.Add((query, operation));
             return true;
         }
@@ -185,9 +185,12 @@ internal sealed partial class TsqlQueryHints
         {
             if (OverBudget) return;
             input.Source = slots.Count;
-            slots.Add((new(slots.Count, "source", input.Span, Scope: scope, Name: new(input.Path[^1], "syntax"),
+            if (request.Objects && input.Table is not null)
+                AddInspection(scope, input.Span, input.Path, input.Alias, "read", "relation");
+            else slots.Add((new(slots.Count, "source", input.Span, Scope: scope, Name: new(input.Path[^1], "syntax"),
                 DefinitionId: input.Local?.Id, Usage: "read"), null));
         }
+        if (!trace && !lineage) return;
         for (var i = 0; i < query.SelectElements.Count && !OverBudget; i++)
         {
             token.ThrowIfCancellationRequested();

@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest'
+import { inspectionLabels } from '../src/renderer/src/editor/query-hint-inspection'
+import { queryHintGraphSchema, type QueryHintGraph } from '../src/shared/query-hints/facts'
+import type { HintView } from '../src/shared/query-hints/visibility'
+import { activeHintSettings, type ActiveHintId, type HintOverrides } from '../src/shared/settings/query-hints'
+
+const definition = 'DECLARE @temp TABLE(id int)'
+const insert = 'INSERT INTO @temp VALUES (1)'
+const read = 'SELECT a.id FROM @temp a JOIN @temp b ON b.id=a.id'
+const sql = [definition, insert, read].join(';\r\n')
+const span = (fragment: string, text = sql, from = 0) => {
+  const start = text.indexOf(fragment, from)
+  return { start, end: start + fragment.length }
+}
+const name = (value: string) => ({ value, evidence: 'syntax' })
+const temp = queryHintGraphSchema(sql).parse({
+  provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [],
+  items: [
+    { kind: 'scope', id: 0, span: span(definition), identifier: span('@temp'), declaration: '@temp',
+      declarationKind: 'tableVariable', columnsComplete: true, referencesComplete: true },
+    { kind: 'output', id: 1, scope: 0, ordinal: 1, name: name('id'), span: span('id'), type: { value: { base: 'int' }, evidence: 'syntax' } },
+    { kind: 'scope', id: 2, span: span(insert) },
+    { kind: 'source', scope: 2, id: 3, usage: 'write', definitionId: 0, span: span('@temp', sql, span(insert).start) },
+    { kind: 'scope', id: 4, span: span(read) },
+    ...['@temp a', '@temp b'].map((site, i) => ({ kind: 'source', scope: 4, id: 5 + i, usage: 'read',
+      definitionId: 0, span: span('@temp', sql, span(site).start) }))
+  ]
+})
+
+const statement = 'SELECT 1 FROM Sales.Orders o JOIN Sales.Orders x ON 1=1'
+const objects = queryHintGraphSchema(statement).parse({
+  provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [],
+  items: [
+    { kind: 'scope', id: 0, span: span(statement, statement) },
+    ...['o', 'x'].map((alias, i) => ({ kind: 'source', id: i + 1, scope: 0, name: name('Orders'), usage: 'read',
+      span: span('Sales.Orders', statement, statement.indexOf('Sales.Orders ' + alias)),
+      object: { path: ['db', 'Sales', 'Orders'], alias, kind: 'table', columns: 12, indexes: 0 } }))
+  ]
+})
+
+function show(graph: QueryHintGraph, id: ActiveHintId, overrides: HintOverrides = {},
+  caret = 0, selections: { start: number, end: number }[] = [], view: HintView = { provider: graph.provider }) {
+  const settings: HintOverrides = {
+    ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'off',
+    [`textEditor.queryHints.${id}.mode`]: 'always', ...overrides
+  }
+  return inspectionLabels(graph, { text: graph === temp ? sql : statement, caret, settings, view, selections })
+}
+
+describe('Query hint statement rows', () => {
+  it('uses distinct statement roots for counts, with a navigable entry for each individual site', () => {
+    const [reads] = show(temp, 'tempReads')
+    expect(reads).toMatchObject({ id: 'tempReads', label: '@temp · 1 read statement', icon: 'references' })
+    expect(reads.action?.kind === 'references' && reads.action.sources.map(item => item.id)).toEqual([5, 6])
+    const [writes] = show(temp, 'tempWrites', { 'textEditor.queryHints.tempWrites.countBy': 'reference' })
+    expect(writes.label).toBe('@temp · 1 write')
+    expect(writes.action?.kind === 'references' && writes.action.sources.map(item => item.id)).toEqual([3])
+    const atUses = show(temp, 'tempReads', {
+      'textEditor.queryHints.tempReads.countBy': 'reference', 'textEditor.queryHints.tempReads.atDeclaration': false,
+      'textEditor.queryHints.tempReads.atUses': true, 'textEditor.queryHints.appearance.icons': false
+    })
+    expect(atUses.map(row => row.anchor)).toEqual([3, 5, 6].map(i => temp.items[i].span.start))
+    expect(atUses.every(row => row.label === '@temp · 2 reads' && !row.icon)).toBe(true)
+    expect(show(temp, 'tempReads', { 'textEditor.queryHints.tempReads.tableVariables': false })).toEqual([])
+  })
+
+  it('keeps local schema, width and usage proofs independent and never synthesizes a zero', () => {
+    expect(show(temp, 'tempSchema')).toMatchObject([{ id: 'tempSchema', action: { kind: 'schema', types: true } }])
+    expect(show(temp, 'tempColumns')).toMatchObject([{ id: 'tempColumns', label: '@temp · 1 column', action: undefined }])
+    const partial = { ...temp, items: temp.items.map(i => i.kind === 'scope' ? { ...i, columnsComplete: undefined } : i) }
+    expect(show(partial, 'tempSchema')).toEqual([])
+    expect(show(partial, 'tempReads')).toHaveLength(1)
+    const incomplete = { ...temp, items: temp.items.map(i => i.kind === 'scope' ? { ...i, referencesComplete: undefined } : i) }
+    expect(show(incomplete, 'tempWrites')).toEqual([])
+    expect(show(incomplete, 'tempColumns')).toHaveLength(1)
+  })
+
+  it('applies filtering per site before first occurrence and keeps position distinct from the row anchor', () => {
+    expect(show(objects, 'objectKind')).toMatchObject([{ anchor: 0, label: 'Orders · table' }])
+    expect(show(objects, 'objectColumns')).toMatchObject([{ label: 'Orders · 12 columns' }])
+    expect(show(objects, 'objectIndexes')).toMatchObject([{ label: 'Orders · 0 indexes' }])
+    expect(show(objects, 'objectColumns', { 'textEditor.queryHints.objectColumns.tables': false })).toEqual([])
+    const rows = show(objects, 'objectPeek', {
+      'textEditor.queryHints.appearance.objectSite': 'source', 'textEditor.queryHints.objectPeek.firstOnly': false,
+      'textEditor.queryHints.objectPeek.qualification': 'alias'
+    })
+    expect(rows.map(row => row.anchor)).toEqual(objects.items.slice(1).map(site => site.span.start))
+    expect(rows.map(row => row.label)).toEqual(['Peek Orders AS o', 'Peek Orders AS x'])
+    const [selected] = show(objects, 'objectPeek', { 'textEditor.queryHints.objectPeek.scope': 'selection',
+      'textEditor.queryHints.objectPeek.qualification': 'full' }, 0, [objects.items[2].span])
+    expect(selected).toMatchObject({ label: 'Peek db.Sales.Orders', anchor: 0, action: { kind: 'peek', source: { id: 2 } } })
+  })
+
+  it('honors provider, mute, demand, scope, smart, and reveal independently', () => {
+    const reveal = { provider: 'sqlserver' as const, reveal: true }
+    expect(show(objects, 'objectPeek', {}, 0, [], { ...reveal, muted: true })).toEqual([])
+    expect(show(objects, 'objectPeek', {}, 0, [], { provider: 'bigquery' })).toEqual([])
+    expect(show(objects, 'objectPeek', { 'textEditor.queryHints.objectPeek.sqlserver.mode': 'off' }, 0, [], reveal)).toEqual([])
+    expect(show(objects, 'objectPeek', { 'textEditor.queryHints.objectPeek.mode': 'onDemand' })).toEqual([])
+    expect(show(objects, 'objectPeek', { 'textEditor.queryHints.objectPeek.mode': 'onDemand' }, 0, [], reveal)).toHaveLength(1)
+    const prefs = { 'textEditor.queryHints.tempSchema.mode': 'smart' } as const
+    expect(show(temp, 'tempSchema', prefs, span(read).start)).toEqual([])
+    expect(show(temp, 'tempSchema', prefs, span('@temp a').start)).toHaveLength(1)
+    expect(show(temp, 'tempSchema', { ...prefs, 'textEditor.queryHints.tempSchema.scope': 'statement' },
+      span('@temp a').start, [], reveal)).toEqual([])
+  })
+})

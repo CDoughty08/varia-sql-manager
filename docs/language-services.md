@@ -31,7 +31,7 @@ Use a single-target SQL Server or GoogleSQL query. A supported literal or cast c
 disconnected. A column needs current, unambiguous metadata. A missing hint means the editor could not prove
 the fact, the site is filtered out or there was no room. **Inspect Query Hints** in the Command Palette
 lists eligible labels with their source, including labels that would wrap or overlap SQL. Choose an entry
-to move to the expression.
+to move to the expression or open the action shown.
 
 | Inline hint | What to look for |
 | --- | --- |
@@ -55,6 +55,33 @@ inside the definition separately from types in the outer query.
 GoogleSQL **Name-based mapping** shows the matching name and position in the first branch of a supported
 `BY NAME` or `CORRESPONDING` operation. A name match can change position. Disable **Positional mapping**
 to concentrate on those sets, or choose **Only mismatches** to focus on reordered columns.
+
+### Inspect schemas and references
+
+In **Options › Text Editor › Query Hints › Statements**, choose each count, list and action independently.
+Smart shows a row for the active statement. A temporary declaration can also show its row when you put
+the caret on a use. Choose a row item or use **Inspect Query Hints** from the keyboard. When space runs
+out, open the **+** menu to see more. **Appearance** controls icons, density and the number of items per row.
+
+- **Common table expressions.** Turn on the column count, reference count or **View schema**. Select a
+  reference to reveal its exact range. Choose a column in the schema list to see its expression. For
+  example, `WITH sales AS (SELECT 1 AS id) SELECT id FROM sales` has one column and one reference.
+  An unknown wildcard width can hide the schema while leaving the reference count available.
+- **Temporary tables.** Inspect declarations from this script, including SQL Server table variables if
+  enabled. Choose the declaration, uses or both for each hint. A drop and recreation starts a new list.
+  Read and write counts cover recognized source references and INSERT destinations. Choose statements
+  to count a self-join once or references to count both sites. Either list can jump to each original use.
+  Unresolved uses and unsupported statements can prevent a complete count.
+- **Indexed objects.** Show the kind, count of catalog columns or **Peek** on a recognized table, view
+  or routine. The editor requires a current, unambiguous match in the connected index. SQL Server
+  column counts include hidden columns. SQL Server index counts include the physical backing index of
+  a key once. BigQuery counts only top-level fields and requires complete field paths. Choose which
+  kinds to include, how to qualify names and whether to show repeated references within a statement.
+  Move object facts from the statement row to each source line under **Appearance**.
+
+The schema and reference lists use local facts. Unknown types stay blank. Opening **Peek** explicitly
+asks the existing object inspector for that object's metadata. It uses the captured object even when
+the caret is elsewhere. Editing the text or changing the target retires pending actions.
 
 ### Control what appears
 
@@ -344,7 +371,8 @@ when the bookmark takes the lightbulb’s place in the margin.
   names; BigQuery `JOIN ... USING (...)` emits coalesced join keys once, unqualified and first (failing closed if a
   later `ON`-joined table exposes a colliding column name); BigQuery `* EXCEPT (...)`
   exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
-  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded; sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
+  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded. SQL Server expansion requires known hidden and
+  column-set status for every indexed column. Sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
   after `JOIN ... ON` or `CROSS JOIN`), ambiguous multi-schema 1-part names, CTE/derived-table nesting deeper than 16
   levels (a CTE wrapping a derived table counts as two levels), and queries exceeding the 64-path lookup or 4,096-source
   traversal cap fail closed with a non-refreshable advisory; identifiers are quoted per dialect (`[col]` on SQL Server,

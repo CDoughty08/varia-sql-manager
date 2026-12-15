@@ -193,14 +193,14 @@ internal static class ObjectSearchSql
             ? Types(userDefined: true)
                 + "SELECT c.object_id, c.name, " + TypedColumns(r) + (definitions ? ", " + Length("cc.definition") + ", cc.definition" : "") + ColumnsFrom(r, definitions, only)
                 + " ORDER BY c.object_id, c.column_id;\n"
-                + "SELECT i.object_id, i.name, i.type, i.index_id" + IndexesFrom(only) + " ORDER BY i.object_id, i.index_id;\n"
+                + "SELECT i.object_id, i.name, i.type, i.index_id, i.is_unique, i.is_disabled, i.has_filter" + IndexesFrom(only) + " ORDER BY i.object_id, i.index_id;\n"
                 + "SELECT st.object_id, st.name FROM sys.stats AS st WHERE st.auto_created = 0" + (only ? " AND st.object_id IN " + Only : "") + " ORDER BY st.object_id, st.stats_id;\n"
                 + "SELECT p.object_id, p.name, " + TypedParameters(r.VectorDimensions) + ParametersFrom(only) + " ORDER BY p.object_id, p.parameter_id;\n"
                 + "SELECT ic.object_id, ic.index_id, ic.column_id, ic.is_descending_key, ic.is_included_column" + IndexColumnsFrom(only)
                 + " ORDER BY ic.object_id, ic.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id;\n"
                 + "SELECT kc.object_id, kc.parent_object_id, kc.unique_index_id FROM sys.key_constraints AS kc"
                 + (only ? " WHERE kc.parent_object_id IN " + Only + " OR kc.parent_object_id IN " + TableTypeIds : "") + " ORDER BY kc.object_id;\n"
-                + "SELECT fk.constraint_object_id, fk.parent_column_id, fk.referenced_object_id, fk.referenced_column_id" + ForeignKeyColumnsFrom(only)
+                + "SELECT fk.constraint_object_id, fk.parent_column_id, fk.referenced_object_id, fk.referenced_column_id, f.is_not_trusted, f.is_disabled, f.is_not_for_replication" + ForeignKeyColumnsFrom(only)
                 + " ORDER BY fk.constraint_object_id, fk.constraint_column_id;\n"
             : "")
         + (definitions ? DefinitionsUnion(only, "m.object_id, " + Length("m.definition") + ", m.definition", "cc.object_id, " + Length("cc.definition") + ", cc.definition",
@@ -226,7 +226,8 @@ internal static class ObjectSearchSql
     internal static string IndexColumnsFrom(bool only) => " FROM sys.index_columns AS ic WHERE NOT (ic.key_ordinal = 0 AND ic.is_included_column = 0 AND ic.partition_ordinal > 0)"
         + (only ? " AND (ic.object_id IN " + Only + " OR ic.object_id IN " + TableTypeIds + ")" : "");
 
-    internal static string ForeignKeyColumnsFrom(bool only) => " FROM sys.foreign_key_columns AS fk" + (only ? " WHERE fk.parent_object_id IN " + Only : "");
+    internal static string ForeignKeyColumnsFrom(bool only) => " FROM sys.foreign_key_columns AS fk"
+        + " LEFT JOIN sys.foreign_keys AS f ON f.object_id = fk.constraint_object_id" + (only ? " WHERE fk.parent_object_id IN " + Only : "");
 
     /// <summary>The definitions result set's three branches with <paramref name="modules"/>, <paramref name="checks"/> and
     /// <paramref name="defaults"/> as their select lists, without ORDER BY. No definition IS NOT NULL: testing a definition reads it
@@ -420,14 +421,23 @@ internal static class ObjectSearchSql
         "SELECT t.user_type_id, s.name, t.name, t.system_type_id, t.is_user_defined, t.is_table_type FROM sys.types AS t JOIN sys.schemas AS s ON s.schema_id = t.schema_id"
         + (userDefined ? "" : " WHERE t.is_user_defined = 0") + " ORDER BY t.user_type_id;\n";
 
+    /// <summary>The baseline shape without proof of a pre-2016 engine.</summary>
+    internal const int UnverifiedBand = 0;
+
     /// <summary>A column's type and flags after its object id and name: column_id, user_type_id, max_length, precision, scale,
     /// nullable, identity, computed, whether it has a default, a vector's dimensions (where <paramref name="vector"/> says the
-    /// server has the column; null otherwise), is_hidden (band 13+; 0 otherwise), and is_column_set.</summary>
+    /// server has the column; null otherwise), visibility, column set, generation, sparse storage and collation.
+    /// sys.all_columns does not promise is_hidden. Preserve unknown visibility on versions supporting hidden columns.</summary>
     internal static string TypedColumns(SqlRender r) => TypedColumns(r.VectorDimensions, r.Band);
 
-    internal static string TypedColumns(bool vector, int band = 0) => "c.column_id, c.user_type_id, c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity, c.is_computed,"
+    private static string TypedColumns(bool vector, int band, bool resource = false) => "c.column_id, c.user_type_id, c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity, c.is_computed,"
         + " CONVERT(bit, CASE WHEN c.default_object_id <> 0 THEN 1 ELSE 0 END), " + (vector ? "c.vector_dimensions" : "CONVERT(int, NULL)")
-        + ", " + (band >= 13 ? "c.is_hidden" : "CONVERT(bit, 0)") + ", c.is_column_set";
+        + ", " + (band switch
+        {
+            UnverifiedBand => "CONVERT(bit, NULL), c.is_column_set, CONVERT(tinyint, NULL)",
+            < 13 => "CONVERT(bit, 0), c.is_column_set, CONVERT(tinyint, 0)",
+            _ => (resource ? "CONVERT(bit, NULL)" : "c.is_hidden") + ", c.is_column_set, c.generated_always_type"
+        }) + ", c.is_sparse, c.collation_name";
 
     /// <summary>A parameter's direction, ordinal, type, READONLY and a vector's dimensions (where <paramref name="vector"/> says the
     /// server has the column; null otherwise) after its object id and name.</summary>
@@ -446,11 +456,11 @@ internal static class ObjectSearchSql
     /// <summary>The resource database's objects of the indexed types, the system types, their columns and parameters with their
     /// types (a scalar function's return as parameter 0), then (with <paramref name="definitions"/>) their definitions, each in id
     /// order. Every one is a system object.</summary>
-    public static string ResourceObjects(bool definitions) =>
+    public static string ResourceObjects(bool definitions, int band = UnverifiedBand) =>
         "SELECT o.object_id, s.name, o.name, o.type, o.modify_date FROM sys.all_objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id"
         + " WHERE o.object_id < 0 AND o.type IN (" + ResourceTypes + ") ORDER BY o.object_id;\n"
         + Types(userDefined: false)
-        + "SELECT c.object_id, c.name, " + TypedColumns(vector: false) + " FROM sys.all_columns AS c WHERE c.object_id < 0 ORDER BY c.object_id, c.column_id;\n"
+        + "SELECT c.object_id, c.name, " + TypedColumns(vector: false, band, resource: true) + " FROM sys.all_columns AS c WHERE c.object_id < 0 ORDER BY c.object_id, c.column_id;\n"
         + "SELECT p.object_id, p.name, " + TypedParameters(vector: false) + " FROM sys.all_parameters AS p WHERE p.object_id < 0 ORDER BY p.object_id, p.parameter_id;\n"
         + (definitions ? "SELECT m.object_id, m.definition FROM sys.all_sql_modules AS m WHERE m.object_id < 0 AND m.definition IS NOT NULL ORDER BY m.object_id;\n" : "");
 
@@ -461,7 +471,7 @@ internal static class ObjectSearchSql
         var problems = new List<string>();
         var hashed = new HashSet<string>(OnlyLiterals.Concat(HashLiterals), StringComparer.Ordinal);
         var texts = new List<string> { Databases, ExcludedDatabases, ResourceFingerprint, ModuleCall, ModuleCallIds, Listing, ResourceObjects(true), Server(true, true), AgentBatch(false), AgentBatch(true), SsisBatch(false), SsisBatch(true) };
-        for (var band = ExplorerCatalog.MinBand; band <= ExplorerCatalog.MaxBand; band++)
+        foreach (var band in Enumerable.Range(ExplorerCatalog.MinBand, ExplorerCatalog.MaxBand - ExplorerCatalog.MinBand + 1).Prepend(UnverifiedBand))
         {
             var render = new SqlRender(band);
             problems.AddRange(CatalogSql.Lint(Databases, render, list: false, mayCheckAccess: true).Select(problem => "databases " + problem));
@@ -484,7 +494,8 @@ internal static class ObjectSearchSql
                         }
                     }
                 }
-                problems.AddRange(CatalogSql.Lint(ResourceObjects(definitions), render, list: false, mayCheckAccess: false).Select(problem => "resource " + problem));
+                texts.Add(ResourceObjects(definitions, band));
+                problems.AddRange(CatalogSql.Lint(ResourceObjects(definitions, band), render, list: false, mayCheckAccess: false).Select(problem => "resource " + problem));
                 foreach (var box in new[] { false, true })
                     problems.AddRange(CatalogSql.Lint(Server(box, definitions), render, list: false, mayCheckAccess: false).Select(problem => "server " + problem));
                 problems.AddRange(CatalogSql.Lint(AgentBatch(definitions), render, list: false, mayCheckAccess: false, AgentLiterals).Select(problem => "agent " + problem));

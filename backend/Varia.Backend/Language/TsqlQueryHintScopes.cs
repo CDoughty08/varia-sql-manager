@@ -93,6 +93,7 @@ internal sealed partial class TsqlQueryHints
                 var (item, column) = slots[first + i];
                 slots[first + i] = (item with { Name = new(names[i].Value, "syntax") }, column);
             }
+        if (inspect) facts.CompleteColumns(scope);
         return new(scope, slots[scope].Item.Declaration!, fields);
     }
 
@@ -130,7 +131,10 @@ internal sealed partial class TsqlQueryHints
             return null;
         }
         var first = Project(query, scope, depth);
-        return Define(scope, first, query.SelectElements.Count, columns);
+        var definition = Define(scope, first, query.SelectElements.Count, columns);
+        if (definition is null && inspect && first >= 0 && query.SelectElements.Any(item => item is SelectStarExpression))
+            return new(scope, slots[scope].Item.Declaration!, []);
+        return definition;
     }
 
     private void Into(SelectStatement select)
@@ -157,7 +161,11 @@ internal sealed partial class TsqlQueryHints
             Input? item;
             switch (reference)
             {
-                case QualifiedJoin join when trace || lineage:
+                case UnqualifiedJoin { UnqualifiedJoinType: UnqualifiedJoinType.CrossJoin } cross when inspect:
+                    pending.Push(cross.SecondTableReference);
+                    pending.Push(cross.FirstTableReference);
+                    continue;
+                case QualifiedJoin join when Track:
                     pending.Push(join.SecondTableReference);
                     pending.Push(join.FirstTableReference);
                     continue;
@@ -193,10 +201,19 @@ internal sealed partial class TsqlQueryHints
 
     private void WriteUse(InsertSpecification insert, int root)
     {
-        if (!lineage && !trace) return;
+        if (!Track) return;
         var variable = (insert.Target as VariableTableReference)?.Variable;
         var table = (insert.Target as NamedTableReference)?.SchemaObject;
-        if (variable is null && (table is null || !Temp(table))) return;
+        if (variable is null && (table is null || !Temp(table)))
+        {
+            if (inspect && table is not null && !cteTarget)
+            {
+                var path = table.Identifiers.Select(p => p?.Value ?? "").ToArray();
+                if (path.Length is >= 1 and <= 3 && path.All(Safe) && !path[^1].StartsWith('#'))
+                    AddInspection(root, Span(table), path, null, "write", "relation");
+            }
+            return;
+        }
         var name = variable?.Name ?? table!.BaseIdentifier.Value;
         var definitions = variable is null ? temps : tableVariables;
         if (definitions.GetValueOrDefault(Key(name)) is not { } local || local.Name != name) return;

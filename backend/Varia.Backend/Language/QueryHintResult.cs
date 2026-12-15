@@ -8,6 +8,7 @@ namespace Varia.Backend.Language;
 internal sealed record QueryHintFacet<T>(T? Value, string? Evidence = null, string? Unknown = null);
 internal sealed record QueryHintCapacity(object Size, string Unit);
 internal sealed record QueryHintType(string Base, QueryHintCapacity? Capacity = null, byte? Precision = null, byte? Scale = null, string? Collation = null);
+internal sealed record QueryHintObject(string[] Path, string Kind, string? Alias = null, int? Columns = null, int? Indexes = null);
 internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, int? Parent = null, bool? ReturnsRows = null,
     int? Scope = null, int? Source = null, int? Ordinal = null, QueryHintFacet<string>? Name = null,
     QueryHintFacet<QueryHintType>? Type = null, QueryHintFacet<bool?>? Nullable = null,
@@ -15,7 +16,7 @@ internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, in
     string[]? Destination = null, string? SetOperator = null, int? ValuesRow = null,
     string[]? Origin = null, string? Qualifier = null, int? Relation = null, string? DeclarationKind = null,
     string? Declaration = null, QueryHintSpan? Identifier = null, int? DefinitionId = null, string? Usage = null,
-    bool? SourceFree = null);
+    bool? SourceFree = null, bool? ColumnsComplete = null, bool? ReferencesComplete = null, QueryHintObject? Object = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
     bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,
@@ -39,8 +40,22 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     private readonly List<QueryHintEdge> edges = [];
     private readonly HashSet<string> reasons = new(StringComparer.Ordinal);
     private readonly HashSet<string> cold = new(StringComparer.Ordinal);
+    private readonly HashSet<int> completeColumns = [];
+    private bool completeReferences;
     private int metadata;
     private bool exhausted;
+
+    // A projection and its reference list have separate proofs. A wildcard can block
+    // the former without hiding the latter. Never infer a zero from missing inputs.
+    internal void CompleteColumns(int scope) => completeColumns.Add(scope);
+    internal void CompleteReferences(HashSet<QueryHintSpan> expected)
+    {
+        // A binder can handle a projection without visiting every subquery. Certify
+        // counts only when every syntactic table use was accounted for.
+        foreach (var item in items.Values)
+            if (item.Usage is not null) expected.Remove(item.Span);
+        completeReferences = expected.Count == 0;
+    }
 
     internal void Incomplete(string reason)
     {
@@ -105,6 +120,23 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.Kind is not ("output" or "target") && item.Ordinal is not null ||
             item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();
         var bytes = item.Name?.Value is { } name ? LabelBytes(name) : 0;
+        if (item.ColumnsComplete is not null || item.ReferencesComplete is not null) throw Invalid();
+        if (item.Object is { } obj)
+        {
+            var bq = request.Context.ProviderId == Providers.BigQuery;
+            if (!request.Objects || sequence is null || item.Kind != "source" || item.DefinitionId is not null ||
+                item.Usage is null || obj.Path.Length != 3 || item.Name?.Value != obj.Path[2] ||
+                obj.Kind is not ("table" or "view" or "procedure" or "function" or "routine") ||
+                obj.Columns is < 0 || obj.Indexes is < 0 ||
+                obj.Columns is not null && (!request.Families.Contains("objectColumns") || obj.Kind is "routine" or "procedure") ||
+                obj.Indexes is not null && (!request.Families.Contains("objectIndexes") || obj.Kind is not ("table" or "view")) ||
+                (bq ? obj.Kind is "function" or "procedure" || !BqNames.IsProject(obj.Path[0]) ||
+                    !BqNames.IsDataset(obj.Path[1]) || obj.Path[1].Equals("_SESSION", StringComparison.OrdinalIgnoreCase) ||
+                    !(obj.Kind == "routine" ? BqNames.IsRoutine(obj.Path[2]) : BqNames.IsTable(obj.Path[2]))
+                    : obj.Kind == "routine" || obj.Path.Any(s => !QueryHintRequest.SafeLabel(s, 128)) ||
+                        obj.Path[2].StartsWith('#') || obj.Path[2].StartsWith('@'))) throw Invalid();
+            bytes += obj.Path.Sum(LabelBytes) + (obj.Alias is null ? 0 : LabelBytes(obj.Alias));
+        }
         if (item.SourceFree is not null && (item.SourceFree != true || item.Kind is not ("expression" or "output") ||
             item.Origin is not null || item.Relation is not null)) throw Invalid();
         if (item.Origin is not null || item.Qualifier is not null || item.Relation is not null)
@@ -161,7 +193,17 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             if (item.DefinitionId is { } definition && (!items.TryGetValue(definition, out var scope) ||
                 scope.Kind != "scope" || scope.DeclarationKind is null)) throw Invalid();
         }
-        return new(request.Version, request.Context.ProviderId, [.. items.Values], edges, reasons.Count != 0, [.. reasons],
+        QueryHintItem Inspect(QueryHintItem item)
+        {
+            if (item.DeclarationKind is null) return item;
+            var columns = completeColumns.Contains(item.Id) && request.ColumnsFor(item.DeclarationKind);
+            var references = completeReferences && request.ReferencesFor(item.DeclarationKind);
+            return !columns && !references ? item : item with
+            {
+                ColumnsComplete = columns ? true : null, ReferencesComplete = references ? true : null
+            };
+        }
+        return new(request.Version, request.Context.ProviderId, [.. items.Values.Select(Inspect)], edges, reasons.Count != 0, [.. reasons],
             cold.Count == 0 ? null : [.. cold.Take(MaxCold)], cold.Count > MaxCold ? true : null, cold.Count > 0 ? cold.Count : null, sequence);
     }
 
