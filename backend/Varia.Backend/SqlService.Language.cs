@@ -681,6 +681,20 @@ internal sealed partial class SqlService
         return context.Database ?? home;
     }
 
+    private void BindTsqlQueryHints(QueryHintRequest request, string? target, IndexLookup? lookup, QueryHintBuilder facts, CancellationToken token)
+    {
+        TsqlQueryHintCatalog? catalog = null;
+        if (lookup is not null && request.Context.ConnectionId is { } id && profiles.TryGetValue(id, out var profile))
+        {
+            // A database drop can redirect this handle to master. SCHEMA_NAME() was probed only at connect.
+            var home = homes.GetValueOrDefault(id);
+            var schema = BindingRevisionOf(id) == 0 ? profile.DefaultSchema : null;
+            catalog = new(lookup, home, schema, profile.Contained,
+                read => search.SqlHintsStale(id, read), facts, token);
+        }
+        new TsqlQueryHints(request, target, catalog, facts, token).Bind();
+    }
+
     /// <summary>Refreshes Search Objects index metadata for the query's connection and database on Ctrl+Shift+R.
     /// Works across all authentication modes including Microsoft Entra ID using Varia's own connection pool.</summary>
     internal async Task<bool> RefreshLanguageIndexAsync(LanguageContext context, CancellationToken token)

@@ -506,6 +506,10 @@ internal sealed class DatabaseIndex
     /// <summary>Whether lookup arrays have already been built for this read.</summary>
     public bool HasLookup => Volatile.Read(ref lookup) is not null;
 
+    /// <summary>Reuse arrays for this exact leased snapshot without starting a blocking sort.</summary>
+    internal TableLookup? ExistingLookup(ObjectTable over) =>
+        Volatile.Read(ref lookup) is { } current && Fits(current, over) ? current : null;
+
     /// <summary>Bytes needed to build what lookup arrays it lacks on demand (the name index, and the children and foreign-key index
     /// while Children is hot), or 0 when they are built.</summary>
     public long LookupBytesNeeded
