@@ -31,6 +31,7 @@ internal static class GoogleSqlQueryHintChecks
         Fixtures(check);
         Expressions(check);
         ProjectionSites(check);
+        Stars(check);
         Mappings(check);
         NameBasedSets(check);
         Scopes(check);
@@ -111,6 +112,53 @@ internal static class GoogleSqlQueryHintChecks
             "WITH c AS (SELECT 1) SELECT 1 FROM c", "SET @@dataset_id='other'; SELECT 1", "SELECT AS STRUCT 1 AS x",
             "SELECT CAST(7 AS", "SELECT 'open" })
             check(Bind(query) is { IsIncomplete: true, Items.Count: 0 }, "GoogleSQL suppresses unproven scope " + query);
+    }
+
+    private static void Stars(Action<bool, string> check)
+    {
+        const string sql = "WITH src AS (SELECT 1 AS id, '🌊' AS note, 3 AS value_col)\r\n" +
+            "SELECT s.* EXCEPT (note) REPLACE (CAST(2 AS STRING) AS value_col), * FROM src s";
+        foreach (var family in new[] { "starCount", "starPreview", "starAction" })
+        {
+            var result = Bind(sql, [family]);
+            check(result is { Projections: null, Reasons: ["unknownWidth"], Items: [_, { Kind: "source", Local: true, Name.Value: "s" },
+                    { Kind: "star", Source: 1, Type: null }, { Kind: "star", Source: 1 }] } &&
+                sql[result.Items[2].Span.Start..result.Items[2].Span.End] == "s.* EXCEPT (note) REPLACE (CAST(2 AS STRING) AS value_col)",
+                family + " keeps the exact GoogleSQL modifier span and one local source, without inferring replacement types");
+        }
+        const string mixedSql = "WITH c AS (SELECT 1 AS x) SELECT p.x AS before_star, p.*, p.x AS after_star FROM c p ORDER BY 1, 3";
+        var mixed = Bind(mixedSql, ["starPreview", "lineage", "trace", "ordinal", "outputType"]);
+        var star = mixed.Items.Single(i => i.Kind == "star");
+        var fields = mixed.Items.Where(i => i.Scope == star.Scope && i.Kind == "output").ToArray();
+        check(star.Source is { } source && mixed.Items[source] is { Local: true, Name.Value: "p" } &&
+            mixedSql[star.Span.Start..star.Span.End] == "p.*" &&
+            fields is [{ Ordinal: 1, Origin: ["c", "x"] }, { Ordinal: null, Origin: ["c", "x"] }] &&
+            fields.All(field => field.Relation is { } id && mixed.Items[id].DefinitionId is not null &&
+                mixed.Edges.Any(edge => edge.To == field.Id && mixed.Items[edge.From].Kind == "output")) &&
+            mixed.Edges.All(edge => edge.To != star.Id && edge.From != star.Id) &&
+            mixed.Items.Single(i => i.Kind == "ordinal").Output == fields[0].Id,
+            "local star IDs remain independent of explicit lineage and the proven ordinal prefix");
+        var joined = Bind("SELECT *, r.* FROM (SELECT 1 AS id, 2 AS x) l JOIN (SELECT 3 AS id, 4 AS y) r USING (id)", ["starAction"]);
+        check(joined is { Projections: null, Items: [_, { Local: true, Name.Value: "l" }, { Local: true, Name.Value: "r" },
+                { Sources: [1, 2] }, { Source: 2 }] },
+            "local GoogleSQL USING preserves source order and resolves the exact qualifier separately");
+        foreach (var text in new[]
+        {
+            "SELECT COUNT(*), 7 * 3", "SELECT * FROM Sales.Orders", "SELECT * FROM (SELECT * FROM Sales.Orders) s",
+            "SELECT * FROM (SELECT 1, 2) s", "SELECT * FROM (SELECT 1 AS x, 2 AS X) s",
+            "SELECT * FROM (SELECT AS VALUE 1) s", "SELECT * FROM (SELECT AS STRUCT 1 AS x) s",
+            "SELECT * FROM (SELECT 1 AS x) a JOIN (SELECT 2 AS y) b USING (missing)",
+            "SELECT x.* FROM (SELECT STRUCT(1 AS y) AS x) src",
+            "SELECT * EXCEPT (missing) FROM (SELECT 1 AS id) s", "SELECT * REPLACE (2 AS missing) FROM (SELECT 1 AS id) s",
+            "WITH src AS (SELECT 1 AS x) SELECT * FROM SRC",
+            "WITH src AS (SELECT 1 AS x) SELECT * FROM src a CROSS JOIN src A",
+            "SET @@dataset_id = 'other'; SELECT * FROM (SELECT 1 AS x) s",
+            "SELECT * FROM " + string.Join(',', Enumerable.Range(0, QueryHintBuilder.MaxStarSources + 1)
+                .Select(n => "(SELECT 1 AS id) x" + n))
+        })
+            check(Bind(text, ["starCount", "starPreview", "starAction"]) is { Projections: null } result &&
+                result.Items.All(i => i.Source is null && i.Sources is null),
+                "no local GoogleSQL projection proof for an unsupported wildcard: " + text);
     }
 
     private static void ProjectionSites(Action<bool, string> check)
@@ -468,6 +516,9 @@ internal static class GoogleSqlQueryHintChecks
         foreach (var path in new[] { "Orders", "Sales.Orders", "`varia-emulator.Sales.Orders`", "`varia-emulator`.Sales.Orders",
             "varia-emulator.Sales.Orders" })
             check(Known($"SELECT S.iD FROM {path} AS s"), "exact GoogleSQL table and case-insensitive alias/column for " + path);
+        check(Local("SELECT * FROM Orders", families: ["starCount", "starPreview", "starAction"]) is
+            { Projections: null, Items: [_, { Kind: "star", Source: null, Sources: null }] },
+            "even a hot detailed GoogleSQL object cannot certify a complete persistent field list");
         check(Local("SELECT Id, Label, price FROM Orders", families: Both) is
             { IsIncomplete: true, Items: [_, { Type.Value.Base: "INT64", Nullable: null },
                 { Type.Value.Base: "STRING", Type.Value.Capacity: null, Nullable: null },

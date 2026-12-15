@@ -7,7 +7,7 @@ internal sealed partial class GoogleSqlQueryHints
     private sealed record Branch(GoogleSqlSelectExpression Query, GoogleSqlSetOperationExpression? Operator);
 
     private bool MapSelect(GoogleSqlQueryExpression query, QueryHintSpan span, GoogleSqlInsertStatement? insert = null,
-        int? parent = null, Definition? definition = null)
+        int? parent = null, Definition? definition = null, List<StarInput>? starInputs = null)
     {
         token.ThrowIfCancellationRequested();
         var enclosing = ctes;
@@ -40,13 +40,13 @@ internal sealed partial class GoogleSqlQueryHints
                 }
                 query = with.Body;
             }
-            return MapBranches(query, span, insert, parent, definition);
+            return MapBranches(query, span, insert, parent, definition, starInputs);
         }
         finally { ctes = enclosing; }
     }
 
     private bool MapBranches(GoogleSqlQueryExpression query, QueryHintSpan span, GoogleSqlInsertStatement? insert,
-        int? parent, Definition? definition)
+        int? parent, Definition? definition, List<StarInput>? starInputs)
     {
         var branches = new List<Branch>();
         if (!Branches(query, branches)) return Reject("unsupported");
@@ -90,7 +90,7 @@ internal sealed partial class GoogleSqlQueryHints
             var (select, op) = branches[index];
             var declares = index == 0 ? definition : null;
             var site = declares is not null || root is null ? span : Span(select);
-            if (!Project(select, site, root, op?.OperatorKeyword.Text.ToLowerInvariant(), declares, out starts[index])) return false;
+            if (!Project(select, site, root, op?.OperatorKeyword.Text.ToLowerInvariant(), declares, out starts[index], starInputs)) return false;
         }
         // A later unsupported FROM expression must not leave an apparently valid route prefix.
         var first = starts[0];

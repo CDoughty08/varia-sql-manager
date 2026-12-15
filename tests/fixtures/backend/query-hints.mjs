@@ -4,6 +4,9 @@ export const hintSamples = {
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
 }
 
+// The caret ends on FROM, outside the existing Quick Fix's automatic wildcard trigger.
+export const starSample = 'SELECT *\nFROM dbo.Orders o'
+
 export const importSample = 'INSERT INTO Contacts (CustomerId, PostalCode)\n' +
   'SELECT\n    account AS id,\n    zip AS code\nFROM Customers\n' +
   'UNION ALL\nSELECT\n    customer_id,\n    postcode\nFROM Subscribers'
@@ -84,6 +87,23 @@ export function queryHintReply({ context, version, text, families }) {
   const provider = context.providerId
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
+  if (provider === 'sqlserver' && text.replaceAll('\r\n', '\n') === starSample && context.connectionId && context.database === 'AppData' &&
+    families.some(id => ['starCount', 'starAction', 'starPreview'].includes(id))) {
+    const path = ['AppData', 'dbo', 'Orders']
+    const start = text.indexOf('dbo.Orders')
+    items.push(
+      { id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true },
+      { id: 1, kind: 'star', scope: 0, span: { start: 7, end: 8 }, source: 2 },
+      { id: 2, kind: 'source', scope: 0, path, span: { start, end: start + 'dbo.Orders'.length }, name: { value: 'o', evidence: 'syntax' } }
+    )
+    return {
+      ...result, isIncomplete: true, reasons: ['unknownWidth'],
+      projections: [{
+        path, columns: ['OrderId', 'CustomerId', 'PlacedAt', 'TotalAmount'],
+        ...families.includes('starPreview') ? { types: ['int', 'int', 'datetime2(3)', 'decimal(19,4)'] } : {}
+      }]
+    }
+  }
   if (text.replaceAll('\r\n', '\n') === importSample) return importReply(result, text, families)
   if (text.replaceAll('\r\n', '\n') === scopeSample) return scopeReply(result, text, false)
   if (provider === 'bigquery' && text.replaceAll('\r\n', '\n') === namedSample) return scopeReply(result, text, true)

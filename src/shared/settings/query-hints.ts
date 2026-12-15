@@ -97,6 +97,7 @@ const help: Record<string, string> = {
 
 type HintSpec = typeof queryHintCatalog
 const dependencies = {
+  actionCap: ['starAction', 'starPreview', ...Object.keys(queryHintCatalog).filter(id => queryHintCatalog[id as QueryHintId].surface === 'statement') as StatementId[]],
   describedSchema: ['describeSchema'], estimatedSchema: ['estimateDetails'], resultSchema: ['viewResults'],
   objectSite: ['objectKind', 'objectColumns', 'objectIndexes', 'objectPeek']
 } as const satisfies Record<string, readonly QueryHintId[]>
@@ -193,7 +194,7 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'starCount', 'starPreview', 'starAction'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.appearance.hideEditing',

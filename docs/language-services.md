@@ -31,7 +31,7 @@ Use a single-target SQL Server or GoogleSQL query. A supported literal or cast c
 disconnected. A column needs current, unambiguous metadata. A missing hint means the editor could not prove
 the fact, the site is filtered out or there was no room. **Inspect Query Hints** in the Command Palette
 lists eligible labels with their source, including labels that would wrap or overlap SQL. Choose an entry
-to move to the expression.
+to move to the expression, or select an action to invoke it.
 
 | Inline hint | What to look for |
 | --- | --- |
@@ -55,6 +55,17 @@ inside the definition separately from types in the outer query.
 GoogleSQL **Name-based mapping** shows the matching name and position in the first branch of a supported
 `BY NAME` or `CORRESPONDING` operation. A name match can change position. Disable **Positional mapping**
 to concentrate on those sets, or choose **Only mismatches** to focus on reordered columns.
+
+### Inspect a wildcard
+
+For `SELECT *` or `SELECT t.*`, choose **Wildcard column count**, **Wildcard column list** and **Expand wildcard**
+independently. Each has separate switches for qualified and unqualified stars. **Preview columns** opens an ordered
+list you can filter without editing the query. Choose the maximum preview length and whether to show available types
+and warn about repeated names. The total always describes the entire expansion.
+
+Only a complete list from the local editor and available index can produce a hint. A missing hint leaves the
+existing Quick Fix available under its usual conditions. **Expand \*** invokes the same edit with the same
+formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
 
 ### Control what appears
 

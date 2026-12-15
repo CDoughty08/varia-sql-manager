@@ -11,6 +11,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private readonly bool types = request.Families.Contains("outputType");
     private readonly bool nullability = request.Families.Contains("nullability");
     private readonly bool ordinals = request.Families.Contains("ordinal");
+    private readonly bool stars = request.WantsStars;
     private readonly bool inserts = request.Families.Contains("insertTarget");
     private readonly bool sets = request.Families.Contains("setMapping");
     private readonly bool trace = request.Families.Contains("trace");
@@ -22,13 +23,13 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private bool? quotedIdentifiers;
 
     private bool oversized;
-    private bool OverBudget => oversized || slots.Count > QueryHintBuilder.MaxItems || edges.Count > QueryHintBuilder.MaxEdges;
+    private bool OverBudget => oversized || slots.Count > QueryHintBuilder.MaxItems || edges.Count > QueryHintBuilder.MaxEdges - starLinks;
 
     internal void Bind()
     {
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage")))
+        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage") && !QueryHintRequest.IsStar(f)))
             facts.Incomplete("unsupported");
-        if (!types && !nullability && !ordinals && !inserts && !sets && !trace && !lineage) return;
+        if (!types && !nullability && !ordinals && !inserts && !sets && !trace && !lineage && !stars) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -40,7 +41,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             return;
         }
         Plan(script);
-        if (OverBudget || catalog?.Resolve() == false)
+        if (OverBudget || catalog?.Resolve() == false || !LinkStars())
         {
             facts.Incomplete("budget");
             return;
@@ -164,15 +165,21 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         }
         if (select.QueryExpression is QuerySpecification query && SimpleProjection(query))
         {
-            if (!types && !nullability && !ordinals && !trace && !lineage) return;
-            if (!Flat(query) && !trace && !lineage && query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])
+            var wildcard = stars && query.SelectElements.Any(element => element is SelectStarExpression);
+            if (!types && !nullability && !ordinals && !trace && !lineage && !wildcard) return;
+            if (!wildcard && !Flat(query) && !trace && !lineage && query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])
             {
                 facts.Incomplete("unsupported");
                 return;
             }
             var scope = slots.Count;
             slots.Add((new(scope, "scope", Span(select), ReturnsRows: true), null));
-            if (With(select.WithCtesAndXmlNamespaces, scope)) Project(query, scope, 0);
+            // A wildcard-only request needs just the direct local shape. Keep the full declaration
+            // binder for column type inheritance and for trace, even alongside a wildcard.
+            var standalone = wildcard && !types && !nullability && !ordinals && !trace && !lineage;
+            if (!standalone && !With(select.WithCtesAndXmlNamespaces, scope)) return;
+            var first = Project(query, scope, 0, skipSources: standalone, wildcard: wildcard);
+            if (wildcard && first >= 0 && !OverBudget) PlanStars(select, query, first);
         }
         else if (sets || trace || lineage) MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
         else facts.Incomplete("unsupported");
@@ -185,10 +192,16 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private static bool Flat(QuerySpecification query) => SimpleProjection(query) &&
         (query.FromClause is null || query.FromClause.TableReferences is [NamedTableReference]);
 
-    private int Project(QuerySpecification query, int scope, int depth)
+    private int Project(QuerySpecification query, int scope, int depth, bool skipSources = false, bool wildcard = false)
     {
-        var inputs = Sources(query, scope, depth);
-        if (inputs is null) { facts.Incomplete("unresolved"); return -1; }
+        List<Input>? inputs = skipSources ? [] : Sources(query, scope, depth);
+        if (inputs is null)
+        {
+            facts.Incomplete("unresolved");
+            if (!wildcard) return -1;
+            // An unsupported join can still have independently verifiable wildcard contributors.
+            inputs = [];
+        }
         var source = inputs.Count == 1 ? inputs[0].Table : null;
         var first = slots.Count;
         int? ordinal = 1;
