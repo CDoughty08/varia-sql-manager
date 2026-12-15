@@ -155,8 +155,20 @@ function defaultApi(): QueryStoreBackendApi {
   }
 }
 
-function defaultScriptState(): QueryStoreScriptState {
-  return { open: false, size: 0.28, content: { state: 'idle', message: 'Select Force Plan, Unforce Plan, or Remove Plan to preview its T-SQL.' } }
+function selectedScriptAction(doc: QueryStoreDocumentState): QueryStoreAction | undefined {
+  if (doc.disconnected || doc.view === 'overview' || doc.detailError || doc.detail?.queryId !== doc.selectedQueryId) return
+  const plan = doc.detail?.plans.find(p => p.planId === doc.selectedPlanId)
+  if (plan) return plan.isForcedPlan ? 'queryStoreUnforcePlan' : 'queryStoreForcePlan'
+}
+
+function matchesSelectedPlan(doc: QueryStoreDocumentState, action?: QueryStoreAction, queryId?: number, planId?: number): boolean {
+  const selected = selectedScriptAction(doc)
+  return !!selected && doc.selectedQueryId === queryId && doc.selectedPlanId === planId
+    && (action === 'queryStoreRemovePlan' || action === selected)
+}
+
+function defaultScriptState(previous?: QueryStoreScriptState): QueryStoreScriptState {
+  return { open: previous?.open ?? false, size: previous?.size ?? 0.28, content: { state: 'idle', message: 'Select Force Plan, Unforce Plan, or Remove Plan to preview its T-SQL.' } }
 }
 
 /** Builds a QueryStorePlanActionRequest routed strictly through ActionService (actions.script / actions.execute). */
@@ -304,9 +316,18 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   private updateDoc(documentId: string, patch: Partial<QueryStoreDocumentState>): QueryStoreDocumentState | undefined {
     const current = this.docs.get(documentId)
     if (!current) return undefined
-    const next: QueryStoreDocumentState = { ...current, ...patch }
+    let next: QueryStoreDocumentState = { ...current, ...patch }
+    // Manual selection, ranked refresh and a change in forced state can all change the Script target.
+    // Retire the old SQL (including in-flight requests) before publishing any new selection.
+    const changed = current.selectedQueryId !== next.selectedQueryId || current.selectedPlanId !== next.selectedPlanId
+      || ((current.view !== next.view || current.detail !== next.detail || current.detailError !== next.detailError) && selectedScriptAction(current) !== selectedScriptAction(next))
+    if (changed) {
+      this.nextGen(documentId + ':script')
+      next = { ...next, script: defaultScriptState(next.script) }
+    }
     this.docs.set(documentId, next)
     this.emit()
+    if (changed && next.script.open) this.previewSelectedPlan(documentId)
     return next
   }
 
@@ -458,6 +479,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
           ...doc,
           environment: conn?.environment ?? doc.environment,
           disconnected: true,
+          script: { ...defaultScriptState(doc.script), open: false },
           loadingOverview: false,
           loadingRanked: false,
           loadingDetail: false,
@@ -1087,11 +1109,14 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     if (!doc) return
     const open = !doc.script.open
     this.updateDoc(documentId, { script: { ...doc.script, open } })
-    if (open && doc.selectedQueryId !== undefined && doc.selectedPlanId !== undefined && doc.script.content.state === 'idle') {
-      const selectedPlan = doc.detail?.plans.find(p => p.planId === doc.selectedPlanId)
-      const action: QueryStoreAction = selectedPlan?.isForcedPlan ? 'queryStoreUnforcePlan' : 'queryStoreForcePlan'
-      void this.previewActionScript(documentId, action, doc.selectedQueryId, doc.selectedPlanId)
-    }
+    if (open) this.previewSelectedPlan(documentId)
+  }
+
+  private previewSelectedPlan(documentId: string): void {
+    const doc = this.docs.get(documentId)
+    if (!doc || doc.selectedQueryId === undefined || doc.selectedPlanId === undefined || doc.script.content.state !== 'idle') return
+    const action = selectedScriptAction(doc)
+    if (action) void this.previewActionScript(documentId, action, doc.selectedQueryId, doc.selectedPlanId)
   }
 
   resizeScriptDrawer(documentId: string, size: number): void {
@@ -1103,7 +1128,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
 
   async previewActionScript(documentId: string, action: QueryStoreAction, queryId: number, planId: number): Promise<void> {
     const doc = this.docs.get(documentId)
-    if (!doc || doc.disconnected) return
+    if (!doc || !matchesSelectedPlan(doc, action, queryId, planId)) return
     const gen = this.nextGen(documentId + ':script')
     this.updateDoc(documentId, {
       script: { ...doc.script, open: true, action, queryId, planId, content: { state: 'loading' }, notice: undefined }
@@ -1119,7 +1144,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       })
       return
     }
-    if (response.value.error || !response.value.text) {
+    if (response.value.error || !response.value.text || response.value.database !== latest.database) {
       this.updateDoc(documentId, {
         script: { ...latest.script, content: { state: 'failed', error: { message: response.value.error?.message ?? 'Could not generate T-SQL script.', code: response.value.error?.code } } }
       })
@@ -1132,7 +1157,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
 
   async deliverActionScript(documentId: string, destination: ScriptDestination): Promise<void> {
     const doc = this.docs.get(documentId)
-    if (!doc || doc.script.content.state !== 'ready') return
+    if (!doc || doc.script.content.state !== 'ready' || !matchesSelectedPlan(doc, doc.script.action, doc.script.queryId, doc.script.planId)) return
     const text = doc.script.content.text
     if (destination === 'newQuery') {
       this.deps.documents.newQuery(text, `QueryStore_Plan_${doc.script.planId ?? ''}.sql`, doc.connectionId, doc.database, false)
@@ -1181,6 +1206,11 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       const verb = action === 'queryStoreForcePlan' ? `Forced plan #${planId}` : action === 'queryStoreUnforcePlan' ? `Unforced plan #${planId}` : `Removed plan #${planId}`
       this.deps.notifications?.notify({ severity: 'info', key: `queryStore.action.${action}`, message: `${verb} for query #${queryId} in ${doc.database}.` })
       if (action === 'queryStoreRemovePlan') this.evictPlanCacheEntry(documentId, queryId, planId)
+      const latest = this.docs.get(documentId)
+      if (latest?.selectedQueryId === queryId && latest.selectedPlanId === planId) {
+        this.nextGen(documentId + ':script')
+        this.updateDoc(documentId, { script: defaultScriptState(latest.script) })
+      }
       await this.refresh(documentId)
       return true
     } finally {

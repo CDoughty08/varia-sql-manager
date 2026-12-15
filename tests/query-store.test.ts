@@ -44,6 +44,12 @@ import { resolveBuiltin } from '../src/shared/theme/resolve'
 const connId = '11111111-1111-4111-8111-111111111111'
 const reqId = '22222222-2222-4222-8222-222222222222'
 
+const mkDeferred = <T,>() => {
+  let resolve!: (v: T) => void
+  const promise = new Promise<T>(r => { resolve = r })
+  return { promise, resolve }
+}
+
 describe('Query Store catalog & version/edition gating', () => {
   it('gates Wait Time strictly to SQL Server 2017+ / Azure SQL DB / Azure SQL MI', () => {
     expect(supportsQueryStoreWaitStats(13, 3)).toBe(false)
@@ -262,6 +268,51 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     return { service, api, opened, queriesOpened, notices }
   }
 
+  it('keeps script exports bound to the current query, plan and forced state, including late replies', async () => {
+    const stale = mkDeferred<{ ok: true; value: { text: string; database: string; warnings: [] } }>()
+    const { service, api, queriesOpened } = createHarness()
+    const docId = service.open(connId, 'SalesDb', 'regressed')
+    const script = () => service.getSnapshot().documents[docId].script
+    await vi.waitFor(() => expect(service.getSnapshot().documents[docId]?.selectedPlanId).toBe(107))
+    service.resizeScriptDrawer(docId, 0.4)
+    service.toggleScriptDrawer(docId)
+    await vi.waitFor(() => expect(script()).toMatchObject({ action: 'queryStoreUnforcePlan', planId: 107, content: { state: 'ready' } }))
+    await service.deliverActionScript(docId, 'newQuery')
+    expect(script().notice).toBeDefined()
+
+    vi.mocked(api.scriptObjectAction).mockReturnValueOnce(stale.promise)
+    service.selectPlan(docId, 112)
+    expect(script()).toMatchObject({ action: 'queryStoreForcePlan', planId: 112, size: 0.4, content: { state: 'loading' } })
+    expect(script().notice).toBeUndefined()
+    await service.deliverActionScript(docId, 'newQuery')
+    expect(queriesOpened).toHaveLength(1)
+    service.toggleScriptDrawer(docId)
+    service.selectPlan(docId, 107)
+    stale.resolve({ ok: true, value: { text: 'stale', database: 'SalesDb', warnings: [] } })
+    await stale.promise
+    expect(script()).toMatchObject({ open: false, content: { state: 'idle' } })
+    service.toggleScriptDrawer(docId)
+    await vi.waitFor(() => expect(script()).toMatchObject({ action: 'queryStoreUnforcePlan', planId: 107, content: { state: 'ready' } }))
+
+    const detail = service.getSnapshot().documents[docId].detail!
+    vi.mocked(api.queryStoreQuery).mockResolvedValueOnce({ ok: true, value: {
+      operation: 'detail', database: 'SalesDb', elapsedMs: 1, detail: { ...detail, plans: detail.plans.map(p => ({ ...p, isForcedPlan: false })) }
+    } })
+    await service.loadDetail(docId, 42)
+    expect(script()).toMatchObject({ action: 'queryStoreForcePlan', planId: 107, content: { state: 'ready' } })
+    vi.mocked(api.scriptObjectAction).mockResolvedValueOnce({ ok: true, value: { text: 'wrong database', database: 'OtherDb', warnings: [] } })
+    await service.previewActionScript(docId, 'queryStoreForcePlan', 42, 107)
+    expect(script().content.state).toBe('failed')
+    await service.deliverActionScript(docId, 'newQuery')
+    expect(queriesOpened).toHaveLength(1)
+    await service.previewActionScript(docId, 'queryStoreForcePlan', 42, 107)
+    service.selectQuery(docId, 43)
+    expect(script().content.state).toBe('idle')
+    await service.deliverActionScript(docId, 'newQuery')
+    expect(queriesOpened).toHaveLength(1)
+    service.dispose()
+  })
+
   it('loads overview, ranked, detail, scripts via ActionService, executes via ActionService, and opens native Plan Comparison', async () => {
     const { service, api, opened, queriesOpened, notices } = createHarness()
     const docId = service.open(connId, 'SalesDb', 'regressed')
@@ -272,6 +323,7 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     })
 
     // Preview script via ActionService
+    service.selectPlan(docId, 112)
     await service.previewActionScript(docId, 'queryStoreForcePlan', 42, 112)
     expect(api.scriptObjectAction).toHaveBeenCalledWith(expect.objectContaining({
       action: 'queryStoreForcePlan',
@@ -402,12 +454,6 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
 })
 
 describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L1, L3)', () => {
-  const mkDeferred = <T,>() => {
-    let resolve!: (v: T) => void
-    const promise = new Promise<T>(r => { resolve = r })
-    return { promise, resolve }
-  }
-
   it('H4: cancels superseded slot requests, chunks >16 cancellations, and disconnects cleanly on connection loss', async () => {
     const cancelledBatches: (readonly string[])[] = []
     let closeCb: ((id: string) => void) | undefined
@@ -546,15 +592,10 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
       script: { open: false, size: 0.28, content: { state: 'idle', message: '' } }
     })
 
-    // Start planXml load, then empty loadRanked clears selection -> stale planXml must be ignored.
-    const loadXmlPromise = service.loadPlanXml(docId, 42, 107)
-    await service.loadRanked(docId)
-    planXmlD1.resolve({ ok: true, value: { operation: 'planXml', database: 'SalesDb', elapsedMs: 1, plan: { queryId: 42, planId: 107, planXml: '<ShowPlanXML/>', xmlBytes: 14 } } })
-    await loadXmlPromise
-    expect(service.getSnapshot().documents[docId].planXml).toBeUndefined()
-
     // Script generation guard: first slow script response must NOT overwrite the newer script response.
     const s1 = service.previewActionScript(docId, 'queryStoreForcePlan', 42, 107)
+    service.toggleScriptDrawer(docId)
+    service.selectPlan(docId, 112)
     const s2 = service.previewActionScript(docId, 'queryStoreRemovePlan', 42, 112)
     scriptD2.resolve({ ok: true, value: { text: 'EXEC sys.sp_query_store_remove_plan @plan_id = 112;', database: 'SalesDb', warnings: [] } })
     await s2
@@ -564,6 +605,15 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
       state: 'ready',
       text: 'EXEC sys.sp_query_store_remove_plan @plan_id = 112;'
     })
+
+    // Start planXml load, then empty loadRanked clears selection -> stale planXml must be ignored.
+    const loadXmlPromise = service.loadPlanXml(docId, 42, 107)
+    await service.loadRanked(docId)
+    planXmlD1.resolve({ ok: true, value: { operation: 'planXml', database: 'SalesDb', elapsedMs: 1, plan: { queryId: 42, planId: 107, planXml: '<ShowPlanXML/>', xmlBytes: 14 } } })
+    await loadXmlPromise
+    expect(service.getSnapshot().documents[docId].planXml).toBeUndefined()
+
+    expect(service.getSnapshot().documents[docId].script.content.state).toBe('idle')
 
     // comparePlans must abort and not open a tab if document closes mid-fetch.
     const cmpD = mkDeferred<{ ok: true; value: { operation: 'planXml'; database: string; elapsedMs: number; plan: { queryId: number; planId: number; planXml: string; xmlBytes: number } } }>()
@@ -815,12 +865,6 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
 })
 
 describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)', () => {
-  const mkDeferred = <T,>() => {
-    let resolve!: (v: T) => void
-    const promise = new Promise<T>(r => { resolve = r })
-    return { promise, resolve }
-  }
-
   it('C1: switching plans/queries clears planXml immediately and stamps (planXmlQueryId, planXmlPlanId) to prevent PlanPreparationCache poisoning', async () => {
     const plan20D = mkDeferred<Awaited<ReturnType<QueryStoreBackendApi['queryStoreQuery']>>>()
     const api: QueryStoreBackendApi = {
@@ -1213,13 +1257,15 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
         plans: [{ planId: 10, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 10, metricValue: 15, avgDurationMs: 15, avgCpuMs: 5, avgLogicalReads: 20 }],
         intervals: []
       },
-      script: { open: true, size: 0.28, planId: 10, content: { state: 'ready', text: 'EXEC sys.sp_query_store_force_plan @query_id = 42, @plan_id = 10;' } }
+      script: { open: true, size: 0.28, action: 'queryStoreForcePlan', queryId: 42, planId: 10, content: { state: 'ready', text: 'EXEC sys.sp_query_store_force_plan @query_id = 42, @plan_id = 10;' } }
     })
 
     // L1: failed clipboard write and cancelled file save must NOT set success notices.
     await service.deliverActionScript(docId, 'clipboard')
+    expect(writeClipboardText).toHaveBeenCalledOnce()
     expect(service.getSnapshot().documents[docId].script.notice).toBeUndefined()
     await service.deliverActionScript(docId, 'file')
+    expect(saveCopy).toHaveBeenCalledOnce()
     expect(service.getSnapshot().documents[docId].script.notice).toBeUndefined()
 
     // L2: losing canWrite clears an open confirmAction popover immediately.

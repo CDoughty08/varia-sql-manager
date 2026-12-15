@@ -162,6 +162,7 @@ export class DeadlockCanvas {
 
   private index: SpatialIndex<DeadlockLayoutNode>
   private byId: Map<string, DeadlockLayoutNode>
+  private autoFit = true
   private camera: Camera = { x: 0, y: 0, scale: 1 }
   private selectedId: string
   private pointers = new Map<number, { downX: number; downY: number; lastX: number; lastY: number }>()
@@ -204,7 +205,8 @@ export class DeadlockCanvas {
         this.badgesGfx = undefined
         this.labels = undefined
       },
-      onInitialized: () => { this.fit() },
+      ignoreZeroSize: true,
+      onResize: () => { if (this.autoFit) this.fit() },
       onDraw: () => this.draw(),
       onFailed: () => this.options.failed()
     })
@@ -216,7 +218,7 @@ export class DeadlockCanvas {
   getCamera(): Camera { return { ...this.camera } }
 
   fit(): void {
-    this.setCamera(fit(this.options.layout.bounds, Math.max(1, this.width), Math.max(1, this.height)))
+    this.setCamera(fit(this.options.layout.bounds, this.width, this.height), true)
   }
 
   zoom(factor: number): void {
@@ -227,8 +229,9 @@ export class DeadlockCanvas {
     this.setCamera(zoomAt(this.camera, this.width / 2, this.height / 2, 1 / this.camera.scale))
   }
 
-  setCamera(camera: Camera): void {
+  setCamera(camera: Camera, autoFit = false): void {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return
+    this.autoFit = autoFit
     this.camera = { x: camera.x, y: camera.y, scale: Math.max(deadlockCanvasScaleLimits.min, Math.min(deadlockCanvasScaleLimits.max, camera.scale)) }
     this.options.cameraChanged({ ...this.camera })
     this.host.requestRehydrate()

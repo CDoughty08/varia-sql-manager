@@ -108,7 +108,11 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
 
   it('keeps Query History header, filter bar, detail toolbar, metadata bar, and diff bar single-row without wrapping in styles.css', () => {
     const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
-    for (const selector of ['.qh-header', '.qh-header-left', '.qh-filters', '.qh-detail-toolbar', '.qh-detail-meta', '.qh-diff-bar']) {
+    const panel = read('src', 'renderer', 'src', 'history', 'QueryHistoryPanel.tsx')
+    for (const name of ['qh-filters', 'qh-detail-toolbar', 'qh-detail-meta']) {
+      expect(panel).toContain(`<ScrollStrip className="${name}"`)
+    }
+    for (const selector of ['.qh-header', '.qh-header-left', '.scroll-strip-content', '.qh-diff-bar']) {
       const rule = css.match(new RegExp(`^\\${selector} \\{([^}]*)\\}`, 'm'))
       expect(rule?.[1], `${selector} rule`).toBeDefined()
       expect(rule?.[1], `${selector} must not flex-wrap`).not.toMatch(/\bflex-wrap:\s*wrap\b/)

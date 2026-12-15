@@ -87,7 +87,14 @@ try {
 
   // 4. Script button previews the ActionService T-SQL in the docked Script drawer.
   await planActions.getByRole('button', { name: 'Script', exact: true }).click()
-  await expect.poll(async () => (await calls('actions.script')).length).toBeGreaterThanOrEqual(1)
+  const scriptText = page.getByLabel('Script text', { exact: true })
+  const plans = page.getByRole('group', { name: 'Query Store plans', exact: true })
+  await expect(scriptText).toHaveValue(/sp_query_store_unforce_plan .*@plan_id = 107;/)
+  await plans.getByRole('button', { name: /Plan #112/ }).click()
+  await expect(scriptText).toHaveValue(/sp_query_store_force_plan .*@plan_id = 112;/)
+  await plans.getByRole('button', { name: /Plan #107/ }).click()
+  await expect(scriptText).toHaveValue(/sp_query_store_unforce_plan .*@plan_id = 107;/)
+  expect(await calls('actions.execute')).toHaveLength(0)
 
   // 5. Compare Plans… opens native Pixi Plan Comparison tab, prepares both sides without "Input unavailable", and closes cleanly.
   await planActions.getByRole('button', { name: 'Compare Plans…', exact: true }).click()
@@ -110,6 +117,22 @@ try {
   await closeDocumentButton(page, 'Compare Plans · #107 vs #112').click()
   await expect(cmpTab).toHaveCount(0)
   await expect(qsTab).toHaveAttribute('aria-selected', 'true')
+
+  // Exercise the same overflow affordance with mixed filters and actions at the minimum window size.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))
+  await controls.getByLabel('Query Store view', { exact: true }).selectOption('tracked')
+  for (const [toolbar, last] of [[controls, 'Refresh'], [planActions, 'Script']]) {
+    const right = toolbar.getByRole('button', { name: /Scroll .* right$/ })
+    const left = toolbar.getByRole('button', { name: /Scroll .* left$/ })
+    await expect(right).toBeEnabled()
+    await expect(left).toBeDisabled()
+    await right.click()
+    await expect(left).toBeEnabled()
+    if (await right.isEnabled()) await right.click()
+    await expect(toolbar.getByRole('button', { name: last, exact: true })).toBeInViewport({ ratio: 1 })
+  }
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 960))
+  await expect(planActions.getByRole('button', { name: /Scroll .* right$/ })).toHaveCount(0)
 
   // 6. Close tab and reopen Query Store Dashboard from the Command Palette (F1).
   await closeDocumentButton(page, 'Query Store · AppData').click()

@@ -12,6 +12,8 @@ Open the **Query History** tab from:
 
 ## Filtering, preview, and actions
 
+In a narrow pane, use the arrows at either end of the filter, action or details row to see the remaining items.
+
 - **Search:** Matches server names, databases/datasets, environment tags, error summaries, and full SQL text (loading individual encrypted payloads lazily on demand).
 - **Filters:** Narrow entries by engine (**SQL Server**, **BigQuery**), execution outcome (**Succeeded**, **Failed**, **Cancelled**, **Left running**), **Pinned** favorites, server, and environment tag.
 - **Date grouping:** Entries are grouped into **Today**, **Yesterday**, **This Week**, and **Older**.

@@ -473,6 +473,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     // Open in New Tab
     const beforeCount = fixture.documents.getSnapshot().documents.length
     const openBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Open in New Tab'))!
+    expect(openBtn.matches('.ui-button.primary')).toBe(true)
     await act(async () => { openBtn.click(); await Promise.resolve() })
     expect(fixture.documents.getSnapshot().documents.length).toBe(beforeCount + 1)
 
@@ -865,6 +866,10 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
 
     // L2: Pinned limit reached pill renders when pinnedBudgetFull is true
     expect(container.textContent).toContain('Pinned limit reached')
+
+    for (const row of ['.qh-filters', '.qh-detail-toolbar', '.qh-detail-meta']) {
+      expect(container.querySelector(row + ' .scroll-strip-viewport .scroll-strip-content button')).toBeTruthy()
+    }
 
     // H2: Zero conditional .qh-detail-error flex banner above editor; error sits inside .qh-detail-meta chip popover
     expect(container.querySelector('.qh-detail-error')).toBeNull()
