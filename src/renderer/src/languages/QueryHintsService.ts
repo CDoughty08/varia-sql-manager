@@ -30,10 +30,10 @@ interface Plan {
   readonly families: readonly QueryHintId[]
 }
 
-// Known ready dependencies are charged by name. Ambiguous events share one follow-up per snapshot
-// and a separate bounded allowance for the entire epoch, even as the cold set shrinks.
+// A single database can attach names and children in separate waves. Charge one recheck per
+// snapshot and unit, with a separate bounded allowance for events that omit some unit names.
 function attachHistory() {
-  return { names: new Set<string>(), pending: false, lastSequence: 0, truncated: 0, limit: 0 }
+  return { names: new Map<string, { sequence: number, attempts: number }>(), pending: false, lastSequence: 0, truncated: 0, limit: 0 }
 }
 
 interface Entry {
@@ -136,14 +136,19 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
       ? event.datasets?.map(({ project, dataset }) => project + '.' + dataset)
       : event.databases?.map(normalize)
     const history = entry.rechecked
-    const previous = history.names.size
     const matched = result.coldDatabases.map(normalize).filter(key => names?.includes(key))
-    for (const key of matched) history.names.add(key)
+    let newlyReady = false
+    for (const key of matched) {
+      const previous = history.names.get(key)
+      if (previous ? previous.sequence > result.attachSequence || previous.attempts >= 3 : history.names.size >= languageLimits.coldDatabases) continue
+      history.names.set(key, { sequence: event.sequence, attempts: (previous?.attempts ?? 0) + 1 })
+      newlyReady = true
+    }
     const uncertain = event.truncated || result.coldTruncated && !matched.length
     const fresh = event.sequence > history.lastSequence
     history.lastSequence = Math.max(history.lastSequence, event.sequence)
     if (history.pending) return false
-    if (history.names.size === previous) {
+    if (!newlyReady) {
       if (!uncertain || !fresh || history.truncated >= history.limit) return false
       history.truncated++
     }

@@ -219,9 +219,9 @@ describe('QueryHintsService', () => {
     expect(f.hints.get(model)?.version).toBe(2)
   })
 
-  it('recovers after temporary worker saturation and bounds persistent BUSY to one fresh request', async () => {
+  it.each(['BUSY', 'TOO_MANY_REQUESTS'] as const)('recovers from saturation and bounds persistent %s to one fresh request', async code => {
     const f = await fixture()
-    const busy = { ok: false, error: 'busy', code: 'BUSY' } as const
+    const busy = { ok: false, error: 'busy', code } as const
     f.send.mockResolvedValueOnce(busy)
     const { model, test } = f.query()
     await tick()
@@ -295,6 +295,27 @@ describe('QueryHintsService', () => {
     expect(f.send).toHaveBeenCalledTimes(3)
     f.hints.indexChanged(attach)
     await tick()
+    expect(f.send).toHaveBeenCalledTimes(4)
+  })
+
+  it('rechecks separately attached names and children in the same database, with a per-unit bound', async () => {
+    const f = await fixture(), connectionId = f.connect('sqlserver')
+    let sequence = 1
+    f.send.mockImplementation(async request => answer(request, {
+      attachSequence: sequence, coldCount: 1, coldDatabases: ['Sales'], isIncomplete: true, reasons: ['incompleteMetadata']
+    }))
+    const { model } = f.query('SELECT 1', 'sqlserver', connectionId)
+    const attach = () => f.hints.indexChanged({
+      reason: 'attached', connectionId, generation: 1, sequence: ++sequence, databases: ['sales']
+    })
+    await tick()
+    attach()
+    await tick()
+    expect(f.hints.get(model)?.attachSequence).toBe(2)
+    attach()
+    await tick()
+    expect(f.hints.get(model)?.attachSequence).toBe(3)
+    for (let i = 0; i < 6; i++) { attach(); await tick() }
     expect(f.send).toHaveBeenCalledTimes(4)
   })
 

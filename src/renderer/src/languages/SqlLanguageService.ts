@@ -495,7 +495,8 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
         }))
         if (!current()) return
         // Cancelled workers can still hold both reservations. Share the single foreground retry with transient saturation.
-        if (!result.ok) return result.code === 'STALE' || result.code === 'BUSY' ? 'preempted' : undefined
+        if (!result.ok) return result.code === 'STALE' || result.code === 'BUSY' || result.code === 'TOO_MANY_REQUESTS'
+          ? 'preempted' : undefined
         if (result.value.version === version && result.value.provider === context.providerId) return result.value
       } finally { cancel.dispose() }
     } finally {
