@@ -4,6 +4,21 @@ export const hintSamples = {
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
 }
 
+export const hintBatch = {
+  sqlserver: 'SET NOCOUNT ON;\nSELECT 10 AS orders;\nSELECT 20 AS returns;',
+  bigquery: 'DECLARE n INT64;\nSELECT 10 AS orders;\nSELECT 20 AS returns;'
+}
+export const scriptJob = { project: 'varia-fake', jobId: 'varia_smoke_batch', location: 'US' }
+export function batchJobDetails(id) {
+  const index = [scriptJob.jobId + '_1', scriptJob.jobId + '_2'].indexOf(id)
+  if (index < 0 && id !== scriptJob.jobId) return
+  return {
+    job: { ...hintJobDetails.job, jobId: id, ...index < 0 ? { statement: 'SCRIPT', childCount: 2, sql: hintBatch.bigquery }
+      : { parentJobId: scriptJob.jobId, sql: hintBatch.bigquery.split('\n')[index + 1] } },
+    children: []
+  }
+}
+
 export const hintInsert = "INSERT INTO dbo.SampleColumns (a, b)\nVALUES (1, 'Example')"
 export const hintJob = { project: 'varia-fake', jobId: 'varia_smoke_query_hint', location: 'US' }
 export const hintJobDetails = {
@@ -16,6 +31,22 @@ export const hintJobDetails = {
 export function runHintFixture(params, big, column) {
   if (!params.runHints) return
   const sql = params.sql.replaceAll('\r\n', '\n')
+  if (sql === (big ? hintBatch.bigquery : hintBatch.sqlserver)) {
+    const type = big ? 'INT64' : 'int', names = ['orders', 'returns']
+    const sets = names.map((name, index) => ({ columns: [column(name, type)], rows: [[String((index + 1) * 10)]] }))
+    const parts = names.map((name, index) => {
+      const start = index === 0 ? params.sql.indexOf('SELECT') : params.sql.lastIndexOf('SELECT')
+      return { start, end: params.sql.indexOf(';', start) + 1, index, batchNumber: 1, width: 1,
+        ...big ? { jobId: scriptJob.jobId + '_' + (index + 1) } : {},
+        ...params.runHints.schema ? { schema: [{ ordinal: 1, name, type, nullable: false }] } : {} }
+    })
+    return {
+      sets, patch: { elapsedMs: 63, ...big ? { job: { ...scriptJob, statementType: 'SCRIPT' } } : {},
+        ...big && !params.noSession ? { bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' } } : {} },
+      proof: { queryId: params.queryId, session: params.runHints.session, contextEpoch: params.runHints.contextEpoch ?? crypto.randomUUID(),
+        kind: 'batch', start: 0, end: params.sql.length, batches: 1, parts, ...big ? { jobVerified: true } : {} }
+    }
+  }
   const insert = !big && sql === hintInsert
   if (!insert && sql !== (big ? hintSamples.bigquery : hintSamples.sqlserver)) return
   const shape = big ? [['id', 'INT64'], ['customer', 'STRING']] : [['a', 'int'], ['b', 'varchar(96)']]

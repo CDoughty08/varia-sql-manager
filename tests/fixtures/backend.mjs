@@ -87,7 +87,7 @@ import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
 import { parseDirective, shapes } from './backend/shapes.mjs'
-import { hintJob, hintJobDetails, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
+import { batchJobDetails, hintBatch, hintJob, hintJobDetails, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
 import { backendMethods } from '../../src/shared/ipc/methods.ts'
 import { nameKey } from '../../src/shared/ordinal-casing.ts'
 import { gunzipSync } from 'node:zlib'
@@ -1803,9 +1803,10 @@ function sessionTableResult(spec, prefix, rows) {
 }
 function hintJobSample(live, probe) {
   const spec = liveProbes[probe.probe]
+  const pinned = batchJobDetails(live.args.jobs?.[0]?.jobId)?.job ?? hintJobDetails.job
   const result = sessionTableResult(spec.tables[0], '', [{
-    ...hintJob, job: hintJob.jobId, mine: '1', hidden: '0', children: '0', state: 'Done', type: 'Query',
-    statement: 'SELECT', created: '2026-11-21 10:00:00', duration: '42 ms', user: 'ana@example.com'
+    ...pinned, job: pinned.jobId, parent: pinned.parentJobId, mine: '1', hidden: '0', children: String(pinned.childCount ?? 0), state: 'Done', type: 'Query',
+    statement: pinned.statement, created: '2026-11-21 10:00:00', duration: '42 ms', user: 'ana@example.com'
   }])
   const retired = live.kept.get(probe.probe)
   if (retired) stored.delete(retired[0])
@@ -3737,12 +3738,16 @@ async function workbench(id, method, params, credit) {
   if (!connection) return fail(id, 'NOT_CONNECTED', 'Connect to a SQL Server first.')
   switch (method) {
     case 'bigquery.dryRun':
+      if (connection.bigQuery && params.sql?.replaceAll('\r\n', '\n') === hintBatch.bigquery)
+        return respond(id, { bytesProcessed: 1024, statementType: 'SCRIPT' })
       if (connection.bigQuery && params.sql?.replaceAll('\r\n', '\n') === hintSamples.bigquery)
         return respond(id, { bytesProcessed: 1024, statementType: 'SELECT' })
       break
     case 'bigquery.jobs.get':
       if (connection.bigQuery && params.jobId === hintJob.jobId && params.location === hintJob.location)
         return respond(id, hintJobDetails)
+      if (connection.bigQuery && params.location === hintJob.location && batchJobDetails(params.jobId))
+        return respond(id, batchJobDetails(params.jobId))
       break
     case 'databases.list': return respond(id, await databaseRows())
     case 'scripting.script': return respond(id, { text: 'CREATE TABLE dbo.Orders (Id int);', database: params.targets[0].database ?? 'master', warnings: [], commands: 1, elapsedMs: 1 })
@@ -3897,7 +3902,10 @@ GO
           write(FrameKind.EVENT, id, 0, { type: 'session.opened', ...probe(params.sessionId) })
         }
         const result = summary(id, params.database ?? params.dataset ?? '', hint.sets, { ...hint.patch, ...connection.bigQuery ? {} : probe(params.sessionId) })
-        return respond(id, { ...result, runProof: { ...hint.proof, resultId: result.resultSets[0]?.resultId } })
+        const runProof = hint.proof.parts
+          ? { ...hint.proof, parts: hint.proof.parts.map(part => ({ ...part, resultId: result.resultSets[part.index].resultId })) }
+          : { ...hint.proof, resultId: result.resultSets[0]?.resultId }
+        return respond(id, { ...result, runProof })
       }
       runInSession(params)
       write(FrameKind.EVENT, id, 0, { type: 'session.opened', ...probe(params.sessionId) })

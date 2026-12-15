@@ -1036,8 +1036,16 @@ server changes, or it is lost.
   one-based ordinals with independently optional `name`, `type` and `nullable`. The metadata fits 256 KiB
   even with escaped names. Missing facets remain unknown. Main drops invalid or unsolicited proof, and
   the renderer separates it from ordinary result events and query history.
+  For a verified SELECT sequence, `kind: "batch"` adds `batches` (one for a BigQuery script).
+  Optional `parts` lists all matched results in source order. Each has `start`, `end`, zero-based grid
+  `index`, one-based `batchNumber`, output `width`, `resultId`, optional `schema` and, for BigQuery,
+  the verified child `jobId`. At most 16 parts share the same 256-column allowance. Child IDs are
+  unique within the verified parent project and location. Exact job pages, complete child coverage
+  and unique top-level source frames are required. A missing parts list permits no aggregate or grid
+  inference. Named result markers play no role in this mapping.
   BigQuery can mark a verified top-level run with `jobVerified: true`. Following its link calls
   `bigquery.jobs.get` and requires `job.referenceVerified: true` plus the same project, location and job ID.
+  A child link requires a SELECT with the exact parent ID. A script link requires a top-level SCRIPT.
 - **Actual execution plans.** With `includeActualPlan`, an observer connection runs a lightweight Extended Events session
   scoped to the query's physical connection and SPID; the query gets its batches verbatim. The summary's optional
   `planSets` holds up to 64 plans in execution order (statements before an error or cancel included), stored after the

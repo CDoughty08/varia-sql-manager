@@ -4,7 +4,7 @@ import { jobIdSchema, jobLocationSchema, jobProjectSchema } from '../../../share
 import { scanGoogleSql } from '../../../shared/googlesql/lexer'
 import { lexSql } from '../../../shared/sql/lexer'
 import { validatedRunProof, type QueryRunHints, type QueryRunProof } from '../../../shared/query-hints/run-evidence'
-import type { LineMapSegment } from '../../../shared/statement-scope'
+import { maxLineMapSegments, type LineMapSegment } from '../../../shared/statement-scope'
 import type { EventBus } from '../core/events'
 import type { Disposable } from '../core/types'
 import { isQueryDocument, runsFresh } from '../documents'
@@ -17,14 +17,18 @@ import type { ConnectionService } from './connections'
 
 type Model = editor.ITextModel
 type Provider = 'sqlserver' | 'bigquery'
-export interface QueryRunJob { readonly connectionId: string; readonly project: string; readonly location: string; readonly jobId: string }
-export interface QueryRunEvidence {
-  readonly queryId: string
-  readonly provider: Provider
-  readonly kind: 'select' | 'dml'
-  readonly span: { readonly start: number; readonly end: number }
+export interface QueryRunJob { readonly connectionId: string; readonly project: string; readonly location: string; readonly jobId: string; readonly parentJobId?: string; readonly script?: true }
+export interface QueryRunEvidence extends RunSlice {
   readonly completedAt: number
   readonly elapsedMs: number
+  readonly parts?: readonly RunPart[]
+}
+export interface RunPart extends RunSlice { readonly kind: 'select'; readonly index: number }
+interface RunSlice {
+  readonly queryId: string
+  readonly provider: Provider
+  readonly kind: 'select' | 'dml' | 'batch'
+  readonly span: { readonly start: number; readonly end: number }
   readonly returnedRows?: number
   readonly retainedRows?: number
   readonly remoteRows?: number
@@ -51,23 +55,71 @@ interface Dependencies {
 interface Origin {
   tabId: string; queryId: string; provider: Provider; connectionId: string; generation: number
   project?: string; location?: string; mode: boolean; database: string; targetId?: string; connectionTarget?: string
-  binding: number; model: Model; version: number; execution: number; start: number; length: number
+  binding: number; model: Model; version: number; execution: number; source: SourceOffsets; length: number
   session?: object; request: QueryRunHints; dispatched?: boolean; omitSchema?: boolean
-  value?: QueryRunEvidence; handle?: ResultSetEntry['handle']
-  stop?: () => void
+  value?: QueryRunEvidence
+  handles: Map<string, { handle: ResultSetEntry['handle']; stop: () => void }>
 }
 
 const count = (n: number | undefined): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0
 const maximum = 262_144
 const tokenize = (provider: Provider, text: string) => provider === 'bigquery' ? scanGoogleSql(text) : lexSql(text)
 
+interface SourceOffsets {
+  start: number
+  primary: number
+  shifts: { effective: number; delta: number }[]
+}
+
+function mapped(source: SourceOffsets, effective: number) {
+  for (let i = source.shifts.length - 1; i >= 0; i--) {
+    const shift = source.shifts[i]
+    if (shift.effective <= effective) return effective + shift.delta
+  }
+  return source.start + effective
+}
+
+/** Statement-at-caret can join preambles with a newline, even when they share a line with
+ * the SELECT. Validate every submitted line and permit only whitespace between source slices.
+ * Retain the few offset corrections, never the editor text or the effective SQL. */
+function sourceOffsets(model: Model, provider: Provider, sql: string, line: number, column: number, map?: readonly LineMapSegment[]): SourceOffsets | undefined {
+  if (!sql.length || sql.length > maximum || model.getValueLength() > maximum || line < 1 || line > model.getLineCount()
+    || column < 1 || column > model.getLineMaxColumn(line)) return
+  const primary = model.getOffsetAt({ lineNumber: line, column })
+  if (!map?.length) return offset(model, provider, sql, line, column) === undefined ? undefined : { start: primary, primary, shifts: [] }
+  if (map.length > maxLineMapSegments) return
+  const source = model.getValue(), first = map[0], shifts: SourceOffsets['shifts'] = []
+  const lines = sql.split(/(\r\n|\n|\r)/)
+  let effective = 0, n = 0, start = -1, end = 0, delta = 0
+  for (const segment of map) {
+    if (segment.effectiveStartLine !== n + 1 || segment.lineCount < 1 || segment.sourceStartLine < 1 ||
+      segment.sourceStartLine + segment.lineCount - 1 > model.getLineCount()) return
+    for (let j = 0; j < segment.lineCount; j++, n++) {
+      const row = segment.sourceStartLine + j, col = j === 0 ? segment.sourceStartColumn ?? 1 : 1
+      const text = lines[n * 2]
+      if (text === undefined || col < 1 || col + text.length > model.getLineMaxColumn(row)) return
+      const at = model.getOffsetAt({ lineNumber: row, column: col })
+      if (at < end || !source.startsWith(text, at)) return
+      if (n === 0) start = delta = at
+      else {
+        if (source.slice(end, at).trim() || (j === 0 && !source.slice(end, at).includes('\n') && source[end - 1] !== ';')) return
+        if (at - effective !== delta) {
+          if (shifts.length >= maxLineMapSegments) return
+          shifts.push({ effective, delta: at - effective })
+        }
+      }
+      end = at + text.length
+      effective += text.length + (lines[n * 2 + 1]?.length ?? 0)
+    }
+  }
+  if (n * 2 - 1 !== lines.length || primary < start || primary >= end ||
+    offset(model, provider, source.slice(start, end), first.sourceStartLine, first.sourceStartColumn ?? 1) !== start) return
+  return { start, primary, shifts }
+}
+
 /** Whitespace or complete, earlier SELECTs may precede a selection. Prove its boundaries in the source.
  * Never splice together fragments, infer a missing preamble or treat a substring of a token as a statement. */
-function offset(model: Model, provider: Provider, sql: string, line: number, column: number, map?: readonly LineMapSegment[]) {
-  if (!sql.length || model.getValueLength() > maximum || line < 1 || line > model.getLineCount()
-    || column < 1 || column > model.getLineMaxColumn(line)) return
-  if (map?.length && (map.length !== 1 || map[0].effectiveStartLine !== 1 || map[0].sourceStartLine !== line
-    || (map[0].sourceStartColumn ?? 1) !== column || map[0].lineCount !== sql.split(/\r\n|\n|\r/).length)) return
+function offset(model: Model, provider: Provider, sql: string, line: number, column: number) {
   const start = model.getOffsetAt({ lineNumber: line, column }), source = model.getValue()
   if (!source.startsWith(sql, start)) return
   const prefix = source.slice(0, start), suffix = source.slice(start + sql.length).trimStart()
@@ -106,6 +158,38 @@ function boundGrid(summary: QueryResult, proof: QueryRunProof, generation: numbe
     && set.index === 0 && set.batchNumber === 1 && set.iteration === 1 && set.incomplete === false && set.columns.length ? set : undefined
 }
 
+type Part = NonNullable<QueryRunProof['parts']>[number]
+type Grid = NonNullable<RunSlice['grid']>
+function matchingParts(summary: QueryResult, proof: QueryRunProof, o: Origin, job?: QueryRunJob) {
+  const parts = proof.parts
+  if (!parts || parts.length !== summary.resultSets.length || summary.discardedResultSets !== 0 ||
+    summary.planSets?.length || summary.planOrder?.length || (o.provider === 'bigquery' && !job)) return
+  const source = o.model.getValue()
+  const boundary = (offset: number) => {
+    const at = mapped(o.source, offset), next = source.charCodeAt(at)
+    return !(next >= 0xdc00 && next <= 0xdfff) && !(next === 10 && source.charCodeAt(at - 1) === 13)
+  }
+  for (const p of parts) {
+    const set = summary.resultSets[p.index]
+    if (!set || set.resultId !== p.resultId || set.generation !== o.generation || set.kind !== 'rows' ||
+      set.state !== 'complete' || set.incomplete !== false || set.batchNumber !== p.batchNumber ||
+      set.index !== p.index || set.iteration !== 1 || set.columns.length !== p.width || set.targetKey || set.rolledBackPreview ||
+      !boundary(p.start) || !boundary(p.end) || (!!job !== !!p.jobId) || (job && job.jobId === p.jobId)
+      || p.schema?.some((column, i) => column.name !== undefined && set.columns[i]?.name !== column.name)) return
+  }
+  return parts
+}
+
+function total(parts: readonly RunPart[], key: 'returnedRows' | 'retainedRows' | 'remoteRows') {
+  let sum = 0
+  for (const part of parts) {
+    const n = part[key]
+    if (!count(n) || !count(sum + n)) return
+    sum += n
+  }
+  return sum
+}
+
 /** At most one exact run per model. The only text retained is validated metadata, never SQL, messages or parameter values. */
 export class QueryRunEvidenceService implements Disposable {
   private readonly captures = new Map<string, Origin>()
@@ -123,7 +207,7 @@ export class QueryRunEvidenceService implements Disposable {
     const event = deps.events.subscribe(e => { if (e.type === 'session.ended') this.invalidate(e.tabId) })
     this.stops = [deps.documents, deps.connections, deps.settings, deps.queries].map(service => service.subscribe(reconcile))
     this.stops.push(() => event.dispose(), deps.results.subscribe(() => {
-      for (const o of this.captures.values()) if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o)
+      for (const o of this.captures.values()) this.releaseStaleGrids(o)
     }))
   }
 
@@ -142,13 +226,13 @@ export class QueryRunEvidenceService implements Disposable {
     if (!options.schema && o.request.schema) {
       o.omitSchema = true
       if (!o.dispatched) o.request = { ...o.request, schema: false }
-      if (o.value?.schema) {
+      if (o.value && (o.value.schema || o.value.parts?.some(p => p.schema))) {
         const { schema: _schema, ...summary } = o.value
-        o.value = summary
+        o.value = summary.parts ? { ...summary, parts: summary.parts.map(({ schema: _fields, ...part }) => part) } : summary
         this.emit(id)
       }
     }
-    if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o)
+    this.releaseStaleGrids(o)
   }
 
   invalidate(id: string) {
@@ -156,7 +240,8 @@ export class QueryRunEvidenceService implements Disposable {
     if (!origin) return
     this.captures.delete(id)
     this.budget.release(origin)
-    origin.stop?.()
+    for (const item of origin.handles.values()) item.stop()
+    origin.handles.clear()
     if (origin.value) this.emit(id)
   }
 
@@ -177,15 +262,15 @@ export class QueryRunEvidenceService implements Disposable {
     if (!knownSession(state) || state?.jobs?.length || (mode && session)) return
     const epoch = session && this.epochs.get(session)
     if (session && !epoch) return
-    const start = offset(model, provider, sql, line, column, map)
-    if (start === undefined) return
+    const source = sourceOffsets(model, provider, sql, line, column, map)
+    if (!source) return
     const request: QueryRunHints = epoch ? { session: 'reuse', schema: options.schema, contextEpoch: epoch }
       : { session: mode ? 'fresh' : 'initial', schema: options.schema }
     this.captures.set(tabId, {
-      tabId, queryId, model, start, length: sql.length, version: model.getVersionId(), execution: queries.executionVersion(tabId),
+      tabId, queryId, model, source, length: sql.length, version: model.getVersionId(), execution: queries.executionVersion(tabId),
       provider, connectionId: connection.id, project, mode, database: doc.database, targetId: doc.targetId,
       binding: connections.bindingRevision(connection), connectionTarget: connection.targetId, generation: connection.generation,
-      location: big && session ? queries.sessionLocation(tabId) : undefined, session, request
+      location: big && session ? queries.sessionLocation(tabId) : undefined, session, request, handles: new Map()
     })
   }
 
@@ -222,68 +307,92 @@ export class QueryRunEvidenceService implements Disposable {
     const { queries, results } = this.deps
     const state = queries.getSnapshot()[id]
     if (!proof || !o.dispatched || !this.matches(o) || !summary || summary.status !== 'completed' || summary.error
-      || summary.completedBatches !== 1 || summary.totalBatches !== 1 || summary.database !== o.database
+      || summary.completedBatches !== (proof.batches ?? 1) || summary.totalBatches !== summary.completedBatches || summary.database !== o.database
       || state?.provenance?.queryId !== queryId || state.running || !count(summary.elapsedMs)
       || !count(Date.parse(summary.completedAt))) return this.invalidate(id)
 
+    if (o.source.primary !== o.source.start && !proof.parts?.some(part => mapped(o.source, part.start) === o.source.primary))
+      return this.invalidate(id)
     const session = activeSession(state, o.provider)
     const job = summary.job
     const big = o.provider === 'bigquery'
     if (big) {
       if (job?.project !== o.project || !job || !jobIdSchema.safeParse(job.jobId).success || !jobProjectSchema.safeParse(job.project).success
-        || (proof.kind === 'select' ? job.statementType !== 'SELECT' : !['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(job.statementType ?? ''))
+        || (proof.kind === 'select' ? job.statementType !== 'SELECT' : proof.kind === 'batch' ? job.statementType !== 'SCRIPT' || !proof.jobVerified : !['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(job.statementType ?? ''))
         || (o.mode ? session || summary.bigQuerySession : !summary.bigQuerySession || state.bigQuerySession?.info !== summary.bigQuerySession)
         || (o.location && job.location !== o.location)) return this.invalidate(id)
       o.location = queries.sessionLocation(id)
-    } else if (job || !summary.spid || !session || summary.spid !== state.session?.spid
+    } else if (job || proof.jobVerified || !summary.spid || !session || summary.spid !== state.session?.spid
       || (o.session && 'spid' in o.session && o.session.spid !== summary.spid)) return this.invalidate(id)
     o.session = session
     if (session) this.epochs.set(session, proof.contextEpoch)
 
-    const set = boundGrid(summary, proof, o.generation)
     const result = results.getSnapshot()[id]
-    const entry = set && result?.queryId === queryId
-      ? result.sets.find(item => item.descriptor.resultId === set.resultId && item.descriptor.generation === o.generation)
-      : undefined
-    const grid = entry && set && entry.handle.getSnapshot().state === 'complete'
-      ? { entryKey: entry.key, resultId: set.resultId, generation: o.generation } : undefined
+    const identity = { queryId, provider: o.provider }
+    const time = { completedAt: Date.parse(summary.completedAt), elapsedMs: summary.elapsedMs }
+    const span = ({ start, end }: { start: number; end: number }) => ({ start: mapped(o.source, start), end: mapped(o.source, end) })
+    const parent: QueryRunJob | undefined = big && job && proof.jobVerified && job.location && jobLocationSchema.safeParse(job.location).success
+      ? { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId,
+          ...proof.kind === 'batch' ? { script: true } : {} } : undefined
+    const retained: ResultSetEntry[] = []
+    const observe = (set: ResultDescriptor | undefined, schema: Part['schema']) => {
+      const entry = set && result?.queryId === queryId
+        ? result.sets.find(item => item.descriptor.resultId === set.resultId && item.descriptor.generation === o.generation)
+        : undefined
+      const grid = entry && set && entry.handle.getSnapshot().state === 'complete'
+        ? { entryKey: entry.key, resultId: set.resultId, generation: o.generation } : undefined
+      if (grid && entry) retained.push(entry)
+      return {
+        truncated: !!set && (!!set.truncated || set.truncatedCells > 0),
+        ...grid ? { grid } : {},
+        ...set && set.residence !== 'remote' && count(set.rowsRead) ? { returnedRows: set.rowsRead } : {},
+        ...set && set.residence !== 'remote' && count(set.rowsStored) ? { retainedRows: set.rowsStored } : {},
+        ...big && set && count(set.rowsTotal) ? { remoteRows: set.rowsTotal } : {},
+        ...!o.omitSchema && set && schema?.length === set.columns.length
+          ? { schema: schema.map(({ ordinal: _ordinal, ...facets }) => facets) } : {}
+      }
+    }
+    const parts = matchingParts(summary, proof, o, parent)?.map((part): RunPart => ({
+      ...identity, ...observe(summary.resultSets[part.index], part.schema), kind: 'select', span: span(part), index: part.index,
+      ...parent && part.jobId ? { job: { connectionId: parent.connectionId, project: parent.project, location: parent.location,
+        jobId: part.jobId, parentJobId: parent.jobId } } : {}
+    }))
     const value: QueryRunEvidence = {
-      queryId, provider: o.provider, kind: proof.kind, span: { start: o.start + proof.start, end: o.start + proof.end },
-      completedAt: Date.parse(summary.completedAt), elapsedMs: summary.elapsedMs,
-      truncated: !!set && (!!set.truncated || set.truncatedCells > 0),
-      ...grid ? { grid } : {},
-      ...big && job && proof.jobVerified && job.location && jobLocationSchema.safeParse(job.location).success
-        ? { job: { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId } } : {},
-      ...set && set.residence !== 'remote' && count(set.rowsRead) ? { returnedRows: set.rowsRead } : {},
-      ...set && set.residence !== 'remote' && count(set.rowsStored) ? { retainedRows: set.rowsStored } : {},
-      ...big && set && count(set.rowsTotal) ? { remoteRows: set.rowsTotal } : {},
+      ...identity, ...time, kind: proof.kind, span: span(proof),
+      ...parent ? { job: parent } : {},
       ...proof.kind === 'dml' && count(summary.recordsAffected) ? { affectedRows: summary.recordsAffected } : {},
-      ...!o.omitSchema && set && proof.schema?.length === set.columns.length
-        ? { schema: proof.schema.map(({ ordinal: _ordinal, ...facets }) => facets) } : {}
+      ...parts ? { parts, truncated: parts.some(part => part.truncated), returnedRows: total(parts, 'returnedRows'),
+        retainedRows: total(parts, 'retainedRows'), remoteRows: total(parts, 'remoteRows') }
+        : observe(boundGrid(summary, proof, o.generation), proof.schema)
     }
     if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
     o.value = value
-    if (grid && entry) {
-      o.handle = entry.handle
-      o.stop = entry.handle.subscribe(() => { if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o) })
-    }
+    for (const { key, handle } of retained) o.handles.set(key, { handle, stop: handle.subscribe(() => this.releaseStaleGrids(o)) })
     this.emit(id)
   }
 
-  private gridLive(o: Origin) {
-    const grid = o.value?.grid
-    if (!grid || !o.handle || this.deps.results.getSnapshot()[o.tabId]?.queryId !== o.queryId) return false
+  private gridLive(o: Origin, grid: Grid) {
+    const handle = o.handles.get(grid.entryKey)?.handle
+    if (!handle || this.deps.results.getSnapshot()[o.tabId]?.queryId !== o.queryId) return false
     const entry = this.deps.results.currentEntry(o.tabId, grid.entryKey)
-    return entry?.handle === o.handle && entry.descriptor.resultId === grid.resultId
-      && entry.descriptor.generation === grid.generation && entry.handle.getSnapshot().state === 'complete'
+    return entry?.handle === handle && entry.descriptor.resultId === grid.resultId
+      && entry.descriptor.generation === grid.generation && handle.getSnapshot().state === 'complete'
   }
 
-  private releaseGrid(o: Origin) {
-    if (!o.value?.grid || this.captures.get(o.tabId) !== o) return
-    const { grid: _grid, ...summary } = o.value
-    o.value = summary
-    o.stop?.()
-    o.stop = o.handle = undefined
+  private releaseStaleGrids(o: Origin) {
+    if (!o.value || !o.handles.size || this.captures.get(o.tabId) !== o) return
+    let changed = false
+    const check = <T extends RunSlice>(value: T): T => {
+      if (!value.grid || this.gridLive(o, value.grid)) return value
+      const { grid, ...rest } = value
+      o.handles.get(grid.entryKey)?.stop()
+      o.handles.delete(grid.entryKey)
+      changed = true
+      return rest as T
+    }
+    const single = check(o.value), parts = single.parts?.map(check)
+    if (!changed) return
+    o.value = parts ? { ...single, parts } : single
     this.emit(o.tabId)
   }
 
@@ -291,23 +400,27 @@ export class QueryRunEvidenceService implements Disposable {
     const o = this.captures.get(id)
     if (!o?.value || model !== o.model || !this.matches(o)) return
     this.budget.touch(o)
-    if (o.value.grid && !this.gridLive(o)) this.releaseGrid(o)
+    this.releaseStaleGrids(o)
     return o.value
   }
 
-  async openGrid(id: string, queryId: string, allowed: () => boolean = () => true): Promise<boolean> {
+  private slice(o?: Origin, index?: number): RunSlice | undefined {
+    return index === undefined ? o?.value : o?.value?.parts?.find(part => part.index === index)
+  }
+
+  async openGrid(id: string, queryId: string, allowed: () => boolean = () => true, index?: number): Promise<boolean> {
     const o = this.captures.get(id)
-    const grid = o?.value?.grid
+    const grid = this.slice(o, index)?.grid
     if (!o || !grid || !this.deps.revealGrid) return false
-    const current = () => allowed() && this.current(id, queryId) && this.captures.get(id) === o && o.value?.grid === grid && this.gridLive(o)
+    const current = () => allowed() && this.current(id, queryId) && this.captures.get(id) === o && this.slice(o, index)?.grid === grid && this.gridLive(o, grid)
     return current() && this.deps.revealGrid(id, grid.entryKey, current) && current()
   }
 
-  async openJob(id: string, queryId: string, allowed: () => boolean = () => true): Promise<boolean> {
+  async openJob(id: string, queryId: string, allowed: () => boolean = () => true, index?: number): Promise<boolean> {
     const o = this.captures.get(id)
-    const job = o?.value?.job
+    const job = this.slice(o, index)?.job
     if (!job || !this.deps.openJob) return false
-    const current = () => allowed() && this.current(id, queryId) && this.captures.get(id)?.value?.job === job
+    const current = () => allowed() && this.current(id, queryId) && this.slice(this.captures.get(id), index)?.job === job
     return current() && await this.deps.openJob(job, current) && current()
   }
 

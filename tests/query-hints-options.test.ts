@@ -32,6 +32,9 @@ it('registers the working projection controls and no future settings', () => {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(false)
     expect(Object.hasOwn(defaultSettings, 'textEditor.queryHints.' + key)).toBe(false)
   }
+  for (const id of ['lastRun', 'duration', 'rowCount', 'viewResults'] as const)
+    expect(defaultSettings[`textEditor.queryHints.${id}.includeBatch`]).toBe(false)
+  expect(defaultSettings['textEditor.queryHints.viewJob.children']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.enabled']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.defaultMode']).toBe('smart')
 })

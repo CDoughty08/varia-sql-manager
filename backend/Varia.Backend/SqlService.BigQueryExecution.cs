@@ -220,6 +220,7 @@ internal sealed partial class SqlService
         string? observedEpoch = null, observedSession = null;
         RunStatement? observedStatement = null;
         QueryRunColumn[]? observedColumns = null;
+        RunObservations? observations = null;
         var verifiedJob = false;
         bool KnownDefaults() => !session.DefaultsStale && !session.DefaultProjectSet && session.DefaultDataset is null
             && session.TempTables.Count == 0 && session.UnnamedTempTables == 0 && session.Tail is null;
@@ -354,6 +355,14 @@ internal sealed partial class SqlService
                 var left = args.MaxRows > 0 ? args.MaxRows - keptRows : long.MaxValue;
                 var childArgs = args.MaxRows <= 0 ? args : left > 0 ? args with { MaxRows = (int)left } : args with { Residence = "memory" };
                 var keptBefore = left > 0 ? 0 : keptRows;
+                if (observedEpoch is not null && !incompleteListing && sets.Count < QueryRunEvidence.MaxParts
+                    && !childPlan.TruncatedColumns && first.JobComplete && QueryRunEvidence.MatchesPage(first.Root, project, child.Id, child.Location ?? location))
+                {
+                    observations ??= new();
+                    var columns = args.RunHints?.Schema == true && childPlan.SchemaColumns <= observations.Remaining
+                        ? QueryRunEvidence.GoogleColumns(first.Schema) : null;
+                    observations.Add(sets.Count, columns, child);
+                }
                 sets.Add(set);
                 TryAddChildTable(childTables, ref childTableBytes, sets.Count, childName, child, location, rows);
                 currentSet = set;
@@ -685,13 +694,13 @@ internal sealed partial class SqlService
                 // A script's children: the rest are read now, and the full listing decides the transaction.
                 var script = statement == "SCRIPT" || readChildren.Count > 0 || finished.Statistics?.NumChildJobs > 0;
                 isScript = script;
-                if (observedEpoch is not null && !script && finished.Statistics?.ParentJobId is null
+                if (observedEpoch is not null && finished.Statistics?.ParentJobId is null
                     && finished.JobReference?.ProjectId == project && finished.JobReference.JobId == jobId
                     && page is { JobComplete: true } && QueryRunEvidence.MatchesPage(page.Root, project, jobId, location)
                     && finished.Statistics?.SessionInfo?.SessionId == session.Id
                     && (outside ? session.Id is null : session.Id is not null && (observedSession is null || observedSession == session.Id)))
                 {
-                    observedStatement = QueryRunEvidence.GoogleSql(args.Sql, statement);
+                    if (!script) observedStatement = QueryRunEvidence.GoogleSql(args.Sql, statement);
                     verifiedJob = KnownLocation(finished.JobReference.Location) is { } actual && actual == location;
                 }
                 List<BigQueryChild>? children = null;
@@ -704,6 +713,9 @@ internal sealed partial class SqlService
                     scriptListedAll = listedAll;
                     scriptListingFailed = children is null;
                     scriptHasChildren = children is { Count: > 0 };
+                    if (verifiedJob && statement == "SCRIPT" && location is not null)
+                        observedStatement = QueryRunEvidence.GoogleScript(args.Sql, project, location, jobId, finished.Statistics?.NumChildJobs,
+                            children, listedAll && children?.Count == readChildren.Count, observations);
                 }
                 if (attach is null && args.ReadOnly)
                 {
@@ -981,7 +993,7 @@ internal sealed partial class SqlService
             XactState: hasTabSession ? bqTxn.XactState : null,
             TranOpenedAt: hasTabSession ? bqTxn.TranOpenedAt : null,
             RunProof: outside || hasTabSession ? QueryRunEvidence.Finish(args, observedEpoch, observedStatement, descriptors,
-                discarded, observedColumns, verifiedJob) : null);
+                discarded, observedColumns, verifiedJob, observations) : null);
     }
 
     /// <summary>Polls a top-level BigQuery job for completion and its first page of rows.</summary>

@@ -228,7 +228,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
 
   // --- Opening ---------------------------------------------------------------------------------------------------------
 
-  /** A run link identifies the exact top-level job created by this tab. Never widen a details request to All users. */
+  /** A run link identifies the exact job or verified script child created by this tab. Never widen a details request to All users. */
   async openOwnJob(job: import('../services/query-run-evidence').QueryRunJob, current: () => boolean): Promise<boolean> {
     const { connectionId, project, jobId, location } = job
     const connection = () => this.options.connections.getSnapshot().find(item => item.id === connectionId)
@@ -241,7 +241,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       || now.generation !== bound.generation || bigQueryProject(now) !== project) return false
     const detail = result.value.job
     if (!detail.referenceVerified || detail.jobId !== jobId || detail.location !== location || detail.project !== project
-      || detail.type !== 'query' || detail.state !== 'done' || detail.parentJobId || detail.childCount || detail.hidden) return false
+      || detail.type !== 'query' || detail.state !== 'done' || detail.hidden || detail.error || detail.parentJobId !== job.parentJobId) return false
+    if (job.script ? detail.statement !== 'SCRIPT' || !!job.parentJobId
+      : detail.childCount || detail.statement === 'SCRIPT' || job.parentJobId && detail.statement !== 'SELECT') return false
     const existing = Object.values(this.getSnapshot().documents).find(state => state.connectionId === connectionId)
     if (existing) {
       this.bump(existing.id, 'details')
@@ -254,7 +256,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const id = this.open(connectionId, existing ? undefined : [{ jobId, location }])
     if (!current() || this.get(id)?.connectionId !== connectionId) return false
     this.bump(id, 'details')
-    this.patch(id, { selected: { jobId, location, state: detail.state, type: detail.type, mine: true, hidden: false, children: 0,
+    this.patch(id, { selected: { jobId, location, state: detail.state, type: detail.type, mine: true, hidden: false,
+      parentJobId: detail.parentJobId, children: detail.childCount ?? 0,
       statement: detail.statement }, detailsOpen: true, details: { jobId, loading: false, value: result.value } })
     return true
   }
@@ -497,7 +500,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     entry.reading = table.handle.getWindow(row, 1, { colStart: 0, colEnd: columns.length, display: false }).then(window => {
       if (this.grids.get(id) !== entry || entry.read !== read || window.count < 1 || window.text[column.job] !== key) return
       const job = jobFromCells(window.text)!
-      if (verified && (!job.mine || job.location !== pin.location || job.parentJobId || job.type !== 'query' || job.state !== 'done')) return
+      if (verified && (!job.mine || job.location !== pin.location || job.parentJobId !== detail.parentJobId || job.type !== 'query' || job.state !== 'done')) return
       const before = this.get(id)?.selected
       if (!before || before.pending || JSON.stringify(before) !== JSON.stringify(job)) this.patch(id, { selected: job })
       // Another job, or the same one in a new state (it finished): its facts changed.

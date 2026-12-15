@@ -42,7 +42,7 @@ to move to the expression or an action to open its grid or job details.
 ### Revisit a completed statement
 
 In **Options › Text Editor › Query Hints › Statements**, enable the hints you want before running SQL.
-After a successful single statement on one connection, look beside its first line. For example, after a
+After a successful run on one connection, look beside each supported statement. For example, after a
 SELECT you might see `Ran just now`, `42 ms`, `1 row returned` and **View results**. Choose each hint's
 visibility, level of detail and priority separately. The **Appearance** page limits how many fit on one line.
 
@@ -54,14 +54,30 @@ visibility, level of detail and priority separately. The **Appearance** page lim
 | View results | Return to the [retained grid](results-tools.md#output-travels-with-the-query), even after hiding output. Closing the grid removes the link. Timing and counts can remain. Choose separately whether to include truncated grids and counts. |
 | View BigQuery job | Choose **View job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
 
+For several SELECTs, use the result number beside each statement. **Result 2 · View results** opens the
+second retained grid even if the two SELECTs have identical columns. The number refers to the grid in
+Results. BigQuery can deliver those grids in a different order from the statements. Use **Inspect Query
+Hints** to see all the links when several statements share a line.
+
+Turn on **Include whole-run summaries** separately for Last run, Duration, Row count or View results.
+Look for **Batch** on SQL Server or **Script** on BigQuery. Time belongs to the entire execution.
+The result picker lists each available grid with its line and column. A total requires complete coverage
+and comparable counts across the run. **Include verified child jobs** controls the BigQuery job links
+beside individual SELECTs. The script's own job link stays independent.
+
+Varia checks up to 16 SELECTs with explicit output lists, including SQL Server batches separated by
+unrepeated `GO`. Simple leading scalar declarations and SQL Server `SET NOCOUNT` are supported.
+Writes mixed with reads, branches, dynamic SQL, repeated batches and procedures prevent this mapping.
+Missing results, uncertain shapes or an incomplete BigQuery child listing can leave only a run summary.
+
 Neither link runs the query again. An INSERT, UPDATE, DELETE or MERGE can show its time and affected rows
 without a grid link. When the editor can match every output of one SELECT to the result in order,
 **Use exact result metadata** on the General page lets returned types and nullability take precedence. Look for **Execution result**
 in the inspector. Turning this option off drops those details. Turning it back on applies to future runs.
 
 Run hints last only in memory. Editing the text, changing targets or sessions, or starting another run can
-clear them. Undoing an edit cannot restore them. A selection must match a complete statement in the editor.
-Scripts, parameterized BigQuery jobs, previews and sessions with uncertain defaults can have no run hints.
+clear them. Undoing an edit cannot restore them. A selection must contain complete statements in the editor.
+Parameterized BigQuery jobs, previews and sessions with uncertain defaults can have no run hints.
 If an earlier run changed the session in ways Varia cannot verify, use a new query tab for your next run.
 
 ### Control what appears

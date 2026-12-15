@@ -45,6 +45,42 @@ function show(value: QueryRunEvidence = run, prefs: Partial<SettingsValues> = {}
 }
 
 describe('exact execution labels', () => {
+  const parts = [
+    { ...run, kind: 'select', index: 0, span: { start: 0, end: 9 }, schema: [{ type: 'int' }], elapsedMs: undefined, completedAt: undefined },
+    { ...run, kind: 'select', index: 1, truncated: true, elapsedMs: undefined, completedAt: undefined }
+  ] as const
+  const batch: QueryRunEvidence = { ...run, kind: 'batch', span: { start: 0, end }, grid: undefined, schema: undefined,
+    parts, returnedRows: 2468, retainedRows: 2468 }
+  const positionAt = (offset: number) => ({ lineNumber: offset ? 2 : 1, column: 1 })
+  it('identifies each result, separates measured run time and independently gates batch controls', () => {
+    const base = show(batch, {}, { positionAt })
+    expect(base.names).toEqual(['Result 1 · 1,234 rows returned', 'Result 1 · View results',
+      'Result 2 · 1,234 rows read · truncated', 'Result 2 · View results · truncated'])
+    expect(base.labels.map(item => item.line)).toEqual([1, 1, 2, 2])
+    for (const [id, value] of [['lastRun', 'Batch · Ran '], ['duration', 'Batch · 42 ms'],
+      ['rowCount', 'Batch · 2,468 rows returned'], ['viewResults', 'Batch · View results (2)']] as const) {
+      const shown = show(batch, { [`textEditor.queryHints.${id}.includeBatch`]: true }, { positionAt })
+      expect(shown.names[0].startsWith(value)).toBe(true)
+      expect(shown.names.slice(1)).toEqual(base.names)
+    }
+    expect(show(batch, { ...off, 'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.viewResults.includeBatch': true,
+      'textEditor.queryHints.viewResults.truncated': false }, { positionAt }).names).toEqual(['Batch · View results (1)', 'Result 1 · View results'])
+    expect(show(batch, { ...off, 'textEditor.queryHints.viewResults.mode': 'statement' }, { positionAt }).names)
+      .toEqual(['Result 2 · View results · truncated'])
+    expect([...(runOverlay(facts, batch)?.keys() ?? [])]).toEqual([1, 3])
+  })
+
+  it('keeps child jobs independently switchable and dispatches by result index', () => {
+    const script: QueryRunEvidence = { ...batch, provider: 'bigquery', job: { ...job, script: true },
+      parts: parts.map(part => ({ ...part, provider: 'bigquery', job: { ...job, jobId: 'child_' + part.index, parentJobId: job.jobId } })) }
+    const prefs = { ...off, 'textEditor.queryHints.viewJob.mode': 'always' } as const
+    const action = vi.fn(() => 0)
+    expect(show(script, { ...prefs, 'textEditor.queryHints.viewJob.children': true }, { positionAt, action }).names)
+      .toEqual(['Script · View job', 'Result 1 · View job', 'Result 2 · View job'])
+    expect(action.mock.calls).toEqual([['viewJob', undefined], ['viewJob', 0], ['viewJob', 1]])
+    expect(show(script, { ...prefs, 'textEditor.queryHints.viewJob.children': false }, { positionAt }).names).toEqual(['Script · View job'])
+  })
+
   it('gates capture and schema independently of result navigation or local inference', () => {
     const sql: HintView = { provider: 'sqlserver' }
     expect(runOptions(settings(off), sql)).toEqual({ enabled: false, schema: false })
@@ -239,6 +275,29 @@ describe('run-only editor lifetime', () => {
     await tick()
     expect(inspect()).toEqual(['Ran 3 minutes ago'])
     quickInput.hide('cancel')
+    values = settings({ ...off, 'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.viewResults.includeBatch': true })
+    const pair: QueryRunEvidence = { ...run, kind: 'batch', grid: undefined, span: { start: 0, end },
+      parts: [{ ...run, span: { start: 0, end: 9 }, kind: 'select', index: 0 }, { ...run, kind: 'select', index: 1 }] }
+    publish(pair)
+    await tick()
+    const batchPicker = () => {
+      quickInput.accept(inspect().indexOf('Batch · View results (2)'))
+      expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['Result 1', 'Result 2'])
+    }
+    observer = undefined
+    batchPicker()
+    quickInput.accept(1)
+    expect(openGrid).toHaveBeenLastCalledWith(tab, 'one', expect.any(Function), 1)
+    const calls = openGrid.mock.calls.length
+    await tick()
+    batchPicker()
+    publish({ ...pair, parts: [] })
+    expect(quickInput.visible).toBe(false)
+    expect(openGrid).toHaveBeenCalledTimes(calls)
+    values = settings({ ...off, 'textEditor.queryHints.lastRun.mode': 'always',
+      'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.typingPause': 100 })
+    publish({ ...run, grid: undefined })
+    await tick()
     controller.toggleMute(tab)
     expect(controller.inspect(tab)).toBe(false)
     expect(controller.runOptions(tab).enabled).toBe(false)

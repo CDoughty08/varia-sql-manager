@@ -16,7 +16,7 @@ import type { QueryRunEvidence, QueryRunEvidenceService } from '../services/quer
 import { QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
 import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
-import { isRunHint, runLabels, runOptions, runOverlay } from './query-hint-runs'
+import { batchResults, isRunHint, runLabels, runOptions, runOverlay } from './query-hint-runs'
 import { projectionLabels } from './query-hint-projections'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
 
@@ -60,6 +60,7 @@ interface Slot {
   held: boolean
   reveal: boolean
   picker?: number
+  batchPicker?: boolean
   labels?: readonly QueryHintLabel[]
 }
 
@@ -310,6 +311,7 @@ export class QueryHintController implements Disposable {
   }
 
   private clearView(slot: Slot) {
+    if (slot.batchPicker) this.closePicker(slot)
     if (slot.frame !== undefined) slot.page.defaultView?.cancelAnimationFrame(slot.frame)
     slot.frame = undefined
     clearTimeout(slot.clock)
@@ -367,7 +369,8 @@ export class QueryHintController implements Disposable {
     if (run && runs && (!facts || facts.items.length <= limit)) items.push(...runLabels(run, {
       settings: values, view, caret, selections, length: model.getValueLength(), anchor: model.getPositionAt(run.span.start),
       refresh: delay => { refresh = delay },
-      action: kind => actions.push(async () => {
+      positionAt: offset => model.getPositionAt(offset),
+      action: (kind, index) => actions.push(async () => {
         if (runs.evidence(id, model) !== run || slot.frame !== undefined) return
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
         // Opening Job History may park this editor. Retain its permission only for the original
@@ -375,11 +378,23 @@ export class QueryHintController implements Disposable {
         const allowed = () => !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
           settings.getSnapshot().revision === revision &&
           (!slot.binding || slot.binding === binding && slot.labels === items && slot.frame === undefined)
-        let opened = false
-        try { opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed) : runs.openJob(id, run.queryId, allowed)) }
-        catch { /* Never expose an underlying provider message or identifiers. */ }
-        if (!opened && allowed() && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
-          message: kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
+        const open = async (part?: number) => {
+          if (!allowed() || runs.evidence(id, model) !== run) return
+          let opened = false
+          const target: [] | [number] = part === undefined ? [] : [part]
+          try { opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed, ...target) : runs.openJob(id, run.queryId, allowed, ...target)) }
+          catch { /* Never expose an underlying provider message or identifiers. */ }
+          if (!opened && allowed() && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
+            message: kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
+        }
+        if (kind === 'viewResults' && run.kind === 'batch' && index === undefined) {
+          const choices = batchResults(run, values).map(part => {
+            const at = model.getPositionAt(part.span.start)
+            return { id: String(part.index), label: 'Result ' + (part.index + 1) + (part.truncated ? ' · truncated' : ''),
+              description: 'Line ' + at.lineNumber + ', column ' + at.column }
+          })
+          slot.batchPicker = this.pick(slot, 'View results from this run', choices, choice => { void open(Number(choice)) })
+        } else await open(index)
       }) - 1
     }))
     if (items.length > limit) {
@@ -543,7 +558,7 @@ export class QueryHintController implements Disposable {
         if (slot.binding === binding && this.deps.documents.getSnapshot().activeId === binding.id
           && this.target(binding.id) === slot && binding.model.getVersionId() === version) choose(item.id)
       },
-      onDidHide: () => { slot.picker = undefined }
+      onDidHide: () => { slot.picker = undefined; slot.batchPicker = false }
     })
     slot.picker = quickInput.getSnapshot().session
     return true
@@ -553,6 +568,7 @@ export class QueryHintController implements Disposable {
     const { quickInput } = this.deps
     if (slot.picker !== undefined && quickInput.getSnapshot().session === slot.picker) quickInput.hide('blur')
     slot.picker = undefined
+    slot.batchPicker = false
   }
 
   private release(slot: Slot) {

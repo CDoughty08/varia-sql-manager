@@ -23,6 +23,12 @@ overrides in Options to change visibility just for this dialect. A session defau
 incomplete field path can make a column uncertain. The editor skips those labels. Revealing a hint does
 not submit a job, run a dry run or request additional schema data.
 
+After a script with several SELECTs, **Script · View job** opens the parent in My jobs. Enable
+**Include verified child jobs** under **View BigQuery job** to see a link for each matching SELECT.
+If BigQuery returns only the final page or omits a child or its source position, Varia skips the
+per-statement links and combined row count. See [query hints](language-services.md#query-hints)
+for result navigation and whole-run options.
+
 ## Connect dialog
 
 **Server type** (SQL Server or BigQuery) sits above the details tabs on the right pane. A new dialog opens on the type connected to

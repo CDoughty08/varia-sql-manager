@@ -1,5 +1,5 @@
 import { expect } from './smoke.mjs'
-import { hintInsert, hintJob, hintSamples } from '../../tests/fixtures/backend/query-hints.mjs'
+import { hintBatch, hintInsert, hintJob, hintSamples, scriptJob } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
   hideOutput, outputPane, queryHintActions, queryHintJobDetails, resultGrid, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
@@ -333,11 +333,44 @@ async function checkRunHints(page, mod, application, languageCalls, provider) {
     await hide()
     await captureEditor(page, 'sqlserver-affected')
   }
-  await settings(page, { enabled: false, resultSchema: null, ...Object.fromEntries(Object.keys(modes).map(key => [key, null])) })
+  const batch = { 'duration.includeBatch': true, 'viewResults.includeBatch': true, 'viewJob.children': false }
+  await settings(page, batch)
+  await pasteScript(page, mod, application, hintBatch[provider])
+  await execute()
+  const group = big ? 'Script' : 'Batch'
+  await expect(shows(group + ' · 63 ms')).toBeVisible()
+  await expect(shows('Result 1 · View results')).toBeVisible()
+  await expect(shows('Result 2 · View results')).toBeVisible()
+  await expect(shows('Ran just now')).toHaveCount(0)
+  await hide()
+  if (big) {
+    await expect(shows('Script · View job')).toBeVisible()
+    await expect(shows('Result 2 · View job')).toHaveCount(0)
+    await settings(page, { 'viewJob.children': true })
+    await expect(shows('Result 2 · View job')).toBeVisible()
+  }
+  await captureEditor(page, provider + '-batch')
+  await shows(group + ' · View results (2)').click()
+  await expect(quickInputRows(page)).toHaveCount(2)
+  await quickInput(page).screenshot({ path: imagePath(provider + '-batch-grids') })
+  await option(page, 'Result 2').click()
+  await expect(resultGrid(page, 'Result 2')).toBeVisible()
+  await hide()
+  if (big) {
+    expect(await languageCalls('bigquery.jobs.get')).toHaveLength(jobs + 1)
+    await shows('Result 2 · View job').click()
+    await expect(queryHintJobDetails(page)).toContainText(scriptJob.jobId + '_2')
+    await expect(queryHintJobDetails(page)).toContainText('returns')
+    await page.screenshot({ path: imagePath('bigquery-child-job') })
+    expect((await languageCalls('bigquery.jobs.get')).at(-1).params).toMatchObject({ jobId: scriptJob.jobId + '_2', location: 'US' })
+    await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
+    await expect(queryHintJobDetails(page)).toBeHidden()
+  }
+  await settings(page, { enabled: false, resultSchema: null, ...Object.fromEntries(Object.keys({ ...modes, ...batch }).map(key => [key, null])) })
   await expect(actions).toHaveCount(0)
   await expect(labels(page)).toHaveCount(0)
-  if (!big) await pasteScript(page, mod, application, original)
-  expect(await runs()).toBe(before + (big ? 1 : 2))
+  await pasteScript(page, mod, application, original)
+  expect(await runs()).toBe(before + (big ? 2 : 3))
   console.log('Query hints: ' + provider + ' execution metadata, timing, rows, navigation and invalidation passed.')
 }
 

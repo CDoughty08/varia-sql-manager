@@ -27,9 +27,11 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
   let query = '', released = false
   const handle = { subscribe, getSnapshot: () => ({ state: released ? 'released' : 'complete' }) }
   let entry = { handle, key: 'e1', number: 1, descriptor: set } as unknown as ResultSetEntry
+  const extra: ResultSetEntry[] = []
   const results = {
     begin: vi.fn((_tabId: string, queryId: string) => { query = queryId }), finish: vi.fn(), subscribe,
-    getSnapshot: () => ({ [id]: { queryId: query, sets: [entry] } }), currentEntry: () => entry
+    getSnapshot: () => ({ [id]: { queryId: query, sets: [entry, ...extra] } }),
+    currentEntry: (_id: string, key: string) => [entry, ...extra].find(item => item.key === key)
   }
   const options = { enabled: true, schema: true }
   function reply(request: QueryOptions, patch: Partial<QueryResult> = {}): QueryResult {
@@ -64,11 +66,131 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
   const evidence = () => service.evidence(id, model(id).asModel())
   onTestFinished(() => { service.dispose(); queries.dispose(); documents.dispose() })
   return { id, revealGrid, openJob, events, queries, api, service, options, publish, evidence, results, reply, connection, model: model(id),
+    add: (descriptor: ResultDescriptor) => extra.push({ ...entry, key: 'e2', descriptor,
+      handle: { ...handle } as unknown as ResultSetEntry['handle'] }),
     release: () => { released = true; publish() },
     replace: () => { entry = { ...entry, handle: { ...handle } as unknown as ResultSetEntry['handle'] }; publish() } }
 }
 
 describe('exact run evidence', () => {
+  const other = { ...set, resultId: 15, index: 1, rowsRead: 14, rowsStored: 14, truncated: undefined }
+  const pair = select + '; ' + select + ';'
+  const parts = [
+    { start: 0, end: select.length + 1, batchNumber: 1, index: 0, width: 1, resultId: 12, schema: [{ ordinal: 1, name: 'a', type: 'int' }] },
+    { start: select.length + 2, end: pair.length, batchNumber: 1, index: 1, width: 1, resultId: 15 }
+  ]
+  const batch = (request: QueryOptions) => ({
+    queryId: request.queryId, session: request.runHints!.session, contextEpoch: epoch, kind: 'batch' as const,
+    start: 0, end: pair.length, batches: 1, parts
+  })
+
+  it('binds same-line duplicate shapes by exact span and grid and retires each independently', async () => {
+    const prefix = "SELECT N'😀';  "
+    const f = fixture(prefix + pair)
+    f.add(other)
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      resultSets: [set, other], runProof: batch(request)
+    }) }))
+    await f.queries.execute(f.id, undefined, undefined, { sql: pair, startLine: 1, startColumn: prefix.length + 1 })
+    const value = f.evidence()!
+    expect(value).toMatchObject({ kind: 'batch', returnedRows: 26, retainedRows: 19, truncated: true,
+      parts: [{ grid: { entryKey: 'e1' }, span: { start: prefix.length }, schema: [{ type: 'int' }] },
+        { grid: { entryKey: 'e2' }, span: { start: prefix.length + select.length + 2 }, truncated: false }] })
+    expect(value.parts![0]).not.toHaveProperty('elapsedMs')
+    expect(await f.service.openGrid(f.id, value.queryId)).toBe(false)
+    expect(await f.service.openGrid(f.id, value.queryId, undefined, 1)).toBe(true)
+    expect(f.revealGrid).toHaveBeenLastCalledWith(f.id, 'e2', expect.any(Function))
+    f.replace()
+    expect(f.evidence()?.parts?.[0].grid).toBeUndefined()
+    expect(await f.service.openGrid(f.id, value.queryId, undefined, 0)).toBe(false)
+    expect(await f.service.openGrid(f.id, value.queryId, undefined, 1)).toBe(true)
+    f.options.schema = false
+    f.publish()
+    expect(f.evidence()?.parts?.[0].schema).toBeUndefined()
+    expect(f.evidence()?.parts?.[1].grid?.entryKey).toBe('e2')
+    f.model.edit('SELECT 1')
+    expect(await f.service.openGrid(f.id, value.queryId, undefined, 1)).toBe(false)
+    expect(f.api.execute).toHaveBeenCalledOnce()
+  })
+
+  it('maps an exact preamble, including a same-line primary, without treating omitted SQL as whitespace', async () => {
+    const declare = "DECLARE @x nvarchar(2) = N'😀';"
+    const effective = declare + '\n' + select
+    for (const gap of ['  ', '\n', ' SELECT 0; ', ' -- comment\n', ' DELETE FROM t; ']) {
+      const raw = declare + gap + select
+      const column = raw.lastIndexOf(select) - raw.lastIndexOf('\n'), line = raw.split('\n').length
+      const f = fixture(raw)
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        runProof: { ...batch(request), end: effective.length,
+          parts: [{ ...parts[0], start: declare.length + 1, end: effective.length }] }
+      }) }))
+      await f.queries.execute(f.id, undefined, undefined, { sql: effective, startLine: line, startColumn: column,
+        lineMap: gap === '\n' ? [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: 2 }] :
+          [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 }, { effectiveStartLine: 2, sourceStartLine: line, sourceStartColumn: column, lineCount: 1 }] })
+      if (gap.trim()) {
+        expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
+        expect(f.evidence()).toBeUndefined()
+      } else expect(f.evidence()?.parts?.[0].span).toEqual({ start: raw.lastIndexOf(select), end: raw.length })
+    }
+  })
+
+  it('requires a whole set of matching descriptors before offering any aggregate, links or schemas', async () => {
+    for (const patch of [{ resultSets: [set] }, { resultSets: [set, { ...other, batchNumber: 2 }] },
+      { resultSets: [set, { ...other, generation: 2 }] }, { resultSets: [set, { ...other, columns: [] }] },
+      { resultSets: [set, { ...other, incomplete: true }] }, { resultSets: [set, { ...other, resultId: 18 }] },
+      { planSets: [other] }, { discardedResultSets: 1 }]) {
+      const f = fixture(pair)
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        resultSets: [set, other], runProof: batch(request), ...patch
+      }) }))
+      await f.queries.execute(f.id)
+      expect(f.evidence()?.kind).toBe('batch')
+      for (const field of ['parts', 'grid', 'returnedRows', 'schema']) expect(f.evidence()).not.toHaveProperty(field)
+    }
+  })
+
+  it('validates all nested bounds, identities, position permutations and schema budgets before delivery', async () => {
+    const f = fixture(pair)
+    await f.queries.execute(f.id)
+    const req = f.api.execute.mock.calls[0][0]
+    const valid = batch(req)
+    const check = (patch: object) => validateResult('query.execute', { ...f.reply(req), runProof: { ...valid, ...patch } }, req)
+    expect(check({})).toHaveProperty('runProof', valid)
+    const [a, b] = parts
+    for (const patch of [{ batches: 2 }, { batches: 0 }, { resultId: 12 }, { parts: Array(17).fill(a) },
+      { jobVerified: true }, { parts: [{ ...a, jobId: 'child' }, b] }, { parts: [{ ...a, schema: Array(257).fill({ ordinal: 1 }) }, b] },
+      { parts: [{ ...a, width: 2 }, b] }, { parts: [a, { ...b, index: 0 }] }, { parts: [a, { ...b, resultId: 12 }] },
+      { parts: [a, { ...b, start: 1 }] }, { parts: [a, { ...b, end: pair.length + 1 }] },
+      { jobVerified: true, parts: parts.map(p => ({ ...p, jobId: 'same' })) }]) {
+      expect(check(patch)).not.toHaveProperty('runProof')
+      expect(check(patch)).toHaveProperty('resultSets')
+    }
+  })
+
+  it('matches a child to the verified parent and actual result ID even when source order differs', async () => {
+    const f = fixture(pair, true)
+    f.add(other)
+    const job = { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT' }
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      resultSets: [set, { ...other, residence: 'remote', rowsTotal: 555 }], job,
+      runProof: { ...batch(request), jobVerified: true, parts: [
+        { ...parts[0], index: 1, resultId: 15, jobId: 'child_A' }, { ...parts[1], index: 0, resultId: 12, jobId: 'child_B' }
+      ] }
+    }) }))
+    await f.queries.execute(f.id)
+    const value = f.evidence()!
+    expect(value.job).toMatchObject({ script: true, jobId: 'parent' })
+    expect(value.parts?.[0]).toMatchObject({ index: 1, grid: { entryKey: 'e2' }, remoteRows: 555 })
+    expect(value.returnedRows).toBeUndefined()
+    expect(value.remoteRows).toBeUndefined()
+    expect(await f.service.openJob(f.id, value.queryId, undefined, 1)).toBe(true)
+    expect(f.openJob).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'child_A', parentJobId: 'parent', location: 'US' }), expect.any(Function))
+    expect(await f.service.openJob(f.id, value.queryId, undefined, 9)).toBe(false)
+    f.openJob.mockImplementationOnce(async () => { f.connection.generation++; f.publish(); return true })
+    expect(await f.service.openJob(f.id, value.queryId, undefined, 0)).toBe(false)
+    expect(f.api.execute).toHaveBeenCalledOnce()
+  })
+
   it('records a bounded typed observation, independently retires the grid and proves session continuity', async () => {
     const f = fixture()
     const changed = vi.fn()

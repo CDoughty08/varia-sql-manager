@@ -1869,7 +1869,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         QuerySession? session = null;
         string? observedEpoch = null;
         RunStatement? observedStatement = null;
-        QueryRunColumn[]? observedColumns = null;
+        RunObservations? observations = null;
         var entered = false;
         var sessionEntered = false;
         // The error that ended the script, which can end the session before managed SNI's asynchronous close updates its state.
@@ -2013,6 +2013,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             // This query now owns the session, so the session's earlier results are released before any new row is stored.
             // Any unobserved command can affect the following run (SET, USE, temporary objects).
             observedEpoch = QueryRunEvidence.Begin(args, session.HasOpened, session.ObservedEpoch);
+            if (observedEpoch is not null && args.RunHints?.Schema == true) observations = new();
             session.ObservedEpoch = null;
             budget = store.BeginQuery(args.SessionId);
             var connection = session.Connection;
@@ -2168,7 +2169,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                         (var fate, prefetched, plan) = await tally.SortAsync(reader, args.DiscardResults, sets.Count, args.MaxResultSets, prefix =>
                                         {
                                             var built = ColumnPlan.From(current, prefix, cellCaps,
-                                                observe: observedEpoch is not null && args.RunHints?.Schema == true && sets.Count == 0);
+                                                observe: observations is not null && sets.Count < QueryRunEvidence.MaxParts && current.FieldCount <= observations.Remaining);
                                             return (built, built.IsPlan, built.DescriptorBytes + descriptorBytes > MaxSummaryDescriptorBytes);
                                         }, token);
                                         // Every set with columns is counted, kept or not; once sets are no longer kept, none is named.
@@ -2182,7 +2183,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                                 // A name's bytes count with the columns', toward the summary's bound.
                                                 descriptorBytes += plan.DescriptorBytes + (name is null ? 0 : System.Text.Encoding.UTF8.GetByteCount(name) + 8);
                                                 currentSet = opened;
-                                                observedColumns = plan.Observed;
+                                                observations?.Add(sets.Count, plan.Observed);
                                                 sets.Add(opened);
                                                 events.Opened(opened);
                                             }
@@ -2486,7 +2487,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                             database = session.Connection.Database;
                             spid = session.Spid;
                             login = session.Login;
-                            if (observedEpoch is not null && status == "completed" && completed == 1 && totalBatches == 1
+                            if (observedEpoch is not null && status == "completed" && completed == totalBatches && Raised() == 0
                                 && failure is null && spid is > 0 && database == args.Database)
                             {
                                 observedStatement = await QueryRunEvidence.SqlAsync(args.Sql, batches, token);
@@ -2544,7 +2545,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             statisticsSample ?? (args.IncludeClientStatistics ? new([], null, "Execution ended before statistics collection could start.") : null),
             IndexStale: search.StaleMarkOf(args.ConnectionId),
             TranCount: txn.TranCount, TranState: txn.TranState, XactState: txn.XactState, TranOpenedAt: txn.TranOpenedAt,
-            RunProof: QueryRunEvidence.Finish(args, observedEpoch, observedStatement, descriptors, tally.Discarded, observedColumns));
+            RunProof: QueryRunEvidence.Finish(args, observedEpoch, observedStatement, descriptors,
+                tally.Discarded, observations?.Columns.GetValueOrDefault(0), observations: observations));
     }
 
     private bool StoreActualPlans(string sessionId, List<ActualPlanCapture.CapturedPlan> captured, Dictionary<int, uint>? idsByEvent, List<ResultDescriptor> plans)

@@ -3,7 +3,7 @@ import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { resolveHintMode, showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import { formatCount, formatDuration, plural } from '../results/status'
-import type { QueryRunEvidence } from '../services/query-run-evidence'
+import type { QueryRunEvidence, RunPart } from '../services/query-run-evidence'
 import type { QueryHintLabel } from './query-hint-layout'
 import { mergeOutputSchema } from './query-hint-output-schema'
 
@@ -23,6 +23,13 @@ export function runOptions(values: SettingsValues, view: HintView) {
 /** The run owner already checked the model, dispatch and generation. A matching row count or result
  * handle cannot substitute for matching the exact statement and every output in its original order. */
 export function runOverlay(facts: QueryHintsResult, run: QueryRunEvidence) {
+  if (run.provider !== facts.provider) return
+  if (run.kind !== 'batch') return statementOverlay(facts, run)
+  const entries = run.parts?.flatMap(part => [...(statementOverlay(facts, part) ?? [])])
+  return entries?.length ? new Map(entries) : undefined
+}
+
+function statementOverlay(facts: QueryHintsResult, run: QueryRunEvidence | RunPart) {
   const fields = run.schema
   if (run.kind !== 'select' || facts.provider !== run.provider || !fields?.length) return
   const root = facts.items.find(item => item.kind === 'scope' && item.parent === undefined && item.returnsRows &&
@@ -45,7 +52,8 @@ interface RunPresentation {
   length: number
   caret: number
   selections: readonly Span[]
-  action(id: 'viewResults' | 'viewJob'): number
+  positionAt?(offset: number): { lineNumber: number; column: number }
+  action(id: 'viewResults' | 'viewJob', index?: number): number
   refresh?(delay: number): void
 }
 
@@ -61,7 +69,22 @@ const valid = (value?: number): value is number => value !== undefined && Number
 const rows = (count: number) => formatCount(count) + ' ' + plural(count, 'row')
 
 export function runLabels(run: QueryRunEvidence, context: RunPresentation): QueryHintLabel[] {
+  const labels = sliceLabels(run, context)
+  if (run.kind === 'batch' && context.positionAt && run.span.end <= context.length) {
+    for (const part of run.parts ?? []) labels.push(...sliceLabels(part, { ...context, anchor: context.positionAt(part.span.start) }))
+  }
+  return labels
+}
+
+export function batchResults(run: QueryRunEvidence, settings: SettingsValues) {
+  return run.parts?.filter(part => part.grid && (!part.truncated || settings['textEditor.queryHints.viewResults.truncated'])) ?? []
+}
+
+function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation): QueryHintLabel[] {
   const { settings, view, anchor, selections, caret, length } = context
+  const index = 'index' in run ? run.index : undefined
+  const batch = run.kind === 'batch'
+  const prefix = batch ? run.provider === 'bigquery' ? 'Script · ' : 'Batch · ' : index === undefined ? '' : 'Result ' + (index + 1) + ' · '
   const { start, end } = run.span
   if (view.provider !== run.provider || start < 0 || start >= end || end > length) return []
   const site = {
@@ -69,22 +92,24 @@ export function runLabels(run: QueryRunEvidence, context: RunPresentation): Quer
     hasSelection: selections.some(s => s.start < s.end),
     selected: selections.some(s => s.start < s.end && start < s.end && s.start < end)
   }
-  const visible = (id: RunHint) => showsHint(settings, id, view, site)
+  const visible = (id: RunHint) => showsHint(settings, id, view, site) &&
+    (id === 'viewJob' ? index === undefined || settings['textEditor.queryHints.viewJob.children']
+      : !batch || settings[`textEditor.queryHints.${id}.includeBatch`])
   const detailed = (id: RunHint) => settings['textEditor.queryHints.appearance.statementDensity'] === 'full' ||
     settings[`textEditor.queryHints.${id}.detail`] === 'detailed'
   const labels: QueryHintLabel[] = []
   const add = (id: RunHint, label: string, evidence: string) => {
-    const action = id === 'viewResults' || id === 'viewJob' ? context.action(id) : undefined
-    labels.push({ statement: true, line: anchor.lineNumber, column: anchor.column, label, evidence, action,
+    const action = id === 'viewResults' || id === 'viewJob' ? context.action(id, index) : undefined
+    labels.push({ statement: true, line: anchor.lineNumber, column: anchor.column, label: prefix + label, evidence: prefix + evidence, action,
       icon: action !== undefined && settings['textEditor.queryHints.appearance.icons'] ? id === 'viewJob' ? 'history' : 'output' : undefined,
       priority: settings[`textEditor.queryHints.${id}.priority`] })
   }
-  if (visible('lastRun') && valid(run.completedAt)) {
+  if ('completedAt' in run && visible('lastRun') && valid(run.completedAt)) {
     const absolute = new Date(run.completedAt).toLocaleString('en-US')
     const time = settings['textEditor.queryHints.lastRun.relative'] ? relativeTime(run.completedAt, context.refresh) : absolute
-    add('lastRun', (detailed('lastRun') ? 'Last completed ' : 'Ran ') + time, 'Statement completed ' + absolute)
+    add('lastRun', (detailed('lastRun') ? 'Last completed ' : 'Ran ') + time, (batch ? 'Run completed ' : 'Statement completed ') + absolute)
   }
-  if (visible('duration') && valid(run.elapsedMs)) {
+  if ('elapsedMs' in run && visible('duration') && valid(run.elapsedMs)) {
     const unit = settings['textEditor.queryHints.duration.unit']
     const duration = unit === 'ms' || unit === 'auto' && run.elapsedMs < 1000 ? formatCount(run.elapsedMs) + ' ms'
       : unit === 'seconds' ? (run.elapsedMs / 1000).toFixed(3) + ' s' : formatDuration(run.elapsedMs)
@@ -94,7 +119,7 @@ export function runLabels(run: QueryRunEvidence, context: RunPresentation): Quer
     if (run.kind === 'dml' && settings['textEditor.queryHints.rowCount.affected'] && valid(run.affectedRows)) {
       add('rowCount', (detailed('rowCount') ? 'Reported ' : '') + rows(run.affectedRows) + ' affected',
         'The provider count can include changes made by triggers.')
-    } else if (run.kind === 'select' && settings['textEditor.queryHints.rowCount.returned']) {
+    } else if ((run.kind === 'select' || batch) && settings['textEditor.queryHints.rowCount.returned']) {
       const details: string[] = []
       if (valid(run.returnedRows)) details.push(rows(run.returnedRows) + (run.truncated ? ' read' : ' returned'))
       if (valid(run.retainedRows) && (run.truncated || run.retainedRows !== run.returnedRows || detailed('rowCount'))) {
@@ -113,6 +138,10 @@ export function runLabels(run: QueryRunEvidence, context: RunPresentation): Quer
   if (run.kind === 'select' && run.grid && visible('viewResults') && (!run.truncated || settings['textEditor.queryHints.viewResults.truncated'])) {
     const suffix = run.truncated ? ' · truncated' : ''
     add('viewResults', (detailed('viewResults') ? 'View retained results' : 'View results') + suffix, 'Open the retained result grid' + suffix)
+  }
+  if (run.kind === 'batch' && visible('viewResults')) {
+    const count = batchResults(run, settings).length
+    if (count) add('viewResults', 'View results (' + count + ')', 'Choose a retained result grid')
   }
   if (run.provider === 'bigquery' && run.job && visible('viewJob')) {
     const id = run.job.jobId
