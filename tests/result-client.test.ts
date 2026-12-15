@@ -382,6 +382,37 @@ describe('ResultClient', () => {
     client.dispose()
   })
 
+  it.each([true, false])('retires the previous view only when a cancelled replacement succeeded (%s)', async success => {
+    const { client, worker, handOver } = fixture()
+    handOver()
+    await client.ready()
+    worker().toWorker({ t: 'backend', generation: 1, status: 'ready' })
+    const handle = client.open(descriptor())
+    const keys = [{ column: 0, descending: true, mode: 'value' as const }]
+    const first = handle.sort(keys)
+    await settle()
+    const original = worker().fromWorker.findLast(item => item.t === 'view')!
+    const result = { viewId: 4, rows: 10, baseRows: 10, complete: true, approximate: false }
+    worker().toWorker({ t: 'end', rid: original.rid, ok: true, result })
+    const previous = await first
+    const abort = new AbortController()
+    const replacement = handle.sort(keys, { replaces: previous, signal: abort.signal })
+    await settle()
+    const request = worker().fromWorker.findLast(item => item.t === 'view')!
+    abort.abort()
+    await expect(replacement).rejects.toMatchObject({ name: 'AbortError' })
+    await settle()
+    expect(worker().fromWorker.at(-1)).toMatchObject({ t: 'cancel', rid: request.rid })
+    if (success) worker().toWorker({ t: 'end', rid: request.rid, ok: true, result: { ...result, viewId: 7 } })
+    else worker().toWorker({ t: 'end', rid: request.rid, ok: false, code: 'CANCELLED', message: 'Cancelled' })
+    await settle()
+    const closes = worker().fromWorker.filter(item => item.t === 'viewClose')
+    expect(closes).toMatchObject(success ? [{ viewIds: [7] }] : [])
+    expect(previous.getSnapshot().state).toBe(success ? 'released' : 'complete')
+    expect(client.trackedViews).toBe(success ? 0 : 1)
+    client.dispose()
+  })
+
   it('does not keep a view whose sort was answered after its result switched residence', async () => {
     const { client, worker, handOver } = fixture()
     handOver()

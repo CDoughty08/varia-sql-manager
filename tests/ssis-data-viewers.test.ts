@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { FrameKind, FrameParser, encodeFrame } from '../src/shared/ipc/wire/frames'
 import { encodeControl } from '../src/shared/ipc/wire/msgpack'
 import { PROTOCOL_VERSION } from '../src/shared/ipc/wire/protocol'
+import * as textWriter from '../src/shared/results/text-writer'
 import { ssisHostMethodPolicies, ssisHostMethods, ssisHostSensitiveResponseMethods } from '../src/shared/ssis-host/methods'
 import { SsisHostConnection } from '../src/main/ssis-host/connection'
 import { SsisHostExecutionClient, type SsisHostExecutionTransport } from '../src/main/ssis-host/execution-client'
@@ -109,6 +110,129 @@ describe('Data Viewer sorting and output', () => {
     expect(computeViewerDisplayOrder([id, text], rows, new Map([[1, { values: ['A', 'B'] }]]),
       [{ column: 0, descending: false }, { column: 1, descending: true }])).toEqual([5, 1, 2, 0, 3])
     expect(reads).toBe(5)
+  })
+
+  it.each([false, true])('reads each secondary key once only for rows tied on earlier keys (sparse=%s)', sparse => {
+    const rows = [
+      ['2', null, '9007199254740992', '1'], ['1', '2', '0', '0'], ['2', null, '9007199254740993', '0'],
+      ['2', '1', '0', '0'], ['0', '2', '0', '0']
+    ]
+    const reads = [0, 0, 0]
+    for (const row of rows) for (let column = 1; column < 4; column++) {
+      const value = row[column]
+      Object.defineProperty(row, column, { get() { reads[column - 1]++; return value } })
+    }
+    if (sparse) rows.splice(2, 0, ...Array.from({ length: 6 }, () => ['skip', '0', '0', '0']))
+    const order = computeViewerDisplayOrder([text, id, id, id], rows, new Map([[0, { values: ['0', '1', '2'] }]]),
+      [0, 1, 2, 3].map(column => ({ column, descending: column === 2 })))
+    expect(order).toEqual(sparse ? [10, 1, 8, 0, 9] : [4, 1, 2, 0, 3])
+    expect(reads).toEqual([3, 2, 0])
+  })
+
+  it('skips unused keys and returns original row indexes after a sparse sort', () => {
+    const rows = new Array<string[]>(50_000).fill(['0', 'skip'])
+    let reads = 0
+    for (const [i, value] of [[12, '9007199254740993'], [40002, '9007199254740992'], [49999, '9007199254740992']] as const) {
+      rows[i] = [value, String(i)]
+      Object.defineProperty(rows[i], 0, { get() { reads++; return value } })
+    }
+    const sort = (values: string[]) => computeViewerDisplayOrder([id, text], rows, new Map([[1, { values }]]),
+      [{ column: 0, descending: false }])
+    expect(sort(['absent'])).toEqual([])
+    expect(sort(['40002'])).toEqual([40002])
+    expect(reads).toBe(0)
+    expect(sort(['12', '40002', '49999'])).toEqual([40002, 49999, 12])
+    expect(reads).toBe(3)
+  })
+
+  it('reuses a small transposed page and keeps oversized and repeated rows projected', async () => {
+    async function exportRows(columns: SsisDataViewerColumn[], rows: string[][], rowOrder: number[]) {
+      const chunks: Buffer[] = []
+      const service = viewerSample(columns, rows, { writeExportFile: async (_, chunk) => { chunks.push(Buffer.from(chunk)) } })
+      const stored = service.viewerBuffers.getBuffer(viewer.runId, viewer.viewerId)!
+      let headerReads = 0
+      for (const row of stored.rows) {
+        const value = row[0]
+        Object.defineProperty(row, 0, { get() { headerReads++; return value } })
+      }
+      const result = await service.exportDataViewer({ ...viewer, format: 'tsv', transposed: true, headerColumn: 0, rowOrder })
+      const bytes = Buffer.concat(chunks)
+      expect(result?.bytes).toBe(bytes.byteLength)
+      return { headerReads, output: bytes.toString() }
+    }
+    const wide = Array.from({ length: 512 }, (_, i) => ({ ...text, name: 'C' + i }))
+    const small = [wide.map(c => c.name + 'a'), wide.map(c => c.name + 'b')]
+    const result = await exportRows(wide, small, [1, 0])
+    expect(result.headerReads).toBe(2)
+    expect(result.output).toBe('\uFEFFColumn\tC0b\tC0a\r\n' + wide.map(c => c.name + '\t' + c.name + 'b\t' + c.name + 'a\r\n').join(''))
+    const repeated = await exportRows([text], [['a']], [0, 0])
+    expect(repeated.headerReads).toBe(4)
+    expect(repeated.output).toBe('\uFEFFColumn\ta\ta_2\r\nText\ta\ta\r\n')
+    const large = await exportRows(wide, [wide.map(() => 'x'.repeat(4000))], [0])
+    expect(large.headerReads).toBe(2)
+    expect(large.output.endsWith('C511\t' + 'x'.repeat(4000) + '\r\n')).toBe(true)
+  })
+
+  it('reuses a single column array when transposing a filtered slice of a large buffer', async () => {
+    const columns = Array.from({ length: 512 }, (_, i) => ({ ...text, name: 'C' + i }))
+    const rows = Array.from({ length: 1_000 }, () => columns.map(() => 'x'))
+    rows[853] = columns.map(column => column.name + '📎')
+    let output = ''
+    const service = viewerSample(columns, rows, { writeExportFile: async (_, bytes) => { output += Buffer.from(bytes).toString() } })
+    const arrays = new Set<ReturnType<textWriter.PageAt>['columns']>()
+    const original = textWriter.exportText
+    const spy = vi.spyOn(textWriter, 'exportText').mockImplementation(({ pageAt, ...request }, afterPage) =>
+      original({ ...request, pageAt(...args) {
+        const page = pageAt(...args)
+        arrays.add(page.columns)
+        return page
+      } }, afterPage))
+    try {
+      await service.exportDataViewer({ ...viewer, format: 'tsv', transposed: true, headerColumn: 511, rowOrder: [853] })
+      expect(output).toBe('\uFEFFColumn\tC511📎\r\n' + columns.map(c => c.name + '\t' + c.name + '📎\r\n').join(''))
+      expect(arrays.size).toBe(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('reads each cell once for a multi-page transposed export with default headers', async () => {
+    const columns = Array.from({ length: 32 }, (_, i) => ({ ...text, name: 'C' + i }))
+    const rows = Array.from({ length: 1_024 }, () => columns.map(() => '1'))
+    const service = viewerSample(columns, rows, { writeExportFile: async () => {} })
+    const stored = service.viewerBuffers.getBuffer(viewer.runId, viewer.viewerId)!
+    let reads = 0
+    for (const row of stored.rows) {
+      for (let i = 0; i < columns.length; i++) Object.defineProperty(row, i, { get() { reads++; return '1' } })
+    }
+    const result = await service.exportDataViewer({ ...viewer, format: 'tsv', transposed: true })
+    expect(result?.rows).toBe(rows.length)
+    expect(reads).toBe(rows.length * columns.length)
+  })
+
+  it('reuses one transposed clipboard row without scanning the whole schema for each field', async () => {
+    let columnReads = 0
+    const fields = Array.from({ length: 512 }, (_, i) => ({ ...text, name: 'C' + i }))
+    const columns = new Proxy(fields, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) columnReads++
+        return Reflect.get(target, key, receiver)
+      }
+    })
+    const row = fields.map((_, i) => i === 509 ? null : 'value' + i)
+    const source = new DataViewerSource(columns, [row])
+    const cells = vi.spyOn(source, 'cellAt')
+    const anchor = { row: 0, column: 508 }, focus = { row: 0, column: 511 }
+    let copy = ''
+    await runDataViewerCopy({
+      source, selection: { entry: 'sample', active: anchor, blocks: [{ kind: 'cells', anchor, focus }] },
+      transposed: true, headerColumn: 510, headers: true, format: 'tsv',
+      multiline: 'flatten', platform: 'win32', beginCopy: () => ({ generation: 1, writes: 0 }), latestCopy: () => true,
+      writeClipboardText: async input => { copy = input; return { ok: true } }, setCopyNotice: () => {}
+    })
+    expect(copy).toBe('Column\tvalue510\r\nC508\tvalue508\r\nC509\tNULL\r\nC510\tvalue510\r\nC511\tvalue511')
+    expect(cells.mock.calls.map(([, column]) => column).sort()).toEqual([508, 509, 510, 511])
+    expect(columnReads).toBeLessThanOrEqual(fields.length * 2)
   })
 
   it.each([undefined, 1])('projects transposed pages across row 512 for copy and export with header %s', async headerColumn => {

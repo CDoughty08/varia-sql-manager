@@ -371,6 +371,9 @@ internal sealed class LiveSnapshotTable
     private long lastWriteRevision;
     internal bool HasCompleteSnapshotAfter(long previousRevision, LiveSortArgs[]? sort) =>
         lastWriteRevision > previousRevision && revisions.Count > 0 && revisions[^1] is { IsReleased: false, Truncated: TruncationReason.None }
+        // After a filter shrinks the window, let one more write retire the larger revision.
+        // A single full revision may already use most of the subscription's budget.
+        && (revisions.Count == 1 || revisions[^2].BytesStored <= revisions[^1].BytesStored)
         && retiring.Count == 0 && (sort is null ? sorted.Length == 0 : Columns(sort).AsSpan().SequenceEqual(sorted));
 
     /// <param name="more">Rows the source read past its cap and left out: the revision counts them as cut (rowLimit).</param>

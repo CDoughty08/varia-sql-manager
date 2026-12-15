@@ -122,7 +122,7 @@ public sealed class PipelineExecutor
         }
 
         var topoOrder = ComputeTopologicalOrder(nodes, inDegree, outgoingEdges);
-        var channels = PlanChannels(outgoingEdges, incomingEdges);
+        var channels = PlanChannels(outgoingEdges, incomingEdges, nodes.Select(node => node.Operator));
 
         // 3. Propagate effective output schemas in topological order
         var incomingByInput = new Dictionary<DtsxComponentInput, List<(ComponentNode SrcNode, DtsxComponentOutput SrcOut)>>();
@@ -349,7 +349,7 @@ public sealed class PipelineExecutor
         }
     }
 
-    internal readonly record struct ChannelPlan(bool[] FromFanOut, bool[] ToFanIn, List<int>[] Incoming)
+    internal readonly record struct ChannelPlan(bool[] FromFanOut, bool[] ToFanIn, bool[] FromProvider, List<int>[] Incoming)
     {
         public bool NeedsDecoupling(int source, int destination, IPipelineOperator consumer)
         {
@@ -358,38 +358,41 @@ public sealed class PipelineExecutor
             // Independent producers can wait for capacity when every input is consumed.
             // Preserve the prior behavior for extra paths a single-input operator never reads.
             var inputs = Incoming[destination].Count;
+            // Even distinct connection managers can share a single-slot pool. A producer must
+            // be able to finish and release its lease while a sibling waits to open its reader.
+            if (inputs > 1 && FromProvider[source]) return true;
             return inputs > 1 && consumer is not UnionAllOperator
                 && !(inputs == 2 && consumer is (MergeOperator or MergeJoinOperator));
         }
     }
 
-    internal static ChannelPlan PlanChannels(List<int>[] outgoing, List<int>[] incoming)
+    internal static ChannelPlan PlanChannels(List<int>[] outgoing, List<int>[] incoming, IEnumerable<IPipelineOperator> operators)
     {
         var nodeCount = outgoing.Length;
-        var fromFanOut = new bool[nodeCount];
+        var fromFanOut = outgoing.Select(edges => edges.Count > 1).ToArray();
         var toFanIn = new bool[nodeCount];
+        var fromProvider = operators.Select(op => op is OleDbSourceOperator or AdoNetSourceOperator or OdbcSourceOperator
+            or LookupOperator or OleDbCommandOperator or ScriptSourceOperator or ScriptTransformOperator
+            or OleDbDestinationOperator or AdoNetDestinationOperator or OdbcDestinationOperator or ScriptDestinationOperator).ToArray();
 
         var q = new Queue<int>();
-        for (var i = 0; i < nodeCount; i++)
+        void Propagate(bool[] reached)
         {
-            if (outgoing[i].Count > 1)
+            for (var i = 0; i < nodeCount; i++)
+                if (reached[i]) q.Enqueue(i);
+            while (q.TryDequeue(out var cur))
             {
-                fromFanOut[i] = true;
-                q.Enqueue(i);
-            }
-        }
-        while (q.Count > 0)
-        {
-            var cur = q.Dequeue();
-            foreach (var next in outgoing[cur])
-            {
-                if (!fromFanOut[next])
+                foreach (var next in outgoing[cur])
                 {
-                    fromFanOut[next] = true;
+                    if (reached[next]) continue;
+                    reached[next] = true;
                     q.Enqueue(next);
                 }
             }
         }
+        Propagate(fromFanOut);
+        if (fromProvider.Count(holds => holds) > 1) Propagate(fromProvider);
+        else Array.Clear(fromProvider);
 
         for (var i = 0; i < nodeCount; i++)
         {
@@ -412,7 +415,7 @@ public sealed class PipelineExecutor
             }
         }
 
-        return new(fromFanOut, toFanIn, incoming);
+        return new(fromFanOut, toFanIn, fromProvider, incoming);
     }
 
     private static List<ComponentNode> ComputeTopologicalOrder(

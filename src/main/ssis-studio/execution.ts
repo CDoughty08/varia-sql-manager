@@ -4,7 +4,7 @@ import { basename, dirname, extname, join } from 'node:path'
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, SaveDialogOptions } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
-import { localPage } from '../../shared/results/local-table'
+import { localColumnPages, localPage } from '../../shared/results/local-table'
 import { exportText, type PageAt, type TextColumn, type TextFormat, type WriteChunk } from '../../shared/results/text-writer'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
@@ -90,6 +90,7 @@ const numericSsisTypes = new Set([
 ])
 
 const EXPORT_PAGE_ROWS = 512
+const TRANSPOSE_PAGE_BYTES = 4 * 1024 * 1024
 
 function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTargetBand {
   if (version === 'SQLServer2019') return '15.0'
@@ -526,6 +527,7 @@ export class SsisExecutionService {
     // or live batch arrivals cannot mutate or corrupt the exported data (TOCTOU protection).
     const columnsSnapshot = [...buf.columns]
     const rowsSnapshot = buf.rows.slice()
+    const bufferedBytes = buf.byteSize
     const pathNameSnapshot = buf.pathName
 
     if (input.headerColumn !== undefined && input.headerColumn >= columnsSnapshot.length) {
@@ -566,8 +568,22 @@ export class SsisExecutionService {
     const totalRows = effectiveRowOrder ? effectiveRowOrder.length : rowsSnapshot.length
 
     const table = { columns: columnsSnapshot, rows: rowsSnapshot }
-    const pageAt: PageAt = (row, last = row, selected) =>
-      localPage(table, effectiveRowOrder, row, Math.min(EXPORT_PAGE_ROWS, last - row + 1), selected)
+    // A small transpose fits in one page reused for every column. Account for localPage's
+    // initial buffers, validity bits, offsets and UTF-8 growth. Repeated rows could exceed
+    // the original buffer's byte count, so keep projecting those one column at a time.
+    const pageBytes = columnsSnapshot.length * (Math.max(64, totalRows * 16) + 5 * (totalRows + 1)) + bufferedBytes * 3
+    const singlePage = transposed && totalRows <= EXPORT_PAGE_ROWS && pageBytes <= TRANSPOSE_PAGE_BYTES
+      && (!effectiveRowOrder || new Set(effectiveRowOrder).size === totalRows)
+    let pageAt: PageAt
+    if (!transposed) {
+      pageAt = (row, last = row, selected) =>
+        localPage(table, effectiveRowOrder, row, Math.min(EXPORT_PAGE_ROWS, last - row + 1), selected)
+    } else if (singlePage) {
+      let cached: ReturnType<PageAt> | undefined
+      pageAt = () => cached ??= localPage(table, effectiveRowOrder)
+    } else {
+      pageAt = localColumnPages(table, effectiveRowOrder, EXPORT_PAGE_ROWS)
+    }
     const produce = (writeChunk: WriteChunk) => exportText(
       {
         columns: textColumns,

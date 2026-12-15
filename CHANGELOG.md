@@ -77,15 +77,15 @@
 #### SSIS Studio
 
 - **Data Viewer.** Sorting and exporting signed and unsigned 64-bit integers keeps their exact order. Large exports write in chunks, and transposed exports read fewer cells.
-- **Local .NET execution.** Independent Merge inputs now wait for buffer space. Aggregate counts the text and binary values it keeps for MIN and MAX when deciding to spill.
+- **Local .NET execution.** Independent Merge inputs now wait for buffer space. Grouped MIN and MAX operations account for retained text and binary values when deciding to spill, except when combined with SUM or AVG.
 - **SSISDB monitoring.** Unchanged message lists can stay in place between polls.
 - **Saved layouts.** Loading a window with Variables selected keeps that tab in front when Search shares the window.
 
 #### Results and object search
 
 - **Result memory.** Cancelling a sort releases a view that finishes during cancellation. Distinct values, sorted selection summaries and SQL IN lists with repeated values use less temporary memory.
-- **Large results.** Column Profile skips pages outside the selection. Compare Results skips duplicate lookups for unique keys, and Find and Combine Results convert large binary cells faster on supported processors.
-- **Live Plan.** Parallel queries keep predicate details that could disappear behind per-thread counters. Changing a literal now refreshes the plan in those cases.
+- **Large results.** Column Profile skips pages with no rows matching the filters. Compare Results skips duplicate lookups when neither result has repeated keys. Find and Combine Results convert large binary cells faster on supported processors.
+- **Live Plan.** Changing a literal now refreshes the plan even when per-thread counters fill the operator’s property list.
 - **Narrow grids.** Column Profile, Cell Preview and Pivot fold into buttons when space runs low. Open a panel over the grid or widen the group to see it alongside the grid again.
 - Fixed a crash in the previous layout when docking a separate Results window with Messages open after switching queries.
 - **Live data.** Switching to SSIS Studio keeps selected live plans in the main window, Activity Monitor, SQL Server Agent views, BigQuery Job History and SSIS monitors refreshing past the hidden-view timeout. Each active probe can still query the server every 30 seconds or less often. Hidden-view settings apply when you open Plan history, maximize a group that covers a live view or minimize the window showing it.

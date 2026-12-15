@@ -33,8 +33,6 @@ internal sealed class DistinctSnapshot
     private string? digest;
     // Marks: each group's 1 when it matched, 2 when it did not but a narrowed search must look at it again.
     private (string Text, int[] ByValue, int[] ByCount, byte[] Marks, SearchNarrowing.Kind Kind, SearchNarrowing.Needs Needs, string? Fold)? lastSearch;
-    // The groups by their representative's page, made by the first multi-page search under the search lock.
-    private int[]? byRow;
 
     internal DistinctSnapshot(ResultSetBuffer set, int column, KeptPages source, int[] reps, int[] counts, int[] byCount, bool[] ticks, long rows, long nulls, bool nullTicked, bool complete, bool approximate, bool scoped = false)
     {
@@ -88,7 +86,7 @@ internal sealed class DistinctSnapshot
         int GroupAt(int i) => list?[offset + i] ?? offset + i;
         // The display texts read the pages, which only the search lock's holders also read.
         lock (searching)
-            source.Each(take, i => reps[GroupAt(i)], (i, view, local) => texts[i] = ViewSorter.Display(view, local, Column, wire, real), token);
+            source.Each(reps.Length, take, i => reps[GroupAt(i)], (i, view, local) => texts[i] = ViewSorter.Display(view, local, Column, wire, real), token);
         for (var i = 0; i < take; i++)
         {
             var group = GroupAt(i);
@@ -261,23 +259,15 @@ internal sealed class DistinctSnapshot
                     if (matcher.Matches(cell, scratch, out var recheck)) { marks[group] = 1; found++; }
                     else if (recheck) marks[group] = 2;
                 }
+                byte[]? candidates = null;
                 if (lastSearch is { } previous && SearchNarrowing.Extends(previous.Text, [previous.Kind], [previous.Needs], [previous.Fold], search, [kind], [fold]))
                 {
                     if (matcher is ResultSearcher.CultureMatcher culture) culture.KeepPrechecking = true;
                     needs = previous.Needs;
-                    var count = 0;
-                    foreach (var mark in previous.Marks) if (mark != 0) count++;
-                    var candidates = new int[count];
-                    // Reuse the first search's order. A single page needs no ordering.
-                    if (byRow is not null)
-                    {
-                        for (int i = 0, at = 0; i < byRow.Length; i++) if (previous.Marks[byRow[i]] != 0) candidates[at++] = byRow[i];
-                    }
-                    else for (int group = 0, at = 0; group < previous.Marks.Length; group++) if (previous.Marks[group] != 0) candidates[at++] = group;
-                    source.Each(count, item => reps[candidates[item]], (item, view, local) => Visit(candidates[item], view, local), token, inPageOrder: true);
+                    candidates = previous.Marks;
                     LastNarrowed = true;
                 }
-                else source.Each(reps.Length, group => reps[group], Visit, token, () => byRow ??= source.ByPage(reps, token));
+                source.Search(reps, candidates, Visit, token);
                 needs |= matcher.Needs;
             }
             var byValue = new int[found];
@@ -328,7 +318,7 @@ internal static partial class ViewSorter
 
     /// <summary>What a snapshot of <paramref name="groups"/> values keeps: its representative rows, counts and count order
     /// (4 bytes each a group), its ticks (1), a search's matches in both orders and their marks (9), a frozen filter's
-    /// rows (4), and, once a search reads several pages, the groups in page order (4): 30 bytes a group, and its
+    /// rows (4), and the groups in page order or smaller raw page layouts (at most 4): 30 bytes a group, and its
     /// bookkeeping.</summary>
     public static long DistinctSnapshotBytes(long groups) => 30L * groups + 4096;
 
@@ -585,8 +575,8 @@ internal static partial class ViewSorter
 
 /// <summary>The pages a distinct snapshot reads its values from after it is built (results.distinctRead's texts, a search's
 /// matches): the result's own pages, read through the set each time and never kept, so a result packed after the snapshot
-/// was built holds only its packed bytes. Each read pins the set. Read in page order so a single scratch layout serves
-/// every page, including wide raw pages. Each packed page is unpacked once into one room
+/// was built holds only its packed bytes. Each read pins the set. Narrow raw pages can share a bounded layout cache.
+/// Otherwise read in page order with one scratch layout. Each packed page is unpacked once into one room
 /// (<see cref="ReadRoom"/>, reserved as working memory while the read runs, and read through the set's cache when there is
 /// no room, so a read is never refused). Read by one thread at a time (the snapshot's search lock).</summary>
 internal sealed class KeptPages
@@ -594,6 +584,8 @@ internal sealed class KeptPages
     private readonly ResultSetBuffer set;
     private readonly StoredPage[] pages;
     private readonly int columns;
+    private int[]? byPage;
+    private (int[]? Layout, int BlobStart)[]? layouts;
 
     internal delegate void Visit(int item, PageView view, int local);
 
@@ -609,7 +601,7 @@ internal sealed class KeptPages
 
     /// <summary>Representatives are unique rows. Invert a full permutation directly. For many representatives per
     /// page, count by page instead of comparison sorting every row. The temporary counts only use spare memory.</summary>
-    public int[] ByPage(int[] rows, CancellationToken token)
+    private int[] ByPage(int[] rows, CancellationToken token)
     {
         Sorted += rows.Length;
         var order = new int[rows.Length];
@@ -666,24 +658,91 @@ internal sealed class KeptPages
         return low - 1;
     }
 
-    /// <summary>Reads item 0 to <paramref name="count"/> - 1's rows (<paramref name="rowOf"/>), each with its page.
-    /// They go in page order, supplied by the caller or sorted here.</summary>
-    public void Each(int count, Func<int, int> rowOf, Visit visit, CancellationToken token, Func<int[]>? order = null, bool inPageOrder = false)
+    // The snapshot reserves one int per group for page order. Raw layouts can use that same allowance,
+    // including the array headers, alignment and cache entries.
+    internal static bool RawLayoutsFit(int pages, int columns, int groups) =>
+        32 + pages * (48L + sizeof(int) * PageView.ScratchLength(columns)) <= sizeof(int) * (long)groups;
+
+    // A window can precede the first search. Both use the snapshot's full group allowance while pinned,
+    // dropping cached layouts if the set packs between reads.
+    private bool UseRawLayouts(int groups)
+    {
+        if (byPage is null && RawLayoutsFit(pages.Length, columns, groups) && !set.HasPacked)
+        {
+            layouts ??= new (int[]?, int)[pages.Length];
+            return true;
+        }
+        layouts = null;
+        return false;
+    }
+
+    /// <summary>A narrowed search skips ruled-out groups in place. A result can pack between searches, so choose
+    /// the first page order while pinned, even when the previous search read raw pages in value order.</summary>
+    public void Search(int[] reps, byte[]? candidates, Visit visit, CancellationToken token)
+    {
+        using var pin = set.Pin();
+        token.ThrowIfCancellationRequested();
+        if (reps.Length == 0) return;
+        if (UseRawLayouts(reps.Length))
+        {
+            ReadRaw(reps.Length, i => reps[i], visit, token, candidates);
+            return;
+        }
+        if (pages.Length > 1 && reps.Length > 1) byPage ??= ByPage(reps, token);
+        ReadOrdered(reps.Length, i => reps[i], visit, token, byPage, candidates);
+    }
+
+    /// <summary>Reads a display window. Group numbers and window positions keep their display order.</summary>
+    public void Each(int groups, int count, Func<int, int> rowOf, Visit visit, CancellationToken token)
     {
         using var pin = set.Pin();
         token.ThrowIfCancellationRequested();
         if (count == 0) return;
-        int[]? items;
-        if (inPageOrder || pages.Length == 1) items = null;
-        else if (order is not null) items = order();
-        else
+        if (UseRawLayouts(groups))
+        {
+            ReadRaw(count, rowOf, visit, token, null);
+            return;
+        }
+        int[]? items = null;
+        if (pages.Length > 1 && count > 1)
         {
             var rows = new int[count];
             for (var item = 0; item < count; item++) rows[item] = rowOf(item);
             items = ByPage(rows, token);
         }
+        ReadOrdered(count, rowOf, visit, token, items, null);
+    }
+
+    private void ReadRaw(int count, Func<int, int> rowOf, Visit visit, CancellationToken token, byte[]? candidates)
+    {
+        PageView active = default;
+        for (var item = 0; item < count; item++)
+        {
+            if ((item & (ViewSorter.CancelEvery - 1)) == 0) token.ThrowIfCancellationRequested();
+            if (candidates is not null && candidates[item] == 0) continue;
+            var row = rowOf(item);
+            if (row < active.FirstRow || row >= active.FirstRow + active.Rows)
+            {
+                var index = IndexOf(row);
+                var page = pages[index];
+                var bytes = page.Body();
+                ref var entry = ref layouts![index];
+                if (entry.Layout is { } layout)
+                    active = PageView.At(bytes, entry.BlobStart, layout, page.FirstRow, page.Rows, columns).With(page.Lengths);
+                else
+                {
+                    active = PageView.Parse(bytes, columns).With(page.Lengths);
+                    entry = (active.Layout, active.BlobStart);
+                }
+            }
+            visit(item, active, (int)(row - active.FirstRow));
+        }
+    }
+
+    private void ReadOrdered(int count, Func<int, int> rowOf, Visit visit, CancellationToken token, int[]? items, byte[]? candidates)
+    {
         using var room = new ReadRoom(set);
-        var scratch = new int[PageView.ScratchLength(columns)];
+        int[]? scratch = null;
         var current = -1;
         var blobStart = 0;
         ReadOnlySpan<byte> bytes = default;
@@ -691,16 +750,17 @@ internal sealed class KeptPages
         {
             if ((at & (ViewSorter.CancelEvery - 1)) == 0) token.ThrowIfCancellationRequested();
             var item = items?[at] ?? at;
+            if (candidates is not null && candidates[item] == 0) continue;
             var row = rowOf(item);
             if (current < 0 || row >= pages[current].FirstRow + pages[current].Rows)
             {
                 current = IndexOf(row);
                 var page = pages[current];
                 bytes = room.Body(page);
-                blobStart = PageView.Parse(bytes, columns, scratch).BlobStart;
+                blobStart = PageView.Parse(bytes, columns, scratch ??= new int[PageView.ScratchLength(columns)]).BlobStart;
             }
             var active = pages[current];
-            visit(item, PageView.At(bytes, blobStart, scratch, active.FirstRow, active.Rows, columns).With(active.Lengths), (int)(row - active.FirstRow));
+            visit(item, PageView.At(bytes, blobStart, scratch!, active.FirstRow, active.Rows, columns).With(active.Lengths), (int)(row - active.FirstRow));
         }
     }
 }

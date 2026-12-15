@@ -4447,14 +4447,21 @@ internal static class SsisEngineDataFlowChecks
 
     private static async Task CheckIndependentInputsAsync(Action<bool, string> check)
     {
-        var independent = PipelineExecutor.PlanChannels([[2], [2], []], [[], [], [0, 1]]);
-        var diamond = PipelineExecutor.PlanChannels([[1, 2], [3], [3], []], [[], [0], [0], [1, 2]]);
+        var independent = PipelineExecutor.PlanChannels([[2], [2], []], [[], [], [0, 1]],
+            [new FlatFileSourceOperator(), new OleDbSourceOperator(), new MergeOperator()]);
+        var diamond = PipelineExecutor.PlanChannels([[1, 2], [3], [3], []], [[], [0], [0], [1, 2]],
+            [new MulticastOperator(), new RowCountOperator(), new RowCountOperator(), new MergeOperator()]);
+        var pooled = PipelineExecutor.PlanChannels([[2], [3], [3], []], [[], [], [0], [1, 2]],
+            [new OleDbSourceOperator(), new AdoNetSourceOperator(), new RowCountOperator(), new MergeOperator()]);
         IPipelineOperator[] consumers = [new MergeOperator(), new MergeJoinOperator(), new UnionAllOperator()];
         foreach (var consumer in consumers)
         {
             check(!independent.NeedsDecoupling(0, 2, consumer) && !independent.NeedsDecoupling(1, 2, consumer)
                 && diamond.NeedsDecoupling(1, 3, consumer) && diamond.NeedsDecoupling(2, 3, consumer),
                 $"{consumer.GetType().Name} bounds independent inputs and leaves shared producer branches decoupled");
+            check(pooled.NeedsDecoupling(1, 3, consumer) && pooled.NeedsDecoupling(2, 3, consumer)
+                && !pooled.NeedsDecoupling(0, 2, new RowCountOperator()),
+                $"{consumer.GetType().Name} lets either pooled source finish first, including through a transform, without unbounding the intervening path");
         }
 
         // While Merge awaits the first left key, the faster right producer stops at capacity.
@@ -4526,7 +4533,12 @@ internal static class SsisEngineDataFlowChecks
             {
                 var length = shrink && pass != group * 2 ? 8 : 1024;
                 if (groups == 19 && group == 0 && pass == 2) length = 2048; // One value alone exceeds the budget.
-                return new string(kind == "MIN" ? "cba"[pass] : "abc"[pass], length - 1) + (char)('0' + group);
+                var prefix = kind == "MIN" ? "cba"[pass] : "abc"[pass];
+                // A DT_WSTR cut can split a surrogate pair. Both pooled and short strings
+                // must preserve the exact code units of the winning value through spill.
+                if (groups == 19 && pass == 2 && group == 0) return new string(prefix, length - 1) + '\uD83D';
+                if (groups == 19 && pass == 2 && group == 1) return prefix + "\uDC00x";
+                return new string(prefix, length - 1) + (char)('0' + group);
             }
             for (var pass = 0; pass < 3; pass++)
             {
@@ -4558,8 +4570,160 @@ internal static class SsisEngineDataFlowChecks
                     result.Add(batch.Columns[0].GetInt32(row), (batch.Columns[1].GetString(row), batch.Columns[2].GetInt64(row)));
             check((spill.Quota.UsedBytes > 0) == !shrink && result.Count == groups
                 && Enumerable.Range(0, groups).All(g => result.GetValueOrDefault(g) == (Value(2, g), 2L)),
-                $"Aggregate {kind} charges replacement deltas and preserves extrema and distinct counts across spill ({groups} groups, shrink={shrink}, {spill.Quota.UsedBytes} bytes written)");
+                $"Aggregate {kind} charges replacement deltas and preserves UTF-16 extrema and distinct counts across spill ({groups} groups, shrink={shrink}, {spill.Quota.UsedBytes} bytes written)");
         }
+        await CheckSharedExtremaAsync(check, taskCtx, tel);
+        await CheckWideExtremeSumAsync(check, taskCtx, tel);
+    }
+
+    private static async Task CheckSharedExtremaAsync(Action<bool, string> check, SsisTaskExecutionContext taskCtx, SsisExecutionTelemetryCollector tel)
+    {
+        var input = new PipelineSchema([
+            new PipelineColumnDef(0, "Group", "1", 1, SsisDataType.I4),
+            new PipelineColumnDef(1, "Value", "2", 2, SsisDataType.Wstr(700)),
+            new PipelineColumnDef(2, "Other", "3", 3, SsisDataType.Wstr(700)),
+        ]);
+        // Two groups with one retained string each cost 3,408 bytes. A third string takes
+        // the estimate above 4,096 even if its contents equal one of the first two.
+        async Task Run(bool separate, char? replacement, string? sharedWith = null)
+        {
+            var component = new DtsxPipelineComponent
+            {
+                Id = "Agg", Name = "Agg", ComponentClassId = "Microsoft.Aggregate",
+                Inputs = { new DtsxComponentInput { Id = "In", Name = "In" } },
+                Outputs =
+                {
+                    new DtsxComponentOutput
+                    {
+                        Id = "Out", Name = "Out",
+                        OutputColumns =
+                        {
+                            MakeCol("Group", "10", "i4", props: [("AggregationType", "0"), ("AggregationColumnId", "#{1}")]),
+                            MakeCol("Low", "11", "wstr", length: 700, props: [("AggregationType", "MIN"), ("AggregationColumnId", "#{2}")]),
+                            MakeCol("High", "12", "wstr", length: 700, props: [("AggregationType", "MAX"), ("AggregationColumnId", separate ? "#{3}" : "#{2}")]),
+                        },
+                    },
+                },
+            };
+            if (sharedWith is not null)
+                component.Outputs[0].OutputColumns.Add(MakeCol("Shared", "13", sharedWith == "0" ? "wstr" : "i8",
+                    length: sharedWith == "0" ? 700 : 0, props: [("AggregationType", sharedWith), ("AggregationColumnId", "#{2}")]));
+            var output = PipelineSchema.FromOutputColumns(component.Outputs[0].OutputColumns);
+            var source = new PipelineChannel("in", "in", "source", "Agg", input, tel, unbounded: true);
+            var destination = new PipelineChannel("out", "out", "Agg", "sink", output, tel, unbounded: true);
+            using var spill = new EncryptedSpillStore();
+            var batch = new PipelineBatch(input, 4);
+            foreach (var group in new[] { 1, 2, 1, 2 })
+            {
+                var row = batch.AllocateRow();
+                var letter = group == 2 ? 'n' : row == 0 ? 'm' : replacement ?? 'm';
+                batch.Columns[0].SetInt32(row, group);
+                batch.Columns[1].SetString(row, new string(letter, 700));
+                if (separate) batch.Columns[2].SetString(row, new string(letter, 700));
+                batch.CommitRowEstimatedBytes(row);
+            }
+            batch.EndOfRowset = true;
+            await source.WriteBatchAsync(batch, CancellationToken.None);
+            source.Complete();
+            await new AggregateOperator().ExecuteAsync(new PipelineOperatorContext
+            {
+                Component = component, TaskContext = taskCtx, Pipeline = new DtsxDataFlowPipeline(), SpillStore = spill,
+                DefaultBufferMaxRows = 16, DefaultBufferSize = 1024 * 1024, SpillMemoryBudgetBytes = 4096,
+                Inputs = [new ConnectedInput(component.Inputs[0], source)],
+                Outputs = [new ConnectedOutput(component.Outputs[0], destination)],
+                OutputSchemasByKey = new Dictionary<string, PipelineSchema> { [PipelineOperatorContext.ResolveOutputKey(component.Outputs[0])] = output },
+            }, CancellationToken.None);
+            destination.Complete();
+            var results = new Dictionary<int, (string? Low, string? High)>();
+            await foreach (var result in destination.Reader.ReadAllAsync())
+                for (var row = 0; row < result.RowCount; row++)
+                    results.Add(result.Columns[0].GetInt32(row), (result.Columns[1].GetString(row), result.Columns[2].GetString(row)));
+            check((spill.Quota.UsedBytes > 0) == (separate || replacement.HasValue) && results.Count == 2
+                && results[1] == (new string(replacement == 'a' ? 'a' : 'm', 700), new string(replacement == 'z' ? 'z' : 'm', 700))
+                && results[2] == (new string('n', 700), new string('n', 700)),
+                $"Aggregate charges a shared MIN/MAX value once and each separate reference independently (separate={separate}, replacement={replacement}, sharedWith={sharedWith})");
+        }
+
+        await Run(separate: false, replacement: null);
+        await Run(separate: false, replacement: 'a');
+        await Run(separate: false, replacement: 'z');
+        await Run(separate: true, replacement: null);
+        await Run(separate: false, replacement: null, sharedWith: "0");
+        await Run(separate: false, replacement: null, sharedWith: "COUNTDISTINCT");
+    }
+
+    private static async Task CheckWideExtremeSumAsync(Action<bool, string> check, SsisTaskExecutionContext taskCtx, SsisExecutionTelemetryCollector tel)
+    {
+        var input = new PipelineSchema([
+            new PipelineColumnDef(0, "Group", "1", 1, SsisDataType.I4),
+            new PipelineColumnDef(1, "Value", "2", 2, SsisDataType.Wstr(2048)),
+            new PipelineColumnDef(2, "Amount", "3", 3, SsisDataType.Numeric(38, 0)),
+        ]);
+        var wide = new string('z', 2000);
+        var magnitude = SqlDecimal.Parse("6" + new string('0', 37));
+        // The first group's running sum is +6e37, 0, -6e37. Spilling immediately after the wide first
+        // row makes the two negative values a separate partial sum of -1.2e38, outside NUMERIC(38,0).
+        async Task Run(int[] keys, bool sum)
+        {
+            var component = new DtsxPipelineComponent
+            {
+                Id = "Agg", Name = "Agg", ComponentClassId = "Microsoft.Aggregate",
+                Inputs = { new DtsxComponentInput { Id = "In", Name = "In" } },
+                Outputs =
+                {
+                    new DtsxComponentOutput
+                    {
+                        Id = "Out", Name = "Out",
+                        OutputColumns =
+                        {
+                            MakeCol("Group", "10", "i4", props: [("AggregationType", "0"), ("AggregationColumnId", "#{1}")]),
+                            MakeCol("Value", "11", "wstr", length: 2048, props: [("AggregationType", "MAX"), ("AggregationColumnId", "#{2}")]),
+                        },
+                    },
+                },
+            };
+            if (sum) component.Outputs[0].OutputColumns.Add(MakeCol("Total", "12", "numeric", precision: 38, scale: 0,
+                props: [("AggregationType", "SUM"), ("AggregationColumnId", "#{3}")]));
+            var output = PipelineSchema.FromOutputColumns(component.Outputs[0].OutputColumns);
+            var source = new PipelineChannel("in", "in", "source", "Agg", input, tel, unbounded: true);
+            var destination = new PipelineChannel("out", "out", "Agg", "sink", output, tel, unbounded: true);
+            using var spill = new EncryptedSpillStore();
+            var batch = new PipelineBatch(input, keys.Length);
+            foreach (var key in keys)
+            {
+                var row = batch.AllocateRow();
+                batch.Columns[0].SetInt32(row, key);
+                batch.Columns[1].SetString(row, !sum || row == 0 ? wide : "a");
+                if (sum) batch.Columns[2].SetSqlDecimal(row, key == 2 ? new SqlDecimal(1) : row == 0 ? magnitude : -magnitude);
+                batch.CommitRowEstimatedBytes(row);
+            }
+            batch.EndOfRowset = true;
+            await source.WriteBatchAsync(batch, CancellationToken.None);
+            source.Complete();
+            await new AggregateOperator().ExecuteAsync(new PipelineOperatorContext
+            {
+                Component = component, TaskContext = taskCtx, Pipeline = new DtsxDataFlowPipeline(), SpillStore = spill,
+                DefaultBufferMaxRows = 16, DefaultBufferSize = 1024 * 1024, SpillMemoryBudgetBytes = 4096,
+                Inputs = [new ConnectedInput(component.Inputs[0], source)],
+                Outputs = [new ConnectedOutput(component.Outputs[0], destination)],
+                OutputSchemasByKey = new Dictionary<string, PipelineSchema> { [PipelineOperatorContext.ResolveOutputKey(component.Outputs[0])] = output },
+            }, CancellationToken.None);
+            destination.Complete();
+            var results = new Dictionary<int, (string? Max, SqlDecimal Total)>();
+            await foreach (var result in destination.Reader.ReadAllAsync())
+                for (var r = 0; r < result.RowCount; r++)
+                    results.Add(result.Columns[0].GetInt32(r), (result.Columns[1].GetString(r), sum ? result.Columns[2].GetSqlDecimal(r) : SqlDecimal.Null));
+            check(results.Count == keys.Distinct().Count() && results[1].Max == wide
+                && (sum ? results[1].Total.Equals(-magnitude) : spill.Quota.UsedBytes == 0)
+                && (!keys.Contains(2) || (results[2].Max == "a" && results[2].Total.Equals(new SqlDecimal(1)))),
+                sum ? $"A wide MAX preserves the exact running NUMERIC(38,0) SUM for keys {string.Join(",", keys)}"
+                    : "One indivisible MAX group does not repeatedly spill its unchanged value");
+        }
+
+        await Run([1, 1, 1], sum: true);
+        await Run([1, 1, 1, 2], sum: true);
+        await Run([1, 2, 1, 1], sum: true);
+        await Run([.. Enumerable.Repeat(1, 32)], sum: false);
     }
 
     // -------------------------------------------------------------------------

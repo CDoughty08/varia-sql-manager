@@ -1332,6 +1332,14 @@ internal static class TextChecks
             var literalIn = await Copy(jobs, new ResultsCopyArgs(literalSet.ResultId, [Part(0, 5, 0, 0)], false, "lf", 128, Format: "sqlIn", Distinct: true));
             check(Encoding.UTF8.GetString(literalIn.Text) == "IN (N'a''π', N'猫', N'A''π', N'a''π ')",
                 "sqlIn deduplicates escaped UTF-8 literals across pages, keeping case, trailing spaces and first occurrence");
+            var han = new string('猫', 1024);
+            var largeLiteral = new string('大', 12000);
+            var mixed = new[] { han, largeLiteral, "a", largeLiteral, han, "a" };
+            var mixedSet = Build(store, [new("v", "nvarchar", "text")],
+                mixed.Select(v => new[] { JsonSerializer.SerializeToElement(v) }).ToList(), rowsPerPage: 2);
+            var mixedIn = await Copy(jobs, new ResultsCopyArgs(mixedSet.ResultId, [Part(0, 5, 0, 0)], false, "lf", ResultJobs.MaxCopyBytes, Format: "sqlIn", Distinct: true));
+            check(Encoding.UTF8.GetString(mixedIn.Text) == $"IN (N'{han}', N'{largeLiteral}', N'a')",
+                "sqlIn keeps one ordinal key per repeated literal across scratch sizes and the large-cell fallback");
 
             // Large non-boolean value in a bit/boolean column falls back safely to quoted literal without crashing.
             var hugeBoolCols = new ResultColumn[] { new("flag", "bit", "text") { SortKind = "boolean" } };

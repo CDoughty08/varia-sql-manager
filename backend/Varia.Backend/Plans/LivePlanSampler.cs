@@ -17,7 +17,8 @@ internal sealed record LivePlanFrame(int Batch, int Iteration, int Revision, Pla
 internal sealed class LivePlanSampler(ILiveHost host, LiveGates gates, string connectionId, LivePlanArgs args) : ILiveSampler
 {
     internal const string Probe = "query.plan.operators";
-    private const int MaxXml = 1_048_576, MaxPayload = 196_608, MaxNodes = 2000;
+    private const int MaxXml = 1_048_576, MaxNodes = 2000;
+    internal const int MaxPayload = 196_608;
     private string topology = "";
     private int revision;
     private bool seen;
@@ -114,14 +115,16 @@ internal sealed class LivePlanSampler(ILiveHost host, LiveGates gates, string co
     public void Apply(object value) { if (value is not LivePlanArgs next || next != args) throw new RequestException("INVALID_PARAMS", "A live plan cannot change its query identity."); }
     internal static string Signature(LivePlanTarget target, PlanDocument document) => JsonSerializer.Serialize(new
     {
-        target.Batch, target.Iteration,
+        target.Batch, target.Iteration, document.LiveLiteralDigest,
         Statements = document.Statements.Select(s => new
         {
             s.Id, s.StatementId, s.QueryHash, s.Text,
             Nodes = s.Nodes.Select(n => new
             {
                 n.Id, n.ParentId, n.PhysicalOp, n.LogicalOp, n.Object, n.EstimatedRows, n.EstimatedCost,
-                Literals = n.Properties.Where(p => p.Name is "ScalarOperator.ScalarString" or "Const.ConstValue")
+                Literals = document.LiveLiteralDigest is null
+                    ? n.Properties.Where(p => p.Name is "ScalarOperator.ScalarString" or "Const.ConstValue")
+                    : null
             })
         })
     });

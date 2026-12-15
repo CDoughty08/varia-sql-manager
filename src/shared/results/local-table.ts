@@ -3,7 +3,7 @@
 // that is not on screen (a masked value's secret) can leave through Copy or Save. Copy and Save text is written by the
 // TypeScript twin of ResultTextWriter (text-writer.ts) over a page built here, so it matches a results grid's byte for byte.
 import type { ColumnView, PageView } from '../ipc/wire/pages.ts'
-import { copyText, exportText, jsonKeyBytes, NO_COLUMN_NAME, type CopyFormat, type SqlDialect, type TextColumn, type TextFormat, type TextPart, type TextWriter } from './text-writer.ts'
+import { copyText, exportText, jsonKeyBytes, NO_COLUMN_NAME, type CopyFormat, type PageAt, type SqlDialect, type TextColumn, type TextFormat, type TextPart, type TextWriter } from './text-writer.ts'
 
 /** How a column's values read: numbers right-align, sort by value and are numbers in JSON; the rest is text.
  *  A trailing column with `role: 'tone'` carries each row's tone ('error', 'warning', …) and is hidden from data, copy and save. */
@@ -84,45 +84,73 @@ const encoder = new TextEncoder()
 /** The writer's columns: a number column is `decimal`, so JSON writes its values as numbers when they are numbers. */
 export const textColumns = (columns: readonly LocalColumn[]): TextColumn[] => columns.map(column => ({ name: column.name, dataType: column.kind === 'number' ? 'decimal' : 'nvarchar', wire: 'text' }))
 
+function emptyColumn(count: number): ColumnView {
+  return { wire: 'text', validity: new Uint8Array(Math.ceil(count / 8)), offsets: new Uint32Array(count + 1), data: new Uint8Array(), truncated: undefined, errors: undefined }
+}
+
+function localColumn(table: LocalTableData, order: readonly number[] | undefined, column: number, first: number, count: number): ColumnView {
+  const offsets = new Uint32Array(count + 1), validity = new Uint8Array(Math.ceil(count / 8))
+  let data = new Uint8Array(Math.max(64, count * 16))
+  let at = 0
+  for (let index = 0; index < count; index++) {
+    const value = table.rows[order ? order[first + index] : first + index][column] ?? null
+    if (value !== null) {
+      validity[index >>> 3] |= 1 << (index & 7)
+      if (value.length > 0) {
+        if (at + value.length > data.length) {
+          const grown = new Uint8Array(Math.max(data.length * 2, at + value.length))
+          grown.set(data.subarray(0, at))
+          data = grown
+        }
+        const firstPass = encoder.encodeInto(value, data.subarray(at))
+        at += firstPass.written
+        if (firstPass.read < value.length) {
+          const rest = value.slice(firstPass.read)
+          // UTF-8 takes at most 3 bytes per UTF-16 code unit, so one growth always fits the remainder.
+          const grown = new Uint8Array(Math.max(data.length * 2, at + rest.length * 3))
+          grown.set(data.subarray(0, at))
+          data = grown
+          at += encoder.encodeInto(rest, data.subarray(at)).written
+        }
+      }
+    }
+    offsets[index + 1] = at
+  }
+  const finalData = at === data.length ? data : data.subarray(0, at)
+  return { wire: 'text', validity, offsets, data: finalData, truncated: undefined, errors: undefined }
+}
+
 /** Build a page in the given display order, retaining the original column indexes when only selected cells are needed. */
 export function localPage(table: LocalTableData, order?: readonly number[], first = 0, rows?: number, selected?: readonly number[]): PageView {
   const count = Math.max(0, Math.min(rows ?? Number.MAX_SAFE_INTEGER, (order?.length ?? table.rows.length) - first))
   let byteLength = 0, empty: ColumnView | undefined
   const wanted = selected && selected.length < table.columns.length ? new Set(selected) : undefined
   const columns = table.columns.map((_, column) => {
-    if (wanted && !wanted.has(column)) return empty ??= { wire: 'text', validity: new Uint8Array(Math.ceil(count / 8)), offsets: new Uint32Array(count + 1), data: new Uint8Array(), truncated: undefined, errors: undefined }
-    const offsets = new Uint32Array(count + 1), validity = new Uint8Array(Math.ceil(count / 8))
-    let data = new Uint8Array(Math.max(64, count * 16))
-    let at = 0
-    for (let index = 0; index < count; index++) {
-      const value = table.rows[order ? order[first + index] : first + index][column] ?? null
-      if (value !== null) {
-        validity[index >>> 3] |= 1 << (index & 7)
-        if (value.length > 0) {
-          if (at + value.length > data.length) {
-            const grown = new Uint8Array(Math.max(data.length * 2, at + value.length))
-            grown.set(data.subarray(0, at))
-            data = grown
-          }
-          const firstPass = encoder.encodeInto(value, data.subarray(at))
-          at += firstPass.written
-          if (firstPass.read < value.length) {
-            const rest = value.slice(firstPass.read)
-            // UTF-8 takes at most 3 bytes per UTF-16 code unit, so one growth always fits the remainder.
-            const grown = new Uint8Array(Math.max(data.length * 2, at + rest.length * 3))
-            grown.set(data.subarray(0, at))
-            data = grown
-            at += encoder.encodeInto(rest, data.subarray(at)).written
-          }
-        }
-      }
-      offsets[index + 1] = at
-    }
-    const finalData = at === data.length ? data : data.subarray(0, at)
-    byteLength += at
-    return { wire: 'text' as const, validity, offsets, data: finalData, truncated: undefined, errors: undefined }
+    if (wanted && !wanted.has(column)) return empty ??= emptyColumn(count)
+    const view = localColumn(table, order, column, first, count)
+    byteLength += view.data.byteLength
+    return view
   })
   return { resultId: 0, firstRow: first, rowCount: count, columns, byteLength }
+}
+
+/** For sequential transposed writes only. The writer finishes each page before asking for the next,
+ *  so one column array serves the entire export, even when only a single row survives filtering. */
+export function localColumnPages(table: LocalTableData, order: readonly number[] | undefined, pageRows: number): PageAt {
+  const available = order?.length ?? table.rows.length
+  const empty = emptyColumn(Math.min(pageRows, available))
+  const columns = new Array<ColumnView>(table.columns.length).fill(empty)
+  let previous = 0
+  return (first, last = first, selected) => {
+    const count = Math.max(0, Math.min(pageRows, last - first + 1, available - first))
+    if (selected?.length !== 1) return localPage(table, order, first, count, selected)
+    columns[previous] = empty
+    const column = selected[0]
+    const view = localColumn(table, order, column, first, count)
+    columns[column] = view
+    previous = column
+    return { resultId: 0, firstRow: first, rowCount: count, columns, byteLength: view.data.byteLength }
+  }
 }
 
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true })

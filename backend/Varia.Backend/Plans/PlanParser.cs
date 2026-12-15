@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -53,7 +55,11 @@ internal sealed class PlanStatement
     [JsonPropertyName("diagnostics"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StatementDiagnostics? DiagnosticPayload => IncludeDiagnostics ? Diagnostics : null;
 }
-internal sealed record PlanDocument(string Version, string Build, List<PlanStatement> Statements, List<string> Notices);
+internal sealed record PlanDocument(string Version, string Build, List<PlanStatement> Statements, List<string> Notices)
+{
+    // Sampler only. The public graph keeps the same bounded scalar fields as a captured plan.
+    [JsonIgnore] internal string? LiveLiteralDigest { get; init; }
+}
 
 /// <summary>Showplan is data: never execute it, resolve entities, load a schema or include SQL/names in an error.</summary>
 internal static class PlanParser
@@ -62,6 +68,7 @@ internal static class PlanParser
         Properties = 64, Text = 1_048_576, ReplyBytes = 12_582_912;
     private const string Namespace = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";
     internal static readonly XName ShowplanName = XName.Get("ShowPlanXML", Namespace);
+    private readonly record struct HiddenKey(string Element, string Thread, string Attribute);
     private static RequestException Limit() => new("INVALID_PARAMS", "This execution plan exceeds the viewer's size, depth or operator limit. Open its XML source to inspect it.");
 
     public static PlanDocument Read(PlanParseArgs args, CancellationToken token)
@@ -87,9 +94,11 @@ internal static class PlanParser
             using var xml = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
                 MaxCharactersInDocument = Characters, IgnoreComments = true, IgnoreProcessingInstructions = true });
             var statements = new List<PlanStatement>();
-            var scopes = new Stack<(int Depth, PlanStatement? Statement, PlanNode? Node, bool Warning)>();
+            var scopes = new Stack<(int Depth, PlanStatement? Statement, PlanNode? Node, bool Warning, List<HiddenKey>? Hidden)>();
             PlanStatement? statement = null;
             PlanNode? node = null;
+            List<HiddenKey>? hidden = null;
+            using var literals = includeDiagnostics ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var warning = false;
             var found = false;
             var version = "";
@@ -114,13 +123,18 @@ internal static class PlanParser
                 return value[..(cap - 1)] + "…";
             }
             string Bound(string? value, int cap = 1024) => Budget(value, cap, ref remaining);
+            int Take(int requested, int cap, ref int available)
+            {
+                var length = Math.Min(requested, Math.Min(cap, available));
+                available -= length;
+                if (length < requested) omissions++;
+                return length;
+            }
             string Budget(string? value, int cap, ref int available)
             {
                 value ??= "";
-                var length = Math.Min(value.Length, Math.Min(cap, available));
-                available -= length;
+                var length = Take(value.Length, cap, ref available);
                 if (length == value.Length) return value;
-                omissions++;
                 return length == 0 ? "" : value[..(length - 1)] + "…";
             }
             void Warn(List<string> target, string value)
@@ -135,7 +149,7 @@ internal static class PlanParser
                 if (xml.NodeType == XmlNodeType.EndElement)
                 {
                     if (scopes.TryPeek(out var scope) && scope.Depth == xml.Depth)
-                    { scopes.Pop(); statement = scope.Statement; node = scope.Node; warning = scope.Warning; }
+                    { scopes.Pop(); statement = scope.Statement; node = scope.Node; warning = scope.Warning; hidden = scope.Hidden; }
                     continue;
                 }
                 if (xml.NodeType != XmlNodeType.Element) continue;
@@ -149,7 +163,7 @@ internal static class PlanParser
                     build = Core(xml.GetAttribute("Build"), 128);
                 }
                 if (xml.NamespaceURI != Namespace) continue;
-                var previous = (xml.Depth, statement, node, warning);
+                var previous = (xml.Depth, statement, node, warning, hidden);
                 var scoped = false;
                 var mark = omissions;
                 if (name.StartsWith("Stmt", StringComparison.Ordinal))
@@ -166,6 +180,7 @@ internal static class PlanParser
                     if (textShortened) mark = omissions;
                     statements.Add(statement);
                     node = null;
+                    hidden = null;
                     warning = false;
                     scoped = true;
                 }
@@ -176,6 +191,7 @@ internal static class PlanParser
                         PhysicalOp = Core(xml.GetAttribute("PhysicalOp") ?? "Unknown operator", 128), LogicalOp = Core(xml.GetAttribute("LogicalOp"), 128),
                         EstimatedRows = Number(xml.GetAttribute("EstimateRows")), EstimatedCost = Number(xml.GetAttribute("EstimatedTotalSubtreeCost")) };
                     statement.Nodes.Add(node);
+                    hidden = includeDiagnostics ? null : [];
                     node.Diagnostics.RuntimeDetailsAvailable = includeDiagnostics;
                     if (omissions != mark) { node.IdentityShortened = true; mark = omissions; }
                     scoped = true;
@@ -186,7 +202,6 @@ internal static class PlanParser
                 if (name == "MissingIndexGroup" && statement is not null) Warn(statement.Warnings, "Missing index (estimated impact " + (xml.GetAttribute("Impact") ?? "unknown") + "%)");
                 if (node is not null)
                 {
-                    var thread = includeDiagnostics && name == "RunTimeCountersPerThread" && int.TryParse(xml.GetAttribute("Thread"), NumberStyles.None, CultureInfo.InvariantCulture, out var threadId) ? threadId : (int?)null;
                     if (name == "Object" && node.Object.Length == 0)
                     {
                         var before = omissions;
@@ -199,20 +214,42 @@ internal static class PlanParser
                         diagnostics.Runtime(xml, node, includeDiagnostics);
                     }
                     if (warning && name != "Warnings") Warn(node.Warnings, name);
-                    // Live frames only update aggregate counters. Do not let stale thread and spill
-                    // properties consume the budget for predicates and constants in the topology.
-                    var skipProperties = !includeDiagnostics && (name.StartsWith("RunTimeCountersPerThread", StringComparison.Ordinal) || name.Contains("Spill", StringComparison.Ordinal));
-                    if (!skipProperties && xml.MoveToFirstAttribute())
+                    var hideElement = hidden is not null && (name.StartsWith("RunTimeCountersPerThread", StringComparison.Ordinal) || name.Contains("Spill", StringComparison.Ordinal));
+                    var thread = name == "RunTimeCountersPerThread" && int.TryParse(xml.GetAttribute("Thread"), NumberStyles.None, CultureInfo.InvariantCulture, out var threadId)
+                        ? "[Thread=" + threadId.ToString(CultureInfo.InvariantCulture) + "]" : "";
+                    if (xml.MoveToFirstAttribute())
                     {
                         do
                         {
                             if (xml.NamespaceURI.Length > 0) continue;
                             if (warning && name == "Warnings" && xml.Value is not ("false" or "0")) Warn(node.Warnings, xml.LocalName);
-                            if (!includeDiagnostics && xml.LocalName.Contains("Spill", StringComparison.Ordinal)) continue;
-                            var key = name + (thread is null ? "" : "[Thread=" + thread.Value.ToString(CultureInfo.InvariantCulture) + "]") + "." + xml.LocalName;
+                            if (literals is not null && (name, xml.LocalName) is ("ScalarOperator", "ScalarString") or ("Const", "ConstValue"))
+                            {
+                                // Include every literal before clipping or deduplication. NUL separates fields unambiguously in XML.
+                                literals.AppendData(MemoryMarshal.AsBytes(node.Id.AsSpan()));
+                                literals.AppendData("\0\0"u8);
+                                literals.AppendData(MemoryMarshal.AsBytes(name.AsSpan()));
+                                literals.AppendData("\0\0"u8);
+                                literals.AppendData(MemoryMarshal.AsBytes(xml.Value.AsSpan()));
+                                literals.AppendData("\0\0"u8);
+                            }
+                            if (hidden is not null && (hideElement || xml.LocalName.Contains("Spill", StringComparison.Ordinal)))
+                            {
+                                // Reserve the same slots and text as a captured plan without building stale thread properties.
+                                // Otherwise a parallel plan can change its public scalar identity or exceed the live frame limit.
+                                if (node.Properties.Count + hidden.Count >= Properties || remaining == 0) { omissions++; continue; }
+                                var slot = new HiddenKey(name, thread, xml.LocalName);
+                                var size = name.Length + thread.Length + 1 + xml.LocalName.Length;
+                                if (size <= 128 && hidden.Contains(slot)) continue;
+                                hidden.Add(slot);
+                                Take(size, 128, ref remaining);
+                                Take(xml.Value.Length, 1024, ref remaining);
+                                continue;
+                            }
+                            var key = name + thread + "." + xml.LocalName;
                             if (node.Properties.FirstOrDefault(property => property.Name == key) is { } previousProperty)
                             { if (previousProperty.Value != xml.Value) repeated = true; continue; }
-                            if (node.Properties.Count >= Properties || remaining == 0) { omissions++; continue; }
+                            if (node.Properties.Count + (hidden?.Count ?? 0) >= Properties || remaining == 0) { omissions++; continue; }
                             node.Properties.Add(new(Bound(key, 128), Bound(xml.Value)));
                         } while (xml.MoveToNextAttribute());
                         xml.MoveToElement();
@@ -224,11 +261,14 @@ internal static class PlanParser
                     if (node is not null) node.DetailsShortened = true;
                     else if (statement is not null) statement.DetailsShortened = true;
                 }
-                if (scoped && xml.IsEmptyElement) { statement = previous.statement; node = previous.node; warning = previous.warning; }
+                if (scoped && xml.IsEmptyElement) { statement = previous.statement; node = previous.node; warning = previous.warning; hidden = previous.hidden; }
             }
             if (!found) throw new RequestException("INVALID_PARAMS", "This document is not SQL Server Showplan XML.");
             if (includeDiagnostics) PlanDiagnostics.ApplyTextBudget(statements, (value, cap) => Bound(value, cap), token);
-            var result = new PlanDocument(version, build, statements, omissions > 0 || repeated ? ["Some plan text, properties or diagnostic details were shortened to stay within the viewer's budgets. The XML source is unchanged."] : []);
+            var result = new PlanDocument(version, build, statements, omissions > 0 || repeated ? ["Some plan text, properties or diagnostic details were shortened to stay within the viewer's budgets. The XML source is unchanged."] : [])
+            {
+                LiveLiteralDigest = literals is null ? null : Convert.ToHexString(literals.GetHashAndReset())
+            };
             if (JsonSerializer.SerializeToUtf8Bytes(result).Length > ReplyBytes)
             {
                 if (!includeDiagnostics) throw Limit();

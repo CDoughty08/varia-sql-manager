@@ -239,7 +239,7 @@ internal static class SsisExecutionChecks
         check(first.Sample?.Revision == 1 && reread is null && settled is null && snapshot.Revision == 1,
             "identical SSIS settle reads and empty polls reuse the stored message revision");
 
-        var correction = Poll(8000, [messages[1] with { Message = "Corrected" }]);
+        var correction = Poll(8000, [messages[1] with { Message = "Edited event" }]);
         // A failed or interrupted write followed by an in-memory sort still needs the correction on the next poll.
         var sorted = due with { Sort = [new LiveSortArgs("messageId", false)] };
         var resort = snapshot.Resort(sorted.Sort, null);
@@ -256,5 +256,25 @@ internal static class SsisExecutionChecks
         stable.Reset();
         check(Poll(14000, []) is { Refiltered: true, Rows.Count: 0 }, "SSIS sends an empty revision after reset to clear the old messages");
         tables.Release();
+
+        var tight = new LiveTableSet(tables.Store, Guid.NewGuid().ToString(), LiveCatalog.Current.Limits with { SubscriptionBytes = 1536 * 1024 });
+        var limited = tight.Snapshot(spec, 0);
+        var reader = new SsisExecutionReader(catalog, new SsisExecutionLiveArgs(48213), () => "SSISDB") { MessageSnapshot = limited };
+        LiveReaderTable? Read(long now, IReadOnlyList<SsisLiveMessage> rows) =>
+            reader.CompleteReadForTest(reader.TakeForTest(), rows, now, item: due);
+        var longMessage = new string('m', 4000);
+        var wide = Enumerable.Range(1, 256).Select(i => messages[0] with { Id = i, Type = i == 1 ? 120 : 70, Message = longMessage }).ToArray();
+        var full = limited.Write(Read(1000, wide)!.Rows, new());
+        check(full.Sample?.Descriptor is { RowsStored: 256, Truncated: null } && tight.Budget.UsedBytes > tight.Budget.Limit / 2
+            && Read(2000, []) is null, "a quiet SSIS tick keeps one complete message revision when two would exceed the budget");
+
+        reader.ApplyArgs(new SsisExecutionLiveArgs(48213, [120]));
+        var filtered = limited.Write(reader.Recompute(due)!.Tables[0].Rows, new(Refiltered: true));
+        var quiet = Read(3000, []);
+        var retired = quiet is null ? null : limited.Write(quiet.Rows, new()).Sample;
+        check(filtered.Sample?.Descriptor.RowsStored == 1 && retired?.Retired is [var oldId] && oldId == full.Sample?.Descriptor.ResultId
+            && tight.Store.Find(oldId) is null && tight.Budget.UsedBytes < tight.Budget.Limit / 2 && Read(4000, []) is null,
+            "after the message filter shrinks, one quiet SSIS tick retires the larger revision and the next reuses the small one");
+        tight.Release();
     }
 }
