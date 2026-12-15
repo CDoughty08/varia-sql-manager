@@ -18,7 +18,7 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
       <p>Start with <SettingRef id="textEditor.queryHints.enabled" />. Choose visibility separately for <SettingRef id="textEditor.queryHints.outputType.mode" />, <SettingRef id="textEditor.queryHints.nullability.mode" /> and <SettingRef id="textEditor.queryHints.ordinal.mode" />.</p>
       <p>Choose Always for types to see every known direct column. Use <SettingRef id="textEditor.queryHints.appearance.align" /> to line up labels across neighboring rows.</p>
       <p>In SQL Server, choose <SettingRef id="textEditor.queryHints.outputType.computed" />, <SettingRef id="textEditor.queryHints.outputType.aggregates" /> and <SettingRef id="textEditor.queryHints.outputType.windows" /> separately. For a <code>decimal(12,2)</code> price, <code>SUM(price)</code> returns <code>decimal(38,2)</code>.</p>
-      <p>A <code>LEFT JOIN</code> can make a required column on the right nullable. Turn on <SettingRef id="textEditor.queryHints.nullability.origin" /> to see when SQL Server would add nulls to a column declared <code>NOT NULL</code>.</p>
+      <p>A <code>LEFT JOIN</code> can make a required column on the right nullable. Choose Changed only in <SettingRef id="textEditor.queryHints.nullability.states" /> to focus on those columns. Turn on <SettingRef id="textEditor.queryHints.nullability.origin" /> to include the original <code>NOT NULL</code> state.</p>
       <p>Override a choice by engine, or use <CommandRef id="editor.setQueryHintMode" context="queryEditor" /> for one tab. Silence that tab with <CommandRef id="editor.toggleQueryHints" context="queryEditor" />.</p>
     </>,
     inspect: <>

@@ -69,7 +69,7 @@ export const guideCatalog = {
       'textEditor.queryHints.setMapping.mode', 'textEditor.queryHints.trace.mode', 'textEditor.queryHints.trace.trigger',
       'textEditor.queryHints.lineage.mode', 'textEditor.queryHints.setMapping.byName',
       'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates', 'textEditor.queryHints.outputType.windows',
-      'textEditor.queryHints.nullability.origin', 'textEditor.queryHints.insertTarget.targetType', 'textEditor.queryHints.setMapping.typeDetail'],
+      'textEditor.queryHints.nullability.states', 'textEditor.queryHints.nullability.origin', 'textEditor.queryHints.insertTarget.targetType', 'textEditor.queryHints.setMapping.typeDetail'],
     gestures: [],
     sourceAreas: ['backend/Varia.Backend/Language/TsqlQueryHintInference.cs', 'src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
       'src/renderer/src/editor/query-hint-mappings.ts', 'src/renderer/src/editor/query-hint-trace.ts', 'src/renderer/src/editor/query-hint-trace-view.ts',

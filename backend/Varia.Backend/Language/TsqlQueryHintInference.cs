@@ -5,7 +5,7 @@ namespace Varia.Backend.Language;
 
 internal sealed partial class TsqlQueryHints
 {
-    private enum CollationLabel { Default, Implicit, Explicit }
+    private enum CollationLabel { Default, Implicit, Explicit, Unknown }
 
     private readonly record struct Value(QueryHintType? Type, bool? Nullable = null, string? Evidence = null,
         CollationLabel Label = CollationLabel.Default, bool? NullExtended = null, bool BareNull = false);
@@ -92,7 +92,7 @@ internal sealed partial class TsqlQueryHints
         return () =>
         {
             var value = read();
-            return value.Type is null && value.Nullable is null ? value :
+            return value.Nullable == true || value.Type is null && value.Nullable is null ? value :
                 value with { Nullable = true, NullExtended = value.Nullable == false };
         };
     }
@@ -180,8 +180,11 @@ internal sealed partial class TsqlQueryHints
                 var inherits = Text(targetType) && source.Type is { } original && Text(original);
                 var type = inherits ? targetType with { Collation = source.Type!.Collation } : targetType;
                 if (explicitCasts) Conversion(scope, input, source.Type, type, "expression", explicitCast: true);
-                return new(type, cast is not null ? CastNullable(cast, type) : null, "syntax",
-                    inherits ? source.Label : CollationLabel.Default);
+                // A text source passes its collation through CAST. If that source is unresolved,
+                // the declared width is still known but the collation precedence is not.
+                var label = inherits ? source.Label : Text(targetType) && source.Type is null && !source.BareNull
+                    ? CollationLabel.Unknown : CollationLabel.Default;
+                return new(type, cast is not null ? CastNullable(cast, type) : null, "syntax", label);
             };
         }
 
@@ -257,6 +260,7 @@ internal sealed partial class TsqlQueryHints
     {
         // Explicit COLLATE > column > coercible default. A missing implicit collation does not
         // prove that two indexed columns can be combined, even if their declared widths match.
+        if (first.Label == CollationLabel.Unknown || second.Label == CollationLabel.Unknown) return default;
         var label = first.Label >= second.Label ? first : second;
         var collation = label.Type!.Collation;
         if (first.Label == second.Label && label.Label != CollationLabel.Default &&

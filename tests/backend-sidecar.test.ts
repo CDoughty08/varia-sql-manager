@@ -110,6 +110,32 @@ function header(kind: number, length: number, id = 1, arg = 0, flags = 0, magic 
 const requestFrame = (id: number, value: unknown) => encodeFrame(FrameKind.REQUEST, id, 0, encodeControl(value))
 
 describe('real .NET sidecar over protocol v2', () => {
+  it('validates SQL Server expression, null extension and mapping evidence over the wire', async () => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    type Request = BackendMethods['language.queryHints']['params']
+    const run = async (text: string, families: Request['families']) => {
+      const request: Request = { documentId, requestId: crypto.randomUUID(), version: ++version, context: { providerId: 'sqlserver' }, text, families }
+      const response = await call(connection, 'language.queryHints', request)
+      expect(validateResult('language.queryHints', response, request)).toEqual(response)
+      return response.items
+    }
+    try {
+      const sql = 'SELECT (b.id), (SUM(a.id) OVER ()) FROM (SELECT 1 AS id) a LEFT JOIN (SELECT 2 AS id) b ON a.id=b.id'
+      const join = await run(sql, ['outputType', 'nullability'])
+      expect(join).toContainEqual(expect.objectContaining({ form: 'column', nullExtended: true,
+        nullable: { value: true, evidence: 'inferred' } }))
+      expect(join).toContainEqual(expect.objectContaining({ computation: 'window', type: { value: { base: 'int' }, evidence: 'inferred' } }))
+      const set = await run('SELECT CAST(1 AS smallint) UNION ALL SELECT CAST(2 AS bigint)', ['setMapping'])
+      expect(set).toContainEqual(expect.objectContaining({ setType: { value: { base: 'bigint' }, evidence: 'inferred' } }))
+      expect(set.some(item => 'type' in item)).toBe(false)
+      const values = await run('INSERT T (id) VALUES (CAST(NULL AS int))', ['nullability'])
+      expect(values).toContainEqual(expect.objectContaining({ kind: 'output', nullable: { value: true, evidence: 'inferred' } }))
+      expect(values.some(item => 'type' in item)).toBe(false)
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
   it.each(['sqlserver', 'bigquery'] as const)('checks %s scope, source and identifier metadata through the wire', async providerId => {
     const connection = sharedBackend(), documentId = crypto.randomUUID()
     let version = 0

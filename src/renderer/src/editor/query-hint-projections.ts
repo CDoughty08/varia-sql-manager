@@ -164,7 +164,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     const nullable = item.nullable
     if (!nullable || !('value' in nullable) || !local && nullable.evidence === 'inferred') continue
     const states = settings['textEditor.queryHints.nullability.states']
-    if (states !== 'both' && !nullable.value) continue
+    if (states === 'changed' ? !item.nullExtended : states !== 'both' && !nullable.value) continue
     if (!accept('nullability', item, nullable.evidence !== 'index' || smart, span)) continue
     const words = nullable.value ? 'nullable' : 'not null'
     const symbol = nullable.value ? '?' : '!'

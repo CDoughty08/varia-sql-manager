@@ -259,6 +259,7 @@ async function checkMappings(page, mod, application) {
   await settings(page, { defaultMode: 'off', 'insertTarget.mode': 'always' })
   await pasteScript(page, mod, application, importSample)
   await page.keyboard.press('Escape')
+  await expect(editorLines(page).filter({ hasText: 'account' }).first()).toBeVisible()
   const word = await editorWordPoint(page, 'account')
   await page.mouse.click(word.x, word.y)
   const capture = async name => {

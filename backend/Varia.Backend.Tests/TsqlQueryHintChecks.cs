@@ -524,7 +524,10 @@ internal static partial class TsqlQueryHintChecks
         details.SetTyped(Column("Uncertain"), number, 4, 10, 0, 5, TypedFlags.None);
         Column("Missing");
         b.Text("TotalPrice");
-        var function = b.Add("function", "Functions", null, schema, "TotalPrice", null, false);
+        var function = b.Add("function", "Functions", "scalar", schema, "TotalPrice", null, false);
+        b.Text("AggregateOnly");
+        var aggregate = b.Add("function", "Functions", "aggregate", schema, "AggregateOnly", null, false);
+        details.SetTyped(aggregate, money, 9, 18, 2, 0, TypedFlags.None);
         details.SetTyped(function, money, 9, 18, 2, 0, TypedFlags.None);
         return new(database, b.Build(), 0, 0, 0) { CaseSensitive = caseSensitive };
     }

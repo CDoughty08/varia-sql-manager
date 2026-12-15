@@ -220,7 +220,9 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             name = null;
         }
         var expressionSpan = Span(expression);
-        var form = expression switch
+        var category = expression;
+        while (category is ParenthesisExpression { Collation: null } wrapper) category = wrapper.Expression;
+        var form = category switch
         {
             Literal => "literal",
             ColumnReferenceExpression { ColumnType: ColumnType.Regular } => "column",
@@ -243,7 +245,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         var item = new QueryHintItem(slots.Count, "output", expressionSpan, Scope: scope, Ordinal: ordinal,
             Name: name is null ? null : new(name, "syntax"), Form: form, AliasEnd: aliasEnd, AliasStart: aliasStart,
             SourceFree: (trace || lineage) && SourceFree(expression) ? true : null);
-        if (EvaluateTypes && expression is FunctionCall { CallTarget: null } call)
+        if (EvaluateTypes && category is FunctionCall { CallTarget: null } call)
             item = item with { Computation = Computation(call) };
         // Set mapping may need an input's type while output labels are off. Include preceding
         // definitions but do not probe unrelated top-level SELECT lists or INSERT VALUES rows.

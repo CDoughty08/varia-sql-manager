@@ -25,10 +25,10 @@ internal sealed partial class TsqlQueryHints
         }
         if (insert.InsertSource is SelectInsertSource select)
         {
-            if (inserts || sets || trace || lineage || conversions) MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
+            if (inserts || sets || trace || lineage || EvaluateTypes || ordinals) MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
             return;
         }
-        if (!inserts && !trace && !lineage && !conversions) return;
+        if (!inserts && !trace && !lineage && !EvaluateTypes) return;
         if (statement.WithCtesAndXmlNamespaces is not null) { facts.Incomplete("unsupported"); return; }
         if (insert.InsertSource is not ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 } values)
         {
@@ -52,7 +52,7 @@ internal sealed partial class TsqlQueryHints
                 token.ThrowIfCancellationRequested();
                 Output(row.ColumnValues[j], scope, j + 1);
             }
-            if (matches) Pair("assigns", scope + 1, root + 1, width);
+            if (matches && (inserts || trace || lineage || conversions)) Pair("assigns", scope + 1, root + 1, width);
             starts.Add(scope + 1);
             if (trace)
                 for (var j = 0; j < row.ColumnValues.Count && !OverBudget; j++)
@@ -61,7 +61,7 @@ internal sealed partial class TsqlQueryHints
         if (matches && conversions) afterValues.Add(() => Results(starts, width, root + 1, rows: true));
     }
 
-    private bool Targets(InsertSpecification insert, QueryHintSpan span)
+    private bool Targets(InsertSpecification insert, QueryHintSpan span, WithCtesAndXmlNamespaces? clause = null)
     {
         if (insert.Columns.Count >= QueryHintBuilder.MaxItems - slots.Count)
         {
@@ -94,13 +94,17 @@ internal sealed partial class TsqlQueryHints
         }
 
         var root = slots.Count;
+        // Target slots must precede the WITH scopes. Check shadowing before consulting the
+        // physical catalog, even when the CTE's own projected columns cannot be proven.
+        var shadowed = table is not null && path.Length == 1 && clause?.CommonTableExpressions.Any(cte =>
+            StringComparer.OrdinalIgnoreCase.Equals(Key(cte.ExpressionName.Value), Key(path[0]))) == true;
         slots.Add((new(root, "scope", span, Destination: path), null));
         foreach (var column in insert.Columns)
         {
             token.ThrowIfCancellationRequested();
             var label = column.MultiPartIdentifier.Identifiers[0].Value;
             slots.Add((new(slots.Count, "target", Span(column), Scope: root, Ordinal: slots.Count - root,
-                Name: new(label, "syntax")), inserts || conversions ? Target(insert, column) : null));
+                Name: new(label, "syntax")), !shadowed && (inserts || conversions) ? Target(insert, column) : null));
         }
         WriteUse(insert, root);
         return true;
@@ -115,10 +119,10 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert is not null && !inserts && !trace && !lineage && !conversions && branches.Count == 1) return;
+        if (insert is not null && !inserts && !trace && !lineage && !EvaluateTypes && !ordinals && branches.Count == 1) return;
         var root = slots.Count;
         if (insert is null) slots.Add((new(root, "scope", span, ReturnsRows: true), null));
-        else if (!Targets(insert, span)) return;
+        else if (!Targets(insert, span, clause)) return;
         if (!With(clause, root)) return;
 
         // Prove the entire route before publishing even a matching prefix. The combined type and

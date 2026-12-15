@@ -87,7 +87,7 @@ const help: Record<string, string> = {
   'outputType.numericFacets': 'Show numeric precision and scale when known.',
   'outputType.length': 'Include known lengths, such as varchar(64).',
   'outputType.casing': 'Use the dialect’s type names or force uppercase or lowercase.',
-  'nullability.states': 'Choose Both states to include known non-nullable results.',
+  'nullability.states': 'Choose Changed only for columns made nullable by a join, or Both states to include known non-nullable results.',
   'nullability.style': 'Use words or a compact symbol to indicate nullability.',
   'ordinal.orderBy': 'Identify the projected column referenced by a position in ORDER BY.',
   'ordinal.groupBy': 'Identify positional references in GoogleSQL GROUP BY. SQL Server does not use these positions.',

@@ -124,7 +124,8 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
             if (parents.Count == 0) continue;
             foreach (var (index, source) in parents)
             {
-                if (source.Return is not { } result || table.Kind(index) != "function") continue;
+                if (source.Return is not { } result || table.Kind(index) != "function" ||
+                    table.Subtype(index) is not ("scalar" or "clrScalar")) continue;
                 if (source.Ambiguous) result.Reason = "ambiguous";
                 result.Found = true;
                 result.Detail = table.Typed(index);

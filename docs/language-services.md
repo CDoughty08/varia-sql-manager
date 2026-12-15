@@ -36,7 +36,7 @@ to move to the expression.
 | Inline hint | What to look for |
 | --- | --- |
 | Output type | Smart highlights the current column, renamed outputs and supported expressions. Choose whether to include literals, casts, direct columns, length, precision and scale. |
-| Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
+| Nullability | Show nullable expressions, changes caused by joins or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
 
 ### SQL Server expression types
@@ -55,14 +55,17 @@ different units, collations conflict, or a parameterization choice could affect 
 
 In a `LEFT JOIN` or `OUTER APPLY`, a column on the right can be null even when declared `NOT NULL`.
 A `RIGHT JOIN` can extend the left side with nulls and a `FULL JOIN` can extend both. The editor marks
-a change only when it knows the source was non-nullable. Turn on **Include source nullability** to see
+a change only when it knows the source was non-nullable. Choose **Changed only** to focus on those columns.
+Turn on **Include source nullability** to see
 `[nullable · source not null]` in the default style. Qualify columns in joins to make their source clear.
 
 ### Compare SQL Server input and destination types
 
 For `INSERT INTO Contacts (PostalCode) SELECT zip FROM Customers`, **Show target type** can add the
 declared type of `PostalCode` to the destination label. The editor needs an explicit target list and a
-known type from a local declaration or the available index.
+known type from a local declaration or the available index. A CTE can hide a table with the same name.
+In that case the editor omits the destination type. You can still see types on the input expressions
+with **INSERT destination** turned off.
 
 For positional `UNION`, `INTERSECT` and `EXCEPT`, choose **Show types** in the set mapping settings to see
 the combined result. For example, `SELECT 1 AS id UNION ALL SELECT CAST(2 AS bigint)` combines an

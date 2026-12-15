@@ -16,27 +16,43 @@ internal static partial class TsqlQueryHintChecks
                ISNULL(@a, @b), CAST(NULL AS varchar(30)) + 'ab', CAST(NULL AS nvarchar(8)) + N'🌈';
         """;
 
+    private const string WidthGolden = """
+        DECLARE @v varchar(5000), @n nvarchar(3000), @long varchar(max);
+        SELECT @v+@v, @n+@n, @v+@long, LEN(@long), @v COLLATE Latin1_General_100_BIN2;
+        """;
+    private const string JoinGolden = "SELECT a.id, b.id FROM (SELECT 1 AS id) a LEFT JOIN (SELECT 2 AS id) b ON a.id=b.id;";
+    private const string SetGolden = "SELECT CAST(1 AS smallint) UNION ALL SELECT CAST(2 AS bigint);";
+
+    private static QueryHintItem[] DescribedOutputs(QueryHintResult graph)
+    {
+        var root = graph.Items.Single(i => i.ReturnsRows == true && i.Parent is null);
+        return [.. Outputs(graph).Where(i => i.Scope == root.Id || i.SetType is not null && graph.Items[i.Scope!.Value].Parent == root.Id)];
+    }
+
     internal static async Task LiveAsync(Action<bool, string> check, SqlService service, ConnectionInfo connection, SqlConnection probe)
     {
         const string metadata = """
-            SELECT column_ordinal, system_type_name FROM sys.dm_exec_describe_first_result_set(@sql, NULL, 0)
+            SELECT column_ordinal, system_type_name, is_nullable, collation_name
+            FROM sys.dm_exec_describe_first_result_set(@sql, NULL, 0)
             WHERE is_hidden = 0 ORDER BY column_ordinal;
             """;
         foreach (var sql in new[]
         {
-            ArithmeticGolden,
+            ArithmeticGolden, WidthGolden, JoinGolden, SetGolden,
             "DECLARE @v decimal(24,8); SELECT AVG(@v), SUM(@v), COUNT_BIG(*), MIN(@v), MAX(@v);",
             "SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), SUM(CAST(1 AS smallint)) OVER ();"
         })
         {
-            var outputs = Outputs(await Bind(service, sql, connection.Id, ["outputType"]));
+            var outputs = DescribedOutputs(await Bind(service, sql, connection.Id, ["outputType", "nullability"]));
             await using var command = new SqlCommand(metadata, probe) { CommandTimeout = 10 };
             command.Parameters.Add("@sql", SqlDbType.NVarChar, -1).Value = sql;
             await using var reader = await command.ExecuteReaderAsync();
             var count = 0;
             while (await reader.ReadAsync())
             {
-                var type = outputs[count].Type?.Value;
+                check(count < outputs.Length, "SQL Server exposes no more columns than the bounded projection");
+                var item = outputs[count];
+                var type = (item.SetType ?? item.Type)?.Value;
                 var formatted = type switch
                 {
                     { Precision: { } p, Scale: { } s } => $"{type.Base}({p},{s})",
@@ -45,6 +61,10 @@ internal static partial class TsqlQueryHintChecks
                 };
                 check(reader.GetInt32(0) == ++count && reader.GetString(1) == formatted,
                     "bounded local inference matches SQL Server's described type in projection order");
+                if (sql == JoinGolden)
+                    check(item.Nullable?.Value == reader.GetBoolean(2), "join null extension agrees with SQL Server metadata");
+                if (type?.Collation is { } collation)
+                    check(reader.GetString(3) == collation, "explicit collation agrees with SQL Server metadata");
             }
             check(count != 0 && count == outputs.Length, "SQL Server's described width matches the local projection");
         }
@@ -53,6 +73,13 @@ internal static partial class TsqlQueryHintChecks
     private static async Task Inference(SqlService service, Action<bool, string> check)
     {
         async Task<QueryHintItem[]> Types(string text) => Outputs(await Bind(service, text, families: ["outputType"]));
+        check(DescribedOutputs(await Bind(service, WidthGolden)) is [
+                { Type.Value.Capacity.Size: 8000 }, { Type.Value.Capacity.Size: 4000 }, { Type.Value.Capacity.Size: "max" },
+                { Type.Value.Base: "bigint" }, { Type.Value.Collation: "Latin1_General_100_BIN2" }] &&
+            DescribedOutputs(await Bind(service, JoinGolden)) is [{ Nullable.Value: false }, { Nullable.Value: true, NullExtended: true }] &&
+            DescribedOutputs(await Bind(service, SetGolden)) is [{ Type.Value.Base: "smallint", SetType.Value.Base: "bigint" }],
+            "provider comparison selects only the outer output and the combined set type with precise widths and join nullability");
+
         check(await Types(ArithmeticGolden) is [
             { Type.Value: { Base: "decimal", Precision: 15, Scale: 4 } },
             { Type.Value: { Precision: 15, Scale: 4 } },
@@ -74,6 +101,15 @@ internal static partial class TsqlQueryHintChecks
             { Type: null }, { Type.Value: { Precision: 6, Scale: 3 } }, { Type.Value: { Precision: 2, Scale: 2 } },
             { Type.Value: { Base: "varbinary", Capacity: { Size: 2, Unit: "bytes" } } }, { Type.Value.Base: "int" }],
             "precision 38 products preserve six digits, low scales or remaining capacity and avoid parameter-sensitive integer promotion");
+
+        check(await Types("""
+            DECLARE @d decimal(12,2);
+            SELECT (SUM(@d)), ((ROW_NUMBER() OVER (ORDER BY @d))), (CAST(1 AS int)), (1);
+            """) is [{ Computation: "aggregate" }, { Computation: "window" }, { Form: "cast" }, { Form: "literal" }],
+            "parentheses preserve the output family filter without changing the source span");
+        check(await Types("SELECT CAST(unknown1 AS varchar(4)) + CAST(unknown2 AS varchar(5)), CAST(unknown1 AS varchar(4))")
+            is [{ Type: null }, { Type.Value.Capacity.Size: 4 }],
+            "a cast proves its width but cannot turn an unknown input collation into the database default");
 
         var aggregate = await Types("""
             DECLARE @d decimal(12,2), @i smallint;
@@ -131,6 +167,11 @@ internal static partial class TsqlQueryHintChecks
             { Type.Value: { Capacity.Size: 64, Collation: "Latin1_General_100_BIN2" } }, { Type: null },
             { Type.Value.Collation: "Latin1_General_100_BIN2" }, { Type.Value: { Capacity.Size: 33, Collation: "Latin1_General_100_BIN2" } }],
             "indexed collations combine when equal and yield to explicit COLLATE, while conflicting implicit labels stay unknown");
+        check(await Fields("SELECT (b.Id), b.Code FROM Thing a LEFT JOIN Thing b ON a.Id=b.Id") is
+            [{ Form: "column", NullExtended: true }, { Nullable: { Value: true, Evidence: "index" }, NullExtended: null }],
+            "a nullable source keeps its indexed provenance when a join can also produce nulls");
+        check(await Fields("SELECT app.AggregateOnly(Id) FROM Thing") is [{ Type: null }],
+            "a non-scalar return is not proof of a scalar function type");
         check(await Fields("SELECT a.Uncertain, b.Uncertain FROM Thing a LEFT JOIN Thing b ON a.Id=b.Id") is
             [{ Nullable: null }, { Nullable: { Value: true, Evidence: "inferred" }, NullExtended: null }],
             "absence of a source nullability flag never proves that an outer join changed it");
@@ -178,6 +219,17 @@ internal static partial class TsqlQueryHintChecks
             (await Bind(service, writes, id, ["insertTarget"])).Items.Where(i => i.Kind == "target").ToArray() is
                 [{ Type.Value.Base: "int" }, { Type.Value.Capacity.Size: 32 }],
             "assignment uses target metadata even when the target has lower precedence and output types are off");
+
+        const string shadow = "WITH Thing AS (SELECT Price AS Id FROM app.Thing) INSERT Thing(Id) SELECT CAST(1 AS bigint)";
+        var shadowed = await Bind(service, shadow, id, ["insertTarget", "narrowing"]);
+        check(shadowed.Items.Any(i => i is { Kind: "target", Type: null }) && shadowed.Edges.Any(e => e.Kind == "assigns") &&
+            shadowed.Items.All(i => i.Conversion?.Context != "write"),
+            "a CTE destination cannot inherit an identically named physical table's type or conversion");
+        check(Outputs(await Bind(service, writes, id, ["outputType"])) is
+                [{ Type.Value.Base: "bigint" }, { Type.Value.Capacity.Size: 90 }] &&
+            Outputs(await Bind(service, "INSERT app.Thing(Id) VALUES (CAST(NULL AS int))", id, ["nullability"])) is
+                [{ Type: null, Nullable.Value: true }],
+            "SELECT and VALUES inputs remain independently eligible when INSERT target labels are disabled");
 
         const string combined = "SELECT CAST(1 AS tinyint) AS x UNION ALL SELECT CAST(2 AS bigint)";
         var setOnly = await Bind(service, combined, families: ["setMapping"]);
