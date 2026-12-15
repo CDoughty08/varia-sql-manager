@@ -184,6 +184,29 @@ describe('matching BigQuery query hint evidence', () => {
     f.service.dispose()
   })
 
+  it('keeps a completed estimate when schema visibility changes without resurrecting discarded fields', async () => {
+    const options = enabled()
+    const f = fixture({}, () => options)
+    f.model.edit('SELECT 1 AS items')
+    f.replies.push(ok({ bytesProcessed: 20 * GiB }))
+    f.tick()
+    await f.settle()
+    expect(f.evidence()?.schema).toEqual(schema)
+    options.schema = false
+    f.service.reconcileHintOptions(f.tab.id)
+    expect(f.evidence()?.bytesProcessed).toBe(20 * GiB)
+    expect(f.evidence()).not.toHaveProperty('schema')
+    options.schema = true
+    f.notify()
+    expect(f.evidence()?.bytesProcessed).toBe(20 * GiB)
+    expect(f.evidence()).not.toHaveProperty('schema')
+    f.setAnswer({ run: false })
+    expect(await f.service.beforeExecute(f.tab.id, 'SELECT 1 AS items')).toBe(false)
+    expect(f.asked[0].prompt).toMatchObject({ kind: 'threshold', bytes: 20 * GiB })
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledOnce()
+    f.service.dispose()
+  })
+
   it('revokes in-flight claims on revision, session, defaults, connection and mute changes, even if reversed', async () => {
     const options = enabled()
     const f = fixture({}, () => options)

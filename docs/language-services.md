@@ -51,9 +51,11 @@ threshold or include incomplete estimates. Lower bounds are labelled. A missing 
 appears as a numeric zero. These choices leave execution prompts and billing limits unchanged.
 
 **Use BigQuery dry-run schemas** can supplement type and nullability hints when the returned schema matches
-every output. It takes effect on a subsequent ordinary dry run. An edit, target change, session change or
-unverifiable statement removes stale evidence. Scripts, remote result estimates and ambiguous output lists
-cannot establish a schema for an individual SELECT.
+every output. Turning it off drops the schema and keeps any matching scan estimate. Turning it back on
+waits for the next ordinary dry run. A single statement preview can supply a schema for that SELECT alone.
+An edit, target change, session change or unverifiable statement removes stale evidence. The hints stay
+hidden when the session defaults are unknown. Script estimates, remote result estimates and ambiguous
+output lists cannot establish a schema for an individual SELECT.
 
 ### Control what appears
 

@@ -5,7 +5,7 @@ import { queryHintCatalog, queryHintSample } from '../../../shared/query-hints/c
 import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { requestsHint, resolveHintMode, type HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
-import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
+import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
 import { Emitter } from '../core/events'
 import type { KeyDownEvent } from '../core/keybindings'
 import type { Disposable } from '../core/types'
@@ -15,7 +15,7 @@ import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/Editor
 import { QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
 import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
-import { projectionLabels } from './query-hint-projections'
+import { activeScope, projectionLabels } from './query-hint-projections'
 import { estimateLabels, estimateOverlay, estimateStatement } from './query-hint-estimates'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
 
@@ -57,6 +57,7 @@ interface Slot {
   held: boolean
   reveal: boolean
   picker?: number
+  estimatePicker?: number
   labels?: readonly QueryHintLabel[]
 }
 
@@ -128,7 +129,6 @@ export class QueryHintController implements Disposable {
     this.stops = [
       deps.bigQueryCost?.subscribeHintEvidence(id => {
         for (const slot of this.slots.values()) if (slot.binding?.id === id) {
-          this.closePicker(slot)
           this.clearView(slot)
           this.queue(slot)
         }
@@ -147,7 +147,6 @@ export class QueryHintController implements Disposable {
           previous.values['queryExecution.bigQuery.costThreshold'] !== next.values['queryExecution.bigQuery.costThreshold'] ||
           previous.values['queryExecution.bigQuery.showCost'] !== next.values['queryExecution.bigQuery.showCost'] ||
           previous.values['textEditor.googleSql.dryRunDiagnostics'] !== next.values['textEditor.googleSql.dryRunDiagnostics']
-        if (repaint) for (const slot of this.slots.values()) if (slot.binding?.provider === 'bigquery') this.closePicker(slot)
         if (previous.values['textEditor.queryHints.hold'] !== next.values['textEditor.queryHints.hold']) {
           for (const slot of this.slots.values()) this.release(slot)
         }
@@ -177,7 +176,7 @@ export class QueryHintController implements Disposable {
 
   indexChanged(event: IndexChangedEvent) {
     for (const slot of this.slots.values()) {
-      if (slot.binding?.provider === 'bigquery' && this.deps.documents.get(slot.binding.id)?.connectionId === event.connectionId) {
+      if (event.reason !== 'attached' && slot.binding?.provider === 'bigquery' && this.deps.documents.get(slot.binding.id)?.connectionId === event.connectionId) {
         this.deps.bigQueryCost?.invalidateHintEvidence(slot.binding.id)
       }
     }
@@ -273,8 +272,9 @@ export class QueryHintController implements Disposable {
     const view = this.view(slot, binding)
     const families = activeHintIds.filter(id => id !== 'scanBytes' && id !== 'scanCost' && id !== 'estimateDetails'
       && requestsHint(resolveHintMode(values, id, view).mode, view.reveal))
-    // Cost data comes from the dry-run owner. Only ask the local binder for the statement extent.
-    if (!families.length && binding.provider === 'bigquery' && this.estimateOptions(binding.id).enabled) families.push('ordinal')
+    // The local binder returns grouped statement extents only in the ordinal pass. Their
+    // visibility remains independent of requesting this prerequisite for an estimate.
+    if (binding.provider === 'bigquery' && !families.includes('ordinal') && this.estimateOptions(binding.id).enabled) families.push('ordinal')
     if (!families.length) return
     return { families, settingsRevision: revision, typingPause: values['textEditor.queryHints.typingPause'], analysisKey: binding.key }
   }
@@ -305,7 +305,7 @@ export class QueryHintController implements Disposable {
       }
       const previous = slot.demand
       slot.demand = next && this.requested(slot, next)
-      if (next?.provider === 'bigquery' && !this.estimateOptions(next.id).enabled) this.deps.bigQueryCost?.invalidateHintEvidence(next.id)
+      if (next?.provider === 'bigquery') this.deps.bigQueryCost?.reconcileHintOptions(next.id)
       if (previous?.families.join() !== slot.demand?.families.join() || previous?.typingPause !== slot.demand?.typingPause) changed = true
       if (!slot.demand) {
         this.clearView(slot)
@@ -325,7 +325,7 @@ export class QueryHintController implements Disposable {
     const prior = slot.binding
     this.release(slot)
     slot.binding = slot.demand = undefined
-    if (prior?.provider === 'bigquery' && !this.estimateOptions(prior.id).enabled) this.deps.bigQueryCost?.invalidateHintEvidence(prior.id)
+    if (prior?.provider === 'bigquery') this.deps.bigQueryCost?.reconcileHintOptions(prior.id)
     slot.reveal = false
     this.clearView(slot)
     this.closePicker(slot)
@@ -345,6 +345,7 @@ export class QueryHintController implements Disposable {
   }
 
   private clearView(slot: Slot) {
+    if (slot.estimatePicker !== undefined && slot.estimatePicker === slot.picker) this.closePicker(slot)
     if (slot.frame !== undefined) slot.page.defaultView?.cancelAnimationFrame(slot.frame)
     slot.frame = undefined
     slot.view?.dispose()
@@ -386,7 +387,8 @@ export class QueryHintController implements Disposable {
     const view = this.view(slot, binding)
     const text = model.getValue()
     const cost = binding.provider === 'bigquery' ? this.deps.bigQueryCost : undefined
-    const estimate = cost?.hintEvidence(binding.id, model)
+    const limit = values['textEditor.queryHints.maxItems']
+    const estimate = facts.items.length <= limit && cost?.hintEvidence(binding.id, model)
     const root = estimate && estimateStatement(facts, estimate.span, text)
     const overlay = estimate && root && values['textEditor.queryHints.estimatedSchema']
       ? estimateOverlay(facts, root.id, estimate, values['textEditor.queryHints.outputType.depth']) : undefined
@@ -397,20 +399,22 @@ export class QueryHintController implements Disposable {
       return { line: lineNumber, column, label, evidence, projection, priority }
     })
     if (estimate && root && cost) items.push(...estimateLabels(estimate, {
-      settings: values, view, span: root.span, anchor: model.getPositionAt(root.span.start), selections, caret,
+      settings: values, view, span: root.span, anchor: model.getPositionAt(root.span.start), selections,
+      current: activeScope(facts.items.filter(item => item.kind === 'scope'), caret) === root.id,
       thresholdGiB: cost.thresholdFor(binding.id),
       inspect: details => actions.push(() => {
-        if (cost.hintEvidence(binding.id, model) !== estimate || this.deps.settings.getSnapshot().values !== values) return
+        // Repaint already retires the action on relevant settings changes. Other preferences
+        // can replace the settings object without changing this view.
+        if (cost.hintEvidence(binding.id, model) !== estimate) return
         quickInput.show({
           purpose: 'queryHints', ariaLabel: 'BigQuery estimate', title: 'BigQuery estimate', placeholder: 'Filter details',
           items: details.map((label, index) => ({ id: String(index), label })), sort: 'none', noun: 'details',
           onDidAccept: () => { if (sameBinding(binding, this.binding(slot))) editor.focus() },
-          onDidHide: () => { slot.picker = undefined }
+          onDidHide: () => { slot.estimatePicker = slot.picker = undefined }
         })
-        slot.picker = quickInput.getSnapshot().session
+        slot.estimatePicker = slot.picker = quickInput.getSnapshot().session
       }) - 1
     }))
-    const limit = values['textEditor.queryHints.maxItems']
     if (items.length > limit) items.sort((a, b) => (b.priority ?? 50) - (a.priority ?? 50)).length = limit
     if (slot.facts === facts && sameLabels(items, slot.labels)) return
     this.clearView(slot)
@@ -421,6 +425,8 @@ export class QueryHintController implements Disposable {
     slot.view = renderQueryHints(monaco, editor, quickInput, {
       current,
       activate: index => {
+        // A selection or caret change may still be waiting for the next animation frame.
+        if (slot.frame !== undefined) this.paint(slot)
         if (actions[index]) void queryHintActions.execute(this.deps.commands(), binding.id, current, actions[index])
       },
       subscribe: listener => {
@@ -494,7 +500,7 @@ export class QueryHintController implements Disposable {
 
   setMode(id: string, hint: ActiveHintId, mode: HintMode) {
     const slot = this.target(id)
-    if (!slot?.binding || !activeHintIds.includes(hint) || !Object.hasOwn(hintModeLabels, mode)) return false
+    if (!slot?.binding || !activeHintIds.includes(hint) || !supportsHint(hint, slot.binding.provider) || !Object.hasOwn(hintModeLabels, mode)) return false
     const tab = this.tab(slot.binding)
     if (mode === 'inherit') delete tab.modes[hint]
     else tab.modes[hint] = mode
@@ -515,7 +521,7 @@ export class QueryHintController implements Disposable {
     const slot = this.target(id)
     if (!slot) return false
     if (!hint) return this.pickKind(slot, 'Configure query hint', selected => this.configure(id, selected))
-    if (!activeHintIds.includes(hint)) return false
+    if (!slot.binding || !activeHintIds.includes(hint) || !supportsHint(hint, slot.binding.provider)) return false
     this.deps.settings.openDialog(undefined, hintModeKey(hint))
     return true
   }
@@ -533,7 +539,10 @@ export class QueryHintController implements Disposable {
   }
 
   private pickKind(slot: Slot, title: string, choose: (id: ActiveHintId) => void) {
-    const items = activeHintIds.map(id => ({ id, label: queryHintCatalog[id].label, description: queryHintSample(id, slot.binding?.provider) }))
+    const provider = slot.binding?.provider
+    if (!provider) return false
+    const items = activeHintIds.filter(id => supportsHint(id, provider))
+      .map(id => ({ id, label: queryHintCatalog[id].label, description: queryHintSample(id, provider) }))
     return this.pick(slot, title, items, choose)
   }
 

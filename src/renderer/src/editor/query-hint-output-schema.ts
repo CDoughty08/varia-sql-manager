@@ -41,7 +41,9 @@ export function mergeOutputSchema(facts: QueryHintsResult, schema: Schema): Outp
   const { provider, version, statement, columns, evidence } = schema
   if (provider !== facts.provider || version !== facts.version || !columns.length ||
       evidence === 'described' && provider !== 'sqlserver' || evidence === 'estimated' && provider !== 'bigquery') return
-  const roots = facts.items.filter(item => item.kind === 'scope' && item.parent === undefined && item.returnsRows)
+  // Only a verified dry-run slice can coexist with unrelated SELECTs in the document.
+  const roots = facts.items.filter(item => item.kind === 'scope' && item.parent === undefined && item.returnsRows &&
+    (evidence !== 'estimated' || sameSpan(item.span, statement)))
   if (roots.length !== 1 || !sameSpan(roots[0].span, statement)) return
   const scope = roots[0].id
   const outputs: Output[] = []
