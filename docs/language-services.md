@@ -68,9 +68,11 @@ existing Quick Fix available under its usual conditions. **Expand \*** invokes t
 formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
 
 An INSERT or set mapping can cross a visible wildcard when every branch has a complete, matching shape.
-You can keep the three wildcard controls off and still see these mappings. Start a trace at the destination
-to follow one particular column through a multi-column star. In GoogleSQL, `USING` can contribute more than
-one source. A `REPLACE` column follows the replacement expression when its origin is known.
+Start a trace at the destination to follow one particular column through a multi-column star.
+**Column source** prefixes each label with its output name, such as `price ← Orders.price`. Both source labels
+and mappings work with the three wildcard controls off. In GoogleSQL, `USING` can contribute more than
+one source. A `REPLACE` column follows the replacement expression. If any input is unresolved,
+the base source label stays hidden.
 
 ### Control what appears
 

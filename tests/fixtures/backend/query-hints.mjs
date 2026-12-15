@@ -6,7 +6,7 @@ export const hintSamples = {
 
 // The caret ends on FROM, outside the existing Quick Fix's automatic wildcard trigger.
 export const starSample = 'SELECT *\nFROM dbo.Orders o'
-export const starMappingSample = 'INSERT INTO Archive (OrderKey, BuyerKey)\n' + starSample
+export const starMappingSample = 'INSERT INTO Archive (OrderKey, BuyerKey)\nSELECT *\nFROM dbo.OrderKeys o'
 
 export const importSample = 'INSERT INTO Contacts (CustomerId, PostalCode)\n' +
   'SELECT\n    account AS id,\n    zip AS code\nFROM Customers\n' +
@@ -90,8 +90,8 @@ export function queryHintReply({ context, version, text, families }) {
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
   if (text.replaceAll('\r\n', '\n') === importSample) return importReply(result, text, families)
   if (provider === 'sqlserver' && text.replaceAll('\r\n', '\n') === starMappingSample && context.connectionId &&
-    families.some(id => ['insertTarget', 'trace'].includes(id))) {
-    const path = ['AppData', 'dbo', 'Orders']
+    families.some(id => ['insertTarget', 'trace', 'lineage'].includes(id))) {
+    const path = ['AppData', 'dbo', 'OrderKeys']
     const span = part => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length })
     const name = value => ({ value, evidence: 'syntax' })
     items.push(
@@ -100,7 +100,7 @@ export function queryHintReply({ context, version, text, families }) {
       { id: 2, kind: 'target', scope: 0, ordinal: 2, name: name('BuyerKey'), span: span('BuyerKey') },
       { id: 3, kind: 'scope', parent: 0, span: { start: span('SELECT').start, end: text.length }, wildcardMatch: 'position' },
       { id: 4, kind: 'star', scope: 3, span: span('*'), source: 5 },
-      { id: 5, kind: 'source', scope: 3, path, span: span('dbo.Orders'), name: name('o') }
+      { id: 5, kind: 'source', scope: 3, path, span: span('dbo.OrderKeys'), name: name('o') }
     )
     return { ...result, isIncomplete: true, reasons: ['unknownWidth'], projections: [{ path, columns: ['OrderId', 'CustomerId'] }] }
   }

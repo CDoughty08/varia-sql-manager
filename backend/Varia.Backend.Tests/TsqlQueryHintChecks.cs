@@ -398,6 +398,21 @@ internal static class TsqlQueryHintChecks
         var derived = await Bind(service, "SELECT d.*, 1 FROM (SELECT 1 x, 2 y) d", families: ["starAction", "outputType"]);
         check(derived.Items is [_, { Source: 3 }, { Type.Value.Base: "int", Ordinal: null }, { Local: true }],
             "a derived wildcard and the later type are independent, with no ordinal claim after the gap");
+        foreach (var (family, sql) in new[]
+        {
+            ("insertTarget", "INSERT dst(a, b) SELECT * FROM (SELECT 1 x) a JOIN (SELECT 2 y) b ON 1=1"),
+            ("setMapping", "SELECT * FROM (SELECT 1 x) a CROSS JOIN (SELECT 2 y) b UNION ALL SELECT 3, 4"),
+            ("trace", "INSERT dst(a, b) SELECT * FROM ((SELECT 1 x) a CROSS JOIN (SELECT 2 y) b)")
+        })
+        {
+            var joined = await Bind(service, sql, families: [family]);
+            check(joined.Items.Any(i => i.WildcardMatch == "position") &&
+                joined.Items.SingleOrDefault(i => i.Kind == "star") is { Sources: [var left, var right] } &&
+                joined.Items[left] is { Local: true, Name.Value: "a" } &&
+                joined.Items[right] is { Local: true, Name.Value: "b" } &&
+                joined.Edges.All(e => e.Kind == "contributes"),
+                family + " alone identifies both local inputs but defers pairing until the complete wildcard resolves");
+        }
         foreach (var sql in new[]
         {
             "SELECT COUNT(*), 2 * 3", "SELECT 1 WHERE EXISTS (SELECT * FROM t)", "SELECT * FROM dbo.T",

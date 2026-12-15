@@ -2,8 +2,9 @@ import { queryHintLimits, type QueryHintGraph, type QueryHintItem, type QueryHin
 import { showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import { hintPrefix, type HintOverrides } from '../../../shared/settings/query-hints'
 import { mappingLabels } from './query-hint-mappings'
-import { isWildcardOutput } from './query-hint-wildcard-mappings'
+import { wildcardDetails } from './query-hint-wildcard-mappings'
 import { lineageLabels } from './query-hint-lineage'
+import { hintEvidenceLimit } from './query-hint-layout'
 
 type Scope = Extract<QueryHintItem, { kind: 'scope' }>
 type Output = Extract<QueryHintItem, { kind: 'output' }>
@@ -134,15 +135,15 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     }
     if (item.kind !== 'output') continue
     const span = { start: item.aliasStart ?? item.span.start, end: item.aliasEnd ?? item.span.end }
+    const input = wildcardDetails(item) && item.name && 'value' in item.name ? item.name.value + ' ' : ''
     if (accept('lineage', item, true, span)) {
       const source = lineage(item)
       if (source && accept('lineage', item, source.smart, span)) {
-        add('lineage', span, short(source.label, compact ? 64 : 384), short(source.evidence, 512), item.scope)
+        add('lineage', span, short(input + source.label, compact ? 64 : 384), short(source.evidence, hintEvidenceLimit), item.scope)
       }
     }
     for (const mapping of mappings(item)) {
       if (!mapping || !accept(mapping.id, item, mapping.smart, span)) continue
-      const input = isWildcardOutput(item) && item.name && 'value' in item.name ? item.name.value + ' ' : ''
       add(mapping.id, span, short(input + mapping.label, compact ? 64 : 384), mapping.evidence, item.scope)
     }
     const smart = item.form !== 'column' || item.aliasEnd !== undefined || item.aliasStart !== undefined ||

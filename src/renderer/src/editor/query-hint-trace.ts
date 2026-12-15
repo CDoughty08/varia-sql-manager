@@ -1,6 +1,7 @@
 import { queryHintLimits, type QueryHintEdge, type QueryHintGraph, type QueryHintItem } from '../../../shared/query-hints/facts'
 import { showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
+import { wildcardDetails } from './query-hint-wildcard-mappings'
 
 type Span = QueryHintItem['span']
 type Node = Extract<QueryHintItem, { kind: 'source' | 'expression' | 'output' | 'target' }>
@@ -79,7 +80,8 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
       best = score
     }
   }
-  if (!root || ambiguous) return
+  // An unresolved replacement might be the only other slot. Its missing edges do not disambiguate the star.
+  if (!root || ambiguous || root.node.kind === 'output' && (wildcardDetails(root.node)?.width ?? 1) > 1) return
   let current: Extract<QueryHintItem, { kind: 'scope' }> | undefined
   for (const node of graph.items) {
     if (node.kind === 'scope' && node.span.start <= caret && caret <= node.span.end

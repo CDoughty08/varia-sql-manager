@@ -4,10 +4,33 @@ import type { QueryHintItem } from '../src/shared/query-hints/facts'
 import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { stitchWildcardMappings } from '../src/renderer/src/editor/query-hint-wildcard-mappings'
 import { columnTrace } from '../src/renderer/src/editor/query-hint-trace'
+import { projectionLabels } from '../src/renderer/src/editor/query-hint-projections'
+import { resolveHotStars } from '../src/renderer/src/editor/query-hint-stars'
+import type { HintOverrides } from '../src/shared/settings/query-hints'
 import { defaultSettings } from '../src/shared/settings/catalog'
 
 const name = (value: string) => ({ value, evidence: 'syntax' as const })
 const span = (start: number, length = 1) => ({ start, end: start + length })
+const locate = (sql: string) => (token: string) => span(sql.indexOf(token), token.length)
+const link = (from: number, to: number) => ({ from, to, kind: 'contributes' as const, evidence: 'syntax' as const })
+async function resolve(sql: string, facts: QueryHintsResult, limit = 100) {
+  const sites = await resolveHotStars(facts, findStarsInQuery(sql, facts.provider), { database: 'db' }, sql.length, 200, () => true)
+  expect(sites).toHaveLength(1)
+  return stitchWildcardMappings(facts, sites, limit)
+}
+function lineage(graph: QueryHintsResult, anchor: number, settings: HintOverrides = {}) {
+  return projectionLabels(graph, {
+    text: '', caret: anchor, selections: [], view: { provider: graph.provider },
+    settings: { ...defaultSettings, 'textEditor.queryHints.enabled': true, 'textEditor.queryHints.lineage.mode': 'always',
+      'textEditor.queryHints.lineage.summarize': false, ...settings }
+  }).filter(label => label.id === 'lineage' && label.span.start === anchor).map(label => label.label)
+}
+function trace(graph: QueryHintsResult, caret: number) {
+  return columnTrace(graph, {
+    settings: { ...defaultSettings, 'textEditor.queryHints.enabled': true, 'textEditor.queryHints.trace.mode': 'always' },
+    caret, selection: { start: caret, end: caret }, explicit: true, view: { provider: graph.provider, reveal: true }
+  })
+}
 
 function fixture(named = false) {
   const wildcardMatch = named ? 'name' as const : 'position' as const
@@ -42,13 +65,81 @@ describe('wildcard mappings', () => {
       [named ? 'branchByName' : 'branch', 8, named ? 9 : 10],
       ['assigns', 9, 1], ['assigns', 10, 2]
     ])
-    const trace = (caret: number) => columnTrace(graph, {
-      settings: { ...defaultSettings, 'textEditor.queryHints.enabled': true, 'textEditor.queryHints.trace.mode': 'always' },
-      caret, selection: { start: caret, end: caret }, explicit: true,
-      view: { provider: 'bigquery', reveal: true }
-    })
-    expect(trace(25)).toBeUndefined()
-    expect(trace(10)?.hops.map(h => h.span.start)).toEqual(expect.arrayContaining([10, 25, 35, named ? 60 : 75]))
+    expect(trace(graph, 25)).toBeUndefined()
+    expect(trace(graph, 10)?.hops.map(h => h.span.start)).toEqual(expect.arrayContaining([10, 25, 35, named ? 60 : 75]))
+  })
+
+  it('follows the SQL Server derived alias to its own slot at the exact display budget', async () => {
+    const body = '(SELECT o.Amount AS parsed FROM dbo.Orders o) d'
+    const sql = 'INSERT dst (total) SELECT d.* FROM ' + body
+    const at = locate(sql)
+    const items: QueryHintItem[] = [
+      { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
+      { id: 1, kind: 'target', span: at('total'), scope: 0, ordinal: 1, name: name('total') },
+      { id: 2, kind: 'scope', span: at('SELECT d.* FROM ' + body), parent: 0, wildcardMatch: 'position' },
+      { id: 3, kind: 'scope', span: at(body), parent: 2, declarationKind: 'derived', declaration: 'd', identifier: span(sql.length - 1) },
+      { id: 4, kind: 'output', span: at('o.Amount'), scope: 3, ordinal: 1, form: 'column', aliasEnd: at('parsed').end,
+        name: name('parsed'), origin: ['dbo', 'Orders', 'Amount'], qualifier: 'o', relation: 5 },
+      { id: 5, kind: 'source', span: at('dbo.Orders'), scope: 3, name: name('Orders'), usage: 'read' },
+      { id: 6, kind: 'star', span: at('d.*'), scope: 2, source: 8 },
+      { id: 7, kind: 'source', span: span(sql.length - 1), scope: 2, name: name('d'), definitionId: 3, usage: 'read' },
+      { id: 8, kind: 'source', span: at(body), scope: 2, name: name('d'), local: true }
+    ]
+    const graph = await resolve(sql, { provider: 'sqlserver', version: 1, items, edges: [link(5, 4)],
+      reasons: ['unknownWidth'], isIncomplete: true }, items.length)
+    const star = at('d.*').start
+    expect(trace(graph, at('total').start)?.hops.map(h => h.span.start)).toEqual([at('total').start, star, at('o.Amount').start, at('dbo.Orders').start])
+    expect(lineage(graph, star)).toEqual(['parsed ← Orders.Amount'])
+    expect(lineage(graph, star, { 'textEditor.queryHints.lineage.source': 'nearest' })).toEqual(['parsed ← d.parsed'])
+    expect(lineage(graph, star, { 'textEditor.queryHints.lineage.aliasesOnly': true })).toEqual([])
+  })
+
+  it('keeps both USING relations and requires complete evidence for the base label', async () => {
+    const left = '(SELECT a.id FROM ds.A a) l', right = '(SELECT 2 AS id) r'
+    const sql = 'SELECT * FROM ' + left + ' JOIN ' + right + ' USING (id)'
+    const at = locate(sql)
+    const origin = { kind: 'output' as const, span: at('2'), scope: 3, ordinal: 1, id: 4, name: name('id') }
+    const items: QueryHintItem[] = [
+      { id: 0, kind: 'scope', span: at(sql), returnsRows: true },
+      { id: 1, kind: 'scope', span: at(left), parent: 0, declarationKind: 'derived', declaration: 'l', identifier: span(at(left).end - 1) },
+      { id: 2, kind: 'output', span: at('a.id'), scope: 1, ordinal: 1, name: name('id'), origin: ['ds', 'A', 'id'] },
+      { id: 3, kind: 'scope', span: at(right), parent: 0, declarationKind: 'derived', declaration: 'r', identifier: span(at(right).end - 1) },
+      origin,
+      { id: 5, kind: 'star', span: at('*'), scope: 0, sources: [6, 7] },
+      { id: 6, kind: 'source', span: at(left), scope: 0, name: name('l'), definitionId: 1, local: true },
+      { id: 7, kind: 'source', span: at(right), scope: 0, name: name('r'), definitionId: 3, local: true }
+    ]
+    const graph = () => resolve(sql, { provider: 'bigquery', version: 1, items, edges: [], reasons: ['unknownWidth'], isIncomplete: true })
+    const star = at('*').start
+    const unknown = await graph()
+    expect(trace(unknown, star)?.hops.map(h => h.span.start)).toEqual(expect.arrayContaining([star, at('a.id').start, at('2').start]))
+    expect(lineage(unknown, star, { 'textEditor.queryHints.lineage.source': 'nearest' })).toEqual(['id ← l.id, r.id'])
+    expect(lineage(unknown, star)).toEqual([])
+    items[4] = { ...origin, sourceFree: true }
+    expect(lineage(await graph(), star)).toEqual(['id ← A.id'])
+    items[4] = { ...origin, name: name('unrelated') }
+    expect((await graph()).edges).toEqual([])
+  })
+
+  it('retains both aliases when a USING key points at the same CTE output twice', async () => {
+    const cte = 'c AS (SELECT a.id FROM ds.A a)'
+    const sql = 'WITH ' + cte + ' SELECT * FROM c l JOIN c r USING (id)'
+    const at = locate(sql)
+    const left = span(at('c l').start), right = span(at('c r').start)
+    const graph = await resolve(sql, { provider: 'bigquery', version: 1, reasons: ['unknownWidth'], isIncomplete: true, edges: [], items: [
+      { id: 0, kind: 'scope', span: at(sql), returnsRows: true },
+      { id: 1, kind: 'scope', span: at(cte), parent: 0, declarationKind: 'cte', declaration: 'c', identifier: at('c') },
+      { id: 2, kind: 'output', span: at('a.id'), scope: 1, ordinal: 1, name: name('id'), origin: ['ds', 'A', 'id'] },
+      { id: 3, kind: 'scope', span: at('SELECT * FROM c l JOIN c r USING (id)'), parent: 0 },
+      { id: 4, kind: 'star', span: at('*'), scope: 3, sources: [5, 6] },
+      { id: 5, kind: 'source', span: left, scope: 3, name: name('l'), definitionId: 1, local: true },
+      { id: 6, kind: 'source', span: right, scope: 3, name: name('r'), definitionId: 1, local: true }
+    ] })
+    const star = at('*').start
+    expect(lineage(graph, star, { 'textEditor.queryHints.lineage.source': 'nearest',
+      'textEditor.queryHints.lineage.qualification': 'alias' })).toEqual(['id ← l.id, r.id'])
+    expect(lineage(graph, star)).toEqual(['id ← A.id'])
+    expect(trace(graph, star)?.hops.map(h => h.span.start)).toEqual(expect.arrayContaining([left.start, right.start, at('a.id').start]))
   })
 
   it('omits every assignment and branch if any arm is unresolved, missing, mismatched or over budget', () => {
@@ -66,14 +157,56 @@ describe('wildcard mappings', () => {
 
   it('links the exact replacement expression and never reuses its previous source on a mismatch', () => {
     const { facts, items, site } = fixture()
-    items.push({ id: 50, kind: 'expression', scope: 3, span: span(28), name: name('a') })
+    items.push({ id: 50, kind: 'expression', scope: 3, span: span(28), name: name('a'), origin: ['Details', 'b'] })
     const star = { ...site.star, replacements: [50] }
     items[4] = star
     for (const start of [28, 29]) {
       const columns = [{ ...site.columns[0], replaced: true, replacementSpan: span(start) }, site.columns[1]]
       const graph = stitchWildcardMappings(facts, [{ ...site, star, columns }], 100)
       expect(graph.edges.filter(e => e.kind === 'contributes' && e.to === 51).map(e => e.from)).toEqual(start === 28 ? [50] : [])
+      expect(lineage(graph, 25, { 'textEditor.queryHints.lineage.aliasesOnly': true })).toEqual(start === 28 ? ['a ← Details.b'] : [])
     }
+  })
+
+  it('does not select a multi-column star when only one contributor is known', () => {
+    const { facts, site } = fixture()
+    const columns = [{ ...site.columns[0], replaced: true }, site.columns[1]]
+    const graph = stitchWildcardMappings({ ...facts, items: facts.items.slice(0, 6).filter(i => i.kind !== 'target') },
+      [{ ...site, columns }], 100)
+    expect(graph.edges).toHaveLength(1)
+    expect(trace(graph, 25)).toBeUndefined()
+  })
+
+  it('preserves a later qualified origin after an unknown width without inventing positions', async () => {
+    const sql = 'SELECT m.*, o.* FROM dbo.Missing m CROSS JOIN dbo.Orders o'
+    const at = locate(sql)
+    const path = ['db', 'dbo', 'Orders']
+    const graph = await resolve(sql, { provider: 'sqlserver', version: 1, reasons: ['unknownWidth'], isIncomplete: true,
+      projections: [{ path, columns: ['Id'] }], edges: [], items: [
+        { id: 0, kind: 'scope', span: at(sql), returnsRows: true },
+        { id: 1, kind: 'star', span: at('m.*'), scope: 0 },
+        { id: 2, kind: 'star', span: at('o.*'), scope: 0, source: 3 },
+        { id: 3, kind: 'source', span: at('dbo.Orders'), scope: 0, name: name('o'), path }
+      ] })
+    expect(graph.items[2]).toMatchObject({ kind: 'output', ordinal: undefined })
+    expect(lineage(graph, at('o.*').start)).toEqual(['Id ← Orders.Id'])
+    expect(trace(graph, at('o.*').start)?.hops.map(h => h.label)).toEqual(['Output · Id', 'Source · o'])
+  })
+
+  it('uses structured, indexed paths and original aliases even for embedded dots', async () => {
+    const sql = 'SELECT o.* FROM dbo.[Orders.2025] AS o'
+    const at = locate(sql)
+    const path = ['db', 'dbo', 'Orders.2025']
+    const graph = await resolve(sql, { provider: 'sqlserver', version: 1, reasons: ['unknownWidth'], isIncomplete: true,
+      projections: [{ path, columns: ['Id', 'Amount'] }], edges: [], items: [
+        { id: 0, kind: 'scope', span: at(sql), returnsRows: true },
+        { id: 1, kind: 'star', span: at('o.*'), scope: 0, source: 2 },
+        { id: 2, kind: 'source', span: at('dbo.[Orders.2025]'), scope: 0, name: name('o'), path }
+      ] })
+    expect(lineage(graph, at('o.*').start, { 'textEditor.queryHints.lineage.qualification': 'full' }))
+      .toEqual(['Id ← db.dbo."Orders.2025".Id', 'Amount ← db.dbo."Orders.2025".Amount'])
+    expect(lineage(graph, at('o.*').start, { 'textEditor.queryHints.lineage.qualification': 'alias' }))
+      .toEqual(['Id ← o.Id', 'Amount ← o.Amount'])
   })
 
   it('keeps original ordinals and paths for USING, removes EXCEPT and separates the REPLACE span', async () => {

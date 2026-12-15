@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { projectionLabels } from '../src/renderer/src/editor/query-hint-projections'
+import { hintEvidenceLimit, prepareHints } from '../src/renderer/src/editor/query-hint-layout'
 import { queryHintGraphSchema, type QueryHintGraph, type QueryHintItem } from '../src/shared/query-hints/facts'
 import { activeHintSettings, type HintOverrides } from '../src/shared/settings/query-hints'
 
@@ -35,6 +36,22 @@ function labels(prefs: HintOverrides = {}, input = graph) {
   }).map(label => label.label)
 }
 describe('column source evidence', () => {
+  it('keeps a verified source visible when its fully qualified path overflows the inspector', () => {
+    const input = change(3, { origin: ['a'.repeat(110), '𐐀'.repeat(60), 'price'] })
+    const labels = projectionLabels(schema.parse(input), {
+      settings: { ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'off',
+        'textEditor.queryHints.lineage.mode': 'always' },
+      text: sql, caret: 0, selections: [], view: { provider: input.provider }
+    })
+    const prepared = prepareHints({ getLineCount: () => 1, getLineContent: () => sql },
+      labels.map(({ anchor, label, evidence }) => ({ line: 1, column: anchor + 1, label, evidence })))
+    expect(prepared).toHaveLength(2)
+    for (const { evidence } of prepared) {
+      expect(evidence.length).toBeLessThanOrEqual(hintEvidenceLimit)
+      expect(evidence.endsWith('…')).toBe(true)
+    }
+  })
+
   it('keeps path segments intact and separates nearby names from base columns', () => {
     expect(labels()).toEqual(['← Orders.price', '← Orders.price'])
     expect(labels({ 'textEditor.queryHints.lineage.source': 'nearest', 'textEditor.queryHints.lineage.qualification': 'alias' }))

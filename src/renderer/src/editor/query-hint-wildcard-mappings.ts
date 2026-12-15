@@ -4,10 +4,12 @@ import type { QueryHintStar } from './query-hint-stars'
 
 type Item<K extends QueryHintItem['kind']> = Extract<QueryHintItem, { kind: K }>
 type Output = Item<'output'>
-const expandedNodes = new WeakSet<Output>()
-export const isWildcardOutput = (node: Output) => expandedNodes.has(node)
+type Origin = Pick<Output, 'origin' | 'qualifier' | 'relation'>
+// A USING key can have several nearest relations, including two aliases of the same definition.
+const expandedNodes = new WeakMap<Output, { width: number, sources: Origin[] }>()
+export const wildcardDetails = (node: Output) => expandedNodes.get(node)
 type Source = Item<'source'>
-const sourceKey = (s: Source) => [s.scope, s.span.start, s.span.end].join('/')
+const sourceKey = (s: Source, span = s.span) => [s.scope, span.start, span.end].join('/')
 const value = (s: Item<'expression' | 'output' | 'source'>) => s.name && 'value' in s.name ? s.name.value : undefined
 const append = <T>(map: Map<number, T[]>, key: number, item: T) => {
   let list = map.get(key)
@@ -22,7 +24,7 @@ const nameKey = (node: Output) => {
 /** A render-only view. The validated broker graph remains the owner and the only source of permissions.
  * Never infer widths from a prefix, a replacement string, a source's spelling or a parser recovery. */
 export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly QueryHintStar[], limit: number): QueryHintsResult {
-  if (!sites.length || facts.items.length >= limit) return facts
+  if (!sites.length || facts.items.length > limit) return facts
   const nodes = new Map(facts.items.map(node => [node.id, node]))
   const projections = new Map<number, Item<'output' | 'star'>[]>()
   const targets = new Map<number, Item<'target'>[]>()
@@ -36,7 +38,10 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
     if (item.kind === 'target') append(targets, item.scope, item)
     if (item.kind === 'output' || item.kind === 'star') append(projections, item.scope, item)
     if (item.kind === 'source' && item.definitionId !== undefined && item.usage !== 'write') {
-      const key = sourceKey(item)
+      // ScriptDom's read spans only a derived alias, but Expand * spans the whole derived table.
+      const definition = nodes.get(item.definitionId)
+      const derived = definition?.kind === 'scope' && definition.declarationKind === 'derived' && definition.parent === item.scope
+      const key = sourceKey(item, derived ? definition.span : item.span)
       locals.set(key, locals.has(key) ? undefined : item)
     }
   }
@@ -48,8 +53,9 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
   const cap = Math.min(queryHintLimits.items, limit)
   for (const [scope, slots] of projections) {
     const row: Output[] = []
+    let knownWidth = true
     for (const slot of slots) {
-      const ordinal = row.length + 1
+      const ordinal = knownWidth ? row.length + 1 : undefined
       if (slot.kind === 'output') {
         const item = slot.ordinal === ordinal ? slot : { ...slot, ordinal }
         row.push(item)
@@ -57,22 +63,23 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         continue
       }
       const site = resolved.get(slot.id)
-      if (!site || site.star !== slot || !site.columns.length) { row.length = 0; break }
+      // A gap ends positional claims. Later qualified stars can still have independent origins.
+      if (!site || site.star !== slot || !site.columns.length) { knownWidth = false; continue }
       size += site.columns.length - 1
       if (size > cap) return facts
       const expanded: Output[] = []
       for (const column of site.columns) {
         if (!hintLabelSchema.safeParse(column.name).success) return facts
-        const node: Output = { id: next++, kind: 'output', span: slot.span, scope, ordinal: row.length + 1,
+        const node: Output = { id: next++, kind: 'output', span: slot.span, scope, ordinal: knownWidth ? row.length + 1 : undefined,
           name: { value: column.name, evidence: 'syntax' } }
-        expandedNodes.add(node)
+        expandedNodes.set(node, { width: site.columns.length, sources: [] })
         row.push(node)
         expanded.push(node)
         origins.push({ node, star: slot, column })
       }
       replacements.set(slot.id, expanded)
     }
-    if (row.length) complete.set(scope, row)
+    if (row.length && knownWidth) complete.set(scope, row)
   }
   if (!origins.length) return facts
   let work = queryHintLimits.edges * 4
@@ -87,30 +94,46 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         if (--work < 0) return facts
         const expr = nodes.get(id)
         if (expr?.kind === 'expression' && expr.span.start === span.start && expr.span.end === span.end &&
-          expr.scope === node.scope && value(expr) === column.name) { link(id, node.id); break }
+          expr.scope === node.scope && value(expr) === column.name) {
+          node.form = 'expression'
+          link(id, node.id)
+          break
+        }
       }
       continue
     }
     const ids = star.sources ?? [star.source]
     const inputs = column.inputs ?? []
     const seen = new Set<number>()
-    const contributors: number[] = []
+    const contributors = new Set<number>()
+    const paths: Origin[] = []
     for (const input of inputs) {
       if (--work < 0) return facts
       const id = ids[input.sourceIndex]
       const source = id === undefined ? undefined : nodes.get(id)
       if (source?.kind !== 'source' || source.scope !== star.scope || !input.span || seen.has(source.id) ||
         source.span.start !== input.span.start || source.span.end !== input.span.end) break
-      seen.add(source.id)
       const local = source.definitionId === undefined ? locals.get(sourceKey(source)) : source
-      const inner = local?.definitionId === undefined ? undefined : complete.get(local.definitionId)
-      const origin = inner?.[input.ordinal - 1]
-      if (origin && value(origin) === input.name) contributors.push(origin.id)
-      else contributors.push(source.id)
+      const definition = local?.definitionId === undefined ? undefined : nodes.get(local.definitionId)
+      if (definition?.kind === 'scope') {
+        const origin = complete.get(definition.id)?.[input.ordinal - 1]
+        if (!origin || value(origin) !== input.name) break
+        contributors.add(origin.id)
+        if (definition.declarationKind === 'cte') contributors.add(source.id)
+        if (definition.declaration) paths.push({ origin: [definition.declaration, input.name], relation: source.id, qualifier: value(source) })
+      } else {
+        contributors.add(source.id)
+        if (source.path) paths.push({ origin: [...source.path, input.name], relation: source.id, qualifier: value(source) })
+      }
+      seen.add(source.id)
     }
     // A USING column can have multiple contributors. Do not imply a unique source when one is missing.
-    if (contributors.length && contributors.length === inputs.length) {
-      for (const from of new Set(contributors)) link(from, node.id)
+    if (contributors.size && seen.size === inputs.length) {
+      for (const from of contributors) link(from, node.id)
+      if (paths.length === inputs.length) {
+        node.form = 'column'
+        expandedNodes.get(node)!.sources = paths
+      }
     }
     if (edges.length > queryHintLimits.edges) return facts
   }

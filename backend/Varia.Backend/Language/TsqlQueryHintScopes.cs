@@ -149,6 +149,7 @@ internal sealed partial class TsqlQueryHints
         if (depth >= 16) return null;
         var inputs = new List<Input>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var wildcard = stars && query.SelectElements.Any(element => element is SelectStarExpression);
         var pending = new Stack<TableReference>(query.FromClause.TableReferences.Reverse());
         while (pending.TryPop(out var reference))
         {
@@ -157,9 +158,14 @@ internal sealed partial class TsqlQueryHints
             Input? item;
             switch (reference)
             {
-                case QualifiedJoin join when trace || lineage:
+                // Positional mapping needs the same ordered star inputs with tracing switched off.
+                case JoinTableReference join when join is QualifiedJoin && (trace || lineage || wildcard) ||
+                    wildcard && join is UnqualifiedJoin { UnqualifiedJoinType: UnqualifiedJoinType.CrossJoin }:
                     pending.Push(join.SecondTableReference);
                     pending.Push(join.FirstTableReference);
+                    continue;
+                case JoinParenthesisTableReference parens when wildcard:
+                    pending.Push(parens.Join);
                     continue;
                 case NamedTableReference table:
                     var path = table.SchemaObject.Identifiers.Select(part => part?.Value ?? "").ToArray();
