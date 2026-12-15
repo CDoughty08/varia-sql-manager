@@ -88,11 +88,18 @@ interface CteScope {
   readonly parent?: CteScope
   readonly entries?: ReadonlyMap<string, { readonly cte: ParsedCte; readonly order: number }>
   readonly visibleUpTo: number
-  readonly google?: { rangeBudget: number, unverifiedTable(parts: readonly string[], start: number): boolean }
+  readonly google?: { rangeBudget: number, joinBudget: number, unverifiedTable(parts: readonly string[], start: number): boolean }
   readonly hasRange?: (lower: string) => boolean
 }
 
 const EMPTY_CTE_SCOPE: CteScope = { visibleUpTo: -1 }
+
+// A USING key can touch every preceding input. Nested groups and successive pipe stages
+// can also copy all those links. Stop the statement before allocating a quadratic plan.
+const joinBudgetExceeded = Symbol('join budget')
+function chargeJoin(scope: CteScope, links: number) {
+  if (scope.google && (scope.google.joinBudget -= links) < 0) throw joinBudgetExceeded
+}
 
 function lookupCte(scope: CteScope | undefined, key: string): ParsedCte | undefined {
   let cur = scope
@@ -588,6 +595,7 @@ function googleScriptScope(tokens: readonly NormToken[], sql: string): CteScope 
     visibleUpTo: -1,
     google: {
       rangeBudget: sql.length * 4,
+      joinBudget: 0,
       unverifiedTable: (parts, start) => parts.length < 3 && (start >= project ||
         (parts.length === 2 ? parts[0].toUpperCase() === '_SESSION'
           : start >= dataset || start >= (temporary.get(parts[0].toLowerCase()) ?? Infinity)))
@@ -877,9 +885,11 @@ function parseWithCtes(
   let i = from
   if (!isWord(tokens[i], 'WITH')) return { ctes: outerCtes, next: from }
   i++
-  if (dialect === 'bigquery' && i < end && isWord(tokens[i], 'RECURSIVE')) i++
+  const recursive = dialect === 'bigquery' && i < end && isWord(tokens[i], 'RECURSIVE')
+  if (recursive) i++
 
   const frameEntries = new Map<string, { readonly cte: ParsedCte; readonly order: number }>()
+  const bodies: { entry: ParsedCte, start: number, end: number, position: number }[] = []
   let order = 0
 
   while (i < end) {
@@ -908,14 +918,18 @@ function parseWithCtes(
     const cteEntry: ParsedCte = { name: cteName, explicitColumns, ambiguous: frameEntries.has(cteName.toLowerCase()) }
     const cteOrder = order++
     frameEntries.set(cteName.toLowerCase(), { cte: cteEntry, order: cteOrder })
-    const bodyScope: CteScope = { ...outerCtes, parent: outerCtes, entries: frameEntries, visibleUpTo: cteOrder }
-    const bodyBlock = parseQueryRange(sql, tokens, match, bodyOpen + 1, bodyClose, dialect, bodyScope, databaseOverride, collectedStars, depth + 1, cteEntry)
-    cteEntry.bodyBlock = bodyBlock
+    bodies.push({ entry: cteEntry, start: bodyOpen + 1, end: bodyClose, position: cteOrder })
     i = bodyClose + 1
     if (i < end && isPunct(tokens[i], ',')) { i++; continue }
     break
   }
   const finalScope: CteScope = order > 0 ? { ...outerCtes, parent: outerCtes, entries: frameEntries, visibleUpTo: order - 1 } : outerCtes
+  // Register the entire frame before binding any body. Only GoogleSQL WITH RECURSIVE
+  // can see later siblings. The column resolver checks for cycles by declaration identity.
+  for (const { entry, start, end: stop, position } of bodies) {
+    const visible = recursive ? finalScope : { ...finalScope, visibleUpTo: position }
+    entry.bodyBlock = parseQueryRange(sql, tokens, match, start, stop, dialect, visible, databaseOverride, collectedStars, depth + 1, entry)
+  }
   return { ctes: finalScope, next: order > 0 ? i : from }
 }
 
@@ -1096,8 +1110,10 @@ function parseSelectItem(
   // Trailing implicit alias `expr alias` (not after `.`, operator, or keyword)
   if (end - start >= 2 && isAliasToken(tokens[end - 1], dialect)) {
     const prev = tokens[end - 2]
-    const prevEndsValue = prev.kind === 'word' || prev.kind === 'quoted' || prev.kind === 'string' || prev.kind === 'number' || prev.kind === 'variable' || isPunct(prev, ')')
-    if (prevEndsValue && !isWord(prev, 'CASE', 'WHEN', 'THEN', 'ELSE', 'AND', 'OR', 'NOT', 'IN', 'IS', 'LIKE', 'BETWEEN', 'AS')) {
+    const prevEndsValue = prev.kind === 'word' || prev.kind === 'quoted' || prev.kind === 'string' || prev.kind === 'number' ||
+      prev.kind === 'variable' || isPunct(prev, ')') || dialect === 'bigquery' && isPunct(prev, ']')
+    if (prevEndsValue && !(dialect === 'sqlserver' && isWord(prev, 'COLLATE')) &&
+      !isWord(prev, 'CASE', 'WHEN', 'THEN', 'ELSE', 'AND', 'OR', 'NOT', 'IN', 'IS', 'LIKE', 'BETWEEN', 'AS')) {
       const tok = tokens[end - 1]
       return { kind: 'column', name: tok.parts[tok.parts.length - 1] ?? tok.text }
     }
@@ -1237,6 +1253,7 @@ function parseFromClause(
           }
           const totalSources = initialSourceCount + sources.length
           if (cols.length > 0 && totalSources >= 2) {
+            chargeJoin(ctes, totalSources * cols.length)
             usingJoins.push({
               columns: cols,
               sourceIndices: Array.from({ length: totalSources }, (_, idx) => idx)
@@ -1342,6 +1359,7 @@ function parseFromClause(
         const nested = parseFromClause(sql, tokens, match, open + 1, close, dialect, ranges, databaseOverride, collectedStars, depth + 1, 0)
         for (const source of nested.sources) sources.push(source)
         for (const uj of nested.usingJoins) {
+          chargeJoin(ctes, uj.sourceIndices.length)
           usingJoins.push({ columns: uj.columns, sourceIndices: uj.sourceIndices.map(idx => idx + baseIdx) })
         }
         const suf = skipTableSuffixes(tokens, close + 1, fromEnd, match, dialect)
@@ -1629,6 +1647,7 @@ function parseQueryRange(
         const existingCount = pipeSources?.length ?? 0
         const joined = parseFromClause(sql, tokens, match, i, joinEnd, dialect, withRanges(ctes, pipeSources ?? []),
           databaseOverride, collectedStars, depth + 1, existingCount)
+        chargeJoin(ctes, existingCount + joined.sources.length + (pipeUsingJoins?.length ?? 0) + joined.usingJoins.length)
         pipeSources = [...(pipeSources ?? []), ...joined.sources]
         pipeUsingJoins = [...(pipeUsingJoins ?? []), ...joined.usingJoins]
         i = joinEnd
@@ -1812,6 +1831,7 @@ function parseQueryRange(
         && !selectItems[0].qualifier && !selectItems[0].invalidModifiers
         && selectItems[0].exceptColumns.length === 0
         && selectItems[0].replaceItems.length === 0
+      if (passthroughStar) chargeJoin(ctes, sources.length + usingJoins.length)
       pipeSources = passthroughStar ? [...sources] : [{ kind: 'derived', selectBlock: block }]
       pipeUsingJoins = passthroughStar ? [...usingJoins] : undefined
       i = blockEnd
@@ -1842,9 +1862,16 @@ export function findStarsInQuery(sql: string, dialect: ExpandStarDialect): StarT
   const stars: StarTarget[] = []
   for (const stmt of statements) {
     // An unsupported escape can spell an otherwise unrelated CTE or alias. Never strip it.
-    if (!stmt.tokens.length || stmt.tokens.some(t => t.unknownName)) continue
+    if (!stmt.tokens.some(t => t.text === '*') || stmt.tokens.some(t => t.unknownName)) continue
     const match = buildParenMap(stmt.tokens)
-    parseQueryRange(sql, stmt.tokens, match, 0, stmt.tokens.length, dialect, scope, stmt.databaseOverride, stars, 0)
+    const before = stars.length
+    if (scope.google) scope.google.joinBudget = Math.min(65_536, stmt.tokens.length * 16)
+    try {
+      parseQueryRange(sql, stmt.tokens, match, 0, stmt.tokens.length, dialect, scope, stmt.databaseOverride, stars, 0)
+    } catch (error) {
+      if (error !== joinBudgetExceeded) throw error
+      stars.length = before
+    }
   }
   return stars
 }
@@ -2028,25 +2055,28 @@ function collectNeededObjectSources(
   cteScope: CteScope,
   out: Extract<StarFromSource, { kind: 'object' }>[],
   maxSteps = MAX_COLLECT_OBJECT_STEPS
-): boolean {
+): 'budget' | 'using' | undefined {
   const visitedCtes = new Set<ParsedCte>()
   const seenObjects = new Set<string>()
   let steps = 0
-  const queue: Array<{ readonly sources: readonly StarFromSource[]; readonly cteScope: CteScope; readonly depth: number }> = [
+  const queue: Array<{ sources: readonly StarFromSource[]; cteScope: CteScope; depth: number; aliases?: ReadonlySet<string> }> = [
     { sources, cteScope, depth: 0 }
   ]
   for (let head = 0; head < queue.length; head++) {
-    const { sources: curSources, cteScope: curScope, depth } = queue[head]
+    const { sources: curSources, cteScope: curScope, depth, aliases } = queue[head]
     if (depth > MAX_CTE_DEPTH) break
-    if (steps >= maxSteps) return true
+    if (steps >= maxSteps) return 'budget'
     for (const source of curSources) {
-      if (++steps > maxSteps) return true
+      if (++steps > maxSteps) return 'budget'
+      if (aliases && (!source.refName || !aliases.has(source.refName.toLowerCase()))) continue
+      let block: ParsedSelectBlock
       if (source.kind === 'object') {
         const objKey = objectSourceDedupKey(source)
         if (!seenObjects.has(objKey)) {
           seenObjects.add(objKey)
           out.push(source)
         }
+        continue
       } else if (source.kind === 'cte') {
         if (depth >= MAX_CTE_DEPTH) continue
         const key = source.cteName.toLowerCase()
@@ -2054,21 +2084,30 @@ function collectNeededObjectSources(
         if (!cte || cte.explicitColumns?.length || !cte.bodyBlock) continue
         if (visitedCtes.has(cte)) continue
         visitedCtes.add(cte)
-        const hasStar = cte.bodyBlock.selectItems.some(item => item.kind === 'star')
-        if (hasStar) {
-          queue.push({ sources: cte.bodyBlock.sources, cteScope: cte.bodyBlock.cteScope, depth: depth + 1 })
-        }
+        block = cte.bodyBlock
       } else if (source.kind === 'derived') {
         if (depth >= MAX_CTE_DEPTH) continue
         if (source.explicitColumns?.length || !source.selectBlock) continue
-        const hasStar = source.selectBlock.selectItems.some(item => item.kind === 'star')
-        if (hasStar) {
-          queue.push({ sources: source.selectBlock.sources, cteScope: source.selectBlock.cteScope, depth: depth + 1 })
+        block = source.selectBlock
+      } else continue
+
+      // A qualified star only depends on its own source. An unrelated join cannot
+      // invalidate its order and must not trigger a catalog lookup.
+      const names = new Set<string>()
+      let all = false
+      for (const item of block.selectItems) {
+        if (item.kind !== 'star') continue
+        if (!item.qualifier) {
+          if (nonPrefixUsing(block)) return 'using'
+          all = true
+          break
         }
+        if (item.qualifier.length === 1) names.add(item.qualifier[0].toLowerCase())
+        else all = true
       }
+      if (all || names.size) queue.push({ sources: block.sources, cteScope: block.cteScope, depth: depth + 1, aliases: all ? undefined : names })
     }
   }
-  return false
 }
 
 async function batchedLookupPaths(
@@ -2172,6 +2211,12 @@ function findUsingCollisionSource(
   return undefined
 }
 
+// The flat coalescing plan moves every USING key to the front. A nested join
+// on the right would instead leave earlier sources ahead of its keys.
+function nonPrefixUsing(block: ParsedSelectBlock): boolean {
+  return block.usingJoins?.some(join => join.sourceIndices[0] !== 0) ?? false
+}
+
 function buildUsingCoalescePlan(
   usingJoins: readonly StarUsingJoin[] | undefined,
   sourceCount: number
@@ -2219,6 +2264,8 @@ function resolveBlockColumns(
     }
   }
   if (budget.exceeded) return { unresolvedReason: 'budgetExceeded' }
+  if (nonPrefixUsing(block) && block.selectItems.some(item => item.kind === 'star' && !item.qualifier))
+    return { unresolvedReason: 'ambiguous' }
 
   // Pure single-source pass-through (`SELECT * FROM src` / `SELECT t.* FROM src t` with no EXCEPT/USING):
   // share the child column array directly without re-charging pass-through levels against `workColumns`.
@@ -2577,8 +2624,9 @@ async function probeBigQueryStructWildcard(
   candidates.push({ sources, fieldPath: qualifier.join('.').toLowerCase() })
 
   const neededObjects: Extract<StarFromSource, { kind: 'object' }>[] = []
-  const stepCapExceeded = collectNeededObjectSources(sources, cteScope, neededObjects)
-  if (stepCapExceeded) {
+  const problem = collectNeededObjectSources(sources, cteScope, neededObjects)
+  if (problem === 'using') return { kind: 'notFound' }
+  if (problem === 'budget') {
     return {
       kind: 'capExceeded',
       message: `Expanding ${targetLabel} exceeds the ${MAX_COLLECT_OBJECT_STEPS.toLocaleString()}-source traversal limit. Expand manually or narrow the FROM clause.`
@@ -2770,8 +2818,13 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
 
   // Collect every catalog object required across target sources (and any CTEs / subqueries they read via `*`).
   const neededObjects: Extract<StarFromSource, { kind: 'object' }>[] = []
-  const stepCapExceeded = collectNeededObjectSources(targetSources, target.block.cteScope, neededObjects)
-  if (stepCapExceeded) {
+  const problem = !target.qualifier && nonPrefixUsing(target.block) ? 'using' :
+    collectNeededObjectSources(targetSources, target.block.cteScope, neededObjects)
+  if (problem === 'using') return {
+    status: 'unresolvedSource', target, columnCount: 0, maxColumns, canRefresh: false,
+    message: 'Cannot determine the column order of this nested JOIN ... USING. Expand manually.'
+  }
+  if (problem === 'budget') {
     return {
       status: 'capExceeded',
       target,
@@ -3045,12 +3098,25 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     }
   }
 
+  // Only emitted references must be addressable. EXCEPT can remove every
+  // occurrence of a duplicate name, and distinct aliases can disambiguate it.
+  const owners = new Map<string, number>() // -1 marks an unqualified reference.
   for (let srcIdx = 0; srcIdx < resolvedPerSource.length; srcIdx++) {
     const { src, columns } = resolvedPerSource[srcIdx]
     const prefix = shouldPrefix ? formatSourcePrefix(src, options.dialect, duplicateRefNames, target.qualifier) : undefined
     const skipSet = skippedBySource.get(srcIdx)
     for (const colName of columns) {
-      if (skipSet?.has(colName.toLowerCase())) continue
+      const lower = colName.toLowerCase()
+      if (skipSet?.has(lower)) continue
+      if (!exceptSet.has(lower)) {
+        const key = options.dialect === 'bigquery' ? lower : colName
+        const previous = owners.get(key)
+        if (previous !== undefined && (previous === srcIdx || previous === -1 || !prefix)) return {
+          status: 'unresolvedSource', target, columnCount: 0, maxColumns, canRefresh: false,
+          message: 'Give duplicate columns distinct aliases before expanding this wildcard.'
+        }
+        owners.set(key, prefix ? srcIdx : -1)
+      }
       const emitStatus = emitColumn(colName, prefix)
       if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, emitStatus === 'columns' ? entries.length + 1 : entries.length)
     }

@@ -356,6 +356,17 @@ describe('passive stars and Quick Fix parity', () => {
       }
     })
 
+  it('does not mistake a SQL Server collation for a projection alias', async () => {
+    for (const [tail, expected] of [
+      [' FROM dbo.T t) d', undefined], [' AS n FROM dbo.T t) d', 'n'], [' FROM dbo.T t) d(n)', 'n']
+    ] as const) {
+      const [target] = findStarsInQuery('SELECT * FROM (SELECT t.name COLLATE Latin1_General_CI_AS' + tail, 'sqlserver')
+      const lookup = vi.fn()
+      expect((await expandStarTarget(target, { dialect: 'sqlserver', defaults: {}, lookup })).replacement).toBe(expected)
+      expect(lookup).not.toHaveBeenCalled()
+    }
+  })
+
   it.each(['sqlserver', 'bigquery'] as const)('rejects an unnamed expression ending in a dotted path for %s', async dialect => {
     const [star] = findStarsInQuery('SELECT * FROM (SELECT 1 + s.value FROM (SELECT 1 AS value) s) d', dialect)
     const lookup = vi.fn()
