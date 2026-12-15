@@ -700,34 +700,42 @@ export const BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY = 'bigquery.parameters.invali
  */
 export function wireBigQueryParameterBlockHandler(deps: {
   readonly queries: { onBigQueryParametersBlocked?: (tabId: string, error: string) => void }
-  readonly parameters: Pick<BigQueryParameterService, 'requestOpen' | 'onDidChangeParameters' | 'stateFor'>
+  readonly parameters: Pick<BigQueryParameterService, 'requestOpen' | 'onDidChangeParameters' | 'stateFor'> & Partial<Pick<BigQueryParameterService, 'subscribe'>>
   readonly notifications: {
     notify(input: { readonly severity: 'error'; readonly key: string; readonly message: string }): unknown
     dismissByKey(key: string, options?: { readonly silent?: boolean }): void
   }
   readonly events?: Pick<EventBus, 'subscribe'>
 }): Disposable {
+  let fallbackTabId: string | undefined
+  const dismiss = () => {
+    fallbackTabId = undefined
+    deps.notifications.dismissByKey(BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY, { silent: true })
+  }
   deps.queries.onBigQueryParametersBlocked = (tabId, error) => {
     if (deps.parameters.requestOpen(tabId)) {
-      deps.notifications.dismissByKey(BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY, { silent: true })
+      dismiss()
     } else {
+      fallbackTabId = tabId
       deps.notifications.notify({ severity: 'error', key: BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY, message: error })
     }
   }
   const stopParam = deps.parameters.onDidChangeParameters(tabId => {
     const state = deps.parameters.stateFor(tabId)
-    if (!state || !state.hasErrors) {
-      deps.notifications.dismissByKey(BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY, { silent: true })
-    }
+    if (!state || !state.hasErrors) dismiss()
+  })
+  const stopSnapshot = deps.parameters.subscribe?.(() => {
+    if (!fallbackTabId) return
+    const state = deps.parameters.stateFor(fallbackTabId)
+    if (!state || !state.hasErrors || state.count === 0) dismiss()
   })
   const stopEvents = deps.events?.subscribe(event => {
-    if (event.type === 'query.started' || event.type === 'documents.closed') {
-      deps.notifications.dismissByKey(BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY, { silent: true })
-    }
+    if (event.type === 'query.started' || event.type === 'documents.closed') dismiss()
   })
   return {
     dispose: () => {
       stopParam.dispose()
+      stopSnapshot?.()
       stopEvents?.dispose()
     }
   }

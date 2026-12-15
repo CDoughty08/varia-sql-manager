@@ -658,18 +658,18 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     const caseInWhere = 'SELECT tenant_id FROM analytics.events WHERE CASE WHEN amount > 10 THEN 1 ELSE 0 END = 1 AND event_date >= "2026-01-01"'
     expect(await analyzeBigQueryCostHygiene(caseInWhere, { project: 'proj', dataset: 'analytics' }, lookup)).toEqual([])
 
-    // H3b: CASE WHEN inside JOIN ON must NOT truncate ON before `event_date`
+    // CASE WHEN inside JOIN ON must not truncate ON before `event_date`.
     const caseInOn = 'SELECT e.tenant_id FROM analytics.events e JOIN analytics.other o ON CASE WHEN e.amount > 0 THEN 1 ELSE 0 END = 1 AND e.event_date = o.d'
     expect(await analyzeBigQueryCostHygiene(caseInOn, { project: 'proj', dataset: 'analytics' }, lookup)).toEqual([])
 
-    // H3c: HAVING and QUALIFY MUST NOT satisfy partition filter (must still flag unfiltered-partition!)
+    // HAVING and QUALIFY do not satisfy partition filter (must still flag unfiltered-partition).
     const havingOnly = 'SELECT event_date, COUNT(*) FROM analytics.events GROUP BY event_date HAVING event_date >= "2026-01-01"'
     expect((await analyzeBigQueryCostHygiene(havingOnly, { project: 'proj', dataset: 'analytics' }, lookup)).map(h => h.code)).toContain('unfiltered-partition')
 
     const qualifyOnly = 'SELECT event_date FROM analytics.events QUALIFY event_date = "2026-01-01"'
     expect((await analyzeBigQueryCostHygiene(qualifyOnly, { project: 'proj', dataset: 'analytics' }, lookup)).map(h => h.code)).toContain('unfiltered-partition')
 
-    // L3: 3-part (`analytics.events.event_date`) and 4-part (`proj.analytics.events.event_date`) qualifiers satisfy partition filter
+    // 3-part (`analytics.events.event_date`) and 4-part (`proj.analytics.events.event_date`) qualifiers satisfy partition filter.
     const threePart = 'SELECT amount FROM analytics.events WHERE analytics.events.event_date = "2026-01-01"'
     expect(await analyzeBigQueryCostHygiene(threePart, { project: 'proj', dataset: 'analytics' }, lookup)).toEqual([])
 
@@ -1535,12 +1535,14 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     params.dispose()
   })
 
-  it('leaves no stale error toast after blocked Execute when parameter value is set and executed', () => {
+  it('leaves no stale error toast after blocked Execute when parameter value is set, SQL removes the parameter, or execution proceeds', () => {
+    let sql = 'SELECT @region FROM ds.t'
+    let onContent: (() => void) | undefined
     const model = {
-      getValue: () => 'SELECT @region FROM ds.t',
-      getValueLength: () => 24,
+      getValue: () => sql,
+      getValueLength: () => sql.length,
       isDisposed: () => false,
-      onDidChangeContent: () => ({ dispose: () => {} })
+      onDidChangeContent: (cb: () => void) => { onContent = cb; return { dispose: () => { onContent = undefined } } }
     }
     const docs = {
       get: () => ({ id: 'tab-toast', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
@@ -1568,6 +1570,16 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     fakeQueries.onBigQueryParametersBlocked?.('missing-tab', 'Parameter @region has no value')
     expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(true)
     events.emit({ type: 'query.started', tabId: 'tab-toast', queryId: 'q1' })
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(false)
+
+    // Fallback toast is also dismissed when the user edits SQL to remove the parameter.
+    params.clearTab('tab-toast')
+    const requestOpenSpy = vi.spyOn(params, 'requestOpen').mockReturnValueOnce(false)
+    fakeQueries.onBigQueryParametersBlocked?.('tab-toast', 'Parameter @region has no value')
+    requestOpenSpy.mockRestore()
+    expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(true)
+    sql = 'SELECT 1 FROM ds.t'
+    onContent?.()
     expect(notifications.getSnapshot().visible.some(t => t.key === BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY)).toBe(false)
 
     sub.dispose()
