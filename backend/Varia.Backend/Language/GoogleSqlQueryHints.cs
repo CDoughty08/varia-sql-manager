@@ -61,10 +61,12 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
                     break;
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query
                     when select is { AsModifier: null, HavingClause: null, QualifyClause: null, WindowClause: null }
-                    && (select.GroupByClause is null || ordinals && SimpleGrouping(select.GroupByClause))
+                    && (select.GroupByClause is null || SimpleGrouping(select.GroupByClause))
                     && select.FromClause?.Source is null or GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null }:
                     declarations = false;
-                    if (!Project(query, select)) return;
+                    // Skip the unsupported grouped facets without hiding later projections when ordinals are off.
+                    if (select.GroupByClause is not null && !ordinals) facts.Incomplete("unsupported");
+                    else if (!Project(query, select)) return;
                     break;
                 default:
                     facts.Incomplete("unsupported");
