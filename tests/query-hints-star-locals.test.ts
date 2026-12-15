@@ -14,6 +14,34 @@ async function expand(sql: string, at = sql.lastIndexOf('*')) {
 }
 
 describe('GoogleSQL wildcard source identity', () => {
+  it('does not publish an AS VALUE alias or a superseded projection as the outer shape', async () => {
+    const value = 'SELECT AS VALUE STRUCT(1 AS id, 2 AS amount) AS id'
+    for (const sql of [
+      'SELECT * FROM (' + value + ') d',
+      'WITH d AS (' + value + ') SELECT * FROM d',
+      'SELECT * FROM (SELECT DISTINCT AS VALUE 1 AS lost) d',
+      value + ' |> SELECT *',
+      'SELECT AS VALUE * FROM (SELECT 1 AS id) d |> SELECT *',
+      'SELECT * FROM (SELECT 1 AS id |> SELECT id AS changed) d',
+      'WITH d AS (SELECT 1 AS id |> EXTEND 2 AS amount) SELECT * FROM d'
+    ]) expect(await expand(sql), sql).toEqual({ replacement: undefined, paths: [] })
+    expect(await expand('SELECT * FROM (SELECT AS STRUCT 1 AS id, 2 AS amount) d'))
+      .toEqual({ replacement: 'id, amount', paths: [] })
+    expect(await expand('SELECT * FROM (SELECT 1 AS id |> WHERE id > 0) d'))
+      .toEqual({ replacement: 'id', paths: [] })
+  })
+
+  it('never borrows column order from the first input to a name-based set', async () => {
+    for (const set of [
+      'SELECT 1 AS x, 2 AS y UNION ALL BY NAME ON (y, x) SELECT 3 AS x, 4 AS y',
+      'SELECT 1 AS x, 2 AS y UNION ALL CORRESPONDING SELECT 3 AS x',
+      'SELECT x FROM (SELECT 1 AS x) FULL OUTER UNION ALL BY NAME SELECT 2 AS y',
+      'SELECT 1 AS x, 2 AS y UNION DISTINCT STRICT CORRESPONDING BY (y, x) SELECT 3 AS x, 4 AS y'
+    ]) expect(await expand('WITH u AS (' + set + ') SELECT * FROM u'), set).toEqual({ replacement: undefined, paths: [] })
+    expect(await expand('SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2 AS y) u'))
+      .toEqual({ replacement: 'x', paths: [] })
+  })
+
   it('keeps a dotted CTE distinct from its suffix and from a separately qualified object', async () => {
     const cte = 'WITH `s.c` AS (SELECT 1 AS id) SELECT a.* FROM '
     expect(await expand(cte + 'c a CROSS JOIN ds.T t')).toEqual({

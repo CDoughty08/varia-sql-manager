@@ -100,6 +100,36 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
 }
 
 describe('query hint wildcard contract', () => {
+  it.each(['sqlserver', 'bigquery'] as const)('preserves token boundaries when expanding compact %s SQL', async provider => {
+    for (const [prefix, star, column] of [['SELECT', '*', 'id'], ['SELECT ', 'd.*', 'd.id']]) {
+      const text = prefix + star + 'FROM (SELECT 1 AS id) d'
+      for (const caller of ['hint', 'quick']) {
+        const fx = setup([], text, provider === 'bigquery')
+        if (caller === 'quick') await (await fx.quick())()
+        else {
+          const [site] = await fx.hints({
+            version: 1, provider, isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+            items: [
+              { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+              { kind: 'source', id: 1, scope: 0, span: { start: text.indexOf('('), end: text.length },
+                name: { value: 'd', evidence: 'syntax' }, local: true },
+              { kind: 'star', id: 2, scope: 0, span: { start: prefix.length, end: prefix.length + star.length }, source: 1 }
+            ]
+          })
+          expect(site.columns.map(c => c.sql)).toEqual([column])
+          await site.invoke!()
+        }
+        expect(fx.state.text).toBe('SELECT ' + column + ' FROM (SELECT 1 AS id) d')
+        expect(fx.edit).toHaveBeenCalledOnce()
+        fx.fixes.dispose()
+      }
+    }
+    const [target] = findStarsInQuery('SELECT*FROM (SELECT 1 AS id) d', provider)
+    const options = { dialect: provider, defaults: {} }
+    expect((await expandStarTarget(target, { ...options, maxReplacementCharacters: 3 })).budgetExceeded).toBe(true)
+    expect((await expandStarTarget(target, { ...options, maxReplacementCharacters: 4 })).replacement).toBe(' id ')
+  })
+
   const accepts = (value: unknown, input: QueryHintsRequest = request) => {
     const result = queryHintsResultSchema.safeParse(value)
     return result.success && matchesQueryHintsRequest(result.data, input)
