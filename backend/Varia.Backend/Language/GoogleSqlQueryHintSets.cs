@@ -15,7 +15,7 @@ internal sealed partial class GoogleSqlQueryHints
         {
             if (query is GoogleSqlWithQueryExpression with)
             {
-                if (!Follow && !sets && !inserts || with.WithClause.RecursiveKeyword is not null)
+                if (!Follow && !sets && !inserts && !types || with.WithClause.RecursiveKeyword is not null)
                     return Reject("unsupported");
                 // Each WITH has a distinct namespace. Bind a definition before making its name
                 // visible, so a nested definition can still read an enclosing object of that name.
@@ -82,7 +82,12 @@ internal sealed partial class GoogleSqlQueryHints
             stable = false;
             facts.Incomplete("unsupported");
         }
-        if (definition is not null) definition.Unknown = !stable;
+        if (definition is not null)
+        {
+            definition.Unknown = !stable;
+            // A set's result type is not necessarily the type of its first arm.
+            if (types && stable && branches.Count == 1 && definition.Kind is "cte" or "derived") definition.Types = [];
+        }
         var starts = new int[branches.Count];
         for (var index = 0; index < branches.Count; index++)
         {

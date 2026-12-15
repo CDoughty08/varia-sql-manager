@@ -221,6 +221,7 @@ internal sealed partial class TsqlQueryHints
         while (!OverBudget && pending.TryPop(out var current))
         {
             token.ThrowIfCancellationRequested();
+            if (slots.Count + pending.Count > QueryHintBuilder.MaxItems) { oversized = true; return false; }
             switch (current)
             {
                 case BinaryExpression binary:

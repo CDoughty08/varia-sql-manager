@@ -104,10 +104,20 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   if (graph.provider !== view.provider || graph.items.length > limit || !settings['textEditor.queryHints.enabled'] || view.muted) return labels
   const byId = new Map(graph.items.map(item => [item.id, item]))
   const roots = new Map<number, number>()
-  for (const node of graph.items) {
-    if (node.kind === 'scope') roots.set(node.id, node.parent === undefined ? node.id : roots.get(node.parent) ?? node.id)
+  const scopes = graph.items.filter((node): node is Scope => node.kind === 'scope')
+  for (const node of scopes) roots.set(node.id, node.parent === undefined ? node.id : roots.get(node.parent) ?? node.id)
+  const current = activeScope(scopes.filter(node => node.parent === undefined), caret)
+  const hiddenTypes = new Set<number>()
+  if (!settings['textEditor.queryHints.outputType.ctes'] && scopes.some(node => node.declarationKind === 'cte')) {
+    // A declaration spans the whole CTE. Later set arms can be siblings of its first arm,
+    // so a parent walk alone would miss them and any subqueries beneath them.
+    scopes.sort((a, b) => a.span.start - b.span.start || b.span.end - a.span.end)
+    let end = -1
+    for (const scope of scopes) {
+      if (scope.declarationKind === 'cte') end = Math.max(end, scope.span.end)
+      if (scope.span.end <= end) hiddenTypes.add(scope.id)
+    }
   }
-  const current = activeScope(graph.items.filter((node): node is Scope => node.kind === 'scope' && node.parent === undefined), caret)
   const mappings = mappingLabels(graph, byId, settings)
   const lineage = lineageLabels(graph, byId, settings)
   const selection = selectionState(context.selections)
@@ -150,9 +160,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       caret >= span.start && caret <= span.end
     const local = settings['textEditor.queryHints.localInference']
     const type = item.type
-    const owner = byId.get(item.scope)
-    const showScope = owner?.kind !== 'scope' || owner.declarationKind !== 'cte' || settings['textEditor.queryHints.outputType.ctes']
-    if (showScope && type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
+    if (!hiddenTypes.has(item.scope) && type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
       && accept('outputType', item, smart, span)) {
       const label = formatType(type.value, settings)
       add('outputType', span, detailed('outputType') ? `Type ${label}` : label, source[type.evidence], item.scope)

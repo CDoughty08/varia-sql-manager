@@ -107,7 +107,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                             }
                             else if (!variables.TryAdd(name, TsqlQueryHintTypes.Explicit(declaration.DataType, cast: false)))
                                 variables[name] = null;
-                            if (variables[name] is not null && (declaration.Value is null || SourceFree(declaration.Value))) sourceFreeLocals.Add(name);
+                            if (variables[name] is not null && (declaration.Value is null || SourceFree(declaration.Value))) sourceFreeLocals[name] = name;
                             else sourceFreeLocals.Remove(name);
                         }
                         break;
@@ -128,6 +128,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         Into(select);
                         break;
                     case SelectStatement { Into: null } select:
+                        InvalidateAssignments(select.QueryExpression);
                         if (InFocus(select)) Select(select);
                         break;
                     case InsertStatement { InsertSpecification.InsertSource: SelectInsertSource or ValuesInsertSource } insert:

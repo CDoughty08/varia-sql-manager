@@ -67,6 +67,31 @@ describe('column source evidence', () => {
     expect(labels({}, { ...graph, edges: [] })).toEqual(['← Orders.price'])
     expect(labels({}, { ...graph, edges: [...graph.edges, { kind: 'contributes', from: 5, to: 3, evidence: 'syntax' }] })).toEqual([])
   })
+  it('hides nested sources and later set arms inside the CTE without hiding its consumer', () => {
+    const text = 'WITH c AS (SELECT x FROM (SELECT 1 AS x) q UNION ALL SELECT 2) SELECT 3 FROM c'
+    const at = (token: string) => ({ start: text.indexOf(token), end: text.indexOf(token) + token.length })
+    const output = (id: number, scope: number, token: string) => ({
+      kind: 'output', id, scope, ordinal: 1, form: 'literal', span: at(token), type: { value: { base: 'INT64' }, evidence: 'inferred' }
+    })
+    const input = queryHintGraphSchema(text).parse({
+      provider: 'bigquery', isIncomplete: false, reasons: [], edges: [],
+      items: [
+        { id: 0, kind: 'scope', span: at(text), returnsRows: true },
+        { id: 1, kind: 'scope', span: { start: at('c').start, end: at('2)').end }, parent: 0,
+          declarationKind: 'cte', declaration: 'c', identifier: at('c') },
+        { id: 2, kind: 'scope', span: at('(SELECT 1 AS x) q'), parent: 1 }, output(3, 2, '1'),
+        { id: 4, kind: 'scope', parent: 0, span: at('SELECT 2'), setOperator: 'union' }, output(5, 4, '2'),
+        { id: 6, kind: 'scope', parent: 0, span: at('SELECT 3 FROM c') }, output(7, 6, '3')
+      ]
+    })
+    const shown = (ctes: boolean) => projectionLabels(input, {
+      settings: { ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'off',
+        'textEditor.queryHints.outputType.mode': 'always', 'textEditor.queryHints.outputType.ctes': ctes },
+      text, caret: 0, selections: [], view: { provider: 'bigquery' }
+    }).map(item => text[item.span.start])
+    expect(shown(true)).toEqual(['1', '2', '3'])
+    expect(shown(false)).toEqual(['3'])
+  })
   it('does not claim a single source after clipping, unresolved operands or exceeding a hop limit', () => {
     const multi: QueryHintGraph = {
       ...graph,

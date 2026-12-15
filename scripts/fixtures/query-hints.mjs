@@ -1,7 +1,7 @@
 import { expect } from './smoke.mjs'
 import { groupedSample, hintSamples, importSample, namedSample, scopeSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
-  clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
+  clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
@@ -37,17 +37,18 @@ async function pasteScript(page, mod, application, sql) {
 }
 
 export async function checkQueryHintEditor(page, mod, application) {
-  const sql = 'SELECT\n    a,\n    customer_name,  -- billing contact\n    total\nFROM dbo.Invoices'
+  const sql = 'SELECT\n    [a],\n    customer_name,  -- billing contact\n    total\nFROM dbo.Invoices'
   await pasteScript(page, mod, application, sql)
   await application.evaluate(({ clipboard }) => clipboard.writeText('before copying'))
   await page.keyboard.press('Escape')
   const labels = queryHintLabels(page)
   const original = await snapshot(page)
   expect(original.text.replaceAll('\r\n', '\n')).toBe(sql)
-  const items = [anchor(2, 6, 'tinyint'), anchor(3, 18, 'varchar(64)'), anchor(4, 10, 'decimal(12,2)')]
+  const items = [anchor(2, 8, 'tinyint'), anchor(3, 18, 'varchar(64)'), anchor(4, 10, 'decimal(12,2)')]
   const action = { line: 1, column: 1, statement: true, label: 'View results', evidence: 'Retained result' }
   expect(await mount(page, [...items, action], { align: true })).toBe(true)
   await expect(labels).toHaveCount(3)
+  expect((await editorText(page)).replaceAll('\u00a0', ' ')).toBe(sql)
   await expect(queryHintActions(page).filter({ hasText: 'View results' })).toBeVisible()
   await expect(editorLines(page).nth(2)).toHaveText(/customer_name,\s*\[varchar\(64\)\]\s*--\s+billing\s+contact/)
   await expect.poll(async () => {
@@ -307,10 +308,12 @@ async function checkMappings(page, mod, application) {
     await settings(page, { 'trace.style': style })
     await palette(page, 'Trace Query Column')
     const marks = queryTraceHighlights(page, style)
-    await expect(marks).toHaveCount(3)
+    await expect(marks).toHaveCount(5)
     await capture('trace-' + style)
     await palette(page, 'Inspect Column Trace…')
     await expect(option(page, 'Destination 1')).toBeVisible()
+    await expect(option(page, 'Source · Customers')).toBeVisible()
+    await expect(option(page, 'Source · Subscribers')).toBeVisible()
     if (style === 'background') await page.screenshot({ path: imagePath('trace-inspector') })
     await page.keyboard.press('Escape')
     await palette(page, 'Next Trace Hop')
@@ -526,6 +529,16 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await page.keyboard.press('Escape')
   await expect(editorTextbox(page)).toBeFocused()
   await expect(queryHintOverflow(page)).toBeVisible()
+  if (process.platform !== 'darwin') {
+    await page.keyboard.press('Shift+F10')
+    await queryHintMenuItem(page, 'Query Hints').click()
+    await expect(queryHintOverflow(page)).toBeVisible()
+    await queryHintMenuItem(page, 'Inspect Query Hints').click()
+    await expect(quickInputRows(page)).toHaveCount(4)
+    await page.keyboard.press('Escape')
+    await expect(editorTextbox(page)).toBeFocused()
+    await expect(queryHintOverflow(page)).toBeVisible()
+  }
   await palette(page, 'Show Query Hints Now')
   await expect(labels(page)).toHaveCount(0)
   await palette(page, 'Show Query Hints Now')

@@ -44,6 +44,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     private readonly Dictionary<(string, string, string), QueryHintProjection> projections = [];
     private int metadata, starReferences, projectedColumns;
     private bool exhausted;
+    internal bool Exhausted => exhausted;
 
     internal void Incomplete(string reason)
     {
