@@ -2975,11 +2975,22 @@ async function workbench(id, method, params, credit) {
         ? (dialect === 'bigquery' ? kwCase.bq : kwCase.tsql)
         : (kwCase ?? 'upper')
       const casingEnabled = params?.enabledClasses?.casing !== false
+      const rewriteEnabled = params?.enabledClasses?.rewrite === true
+      const whereAnchor = params?.options?.whereAnchor
+      const resolvedWhereAnchor = typeof whereAnchor === 'object' && whereAnchor !== null
+        ? (dialect === 'bigquery' ? whereAnchor.bq : whereAnchor.tsql)
+        : (whereAnchor ?? 'preserve')
       let formattedSql = sql
       if (casingEnabled && resolvedKwCase === 'upper') {
         formattedSql = sql.replace(/\b(select|from|where|and|or|as|inner|left|right|join|on|group|order|by|having|limit|union|all|top|distinct|insert|into|values|update|set|delete)\b/gi, m => m.toUpperCase())
       } else if (casingEnabled && resolvedKwCase === 'lower') {
         formattedSql = sql.replace(/\b(select|from|where|and|or|as|inner|left|right|join|on|group|order|by|having|limit|union|all|top|distinct|insert|into|values|update|set|delete)\b/gi, m => m.toLowerCase())
+      }
+      const casingChanged = formattedSql !== sql
+      let rewriteChanges = 0
+      if (rewriteEnabled && resolvedWhereAnchor === '1=1' && /\bWHERE\b/i.test(formattedSql) && !/\bWHERE\s+1\s*=\s*1\b/i.test(formattedSql)) {
+        formattedSql = formattedSql.replace(/\b(WHERE)\s+/i, '$1 1 = 1 AND ')
+        rewriteChanges = 1
       }
       const changed = formattedSql !== sql
       const lintOnly = Boolean(params?.behavior?.lintOnlyMode)
@@ -2997,7 +3008,7 @@ async function workbench(id, method, params, credit) {
           lintOnly,
           aborted: false,
           linesOverWidth: 0,
-          changedTokensByClass: { layout: 0, casing: changed ? 1 : 0, normalize: 0, rewrite: 0 },
+          changedTokensByClass: { layout: 0, casing: casingChanged ? 1 : 0, normalize: 0, rewrite: rewriteChanges },
           inactiveRules: [],
           conflicts: [],
           skippedSpans: [],

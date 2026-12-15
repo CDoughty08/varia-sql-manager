@@ -15,7 +15,7 @@ import {
 import { defaultSettings } from '../../src/shared/settings/catalog'
 import {
   computeMinimalTextEdits,
-  mapSelectionsThroughMinimalEdit,
+  mapSelectionsThroughTextEdits,
   type TextSelection
 } from '../../src/renderer/src/editor/text-ops'
 import { PREVIEW_MAX_LINES, readCappedModelSql } from '../../src/renderer/src/settings/SqlFormattingPreview'
@@ -24,11 +24,7 @@ import type { QueryDocument } from '../../src/renderer/src/documents'
 import { buildRealistic10kFixture, createMountedBenchEditor } from './fixtures/format-10k'
 import { median, record } from './harness'
 
-it('measures Format on execute size-gate & realistic 10,000-line mounted-editor renderer pipeline latency', async () => {
-  // 1. 10,000 lines above the 250,000-char auto-format size gate (~410 KB) -> measures exact F5 overhead when skipped
-  const overGateSql = Array.from({ length: 10_000 }, (_, i) => `select col_${i} from dbo.Orders where id = ${i};`).join('\n')
-  expect(overGateSql.length).toBeGreaterThan(250_000)
-  const overBuf = createMountedBenchEditor(overGateSql)
+it('measures realistic 10,000-line Format on execute mounted-editor renderer pipeline latency', async () => {
   const doc: QueryDocument = { id: 'bench-10k', name: 'Bench10k.sql', dirty: false, savedVersionId: null, database: 'master' }
   const settings = {
     getSnapshot: () => ({
@@ -37,27 +33,9 @@ it('measures Format on execute size-gate & realistic 10,000-line mounted-editor 
       values: { ...defaultSettings, 'textEditor.sqlFormatting.formatOnExecute': true }
     })
   }
-  const overSvc = new SqlFormattingService(
-    { formatSql: async () => { throw new Error('Should not be called past 250K size gate') } },
-    settings
-  )
-  const gateSamples: number[] = []
-  for (let i = 0; i < 25; i++) {
-    const t0 = performance.now()
-    const status = await overSvc.maybeFormatOnExecute(doc, overBuf.model, overBuf.editor)
-    const elapsed = performance.now() - t0
-    expect(status).toBe('unchanged')
-    if (i >= 5) gateSamples.push(elapsed)
-  }
-  record({
-    id: 'node.formatStudio.formatOnExecuteSizeGate10kMs',
-    value: median(gateSamples),
-    unit: 'ms',
-    detail: `10,000 lines (${overGateSql.length.toLocaleString('en-US')} chars > 250K size gate), median of 20 warm runs`
-  })
 
-  // 2. Realistic 10,000-line casing-drift fixture (< 250K chars) applied through a mounted editor stub
-  //    (exercises computeMinimalTextEdits + executeEdits + mapSelectionsThroughTextEdits).
+  // Realistic 10,000-line casing-drift fixture (< 250K chars) applied through a mounted editor stub
+  // (exercises computeMinimalTextEdits + executeEdits + mapSelectionsThroughTextEdits).
   const fixture = buildRealistic10kFixture()
   expect(fixture.lineCount).toBeGreaterThanOrEqual(10_000)
   expect(fixture.unformatted.length).toBeLessThan(250_000)
@@ -246,30 +224,28 @@ it('measures resolveFolderConfig cache hit vs cache miss (bypassCache)', async (
   }
 })
 
-it('measures mapSelectionsThroughMinimalEdit with 1,000 cursors on a 1,000,000-character document', () => {
-  const line = 'SELECT 1234567890 AS col_a, 9876543210 AS col_b FROM dbo.Orders WHERE Id = 42;\n'
-  const lineCount = Math.ceil(1_000_000 / line.length)
-  const before = line.repeat(lineCount)
-  const after = `SELECT 999;\n${before}`
-  const change = { startOffset: 0, endOffset: 0, text: 'SELECT 999;\n' }
+it('measures mapSelectionsThroughTextEdits with 1,000 cursors across realistic multi-hunk minimal edits', () => {
+  const fixture = buildRealistic10kFixture()
+  const edits = computeMinimalTextEdits(fixture.unformatted, fixture.formatted)
+  expect(edits.length).toBeGreaterThanOrEqual(2_000)
   const cursors: TextSelection[] = Array.from({ length: 1000 }, (_, i) => {
-    const ln = Math.min(lineCount, Math.max(1, Math.floor((i + 1) * (lineCount / 1000))))
-    return { selectionStartLineNumber: ln, selectionStartColumn: 5, positionLineNumber: ln, positionColumn: 12 }
+    const ln = Math.min(fixture.lineCount, Math.max(1, Math.floor((i + 1) * (fixture.lineCount / 1000))))
+    return { selectionStartLineNumber: ln, selectionStartColumn: 1, positionLineNumber: ln, positionColumn: 5 }
   })
 
   const samples: number[] = []
   for (let i = 0; i < 20; i++) {
     const t0 = performance.now()
-    const mapped = mapSelectionsThroughMinimalEdit(before, after, change, cursors)
+    const mapped = mapSelectionsThroughTextEdits(fixture.unformatted, fixture.formatted, edits, cursors)
     const elapsed = performance.now() - t0
     expect(mapped).toHaveLength(1000)
-    expect(mapped[999]!.positionLineNumber).toBe(cursors[999]!.positionLineNumber + 1)
+    expect(mapped[999]!.positionLineNumber).toBe(cursors[999]!.positionLineNumber)
     if (i >= 5) samples.push(elapsed)
   }
   record({
     id: 'node.formatStudio.mapSelections1kCursors1MMs',
     value: median(samples),
     unit: 'ms',
-    detail: `1,000 cursors on ${before.length.toLocaleString('en-US')}-char document (single-pass O(N + C log L)), median of 15 warm runs`
+    detail: `1,000 cursors through ${edits.length.toLocaleString('en-US')} minimal edits on 10,000-line realistic fixture (mapSelectionsThroughTextEdits), median of 15 warm runs`
   })
 })

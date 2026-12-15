@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionOptions } from '../src/shared/contracts'
 import type { ConnectionAuthentication, ConnectionDetails } from '../src/shared/connection-targets'
-import { adoptConnection, executePendingQuery, finishConnectionDetails, needsDetailsConfirmation } from '../src/renderer/src/services/connection-opening'
+import { adoptConnection, executePendingQuery, finishConnectionDetails, needsDetailsConfirmation, pendingQueryCallbacks } from '../src/renderer/src/services/connection-opening'
+import type { Workbench } from '../src/renderer/src/core/workbench'
 import { ConnectionService, type ConnectionAttempt, type TargetConnectionInfo } from '../src/renderer/src/services/connections'
 import { ConnectionTargetService, type ConnectionCompletion } from '../src/renderer/src/services/connection-targets'
 import { connectionOptions, workbenchFixture } from './fixtures/workbench'
@@ -429,7 +430,7 @@ describe('explicit Execute after reconnect', () => {
       ...workbench,
       tabId: query.id,
       opened,
-      executeBatch: id => workbench.commands.execute('query.execute', { tabId: id }, 'api')
+      ...pendingQueryCallbacks(workbench)
     })
 
     await vi.waitFor(() => {
@@ -438,6 +439,115 @@ describe('explicit Execute after reconnect', () => {
     expect(formatCalls).toEqual(['select 1;'])
     expect(sqlAtExecute).toBe('SELECT 1;')
     expect(workbench.documents.getModel(query.id)?.getValue()).toBe('SELECT 1;')
+    modalMounted = false
+  })
+
+  it('runs formatOnExecute before executing a pending statement-at-caret after connect via pendingQueryCallbacks (SF2)', async () => {
+    const formatCalls: string[] = []
+    let modalMounted = true
+    const resolveForExecution = vi.fn()
+    const statementPreview = {
+      clear: vi.fn(),
+      resolveForExecution,
+      flashExecuted: vi.fn()
+    } as unknown as Workbench['statementPreview']
+
+    const workbench = workbenchFixture({
+      modal: () => modalMounted,
+      settings: { 'textEditor.sqlFormatting.formatOnExecute': true },
+      statementPreview
+    })
+    cleanups.push(workbench.dispose)
+
+    workbench.api.formatSql.mockImplementation(async req => {
+      formatCalls.push(req.sql)
+      const lines = req.sql.split('\n')
+      if (req.range) {
+        const idx = req.range.startLine - 1
+        if (lines[idx] !== undefined) lines[idx] = lines[idx].replace(/\bselect\b/g, 'SELECT')
+      } else {
+        for (let i = 0; i < lines.length; i++) lines[i] = lines[i]!.replace(/\bselect\b/g, 'SELECT')
+      }
+      return {
+        ok: true as const,
+        value: {
+          dialect: 'sqlserver' as const,
+          formattedSql: lines.join('\n'),
+          changed: true,
+          wouldChange: true,
+          aborted: false,
+          report: {
+            verified: true,
+            idempotent: true,
+            changed: true,
+            wouldChange: true,
+            lintOnly: false,
+            aborted: false,
+            linesOverWidth: 0,
+            changedTokensByClass: { layout: 0, casing: 1, normalize: 0, rewrite: 0 },
+            inactiveRules: [],
+            conflicts: [],
+            skippedSpans: [],
+            ambiguousColumns: [],
+            directivesSeen: [],
+            sentinelsMasked: 0
+          }
+        }
+      }
+    })
+
+    const opened = open(workbench.connections)!
+    const query = workbench.documents.create('disconnected-stmt.sql', 'select 1;\nselect 2;', 'Sales')
+    workbench.documents.update(query.id, { targetId: opened.targetId, attachWanted: true })
+    workbench.targets.attachTarget(opened.targetId!, opened.id)
+
+    resolveForExecution.mockImplementation(async (tabId: string) => {
+      const text = workbench.documents.getModel(tabId)?.getValue() ?? ''
+      const line2 = text.split('\n')[1] ?? ''
+      return {
+        kind: 'statement' as const,
+        status: () => 'current' as const,
+        resolved: {
+          dialect: 'sqlserver' as const,
+          found: true,
+          primaryRange: { startLine: 2, startColumn: 1, endLine: 2, endColumn: line2.length + 1, kind: 'SELECT' },
+          preambleRanges: [],
+          batchRange: { startLine: 1, startColumn: 1, endLine: 2, endColumn: line2.length + 1, kind: 'BATCH' },
+          effectiveSql: line2,
+          lineMap: [{ effectiveStartLine: 1, sourceStartLine: 2, lineCount: 1 }],
+          summary: 'Line 2',
+          notes: [],
+          isSingleQuery: true,
+          fallbackToBatch: false
+        }
+      }
+    })
+
+    const otherTab = workbench.documents.openCustom('help', 'Guide', undefined, '')
+    workbench.documents.activate(otherTab.id)
+    expect(workbench.commands.isEnabled('query.executeStatementAtCaret')).toBe(false)
+    expect(workbench.commands.isEnabled('query.executeStatementAtCaret', { tabId: query.id })).toBe(true)
+
+    const execute = vi.spyOn(workbench.queries, 'execute').mockResolvedValue()
+
+    // Passing 'keybinding' while a modal is mounted is blocked; pendingQueryCallbacks uses 'api'
+    expect(await workbench.commands.execute('query.executeStatementAtCaret', { tabId: query.id }, 'keybinding')).toBe(false)
+    expect(execute).not.toHaveBeenCalled()
+
+    await executePendingQuery({
+      ...workbench,
+      tabId: query.id,
+      kind: 'statement',
+      opened,
+      ...pendingQueryCallbacks(workbench)
+    })
+
+    await vi.waitFor(() => {
+      expect(execute).toHaveBeenCalledTimes(1)
+    })
+    expect(formatCalls).toEqual(['select 1;\nselect 2;'])
+    expect(workbench.documents.getModel(query.id)?.getValue()).toBe('select 1;\nSELECT 2;')
+    expect(execute).toHaveBeenCalledWith(query.id, undefined, undefined, expect.objectContaining({ sql: 'SELECT 2;' }))
     modalMounted = false
   })
 })

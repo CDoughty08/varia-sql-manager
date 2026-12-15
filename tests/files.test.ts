@@ -1204,7 +1204,7 @@ describe('custom documents (the table designer\'s tab)', () => {
 })
 
 describe('FileService beforeSave hook (formatOnSave)', () => {
-  it('runs beforeSave before writing on Save, Save All, and close-prompt Save', async () => {
+  it('runs beforeSave before writing on Save, Save All, and close-prompt Save for saved files', async () => {
     const order: string[] = []
     const beforeSave = vi.fn(async (id: string) => {
       order.push(`beforeSave:${id}`)
@@ -1216,19 +1216,21 @@ describe('FileService beforeSave hook (formatOnSave)', () => {
     f.api.saveSqlFile.mockImplementation(async req => {
       order.push(`save:${req.content}`)
       savedPayloads.push(req.content)
-      return { ok: true, value: { id: 'file-' + savedPayloads.length, path: `C:/${req.name}`, name: req.name, encoding: 'utf8' as const, readOnly: false } }
+      return { ok: true, value: { id: req.fileId ?? ('file-' + savedPayloads.length), path: `C:/${req.name}`, name: req.name, encoding: 'utf8' as const, readOnly: false } }
     })
 
-    // 1. Single Save
-    const first = f.documents.active!
+    // 1. Single Save on a file-backed query
+    const firstFile = openedFile('first-file', 'C:/first.sql')
+    const first = f.documents.create(firstFile.name, firstFile.content, 'master', 'server-a', false, firstFile)
     f.model(first.id).edit('select 1')
     await f.files.save(first.id)
     expect(beforeSave).toHaveBeenCalledWith(first.id)
     expect(savedPayloads.at(-1)).toBe('SELECT 1')
     expect(order.slice(0, 2)).toEqual([`beforeSave:${first.id}`, 'save:SELECT 1'])
 
-    // 2. Save All across multiple dirty tabs
-    const second = f.documents.create('second.sql', '', 'master', 'server-a')
+    // 2. Save All across multiple dirty file-backed tabs
+    const secondFile = openedFile('second-file', 'C:/second.sql')
+    const second = f.documents.create(secondFile.name, secondFile.content, 'master', 'server-a', false, secondFile)
     f.model(first.id).edit('select a')
     f.model(second.id).edit('select b')
     await f.files.saveAll()
@@ -1236,14 +1238,53 @@ describe('FileService beforeSave hook (formatOnSave)', () => {
     expect(beforeSave).toHaveBeenCalledWith(second.id)
     expect(savedPayloads.slice(-2)).toEqual(['SELECT A', 'SELECT B'])
 
-    // 3. confirmClose `'save'` branch (closing a dirty tab and choosing Save)
-    const third = f.documents.create('third.sql', '', 'master', 'server-a')
+    // 3. confirmClose `'save'` branch (closing a dirty file-backed tab and choosing Save)
+    const thirdFile = openedFile('third-file', 'C:/third.sql')
+    const third = f.documents.create(thirdFile.name, thirdFile.content, 'master', 'server-a', false, thirdFile)
     f.model(third.id).edit('select c')
     f.api.confirmClose.mockResolvedValueOnce({ ok: true, value: 'save' })
     await f.files.close(third.id)
     expect(beforeSave).toHaveBeenCalledWith(third.id)
     expect(savedPayloads.at(-1)).toBe('SELECT C')
     expect(f.documents.get(third.id)).toBeUndefined()
+  })
+
+  it('does not reformat untitled or Save As buffers when the Save As dialog is cancelled (SF3)', async () => {
+    const beforeSave = vi.fn(async (id: string) => {
+      const m = f.model(id)
+      m.edit(m.getValue().toUpperCase())
+    })
+    const f = fixture({ beforeSave })
+    // Simulate cancelling the OS Save As dialog (`value: null`)
+    f.api.saveSqlFile.mockResolvedValue({ ok: true, value: null })
+
+    // 1. Cancelled first Save of an untitled query
+    const untitled = f.documents.active!
+    f.model(untitled.id).edit('select 1')
+    await f.files.save(untitled.id)
+    expect(beforeSave).not.toHaveBeenCalled()
+    expect(f.model(untitled.id).getValue()).toBe('select 1')
+    expect(f.documents.get(untitled.id)?.dirty).toBe(true)
+
+    // 2. Cancelled Save All on an untitled query
+    await f.files.saveAll()
+    expect(beforeSave).not.toHaveBeenCalled()
+    expect(f.model(untitled.id).getValue()).toBe('select 1')
+
+    // 3. Cancelled close-prompt Save on an untitled query
+    f.api.confirmClose.mockResolvedValueOnce({ ok: true, value: 'save' })
+    await f.files.close(untitled.id)
+    expect(beforeSave).not.toHaveBeenCalled()
+    expect(f.model(untitled.id).getValue()).toBe('select 1')
+    expect(f.documents.get(untitled.id)).toBeDefined()
+
+    // 4. Cancelled Save As on an already-saved file
+    const savedFile = openedFile('saved-file', 'C:/saved.sql')
+    const savedDoc = f.documents.create(savedFile.name, savedFile.content, 'master', 'server-a', false, savedFile)
+    f.model(savedDoc.id).edit('select 2')
+    await f.files.save(savedDoc.id, true)
+    expect(beforeSave).not.toHaveBeenCalled()
+    expect(f.model(savedDoc.id).getValue()).toBe('select 2')
   })
 
   it('createFormatOnSaveGate calls maybeFormatOnSave only when textEditor.sqlFormatting.formatOnSave is enabled (SF10)', async () => {

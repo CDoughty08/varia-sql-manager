@@ -668,7 +668,7 @@ export default function SqlFormattingPreview({
     : `${PREVIEW_MAX_LINES} lines`
 
   return (
-    <div className="sql-fmt-preview" data-sql-fmt-preview style={syntaxVars}>
+    <div className="sql-fmt-preview" role="region" aria-label="SQL formatting live preview" data-sql-fmt-preview style={syntaxVars}>
       <div className="sql-fmt-preview-bar">
         <div className="sql-fmt-preview-bar-group">
           <span className="sql-fmt-preview-title">Live Preview</span>

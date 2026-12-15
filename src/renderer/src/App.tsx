@@ -48,7 +48,7 @@ import { busyRequestNotice, nextConnectReconnecting, planConnectRequest, type Co
 import ConnectionDetailsDialog from './ConnectionDetailsDialog'
 import DisconnectDialog from './disconnect/DisconnectDialog'
 import { detailsOf, type ConnectionAttempt, type TargetConnectionInfo } from './services/connections'
-import { executePendingQuery, finishConnectionDetails, needsDetailsConfirmation, withChangedDetails, yieldReviewToClose, type OpenedConnection } from './services/connection-opening'
+import { executePendingQuery, finishConnectionDetails, needsDetailsConfirmation, pendingQueryCallbacks, withChangedDetails, yieldReviewToClose, type OpenedConnection } from './services/connection-opening'
 import { acceptInteractiveConnection, interactiveConnectChangedMessage } from './services/connection-receipts'
 import type { ReconnectFailure } from './services/startup-reconnect'
 import { focusWhenDrawn } from './core/modal'
@@ -701,8 +701,7 @@ export default function App() {
           documents,
           targets,
           queries,
-          executeBatch: id => workbench.commands.execute('query.execute', { tabId: id }, 'api'),
-          executeStatement: id => workbench.commands.execute('query.executeStatementAtCaret', { tabId: id }, 'api')
+          ...pendingQueryCallbacks(workbench)
         })
         opened.association?.complete()
         return true

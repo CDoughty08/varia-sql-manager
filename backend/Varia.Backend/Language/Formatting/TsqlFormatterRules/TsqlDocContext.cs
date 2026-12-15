@@ -748,6 +748,56 @@ internal sealed class TsqlDocContext
         SqlFormatCore.Print(doc, PrintConfig with { MaxLineWidth = 0, BaseIndent = "", InsertFinalNewline = false }, CancellationToken).Text;
 
     /// <summary>
+    /// Returns the true opening token index of <paramref name="stmt"/>, recovering the leading
+    /// <c>END CONVERSATION</c> tokens omitted by ScriptDom's <see cref="EndConversationStatement.FirstTokenIndex"/>.
+    /// </summary>
+    public int EffectiveFirstTokenIndex(TSqlStatement stmt) =>
+        EffectiveFirstTokenIndex(Stream, stmt);
+
+    public static int EffectiveFirstTokenIndex(TsqlTokenStream stream, TSqlStatement stmt)
+    {
+        var first = stmt.FirstTokenIndex;
+        if (stmt is EndConversationStatement && first > 0)
+        {
+            var convIdx = stream.FindPrevCodeToken(first - 1);
+            if (convIdx > 0 && string.Equals(stream[convIdx].Text, "CONVERSATION", StringComparison.OrdinalIgnoreCase))
+            {
+                var endIdx = stream.FindPrevCodeToken(convIdx - 1);
+                if (endIdx >= 0 && stream[endIdx].TokenType == TSqlTokenType.End)
+                    return endIdx;
+            }
+        }
+        return first;
+    }
+
+    public static int EffectiveFirstTokenIndex(IList<TSqlParserToken> stream, TSqlStatement stmt)
+    {
+        var first = stmt.FirstTokenIndex;
+        if (stmt is EndConversationStatement && first > 0 && first < stream.Count)
+        {
+            var convIdx = -1;
+            for (var k = first - 1; k >= 0; k--)
+            {
+                var tt = stream[k].TokenType;
+                if (TsqlTokenStream.IsTrivia(tt) || TsqlTokenStream.IsComment(tt)) continue;
+                convIdx = k;
+                break;
+            }
+            if (convIdx > 0 && string.Equals(stream[convIdx].Text, "CONVERSATION", StringComparison.OrdinalIgnoreCase))
+            {
+                for (var k = convIdx - 1; k >= 0; k--)
+                {
+                    var tt = stream[k].TokenType;
+                    if (TsqlTokenStream.IsTrivia(tt) || TsqlTokenStream.IsComment(tt)) continue;
+                    if (tt == TSqlTokenType.End) return k;
+                    break;
+                }
+            }
+        }
+        return first;
+    }
+
+    /// <summary>
     /// Safe token-stream preserving printer for T-SQL constructs without a specialized AST printer.
     /// Applies AST-role keyword/type/function/variable/number casing, <c>inequalityOp</c>,
     /// T-SQL synonym rules, and comment normalization without ever dropping a single token!

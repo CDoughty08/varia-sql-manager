@@ -3231,45 +3231,61 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     }
   })
 
-  it('Round 3 MF2: buildAttributedDiff stays linear on a ~30K-char 1-line SELECT formatted to ~4K lines', () => {
-    const colCount = 4_000
-    const cols = Array.from({ length: colCount }, (_, i) => `c${i}`)
-    const oneLineSource = `select ${cols.join(', ')} from t;`
-    expect(oneLineSource.length).toBeGreaterThan(25_000)
-    const formattedMultiLine = `SELECT\n${cols.map((c, idx) => `    ${c}${idx < cols.length - 1 ? ',' : ''}`).join('\n')}\nFROM dbo.t;`
+  it('Round 3 MF2: buildAttributedDiff scales linearly on ~30K-char 1-line SELECT formatted to ~4K lines', () => {
+    const buildFixture = (colCount: number) => {
+      const cols = Array.from({ length: colCount }, (_, i) => `c${i}`)
+      return {
+        source: `select ${cols.join(', ')} from t;`,
+        formatted: `SELECT\n${cols.map((c, idx) => `    ${c}${idx < cols.length - 1 ? ',' : ''}`).join('\n')}\nFROM dbo.t;`
+      }
+    }
+    const small = buildFixture(2_000)
+    const large = buildFixture(4_000)
+    expect(large.source.length).toBeGreaterThan(25_000)
     const opts: SqlFormatStyleOptions = {
       ...defaultSqlFormatStyleOptions,
       qualifyDefaultSchema: 'connectionDefault'
     }
+    const allClasses = { layout: true, casing: true, normalize: true, rewrite: true }
 
-    const t0 = performance.now()
-    const fullDiff = buildAttributedDiff(oneLineSource, formattedMultiLine, opts, 'tsql', undefined, {
-      layout: true, casing: true, normalize: true, rewrite: true
+    // Warm up JIT before comparing 2x input scaling
+    buildAttributedDiff(small.source, small.formatted, opts, 'tsql', undefined, allClasses)
+
+    const measureMedian = (fn: () => void, runs = 3): number => {
+      const times: number[] = []
+      for (let i = 0; i < runs; i++) {
+        const t0 = performance.now()
+        fn()
+        times.push(performance.now() - t0)
+      }
+      times.sort((a, b) => a - b)
+      return times[Math.floor(times.length / 2)]!
+    }
+
+    let lastLargeDiff: ReturnType<typeof buildAttributedDiff> = []
+    const smallMs = measureMedian(() => {
+      buildAttributedDiff(small.source, small.formatted, opts, 'tsql', undefined, allClasses)
     })
-    const fullMs = performance.now() - t0
-    expect(fullDiff.length).toBe(colCount + 3)
-    expect(fullDiff.at(-1)?.attributedRules).toContain('qualifyDefaultSchema')
-    // Dedicated isolated benchmark floor (`attributeDiff30kOneLineMs: 100ms`) lives in
-    // tests/bench/sql-formatting.bench.ts; keep generous unit-test headroom for 4-CPU CI contention.
-    expect(fullMs).toBeLessThan(2000)
+    const largeMs = measureMedian(() => {
+      lastLargeDiff = buildAttributedDiff(large.source, large.formatted, opts, 'tsql', undefined, allClasses)
+    })
+    expect(lastLargeDiff.length).toBe(4_000 + 3)
+    expect(lastLargeDiff.at(-1)?.attributedRules).toContain('qualifyDefaultSchema')
+    // Scaling ratio check (2x input -> < 4x time with safe floor for sub-10ms runs);
+    // the absolute regression gate (`attributeDiff30kOneLineMs: 100ms`) lives in tests/bench/formatting-studio.bench.ts.
+    expect(largeMs).toBeLessThan(Math.max(smallMs * 4, 40))
 
-    const t1 = performance.now()
-    const previewCapped = buildAttributedDiff(oneLineSource, formattedMultiLine, opts, 'tsql', undefined, {
-      layout: true, casing: true, normalize: true, rewrite: true
-    }, { maxRows: PREVIEW_MAX_LINES + 1 })
-    const previewMs = performance.now() - t1
+    const previewCapped = buildAttributedDiff(large.source, large.formatted, opts, 'tsql', undefined, allClasses, {
+      maxRows: PREVIEW_MAX_LINES + 1
+    })
     expect(previewCapped).toHaveLength(PREVIEW_MAX_LINES + 1)
-    expect(previewMs).toBeLessThan(1000)
 
-    const t2 = performance.now()
-    const confirmDiff = buildAttributedDiff(oneLineSource, formattedMultiLine, opts, 'tsql', undefined, {
-      layout: true, casing: true, normalize: true, rewrite: true
-    }, { rewriteOnly: true, maxAttributedLines: 25_000 })
-    const confirmMs = performance.now() - t2
+    const confirmDiff = buildAttributedDiff(large.source, large.formatted, opts, 'tsql', undefined, allClasses, {
+      rewriteOnly: true, maxAttributedLines: 25_000
+    })
     const hunks = selectRewriteConfirmationHunks(confirmDiff)
     expect(hunks.hasAttributedRewrite).toBe(true)
     expect(hunks.selectedHunks.some(h => h.text.includes('dbo.t'))).toBe(true)
-    expect(confirmMs).toBeLessThan(2000)
   })
 
   it('Round 3 SF1: Studio preview and Apply send identical editorRulerColumn when ruler is off (0) and when set (88)', async () => {

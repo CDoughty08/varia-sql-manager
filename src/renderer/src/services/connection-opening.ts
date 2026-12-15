@@ -3,6 +3,7 @@ import { changedConnectionDetails, type ConnectionDetailField, type ConnectionDe
 import { detailsOf, type ConnectionAssociationHandoff, type ConnectionAttempt, type ConnectionService, type LiveConnection, type TargetConnectionInfo } from './connections'
 import type { ConnectionCompletion } from './connection-targets'
 import { isQueryDocument } from '../documents'
+import type { CommandService } from '../core/commands'
 import type { DocumentService } from './documents'
 import type { TargetService } from './targets'
 import type { QueryService } from './queries'
@@ -76,6 +77,17 @@ export function finishConnectionDetails(connections: ConnectionService, opened: 
   if (changedConnectionDetails(connections.details(connection.id)!, opened.current).length && opened.reused) return undefined
   if (choice === 'selected') connections.setDetails(connection.id, opened.selected)
   return connections.get(connection.id)
+}
+
+/** Shared command callbacks for `executePendingQuery` so App and tests exercise the exact same `'api'` command wiring. */
+export function pendingQueryCallbacks(workbench: { readonly commands: Pick<CommandService, 'execute'> }): {
+  readonly executeBatch: (tabId: string) => Promise<boolean>
+  readonly executeStatement: (tabId: string) => Promise<boolean>
+} {
+  return {
+    executeBatch: id => workbench.commands.execute('query.execute', { tabId: id }, 'api'),
+    executeStatement: id => workbench.commands.execute('query.executeStatementAtCaret', { tabId: id }, 'api')
+  }
 }
 
 /** Only the query whose explicit Execute opened Connect may run after the accepted connection is ready, on either engine: a

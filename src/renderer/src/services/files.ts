@@ -243,6 +243,11 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     if (this.disposed || this.documents.get(id)?.file?.id !== opened.id) return
     this.documents.reload(id, opened.content, opened.eol, registeredFile(opened))
   }
+  /** Returns a `beforeSave` promise only when no Save As dialog will open, so cancelling a Save dialog never mutates the buffer and skipped calls add zero microtask latency. */
+  private beforeSavePromise(id: string, saveAs = false): Promise<void> | undefined {
+    if (saveAs || !this.documents.get(id)?.file) return undefined
+    return this.options.beforeSave?.(id)
+  }
   async save(id = this.documents.getSnapshot().activeId, saveAs = false): Promise<void> {
     if (!this.canSave(id)) return
     // A table designer's save is DDL that can wait on locks: it must not hold the document task, which would block every
@@ -253,7 +258,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       return
     }
     await this.perform(async () => {
-      const pending = this.options.beforeSave?.(id)
+      const pending = this.beforeSavePromise(id, saveAs)
       if (pending) await pending
       await this.documents.save(id, saveAs)
     })
@@ -270,7 +275,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       for (const { id } of this.documents.getSnapshot().documents) {
         if (this.disposed) return
         if (!this.documents.hasUnsavedEdits(id) || !this.documents.inSaveAll(id)) continue
-        const pending = this.options.beforeSave?.(id)
+        const pending = this.beforeSavePromise(id)
         if (pending) await pending
         if (!await this.documents.save(id)) return
       }
@@ -315,7 +320,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     if (this.disposed || decision === 'cancel') return undefined
     if (!this.documents.get(id)) return revision
     if (decision === 'save') {
-      const pending = this.options.beforeSave?.(id)
+      const pending = this.beforeSavePromise(id)
       if (pending) await pending
       if (!await this.documents.save(id)) return undefined
       if (this.documents.hasUnsavedEdits(id)) throw new Error(`The ${noun} changed while saving. Review the latest changes before closing it.`)

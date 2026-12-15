@@ -4028,8 +4028,20 @@ internal static class TsqlFormatterChecks
             endConvSiblings.Append("IF @t = N'm' END CONVERSATION @h;\n");
         var endConvRes = Fmt(service, endConvSiblings.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
         check(TsqlFormatter.CheckNestingDepth(endConvSiblings.ToString(), 1, default) is null
-            && !endConvRes.Aborted && endConvRes.Report.Verified && !endConvRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
-            $"PR1000-BE1q (130 sibling IF ... END CONVERSATION): formats without parseError refusal (aborted={endConvRes.Aborted}, verified={endConvRes.Report.Verified}, parseErrors={endConvRes.Report.SkippedSpans.Count(s => s.Kind == "parseError")})");
+            && !endConvRes.Aborted && endConvRes.Report.Verified && endConvRes.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1q (130 sibling IF ... END CONVERSATION): formats cleanly with 0 skipped spans (aborted={endConvRes.Aborted}, verified={endConvRes.Report.Verified}, skipped={endConvRes.Report.SkippedSpans.Count}, reason={endConvRes.AbortReason})");
+
+        foreach (var (label, endConvSql) in new[]
+        {
+            ("bare END CONVERSATION", "end conversation @h;"),
+            ("BEGIN ... END CONVERSATION WITH CLEANUP", "begin\nend conversation @h with cleanup;\nend"),
+            ("END CONVERSATION WITH ERROR", "end conversation @h with error = 500 description = 'err';")
+        })
+        {
+            var r = Fmt(service, endConvSql, behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+            check(!r.Aborted && r.Report.Verified && r.Report.SkippedSpans.Count == 0 && r.FormattedSql.Contains("END ", StringComparison.Ordinal),
+                $"PR1000-BE1q ({label}): formats and verifies with 0 skipped spans (aborted={r.Aborted}, skipped={r.Report.SkippedSpans.Count}, reason={r.AbortReason})");
+        }
 
         var isNullDoubleParen = new StringBuilder(8_000);
         isNullDoubleParen.Append("IF @x IS NULL ((SELECT 0)) ");
@@ -4072,6 +4084,74 @@ internal static class TsqlFormatterChecks
 
         var validReqIdRes = service.Format(new FormatSqlArgs("select 1", Dialect: Providers.SqlServer, RequestId: Guid.NewGuid().ToString("D")));
         check(!validReqIdRes.Aborted && validReqIdRes.Report.Verified, "PR1000-BE1r: valid UUID D-format RequestId succeeds");
+
+        // ── PR1000-BE1s (Round 4 MF2): Orphan-ELSE debt releases between sibling statements while MF1 chains stay refused ──
+        var updateStats200 = new StringBuilder(16_000);
+        for (var i = 0; i < 200; i++)
+            updateStats200.Append("IF @a = 1 IF @b = 1 UPDATE STATISTICS dbo.t WITH FULLSCAN ELSE PRINT 1;\n");
+        var updateStatsTopSql = updateStats200.ToString();
+        var updateStatsProcSql = "CREATE PROCEDURE dbo.p AS\nBEGIN\n" + updateStatsTopSql + "END\n";
+
+        foreach (var policy in new[] { "abort", "skipStatement" })
+        {
+            var topRes = Fmt(service, updateStatsTopSql, behavior: new { parseFailurePolicy = policy, insertFinalNewline = false, verifyFormattingOutput = true });
+            check(!topRes.Aborted && topRes.Report.Verified && topRes.Report.SkippedSpans.Count == 0,
+                $"PR1000-BE1s (200x UPDATE STATISTICS WITH FULLSCAN top-level, {policy}): formats with 0 skipped spans (aborted={topRes.Aborted}, skipped={topRes.Report.SkippedSpans.Count}, reason={topRes.AbortReason})");
+
+            var procRes = Fmt(service, updateStatsProcSql, behavior: new { parseFailurePolicy = policy, insertFinalNewline = false, verifyFormattingOutput = true });
+            check(!procRes.Aborted && procRes.Report.Verified && procRes.Report.SkippedSpans.Count == 0,
+                $"PR1000-BE1s (200x UPDATE STATISTICS WITH FULLSCAN in proc, {policy}): formats with 0 skipped spans (aborted={procRes.Aborted}, skipped={procRes.Report.SkippedSpans.Count}, reason={procRes.AbortReason})");
+        }
+
+        var threeLevel100 = new StringBuilder(10_000);
+        for (var i = 0; i < 100; i++)
+            threeLevel100.Append("IF @a = 1 IF @b = 1 IF @c = 1 UPDATE STATISTICS dbo.t WITH FULLSCAN ELSE PRINT 1;\n");
+        var threeLevelTopRes = Fmt(service, threeLevel100.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!threeLevelTopRes.Aborted && threeLevelTopRes.Report.Verified && threeLevelTopRes.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1s (100x 3-level nested IF UPDATE STATISTICS WITH FULLSCAN): formats with 0 skipped spans (aborted={threeLevelTopRes.Aborted}, skipped={threeLevelTopRes.Report.SkippedSpans.Count}, reason={threeLevelTopRes.AbortReason})");
+
+        var mixedContinuations = new StringBuilder(30_000);
+        for (var i = 0; i < 40; i++)
+        {
+            mixedContinuations.Append("IF @a = 1 IF @b = 1 SELECT TOP (5) WITH TIES c FROM dbo.t ORDER BY c ELSE PRINT 1;\n");
+            mixedContinuations.Append("IF @a = 1 IF @b = 1 KILL 55 WITH STATUSONLY ELSE PRINT 1;\n");
+            mixedContinuations.Append("IF @a = 1 IF @b = 1 BULK INSERT dbo.t FROM 'x.csv' ELSE PRINT 1;\n");
+            mixedContinuations.Append("IF @a = 1 IF @b = 1 REVERT WITH COOKIE = @c ELSE PRINT 1;\n");
+            mixedContinuations.Append("IF @a = 1 IF @b = 1 SHUTDOWN WITH NOWAIT ELSE PRINT 1;\n");
+            mixedContinuations.Append("IF @a = 1 IF @b = 1 ALTER TABLE dbo.t ENABLE TRIGGER ALL ELSE PRINT 1;\n");
+        }
+        var mixedContRes = Fmt(service, mixedContinuations.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(!mixedContRes.Aborted && mixedContRes.Report.Verified && mixedContRes.Report.SkippedSpans.Count == 0,
+            $"PR1000-BE1s (240x TOP WITH TIES / KILL WITH STATUSONLY / BULK INSERT / REVERT / SHUTDOWN / ALTER TABLE ENABLE TRIGGER siblings): formats with 0 skipped spans (aborted={mixedContRes.Aborted}, skipped={mixedContRes.Report.SkippedSpans.Count}, reason={mixedContRes.AbortReason})");
+
+        // Direct guard checks: orphan-ELSE debt releases cleanly across 200 siblings even on an uncovered mid-statement starter,
+        // while K=50x10 orphan-ELSE attack chains and 100x600 UPDATE STATISTICS chains remain refused at the 128 cap.
+        var uncoveredOrphanSiblings = new StringBuilder(12_000);
+        for (var i = 0; i < 200; i++)
+            uncoveredOrphanSiblings.Append("IF @a = 1 IF @b = 1 PRINT 1 PRINT 2 ELSE PRINT 3; SELECT 1;\n");
+        check(TsqlFormatter.CheckNestingDepth(uncoveredOrphanSiblings.ToString(), 1, default) is null,
+            "PR1000-BE1s (200x sibling statements with orphan-ELSE debt): guard releases debt between siblings");
+
+        var if50 = string.Concat(Enumerable.Repeat("IF 1=1 ", 50));
+        var orphanAttackK50 = new StringBuilder(10_000);
+        for (var i = 0; i < 10; i++)
+        {
+            orphanAttackK50.Append(if50);
+            orphanAttackK50.Append("SELECT 1 PRINT 2 ELSE ");
+        }
+        var orphanAttackK50Err = TsqlFormatter.CheckNestingDepth(orphanAttackK50.ToString(), 1, default);
+        check(orphanAttackK50Err is not null && orphanAttackK50Err.Contains("128", StringComparison.Ordinal),
+            $"PR1000-BE1s (K=50x10 orphan-ELSE attack chain): still refused at 128 cap (err={orphanAttackK50Err})");
+
+        var updateStatsAttack = new StringBuilder(460_000);
+        for (var i = 0; i < 600; i++)
+        {
+            updateStatsAttack.Append(if100);
+            updateStatsAttack.Append("UPDATE STATISTICS dbo.t WITH FULLSCAN ELSE ");
+        }
+        var updateStatsAttackRes = Fmt(service, updateStatsAttack.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+        check(updateStatsAttackRes.Aborted && updateStatsAttackRes.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("128", StringComparison.Ordinal)),
+            $"PR1000-BE1s (UPDATE STATISTICS WITH FULLSCAN 100x600 attack): fails closed at 128 cap (aborted={updateStatsAttackRes.Aborted}, reason={updateStatsAttackRes.AbortReason})");
     }
 
     /// <summary>
