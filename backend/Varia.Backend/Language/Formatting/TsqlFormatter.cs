@@ -790,8 +790,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         // `WhileBodyNested`/`IfElseNested` frames and an orphan `ELSE` arrives without a matching `IfThen` frame
         // on `cfStack`, ScriptDom still holds those outer IF/WHILE frames open on its parser stack. Transfer the
         // popped nested frame count into `orphanElseDebtByBlock` until either the enclosing block closes on `END`
-        // (`GO` batch boundary starts a new check) or a genuine non-`ELSE` sibling statement starts at that block
-        // with no remaining `cfStack` frame at `blockDepth`.
+        // (`GO` batch boundary starts a new check) or a genuine unnested non-`ELSE` sibling `IF`/`WHILE` or block
+        // `BEGIN`/`BEGIN TRY` starts at that block with no remaining `cfStack` frame at `blockDepth`.
         var cascadePoppedByBlock = new int[MaxParseBlockDepth + 2];
         var orphanElseDebtByBlock = new int[MaxParseBlockDepth + 2];
         var activeOrphanElseDebt = 0;
@@ -822,17 +822,6 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         void PopCfFrame()
         {
             cfStack.RemoveAt(cfStack.Count - 1);
-        }
-
-        void ReleaseBlockOrphanElseDebtIfUnnested()
-        {
-            if (parenDepth != 0 || orphanElseDebtByBlock[blockDepth] == 0) return;
-            for (var k = cfStack.Count - 1; k >= 0; k--)
-            {
-                if (cfStack[k].BlockDepth == blockDepth) return;
-            }
-            activeOrphanElseDebt = Math.Max(0, activeOrphanElseDebt - orphanElseDebtByBlock[blockDepth]);
-            orphanElseDebtByBlock[blockDepth] = 0;
         }
 
         void ReleaseBlockElseIfIfUnnested()
@@ -1229,10 +1218,6 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 }
                 else
                 {
-                    var prevWasElse = prevSig is { Kind: SqlTokenKind.Word } ew
-                        && ew.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase);
-                    if (!prevWasElse && cascadePoppedByBlock[blockDepth] == 0)
-                        ReleaseBlockOrphanElseDebtIfUnnested();
                     PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
                     if (cfStack.Count > 0)
                     {
@@ -1326,10 +1311,6 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 {
                     if (parenDepth == 0)
                     {
-                        var prevWasElse = prevSig is { Kind: SqlTokenKind.Word } ew
-                            && ew.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase);
-                        if (!prevWasElse && cascadePoppedByBlock[blockDepth] == 0)
-                            ReleaseBlockOrphanElseDebtIfUnnested();
                         PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
                         if (cfStack.Count > 0)
                         {
@@ -1637,10 +1618,6 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
                     if (!isSelectContinuation && !isActiveSimpleContinuation)
                     {
-                        var prevWasElse = prevSig is { Kind: SqlTokenKind.Word } ew
-                            && ew.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase);
-                        if (!prevWasElse && cascadePoppedByBlock[blockDepth] == 0)
-                            ReleaseBlockOrphanElseDebtIfUnnested();
                         PopFinishedBeforeStatementStarter(blockDepth, parenDepth);
                         if (cfStack.Count > 0)
                         {

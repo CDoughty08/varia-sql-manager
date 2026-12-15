@@ -757,7 +757,7 @@ internal sealed class TsqlDocContext
     public static int EffectiveFirstTokenIndex(TsqlTokenStream stream, TSqlStatement stmt)
     {
         var first = stmt.FirstTokenIndex;
-        if (stmt is EndConversationStatement && first > 0)
+        if (stmt is EndConversationStatement && first > 0 && first < stream.Count)
         {
             var convIdx = stream.FindPrevCodeToken(first - 1);
             if (convIdx > 0 && string.Equals(stream[convIdx].Text, "CONVERSATION", StringComparison.OrdinalIgnoreCase))

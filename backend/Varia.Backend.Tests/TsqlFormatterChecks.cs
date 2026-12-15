@@ -4152,6 +4152,24 @@ internal static class TsqlFormatterChecks
         var updateStatsAttackRes = Fmt(service, updateStatsAttack.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
         check(updateStatsAttackRes.Aborted && updateStatsAttackRes.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("128", StringComparison.Ordinal)),
             $"PR1000-BE1s (UPDATE STATISTICS WITH FULLSCAN 100x600 attack): fails closed at 128 cap (aborted={updateStatsAttackRes.Aborted}, reason={updateStatsAttackRes.AbortReason})");
+
+        // Adversarial 2-uncovered-starter bypass check: `IF 1=1 x100 RECONFIGURE WITH OVERRIDE ELSE` followed by
+        // `IF 1=1 ALTER TABLE ... ON DELETE CASCADE ON UPDATE CASCADE ELSE` must NOT allow mid-statement `DELETE`/`UPDATE`
+        // to wipe orphan-ELSE debt! Verify refusal at 128 cap for both N=3 and N=450 without sidecar crash.
+        foreach (var reps in new[] { 3, 450 })
+        {
+            var twoStarterBypass = new StringBuilder(reps * 900);
+            for (var i = 0; i < reps; i++)
+            {
+                twoStarterBypass.Append(if100);
+                twoStarterBypass.Append("RECONFIGURE WITH OVERRIDE ELSE ");
+                twoStarterBypass.Append("IF 1=1 ALTER TABLE dbo.t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES dbo.u(a) ON DELETE CASCADE ON UPDATE CASCADE ELSE ");
+            }
+            twoStarterBypass.Append("PRINT 1;");
+            var bypassRes = Fmt(service, twoStarterBypass.ToString(), behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+            check(bypassRes.Aborted && bypassRes.Report.SkippedSpans.Any(s => s.Kind == "parseError" && s.Reason.Contains("128", StringComparison.Ordinal)),
+                $"PR1000-BE1s (2-uncovered-starter orphan-ELSE wipe bypass N={reps}): fails closed at 128 cap (aborted={bypassRes.Aborted}, reason={bypassRes.AbortReason})");
+        }
     }
 
     /// <summary>

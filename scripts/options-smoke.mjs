@@ -588,6 +588,7 @@ try {
   await studioApply.click()
   const rewriteDialog = options.getByRole('dialog', { name: /^Apply \d+ Rewrite changes?\?$/ })
   await expect(rewriteDialog).toBeVisible()
+  await expect(rewriteDialog.getByRole('button', { name: 'Apply Rewrite changes', exact: true })).toBeFocused()
   await options.keyboard.press('Escape')
   await expect(rewriteDialog).toHaveCount(0)
   await expect(dialog()).toBeVisible()

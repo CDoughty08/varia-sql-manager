@@ -3248,27 +3248,26 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     }
     const allClasses = { layout: true, casing: true, normalize: true, rewrite: true }
 
-    // Warm up JIT before comparing 2x input scaling
+    // Warm up JIT on both sizes before interleaved timing pairs so CI jitter cannot skew the ratio
     buildAttributedDiff(small.source, small.formatted, opts, 'tsql', undefined, allClasses)
+    buildAttributedDiff(large.source, large.formatted, opts, 'tsql', undefined, allClasses)
 
-    const measureMedian = (fn: () => void, runs = 3): number => {
-      const times: number[] = []
-      for (let i = 0; i < runs; i++) {
-        const t0 = performance.now()
-        fn()
-        times.push(performance.now() - t0)
-      }
-      times.sort((a, b) => a - b)
-      return times[Math.floor(times.length / 2)]!
-    }
-
+    const smallTimes: number[] = []
+    const largeTimes: number[] = []
     let lastLargeDiff: ReturnType<typeof buildAttributedDiff> = []
-    const smallMs = measureMedian(() => {
+    for (let i = 0; i < 5; i++) {
+      const tSmall = performance.now()
       buildAttributedDiff(small.source, small.formatted, opts, 'tsql', undefined, allClasses)
-    })
-    const largeMs = measureMedian(() => {
+      smallTimes.push(performance.now() - tSmall)
+
+      const tLarge = performance.now()
       lastLargeDiff = buildAttributedDiff(large.source, large.formatted, opts, 'tsql', undefined, allClasses)
-    })
+      largeTimes.push(performance.now() - tLarge)
+    }
+    smallTimes.sort((a, b) => a - b)
+    largeTimes.sort((a, b) => a - b)
+    const smallMs = smallTimes[2]!
+    const largeMs = largeTimes[2]!
     expect(lastLargeDiff.length).toBe(4_000 + 3)
     expect(lastLargeDiff.at(-1)?.attributedRules).toContain('qualifyDefaultSchema')
     // Scaling ratio check (2x input -> < 4x time with safe floor for sub-10ms runs);
