@@ -63,6 +63,7 @@ export function queryHintTestHook(workbench: Workbench) {
       return {
         text: model.getValue(), version: model.getVersionId(), selections: editor.getSelections(),
         scrollTop: editor.getScrollTop(), scrollLeft: editor.getScrollLeft(),
+        hoverDelay: editor.getOption(monaco.editor.EditorOption.hover).delay,
         inlayHints: !!editor.getContribution('editor.contrib.InlayHints'), codeLens: !!editor.getContribution('css.editor.codeLens'),
         rendered: active?.id === id ? active.view.rendered : 0
       }

@@ -35,7 +35,7 @@ internal static class TsqlQueryHintTypes
         {
             var bytes = column.MaxLength;
             if (Unicode(name) && bytes != -1)
-                return bytes % 2 == 0 ? Capacity(name, bytes / 2) : null;
+                return bytes > 0 && bytes % 2 == 0 ? Capacity(name, bytes / 2) : null;
             return Capacity(name, bytes);
         }
         if (name is "decimal" or "numeric") return Number(name, column.Precision, column.Scale);
