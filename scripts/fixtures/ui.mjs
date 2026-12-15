@@ -655,7 +655,16 @@ export function queryHintOptions(window) {
   }
 }
 export const editorFindWidget = scope => editorSurface(scope).locator('.find-widget')
-export const editorText = page => editorViewLines(page).innerText()
+// Read rendered SQL even when Monaco has added inline decorations since the previous assertion.
+// Remove only hint nodes in a detached copy. Brackets and spaces in the source are significant.
+const sourceText = lines => lines.evaluate(view => {
+  const hints = '.query-hint-inline, .query-hint-gap'
+  if (!view.querySelector(hints)) return view.innerText
+  const copy = view.cloneNode(true)
+  for (const node of copy.querySelectorAll(hints)) node.remove()
+  return Array.from(copy.querySelectorAll('.view-line'), line => line.textContent).join('\n')
+})
+export const editorText = page => sourceText(editorViewLines(page))
 /**
  * The boxes around the query editor that are scrolled or can be, each as `tag.class by N` (asked to scroll 200 pixels
  * down and right, then put back) or `tag.class scrolled to top,left`. None expected (docs/architecture.md, "A dock shell
@@ -707,7 +716,7 @@ export const suggestionOption = (scope, label) => {
 /** The text of the active editor group's editor, where several groups each show a query. */
 export const activeGroupEditorText = page => editorText(page.locator(part.activeEditorGroup))
 /** The lines Monaco draws in the editor inside `scope`: a Peek card's or Peek tab's read-only definition editor. */
-export const editorTextIn = scope => scope.locator('.monaco-editor .view-lines').innerText()
+export const editorTextIn = scope => sourceText(scope.locator('.monaco-editor .view-lines'))
 /** The active group's query editor text, where a Peek tab in the same group has a Monaco editor of its own. */
 export const queryEditorText = page => page.locator(part.activeEditorGroup).locator('.editor-host .monaco-editor .view-lines').innerText()
 /** Peek's definition editor (Monaco, read-only) inside a Peek card or tab, by its text's accessible name. */

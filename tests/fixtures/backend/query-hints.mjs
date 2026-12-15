@@ -72,6 +72,16 @@ function mappingReply(result, text, families, sample) {
     link('branch', 7, 4)
     link('branch', 8, 5)
   }
+  if (families.includes('trace')) {
+    items.push(
+      { id: 9, kind: 'source', scope: 3, span: span('Customers'), name: name('Customers') },
+      { id: 10, kind: 'source', scope: 6, span: span('Subscribers'), name: name('Subscribers') }
+    )
+    link('contributes', 9, 4)
+    link('contributes', 9, 5)
+    link('contributes', 10, 7)
+    link('contributes', 10, 8)
+  }
   return result
 }
 

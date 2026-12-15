@@ -235,6 +235,14 @@ internal static class GoogleSqlQueryHintChecks
             traced.Edges.Where(e => e.From == source.Id).Select(e => e.To).SequenceEqual([parts[0].Id, parts[1].Id, 5]) &&
             traced.Edges.Count(e => e.Kind == "assigns") == 2,
             "GoogleSQL trace follows only the input leaves and direct column to their own output and target");
+        foreach (var rhs in new[] { "ABS(s.b)", "unknown_alias.b" })
+        {
+            var partial = Bind($"INSERT Sales.T (x, y) SELECT s.a + {rhs}, s.id FROM Sales.S AS s", ["trace"]);
+            check(partial.IsIncomplete && partial.Items.All(i => i.Kind != "expression") &&
+                partial.Edges.Count(e => e.Kind == "assigns") == 2 &&
+                partial.Edges.Where(e => e.Kind == "contributes").ToArray() is [{ From: 6, To: 5 }],
+                "GoogleSQL withholds an incomplete operand list but keeps unrelated trace and target links for " + rhs);
+        }
         var alias = Bind("DECLARE id INT64; SELECT src.id, id, s, S.code FROM src AS s ORDER BY 4", ["trace", "ordinal"]);
         check(alias.Reasons.Contains("ambiguous") && alias.Reasons.Contains("unresolved") &&
             alias.Items.Any(i => i is { Kind: "ordinal", Output: 4 }) && alias.Edges is [{ Kind: "contributes", To: 4 }],
@@ -262,6 +270,12 @@ internal static class GoogleSqlQueryHintChecks
         check(defaults.Items is [_, _, _, { Kind: "output", Form: "expression", Name: null, Type: null }] &&
             defaults.Edges is [{ Kind: "assigns" }], "a DEFAULT placeholder cannot inherit an unrelated local's name or type");
         const string focus = "SELECT 1 UNION ALL SELECT 2; INSERT T (a) VALUES (3), (4);";
+        check(Bind(focus, ["insertTarget"]) is { IsIncomplete: false, Edges: [{ Kind: "assigns" }, { Kind: "assigns" }] } &&
+            Bind("INSERT T(a) VALUES (3); SELECT 4;", ["outputType"]) is { IsIncomplete: false, Items: [_, { Type.Value.Base: "INT64" }] },
+            "GoogleSQL skips unrelated statements when only one family is requested");
+        check(Bind("SELECT s.id FROM Sales.S AS s GROUP BY 1", ["trace"]) is
+            { IsIncomplete: false, Edges: [{ Kind: "contributes", From: 2, To: 1 }] },
+            "GoogleSQL grouped syntax traces work independently of ordinal labels and type inference");
         var offset = focus.IndexOf("INSERT", StringComparison.Ordinal);
         var focused = Bind(focus, ["setMapping", "insertTarget"], focus: new(offset, offset + 6));
         check(!focused.IsIncomplete && focused.Items[0] is { Destination: ["T"] } &&

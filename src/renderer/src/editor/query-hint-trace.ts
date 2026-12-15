@@ -92,6 +92,7 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
   const spans = new Set<string>()
   type Walk = 'inputs' | 'outputs'
   const visited = { inputs: new Set<number>(), outputs: new Set<number>() }
+  const routed = new Set<number>()
   const queue: { vertex: Vertex; direction: Walk; depth: number }[] = []
   let truncated = false
   function visit(id: number, walk: Walk, depth: number, edge?: QueryHintEdge) {
@@ -117,7 +118,17 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
         visit(edge.from, walk, depth + 1, edge)
       }
     } else {
-      for (const edge of vertex.outputs) visit(edge.to, walk, depth + 1, edge)
+      for (const edge of vertex.outputs) {
+        // The first arm carries the set's assignment. When siblings are hidden, follow the
+        // position to its destination without highlighting the first arm or counting a hop for it.
+        let route: QueryHintEdge | undefined = edge
+        while (!siblings && (route?.kind === 'branch' || route?.kind === 'branchByName')) {
+          if (routed.has(route.to)) { route = undefined; break }
+          routed.add(route.to)
+          route = entries.get(route.to)?.outputs.find(output => output.kind !== 'contributes')
+        }
+        if (route) visit(route.to, walk, depth + 1, route)
+      }
       if (siblings && direction === 'both' && depth > 0) {
         for (const edge of vertex.inputs) {
           if (edge.kind !== 'contributes') visit(edge.from, 'inputs', depth + 1, edge)
