@@ -4,7 +4,7 @@ import { minimumFontSize, spaceScale } from '../../../shared/theme/metrics'
 import type { Disposable } from '../core/types'
 import { monoFontFamily } from '../fonts'
 import type { QuickInputService } from '../quickinput/QuickInputService'
-import { hintColumn, hintOpacity, hintRows, inlineLabel, prepareHints, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
+import { hintColumn, hintOpacity, hintRows, inlineLabel, prepareHints, wrappedCells, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
 import { queryHintTag, queryHintViews } from './query-hint-target'
 
 export interface QueryHintView extends Disposable {
@@ -49,6 +49,7 @@ export function renderQueryHints(
   let frame: number | undefined
   let picker: number | undefined
   let hover = new Map<string, string>()
+  const focusKeys = new WeakMap<Element, QueryHintLabel | number>()
   const current = () => !disposed && !model.isDisposed() && editor.getModel() === model && model.getVersionId() === version
     && !page.hidden && container.isConnected && container.ownerDocument === page && owner.current()
   const hidden = () => appearance.hideCaret ? editor.getPosition()?.lineNumber : undefined
@@ -79,9 +80,15 @@ export function renderQueryHints(
 
   // Hovering injected text must never ask the SQL hover provider about the adjacent identifier.
   const guard = (event: MouseEvent) => {
-    const node = (event.target as Element | null)?.closest?.<HTMLElement>('.query-hint-inline, .query-hint-gap')
+    const node = (event.target as Element | null)?.closest?.<HTMLElement>('.query-hint-inline, .query-hint-gap, .query-hint-row')
     if (!node) return
     owner.cancelHover()
+    // Capturing the pointer here means the pinned Monaco controller cannot see the pointer leave
+    // the preceding token. Cancel both its sticky-hover scheduler and its pending provider request.
+    const controller = editor.getContribution<Disposable & { _cancelScheduler?(): void, hideContentHover?(): void }>('editor.contrib.contentHover')
+    controller?._cancelScheduler?.()
+    controller?.hideContentHover?.()
+    if (actions.contains(node)) return
     if (event.type === 'mousedown') event.preventDefault()
     event.stopPropagation()
     if (appearance.hover) {
@@ -115,6 +122,7 @@ export function renderQueryHints(
     editor.onWillChangeModel(dispose), editor.onDidChangeModelContent(dispose), editor.onDidChangeModelLanguage(dispose),
     editor.onDidDispose(dispose), model.onWillDispose(dispose), editor.onDidCompositionStart(dispose),
     editor.onDidChangeHiddenAreas(queue), editor.onDidLayoutChange(queue), editor.onDidChangeConfiguration(queue),
+    editor.onDidChangeModelOptions(queue),
     editor.onDidScrollChange(e => { if (e.scrollTopChanged || e.scrollLeftChanged) queue() })
   ]
   if (appearance.hideCaret) listeners.push(editor.onDidChangeCursorPosition(queue))
@@ -127,7 +135,9 @@ export function renderQueryHints(
     if (!current()) { dispose(); return }
     const { contentLeft, contentWidth, verticalScrollbarWidth, height, horizontalScrollbarHeight } = editor.getLayoutInfo()
     const width = contentWidth - verticalScrollbarWidth
-    const { spaceWidth, lineHeight } = editor.getOption(monaco.editor.EditorOption.fontInfo)
+    const { spaceWidth, lineHeight, typicalFullwidthCharacterWidth, typicalHalfwidthCharacterWidth } = editor.getOption(monaco.editor.EditorOption.fontInfo)
+    const wide = Math.max(2, Math.ceil(typicalFullwidthCharacterWidth / typicalHalfwidthCharacterWidth))
+    const tabSize = model!.getOptions().tabSize
     const size = Math.max(minimumFontSize, Math.min(appearance.fontSize, lineHeight))
     const wrappingColumn = editor.getOption(monaco.editor.EditorOption.wrappingInfo).wrappingColumn
     const rows = hintRows(hints, appearance, {
@@ -142,15 +152,17 @@ export function renderQueryHints(
     for (const row of rows) {
       const line = row.line, text = model!.getLineContent(line)
       // A projection on a wrapping line may only spend the remaining cells. Avoid creating new visual lines.
-      let cells = wrappingColumn < 0 ? Infinity : wrappingColumn - editor.getVisibleColumnFromPosition({ lineNumber: line, column: text.length + 1 })
+      let cells = wrappingColumn < 0 ? Infinity : wrappingColumn - wrappedCells(text, tabSize, wide)
       const lastTab = wrappingColumn < 0 ? -1 : text.lastIndexOf('\t')
       for (const item of row.labels) {
         const column = hintColumn(text, item)
-        const content = '\u00a0' + inlineLabel(item.label, appearance, measure).replaceAll(' ', '\u00a0')
+        const clipped = inlineLabel(item.label, appearance, measure)
+        if (!clipped) { row.overflow.push(item); continue }
+        const content = '\u00a0' + clipped.replaceAll(' ', '\u00a0')
         if (wrappingColumn >= 0) {
           // Monaco wraps injected text at the editor font's cell widths. A later tab can advance to the next stop.
-          const columns = /[^\u0000-\u00ff]/.test(content) ? content.length * 2 : content.length
-          const tab = lastTab >= column - 1 ? model!.getOptions().tabSize - 1 : 0
+          const columns = wrappedCells(content, tabSize, wide)
+          const tab = lastTab >= column - 1 ? tabSize - 1 : 0
           const cost = Math.max(columns, Math.ceil(measure(content) / spaceWidth)) + tab
           if (cost > cells) { row.overflow.push(item); continue }
           cells -= cost
@@ -176,6 +188,8 @@ export function renderQueryHints(
     rendered = decorations.length
     // Monaco measures the actual line including its injections. No toolbar, view zone, or editor height change.
     const fragment = page.createDocumentFragment()
+    const focused = page.activeElement && focusKeys.get(page.activeElement)
+    let restore: HTMLButtonElement | undefined
     for (const { line, actions: labels, overflow } of rows) {
       if (!labels.length && !overflow.length) continue
       const end = editor.getScrolledVisiblePosition({ lineNumber: line, column: model!.getLineMaxColumn(line) })
@@ -196,24 +210,31 @@ export function renderQueryHints(
         button.type = 'button'
         button.className = more ? 'query-hint-overflow' : 'query-hint-action'
         button.textContent = label
-        button.title = more ? `Inspect ${items.length} more hints` : describe(items[0])
-        if (more) button.setAttribute('aria-label', button.title)
-        else button.setAttribute('aria-description', button.title)
+        const detail = more ? (items.length === 1 ? 'Inspect 1 more hint' : `Inspect ${items.length} more hints`) : describe(items[0])
+        if (appearance.hover) button.title = detail
+        button.setAttribute(more ? 'aria-label' : 'aria-description', detail)
+        const key = more ? line : items[0]
+        focusKeys.set(button, key)
+        if (key === focused) restore = button
         button.onmousedown = event => { event.preventDefault(); event.stopPropagation() }
         button.onclick = () => { if (button.isConnected) inspect(items) }
         row.append(button)
         rendered++
       }
       let free = available
+      const overflowWidth = (count: number) => Math.ceil(measure('+' + count)) + spaceScale[3]
+      const reserve = overflowWidth(overflow.length + labels.length)
       for (const item of labels) {
-        const needed = measure(item.label) + spaceScale[3]
-        if (needed > appearance.maxWidth || free - needed < (overflow.length || item !== labels.at(-1) ? spaceScale[6] : 0)) overflow.push(item)
+        const needed = Math.ceil(measure(item.label)) + spaceScale[3]
+        if (needed > appearance.maxWidth || free - needed < (overflow.length || item !== labels.at(-1) ? reserve : 0)) overflow.push(item)
         else { free -= needed; add([item], item.label, false) }
       }
-      if (overflow.length) add(overflow, `+${overflow.length}`, true)
+      if (overflow.length && free >= overflowWidth(overflow.length)) add(overflow, `+${overflow.length}`, true)
       fragment.append(row)
     }
     actions.replaceChildren(fragment)
+    if (restore) restore.focus({ preventScroll: true })
+    else if (focused) editor.focus()
   }
 
   const view = { dispose, get rendered() { return rendered }, inspect: () => inspect(hints) }
