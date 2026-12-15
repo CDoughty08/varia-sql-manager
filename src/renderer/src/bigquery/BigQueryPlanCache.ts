@@ -1,4 +1,4 @@
-// Bounded LRU cache with a strict byte budget for completed BigQuery query plans (docs/bigquery.md).
+// Bounded LRU cache with an approximate soft byte budget for completed BigQuery query plans (docs/bigquery.md).
 // Kept separate from BigQueryPlanViewer.tsx so workbench.ts can evict entries on disconnect without importing Pixi/React.
 import type { BigQueryJobPlan } from '../../../shared/bigquery/plan'
 
@@ -21,11 +21,11 @@ interface PlanCacheEntry {
 const completedPlanCache = new Map<string, PlanCacheEntry>()
 let completedPlanCacheBytes = 0
 
-/** Estimates in-memory byte footprint of a BigQueryJobPlan so the LRU cache stays under a strict byte budget. */
+/** Estimates approximate in-memory byte footprint of a BigQueryJobPlan so the LRU cache stays under its soft byte budget. */
 export function estimateBigQueryPlanBytes(plan: BigQueryJobPlan): number {
   let bytes = 256 + 2 * (plan.jobId.length + (plan.location?.length ?? 0) + (plan.statementType?.length ?? 0) + (plan.state?.length ?? 0))
   for (const stage of plan.stages) {
-    bytes += 256 + 2 * (stage.id.length + stage.name.length + (stage.status?.length ?? 0)) + stage.inputStages.length * 16
+    bytes += 600 + 2 * (stage.id.length + stage.name.length + (stage.status?.length ?? 0)) + stage.inputStages.length * 16
     for (const step of stage.steps) {
       bytes += 64 + 2 * step.kind.length
       for (const sub of step.substeps) {

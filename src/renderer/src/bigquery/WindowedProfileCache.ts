@@ -6,7 +6,7 @@ import type { BigQueryWindowedProfileResult } from '../../../shared/bigquery/win
 export interface WindowedProfileCacheEntry {
   readonly estimate?: { readonly columnsKey: string; readonly value: BigQueryWindowedProfileResult }
   readonly result?: { readonly columns: readonly number[]; readonly value: BigQueryWindowedProfileResult }
-  readonly error?: string
+  readonly error?: { readonly columnsKey: string; readonly message: string }
 }
 
 export interface InFlightWindowedProfile {

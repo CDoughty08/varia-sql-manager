@@ -19,7 +19,7 @@ import { cancellableRequests } from '../src/main/backend/renderer-requests'
 import { buildTimelineRing, layoutBigQueryPlan } from '../src/renderer/src/bigquery/BigQueryPlanLayout'
 import BigQueryPlanViewer, {
   bigQueryPlanCacheLimits, clearBigQueryPlanCache, clearBigQueryPlanCacheForConnection,
-  getBigQueryPlanCacheBytes, getBigQueryPlanCacheCount
+  estimateBigQueryPlanBytes, getBigQueryPlanCacheBytes, getBigQueryPlanCacheCount
 } from '../src/renderer/src/bigquery/BigQueryPlanViewer'
 import { bigQueryPlanCacheKey, writeBigQueryPlanCache } from '../src/renderer/src/bigquery/BigQueryPlanCache'
 import { BigQueryPlanService } from '../src/renderer/src/bigquery/BigQueryPlanService'
@@ -28,6 +28,7 @@ import { SaveToTableDialogContent, isProductionEnvironment } from '../src/render
 import { SaveToTableService } from '../src/renderer/src/bigquery/SaveToTableService'
 import { TimeTravelDialogContent } from '../src/renderer/src/bigquery/TimeTravelDialog'
 import WindowedProfileView, { clearWindowedProfileCache, releaseWindowedProfiles } from '../src/renderer/src/bigquery/WindowedProfileView'
+import { clearInFlightWindowedProfile, setInFlightWindowedProfile } from '../src/renderer/src/bigquery/WindowedProfileCache'
 import { outputContribution } from '../src/renderer/src/contributions/output'
 import { explorerContribution } from '../src/renderer/src/contributions/explorer'
 import { CommandService } from '../src/renderer/src/core/commands'
@@ -41,10 +42,30 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 
+const canvasMock = vi.hoisted(() => ({ fail: false }))
+vi.mock('../src/renderer/src/bigquery/BigQueryPlanCanvas', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/renderer/src/bigquery/BigQueryPlanCanvas')>()
+  class MockBigQueryPlanCanvas {
+    constructor(opts: { failed?: () => void }) {
+      if (canvasMock.fail) opts.failed?.()
+    }
+    setLayout() {}
+    setColors() {}
+    select() {}
+    zoom() {}
+    actualSize() {}
+    fit() {}
+    handleKeyDown() {}
+    dispose() {}
+  }
+  return { ...actual, BigQueryPlanCanvas: MockBigQueryPlanCanvas }
+})
+
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
 afterEach(() => {
   cleanups.splice(0).reverse().forEach(fn => fn())
+  canvasMock.fail = false
   clearWindowedProfileCache()
   clearBigQueryPlanCache()
   vi.useRealTimers()
@@ -286,13 +307,20 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     await flush()
     expect(host.textContent).toContain('Multi-statement script (2 child jobs)')
 
-    const childBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('sales.orders'))!
+    const childBtn = [...host.querySelectorAll<HTMLButtonElement>('button.bq-plan-child-btn')].find(b => b.textContent?.includes('sales.orders'))!
+    await act(async () => { childBtn.focus() })
+    expect(document.activeElement).toBe(childBtn)
     await act(async () => { childBtn.click() })
     await flush()
 
     expect(bigQueryJobPlan).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'child_2' }))
     expect(host.textContent).toContain('S00: Input')
     expect(host.textContent).toContain('FROM sales.orders')
+    // SF2: Picking a script child transfers focus onto the interactive DAG target (never drops to <body>)
+    const childCanvasHost = host.querySelector<HTMLElement>('.bq-plan-canvas-host')
+    expect(childCanvasHost).toBeTruthy()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement).toBe(childCanvasHost)
     // Polite live region announces selected stage
     const liveRegion = host.querySelector('[data-testid="bq-plan-live-region"]')!
     expect(liveRegion.getAttribute('role')).toBe('status')
@@ -468,9 +496,63 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     clearBigQueryPlanCacheForConnection('conn-b')
     expect(getBigQueryPlanCacheCount()).toBe(0)
     expect(getBigQueryPlanCacheBytes()).toBe(0)
+
+    // Performance check: compare estimateBigQueryPlanBytes against a realistic footprint (JSON.stringify * 2)
+    // on a 1,000-stage no-substep fixture with all numeric timing/metric fields populated.
+    const thousandStagePlan: BigQueryJobPlan = {
+      jobId: 'job_1000_stages',
+      project: 'varia-alpha',
+      location: 'US',
+      state: 'done',
+      statementType: 'SELECT',
+      totalSlotMs: 420_000,
+      totalBytesProcessed: 512_000_000,
+      totalBytesBilled: 512_000_000,
+      stages: Array.from({ length: 1000 }, (_, idx) => ({
+        id: String(idx),
+        name: `S${String(idx).padStart(3, '0')}: Stage`,
+        status: 'COMPLETE',
+        slotMs: 420,
+        waitMsAvg: 12,
+        waitMsMax: 48,
+        waitRatioAvg: 0.05,
+        waitRatioMax: 0.2,
+        readMsAvg: 80,
+        readMsMax: 160,
+        readRatioAvg: 0.25,
+        readRatioMax: 0.5,
+        computeMsAvg: 150,
+        computeMsMax: 300,
+        computeRatioAvg: 0.5,
+        computeRatioMax: 0.85,
+        writeMsAvg: 30,
+        writeMsMax: 60,
+        writeRatioAvg: 0.1,
+        writeRatioMax: 0.2,
+        recordsRead: 10_000,
+        recordsWritten: 5_000,
+        shuffleOutputBytes: 1_048_576,
+        shuffleOutputBytesSpilled: 0,
+        parallelInputs: 16,
+        completedParallelInputs: 16,
+        inputStages: idx > 0 ? [String(idx - 1)] : [],
+        steps: []
+      })),
+      timeline: []
+    }
+    const estimatedBytes = estimateBigQueryPlanBytes(thousandStagePlan)
+    const jsonUtf16Bytes = JSON.stringify(thousandStagePlan).length * 2
+    expect(estimatedBytes).toBeGreaterThanOrEqual(600_000)
+    expect(estimatedBytes).toBeGreaterThanOrEqual(Math.floor(jsonUtf16Bytes * 0.5))
+    expect(estimatedBytes).toBeLessThanOrEqual(jsonUtf16Bytes * 2)
+    for (let i = 0; i < 40; i++) {
+      writeBigQueryPlanCache(bigQueryPlanCacheKey('conn-perf', `perf_${i}`, 'US'), 'conn-perf', { ...thousandStagePlan, jobId: `perf_${i}` })
+    }
+    expect(getBigQueryPlanCacheCount()).toBeLessThanOrEqual(13)
+    expect(getBigQueryPlanCacheBytes()).toBeLessThanOrEqual(bigQueryPlanCacheLimits.maxBytes)
   })
 
-  it('transfers focus from loading viewer root to canvas host on first open and sets aria-description (SF5, Nit 4)', async () => {
+  it('transfers focus from loading viewer root to canvas host on first open and sets aria-description unconditionally (SF5, Nit)', async () => {
     let resolvePlan!: (res: { ok: true; value: BigQueryJobPlan }) => void
     const bigQueryJobPlan = vi.fn(() => new Promise<{ ok: true; value: BigQueryJobPlan }>(resolve => { resolvePlan = resolve }))
     const { host } = await mount(createElement(BigQueryPlanViewer, {
@@ -497,15 +579,41 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
       }
     })
     await flush()
+    // Unconditional canvas assertions (mocked BigQueryPlanCanvas does not fail WebGL)
     const canvasHost = host.querySelector<HTMLElement>('.bq-plan-canvas-host')
-    const fallbackCard = host.querySelector<HTMLElement>('.bq-plan-fallback-card')
-    if (canvasHost) {
-      expect(canvasHost.getAttribute('aria-description')).toBe('Arrow keys select stages; + and - zoom; 0 resets; F fits.')
-      expect(document.activeElement).toBe(canvasHost)
-    } else {
-      expect(fallbackCard).toBeTruthy()
-      expect(document.activeElement).toBe(fallbackCard)
-    }
+    expect(canvasHost).toBeTruthy()
+    expect(canvasHost!.getAttribute('aria-description')).toBe('Arrow keys select stages; + and - zoom; 0 resets; F fits.')
+    expect(document.activeElement).toBe(canvasHost)
+
+    // Also explicitly verify the WebGL-failure fallback focus transfer
+    canvasMock.fail = true
+    let resolveFallback!: (res: { ok: true; value: BigQueryJobPlan }) => void
+    const fallbackApi = vi.fn(() => new Promise<{ ok: true; value: BigQueryJobPlan }>(resolve => { resolveFallback = resolve }))
+    const fallbackMount = await mount(createElement(BigQueryPlanViewer, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      jobId: 'job_focus_fallback',
+      location: 'US',
+      api: { bigQueryJobPlan: fallbackApi }
+    }))
+    const fbRoot = fallbackMount.host.querySelector<HTMLElement>('.bq-plan-viewer')!
+    await act(async () => { fbRoot.focus() })
+    resolveFallback({
+      ok: true,
+      value: {
+        jobId: 'job_focus_fallback',
+        project: 'varia-alpha',
+        location: 'US',
+        state: 'done',
+        statementType: 'SELECT',
+        stages: sampleStages,
+        timeline: []
+      }
+    })
+    await flush()
+    const fallbackCard = fallbackMount.host.querySelector<HTMLElement>('.bq-plan-fallback-card')
+    expect(fallbackMount.host.querySelector('.bq-plan-canvas-host')).toBeNull()
+    expect(fallbackCard).toBeTruthy()
+    expect(document.activeElement).toBe(fallbackCard)
   })
 
   it('mounts BigQueryPlanViewer inside OutputPane Execution plan branch when plans.length === 0 (SF6)', async () => {
@@ -1684,6 +1792,61 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       const resyncedStopping = [...view5Remounted.host.querySelectorAll('button')].find(b => b.textContent === 'Stopping…') as HTMLButtonElement
       expect(resyncedStopping).toBeTruthy()
       expect(resyncedStopping.disabled).toBe(true)
+
+      // Part 6 (SF1): Failed billed run on [0] must NOT reappear next to a later [0, 1] estimate after another key
+      // toggles in-flight or after hide/re-show!
+      await act(async () => { clearWindowedProfileCache() })
+      const sf1ProfileRpc = vi.fn((params: { dryRun: boolean; columns?: number[] }) => {
+        if (params.dryRun) {
+          const count = params.columns?.length ?? 1
+          return Promise.resolve({
+            ok: true as const,
+            value: { dryRun: true, bytesProcessed: 1024 * count, totalRows: 100, profiledColumns: count, skippedColumns: 0, skippedStatsColumns: [] }
+          })
+        }
+        return Promise.resolve({ ok: false as const, error: 'Query exceeded limit for bytes billed.' })
+      })
+      const view6 = await mount(createElement(WindowedProfileView, {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        resultId: 15, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+        api: { bigQueryWindowedProfile: sf1ProfileRpc, cancelBigQueryWindowedProfile: cancelSpy }
+      }))
+      await flush()
+      // 1. Run on [0] and let it fail
+      await act(async () => { ([...view6.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await flush()
+      expect(view6.host.querySelector('[role="alert"]')?.textContent).toContain('Query exceeded limit for bytes billed.')
+      // 2. Widen to [0, 1] -> alert clears and [0, 1] estimate renders
+      await act(async () => {
+        view6.root.render(createElement(WorkbenchProvider, {
+          workbench: view6.wb,
+          children: createElement(WindowedProfileView, {
+            connectionId: '00000000-0000-4000-8000-000000000001',
+            resultId: 15, generation: 1, columns: [0, 1], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+            api: { bigQueryWindowedProfile: sf1ProfileRpc, cancelBigQueryWindowedProfile: cancelSpy }
+          })
+        }))
+      })
+      await flush()
+      expect(view6.host.querySelector('[role="alert"]')).toBeNull()
+      expect(view6.host.textContent).toContain('Columns: 2')
+      // 3. Toggle another key in-flight -> global listener runs syncInFlight, alert MUST NOT reappear
+      await act(async () => {
+        setInFlightWindowedProfile('1:999', { requestId: 'other-key-req' })
+        clearInFlightWindowedProfile('1:999', 'other-key-req')
+      })
+      await flush()
+      expect(view6.host.querySelector('[role="alert"]')).toBeNull()
+      // 4. Hide and show the pane (unmount and remount on [0, 1]) -> NO alert next to the [0, 1] estimate
+      cleanups.pop()!()
+      const view6Remounted = await mount(createElement(WindowedProfileView, {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        resultId: 15, generation: 1, columns: [0, 1], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+        api: { bigQueryWindowedProfile: sf1ProfileRpc, cancelBigQueryWindowedProfile: cancelSpy }
+      }))
+      await flush()
+      expect(view6Remounted.host.textContent).toContain('Columns: 2')
+      expect(view6Remounted.host.querySelector('[role="alert"]')).toBeNull()
     } finally {
       ;(window as unknown as { varia?: unknown }).varia = prevVaria
     }

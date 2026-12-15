@@ -361,7 +361,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   // Declared BEFORE the canvas-creation effect so a synchronous WebGL failed() callback sees the focused canvas host
   // and preserves focusTargetOnReadyRef for the fallback render.
   useEffect(() => {
-    if (loading || error) return
+    if (loading || error || !activePlan) return
     const root = viewerRootRef.current
     if (!root) return
     const active = root.ownerDocument.activeElement
@@ -372,7 +372,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       focusTargetOnReadyRef.current = false
       target.focus()
     }
-  }, [loading, error, activeJob.jobId, webglFailed, stages.length, childJobs.length])
+  }, [loading, error, activePlan, activeJob.jobId, webglFailed, stages.length, childJobs.length])
 
   useEffect(() => {
     const root = canvasHostRef.current
@@ -478,7 +478,11 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
           <ol className="bq-plan-child-list">
             {childJobs.map((child, idx) => (
               <li key={child.jobId}>
-                <button type="button" className="bq-plan-child-btn" onClick={() => setSelectedChild({ rootKey, jobId: child.jobId, location: child.location ?? location })}>
+                <button type="button" className="bq-plan-child-btn" onClick={() => {
+                  focusTargetOnReadyRef.current = true
+                  viewerRootRef.current?.focus()
+                  setSelectedChild({ rootKey, jobId: child.jobId, location: child.location ?? location })
+                }}>
                   <span className="bq-plan-child-num">{idx + 1}</span>
                   <span className="bq-plan-child-stmt">{child.statement ?? 'STATEMENT'}</span>
                   <span className="bq-plan-child-sql">{child.sql ?? child.jobId}</span>

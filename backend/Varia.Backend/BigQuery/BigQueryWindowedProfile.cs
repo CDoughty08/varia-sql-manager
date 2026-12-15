@@ -241,7 +241,13 @@ internal sealed partial class BigQueryService
 
         string? activeLocation = jobLocationInit;
         var insertedOk = false;
-        using var cancelReg = runToken.Register(() => CancelJob(connection, billingProject, jobId, Volatile.Read(ref activeLocation), maybeUnborn: !Volatile.Read(ref insertedOk)));
+        var cancelDispatched = 0;
+        void DispatchCancel()
+        {
+            if (Interlocked.Exchange(ref cancelDispatched, 1) == 0)
+                CancelJob(connection, billingProject, jobId, Volatile.Read(ref activeLocation), maybeUnborn: !Volatile.Read(ref insertedOk));
+        }
+        using var cancelReg = runToken.Register(DispatchCancel);
         try
         {
             var inserted = await InsertJobAsync(connection, job, dataset: null, runToken);
@@ -305,7 +311,16 @@ internal sealed partial class BigQueryService
                 throw new OperationCanceledException("The push-down profile query was cancelled.", error, token);
             if (timeoutCts is { IsCancellationRequested: true } && HasNestedCancellation(error))
                 throw new RequestException("TIMEOUT", $"The push-down profile query exceeded its time limit of {args.TimeoutSeconds} seconds.");
-            throw BigQueryErrors.Map(error, billingProject, cap: cap, token: runToken, prices: prices);
+            var wasInserted = Volatile.Read(ref insertedOk);
+            var mapped = BigQueryErrors.Map(error, billingProject, cap: cap, token: runToken, prices: prices);
+            if (wasInserted || error is BigQueryJobMayExist)
+            {
+                DispatchCancel();
+                if (mapped is RequestException req)
+                    throw new RequestException(req.Code, $"{req.Message} (BigQuery job {jobId})", req.Details);
+                throw new RequestException("BACKEND_ERROR", $"The push-down profile query failed after reaching BigQuery (job {jobId}).");
+            }
+            throw mapped;
         }
     }
 

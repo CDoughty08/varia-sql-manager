@@ -90,17 +90,23 @@ export default function WindowedProfileView({
     ? cached.estimate.value
     : undefined
 
+  const initialCachedError = !initialCachedResult && cached?.error?.columnsKey === cappedKey
+    ? cached.error.message
+    : undefined
+
   const [estimate, setEstimate] = useState<BigQueryWindowedProfileResult | undefined>(initialEstimate ?? initialCachedEstimate)
   const [estimating, setEstimating] = useState(!initialEstimate && !initialResult && !initialCachedResult && !initialCachedEstimate && Boolean(connectionId && cappedColumns.length > 0))
   const [result, setResult] = useState<BigQueryWindowedProfileResult | undefined>(initialResult ?? initialCachedResult)
   const [billedRunning, setBilledRunning] = useState(() => hasInFlightWindowedProfile(cacheKey))
   const [stopping, setStopping] = useState(() => Boolean(getInFlightWindowedProfile(cacheKey)?.stopping))
-  const [error, setError] = useState<string | undefined>(() => initialCachedResult ? undefined : cached?.error)
+  const [error, setError] = useState<string | undefined>(initialCachedError)
   const [reestimateTick, setReestimateTick] = useState(0)
 
   const mountedRef = useRef(true)
   const cappedColumnsRef = useRef(cappedColumns)
   cappedColumnsRef.current = cappedColumns
+  const cappedKeyRef = useRef(cappedKey)
+  cappedKeyRef.current = cappedKey
   const hasInitialFixtureRef = useRef(Boolean(initialEstimate || initialResult))
   hasInitialFixtureRef.current = Boolean(initialEstimate || initialResult)
   const lastHandledTickRef = useRef(0)
@@ -123,8 +129,8 @@ export default function WindowedProfileView({
         if (latest?.result && coversColumns(latest.result.columns, cappedColumnsRef.current)) {
           setResult(latest.result.value)
           setError(undefined)
-        } else if (latest?.error) {
-          setError(latest.error)
+        } else if (latest?.error && latest.error.columnsKey === cappedKeyRef.current) {
+          setError(latest.error.message)
         }
       }
     }
@@ -186,7 +192,7 @@ export default function WindowedProfileView({
       setResult(undefined)
       setEstimate(latest.estimate.value)
       setEstimating(false)
-      setError(latest.error)
+      setError(latest.error?.columnsKey === cappedKey ? latest.error.message : undefined)
       return
     }
 
@@ -219,7 +225,7 @@ export default function WindowedProfileView({
           setError(res.error)
           return
         }
-        writeWindowedProfileCache(cacheKey, { estimate: { columnsKey: cappedKey, value: res.value } })
+        writeWindowedProfileCache(cacheKey, { estimate: { columnsKey: cappedKey, value: res.value }, error: undefined })
         setEstimate(res.value)
       }, (err: unknown) => {
         if (activeDryRunIdRef.current === requestId) activeDryRunIdRef.current = undefined
@@ -254,6 +260,7 @@ export default function WindowedProfileView({
   const runProfile = useCallback(async () => {
     if (!connectionId || !api?.bigQueryWindowedProfile || !estimate || cappedColumns.length === 0 || billedRunning || hasInFlightWindowedProfile(cacheKey)) return
     const runColumns = [...cappedColumns]
+    const runColumnsKey = cappedKey
     const requestId = crypto.randomUUID()
     const approvedMaxBytesBilled = computeApprovedMaxBytesBilled(estimate.bytesProcessed)
     const cancelFn = api.cancelBigQueryWindowedProfile
@@ -305,9 +312,11 @@ export default function WindowedProfileView({
       failureMessage = err instanceof Error ? err.message : 'Push-down profile failed.'
     } finally {
       if (failureMessage !== undefined && !flightEntry.released) {
-        writeWindowedProfileCache(cacheKey, { error: failureMessage })
+        writeWindowedProfileCache(cacheKey, { error: { columnsKey: runColumnsKey, message: failureMessage } })
         if (mountedRef.current) {
-          setError(failureMessage)
+          if (cappedKeyRef.current === runColumnsKey) {
+            setError(failureMessage)
+          }
         } else if (mountedWindowedProfileCount(cacheKey) === 0) {
           const isCancelled = /cancel/i.test(failureMessage)
           workbench?.notifications?.notify({
@@ -324,7 +333,7 @@ export default function WindowedProfileView({
         setStopping(false)
       }
     }
-  }, [api, billedRunning, cacheKey, cappedColumns, connectionId, estimate, generation, onBilledJob, resolvedProject, resultId, timeoutSeconds, workbench?.bigQuerySpend, workbench?.notifications])
+  }, [api, billedRunning, cacheKey, cappedColumns, cappedKey, connectionId, estimate, generation, onBilledJob, resolvedProject, resultId, timeoutSeconds, workbench?.bigQuerySpend, workbench?.notifications])
 
   const stopProfile = useCallback(() => {
     if (!api?.cancelBigQueryWindowedProfile) return

@@ -437,14 +437,22 @@ try {
   await expect(firstChildBtn).toBeFocused({ timeout: 15000 })
   const childSelectBtn = page.getByRole('button', { name: /SELECT\s+SELECT x/ })
   await expect(childSelectBtn).toBeVisible({ timeout: 15000 })
+  await childSelectBtn.focus()
   await childSelectBtn.click()
   const inspector = page.getByRole('complementary', { name: 'Stage inspector', exact: true })
   await expect(inspector).toContainText('S00: Input', { timeout: 15000 })
   await expect(inspector).toContainText('FROM __script__')
   const dagRegion = page.getByRole('region', { name: 'BigQuery query plan stage DAG', exact: true })
-  if (await dagRegion.count()) {
+  const fallbackList = page.getByRole('listbox', { name: 'Query plan stages', exact: true })
+  await expect(dagRegion.or(fallbackList)).toBeVisible({ timeout: 15000 })
+  if (await dagRegion.isVisible()) {
     await expect(dagRegion).toHaveAttribute('aria-description', 'Arrow keys select stages; + and - zoom; 0 resets; F fits.')
+    await expect(dagRegion).toBeFocused({ timeout: 15000 })
+  } else {
+    await expect(fallbackList).toBeVisible()
+    await expect(fallbackList.getByRole('option').first()).toBeFocused({ timeout: 15000 })
   }
+  expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe('BODY')
   await page.getByRole('button', { name: `Close ${planTabName}`, exact: true }).click()
   await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true', { timeout: 15000 })
   console.log('View Query Plan passed: opened standalone plan tab with focus, picked child statement, and rendered stage inspector.')
