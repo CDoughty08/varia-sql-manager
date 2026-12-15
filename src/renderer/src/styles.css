@@ -14594,9 +14594,10 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-report-metric { display: flex; flex-direction: column; align-items: center; padding: var(--varia-space-1); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .sql-fmt-report-metric span { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .sql-fmt-report-metric strong { font-size: var(--varia-size-sm); color: var(--varia-foreground); font-variant-numeric: tabular-nums; }
+/* The focused Report popover scrolls as one region, including long lists of warnings. */
 .sql-fmt-report-section { display: flex; flex-direction: column; gap: 3px; }
 .sql-fmt-report-label { font-weight: 600; color: var(--varia-foreground); }
-.sql-fmt-report-list { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; max-height: 120px; overflow-y: auto; color: var(--varia-descriptionForeground); }
+.sql-fmt-report-list { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; color: var(--varia-descriptionForeground); }
 .sql-fmt-report-empty { margin: 0; color: var(--varia-descriptionForeground); }
 .sql-fmt-trust-note { margin: 0; color: var(--varia-descriptionForeground); }
 .sql-fmt-trust-pending { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); }
@@ -14613,7 +14614,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .format-profile-widget-head { padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .format-profile-widget-title-wrap { overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 2px; }
 .format-profile-widget-title { font-size: var(--varia-size-sm); font-weight: 700; color: var(--varia-foreground); }
-.format-profile-widget-resolved { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.format-profile-widget-resolved { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .format-profile-widget-scopes { display: flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
 .format-profile-widget-scope-caption { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); margin-right: var(--varia-space-1); }
 .format-profile-widget-scope-btn { height: 20px; padding: 0 7px; font-size: var(--varia-size-xs); }
@@ -14630,6 +14631,14 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .format-profile-widget-hint { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .format-profile-widget-studio-link { border: 0; background: transparent; color: var(--varia-resultsGrid-linkForeground); font-size: var(--varia-size-xs); font-weight: 600; cursor: pointer; padding: 2px 4px; flex: none; }
 .format-profile-widget-studio-link:hover { text-decoration: underline; }
+/* At high zoom a minimum-size popout has room for only one profile row. Keep its name and badge visible. */
+@media (max-height: 260px) {
+  .format-profile-widget-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .format-profile-widget-item-desc { display: none; }
+}
+@media (max-width: 360px) {
+  .format-profile-widget-scope-caption { display: none; }
+}
 .sql-fmt-preview-empty { padding: var(--varia-space-4); text-align: center; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .sql-fmt-confirm-backdrop { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: var(--varia-dialog-backdropBackground); padding: var(--varia-space-4); }
 .sql-fmt-confirm-dialog { width: min(520px, 100%); max-height: min(420px, 90vh); display: flex; flex-direction: column; gap: var(--varia-space-2); padding-top: var(--varia-space-3); overflow-wrap: anywhere; border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); }

@@ -681,6 +681,21 @@ export default function SqlFormattingPreview({
     ? `${Math.round(PREVIEW_MAX_CHARS / 1024)} KB`
     : `${PREVIEW_MAX_LINES} lines`
 
+  const applyLabel = 'Apply to query'
+  const queryScope = onApplyToEditor && canApplyToEditor ? ` “${applyLabel}” formats the whole query.` : ''
+  const disabledActions = onApplyToEditor ? `“${applyLabel}” and Copy are disabled.` : 'Copy is disabled.'
+  const previewStatus = isEmptyCurrentEditor
+    ? 'Active editor is empty'
+    : aborted && isTruncated
+      ? `Preview slice truncated at ${capSummaryLabel} and could not parse (${matchedResult?.abortReason ?? 'truncated mid-statement'}).${queryScope}`
+      : aborted
+        ? `Verification aborted — source preserved (${matchedResult?.abortReason ?? 'token mismatch'}). ${disabledActions}`
+        : backendStatus
+          ? backendStatus
+          : loading
+            ? 'Formatting preview…'
+            : `${effectiveDialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} · ${rulerLabel} · ${report?.changed ? 'Formatted' : 'Matches source'}${outputTruncated ? ` · Preview capped at ${capSummaryLabel} (${totalLineCount.toLocaleString('en-US')} lines total)` : ''}`
+
   return (
     <div className="sql-fmt-preview" role="region" aria-label="SQL formatting live preview" data-sql-fmt-preview style={syntaxVars}>
       <div className="sql-fmt-preview-bar">
@@ -706,6 +721,7 @@ export default function SqlFormattingPreview({
           <StateChipPopover
             open={reportOpen}
             onOpenChange={setReportOpen}
+            autoFocusOnKeyboard
             tone={reportTone}
             placement="below"
             align="start"
@@ -840,24 +856,24 @@ export default function SqlFormattingPreview({
               disabled={!canApplyToEditor}
               title={
                 applyBlockedByAbort
-                  ? 'Apply blocked: verification failed.'
+                  ? `“${applyLabel}” is disabled because verification failed.`
                   : sourceMode !== 'currentEditor'
                     ? 'Switch preview source to Current Editor SQL to apply'
                     : dialectMismatch
-                      ? 'Apply disabled: preview dialect does not match active editor dialect'
+                      ? `“${applyLabel}” is disabled because the preview dialect differs from the active editor.`
                       : !hasNonEmptyEditorSql
                         ? 'Active editor has no SQL to apply'
                         : loading || !resultMatchesRequest
                           ? 'Waiting for formatted output of current editor SQL…'
                           : backendStatus
-                            ? 'Apply unavailable while formatter backend is unavailable.'
+                            ? `“${applyLabel}” requires the formatter backend.`
                             : isTruncated && aborted
-                              ? 'Preview slice was cut mid-statement; Apply formats the full active editor document'
+                              ? `The preview ends mid-statement.${queryScope}`
                               : 'Apply selected formatting profile to active editor'
               }
               onClick={() => { if (canApplyToEditor) void onApplyToEditor(effectiveOutput) }}
             >
-              Apply to query
+              {applyLabel}
             </button>
           )}
         </div>
@@ -865,18 +881,8 @@ export default function SqlFormattingPreview({
 
       {/* Fixed-height status strip for zero-shift backend/abort/truncation feedback */}
       <div className="sql-fmt-preview-status" data-tone={applyBlockedByAbort ? 'error' : (aborted || backendStatus) ? 'warning' : 'neutral'}>
-        <span className="sql-fmt-preview-status-text">
-          {isEmptyCurrentEditor
-            ? 'Active editor is empty'
-            : aborted && isTruncated
-              ? `Preview slice truncated at ${capSummaryLabel} and could not parse (${matchedResult?.abortReason ?? 'truncated mid-statement'}). Apply still formats the full editor document.`
-              : aborted
-                ? `Verification aborted — source preserved (${matchedResult?.abortReason ?? 'token mismatch'}). Apply and Copy are disabled.`
-                : backendStatus
-                  ? backendStatus
-                  : loading
-                    ? 'Formatting preview…'
-                    : `${effectiveDialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} · ${rulerLabel} · ${report?.changed ? 'Formatted' : 'Matches source'}${outputTruncated ? ` · Preview capped at ${capSummaryLabel} (${totalLineCount.toLocaleString('en-US')} lines total)` : ''}`}
+        <span className="sql-fmt-preview-status-text" title={previewStatus}>
+          {previewStatus}
         </span>
         {backendStatus && (
           <button
@@ -936,7 +942,7 @@ export default function SqlFormattingPreview({
               })}
               {outputTruncated && (
                 <div className="sql-fmt-preview-truncated" data-preview-truncated="true">
-                  Showing first {PREVIEW_MAX_LINES} lines / {Math.round(PREVIEW_MAX_CHARS / 1024)} KB ({totalLineCount.toLocaleString('en-US')} lines total) in preview — report covers previewed slice only. Apply formats the full editor document.
+                  Showing first {PREVIEW_MAX_LINES} lines / {Math.round(PREVIEW_MAX_CHARS / 1024)} KB ({totalLineCount.toLocaleString('en-US')} lines total) in preview — report covers previewed slice only.{queryScope}
                 </div>
               )}
             </div>
@@ -983,7 +989,7 @@ export default function SqlFormattingPreview({
           </>
         ) : (
           <div className="sql-fmt-hover-placeholder">
-            Hover or focus any rule on the left to highlight affected lines above and inspect a Before / After mini-snippet.
+            Hover over a rule or focus it to highlight the affected lines and compare the SQL before and after formatting.
           </div>
         )}
       </div>

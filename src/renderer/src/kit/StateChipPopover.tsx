@@ -46,7 +46,8 @@ export interface StateChipPopoverProps {
   readonly autoFocusPopover?: boolean
   /** When true, moves focus into the popover only when opened via keyboard activation (Enter/Space), not pointer or programmatic open. */
   readonly autoFocusOnKeyboard?: boolean
-  readonly children: ReactNode
+  /** Form actions can dismiss and return focus to the trigger just like Escape. */
+  readonly children: ReactNode | ((dismiss: () => void) => ReactNode)
 }
 
 const VIEWPORT_MARGIN = 8
@@ -215,6 +216,15 @@ export default function StateChipPopover({
       doc.addEventListener('pointerdown', onPointerDown, true)
       disposers.push(() => doc.removeEventListener('pointerdown', onPointerDown, true))
 
+      // Tabbing to another action in a modal should dismiss its transient menu just like clicking outside.
+      if (trigger?.closest('[aria-modal="true"]')) {
+        const onFocusIn = (event: FocusEvent) => {
+          if (isNode(event.target) && !trigger.contains(event.target) && !popover?.contains(event.target)) close(false)
+        }
+        doc.addEventListener('focusin', onFocusIn, true)
+        disposers.push(() => doc.removeEventListener('focusin', onFocusIn, true))
+      }
+
       type CloseWatcherLike = {
         addEventListener(type: 'close', listener: () => void): void
         removeEventListener(type: 'close', listener: () => void): void
@@ -268,6 +278,8 @@ export default function StateChipPopover({
   }, [canRenderPopover, target, popoverId, placement, align, dismissOnOutsideClick, dismissOnModal, menus, positionPopover, close])
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    // A pointer press released off the button has no click to clear its activation state.
+    if (event.key === 'Enter' || event.key === ' ') pointerDownRef.current = false
     if (event.key !== 'Escape' || !open) return
     event.preventDefault()
     event.stopPropagation()
@@ -275,6 +287,8 @@ export default function StateChipPopover({
   }
 
   const handlePopoverKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Keep Enter local to the popover. Allow native button activation without invoking the modal's default action.
+    if (event.key === 'Enter' && event.currentTarget.closest('[aria-modal="true"]')) event.stopPropagation()
     if (event.key !== 'Escape') return
     event.preventDefault()
     event.stopPropagation()
@@ -294,7 +308,7 @@ export default function StateChipPopover({
     onKeyDown={handlePopoverKeyDown}
     {...popoverDataAttributes}
   >
-    {children}
+    {typeof children === 'function' ? children(() => close(true)) : children}
   </div> : null
 
   return <>

@@ -118,14 +118,37 @@ describe('StateChipPopover', () => {
     expect(popoutDoc.body.querySelector('.popout-popover')).toBeNull()
   })
 
+  it.each(['Enter', ' '])('focuses a keyboard opening (%s) after a canceled pointer press', key => {
+    const render = (open: boolean) => createElement(StateChipPopover, {
+      open, onOpenChange: vi.fn(), tone: 'info', autoFocusOnKeyboard: true, dismissOnModal: false,
+      triggerContent: 'Report', children: createElement('div', null, 'Details')
+    })
+    const { host, root } = mountIn(document, render(false))
+    const trigger = host.querySelector('button')!
+    act(() => {
+      trigger.focus()
+      trigger.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      document.body.dispatchEvent(new Event('pointerup', { bubbles: true }))
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+      trigger.click()
+      root.render(render(true))
+    })
+    expect(document.activeElement).toBe(document.querySelector('[role="dialog"]'))
+  })
+
   it('keeps interactive popovers in their owning modal and restores the trigger on Escape', () => {
-    const { host } = mountIn(document, createElement('div', { 'aria-modal': 'true' }, createElement(StateChipPopover, {
+    const onDialogKey = vi.fn()
+    const { host } = mountIn(document, createElement('div', { 'aria-modal': 'true', onKeyDown: onDialogKey }, createElement(StateChipPopover, {
       open: true, onOpenChange: vi.fn(), tone: 'info', dismissOnModal: false, autoFocusPopover: true,
       triggerContent: 'Rename', children: createElement('input')
     })))
     const field = host.querySelector('input')!
     expect(field.closest('[aria-modal="true"]')).toBe(host.firstElementChild)
     expect(document.activeElement).toBe(field)
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    act(() => { field.dispatchEvent(enter) })
+    expect(onDialogKey).not.toHaveBeenCalled()
+    expect(enter.defaultPrevented).toBe(false)
     act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(document.activeElement).toBe(host.querySelector('button'))
   })

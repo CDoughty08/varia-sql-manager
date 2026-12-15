@@ -531,6 +531,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   } | null>(null)
   const pendingRewriteRef = useRef<typeof pendingRewriteConfirm>(null)
   pendingRewriteRef.current = pendingRewriteConfirm
+  const profileSelectRef = useRef<HTMLSelectElement>(null)
   const studioRootRef = useRef<HTMLDivElement | null>(null)
   const rewriteApplyBtnRef = useRef<HTMLButtonElement | null>(null)
   const rewriteReturnFocusRef = useRef<HTMLElement | null>(null)
@@ -561,6 +562,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const [hoveredRule, setHoveredRule] = useState<SqlFormatRuleKey | null>(null)
   const [statusMessage, setStatusMessage] = useState('')
   const [detectEvidence, setDetectEvidence] = useState<string>('')
+  const trustHeadingRef = useRef<HTMLDivElement>(null)
   const [trustPopoverOpen, setTrustPopoverOpen] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameText, setRenameText] = useState('')
@@ -788,7 +790,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     setHoveredRule(current => current === key ? null : current)
   }, [])
 
-  const handleCreateProfile = async () => {
+  const handleCreateProfile = async (dismiss: () => void) => {
     const name = newProfileName.trim()
     if (!name) return
     const existingIds = new Set(allProfiles.map(p => p.id))
@@ -800,7 +802,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       extends: selectedProfile.id,
       overrides: {}
     }
-    setCreating(false)
+    dismiss()
     setNewProfileName('')
     await persistProfile(profile, `Created profile "${profile.name}".`)
   }
@@ -820,10 +822,10 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     await persistProfile(profile, `Duplicated "${selectedProfile.name}" as "${profile.name}".`)
   }
 
-  const handleRenameProfile = async () => {
+  const handleRenameProfile = async (dismiss: () => void) => {
     const name = renameText.trim()
     if (!name || isBuiltIn) return
-    setRenaming(false)
+    dismiss()
     await persistProfile({ ...selectedProfile, name }, `Renamed profile to "${name}".`)
   }
 
@@ -832,6 +834,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     const api = window.varia?.formattingProfiles
     if (!api) return
     setConfirmingDelete(false)
+    // Delete becomes disabled when the built-in profile replaces the deleted one.
+    profileSelectRef.current?.focus()
     const deletedName = selectedProfile.name
     const deletedId = selectedProfile.id
     const res = await api.deleteProfile({ profileId: deletedId })
@@ -921,7 +925,12 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     }
   }
 
-  const handleTrustActiveFolder = async () => {
+  // Trust and Revoke can remove the pressed button. Keep focus in the popover unless the user moved on.
+  const retainTrustFocus = (button: HTMLButtonElement) => {
+    if (button.ownerDocument.activeElement === button) trustHeadingRef.current?.focus()
+  }
+
+  const handleTrustActiveFolder = async (button: HTMLButtonElement) => {
     const api = window.varia?.formattingProfiles
     const expectedConfigDir = folderResolution?.configDir
     if (!api?.trustFolder || !activeDoc?.file?.id || !expectedConfigDir) return
@@ -931,6 +940,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       reportError(res.error)
       return
     }
+    retainTrustFocus(button)
     setFolderResolution(res.value)
     if (res.value?.trusted === true) {
       const listRes = await api.listTrustedFolders()
@@ -949,12 +959,13 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     }
   }
 
-  const handleRevokeFolder = async (canonicalRoot: string) => {
+  const handleRevokeFolder = async (canonicalRoot: string, button: HTMLButtonElement) => {
     const api = window.varia?.formattingProfiles
     if (!api?.revokeFolderTrust) return
     const res = await api.revokeFolderTrust(canonicalRoot)
     if (!mountedRef.current) return
     if (res.ok) {
+      retainTrustFocus(button)
       setTrustedFolders(prev => prev.filter(entry => entry.canonicalRoot !== canonicalRoot))
       if (activeDoc?.file?.id && api.resolveFolderConfig) {
         const refreshed = await api.resolveFolderConfig(activeDoc.file.id)
@@ -1070,6 +1081,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           <div className="sql-fmt-profile-picker">
             <label htmlFor="sql-fmt-profile-select" className="sql-fmt-field-label">Profile</label>
             <select
+              ref={profileSelectRef}
               id="sql-fmt-profile-select"
               className="ui-field sql-fmt-profile-select"
               value={selectedProfile.id}
@@ -1118,24 +1130,26 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               popoverClassName="sql-fmt-name-popover"
               popoverAriaLabel="Create formatting profile"
             >
-              <div className="sql-fmt-inline-form">
-                <input
-                  type="text"
-                  className="ui-field sql-fmt-inline-input"
-                  maxLength={64}
-                  value={newProfileName}
-                  placeholder="New profile name…"
-                  aria-label="New profile name"
-                  onChange={event => setNewProfileName(event.target.value)}
-                  onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleCreateProfile() } }}
-                />
-                <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleCreateProfile()}>
-                  Create
-                </button>
-                <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => setCreating(false)}>
-                  Cancel
-                </button>
-              </div>
+              {dismiss => (
+                <div className="sql-fmt-inline-form">
+                  <input
+                    type="text"
+                    className="ui-field sql-fmt-inline-input"
+                    maxLength={64}
+                    value={newProfileName}
+                    placeholder="New profile name…"
+                    aria-label="New profile name"
+                    onChange={event => setNewProfileName(event.target.value)}
+                    onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleCreateProfile(dismiss) } }}
+                  />
+                  <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleCreateProfile(dismiss)}>
+                    Create
+                  </button>
+                  <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={dismiss}>
+                    Cancel
+                  </button>
+                </div>
+              )}
             </StateChipPopover>
             <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => void handleDuplicateProfile()}>
               <Icon name="copy" /><span>Duplicate</span>
@@ -1157,24 +1171,26 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               popoverClassName="sql-fmt-name-popover"
               popoverAriaLabel="Rename formatting profile"
             >
-              <div className="sql-fmt-inline-form">
-                <input
-                  type="text"
-                  className="ui-field sql-fmt-inline-input"
-                  maxLength={64}
-                  value={renameText}
-                  placeholder="Rename profile…"
-                  aria-label="Rename profile"
-                  onChange={event => setRenameText(event.target.value)}
-                  onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleRenameProfile() } }}
-                />
-                <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleRenameProfile()}>
-                  Save Name
-                </button>
-                <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => setRenaming(false)}>
-                  Cancel
-                </button>
-              </div>
+              {dismiss => (
+                <div className="sql-fmt-inline-form">
+                  <input
+                    type="text"
+                    className="ui-field sql-fmt-inline-input"
+                    maxLength={64}
+                    value={renameText}
+                    placeholder="Rename profile…"
+                    aria-label="Rename profile"
+                    onChange={event => setRenameText(event.target.value)}
+                    onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleRenameProfile(dismiss) } }}
+                  />
+                  <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleRenameProfile(dismiss)}>
+                    Save Name
+                  </button>
+                  <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={dismiss}>
+                    Cancel
+                  </button>
+                </div>
+              )}
             </StateChipPopover>
             <StateChipPopover
               open={confirmingDelete}
@@ -1193,15 +1209,17 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               popoverClassName="sql-fmt-name-popover"
               popoverAriaLabel="Confirm delete formatting profile"
             >
-              <div className="sql-fmt-inline-form">
-                <span className="sql-fmt-confirm-text">Delete &ldquo;{selectedProfile.name}&rdquo;?</span>
-                <button type="button" className="ui-button danger" data-control-size="dense" onClick={() => void handleDeleteProfile()}>
-                  Confirm Delete
-                </button>
-                <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" data-autofocus onClick={() => setConfirmingDelete(false)}>
-                  Cancel
-                </button>
-              </div>
+              {dismiss => (
+                <div className="sql-fmt-inline-form">
+                  <span className="sql-fmt-confirm-text">Delete &ldquo;{selectedProfile.name}&rdquo;?</span>
+                  <button type="button" className="ui-button danger" data-control-size="dense" onClick={() => void handleDeleteProfile()}>
+                    Confirm Delete
+                  </button>
+                  <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" data-autofocus onClick={dismiss}>
+                    Cancel
+                  </button>
+                </div>
+              )}
             </StateChipPopover>
             <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => void handleImportProfile()}>
               Import…
@@ -1239,6 +1257,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             <StateChipPopover
               open={trustPopoverOpen}
               onOpenChange={setTrustPopoverOpen}
+              autoFocusOnKeyboard
               tone={folderResolution?.found && (!folderResolution.trusted || Boolean(folderResolution.ignoredReason)) ? 'warning' : 'info'}
               placement="below"
               align="end"
@@ -1254,7 +1273,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               popoverClassName="sql-fmt-trust-popover"
               popoverAriaLabel="SQL Folder Trust"
             >
-              <div className="sql-fmt-report-head">
+              <div ref={trustHeadingRef} className="sql-fmt-report-head" tabIndex={-1} data-autofocus>
                 <strong>.varia-format.json Folder Trust</strong>
               </div>
               <p className="sql-fmt-trust-note">
@@ -1272,7 +1291,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                       <span className="sql-fmt-trust-ancestor">Located in a parent folder above this script&apos;s directory.</span>
                     )}
                   </div>
-                  <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleTrustActiveFolder()}>
+                  <button type="button" className="ui-button primary" data-control-size="dense" onClick={event => void handleTrustActiveFolder(event.currentTarget)}>
                     Trust Folder
                   </button>
                 </div>
@@ -1310,7 +1329,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                   {trustedFolders.map(entry => (
                     <li key={entry.canonicalRoot}>
                       <span className="sql-fmt-trust-path" title={entry.canonicalRoot}>{entry.canonicalRoot}</span>
-                      <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => void handleRevokeFolder(entry.canonicalRoot)}>
+                      <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={event => void handleRevokeFolder(entry.canonicalRoot, event.currentTarget)}>
                         Revoke
                       </button>
                     </li>

@@ -237,10 +237,12 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
     })
 
     expect(addContentWidget).toHaveBeenCalledWith(widget)
+    widget.afterRender(2)
     expect(widget.getPosition()?.position).toEqual({ lineNumber: 5, column: 12 })
     // Pre-selects resolved profile ('river') and displays resolution scope
     expect(widget.getSelectedProfileId()).toBe('river')
     expect(widget.getDomNode().textContent).toContain('Connection default')
+    expect(widget.getDomNode().querySelector('[title="Resolved via Connection default"]')).toBeTruthy()
 
     // WAI-ARIA listbox focus & aria-activedescendant lives exclusively on role="listbox" (not role="dialog")
     const listbox = widget.getDomNode().querySelector('[role="listbox"]') as HTMLElement
@@ -273,42 +275,49 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
       onSetDefault,
       onOpenStudio
     })
+    widget2.afterRender(2)
     widget2.getDomNode().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     expect(onFormat).toHaveBeenCalledWith('river')
     container.remove()
   })
 
-  it('reveals the active profile on the first visible render and keeps keyboard navigation in the list', () => {
+  it('reveals the active profile on the first visible render and keeps keyboard navigation in the list', async () => {
     const container = document.createElement('div')
     document.body.append(container)
     const fakeEditor = {
       getPosition: () => ({ lineNumber: 1, column: 1 }),
       getContainerDomNode: () => container,
+      revealPositionInCenterIfOutsideViewport: vi.fn(),
       addContentWidget: (widget: FormatProfileWidget) => container.append(widget.getDomNode()),
       removeContentWidget: (widget: FormatProfileWidget) => widget.getDomNode().remove(),
       focus: vi.fn()
     } as unknown as editor.IStandaloneCodeEditor
     const profiles = BUILT_IN_FORMAT_PROFILES
     const active = profiles.at(-1)!
+    const onFormat = vi.fn(), onSetDefault = vi.fn()
     const widget = new FormatProfileWidget(fakeEditor, {
       resolution: {
         dialect: 'bigquery', profileId: active.id, profileName: active.name, source: 'global',
         resolved: resolveProfile(active.id, profiles), connectionKey: null, folderResolution: null
       },
-      profiles, hasSelection: false, onFormat: vi.fn(), onSetDefault: vi.fn(), onOpenStudio: vi.fn()
+      profiles, hasSelection: false, onFormat, onSetDefault, onOpenStudio: vi.fn()
     })
     try {
       const list = widget.getDomNode().querySelector<HTMLElement>('[role="listbox"]')!
       const rows = Array.from(list.querySelectorAll<HTMLElement>('[role="option"]'))
       // Two visible rows. The list sits below a header, and only its own scroll offset should change.
-      Object.defineProperty(list, 'clientHeight', { value: 80 })
-      list.getBoundingClientRect = () => new DOMRect(0, 100, 300, 80)
+      let height = 80
+      Object.defineProperty(list, 'clientHeight', { get: () => height })
+      list.getBoundingClientRect = () => new DOMRect(0, 100, 300, height)
       rows.forEach((row, i) => {
         row.getBoundingClientRect = () => new DOMRect(0, 100 + 40 * i - list.scrollTop, 300, 40)
       })
       const press = (key: string) => list.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
       const end = 40 * rows.length - 80
+      expect(fakeEditor.revealPositionInCenterIfOutsideViewport).toHaveBeenCalledWith({ lineNumber: 1, column: 1 }, 1)
       widget.afterRender(null)
+      press('Enter')
+      expect(onFormat).not.toHaveBeenCalled()
       expect(list.scrollTop).toBe(0)
       widget.afterRender(2)
       expect(document.activeElement).toBe(list)
@@ -317,6 +326,14 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
       list.scrollTop = 0
       widget.afterRender(2)
       expect(list.scrollTop).toBe(0)
+      height = 60
+      widget.afterRender(2)
+      expect(list.scrollTop).toBe(end + 20)
+      height = 80
+      list.scrollTop = 0
+      widget.afterRender(2)
+      expect(list.scrollTop).toBe(end)
+      list.scrollTop = 0
       press('End')
       expect(list.scrollTop).toBe(end)
       rows.at(-2)!.dispatchEvent(new MouseEvent('mouseenter'))
@@ -331,6 +348,12 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
       expect(list.scrollTop).toBe(0)
       rows[1].dispatchEvent(new MouseEvent('mousemove', { movementY: 3 }))
       expect(widget.getSelectedProfileId()).toBe(profiles[1].id)
+      widget.afterRender(null)
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }))
+      expect(onSetDefault).not.toHaveBeenCalled()
+      await Promise.resolve()
+      expect(widget.getPosition()).toBeNull()
+      expect(fakeEditor.focus).toHaveBeenCalledOnce()
     } finally {
       widget.dispose()
       container.remove()
@@ -405,6 +428,7 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
       resolution, profiles: BUILT_IN_FORMAT_PROFILES, hasSelection: false,
       onFormat: vi.fn(), onSetDefault: vi.fn(), onOpenStudio
     })
+    w4.afterRender(2)
     w4.getDomNode().dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true }))
     expect(onOpenStudio).toHaveBeenCalledTimes(1)
     expect(m4.removeContentWidget).toHaveBeenCalledWith(w4)
@@ -570,7 +594,7 @@ function createFakeCodeEditor(
     getSelections: () => currentSelections,
     getContainerDomNode: () => container,
     focus: vi.fn(),
-    addContentWidget: vi.fn((w: editor.IContentWidget) => { widgets.push(w); container.appendChild(w.getDomNode()) }),
+    addContentWidget: vi.fn((w: editor.IContentWidget) => { widgets.push(w); container.appendChild(w.getDomNode()); w.afterRender?.(2, null) }),
     removeContentWidget: vi.fn((w: editor.IContentWidget) => { widgets = widgets.filter(x => x !== w); w.getDomNode().remove() }),
     executeEdits,
     pushUndoStop,
@@ -943,25 +967,30 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
 
       // Backend returns verification abort -> BOTH Apply and Copy are disabled!
       nextResult = makeFormatResult('select 1', { aborted: true, abortReason: 'Verification failed' })
+      const abortedPreview = {
+        dialect: 'tsql' as const,
+        onDialectChange: vi.fn(),
+        options: { ...defaultSqlFormatStyleOptions, indentSize: 2 },
+        enabledClasses: defaultEnabledStyleClasses,
+        behavior: sqlFormatBehaviorFromSettings(defaultSettings),
+        baseVersion: 1,
+        profileName: 'Calm Pro',
+        hoveredRule: null,
+        currentEditorSql: 'select 1'
+      }
       await act(async () => {
-        root.render(createElement(SqlFormattingPreview, {
-          dialect: 'tsql',
-          onDialectChange: vi.fn(),
-          options: { ...defaultSqlFormatStyleOptions, indentSize: 2 },
-          enabledClasses: defaultEnabledStyleClasses,
-          behavior: sqlFormatBehaviorFromSettings(defaultSettings),
-          baseVersion: 1,
-          profileName: 'Calm Pro',
-          hoveredRule: null,
-          currentEditorSql: 'select 1',
-          onApplyToEditor: onApply
-        }))
+        root.render(createElement(SqlFormattingPreview, { ...abortedPreview, onApplyToEditor: onApply }))
       })
       await vi.waitFor(() => {
         expect(host.querySelector('.sql-fmt-preview-status')?.getAttribute('data-tone')).toBe('error')
       })
       expect(applyBtn.disabled).toBe(true)
       expect(copyBtn.disabled).toBe(true)
+      expect(host.textContent).toContain('“Apply to query” and Copy are disabled.')
+      expect(applyBtn.title).toContain('“Apply to query” is disabled')
+      await act(async () => { root.render(createElement(SqlFormattingPreview, abortedPreview)) })
+      expect(host.textContent).toContain('Copy is disabled.')
+      expect(host.textContent).not.toContain('Apply to query')
     } finally {
       await act(async () => { root.unmount() })
       host.remove()
@@ -2404,7 +2433,10 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
       expect(popover.textContent).toContain('C:\\repo\\.varia-format.json')
       expect(popover.textContent).toContain('parent folder')
       const trustBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Trust Folder') as HTMLButtonElement
-      await act(async () => { trustBtn.click() })
+      const heading = popover.querySelector('[data-autofocus]')
+      expect(document.activeElement).toBe(heading)
+      await act(async () => { trustBtn.focus(); trustBtn.click() })
+      expect(document.activeElement).toBe(heading)
       await vi.waitFor(() => {
         expect(trustFolderSpy).toHaveBeenCalledWith('55555555-5555-4555-8555-555555555555', 'C:\\repo')
       })
@@ -2858,6 +2890,8 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         // Even though the truncated 500-line slice returned `aborted: true`, Apply MUST remain enabled because Apply formats the full document!
         expect(applyBtn.disabled).toBe(false)
       })
+      expect(host.textContent).toContain('“Apply to query” formats the whole query.')
+      expect(applyBtn.title).toContain('“Apply to query” formats the whole query.')
       const callsAfterInitial = formatSpy.mock.calls.length
 
       // Edit line 600 (past 500-line cap) directly on the real Monaco model AND re-render with a fresh onResultChange closure -> 0 additional formatSql calls!
