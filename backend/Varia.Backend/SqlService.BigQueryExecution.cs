@@ -478,8 +478,13 @@ internal sealed partial class SqlService
                                 Volatile.Write(ref sent, true);
                             }
                             if (!ownCancelled) { session.CancelUnconfirmed = jobId; cancelFailed = true; }
-                            if (Volatile.Read(ref reportSettled) && (checkedJob.Status?.State == "DONE" || session.Id is null || !sessionJob))
-                                bigQuery.WatchDetachedJob(connection, project, jobId, location);
+                            if (Volatile.Read(ref reportSettled))
+                            {
+                                if (checkedJob.Status?.State == "DONE")
+                                    bigQuery.PublishJobSettled(project, location, jobId, checkedJob);
+                                else
+                                    bigQuery.WatchDetachedJob(connection, project, jobId, location);
+                            }
                         }
                         throw;
                     }
@@ -799,7 +804,7 @@ internal sealed partial class SqlService
             {
                 if (complete && created)
                     bigQuery.WatchDetachedJob(connection, project, jobId, location);
-                else if (!complete && !token.IsCancellationRequested && session.Id is null && sent
+                else if (!complete && !token.IsCancellationRequested && (session.Id is null || (attach is not null && !sessionJob)) && sent
                     && !(created && error is BigQueryJobException) && (created || error is BigQueryJobMayExist { Exists: true }))
                     bigQuery.WatchDetachedJob(connection, project, jobId, location);
             }
@@ -826,7 +831,7 @@ internal sealed partial class SqlService
             if (token.IsCancellationRequested && running.LeavesJob && (sent && !complete && !attachedDone || running.Superseded))
             {
                 status = running.Superseded ? "superseded" : "detached";
-                if (!running.Superseded && shouldReportSettled && session.Id is null && created)
+                if (!running.Superseded && shouldReportSettled && (session.Id is null || (attach is not null && !sessionJob)) && created)
                     bigQuery.WatchDetachedJob(connection, project, jobId, location);
                 messages.Add(!running.Superseded
                     ? "Varia stopped following BigQuery job " + JobName(project, location, jobId) + ", which keeps running in BigQuery"

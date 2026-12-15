@@ -104,7 +104,6 @@ interface BlockNode {
   incomingEdgeCount: number
   hasOuterWhere: boolean
   outerPredMap?: Map<string, PredicateRef>
-  outerPredShared?: boolean
 }
 
 interface AnalysisContext {
@@ -667,10 +666,8 @@ function propagateOuterPredicates(nodes: readonly BlockNode[]): void {
       const target = edge.target
       const edgeHasWhere = edge.predicates.length > 0 || node.hasOuterWhere
       let edgeMap: Map<string, PredicateRef> | undefined
-      let edgeMapShared = false
       if (edge.predicates.length === 0) {
         edgeMap = inherited
-        edgeMapShared = inherited !== undefined
       } else {
         edgeMap = inherited ? new Map(inherited) : new Map()
         for (const ref of edge.predicates) {
@@ -692,14 +689,12 @@ function propagateOuterPredicates(nodes: readonly BlockNode[]): void {
         target.incomingEdgeCount = 1
         target.hasOuterWhere = edgeHasWhere
         target.outerPredMap = edgeMap
-        target.outerPredShared = edgeMapShared
       } else {
         target.incomingEdgeCount++
         target.hasOuterWhere = target.hasOuterWhere && edgeHasWhere
         if (target.outerPredMap) {
           if (!edgeMap || edgeMap.size === 0) {
             target.outerPredMap = undefined
-            target.outerPredShared = false
           } else if (target.outerPredMap !== edgeMap) {
             const [smaller, larger] = target.outerPredMap.size <= edgeMap.size
               ? [target.outerPredMap, edgeMap]
@@ -709,7 +704,6 @@ function propagateOuterPredicates(nodes: readonly BlockNode[]): void {
               if (larger.has(k)) inter.set(k, target.outerPredMap.get(k) ?? ref)
             }
             target.outerPredMap = inter.size > 0 ? inter : undefined
-            target.outerPredShared = false
           }
         }
       }

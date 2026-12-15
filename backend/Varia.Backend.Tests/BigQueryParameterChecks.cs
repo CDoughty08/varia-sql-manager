@@ -311,7 +311,13 @@ internal static class BigQueryParameterChecks
             else if (request.Method == "GET" && request.Url.Contains("/jobs/", StringComparison.Ordinal))
             {
                 var gJobId = request.Url[(request.Url.LastIndexOf('/') + 1)..];
-                if (scenarioByJobId.TryGetValue(gJobId, out var sc)
+                if (gJobId == "owned_ownjob_stop_job"
+                    && scenarioGetJobPolls.AddOrUpdate(gJobId, 1, (_, c) => c + 1) == 1)
+                {
+                    scenarioHoldEntered.TrySetResult();
+                    await scenarioHoldRelease.Task.WaitAsync(token);
+                }
+                else if (scenarioByJobId.TryGetValue(gJobId, out var sc)
                     && (sc == "exec_complete_cancel" || sc == "remote_complete_cancel")
                     && scenarioGetJobPolls.AddOrUpdate(gJobId, 1, (_, c) => c + 1) == 1)
                 {
@@ -388,6 +394,12 @@ internal static class BigQueryParameterChecks
                         ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "owned_recovered_stop_job", ["location"] = "US" },
                         ["user_email"] = key["client_email"]!.GetValue<string>(),
                         ["status"] = new JsonObject { ["state"] = "RUNNING" }
+                    },
+                    new JsonObject
+                    {
+                        ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = "owned_ownjob_stop_job", ["location"] = "US" },
+                        ["user_email"] = key["client_email"]!.GetValue<string>(),
+                        ["status"] = new JsonObject { ["state"] = "RUNNING" }
                     }
                 }
             }.ToJsonString()));
@@ -425,6 +437,13 @@ internal static class BigQueryParameterChecks
             {
                 state = "RUNNING";
                 disconnectWatcherPolled.TrySetResult();
+            }
+            else if (jobId == "owned_ownjob_stop_job")
+            {
+                // Poll 1: cancelled during OwnJobAsync. Poll 2: CancelOwnJobAsync's OwnJobAsync check sees RUNNING with sessionInfo.
+                // Poll 3+: WatchDetachedJob sees DONE with final bytesBilled.
+                if (scenarioGetJobPolls.AddOrUpdate("owned_ownjob_get", 1, (_, c) => c + 1) <= 1) state = "RUNNING";
+                bytesBilled = 146800640L;
             }
             else if (jobId == "close_non_report_tail_job")
             {
@@ -508,6 +527,16 @@ internal static class BigQueryParameterChecks
                     ["destinationTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_anon_fake", ["tableId"] = "res_1" }
                 };
             }
+            var stats = new JsonObject
+            {
+                ["creationTime"] = "1700000000000",
+                ["startTime"] = "1700000000100",
+                ["endTime"] = "1700000001000",
+                ["totalBytesProcessed"] = bytesBilled.ToString(CultureInfo.InvariantCulture),
+                ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = bytesBilled.ToString(CultureInfo.InvariantCulture), ["totalBytesBilled"] = bytesBilled.ToString(CultureInfo.InvariantCulture), ["cacheHit"] = false }
+            };
+            if (jobId == "owned_ownjob_stop_job")
+                stats["sessionInfo"] = new JsonObject { ["sessionId"] = "sess_owned_ownjob_1" };
             var reply = new JsonObject
             {
                 ["jobReference"] = new JsonObject { ["projectId"] = "varia-alpha", ["jobId"] = jobId, ["location"] = "US" },
@@ -518,14 +547,7 @@ internal static class BigQueryParameterChecks
                     ["jobType"] = "QUERY",
                     ["query"] = queryConfig
                 },
-                ["statistics"] = new JsonObject
-                {
-                    ["creationTime"] = "1700000000000",
-                    ["startTime"] = "1700000000100",
-                    ["endTime"] = "1700000001000",
-                    ["totalBytesProcessed"] = bytesBilled.ToString(CultureInfo.InvariantCulture),
-                    ["query"] = new JsonObject { ["statementType"] = "SELECT", ["totalBytesProcessed"] = bytesBilled.ToString(CultureInfo.InvariantCulture), ["totalBytesBilled"] = bytesBilled.ToString(CultureInfo.InvariantCulture), ["cacheHit"] = false }
-                }
+                ["statistics"] = stats
             };
             return new BigQueryFake.Reply(200, reply.ToJsonString());
         });
@@ -1216,6 +1238,35 @@ internal static class BigQueryParameterChecks
             && settledCounts.GetValueOrDefault("owned_recovered_stop_job") == 1
             && service.BigQuery.DetachedWatcherCount == 0,
             $"owned recovered query.attach stopped while RUNNING emits exactly one jobSettled with fake bytesBilled ({osCode}: {osMsg}, bytes={ownedSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault("owned_recovered_stop_job")})");
+
+        // 20. Stop during OwnJobAsync on an owned: true recovered query.attach RUNNING in a BigQuery session hands off to WatchDetachedJob and emits exact bytesBilled once.
+        scenarioHoldEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        scenarioHoldRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ownJobStopQid = Guid.NewGuid().ToString("D");
+        var ownJobStopTask = Dispatch("query.attach", new JsonObject
+        {
+            ["connectionId"] = connId,
+            ["sessionId"] = Guid.NewGuid().ToString("D"),
+            ["queryId"] = ownJobStopQid,
+            ["jobKey"] = Guid.NewGuid().ToString("D"),
+            ["project"] = "varia-alpha",
+            ["jobId"] = "owned_ownjob_stop_job",
+            ["location"] = "US",
+            ["adoptSession"] = true,
+            ["owned"] = true,
+            ["maxRows"] = 0
+        });
+        await scenarioHoldEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Dispatch("query.cancel", new JsonObject { ["queryId"] = ownJobStopQid });
+        scenarioHoldRelease.TrySetResult();
+        var (ojsCode, ojsObj, ojsMsg) = await ownJobStopTask;
+        var ownJobSettled = await WaitSettledAsync("owned_ownjob_stop_job");
+        await WaitWatcherExitedAsync("owned_ownjob_stop_job");
+        check(ojsCode == "ok" && (ojsObj as QueryResult)?.Status == "cancelled"
+            && ownJobSettled.Job.BytesBilled == 146800640L
+            && settledCounts.GetValueOrDefault("owned_ownjob_stop_job") == 1
+            && service.BigQuery.DetachedWatcherCount == 0,
+            $"owned recovered query.attach stopped during OwnJobAsync while RUNNING in session emits exactly one jobSettled ({ojsCode}: {ojsMsg}, bytes={ownJobSettled.Job.BytesBilled}, count={settledCounts.GetValueOrDefault("owned_ownjob_stop_job")})");
     }
 
     private static void FactSlotSizeAndCodec(Action<bool, string> check)
