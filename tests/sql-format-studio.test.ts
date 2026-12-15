@@ -3231,7 +3231,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     }
   })
 
-  it('Round 3 MF2: buildAttributedDiff scales linearly on ~30K-char 1-line SELECT formatted to ~4K lines', () => {
+  it('Round 3 MF2: buildAttributedDiff scales linearly on 1-line SELECT formatted to thousands of lines', () => {
     const buildFixture = (colCount: number) => {
       const cols = Array.from({ length: colCount }, (_, i) => `c${i}`)
       return {
@@ -3239,9 +3239,9 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         formatted: `SELECT\n${cols.map((c, idx) => `    ${c}${idx < cols.length - 1 ? ',' : ''}`).join('\n')}\nFROM dbo.t;`
       }
     }
-    const small = buildFixture(2_000)
-    const large = buildFixture(4_000)
-    expect(large.source.length).toBeGreaterThan(25_000)
+    const small = buildFixture(1_000)
+    const large = buildFixture(8_000)
+    expect(large.source.length).toBeGreaterThan(45_000)
     const opts: SqlFormatStyleOptions = {
       ...defaultSqlFormatStyleOptions,
       qualifyDefaultSchema: 'connectionDefault'
@@ -3268,11 +3268,13 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     largeTimes.sort((a, b) => a - b)
     const smallMs = smallTimes[2]!
     const largeMs = largeTimes[2]!
-    expect(lastLargeDiff.length).toBe(4_000 + 3)
+    expect(lastLargeDiff.length).toBe(8_000 + 3)
     expect(lastLargeDiff.at(-1)?.attributedRules).toContain('qualifyDefaultSchema')
-    // Scaling ratio check (2x input -> < 4x time with safe floor for sub-10ms runs);
-    // the absolute regression gate (`attributeDiff30kOneLineMs: 100ms`) lives in tests/bench/formatting-studio.bench.ts.
-    expect(largeMs).toBeLessThan(Math.max(smallMs * 4, 40))
+    // Sharp linear-vs-quadratic check (8x input -> < 16x time, vs ~64x for quadratic) plus generous 1,000 ms
+    // absolute ceiling at 8,000 columns (~50K chars); the tighter bench gate (`attributeDiff30kOneLineMs: 100ms`)
+    // lives in tests/bench/formatting-studio.bench.ts.
+    expect(largeMs).toBeLessThan(Math.max(smallMs * 16, 80))
+    expect(largeMs).toBeLessThan(1_000)
 
     const previewCapped = buildAttributedDiff(large.source, large.formatted, opts, 'tsql', undefined, allClasses, {
       maxRows: PREVIEW_MAX_LINES + 1

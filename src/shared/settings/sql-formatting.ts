@@ -65,7 +65,7 @@ export const sqlFormattingSettings = [
     type: 'boolean',
     label: 'Format on save',
     title: 'Format SQL on save',
-    description: 'Automatically format SQL query documents before saving to disk using the tab\'s resolved formatting profile.',
+    description: 'Automatically format already-saved SQL query files before writing to disk on Save, Save All, or close-prompt Save using the tab\'s resolved formatting profile. Skips untitled first saves and Save As, and reverts the format edit if a save prompt is cancelled.',
     default: false,
     keywords: ['format', 'save', 'auto']
   },

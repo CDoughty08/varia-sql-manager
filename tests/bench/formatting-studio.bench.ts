@@ -243,7 +243,7 @@ it('measures mapSelectionsThroughTextEdits with 1,000 cursors across realistic m
     if (i >= 5) samples.push(elapsed)
   }
   record({
-    id: 'node.formatStudio.mapSelections1kCursors1MMs',
+    id: 'node.formatStudio.mapSelections1kCursors10kLinesMs',
     value: median(samples),
     unit: 'ms',
     detail: `1,000 cursors through ${edits.length.toLocaleString('en-US')} minimal edits on 10,000-line realistic fixture (mapSelectionsThroughTextEdits), median of 15 warm runs`

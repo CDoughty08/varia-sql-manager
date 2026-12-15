@@ -516,21 +516,6 @@ export function mapSelectionsThroughTextEdits(
   })
 }
 
-/**
- * Maps editor selections cleanly through a single minimal text edit so carets before the edit stay put,
- * carets after shift by the exact edit delta, and carets inside (e.g. after paste-format) land safely.
- * Runs in O(N + C log L) via single-pass line indexing.
- */
-export function mapSelectionsThroughMinimalEdit(
-  current: string,
-  next: string,
-  change: MinimalTextChange,
-  selections: readonly TextSelection[] | null | undefined,
-  placeInsideTargetOffset?: number | boolean
-): TextSelection[] {
-  return mapSelectionsThroughTextEdits(current, next, [change], selections, placeInsideTargetOffset)
-}
-
 /** The editor calls `applyTextOp` makes. */
 export interface TextOpEditor {
   pushUndoStop(): boolean

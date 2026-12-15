@@ -1171,7 +1171,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 continue;
             }
 
-            if (boundaryAllowed && t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+            if (t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
             {
                 var nextWord = FindNextWord(tokens, i + 1);
                 var isNonBlockBegin = nextWord is not null
@@ -1248,7 +1248,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 // and can sit inside a binary/boolean operator chain (`1 + 1 + ... + CASE WHEN 1=1 THEN 1 END + 1`).
                 methodChainByParen[parenDepth] = 0;
             }
-            else if (boundaryAllowed && t.Text.Equals("END", StringComparison.OrdinalIgnoreCase))
+            else if (t.Text.Equals("END", StringComparison.OrdinalIgnoreCase))
             {
                 var nextWord = FindNextWord(tokens, i + 1);
                 if (nextWord is null || !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase))
@@ -1327,11 +1327,25 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     methodChainByParen[parenDepth] = 0;
                 }
             }
-            else if (boundaryAllowed && t.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase))
+            else if (t.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase))
             {
                 var inCase = blockKindStack.Count > 0 && blockKindStack[^1] == DepthBlockKind.Case;
                 if (!inCase)
                 {
+                    // Close completed inner BEGIN-less ELSE / WHILE bodies at this block/paren before matching
+                    // the enclosing IF frame (matching ScriptDom's dangling-ELSE binding so valid ELSE IF ladders
+                    // with inner BEGIN-less IF...ELSE or WHILE bodies do not accrue orphan-ELSE debt).
+                    var poppedOnElse = 0;
+                    if (cfStack.Count > 0)
+                    {
+                        var top = cfStack[^1];
+                        if (top.BlockDepth == blockDepth && top.ParenDepth == parenDepth
+                            && top.Phase is CfPhase.IfElseSimple or CfPhase.WhileBodySimple)
+                        {
+                            PopCfFrame();
+                            poppedOnElse = CascadePopCompleted(blockDepth, parenDepth, stopAtIfThenDone: true);
+                        }
+                    }
                     var matchedIf = false;
                     if (cfStack.Count > 0)
                     {
@@ -1343,24 +1357,27 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                             matchedIf = true;
                         }
                     }
-                    if (!matchedIf && parenDepth == 0 && cascadePoppedByBlock[blockDepth] > 0)
+                    if (!matchedIf && parenDepth == 0)
                     {
-                        var restored = cascadePoppedByBlock[blockDepth];
-                        cascadePoppedByBlock[blockDepth] = 0;
-                        orphanElseDebtByBlock[blockDepth] += restored;
-                        activeOrphanElseDebt += restored;
-                        if (cfStack.Count + activeOrphanElseDebt > MaxParseBlockDepth)
+                        var restored = cascadePoppedByBlock[blockDepth] + poppedOnElse;
+                        if (restored > 0)
                         {
-                            var line = baseLine + Math.Max(0, t.Line - 1);
-                            return $"Line {line}, column {t.Column}: SQL nests IF/WHILE statements deeper than {MaxParseBlockDepth}.";
+                            cascadePoppedByBlock[blockDepth] = 0;
+                            orphanElseDebtByBlock[blockDepth] += restored;
+                            activeOrphanElseDebt += restored;
+                            if (cfStack.Count + activeOrphanElseDebt > MaxParseBlockDepth)
+                            {
+                                var line = baseLine + Math.Max(0, t.Line - 1);
+                                return $"Line {line}, column {t.Column}: SQL nests IF/WHILE statements deeper than {MaxParseBlockDepth}.";
+                            }
                         }
                     }
                     opChainByParen[parenDepth] = 0;
                     methodChainByParen[parenDepth] = 0;
                 }
             }
-            else if (boundaryAllowed && (t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
-                || t.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase)))
+            else if (t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase))
             {
                 var isIf = t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase);
                 if (isIf && IsDropIfExistsModifier(tokens, i))

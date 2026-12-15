@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import type { editor } from 'monaco-editor'
-import { createFormatOnSaveGate } from '../src/renderer/src/services/sql-formatting'
+import { createFormatOnSaveGate, SqlFormattingService } from '../src/renderer/src/services/sql-formatting'
 import { defaultSettings } from '../src/shared/settings/catalog'
 import type { ApiResult, OpenedFiles, OpenSqlFile, VariaApi } from '../src/shared/contracts'
 import { FileService } from '../src/renderer/src/services/files'
@@ -17,7 +17,7 @@ import { gridLimits } from '../src/renderer/src/grid/constants'
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
 const openedFile = (id = 'opened', path = 'C:/opened.sql'): OpenSqlFile => ({ id, path, name: path.split('/').at(-1)!, content: 'SELECT 1', encoding: 'utf8', readOnly: false, eol: 'lf', mixedEol: false })
-function fixture(extraOptions: { readonly beforeSave?: (id: string) => Promise<void> | undefined } = {}) {
+function fixture(extraOptions: { readonly beforeSave?: (id: string) => Promise<(() => void) | void> | undefined } = {}) {
   const doc = documentFixture()
   const api = {
     ...doc.api,
@@ -1285,6 +1285,130 @@ describe('FileService beforeSave hook (formatOnSave)', () => {
     await f.files.save(savedDoc.id, true)
     expect(beforeSave).not.toHaveBeenCalled()
     expect(f.model(savedDoc.id).getValue()).toBe('select 2')
+  })
+
+  it('skips beforeSave on completed untitled first saves and Save As, then formats on the next plain Save (SF2)', async () => {
+    const beforeSave = vi.fn(async (id: string) => {
+      const m = f.model(id)
+      m.edit(m.getValue().toUpperCase())
+    })
+    const f = fixture({ beforeSave })
+    const savedPayloads: string[] = []
+    f.api.saveSqlFile.mockImplementation(async req => {
+      savedPayloads.push(req.content)
+      return {
+        ok: true,
+        value: {
+          id: req.fileId ?? `file-${savedPayloads.length}`,
+          path: `C:/${req.name}`,
+          name: req.name,
+          encoding: 'utf8' as const,
+          readOnly: false
+        }
+      }
+    })
+
+    // 1. Completed first Save of an untitled query skips beforeSave and writes unformatted SQL
+    const untitled = f.documents.active!
+    f.model(untitled.id).edit('select 1')
+    await f.files.save(untitled.id)
+    expect(beforeSave).not.toHaveBeenCalled()
+    expect(savedPayloads.at(-1)).toBe('select 1')
+    expect(f.documents.get(untitled.id)?.file).toBeDefined()
+    expect(f.documents.get(untitled.id)?.dirty).toBe(false)
+
+    // 2. Completed Save As on that now-saved file also skips beforeSave
+    f.model(untitled.id).edit('select 2')
+    await f.files.save(untitled.id, true)
+    expect(beforeSave).not.toHaveBeenCalled()
+    expect(savedPayloads.at(-1)).toBe('select 2')
+
+    // 3. Subsequent plain Save on the file-backed tab runs beforeSave and writes formatted SQL
+    f.model(untitled.id).edit('select 3')
+    await f.files.save(untitled.id)
+    expect(beforeSave).toHaveBeenCalledTimes(1)
+    expect(beforeSave).toHaveBeenCalledWith(untitled.id)
+    expect(savedPayloads.at(-1)).toBe('SELECT 3')
+  })
+
+  it('reverts formatOnSave edits when a file-backed save prompt is cancelled (read-only / changed-on-disk / encoding), without clobbering newer edits (SF2)', async () => {
+    const settingsValues = { ...defaultSettings, 'textEditor.sqlFormatting.formatOnSave': true }
+    const fmtApi = {
+      formatSql: vi.fn(async (req: { sql: string }) => ({
+        ok: true as const,
+        value: {
+          formattedSql: req.sql.toUpperCase(),
+          changed: req.sql.toUpperCase() !== req.sql,
+          aborted: false,
+          wouldChange: req.sql.toUpperCase() !== req.sql,
+          report: {
+            dialect: 'tsql' as const,
+            durationMs: 1,
+            verified: true,
+            idempotent: true,
+            wouldChange: req.sql.toUpperCase() !== req.sql,
+            changedTokensByClass: { layout: 0, casing: 1, normalize: 0, rewrite: 0 },
+            inactiveRules: [],
+            skippedSpans: [],
+            conflicts: []
+          }
+        }
+      }))
+    }
+    const fmtService = new SqlFormattingService(
+      fmtApi as unknown as ConstructorParameters<typeof SqlFormattingService>[0],
+      {
+        getSnapshot: () => ({ revision: 1, loaded: true, values: settingsValues }),
+        subscribe: () => () => {}
+      } as unknown as ConstructorParameters<typeof SqlFormattingService>[1]
+    )
+    cleanups.push(() => fmtService.dispose())
+
+    let f!: ReturnType<typeof fixture>
+    f = fixture({
+      beforeSave: createFormatOnSaveGate({
+        settings: { getSnapshot: () => ({ revision: 1, loaded: true, values: settingsValues }) },
+        documents: {
+          get: id => f.documents.get(id),
+          getModel: id => f.documents.getModel(id)
+        },
+        sqlFormatting: fmtService
+      })
+    })
+
+    // 1. Read-only / changed-on-disk prompt Cancel (`value: null`) rolls back the format edit on Save
+    const roFile: OpenSqlFile = { ...openedFile('ro-file', 'C:/readonly.sql'), content: 'select 1', readOnly: true }
+    const roDoc = f.documents.create(roFile.name, roFile.content, 'master', 'server-a', false, roFile)
+    f.api.saveSqlFile.mockResolvedValueOnce({ ok: true, value: null })
+    await f.files.save(roDoc.id)
+    expect(fmtApi.formatSql).toHaveBeenCalledTimes(1)
+    expect(f.api.saveSqlFile).toHaveBeenCalledWith(expect.objectContaining({ content: 'SELECT 1', fileId: 'ro-file' }))
+    expect(f.model(roDoc.id).getValue()).toBe('select 1')
+    expect(f.documents.get(roDoc.id)?.dirty).toBe(false)
+
+    // 2. Cancelled Save All on a dirty file-backed tab rolls back only the format edit and keeps the user's edit
+    f.model(roDoc.id).edit('select 2')
+    f.api.saveSqlFile.mockResolvedValueOnce({ ok: true, value: null })
+    await f.files.saveAll()
+    expect(f.model(roDoc.id).getValue()).toBe('select 2')
+    expect(f.documents.get(roDoc.id)?.dirty).toBe(true)
+
+    // 3. Cancelled close-prompt Save on a dirty file-backed tab rolls back the format edit and keeps the tab open
+    f.api.confirmClose.mockResolvedValueOnce({ ok: true, value: 'save' })
+    f.api.saveSqlFile.mockResolvedValueOnce({ ok: true, value: null })
+    await f.files.close(roDoc.id)
+    expect(f.documents.get(roDoc.id)).toBeDefined()
+    expect(f.model(roDoc.id).getValue()).toBe('select 2')
+
+    // 4. If a user edit happens while the save prompt is open, cancelling must NOT undo the user's newer edit
+    const savePrompt = deferred<SaveResponse>()
+    f.api.saveSqlFile.mockReturnValueOnce(savePrompt.promise)
+    const saveTask = f.files.save(roDoc.id)
+    await vi.waitFor(() => { expect(f.model(roDoc.id).getValue()).toBe('SELECT 2') })
+    f.model(roDoc.id).edit('select 2 -- typed during prompt')
+    savePrompt.resolve({ ok: true, value: null })
+    await saveTask
+    expect(f.model(roDoc.id).getValue()).toBe('select 2 -- typed during prompt')
   })
 
   it('createFormatOnSaveGate calls maybeFormatOnSave only when textEditor.sqlFormatting.formatOnSave is enabled (SF10)', async () => {

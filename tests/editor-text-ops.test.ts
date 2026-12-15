@@ -6,7 +6,6 @@ import {
   caseEdits,
   computeMinimalTextEdits,
   indentEdits,
-  mapSelectionsThroughMinimalEdit,
   mapSelectionsThroughTextEdits,
   minimalEditsToTextEdits,
   textOpLimits,
@@ -245,7 +244,7 @@ describe('computeMinimalTextEdits & O(n + C log L) selection mapping (SF1, SF8)'
     })
 
     const t0 = performance.now()
-    const mapped = mapSelectionsThroughMinimalEdit(before, after, change, cursors)
+    const mapped = mapSelectionsThroughTextEdits(before, after, [change], cursors)
     const elapsedMs = performance.now() - t0
 
     expect(mapped).toHaveLength(1000)

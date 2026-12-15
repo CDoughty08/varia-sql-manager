@@ -868,21 +868,34 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     doc: QueryDocument | undefined,
     model: editor.ITextModel | undefined,
     target?: editor.IStandaloneCodeEditor
-  ): Promise<void> {
-    if (!doc || doc.kind || (doc.multiMode === 'cross' && doc.crossView === 'file') || !model || model.isDisposed()) return
+  ): Promise<(() => void) | undefined> {
+    if (!doc || doc.kind || (doc.multiMode === 'cross' && doc.crossView === 'file') || !model || model.isDisposed()) return undefined
     const lang = model.getLanguageId()
-    if (lang !== 'sql' && lang !== googleSqlLanguageId) return
+    if (lang !== 'sql' && lang !== googleSqlLanguageId) return undefined
     const behavior = sqlFormatBehaviorFromSettings(this.settings.getSnapshot().values)
-    if (!behavior.formatOnSave || behavior.lintOnlyMode) return
-    if (this.modelExceedsAutoFormatSize(model)) return
+    if (!behavior.formatOnSave || behavior.lintOnlyMode) return undefined
+    if (this.modelExceedsAutoFormatSize(model)) return undefined
     const mountedTarget = target && target.getModel() === model ? target : undefined
-    if (isReadOnlyEditor(mountedTarget, this.readOnlyOptionId)) return
-    await this.runFormat(mountedTarget, model, doc, {
+    if (isReadOnlyEditor(mountedTarget, this.readOnlyOptionId)) return undefined
+    const priorSelections = mountedTarget?.getSelections() ?? null
+    const outcome = await this.runFormat(mountedTarget, model, doc, {
       sourceLabel: 'varia.formatOnSave',
       silentNoChange: true,
       skipLintOnly: true,
       isAutomatic: true
-    }).catch(() => {})
+    }).catch(() => ({ status: 'unchanged' as const, message: '' }))
+    if (outcome.status !== 'applied' || model.isDisposed()) return undefined
+    const appliedVersion = model.getVersionId()
+    return () => {
+      if (model.isDisposed() || model.getVersionId() !== appliedVersion) return
+      const undoable = model as editor.ITextModel & { undo?: () => void }
+      if (mountedTarget && mountedTarget.getModel() === model && typeof mountedTarget.trigger === 'function') {
+        mountedTarget.trigger('varia.formatOnSave.rollback', 'undo', null)
+        if (priorSelections?.length) mountedTarget.setSelections(priorSelections)
+      } else if (typeof undoable.undo === 'function') {
+        undoable.undo()
+      }
+    }
   }
 
   /**
@@ -987,8 +1000,14 @@ export function createFormatOnSaveGate(deps: {
     getModel(id: string): editor.ITextModel | undefined
     editorOf?: (id: string) => editor.IStandaloneCodeEditor | undefined
   }
-  readonly sqlFormatting: Pick<SqlFormattingService, 'maybeFormatOnSave'>
-}): (id: string) => Promise<void> | undefined {
+  readonly sqlFormatting: {
+    maybeFormatOnSave(
+      doc: QueryDocument | undefined,
+      model: editor.ITextModel | undefined,
+      target?: editor.IStandaloneCodeEditor
+    ): Promise<(() => void) | void>
+  }
+}): (id: string) => Promise<(() => void) | void> | undefined {
   return id => deps.settings.getSnapshot().values['textEditor.sqlFormatting.formatOnSave']
     ? deps.sqlFormatting.maybeFormatOnSave(deps.documents.get(id), deps.documents.getModel(id), deps.documents.editorOf?.(id))
     : undefined
