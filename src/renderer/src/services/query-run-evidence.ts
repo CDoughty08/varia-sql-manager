@@ -55,6 +55,7 @@ interface Origin {
   session?: object; request: QueryRunHints; dispatched?: boolean; omitSchema?: boolean
   value?: QueryRunEvidence; handle?: ResultSetEntry['handle']
   stop?: () => void
+  edit?: Disposable
 }
 
 const count = (n: number | undefined): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0
@@ -145,6 +146,7 @@ export class QueryRunEvidenceService implements Disposable {
       if (o.value?.schema) {
         const { schema: _schema, ...summary } = o.value
         o.value = summary
+        this.budget.shrink(o, summary)
         this.emit(id)
       }
     }
@@ -157,6 +159,7 @@ export class QueryRunEvidenceService implements Disposable {
     this.captures.delete(id)
     this.budget.release(origin)
     origin.stop?.()
+    origin.edit?.dispose()
     if (origin.value) this.emit(id)
   }
 
@@ -181,11 +184,17 @@ export class QueryRunEvidenceService implements Disposable {
     if (start === undefined) return
     const request: QueryRunHints = epoch ? { session: 'reuse', schema: options.schema, contextEpoch: epoch }
       : { session: mode ? 'fresh' : 'initial', schema: options.schema }
-    this.captures.set(tabId, {
+    const origin: Origin = {
       tabId, queryId, model, start, length: sql.length, version: model.getVersionId(), execution: queries.executionVersion(tabId),
       provider, connectionId: connection.id, project, mode, database: doc.database, targetId: doc.targetId,
       binding: connections.bindingRevision(connection), connectionTarget: connection.targetId, generation: connection.generation,
       location: big && session ? queries.sessionLocation(tabId) : undefined, session, request
+    }
+    this.captures.set(tabId, origin)
+    // Once a tab is dirty, edits need not publish a document snapshot. Release its evidence
+    // and handle listener immediately, including when the editor is parked.
+    origin.edit = model.onDidChangeContent(() => {
+      if (this.captures.get(tabId) === origin) this.invalidate(tabId)
     })
   }
 
@@ -282,6 +291,7 @@ export class QueryRunEvidenceService implements Disposable {
     if (!o.value?.grid || this.captures.get(o.tabId) !== o) return
     const { grid: _grid, ...summary } = o.value
     o.value = summary
+    this.budget.shrink(o, summary)
     o.stop?.()
     o.stop = o.handle = undefined
     this.emit(o.tabId)

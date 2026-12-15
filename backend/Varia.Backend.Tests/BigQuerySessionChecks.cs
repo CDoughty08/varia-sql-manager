@@ -467,6 +467,7 @@ internal static partial class BigQuerySessionChecks
         using var rsa = System.Security.Cryptography.RSA.Create(2048);
         var key = BigQueryCredentialChecks.Key(rsa.ExportPkcs8PrivateKeyPem());
         await SessionsAsync(check, key);
+        await FirstObservationAsync(check, key);
         await ScriptsAsync(check, key);
         await RefusalsAsync(check, key);
         await UnknownOutcomeAsync(check, key);
@@ -569,6 +570,22 @@ internal static partial class BigQuerySessionChecks
     }
 
     /// <summary>A tab's session: created by its first job, carried by the next, tracked, committed and ended.</summary>
+    static async Task FirstObservationAsync(Action<bool, string> check, JsonObject key)
+    {
+        var bq = new Bq();
+        using var harness = new Harness(bq);
+        await harness.ConnectAsync(key);
+        var tab = Tab();
+        var first = await harness.Execute(tab, "SELECT 1", args =>
+        {
+            args["dataset"] = "sales";
+            args["runHints"] = new JsonObject { ["session"] = "initial", ["schema"] = false };
+        });
+        check(first.Result?.RunProof?.ContextEpoch is not null &&
+            harness.BigQuery.FindSession(tab) is { HasKnownDefaults: true, DefaultProjectSet: false, DefaultDataset: null },
+            "a verified first observation establishes the new session's unset defaults");
+    }
+
     static async Task SessionsAsync(Action<bool, string> check, JsonObject key)
     {
         var bq = new Bq();

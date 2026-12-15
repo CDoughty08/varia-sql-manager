@@ -367,16 +367,17 @@ export class QueryHintController implements Disposable {
     const actions: QueryHintAction[] = []
     const view = this.view(slot, binding)
     const limit = values['textEditor.queryHints.maxItems']
+    const text = model.getValue()
     const overlay = facts && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) : undefined
     const items: QueryHintLabel[] = facts ? projectionLabels(facts, {
-      text: model.getValue(), caret, selections, settings: values, view, overlay
+      text, caret, selections, settings: values, view, overlay
     }).map(({ anchor, label, evidence, projection, priority }) => {
       const { lineNumber, column } = model.getPositionAt(anchor)
       return { line: lineNumber, column, label, evidence, projection, priority }
     }) : []
     let refresh: number | undefined
     if (run && runs && (!facts || facts.items.length <= limit)) items.push(...runLabels(run, {
-      settings: values, view, caret, selections, length: model.getValueLength(), anchor: model.getPositionAt(run.span.start),
+      settings: values, view, caret, selections, length: text.length, after: text[run.span.end], anchor: model.getPositionAt(run.span.start),
       refresh: delay => { refresh = delay },
       action: kind => actions.push(async () => {
         if (runs.evidence(id, model) !== run || slot.frame !== undefined) return
@@ -389,7 +390,7 @@ export class QueryHintController implements Disposable {
         let opened = false
         try { opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed) : runs.openJob(id, run.queryId, allowed)) }
         catch { /* Never expose an underlying provider message or identifiers. */ }
-        if (!opened && allowed() && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
+        if (!opened && allowed() && this.deps.documents.getSnapshot().activeId === id && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
           message: kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
       }) - 1
     }))
