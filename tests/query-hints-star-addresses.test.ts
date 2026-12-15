@@ -45,6 +45,12 @@ describe('Wildcard column references', () => {
     expect(await expand(sql)).toEqual({ status: 'unresolvedSource', replacement: undefined, paths: [] })
   })
 
+  it('applies REPLACE to one coalesced key but not to independent outputs', async () => {
+    const sql = locals + 'SELECT * REPLACE (7 AS k) FROM b JOIN c '
+    expect((await expand(sql + 'USING (k)')).replacement).toBe('7 AS k, b.x, c.y')
+    expect((await expand(sql + 'ON b.k = c.k')).replacement).toBeUndefined()
+  })
+
   it('requires a proven left prefix, even when join indices are missing', async () => {
     const [target] = findStarsInQuery(locals + 'SELECT * FROM b JOIN c USING (k)', 'bigquery')
     const block = { ...target.block, usingJoins: [{ columns: ['unknown'], sourceIndices: [] }] }

@@ -375,7 +375,7 @@ describe('passive stars and Quick Fix parity', () => {
   })
 
   it.each([
-    ...['option', 'offset'].map(alias => ({ big: true, select: 'x ' + alias + ', 99 AS x, 100 AS y', expected: [alias, 'x', 'y'] })),
+    ...['option', 'offset', 'pivot', 'unpivot'].map(alias => ({ big: true, select: 'x ' + alias + ', 99 AS x, 100 AS y', expected: [alias, 'x', 'y'] })),
     ...['limit', 'qualify', 'offset', 'window', 'throw'].map(alias =>
       ({ big: false, select: 'x ' + alias + ', 99 AS x, 100 AS y', expected: [alias, 'x', 'y'] })),
     { big: true, select: '7 AS `CURRENT_TIMESTAMP`, 8 AS `current_date`', expected: ['`CURRENT_TIMESTAMP`', '`current_date`'] },

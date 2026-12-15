@@ -12,6 +12,7 @@ internal sealed partial class GoogleSqlQueryHints
         internal readonly string? Name = name;
         internal readonly HashSet<string> Columns = columns;
         internal readonly QueryHintProjection? Projection = projection;
+        internal HashSet<string>? UsingKeys;
         internal int? Id;
     }
 
@@ -56,8 +57,11 @@ internal sealed partial class GoogleSqlQueryHints
                     // Keep USING to a single proven join. The shared expansion helper owns key ordering.
                     if (!ReferenceEquals(source, from.Source) || list.Count != 2) return false;
                     var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    return keys.Columns.All(key => Identifier(key.Identifier) is { } col &&
-                        seen.Add(col) && list.All(input => input.Columns.Contains(col)));
+                    if (!keys.Columns.All(key => Identifier(key.Identifier) is { } col &&
+                        seen.Add(col) && list.All(input => input.Columns.Contains(col)))) return false;
+                    // Bare stars expose the joined key once, before the remaining columns.
+                    list[0].UsingKeys = seen;
+                    return true;
                 case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table
                     when Single(table.Name) is { } name && ctes.TryGetValue(name, out var columns):
                     var exposed = table.Alias is null ? name : Identifier(table.Alias.Alias);
@@ -146,7 +150,8 @@ internal sealed partial class GoogleSqlQueryHints
         if (star.ReplaceClause is { } replace)
             foreach (var column in replace.Items)
                 if (InvalidScalarStar(column.Expression) || Identifier(column.Alias) is not { } name || !used.Add(name) ||
-                    inputs.Count(i => i.Columns.Contains(name)) != 1) return false;
+                    inputs.Count(i => i.Columns.Contains(name)) != 1 &&
+                    !(inputs.Count == 2 && inputs[0].UsingKeys?.Contains(name) == true)) return false;
         return true;
     }
 }

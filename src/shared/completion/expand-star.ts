@@ -690,7 +690,7 @@ function isAliasToken(tok: NormToken | undefined, dialect: ExpandStarDialect): b
   if (!tok) return false
   if (tok.kind === 'quoted') return true
   if (tok.kind !== 'word') return false
-  if (dialect === 'bigquery') return !GOOGLE_SQL_RESERVED.has(tok.upper) && !isWord(tok, 'PIVOT', 'UNPIVOT')
+  if (dialect === 'bigquery') return !GOOGLE_SQL_RESERVED.has(tok.upper)
   return !tsqlReservedKeywords.has(tok.upper) && tok.upper !== 'GO'
 }
 
@@ -701,7 +701,9 @@ function readOptionalAlias(tokens: readonly NormToken[], at: number, end: number
     const aliasTok = tokens[at + 1]
     return { alias: aliasTok.parts[0], next: at + 2 }
   }
-  if (isAliasToken(tokens[at], dialect) && !joinHint(tokens, at, end, dialect) && !joinWord(tokens, at, dialect)) {
+  // PIVOT and UNPIVOT can name outputs, but here they may start a table operator.
+  if (isAliasToken(tokens[at], dialect) && !(dialect === 'bigquery' && isWord(tokens[at], 'PIVOT', 'UNPIVOT')) &&
+    !joinHint(tokens, at, end, dialect) && !joinWord(tokens, at, dialect)) {
     return { alias: tokens[at].parts[0], next: at + 1 }
   }
   return undefined

@@ -130,6 +130,14 @@ internal static class GoogleSqlQueryHintChecks
         check(joined is { Projections: null, Items: [_, { Local: true, Name.Value: "l" }, { Local: true, Name.Value: "r" },
                 { Sources: [1, 2] }, { Source: 2 }] },
             "local GoogleSQL USING preserves source order and resolves the exact qualifier separately");
+        const string rewrite = "SELECT * REPLACE (7 AS id) FROM (SELECT 1 AS id, 2 AS lhs) l JOIN (SELECT 1 AS id, 3 AS rhs) r ";
+        foreach (var family in new[] { "starCount", "starAction", "starPreview" })
+        {
+            check(Bind(rewrite + "USING (id)", [family]).Items is [_, { Local: true }, { Local: true }, { Sources: [1, 2] }],
+                family + " permits REPLACE on the one coalesced USING key");
+            check(Bind(rewrite + "ON l.id = r.id", [family]).Items is [_, { Kind: "star", Source: null, Sources: null }],
+                family + " does not bind REPLACE to two independent output columns");
+        }
         foreach (var expression in new[] { "COUNT(*)", "2 * 3" })
             check(Bind($"SELECT * REPLACE ({expression} AS a) FROM (SELECT {expression} AS a) d", ["starAction"])
                 is { Items: [_, { Local: true }, { Source: 1 }] }, "valid GoogleSQL star operand in a local shape and REPLACE: " + expression);
