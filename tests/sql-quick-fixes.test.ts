@@ -40,7 +40,7 @@ function makeAnswer(
     items: [...items],
     truncated: opts.truncated ?? false,
     object: opts.object === undefined
-      ? { name: path[path.length - 1] ?? 'obj', kind: 'table', detailed: true }
+      ? { name: path[path.length - 1] ?? 'obj', kind: 'table', detailed: true, starVisibilityKnown: true }
       : opts.object,
     ...opts.skip ? { skip: opts.skip } : {}
   }
@@ -795,6 +795,21 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     const pipeRes = await expandStarAtOffset(pipeSql, pipeSql.indexOf('*'), opts)
     expect(pipeRes.status).toBe('ok')
     expect(pipeRes.replacement).toBe('id, a.left_only, a.shared, b.right_only, b.shared')
+  })
+
+  it.each(['ready', 'loading', 'building'] as const)('does not expand an unverified SQL Server wildcard from a %s index', async state => {
+    const { lookup } = makeTableLookup({
+      'AppData.dbo.Temporal': makeAnswer(['AppData', 'dbo', 'Temporal'], [sqlCol('Id'), sqlCol('ValidFrom')],
+        { state, object: { name: 'Temporal', kind: 'table', detailed: true } })
+    })
+    for (const sql of ['SELECT * FROM dbo.Temporal', 'SELECT t.* FROM dbo.Temporal t',
+      'WITH c AS (SELECT * FROM dbo.Temporal) SELECT * FROM c']) {
+      const result = await expandStarAtOffset(sql, sql.lastIndexOf('*'), { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+      expect(result.replacement).toBeUndefined()
+      expect(result.status).toBe('unresolvedSource')
+      expect(result.message).toContain('hidden or column-set status')
+      expect(result.canRefresh).toBe(false)
+    }
   })
 
   it('PR1001 SF1/SF2/SF3/SF4/SF5/SF6/SF10/Nit1/Perf2: HIDDEN, COLUMN_SET, case-only dupes, semicolon-less USE, defaultSchema/ambiguous, superscript quoting, bare keywords, depth guard, unindexable canRefresh, 2000 CTEs', async () => {
