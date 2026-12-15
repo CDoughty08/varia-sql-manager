@@ -79,7 +79,8 @@ internal sealed record QueryArgs(string ConnectionId, string SessionId, string? 
     bool StopOnError = false, bool IncludeActualPlan = false, bool IncludeClientStatistics = false, bool IncludeLivePlan = false, bool DiscardResults = false, string? Dataset = null,
     long? MaximumBytesBilled = null, bool? Prices = null, int StartColumn = 1, string? Residence = null, int? WindowCacheMiB = null, BigQuery.BigQueryPreviewTarget? Preview = null,
     string? JobKey = null, bool NoDefaultDataset = false, bool NoSession = false, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null, bool ProbeTransactionFallback = false,
-    bool ReadOnly = false, bool AllowDeclareInReadOnly = false, IReadOnlyList<LineMapSegment>? LineMap = null);
+    bool ReadOnly = false, bool AllowDeclareInReadOnly = false, IReadOnlyList<LineMapSegment>? LineMap = null,
+    IReadOnlyList<BigQuery.BigQueryQueryParameterDto>? Parameters = null);
 /// <summary>query.parse: SQL Server syntax-only parse (SET PARSEONLY ON) on an isolated non-pooled connection.</summary>
 internal sealed record QueryParseArgs(string ConnectionId, string SessionId, string RequestId, string Database, string Sql, int StartLine = 1);
 internal sealed record QueryParseResult(string Status, List<MessageEntry> Messages, bool MessagesTruncated, int CompletedBatches, int TotalBatches,
@@ -903,10 +904,11 @@ internal sealed record LanguageLookupAnswer(string State, List<string> Path, Lis
 internal sealed record LanguageLookupItem(string Name, string Kind, string? Subtype = null, string? Type = null, bool? Nullable = null, string? Detail = null,
     string? Description = null, BigQueryShardsDto? Shards = null, string? Tier = null, bool? NamesOnly = null, bool? Partial = null,
     long? Rows = null, long? Bytes = null, string? Partitioning = null, string? Clustering = null,
-    bool? Recent = null, bool? Indexing = null, string? Project = null, string? Dataset = null);
+    bool? Recent = null, bool? Indexing = null, string? Project = null, string? Dataset = null, bool? RequirePartitionFilter = null);
 /// <summary>An object's facts: Detailed is false until the index has read its details (columns, size, layout).</summary>
 internal sealed record LanguageLookupObject(string Name, string Kind, string? Subtype, bool Detailed, long? Rows = null, long? Bytes = null, string? Partitioning = null,
-    string? Clustering = null, string? Signature = null, BigQueryShardsDto? Shards = null, bool? ColumnsCut = null, DateTime? Modified = null, string? Description = null, bool? Ambiguous = null);
+    string? Clustering = null, string? Signature = null, BigQueryShardsDto? Shards = null, bool? ColumnsCut = null, DateTime? Modified = null, string? Description = null,
+    bool? RequirePartitionFilter = null, bool? Ambiguous = null);
 /// <summary>language.hydrate: free on-demand REST tables.get / routines.get hydration of referenced BigQuery objects into the in-memory index under the shared memory budget.</summary>
 internal sealed record LanguageHydrateTarget(string Project, string Dataset, string Name, string? Kind = null, bool? AllowExternal = null);
 internal sealed record LanguageHydrateArgs(string ConnectionId, List<LanguageHydrateTarget> Targets);
@@ -1677,6 +1679,10 @@ internal sealed class RequestException(string code, string message, ErrorDetails
 /// <summary>A droppable op.progress EVENT on a results request (view, profile, distinct, pivot, diff): its phase, and a
 /// percentage of the whole 0 – 99 that never goes back, absent while the phase has no total.</summary>
 internal sealed record OperationProgressEvent(string Type, string Phase, int? Percent);
+
+/// <summary>Global notification emitted once a cancelled, timed-out, or detached BigQuery job reaches DONE so the
+/// workbench spend counter records its actual final billed bytes.</summary>
+internal sealed record BigQueryJobSettledEvent(string Type, BigQuery.BigQueryJobSummary Job);
 
 // ============================================================================
 // SSIS Studio main-only backend RPC contracts (dedicated ssisStudio lane)

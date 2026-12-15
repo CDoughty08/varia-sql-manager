@@ -393,6 +393,15 @@ export const commandCatalog = {
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !activeDocumentIsMultiServer && !queryRunning', providers: ['bigquery'], methods: ['bigquery.resetSessionDefaults'],
     unavailableHint: 'Connect this BigQuery query tab and let its query finish first.'
   },
+  'bigquery.openParameters': {
+    title: 'Open Query Parameters', category: 'BigQuery', icon: 'symbol-parameter', keywords: ['bigquery', 'parameters', 'param', 'named', 'positional', 'bind', 'values'],
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer && !documentBusy', providers: ['bigquery'],
+    unavailableHint: 'Open a BigQuery query tab first.'
+  },
+  'bigquery.resetTodaySpend': {
+    title: "Reset Today's Spend", category: 'BigQuery', icon: 'clear-all', keywords: ['bigquery', 'spend', 'cost', 'today', 'reset', 'bytes', 'counter'],
+    providers: ['bigquery'], providerContext: 'own'
+  },
   'query.resetClientStatistics': {
     title: 'Reset Client Statistics', category: 'Query', icon: 'clear-all', precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     menus: [{ menu: 'query', group: '1_execute', order: 10, mnemonic: 'r' }]

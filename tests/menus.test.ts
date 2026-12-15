@@ -463,7 +463,7 @@ describe('menu state', () => {
       'ssis.findInSolution', 'ssis.findAllReferences', 'ssisDataViewer.find', 'ssisStudio.compareGitDiff', 'ssisStudio.checkBlueprintUpdates',
       'pane.tabWithSolutionExplorer', 'pane.tabWithSsisEditor', 'pane.tabWithVariables', 'pane.tabWithSearch', 'pane.tabWithProperties', 'pane.tabWithColumnLineage',
       'ssis.newFolder', 'ssis.newEnvironment', 'ssis.cloneEnvironment', 'ssis.editParameterBinding', 'ssis.compareExecutions',
-      'query.commitTransaction', 'query.rollbackTransaction', 'agent.manageSuspendSnapshots', 'agent.compareJob', 'agent.copyJobToServer',
+      'query.commitTransaction', 'query.rollbackTransaction', 'bigquery.openParameters', 'bigquery.resetTodaySpend', 'agent.manageSuspendSnapshots', 'agent.compareJob', 'agent.copyJobToServer',
       'server.viewErrorLog', 'server.recycleErrorLog', 'queryStore.open', 'deadlocks.openFile']
     expect(menuCommandIds).toEqual(commandIds.filter(id => ![...roles, ...unplaced].includes(id)))
     // Query › Connection is a native submenu too.

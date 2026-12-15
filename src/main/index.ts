@@ -36,6 +36,7 @@ import { ActionRequests } from './backend/action-requests'
 import { actionProgressRelay } from './action-progress'
 import { indexProgressRelay } from './index-progress'
 import { forwardIndexChanged } from './index-changed'
+import { forwardBigQueryJobSettled } from './bigquery-job-settled'
 import { clearSavedIndexes, clearSavedIndexesPrompt } from './index-store-clear'
 import { SsisRequests } from './backend/ssis-requests'
 import { ActivityRequests } from './backend/activity-requests'
@@ -1260,6 +1261,7 @@ app.whenReady().then(async () => {
     onGlobalEvent: (event, generation) => {
       // An edge, not a sample: its own channel to the main window, never the results port's keep-latest memory replay.
       if (forwardIndexChanged(event, generation, { state: () => backend.state, send: changed => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:index-changed', changed) } })) return
+      if (forwardBigQueryJobSettled(event, mainWindow ? { isDestroyed: () => mainWindow!.isDestroyed(), send: (channel, job) => mainWindow!.webContents.send(channel, job) } : null)) return
       const memory = memoryEventSchema.safeParse(event)
       if (!memory.success) return
       const { feature, report } = memoryReport(memory.data, generation)

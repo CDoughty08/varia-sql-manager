@@ -242,7 +242,7 @@ export interface StatementExecuteOverride {
   readonly notes?: readonly string[]
 }
 /** `rerunOf`: the job a Job History Re-run runs again, which the prompts name. */
-export type CostGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal, rerunOf?: string, lineMap?: readonly LineMapSegment[]) => Promise<boolean>
+export type CostGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal, rerunOf?: string, lineMap?: readonly LineMapSegment[], prebuiltParams?: Extract<import('../bigquery/BigQueryParameterService').BuiltParametersResult, { readonly ok: true }>) => Promise<boolean>
 export type SafetyGateResult =
   | { readonly allowed: true }
   | { readonly allowed: false; readonly blocked?: readonly ClassifiedStatement[]; readonly summary?: string }
@@ -288,6 +288,18 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   private readonly attachTried = new Map<string, Map<string, number>>()
   // A Job History request belongs to one tab and attach key. Held jobs and retries never carry it.
   private readonly requestedAttach = new Map<string, string>()
+  /** Bounded window-lifetime set of BigQuery jobs (`lower(project):jobId`) started by this renderer, so in-session recoveries count once while Hot Exit restores do not. */
+  private readonly startedBigQueryJobs = new Set<string>()
+  private rememberStartedBigQueryJob(project: string, jobId: string): void {
+    if (!project || !jobId) return
+    const key = `${project.toLowerCase()}:${jobId}`
+    if (this.startedBigQueryJobs.has(key)) return
+    this.startedBigQueryJobs.add(key)
+    if (this.startedBigQueryJobs.size > 10_000) {
+      const oldest = this.startedBigQueryJobs.values().next().value
+      if (oldest !== undefined) this.startedBigQueryJobs.delete(oldest)
+    }
+  }
   private readonly reattachWaiting = new Set<string>()
   /** Each tab's job key as last seen, so its records go when it closes (the document is gone by then). */
   private readonly jobKeys = new Map<string, string>()
@@ -298,7 +310,11 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   /** Shows that BigQuery jobs were left running, with their ids to copy (no tab follows them any more). Set by the workbench. */
   notifyJobs?: (text: string, jobIds: readonly string[]) => void
   /** BigQuery: the dry-run estimate in bytes of exactly `sql` (BigQueryCostService), kept with a run for the job prompt. */
-  estimateOf?: (tabId: string, sql: string) => number | undefined
+  estimateOf?: (tabId: string, sql: string, slice?: import('../bigquery/BigQueryParameterService').BigQueryParameterSliceContext, prebuiltParams?: Extract<import('../bigquery/BigQueryParameterService').BuiltParametersResult, { readonly ok: true }>) => number | undefined
+  /** BigQuery: builds session-only query parameter payloads (never persisted); returns an error when mixed-mode or invalid. */
+  bigQueryParametersForSql?: (tabId: string, sql: string, slice?: import('../bigquery/BigQueryParameterService').BigQueryParameterSliceContext) => import('../bigquery/BigQueryParameterService').BuiltParametersResult
+  /** BigQuery: invoked when Execute is blocked due to unset, mixed-mode, or invalid parameter values (opens the ParameterPopover). */
+  onBigQueryParametersBlocked?: (tabId: string, error: string) => void
   /** Optional hook called after each completed/failed/cancelled SQL execution to record local query history. */
   onQueryRecorded?: (record: QueryHistoryRecordInput) => void
   constructor(private documents: DocumentService, private api: QueryApi, private getConnection: (id: string) => QueryConnection | undefined, private events: EventBus,
@@ -479,12 +495,13 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   private attachKey(job: TabJob, connection: QueryConnection): string { return `${jobIdentity(job)}@${connection.id}:${connection.generation}` }
   /** A detached job only holds the session's queue and reads no results. */
   private attachRequest(tabId: string, queryId: string, connectionId: string, jobKey: string, job: TabJob,
-    options: { maxRows: number; maxResultSets: number; residence?: 'automatic' | 'memory' | 'windowed'; windowCacheMiB?: number; prices?: boolean }) {
+    options: { maxRows: number; maxResultSets: number; residence?: 'automatic' | 'memory' | 'windowed'; windowCacheMiB?: number; prices?: boolean }, owned = false) {
     return this.api.attach!({
       connectionId, sessionId: tabId, queryId, jobKey, jobId: job.jobId, project: job.project, ...job.location ? { location: job.location } : {},
       maxRows: options.maxRows, maxResultSets: Math.max(1, options.maxResultSets), adoptSession: job.adopt !== false, transaction: job.transaction,
       ...job.detached ? { detached: true } : {}, ...options.residence ? { residence: options.residence } : {},
-      ...options.windowCacheMiB ? { windowCacheMiB: options.windowCacheMiB } : {}, ...options.prices === false ? { prices: false } : {}
+      ...options.windowCacheMiB ? { windowCacheMiB: options.windowCacheMiB } : {}, ...options.prices === false ? { prices: false } : {},
+      ...owned ? { owned: true } : {}
     })
   }
   /**
@@ -545,7 +562,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       tried.set(this.attachKey(job, connection), job.createdAt)
       this.attachTried.set(tabId, tried)
       this.executionVersions.set(tabId, (this.executionVersions.get(tabId) ?? 0) + 1)
-      const run = this.run(tabId, undefined, job, requested === this.attachKey(job, connection) ? 'jobHistory' : 'restore')
+      const attachOrigin: 'jobHistory' | 'recover' | 'restore' = requested === this.attachKey(job, connection)
+        ? 'jobHistory'
+        : this.startedBigQueryJobs.has(`${job.project.toLowerCase()}:${job.jobId}`)
+          ? 'recover'
+          : 'restore'
+      const run = this.run(tabId, undefined, job, attachOrigin)
       this.runs.set(tabId, run)
       void run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })
     }
@@ -1370,7 +1392,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       if (code === 'READ_ONLY_VIOLATION') this.setReadOnlyBlocked(tabId, [], error ?? 'Blocked in Read-Only mode.')
       else if (readOnlyTarget) this.setReadOnlyBlocked(tabId, [], readOnlyTarget.error?.message ?? 'Blocked in Read-Only mode.')
     }
-    this.events.emit({ type: 'query.finished', tabId, queryId, error })
+    this.events.emit({ type: 'query.finished', tabId, queryId, multiSummary, error })
     recordMultiHistory(finalTargets)
   }
   /** Runs the active query, or the query `tabId` names. `preview`: a BigQuery tab's Preview Rows, read with tabledata.list
@@ -1500,7 +1522,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   }
   /** Runs the tab's text, or re-attaches it to one of its BigQuery jobs (`attach`, query.attach): the same lifecycle, events
    *  and results, without the text, its cost gate or plans. */
-  private async run(tabId: string, preview?: BigQueryPreviewTarget, attach?: TabJob, origin?: 'restore' | 'jobHistory', rerunOf?: string, override?: StatementExecuteOverride): Promise<void> {
+  private async run(tabId: string, preview?: BigQueryPreviewTarget, attach?: TabJob, origin?: 'restore' | 'recover' | 'jobHistory', rerunOf?: string, override?: StatementExecuteOverride): Promise<void> {
     const document = this.documents.get(tabId)
     if (!document || document.multiMode || !document.connectionId) return
     const connection = this.getConnection(document.connectionId)
@@ -1513,10 +1535,24 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         : this.documents.getExecuteText(tabId)
     const lineMap = !attach && override?.lineMap?.length ? [...override.lineMap] : undefined
     if (!attach && !sql.trim()) return
+    const bigQuery = connection.providerId === 'bigquery'
+    // Validate and build session-only BigQuery query parameters ONCE before safety/cost gates so the approved
+    // estimate covers the exact parameter payload sent to query.execute (blocks unset, mixed-mode, or invalid values).
+    const paramSlice = { startLine, startColumn, ...lineMap?.length ? { lineMap } : {} }
+    let builtParams: Extract<import('../bigquery/BigQueryParameterService').BuiltParametersResult, { readonly ok: true }> | undefined
+    let queryParameters: import('../../../shared/bigquery/parameters').BigQueryQueryParameter[] | undefined
+    if (bigQuery && !attach && !preview && this.bigQueryParametersForSql) {
+      const built = this.bigQueryParametersForSql(tabId, sql, paramSlice)
+      if (!built.ok) {
+        this.onBigQueryParametersBlocked?.(tabId, built.error)
+        return
+      }
+      builtParams = built
+      queryParameters = built.parameters
+    }
     const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
     const provenance: QueryProvenance = Object.freeze({ queryId, connectionId: connection.id, generation: connection.generation, database: document.database, ...connection.targetId ? { targetId: connection.targetId } : {} })
     // A BigQuery query has no SQL Server options (plans, client statistics) and takes the tab's dataset, not a database.
-    const bigQuery = connection.providerId === 'bigquery'
     // Fresh each run: the query runs outside any session and opens none, Preview Rows included (a re-attach takes no session
     // choice; neither stamps the tab's mode).
     // The setting names how new tabs run: a tab keeps the mode of its first run, so changing it later never leaves a session
@@ -1570,7 +1606,14 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       this.gated.set(tabId, { queryId, stop, before })
       const stopped = new Promise<false>(resolve => { stop.signal.addEventListener('abort', () => resolve(false), { once: true }) })
       let run = false
-      try { run = await Promise.race([lineMap ? this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf, lineMap) : this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf), stopped]) } catch { run = true }
+      try {
+        const gateCall = builtParams !== undefined
+          ? this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf, lineMap, builtParams)
+          : lineMap !== undefined
+            ? this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf, lineMap)
+            : this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf)
+        run = await Promise.race([gateCall, stopped])
+      } catch { run = true }
       if (stop.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
         if (this.gated.get(tabId)?.queryId === queryId) this.gated.delete(tabId)
         return
@@ -1582,7 +1625,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // earlier text's.
     // The mode as it is now: the user may have switched it while the cost prompt waited (the switch ended the session then).
     const fresh = bigQuery && !attach && runsFresh(this.documents.get(tabId), this.settings()['queryExecution.bigQuery.queryMode'])
-    const estimateBytes = bigQuery && !attach && !preview ? this.estimateOf?.(tabId, sql) : undefined
+    const estimateBytes = bigQuery && !attach && !preview ? this.estimateOf?.(tabId, sql, paramSlice, builtParams) : undefined
     if (estimateBytes !== undefined || this.getSnapshot()[tabId]?.estimated) {
       const current = this.getSnapshot()[tabId]
       if (current?.running?.queryId === queryId)
@@ -1604,6 +1647,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         if (state?.running?.queryId === queryId && this.documents.get(tabId)?.connectionId === connection.id && this.connected(tabId))
           this.update(tabId, { ...state, session: { connectionId: connection.id, spid, login } })
       }, { discard: options.discardResults === true, ...cellCaps ? { cellCaps } : {}, ...bigQuery ? { onJob: (job: Extract<QueryEvent, { type: 'query.job' }>) => {
+        if (!attach) this.rememberStartedBigQueryJob(job.project, job.jobId)
         const state = this.getSnapshot()[tabId]
         if (state?.running?.queryId === queryId && !state.running.jobId) this.update(tabId, { ...state, running: { ...state.running, jobId: job.jobId, jobProject: job.project } })
         reported.set(job.jobId, { jobId: job.jobId, project: job.project, ...job.location ? { location: job.location } : {}, state: job.state, transaction: job.transaction, createdAt: reported.get(job.jobId)?.createdAt ?? this.now() }) } } : {} })
@@ -1612,12 +1656,13 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       // A BigQuery error names a column too, so a selection's first column maps it back to the editor.
       const readOnly = !!this.documents.get(tabId)?.readOnlyLock
       const allowDeclareInReadOnly = readOnly && this.settings()['queryExecution.safety.allowDeclareInReadOnly']
-      const response = attach ? await this.attachRequest(tabId, queryId, connection.id, jobKey!, attach, options)
+      const response = attach ? await this.attachRequest(tabId, queryId, connection.id, jobKey!, attach, options, origin === 'recover')
         : await this.api.execute({ connectionId: connection.id, sessionId: tabId, ...target, sql, startLine, ...bigQuery && startColumn > 1 ? { startColumn } : {}, queryId, ...jobKey ? { jobKey } : {},
         ...options, ...sqlServerOnly.includeActualPlan ? { includeActualPlan: true } : {},
         ...sqlServerOnly.includeClientStatistics ? { includeClientStatistics: true } : {}, ...sqlServerOnly.includeLivePlan ? { includeLivePlan: true } : {}, ...preview ? { preview } : {}, ...fresh ? { noSession: true as const } : {},
         ...readOnly ? { readOnly: true, ...allowDeclareInReadOnly ? { allowDeclareInReadOnly: true } : {} } : {},
-        ...lineMap ? { lineMap } : {} })
+        ...lineMap ? { lineMap } : {},
+        ...queryParameters?.length ? { parameters: queryParameters } : {} })
       if (response.ok) {
         summary = response.value
         if (summary.status === 'failed' && summary.error?.code === 'READ_ONLY_VIOLATION' && readOnly) {
@@ -1647,12 +1692,21 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         ? summary.resultSets.reduce((sum, set) => sum + set.rowsRead, 0)
         : undefined
       const bytesProcessed = summary?.job?.bytesProcessed
-      const errorSummary = rawStatus !== 'completed'
+      const hasParameters = Boolean(queryParameters?.length)
+      const rawErrorSummary = rawStatus !== 'completed'
         ? (summary?.error?.message
           ?? error
           ?? summary?.messages?.find(entry => entry.kind === 'error')?.text
           ?? (rawStatus === 'timedOut' ? 'Query execution timed out.' : undefined))
         : error
+      // Parameter values are strictly session-only: omit raw BigQuery error text on parameterized runs so cast/syntax
+      // errors quoting a parameter value are never written to Query History.
+      const errorCode = summary?.error?.code ?? code
+      const errorSummary = hasParameters && rawErrorSummary
+        ? (errorCode
+          ? `Parameterized query failed (${errorCode}). Error details omitted to protect parameter values.`
+          : 'Parameterized query failed. Error details omitted to protect parameter values.')
+        : rawErrorSummary
       const db = summary?.database ?? document.database
       this.onQueryRecorded({
         sqlText: sql,
@@ -1820,7 +1874,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       this.detachedHere.set(tabId, here)
     }
     if (jobs.length) this.reattach()
-    this.events.emit({ type: 'query.finished', tabId, queryId, summary, error })
+    this.events.emit({ type: 'query.finished', tabId, queryId, summary, ...attach ? { attach: { adopt: attach.adopt !== false, origin } } : {}, error })
     recordSingleHistory()
   }
   /** Whether Close Results may ask about the tab's run: a BigQuery job it runs or follows (not an estimate, cost prompt, or multi-target run). */
@@ -2054,7 +2108,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (strict && prepared.stopping.some(tab => this.getSnapshot()[tab.id]?.running?.queryId === tab.queryId))
       throw new Error('A cancelled query has not reported completion. Its outcome may be unknown; no tabs were closed. Review its state before trying again.')
   }
-  dispose(): void { this.disposed = true; this.requestedAttach.clear(); for (const timer of this.txnWarningTimers.values()) clearTimeout(timer); this.txnWarningTimers.clear(); this.txnWarnedOpenedAt.clear(); for (const gated of this.gated.values()) gated.stop.abort(); this.gated.clear(); this.subscription.dispose(); this.statistics.dispose(); this.sources.clear(); this.executionVersions.clear(); this.clearListeners(); this.publish({}) }
+  dispose(): void { this.disposed = true; this.requestedAttach.clear(); this.startedBigQueryJobs.clear(); for (const timer of this.txnWarningTimers.values()) clearTimeout(timer); this.txnWarningTimers.clear(); this.txnWarnedOpenedAt.clear(); for (const gated of this.gated.values()) gated.stop.abort(); this.gated.clear(); this.subscription.dispose(); this.statistics.dispose(); this.sources.clear(); this.executionVersions.clear(); this.clearListeners(); this.publish({}) }
 }
 
 /** Captures non-default per-cell storage caps for a run so truncation labels reflect the run's actual limits. */

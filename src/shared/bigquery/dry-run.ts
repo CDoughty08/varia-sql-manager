@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { bigQueryDatasetSchema } from '../connections'
 import { formatBytes, formatDollars } from './cost'
+import { bigQueryQueryParametersSchema, type BigQueryQueryParameter } from './parameters'
 import { remoteDryRunSchema, type RemoteDryRun } from './remote-view'
 import { lineMapSchema, maxStatementLineNumber, type LineMapSegment } from '../statement-scope'
 
@@ -19,7 +20,7 @@ export type IncompleteReason = typeof incompleteReasons[number]
  * `sessionId` is the tab's (query.execute's): when the tab already has a BigQuery session the text is dry-run in it, so its
  * temp tables and variables resolve. The backend never creates a session for an estimate.
  */
-export type BigQueryDryRunRequest = { connectionId: string; sql: string; dataset?: string; noDefaultDataset?: true; sessionId?: string; lineMap?: LineMapSegment[]; startColumn?: number } | { connectionId: string; remote: RemoteDryRun }
+export type BigQueryDryRunRequest = { connectionId: string; sql: string; dataset?: string; noDefaultDataset?: true; sessionId?: string; lineMap?: LineMapSegment[]; startColumn?: number; parameters?: BigQueryQueryParameter[] } | { connectionId: string; remote: RemoteDryRun }
 export interface BigQueryDryRunResult {
   bytesProcessed: number
   incomplete?: IncompleteReason
@@ -31,7 +32,7 @@ export interface BigQueryDryRunResult {
 }
 
 export const bigQueryDryRunRequestSchema = z.union([
-  z.object({ connectionId: z.uuid(), sql: z.string().min(1).max(dryRunLimits.characters), dataset: bigQueryDatasetSchema.optional(), noDefaultDataset: z.literal(true).optional(), sessionId: z.uuid().optional(), lineMap: lineMapSchema.optional(), startColumn: z.number().int().min(1).max(maxStatementLineNumber).optional() }).strict()
+  z.object({ connectionId: z.uuid(), sql: z.string().min(1).max(dryRunLimits.characters), dataset: bigQueryDatasetSchema.optional(), noDefaultDataset: z.literal(true).optional(), sessionId: z.uuid().optional(), lineMap: lineMapSchema.optional(), startColumn: z.number().int().min(1).max(maxStatementLineNumber).optional(), parameters: bigQueryQueryParametersSchema.optional() }).strict()
     .refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A dry run cannot name both a dataset and no default dataset.'),
   z.object({ connectionId: z.uuid(), remote: remoteDryRunSchema }).strict()
 ])

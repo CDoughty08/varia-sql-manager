@@ -7,6 +7,7 @@ import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared
 import { queryParseRequestSchema, queryParseResultSchema, tooLargeParseScript } from '../shared/query-parse'
 import { indexChangedMaxItems, indexStoreConfigureModes, type RpcMethod } from '../shared/contracts'
 import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema } from '../shared/bigquery/dry-run'
+import { bigQueryQueryParametersSchema } from '../shared/bigquery/parameters'
 import { resultsRemoteQuerySchema } from '../shared/bigquery/remote-view'
 import { bigQueryPreviewTargetSchema, bigQueryPropertiesRequestSchema, bigQueryPropertiesSchema } from '../shared/bigquery/objects'
 import { jobKeySchema, queryAttachParamsSchema } from '../shared/bigquery/jobs'
@@ -153,7 +154,8 @@ export const requestSchemas = {
     timeoutSeconds: z.number().int().min(0).max(86400), stopOnError: z.boolean().optional(), includeActualPlan: z.boolean().optional(), includeClientStatistics: z.boolean().optional(), includeLivePlan: z.boolean().optional(), discardResults: z.boolean().optional(),
     maximumBytesBilled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(), prices: z.boolean().optional(), preview: bigQueryPreviewTargetSchema.optional(),
     residence: z.enum(['automatic', 'memory', 'windowed']).optional(), windowCacheMiB: z.number().int().min(16).max(4096).optional(), jobKey: jobKeySchema.optional(),
-    noSession: z.literal(true).optional(), probeTransactionFallback: z.boolean().optional(), readOnly: z.boolean().optional(), allowDeclareInReadOnly: z.boolean().optional(), lineMap: lineMapSchema.optional()
+    noSession: z.literal(true).optional(), probeTransactionFallback: z.boolean().optional(), readOnly: z.boolean().optional(), allowDeclareInReadOnly: z.boolean().optional(), lineMap: lineMapSchema.optional(),
+    parameters: bigQueryQueryParametersSchema.optional()
   }).strict().refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A query cannot name both a dataset and no default dataset.'),
   'query.executeMulti': queryExecuteMultiSchema,
   'query.parse': queryParseRequestSchema,

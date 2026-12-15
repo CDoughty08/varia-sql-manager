@@ -424,7 +424,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             combiner: combiner,
             sqlValidator: readOnlyValidator,
             providerOf: LiveProvider);
-        if (publish is not null) memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); IndexChanges.Tick(); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
+        if (publish is not null)
+        {
+            JobSettled = new BigQueryJobSettledNotifier(publish);
+            this.bigQuery.JobSettled = JobSettled.Enqueue;
+            memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); IndexChanges.Tick(); JobSettled.Tick(); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
+        }
     }
 
     /// <summary>The service as the backend process runs it. Test hooks, and the budget override VARIA_RESULT_BUDGET_BYTES,
@@ -454,6 +459,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     internal ObjectSearchService Search => search;
     /// <summary>The explorer.index.changed EVENT's sender (the index calls it; the memory timer retries what was refused).</summary>
     internal IndexChangedNotifier IndexChanges { get; }
+    /// <summary>The bigquery.jobSettled EVENT's sender (queued and retried on the memory timer so billed jobs are never dropped).</summary>
+    internal BigQueryJobSettledNotifier? JobSettled { get; }
     /// <summary>Script As (the checks set its test options).</summary>
     public ScriptingService Scripting => scripting;
     /// <summary>Object actions (the checks reach its dry run and test options).</summary>
@@ -1810,6 +1817,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (args.Dataset is not null || args.NoDefaultDataset) throw new RequestException("INVALID_PARAMS", "A dataset applies only to BigQuery connections.");
         if (args.MaximumBytesBilled is not null || args.Prices is not null) throw new RequestException("INVALID_PARAMS", "Maximum bytes billed and prices apply only to BigQuery connections.");
         if (args.Residence is not null || args.WindowCacheMiB is not null) throw new RequestException("INVALID_PARAMS", "Result residence and the window cache apply only to BigQuery connections.");
+        if (args.Parameters is not null) throw new RequestException("UNSUPPORTED_PROVIDER", "BigQuery query parameters apply only to BigQuery connections.");
         if (args.ReadOnly)
         {
             var effectiveStart = args.LineMap is { Count: > 0 } ? 1 : args.StartLine;

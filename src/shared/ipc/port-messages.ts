@@ -316,7 +316,14 @@ const bigQueryJobSummarySchema = z.object({
   priority: z.string().min(1).max(32).regex(/^[A-Z_]+$/).optional(), useLegacySql: z.boolean().optional(), maximumBytesBilled: count.optional(), session: z.boolean().optional(),
   labels: z.array(z.object({ key: z.string().min(1).max(63).refine(noControlOrFormat, 'Invalid label key.'), value: z.string().max(63).refine(noControlOrFormat, 'Invalid label value.') }).strict()).max(64).optional(),
   destination: bigQueryDestinationTableSchema.optional(),
-  childTables: z.array(bigQueryChildTableSchema).max(limits.maxResultSets.max).optional()
+  childTables: z.array(bigQueryChildTableSchema).max(limits.maxResultSets.max).optional(),
+  parentJobId: z.string().min(1).max(1024).regex(/^[\w-]+$/).optional()
+}).strict()
+
+/** Global backend notification emitted when a cancelled, timed-out, or detached BigQuery job reaches DONE. */
+export const bigQueryJobSettledEventSchema = z.object({
+  type: z.literal('bigquery.jobSettled'),
+  job: bigQueryJobSummarySchema
 }).strict()
 
 /** The query.execute summary: the stored messages, the errors kept past their cap, and up to 8 notes about truncation. */

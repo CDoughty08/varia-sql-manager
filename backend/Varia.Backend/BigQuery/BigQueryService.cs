@@ -480,18 +480,18 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
 
     /// <summary>A dry run (free): the bytes a query would process. Emulator mode answers a faked estimate.</summary>
     internal async Task<BigQueryEstimate> EstimateAsync(BigQueryConnection connection, string sql, CancellationToken token, string? dataset = null,
-        IList<QueryParameter>? parameters = null, string? location = null, (string Id, string? Location)? session = null)
+        IList<QueryParameter>? parameters = null, string? location = null, (string Id, string? Location)? session = null, string? parameterMode = null)
     {
         if (environment.Emulator) return new(0, Faked: true);
         if (BigQueryErrors.IsLegacySql(sql)) throw new RequestException("LEGACY_SQL", BigQueryErrors.LegacySql);
         Exception failure;
         // Connecting already proved bigquery.jobs.create, so a 403 here is about what the query reads: Google's text stays.
-        try { return Estimate(await MetadataAsync(connection, BqMethod.JobsInsert, t => DryRunAsync(connection.Client, connection.Options.Project, session?.Location ?? location ?? connection.Location, sql, dataset, t, parameters, session?.Id), token)); }
+        try { return Estimate(await MetadataAsync(connection, BqMethod.JobsInsert, t => DryRunAsync(connection.Client, connection.Options.Project, session?.Location ?? location ?? connection.Location, sql, dataset, t, parameters, session?.Id, parameterMode), token)); }
         // An expired session estimates as a new one would (Execute starts one and says so), without the old temp tables.
         catch (Exception error) when (session is { } held && !token.IsCancellationRequested && SessionGone(error, held.Id))
         {
             var fallbackLocation = location ?? await ResolveDatasetLocationAsync(connection, dataset, token);
-            return await EstimateAsync(connection, sql, token, dataset, parameters, fallbackLocation);
+            return await EstimateAsync(connection, sql, token, dataset, parameters, fallbackLocation, parameterMode: parameterMode);
         }
         catch (Exception error) { failure = BigQueryErrors.Map(error, connection.Options.Project, token: token); }
         if (failure is not RequestException { Code: "NOT_FOUND" } missing) throw failure;
@@ -515,6 +515,7 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         if (args.Dataset is { } dataset && (dataset.Length is 0 or > BigQueryLimits.Dataset || !BigQueryLimits.DatasetId().IsMatch(dataset)))
             throw new RequestException("INVALID_PARAMS", "A dataset name has only letters, numbers and underscores.");
         if (args.SessionId is { } tab && (tab.Length > 36 || !Guid.TryParseExact(tab, "D", out _))) throw new RequestException("INVALID_PARAMS", "The session id is not valid.");
+        var (parameterMode, queryParameters) = BigQueryParameters.Build(args.Parameters);
         var connection = Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         // The tab's session when it already has one on this handle: read, never created (an estimate starts no session). A dry
         // run is not a job, so it does not wait in the session's queue.
@@ -535,7 +536,7 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         }
         try
         {
-            var estimate = await EstimateAsync(connection, args.Sql, token, resolvedDataset, location: location, session: session);
+            var estimate = await EstimateAsync(connection, args.Sql, token, resolvedDataset, parameters: queryParameters, location: location, session: session, parameterMode: parameterMode);
             return new(estimate.BytesProcessed, estimate.Incomplete, estimate.StatementType, estimate.Faked);
         }
         catch (RequestException ex) when (args.LineMap is { Count: > 0 } || args.StartColumn is > 1)
@@ -605,7 +606,7 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         or "LOAD_DATA" or "CREATE_SEARCH_INDEX" or "CREATE_VECTOR_INDEX");
 
     static async Task<Job> DryRunAsync(BigQueryClient client, string project, string? location, string sql, string? dataset, CancellationToken token, IList<QueryParameter>? parameters = null,
-        string? sessionId = null)
+        string? sessionId = null, string? parameterMode = null)
     {
         var job = new Job
         {
@@ -616,7 +617,7 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
                 Query = new JobConfigurationQuery
                 {
                     Query = sql, UseLegacySql = false,
-                    QueryParameters = parameters, ParameterMode = parameters is null ? null : "NAMED",
+                    QueryParameters = parameters, ParameterMode = parameters is null ? null : (parameterMode ?? "NAMED"),
                     DefaultDataset = dataset is null ? null : new DatasetReference { ProjectId = project, DatasetId = dataset },
                     ConnectionProperties = sessionId is null ? null : [new ConnectionProperty { Key = "session_id", Value = sessionId }]
                 }

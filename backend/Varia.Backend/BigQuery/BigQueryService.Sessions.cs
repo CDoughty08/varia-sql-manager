@@ -20,13 +20,15 @@ internal enum BigQueryTransaction { None, Open, Unknown }
 /// (an insert cut off in flight) and that jobs.get does not find ran nothing, and no longer holds the session. A tail Varia
 /// did not cancel (a detached job, one cut off by the network) is polled in the background until it is DONE
 /// (<c>Finished</c>), so query.session.state can answer whether the session still holds a job without a request.</summary>
-internal sealed class BigQueryTail(string jobId, string? location, bool cancelled, bool created = true)
+internal sealed class BigQueryTail(string jobId, string? location, bool cancelled, bool created = true, bool reportSettled = true)
 {
     public string JobId { get; } = jobId;
     public string? Location { get; } = location;
     private volatile bool cancelled = cancelled;
     public bool Cancelled { get => cancelled; set => cancelled = value; }
     public bool Created { get; } = created;
+    /// <summary>Whether settling this tail should emit <c>bigquery.jobSettled</c> (true only for jobs inserted by this backend).</summary>
+    public bool ReportSettled { get; } = reportSettled;
     private volatile bool finished;
     /// <summary>The background poll saw the job DONE (or found an unconfirmed insert never created it).</summary>
     public bool Finished { get => finished; set => finished = value; }
@@ -539,8 +541,9 @@ internal sealed partial class BigQueryService
     /// <summary>jobs.cancel, best-effort: BigQuery may already have finished the job, and may still bill work done before it
     /// stops. Leases the client, so a Stop that comes with a Disconnect still reaches BigQuery. With <paramref name="maybeUnborn"/>
     /// the job's insert was cut off in flight, so BigQuery may still be creating it: a 404 is asked again for a while
-    /// (<see cref="UnbornCancelLimit"/>) rather than read as a job that never ran.</summary>
-    internal void CancelJob(BigQueryConnection connection, string project, string jobId, string? location, bool maybeUnborn = false)
+    /// (<see cref="UnbornCancelLimit"/>) rather than read as a job that never ran. When <paramref name="reportSettled"/> is true,
+    /// publishes <see cref="JobSettled"/> once DONE, handing off to <see cref="WatchDetachedJob"/> if the initial settle wait times out.</summary>
+    internal void CancelJob(BigQueryConnection connection, string project, string jobId, string? location, bool maybeUnborn = false, bool reportSettled = true)
     {
         var lease = connection.Lease();
         if (lease is null) return;
@@ -557,14 +560,51 @@ internal sealed partial class BigQueryService
                     var giveUp = DateTime.UtcNow + UnbornCancelLimit;
                     while (true)
                     {
-                        try { await ReadAsync(t => request.ExecuteAsync(t), limit.Token); return; }
+                        try
+                        {
+                            var response = await ReadAsync(t => request.ExecuteAsync(t), limit.Token);
+                            if (reportSettled && JobSettled is not null)
+                            {
+                                var resolvedLocation = response?.Job?.JobReference?.Location ?? location;
+                                if (response?.Job?.Status?.State == "DONE")
+                                {
+                                    PublishJobSettled(project, resolvedLocation, jobId, response.Job);
+                                }
+                                else
+                                {
+                                    using var settleLimit = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
+                                    settleLimit.CancelAfter(CancelSettleLimit);
+                                    try
+                                    {
+                                        var done = await WaitDoneAsync(connection, project, jobId, resolvedLocation, settleLimit.Token);
+                                        PublishJobSettled(project, resolvedLocation, jobId, done);
+                                    }
+                                    catch (Exception) when (!stopping.IsCancellationRequested)
+                                    {
+                                        WatchDetachedJob(connection, project, jobId, resolvedLocation);
+                                    }
+                                }
+                            }
+                            return;
+                        }
                         catch (GoogleApiException error) when (maybeUnborn && error.HttpStatusCode == HttpStatusCode.NotFound && DateTime.UtcNow < giveUp) { await Task.Delay(UnbornCancelPoll, limit.Token); }
                     }
                 }
+                catch (GoogleApiException error) when (error.HttpStatusCode == HttpStatusCode.NotFound) { /* Job never existed. */ }
+                catch (Exception) when (!stopping.IsCancellationRequested)
+                {
+                    if (reportSettled && !maybeUnborn)
+                        WatchDetachedJob(connection, project, jobId, location);
+                }
                 catch (Exception) { /* Best-effort: the next execution and the close wait for DONE either way. */ }
+                finally { CancelJobCompleted?.Invoke(jobId); }
             }
         });
     }
+    /// <summary>Test seam: invoked when a fire-and-forget CancelJob task finishes (after any settle publish or watcher hand-off).</summary>
+    internal Action<string>? CancelJobCompleted { get; set; }
+    /// <summary>How long CancelJob polls WaitDoneAsync before handing a slow-to-cancel job off to WatchDetachedJob.</summary>
+    internal TimeSpan CancelSettleLimit { get; set; } = TimeSpan.FromSeconds(30);
     /// <summary>How long a cancel of a job whose insert was cut off keeps asking while jobs.cancel answers 404, and how often.</summary>
     internal TimeSpan UnbornCancelLimit { get; set; } = TimeSpan.FromSeconds(10);
     internal TimeSpan UnbornCancelPoll { get; set; } = TimeSpan.FromMilliseconds(500);
@@ -609,6 +649,7 @@ internal sealed partial class BigQueryService
             }
         }
         CaptureSession(session, job, tail.Location);
+        if (tail.ReportSettled) PublishJobSettled(project, tail.Location, tail.JobId, job);
         var sawCommit = false;
         var listingComplete = true;
         if (session.Id is not null)
@@ -961,7 +1002,7 @@ internal sealed partial class BigQueryService
                     {
                         // Cancel the job: the held job is cancelled, then waited for and settled as a stopped one.
                         tail.Cancelled = true;
-                        CancelJob(connection, connection.Options.Project, tail.JobId, tail.Location, maybeUnborn: !tail.Created);
+                        CancelJob(connection, connection.Options.Project, tail.JobId, tail.Location, maybeUnborn: !tail.Created, reportSettled: tail.ReportSettled);
                     }
                     else if (!finished)
                     {

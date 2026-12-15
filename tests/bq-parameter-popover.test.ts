@@ -1,0 +1,339 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it } from 'vitest'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { BigQueryParameterService } from '../src/renderer/src/bigquery/BigQueryParameterService'
+import ParameterPopover from '../src/renderer/src/bigquery/ParameterPopover'
+import BigQueryCostChip from '../src/renderer/src/BigQueryCostChip'
+import { defaultSettings } from '../src/shared/settings/catalog'
+
+;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let host: HTMLDivElement | undefined
+let root: ReturnType<typeof createRoot> | undefined
+
+afterEach(async () => {
+  if (root) {
+    await act(async () => { root!.unmount() })
+    root = undefined
+  }
+  host?.remove()
+  host = undefined
+})
+
+function mountPopover(sql: string, tabId = 'tab-1') {
+  const model = {
+    getValue: () => sql,
+    getValueLength: () => sql.length,
+    isDisposed: () => false,
+    onDidChangeContent: () => ({ dispose: () => {} })
+  }
+  const docs = {
+    get: () => ({ id: tabId, kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+    getModel: () => model as never,
+    getSnapshot: () => ({ documents: [{ id: tabId, kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+    subscribe: () => () => {}
+  }
+  const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  return { params, host, root }
+}
+
+describe('ParameterPopover DOM focus, large-document on-demand open, empty array confirm, and 128-row cap', () => {
+  it('opens on demand above 250K chars via requestOpen, renders @id, and focuses its value input', async () => {
+    const sql260k = '/* ' + 'p'.repeat(260_000) + ' */\nSELECT * FROM ds.t WHERE id = @id'
+    const { params, root: r } = mountPopover(sql260k, 'tab-260k')
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-260k' })
+      }))
+    })
+    // Before requestOpen, live scan skipped >250K so chip and dialog are absent.
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+
+    await act(async () => { params.requestOpen('tab-260k') })
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="BigQuery Query Parameters"]')
+    expect(dialog).not.toBeNull()
+    const input = dialog?.querySelector<HTMLInputElement>('input[aria-label="Value for @id"]')
+    expect(input).not.toBeNull()
+    expect(document.activeElement).toBe(input)
+    params.dispose()
+  })
+
+  it('moves focus to the first unset parameter input when opened via requestOpen', async () => {
+    const { params, root: r } = mountPopover('SELECT @a, @b FROM ds.t', 'tab-focus')
+    params.updateBinding('tab-focus', 'named:a', { value: 'already-set' })
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-focus' })
+      }))
+    })
+    await act(async () => { params.requestOpen('tab-focus') })
+    const inputB = document.querySelector<HTMLInputElement>('input[aria-label="Value for @b"]')
+    expect(inputB).not.toBeNull()
+    expect(document.activeElement).toBe(inputB)
+    params.dispose()
+  })
+
+  it('renders a 128-row cap notice when a query has more than 128 parameters', async () => {
+    const sql200 = `SELECT ${Array.from({ length: 200 }, (_, i) => `@p${i}`).join(', ')}`
+    const { params, root: r } = mountPopover(sql200, 'tab-cap')
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-cap' })
+      }))
+    })
+    await act(async () => { params.requestOpen('tab-cap') })
+    const rows = document.querySelectorAll('.bigquery-params-row')
+    expect(rows).toHaveLength(128)
+    expect(document.body.textContent).toContain('Showing first 128 of 200 parameters.')
+    params.dispose()
+  })
+
+  it('lets the user explicitly confirm an empty array ([]) via button in the popover', async () => {
+    const { params, root: r } = mountPopover('SELECT * FROM ds.t WHERE id IN UNNEST(@ids)', 'tab-arr')
+    params.updateBinding('tab-arr', 'named:ids', { isArray: true })
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-arr' })
+      }))
+    })
+    await act(async () => { params.requestOpen('tab-arr') })
+    expect(params.buildForSql('tab-arr', 'SELECT @ids').ok).toBe(false)
+    const confirmBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Confirm empty array for @ids"]')
+    expect(confirmBtn).not.toBeNull()
+    await act(async () => { confirmBtn!.click() })
+    const built = params.buildForSql('tab-arr', 'SELECT @ids')
+    expect(built.ok).toBe(true)
+    if (built.ok) expect(built.parameters).toEqual([{ name: 'ids', type: 'STRING', isArray: true, arrayValues: [] }])
+    params.dispose()
+  })
+
+  it('ignores empty array draft on Add click and Enter key so the parameter remains unset', async () => {
+    const { params, root: r } = mountPopover('DELETE FROM ds.t WHERE id NOT IN UNNEST(@keep_ids)', 'tab-arr-empty')
+    params.updateBinding('tab-arr-empty', 'named:keep_ids', { isArray: true })
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-arr-empty' })
+      }))
+    })
+    await act(async () => { params.requestOpen('tab-arr-empty') })
+    const addInput = document.querySelector<HTMLInputElement>('input[aria-label="Add item to @keep_ids"]')
+    const addBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Add to @keep_ids"]')
+    expect(addInput).not.toBeNull()
+    expect(addBtn).not.toBeNull()
+    expect(document.activeElement).toBe(addInput)
+
+    // Pressing Enter or clicking Add with an empty draft leaves @keep_ids unset.
+    await act(async () => {
+      addInput!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      addBtn!.click()
+    })
+    expect(params.stateFor('tab-arr-empty')?.rows[0].unset).toBe(true)
+    expect(params.stateFor('tab-arr-empty')?.rows[0].binding.arrayValues).toEqual([])
+    expect(params.buildForSql('tab-arr-empty', 'SELECT @keep_ids')).toEqual({ ok: false, error: 'Parameter @keep_ids has no value', reason: 'unset' })
+    params.dispose()
+  })
+
+  it('prioritizes focusing the first invalid parameter row over an earlier valid parameter', async () => {
+    const { params, root: r } = mountPopover('SELECT @a, @b FROM ds.t', 'tab-invalid-focus')
+    params.updateBinding('tab-invalid-focus', 'named:a', { type: 'STRING', value: 'valid-val' })
+    params.updateBinding('tab-invalid-focus', 'named:b', { type: 'DATE', value: '2026-1-5' })
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-invalid-focus' })
+      }))
+    })
+    await act(async () => { params.requestOpen('tab-invalid-focus') })
+    const inputB = document.querySelector<HTMLInputElement>('input[aria-label="Value for @b"]')
+    expect(inputB).not.toBeNull()
+    expect(document.activeElement).toBe(inputB)
+    params.dispose()
+  })
+
+  it('renders truncated cost-hygiene notice in BigQueryCostChip popover when totalHints exceeds capped hints', async () => {
+    const cappedHints = Array.from({ length: 200 }, (_, i) => ({
+      code: 'unfiltered-partition' as const,
+      severity: 'info' as const,
+      message: `Hint ${i}`,
+      detail: 'Add WHERE',
+      span: { start: i * 10, end: i * 10 + 5 },
+      tableName: 'ds.t0'
+    }))
+    const emptyEstimates = new Map()
+    const settingsSnap = { values: defaultSettings }
+    const hygieneMap = new Map([['tab-trunc', { hints: cappedHints, totalHints: 4000, truncated: true }]])
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: {
+          bigQueryCost: {
+            subscribe: () => () => {},
+            getSnapshot: () => emptyEstimates,
+            asksAboveThreshold: () => true,
+            thresholdFor: () => 1
+          },
+          bigQueryCostHygiene: {
+            subscribe: () => () => {},
+            getSnapshot: () => hygieneMap
+          },
+          settings: {
+            subscribe: () => () => {},
+            getSnapshot: () => settingsSnap
+          }
+        } as never,
+        children: createElement(BigQueryCostChip, { tabId: 'tab-trunc' })
+      }))
+    })
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="Cost hygiene: 4000 hints"]')
+    expect(trigger).not.toBeNull()
+    await act(async () => { trigger!.click() })
+    expect(document.body.textContent).toContain('Showing first 200 of 4000 hints.')
+    expect(document.querySelector('.bigquery-hygiene-truncated-note')).not.toBeNull()
+    expect(document.querySelector('.bigquery-hygiene-popover .bigquery-params-session-note')).toBeNull()
+    expect(document.querySelectorAll('.bigquery-hygiene-item')).toHaveLength(200)
+  })
+
+  it('rejects an existing ARRAY item cleared to empty string via DOM input onChange', async () => {
+    const sql = 'DELETE FROM ds.t WHERE id NOT IN UNNEST(@keep_ids)'
+    const { params, root: r } = mountPopover(sql, 'tab-arr-clear-dom')
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-arr-clear-dom' })
+      }))
+    })
+    await act(async () => { params.requestOpen('tab-arr-clear-dom') })
+
+    // Tick ARRAY, type 'abc' into Add input, click Add.
+    const arrayCheckbox = document.querySelector<HTMLInputElement>('input[aria-label="ARRAY for @keep_ids"]')
+    expect(arrayCheckbox).not.toBeNull()
+    await act(async () => { arrayCheckbox!.click() })
+
+    const addInput = document.querySelector<HTMLInputElement>('input[aria-label="Add item to @keep_ids"]')
+    const addBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Add to @keep_ids"]')
+    expect(addInput).not.toBeNull()
+    expect(addBtn).not.toBeNull()
+
+    const nativeValueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      nativeValueSetter.call(addInput!, 'abc')
+      addInput!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { addBtn!.click() })
+    expect(params.buildForSql('tab-arr-clear-dom', sql).ok).toBe(true)
+
+    // Clear item 1 input to ''.
+    const item1Input = document.querySelector<HTMLInputElement>('input[aria-label="@keep_ids item 1"]')
+    expect(item1Input).not.toBeNull()
+    expect(item1Input!.value).toBe('abc')
+    await act(async () => {
+      nativeValueSetter.call(item1Input!, '')
+      item1Input!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    const built = params.buildForSql('tab-arr-clear-dom', sql)
+    expect(built.ok).toBe(false)
+    if (!built.ok) expect(built.error).toContain('Item 1 is empty')
+    expect(document.querySelector('.bigquery-params-row-error')?.textContent).toContain('Item 1 is empty')
+    params.dispose()
+  })
+
+  it('auto-opens with focus on the unset input when requestOpen fires BEFORE ParameterPopover mounts', async () => {
+    const { params, root: r } = mountPopover('SELECT @region FROM ds.t', 'tab-premount')
+    // Simulate Job History Re-run or hidden tab: requestOpen fires before ParameterPopover mounts.
+    expect(params.requestOpen('tab-premount')).toBe(true)
+    expect(params.stateFor('tab-premount')?.openRequestSeq).toBe(1)
+    expect(params.stateFor('tab-premount')?.consumedOpenSeq).toBe(0)
+
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-premount' })
+      }))
+    })
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="BigQuery Query Parameters"]')
+    expect(dialog).not.toBeNull()
+    const input = dialog?.querySelector<HTMLInputElement>('input[aria-label="Value for @region"]')
+    expect(input).not.toBeNull()
+    expect(document.activeElement).toBe(input)
+    expect(params.stateFor('tab-premount')?.consumedOpenSeq).toBe(1)
+
+    // Unmounting and remounting must NOT spuriously re-open an already acknowledged request.
+    await act(async () => { r.render(null) })
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-premount' })
+      }))
+    })
+    expect(document.querySelector('[role="dialog"][aria-label="BigQuery Query Parameters"]')).toBeNull()
+    params.dispose()
+  })
+
+  it('marks the chip stale above 250K after renaming a parameter and refreshes on demand when opening the chip', async () => {
+    let sql = '/* ' + 'p'.repeat(260_000) + ' */\nSELECT @region FROM ds.t'
+    let onContent: (() => void) | undefined
+    const model = {
+      getValue: () => sql,
+      getValueLength: () => sql.length,
+      isDisposed: () => false,
+      onDidChangeContent: (cb: () => void) => { onContent = cb; return { dispose: () => { onContent = undefined } } }
+    }
+    const docs = {
+      get: () => ({ id: 'tab-250k-rename', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-250k-rename', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-250k-rename' })
+      }))
+    })
+
+    // Initial on-demand open discovers @region.
+    await act(async () => { params.requestOpen('tab-250k-rename') })
+    expect(document.querySelector('input[aria-label="Value for @region"]')).not.toBeNull()
+
+    // Close the popover.
+    const closeBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.bigquery-params-foot button')).find(b => b.textContent?.trim() === 'Close')
+    await act(async () => { closeBtn!.click() })
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+
+    // Rename @region -> @user_id in the >250K document.
+    sql = '/* ' + 'p'.repeat(260_000) + ' */\nSELECT @user_id FROM ds.t'
+    await act(async () => { onContent?.() })
+
+    // Chip is marked stale with neutral tone and no error indicator.
+    const chip = document.querySelector<HTMLButtonElement>('button.bigquery-params-chip')
+    expect(chip).not.toBeNull()
+    expect(chip?.getAttribute('data-stale')).toBe('')
+    expect(chip?.getAttribute('data-tone')).toBe('info')
+    expect(chip?.getAttribute('data-has-errors')).toBeNull()
+
+    // Clicking the chip runs extractOnDemand and displays @user_id.
+    await act(async () => { chip!.click() })
+    expect(document.querySelector('input[aria-label="Value for @user_id"]')).not.toBeNull()
+    expect(document.querySelector('input[aria-label="Value for @region"]')).toBeNull()
+    expect(params.stateFor('tab-250k-rename')?.stale).toBeUndefined()
+    params.dispose()
+  })
+})
