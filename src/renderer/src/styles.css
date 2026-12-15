@@ -489,6 +489,15 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .action-widget { box-sizing: content-box; }
 /* A bookmark in the indicator (glyph) margin: Edit › Bookmarks. */
 .monaco-editor .varia-bookmark { color: var(--varia-editorBookmark-foreground); }
+/* Keep labels in the text flow and hint controls in the editor overlay, beneath sticky scroll and Find. */
+.monaco-editor .query-hint-inline, .monaco-editor .query-hint-gap { display: none; }
+.monaco-editor .query-hint-inline { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-weight: 400; font-style: normal; letter-spacing: normal; color: var(--varia-descriptionForeground); unicode-bidi: isolate; cursor: default; user-select: none; }
+.monaco-editor .query-hint-actions { inset: 0; pointer-events: none; user-select: none; }
+.query-hint-row { position: absolute; display: flex; align-items: center; gap: var(--varia-space-1); }
+.query-hint-row button { pointer-events: auto; height: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; border: none; padding: 0 var(--varia-space-1); font: inherit; font-family: var(--varia-font-mono); line-height: 1; background: var(--varia-editor-lineHighlightBackground); color: var(--varia-button-secondaryForeground); }
+.query-hint-row button:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
+.query-hint-row button:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.query-hint-row .query-hint-overflow { flex-shrink: 0; border-radius: var(--varia-radius-pill); background: var(--varia-editor-statementPreviewBg); }
 /* Suppress only Monaco’s inline fallback. Gutter icons and the Quick Fix menu are independent. */
 .bookmark-at-selection-start .monaco-editor .lightBulbWidget { display: none !important; }
 .filter-dialog { width: min(640px, calc(100vw - 40px)); }
