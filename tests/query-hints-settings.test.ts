@@ -45,6 +45,18 @@ describe('independent query hint settings', () => {
     expect(resolveHintMode(early.defaults, 'viewPlan', { provider: 'sqlserver' }).mode).toBe('smart')
   })
 
+  it('omits inline controls from statement-only catalogs, including their literal keys', () => {
+    const statements = makeHintSettings(['viewPlan'])
+    type InlineSetting = `textEditor.queryHints.appearance.${'inlineDensity' | 'brackets' | 'align' | 'maxGap' | 'labels'}`
+    expectTypeOf<Extract<typeof statements.definitions[number]['key'], InlineSetting>>().toEqualTypeOf<never>()
+    for (const name of ['inlineDensity', 'brackets', 'align', 'maxGap', 'labels']) {
+      const key = `textEditor.queryHints.appearance.${name}`
+      expect(statements.rows.some(row => row.def.key === key)).toBe(false)
+      expect(Object.hasOwn(statements.defaults, key)).toBe(false)
+    }
+    expect(statements.defaults['textEditor.queryHints.appearance.actionCap']).toBe(4)
+  })
+
   it('gives each valid row one bounded key and one searchable label on its page', () => {
     const ids = new Set(fixtures.pages.filter(page => page.layout).map(page => page.id))
     const keys = new Set<string>()
@@ -129,6 +141,28 @@ describe('query hint draft', () => {
     expect(draft.effective('outputType', 'sqlserver')).toEqual({ mode: 'always', source: 'provider' })
     draft.cancel()
     expect(draft.pending()).toBeUndefined()
+  })
+
+  it('never resurrects excluded edits after a concurrent save and reset during a preset', () => {
+    const draft = new QueryHintDraft(fixtures, {})
+    draft.set(output, 'always')
+    draft.applyPreset('quiet')
+    expect(draft.pending()!.patch).toHaveProperty(['textEditor.queryHints.ordinal.mode'], 'onDemand')
+    draft.reconcile({ [output]: 'always' })
+    draft.reconcile({ [output]: 'inherit' })
+    draft.undoPreset()
+    expect(draft.values[output]).toBe('inherit')
+    expect(draft.pending()).toBeUndefined()
+  })
+
+  it('restores included edits with their original guard when undoing a preset', () => {
+    const draft = new QueryHintDraft(fixtures, {})
+    draft.set(output, 'always')
+    draft.applyPreset('quiet', { includeCustomized: true })
+    draft.reconcile({ [output]: 'statement' })
+    draft.undoPreset()
+    expect(draft.conflicts).toEqual([output])
+    expect(draft.pending()).toEqual({ patch: { [output]: 'always' }, expected: { [output]: 'inherit' } })
   })
 
   it('promotes only the requested preset topics, leaving other families on demand', () => {

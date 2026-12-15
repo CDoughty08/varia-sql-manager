@@ -31,8 +31,8 @@ function applicable(row: HintRow, values: HintOverrides) {
 export class QueryHintDraft {
   private readonly rows = new Map<HintKey, HintRow>()
   private saved: HintOverrides
-  private edits = new Map<HintKey, Change>()
-  private previous?: Map<HintKey, Change>
+  private readonly edits = new Map<HintKey, Change>()
+  private previous?: Map<HintKey, Change | undefined>
 
   constructor(private readonly catalog: Catalog, stored: HintOverrides) {
     for (const row of catalog.rows) this.rows.set(row.def.key as HintKey, row)
@@ -100,15 +100,17 @@ export class QueryHintDraft {
 
   applyPreset(preset: Preset, options: PresetOptions = {}) {
     const changes = this.preview(preset, options)
-    if (changes.length) this.previous = new Map(this.edits)
+    if (changes.length) this.previous = new Map(changes.map(({ key }) => [key, this.edits.get(key)]))
     for (const change of changes) this.put(change.key, change.to)
   }
 
   undoPreset() {
     if (!this.previous) return
-    this.edits = this.previous
+    for (const [key, edit] of this.previous) {
+      if (edit && edit.value !== this.saved[key]) this.edits.set(key, edit)
+      else this.edits.delete(key)
+    }
     this.previous = undefined
-    this.reconcile(this.saved)
   }
 
   /** Return one settings write. Keep the draft until main accepts it. */

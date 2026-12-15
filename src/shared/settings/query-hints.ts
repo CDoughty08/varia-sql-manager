@@ -56,9 +56,11 @@ const dependencies = {
   objectSite: ['objectKind', 'objectColumns', 'objectIndexes', 'objectPeek']
 } as const satisfies Record<string, readonly QueryHintId[]>
 const statementOptions = ['statementDensity', 'icons', 'actionCap'] as const
+const inlineOptions = ['inlineDensity', 'brackets', 'align', 'maxGap', 'labels'] as const
 type StatementId = { [K in QueryHintId]: HintSpec[K]['surface'] extends 'statement' ? K : never }[QueryHintId]
 type RequiredBy<K> = K extends keyof typeof dependencies ? (typeof dependencies)[K][number]
-  : K extends typeof statementOptions[number] ? StatementId : QueryHintId
+  : K extends typeof statementOptions[number] ? StatementId
+  : K extends typeof inlineOptions[number] ? Exclude<QueryHintId, StatementId> : QueryHintId
 type Active<T, I> = { [K in keyof T as Extract<I, RequiredBy<K>> extends never ? never : K]: T[K] }
 type Control = ReturnType<typeof choice | typeof toggle | typeof range>
 type Definition<Key extends string, T> = Key extends string ? T & { readonly key: Key, readonly page: string, readonly description: string } : never
@@ -111,6 +113,7 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
       return ids.some(id => required.includes(id))
     }
     if (statementOptions.some(option => option === key)) return ids.some(id => queryHintCatalog[id].surface === 'statement')
+    if (inlineOptions.some(option => option === key)) return ids.some(id => queryHintCatalog[id].surface === 'inline')
     return ids.length > 0
   }
   for (const [key, control] of Object.entries(general)) if (active(key)) add('general', `${hintPrefix}.${key}`, control)
