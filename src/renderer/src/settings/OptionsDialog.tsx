@@ -14,10 +14,13 @@ import ResizableSplit from '../kit/ResizableSplit'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 import {
-  ancestorIds, commitOptions, draftFrom, followValues, firstPage, loadOptionsRailWidth,
-  optionsRailLimits, pageForm, patchFrom, pendingSettingsCount, resetPage, resetSetting, rowNotes, saveOptionsRailWidth, setDraftValue,
+  ancestorIds, commitOptions, firstPage, loadOptionsRailWidth,
+  optionsRailLimits, pageForm, pendingSettingsCount, resetPage, resetSetting, rowNotes, saveOptionsRailWidth, setDraftValue,
   settingGridRow, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, type OptionsDraft, type RowGroup, type SettingRow
 } from './options-form'
+import { applicableOptions, editHints, editOptions, followOptions, optionsWrite, resolveOptionsConflict, startOptionsEdit } from './options-edit'
+import { effectiveModeSummary, HintActions, HintPresets, OptionsConflict } from './QueryHintOptions'
+import type { QueryHintDraft } from './query-hint-draft'
 import PropertyGrid, { controlId } from './PropertyGrid'
 import { propertyGridAttribute } from './grid-rows'
 import MonacoAdvancedPreview from './MonacoAdvancedPreview'
@@ -79,6 +82,7 @@ function descriptionSnippetFor(def: SettingDef, query: string): ReactNode {
 
 interface RowProps {
   row: SettingRow
+  effective?: string
   error?: string
   focused: boolean
   searchQuery: string
@@ -100,13 +104,13 @@ export const rowHint = (row: SettingRow): string => [row.def.type === 'integer' 
  * A compact single-line form row: label + badges on the left, optional search description snippet only when
  * matching in the description rather than the label, and aligned control + reserved per-row reset slot on the right.
  */
-const FormRow = memo(function FormRow({ row, error, focused, searchQuery, showDescriptionSnippet, canRevert, onFocusKey, onHoverKey, onLeaveKey, onChangeKey, onResetKey, onRevertKey }: RowProps) {
+const FormRow = memo(function FormRow({ row, effective, error, focused, searchQuery, showDescriptionSnippet, canRevert, onFocusKey, onHoverKey, onLeaveKey, onChangeKey, onResetKey, onRevertKey }: RowProps) {
   const { def, key } = row, id = controlId(key), hint = rowHint(row), isSegmented = def.type === 'enum' && def.presentation === 'radio'
   const onFocus = () => onFocusKey(key)
   const onChange = (text: string) => onChangeKey(key, text)
   const label = highlightText(def.label, searchQuery)
   const descriptionSnippet = showDescriptionSnippet ? descriptionSnippetFor(def, searchQuery) : undefined
-  const common = { id, disabled: row.disabled, 'data-setting': key, 'aria-description': [def.description, hint].filter(Boolean).join(' ') || undefined, onFocus }
+  const common = { id, disabled: row.disabled, 'data-setting': key, 'aria-description': [def.description, hint, effective].filter(Boolean).join(' ') || undefined, onFocus }
   let control: ReactNode
   if (def.type === 'boolean') {
     control = <Switch id={id} checked={row.value === 'true'} disabled={row.disabled} changed={row.changed} data-setting={key} aria-description={[def.description, hint].filter(Boolean).join(' ') || undefined} onFocus={onFocus} onChange={checked => onChange(String(checked))} />
@@ -142,6 +146,9 @@ const FormRow = memo(function FormRow({ row, error, focused, searchQuery, showDe
         {appliesBadge && <span className="options-badge" data-tone="warning">{appliesBadge}</span>}
       </div>
       {descriptionSnippet && <p className="options-row-desc">{descriptionSnippet}</p>}
+      {key === 'textEditor.queryHints.nullability.states' && row.value === 'changed' &&
+        <span className="options-hint-effective">Shown only when the projection can be proven to change nullability.</span>}
+      {effective && <span className="options-hint-effective">{effective}</span>}
       {error && <span className="options-field-error" id={id + '-error'}>{error}</span>}
     </div>
     <div className="options-row-controls">
@@ -151,6 +158,7 @@ const FormRow = memo(function FormRow({ row, error, focused, searchQuery, showDe
   </div>
 }, (prev, next) =>
   prev.row.key === next.row.key
+  && prev.effective === next.effective
   && prev.row.def === next.row.def
   && prev.row.value === next.row.value
   && prev.row.changed === next.row.changed
@@ -304,18 +312,18 @@ function OptionsDescriptionBar({ hover, focused, rows, fallbackTitle, fallbackTe
  */
 export default function OptionsDialog({ page: requested, setting }: { page?: string; setting?: string }) {
   const { settings, platform, keybindings, documents, theme, commands } = useWorkbench()
-  const { values } = useServiceSnapshot(settings)
+  const { values: snapshot } = useServiceSnapshot(settings)
   const themeState = useSyncExternalStore(theme?.subscribe ?? noopSubscribe, () => theme?.getSnapshot(), () => undefined)
   const storedTheme: ThemePreference = themeState?.preference ?? defaultThemePreference
-  const [draft, setDraft] = useState<OptionsDraft>(() => draftFrom(values))
+  const [edit, setEdit] = useState(() => startOptionsEdit(snapshot, settings.getStoredSnapshot()))
+  const { draft, hints, base: stored } = edit
+  const setDraft = useCallback((update: (current: OptionsDraft) => OptionsDraft) => setEdit(current => editOptions(current, update)), [])
   const [themeDraft, setThemeDraft] = useState<ThemePreference>(() => storedTheme)
-  const base = useRef(draft)
   const baseTheme = useRef(storedTheme)
   useEffect(() => {
-    const next = draftFrom(values), previous = base.current
-    base.current = next
-    setDraft(current => followValues(current, previous, next))
-  }, [values])
+    const saved = settings.getStoredSnapshot()
+    setEdit(current => followOptions(current, snapshot, saved))
+  }, [snapshot, settings])
   const themeDraftRef = useRef(themeDraft)
   themeDraftRef.current = themeDraft
   useEffect(() => {
@@ -363,6 +371,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [focusSeq, setFocusSeq] = useState(0)
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [error, setError] = useState('')
+  const [conflicts, setConflicts] = useState<readonly SettingKey[]>([])
   const [saving, setSaving] = useState(false)
   const [appliedNotice, setAppliedNotice] = useState(false)
   const [confirmClose, setConfirmClose] = useState(false)
@@ -373,10 +382,10 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const request = useServiceSnapshot(settings.dialog)
   const [formElement, setForm] = useState<HTMLFormElement | null>(null)
 
-  const searchResult = useMemo(() => searchAllOptions(query, platform), [query, platform])
+  const applicable = useMemo(() => applicableOptions(hints), [hints])
+  const searchResult = useMemo(() => searchAllOptions(query, platform, applicable), [query, platform, applicable])
   // Modified means edited here and not saved yet: values saved earlier, in Options or elsewhere, are not called out.
-  const stored = useMemo(() => draftFrom(values), [values])
-  const unsavedList = useMemo(() => unsavedSettings(draft, stored, platform), [draft, stored, platform])
+  const unsavedList = useMemo(() => unsavedSettings(draft, stored, platform, applicable), [draft, stored, platform, applicable])
   const unsavedSet = useMemo(() => new Set(unsavedList.map(def => def.key as SettingKey)), [unsavedList])
   const unsavedTheme = !!themeState && themePreferenceChanged(themeDraft, storedTheme)
   const totalUnsaved = unsavedList.length + (unsavedTheme ? 1 : 0) + stagedShortcuts
@@ -415,7 +424,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
 
   const rows = useMemo(() => treeRows(expanded, shownTree), [expanded, shownTree])
   const focusId = rows.some(row => row.page.id === treeFocus) ? treeFocus : rows.find(row => row.page.id === page)?.page.id ?? rows[0]?.page.id
-  const form = useMemo(() => pageForm(page, draft, platform), [page, draft, platform])
+  const form = useMemo(() => pageForm(page, draft, platform, applicable), [page, draft, platform, applicable])
   const indexStorageText = indexStorageNote(indexStorage, draft['objectExplorer.search.saveIndex'] === true, draft['objectExplorer.search.saveUnencrypted'] === true)
   const shownRows = useMemo(() => form.groups.flatMap(group => group.rows), [form])
   const visibleGroups = useMemo(
@@ -462,16 +471,16 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     }
     for (const node of settingPages) {
       if (!node.layout) continue
-      const list = visibleSettings(platform).filter(def => def.page === node.id && inModifiedView(def))
+      const list = visibleSettings(platform, applicable).filter(def => def.page === node.id && inModifiedView(def))
       const showTheme = node.provider === 'theme' && unsavedTheme
       const showShortcuts = node.layout === 'shortcuts' && stagedShortcuts > 0
       if (!list.length && !showTheme && !showShortcuts) continue
       items.push({ pageId: node.id, path: pagePath(node.id).map(item => item.title).join(' › '), settings: list.map(def => settingRow(def, draft)), showTheme, showShortcuts })
     }
     return items
-  }, [showingUnified, searchResult, modifiedOnly, unsavedSet, unsavedTheme, stagedShortcuts, draft, focused, platform])
+  }, [showingUnified, searchResult, modifiedOnly, unsavedSet, unsavedTheme, stagedShortcuts, draft, focused, platform, applicable])
 
-  const pendingSettings = useMemo(() => pendingSettingsCount(values, draft), [values, draft])
+  const pendingSettings = useMemo(() => pendingSettingsCount(stored, draft), [stored, draft])
   const themePatch = themeState ? themePatchFrom(storedTheme, themeDraft) : undefined
   const totalPending = pendingSettings + (themePatch ? 1 : 0) + stagedShortcuts
 
@@ -592,9 +601,15 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const changeGridRow = useCallback((key: string, text: string) => change(key as SettingKey, text), [change])
   const resetGridRow = useCallback((key: string) => resetOneSetting(key as SettingKey), [resetOneSetting])
 
+  const changeHints = (update: (next: QueryHintDraft) => void) => {
+    setEdit(current => editHints(current, update))
+    setErrors(new Map()); setError(''); setAppliedNotice(false); setConfirmClose(false)
+  }
+
   const commit = async (keepOpen: boolean) => {
     if (saving) return
-    const result = validateDraft(draft)
+    const latest = followOptions(edit, settings.getSnapshot().values, settings.getStoredSnapshot())
+    const result = validateDraft(latest.draft)
     if (!result.ok) {
       const [first] = result.errors
       setErrors(new Map(result.errors.map(item => [item.key, item.message])))
@@ -608,7 +623,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       return
     }
     setErrors(new Map())
-    const patch = patchFrom(settings.getSnapshot().values, result.values)
+    const { patch, expected } = optionsWrite(latest, result.values)
     const shortcutFile = shortcutsToSave(shortcutEdit)
     const activeThemePatch = themeState ? themePatchFrom(storedTheme, themeDraft) : undefined
     if (!Object.keys(patch).length && !shortcutFile && !activeThemePatch) {
@@ -622,9 +637,16 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       return
     }
     const asking = settings.dialog.getSnapshot()
-    setSaving(true); setError(''); setConfirmClose(false)
+    setSaving(true); setError(''); setConfirmClose(false); setConflicts([])
     const saved = await commitOptions({
-      update: next => settings.update(next),
+      update: async next => {
+        await settings.update(next, expected)
+        const applied = settings.getSnapshot().values, saved = settings.getStoredSnapshot()
+        setEdit(current => {
+          const followed = followOptions(current, applied, saved)
+          return expected && followed.hints.canUndoPreset ? editHints(followed, hints => hints.clearPresetUndo()) : followed
+        })
+      },
       saveTheme: async next => {
         const res = await window.varia.setThemePreference(next)
         if (!res.ok) throw new Error(res.error)
@@ -634,14 +656,14 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       saveShortcuts: file => shortcuts.save(file, saveRevision(shortcutEdit))
     }, patch, shortcutFile, { early: shortcutEdit.early, themePatch: activeThemePatch })
     if (!saved.ok) {
-      setError(saved.message); setSaving(false)
+      if (saved.conflicts) setConflicts(saved.conflicts)
+      else setError(saved.message)
+      setSaving(false)
       if (saved.stale) { const shown = shortcuts.getSnapshot().revision; setShortcutEdit(edit => ({ ...edit, replace: shown })) }
       if (saved.stage === 'shortcuts' && (page !== shortcutsPage || showingUnified)) showPage(shortcutsPage)
       return
     }
     if (keepOpen) {
-      const committedValues = { ...base.current, ...patch } as OptionsDraft
-      base.current = committedValues
       baseTheme.current = activeThemePatch ? { ...baseTheme.current, ...activeThemePatch } : baseTheme.current
       if (shortcutFile) {
         const savedRevision = shortcuts.getSnapshot().revision
@@ -705,9 +727,13 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const showDescription = (showingUnified && unifiedEntries.length > 0) || (!showingUnified && form.page.layout !== 'shortcuts')
 
   const groups = (list: readonly RowGroup[]) => list.map((group, index) => <section key={group.label ?? index} className="options-group" role="group" aria-label={group.label} aria-description={group.description}>
-    {group.label && <div className="options-section-head"><h4 className="options-category">{highlight(groupHeading(form.page.id, group.label))}</h4>{group.description && <p className="options-section-description">{group.description}</p>}</div>}
+    {group.label && <div className="options-section-head">
+      <h4 className="options-category">{highlight(groupHeading(form.page.id, group.label))}</h4>
+      {group.description && <p className="options-section-description">{group.description}</p>}
+      {form.page.id === 'textEditor.queryHints.inline' && <HintActions first={group.rows[0].key} onEdit={changeHints} />}
+    </div>}
     <div className="options-grid">
-      {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery}
+      {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} effective={effectiveModeSummary(hints, row.key)}
         onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onChangeKey={change} onResetKey={resetOneSetting} />)}
     </div>
   </section>)
@@ -793,7 +819,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 <button type="button" className="options-search-crumb" onClick={() => showPage(entry.pageId)}>{entry.path} ›</button>
                 {entry.showTheme && themeState && <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />}
                 {entry.settings.length > 0 && <div className="options-grid">
-                  {entry.settings.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} showDescriptionSnippet={!!searchResult}
+                  {entry.settings.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} showDescriptionSnippet={!!searchResult} effective={effectiveModeSummary(hints, row.key)}
                     onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onChangeKey={change} onResetKey={resetOneSetting}
                     canRevert={modifiedOnly && unsavedSet.has(row.key)} onRevertKey={revertOneSetting} />)}
                 </div>}
@@ -845,6 +871,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 </div>}
                 {form.page.id === 'textEditor.sqlFormatting' && <SqlFormattingStudio draft={draft} theme={themeState?.active} />}
                 {groups(visibleGroups)}
+                {form.page.id === 'textEditor.queryHints.general' && <HintPresets hints={hints} onEdit={changeHints} />}
                 {form.page.id === 'environment.network' && <ProxySignInSection server={String(draft['environment.network.proxyServer'])} usesServer={usesProxyServer(draft)} />}
                 {form.page.id === 'environment.queryHistory' && <QueryHistoryOptionsSection />}
                 {form.page.id === 'environment.fontsAndColors' && <SqlFontPreview fontSize={Number(draft['environment.fonts.editorFontSize'])} theme={themeState?.active} />}
@@ -856,6 +883,10 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       fallbackTitle={showingUnified ? (searchResult ? 'Search Results' : 'Modified Settings') : form.page.title}
       fallbackText={showingUnified ? '' : form.page.description ?? ''} />}
     {error && <p className="connect-error options-error" role="alert">{error}</p>}
+    {conflicts.length > 0 && <OptionsConflict keys={conflicts} onResolve={keep => {
+      setEdit(current => resolveOptionsConflict(current, conflicts, keep))
+      setConflicts([]); setError(''); setAppliedNotice(false)
+    }} />}
     <DialogFooter
       leading={!showingUnified && form.page.layout !== 'shortcuts' && form.page.id !== 'integrationServices.remoteHost' ? <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => {
         setDraft(current => resetPage(current, page, platform))

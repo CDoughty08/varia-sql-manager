@@ -16,6 +16,7 @@ import { objectExplorerSettings, scriptingSettingPrefix } from './object-explore
 import { settingPages as pages } from './pages'
 import { queryExecutionSettings } from './query-execution'
 import { queryHistorySettings } from './query-history'
+import { activeHintSettings } from './query-hints'
 import { queryResultsSettings } from './query-results'
 import { safetySettings } from './safety'
 import { statusBarSettings } from './status-bar'
@@ -37,6 +38,7 @@ const settingAreas = [
   textEditorSettings,
   monacoAdvancedSettings,
   sqlFormattingSettings,
+  activeHintSettings.definitions,
   statusBarSettings,
   queryExecutionSettings,
   safetySettings,

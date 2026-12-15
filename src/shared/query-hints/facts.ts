@@ -39,7 +39,13 @@ const item = z.discriminatedUnion('kind', [
   z.strictObject({ ...named, kind: z.literal('source') }),
   z.strictObject({ ...typed, kind: z.literal('expression') }),
   z.strictObject({ ...typed, kind: z.literal('target'), ordinal }),
-  z.strictObject({ ...typed, kind: z.literal('output'), ordinal: ordinal.optional() }),
+  z.strictObject({
+    ...typed, kind: z.literal('output'), ordinal: ordinal.optional(),
+    // Keep the expression range for inspection and mapping. Place a label after any explicit alias.
+    form: z.enum(['column', 'cast', 'literal', 'local', 'expression']).optional(),
+    aliasEnd: offset.optional()
+  }),
+  z.strictObject({ ...site, kind: z.literal('ordinal'), output: id, clause: z.enum(['orderBy', 'groupBy']) }),
   // A star is a gap in the projection, never a one-column expression. Hints resolve it through Expand *.
   z.strictObject({ ...site, kind: z.literal('star'), source: id.optional() })
 ])
@@ -67,6 +73,7 @@ interface ScopeState {
   start: number
   end: number
   projectionEnd: number
+  ordinalEnd?: number
   next: number | undefined
   targetEnd: number
   target: number
@@ -146,9 +153,21 @@ function validGraph(value: QueryHintGraph, text: string): boolean {
         scope.targetEnd = end
         scope.target++
       }
+      if (node.kind === 'ordinal') {
+        const output = items.get(node.output)
+        if (output?.kind !== 'output' || output.scope !== node.scope || output.ordinal === undefined
+          || node.clause === 'groupBy' && value.provider !== 'bigquery'
+          || start < (scope.ordinalEnd ?? scope.projectionEnd) || end - start > 6
+          || text.slice(start, end) !== String(output.ordinal)) return false
+        scope.ordinalEnd = end
+      }
       if (node.kind === 'output' || node.kind === 'star') {
-        if (start < scope.projectionEnd) return false
+        if (start < scope.projectionEnd || scope.ordinalEnd !== undefined) return false
         scope.projectionEnd = end
+        if (node.kind === 'output' && node.aliasEnd !== undefined) {
+          if (!boundary(node.aliasEnd) || node.aliasEnd <= end || node.aliasEnd > scope.end) return false
+          scope.projectionEnd = node.aliasEnd
+        }
         if (node.kind === 'star') {
           scope.next = undefined
           unknownWidth = true

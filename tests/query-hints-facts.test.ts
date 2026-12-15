@@ -11,6 +11,25 @@ const schema = queryHintGraphSchema(sql)
 const valid = { ...complete, provider: 'sqlserver', items: [root, output] }
 
 describe('query hint projection contract', () => {
+  it('keeps aliases and ordinal references inside the owning projection and dialect', () => {
+    const text = 'SELECT 7 AS a, 8 AS b ORDER BY 2, 1'
+    const scope = { ...root, span: { start: 0, end: text.length } }
+    const one = { ...output, span: { start: 7, end: 8 }, form: 'literal', aliasEnd: 13 }
+    const two = { ...one, id: 2, ordinal: 2, span: { start: 15, end: 16 }, aliasEnd: 21 }
+    const ref = { kind: 'ordinal', id: 3, scope: 0, output: 2, clause: 'orderBy', span: { start: 31, end: 32 } }
+    const last = { ...ref, id: 4, output: 1, span: { start: 34, end: 35 } }
+    const accepts = (...nodes: unknown[]) => queryHintGraphSchema(text).safeParse({ ...valid, items: [scope, ...nodes] }).success
+    expect(accepts(one, two, ref, last)).toBe(true)
+    expect(accepts(one, two, { ...ref, output: 1 })).toBe(false)
+    expect(accepts(one, two, { ...ref, output: 9 })).toBe(false)
+    expect(accepts(one, two, { ...ref, clause: 'groupBy' })).toBe(false)
+    expect(accepts(one, two, ref, { ...ref, id: 5 })).toBe(false)
+    expect(accepts(one, two, last, ref)).toBe(false)
+    expect(accepts({ ...one, aliasEnd: 16 }, two)).toBe(false)
+    expect(accepts({ ...one, aliasEnd: 7 })).toBe(false)
+    expect(accepts({ ...one, aliasEnd: text.length + 1 })).toBe(false)
+  })
+
   it('pairs the same projection cases on both engines', () => {
     const cases = (provider: string) => projections.filter(p => p.provider === provider).map(p => p.id.slice(provider.length + 1)).sort()
     expect(cases('sqlserver')).toEqual(['casts', 'duplicate-aliases', 'unknown-columns', 'unresolved-star'])

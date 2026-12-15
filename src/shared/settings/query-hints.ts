@@ -5,8 +5,8 @@ import type { SettingDef, SettingPage } from './types'
 
 export const hintPrefix = 'textEditor.queryHints'
 const modes = { off: 'Off', onDemand: 'On demand', smart: 'Smart', statement: 'Current statement', always: 'Always' }
-const overrides = { inherit: 'Inherit', ...modes }
-export type HintMode = keyof typeof overrides
+export const hintModeLabels = { inherit: 'Inherit', ...modes }
+export type HintMode = keyof typeof hintModeLabels
 const scopes = { all: 'All eligible sites', statement: 'Current statement' }
 const density = { compact: 'Compact', full: 'Full' }
 const general = {
@@ -39,7 +39,7 @@ const appearance = {
   objectSite: choice('Object information', { statement: 'Statement row', source: 'FROM or JOIN line' }, 'statement')
 }
 const common = {
-  mode: choice('Visibility', overrides, 'inherit'),
+  mode: choice('Visibility', hintModeLabels, 'inherit'),
   scope: choice('Limit to', { ...scopes, selection: 'Selection' }, 'all'),
   detail: choice('Label detail', { brief: 'Brief', detailed: 'Detailed' }, 'brief'),
   priority: range('Display priority', 0, 100, 50)
@@ -48,6 +48,51 @@ const runScope = choice('Limit to', scopes, 'all')
 const pages = {
   general: 'General', inline: 'Inline', statement: 'Statements', trace: 'Tracing', appearance: 'Appearance',
   sqlserver: 'SQL Server overrides', bigquery: 'BigQuery overrides'
+}
+
+const pageDescriptions: Partial<Record<keyof typeof pages, string>> = {
+  general: 'Show information alongside SQL without changing the query. Hints use local analysis and available metadata.',
+  inline: 'Choose what to show beside each expression. Complex expressions can have unknown types and receive no label.',
+  appearance: 'Adjust label spacing, readability and visibility while you work.',
+  sqlserver: 'Override visibility for SQL Server. Inherit follows each inline setting, then the general default.',
+  bigquery: 'Override visibility for BigQuery. Inherit follows each inline setting, then the general default.'
+}
+
+const help: Record<string, string> = {
+  enabled: 'Turn query hints on or off for all editors. Turning them off keeps your preferences.',
+  defaultMode: 'Smart picks useful sites for each hint. On demand waits for Show hints now or the hold gesture.',
+  typingPause: 'Wait this long after typing before refreshing hints.',
+  hold: 'Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture.',
+  maxItems: 'Limit the number of items considered in a single analysis.',
+  localInference: 'Infer types locally from the SQL and metadata already available to the editor.',
+  inlineDensity: 'Choose how much space inline labels use.',
+  compactNames: 'Shorten names in labels where possible.',
+  brackets: 'Enclose labels in square brackets, such as [tinyint].',
+  align: 'Line up labels on consecutive projections where space allows.',
+  maxGap: 'Skip alignment when the gap would be wider than this many columns.',
+  labels: 'Show the highest priority labels first. Additional labels are available through overflow.',
+  maxWidth: 'Limit the width of each label in pixels.',
+  fontSize: 'Choose the size of inline labels independently of the SQL text.',
+  opacity: 'Adjust label opacity while preserving readable contrast.',
+  hover: 'Show details when the pointer rests on a hint.',
+  hideCaret: 'Keep the line containing the text cursor clear of hints.',
+  hideEditing: 'Temporarily hide hints during edits.',
+  mode: 'Inherit uses the general visibility setting unless a provider overrides it.',
+  scope: 'Narrow the eligible sites. Selection shows nothing when there is no selection.',
+  priority: 'Higher values take precedence when labels compete for space.',
+  detail: 'Choose a brief or detailed label.',
+  'outputType.direct': 'Include direct column references where the type is known.',
+  'outputType.casts': 'Include explicit casts with a known target type.',
+  'outputType.literals': 'Include literals where the dialect determines their type.',
+  'outputType.numericFacets': 'Show numeric precision and scale when known.',
+  'outputType.length': 'Include known lengths, such as varchar(64).',
+  'outputType.casing': 'Use the dialect’s type names or force uppercase or lowercase.',
+  'nullability.states': 'Changed only requires evidence that the result differs from its source. Both states includes non-nullable results.',
+  'nullability.style': 'Use words or a compact symbol to indicate nullability.',
+  'ordinal.orderBy': 'Identify the projected column referenced by a position in ORDER BY.',
+  'ordinal.groupBy': 'Identify positional references in GoogleSQL GROUP BY. SQL Server does not use these positions.',
+  'ordinal.expression': 'Choose the source expression or prefer its alias when available.',
+  'ordinal.maxLength': 'Limit how much of the source expression appears in a label.'
 }
 
 type HintSpec = typeof queryHintCatalog
@@ -101,8 +146,11 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     if (excluded.has(key)) return
     const hint = id && queryHintCatalog[id]
     const label = hint ? `${hint.label} · ${control.label}` : control.label
-    const description = hint ? `${label}. The editor can show ${hint.sample}.` : `${label} in the query editor.`
-    const def = { ...control, key, page: `${hintPrefix}.${page}`, label, description, keywords: ['CodeLens', 'inlay', id ?? page] }
+    const option = key.split('.').at(-1)!
+    const guidance = provider ? pageDescriptions[provider] : (id && help[`${id}.${option}`]) || help[option]
+    const description = `${guidance ?? label + ' in the query editor.'}${hint ? ' The editor can show ' + hint.sample + '.' : ''}`
+    const group = hint && !provider ? hint.label : undefined
+    const def = { ...control, key, page: `${hintPrefix}.${page}`, group, label, description, keywords: ['CodeLens', 'inlay', id ?? page, key] }
     rows.push({ def, id, provider })
   }
   const active = (key: string) => {
@@ -132,7 +180,7 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const id = `${hintPrefix}.${name}`
     if (rows.some(row => row.def.page === id)) {
       const providers = name === 'bigquery' || name === 'sqlserver' ? [name] as const : bothProviders
-      settingsPages.push({ id, title, parent: hintPrefix, providers, layout: 'form' })
+      settingsPages.push({ id, title, parent: hintPrefix, providers, layout: 'form', description: pageDescriptions[name as keyof typeof pages] })
     }
   }
   // The loops above materialize the literal-key union used by the central settings catalogue.
@@ -140,3 +188,12 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   const defaults = Object.fromEntries(rows.map(row => [row.def.key, row.def.default])) as HintOverrides
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
+
+export const activeHintIds = ['outputType', 'nullability', 'ordinal'] as const
+export type ActiveHintId = typeof activeHintIds[number]
+export const activeHintSettings = makeHintSettings(activeHintIds, [
+  'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates',
+  'textEditor.queryHints.outputType.windows', 'textEditor.queryHints.outputType.ctes',
+  'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin'
+])
+export type ActiveHintKey = typeof activeHintSettings.definitions[number]['key']
