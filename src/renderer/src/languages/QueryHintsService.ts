@@ -14,6 +14,14 @@ import type { HintBinding, SqlLanguageService } from './SqlLanguageService'
 
 type Model = editor.ITextModel
 type Attach = Extract<IndexChangedEvent, { reason: 'attached' }>
+
+/** Read the bounded document only at dispatch or explicit invocation, never for menu enablement. */
+export function hasHintText(model: Model): boolean {
+  if (model.getValueLength() > languageLimits.documentCharacters) return false
+  const text = model.getValue()
+  return !!text.trim() && !isWelcomeQuery(text)
+}
+
 /** The editor integration supplies demand only after main has returned validated settings. Presentation stays out of the key. */
 export interface QueryHintDemand {
   subscribe(listener: () => void): () => void
@@ -255,8 +263,7 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
       if (!plan || entry.active || this.running.has(plan.binding.documentId) || this.language.isForegroundBusy(plan.binding.documentId)) continue
       this.ready.delete(entry)
       if (this.plan(entry.model)?.key !== plan.key) { this.reconcile(entry); continue }
-      const text = entry.model.getValue()
-      if (!text.trim() || isWelcomeQuery(text)) continue
+      if (!hasHintText(entry.model)) continue
       const controller = entry.active = new AbortController()
       // Attachments are buffered while active. A failed pass must not block later cold units.
       entry.rechecked.pending = false

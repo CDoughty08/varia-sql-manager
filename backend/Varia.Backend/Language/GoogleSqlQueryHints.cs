@@ -68,7 +68,7 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
                     declarations = false;
                     if (!Projections && !trace) break;
-                    if (select.GroupByClause is not null && !ordinals && !trace) facts.Incomplete("unsupported");
+                    if (HasInvalidOperand(select) || select.GroupByClause is not null && !ordinals && !trace) facts.Incomplete("unsupported");
                     else if (!Project(select, Span(query))) return;
                     break;
                 case GoogleSqlQueryStatement query:
@@ -131,6 +131,10 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
         while (expression is GoogleSqlParenthesizedExpression parens) expression = parens.Inner;
         return expression is GoogleSqlStarExpression or GoogleSqlMemberAccessExpression { Member.Kind: GoogleSqlTokenKind.Star };
     }
+
+    private bool HasInvalidOperand(GoogleSqlSelectExpression select) =>
+        select.Items.Any(item => item is GoogleSqlExpressionSelectItem output &&
+            !Star(output.Expression) && InvalidScalarStar(output.Expression));
 
     // The parser accepts * as a primary expression for COUNT(*). A star used as a scalar operand
     // cannot establish a source position. Multiplication is an operator token, not a star expression.
@@ -407,8 +411,7 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
             {
                 case GoogleSqlSelectExpression select when Flat(select):
                     if (!allowTail && (select.OrderByClause is not null || select.LimitClause is not null)) return false;
-                    if (select.Items.Any(item => item is GoogleSqlExpressionSelectItem output &&
-                        !Star(output.Expression) && InvalidScalarStar(output.Expression))) return false;
+                    if (HasInvalidOperand(select)) return false;
                     branches.Add((select, operation));
                     break;
                 case GoogleSqlParenthesizedQueryExpression parens:

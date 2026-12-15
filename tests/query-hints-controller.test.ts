@@ -7,6 +7,8 @@ import { queryHintViews } from '../src/renderer/src/editor/query-hint-target'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../src/renderer/src/languages/EditorPeekService'
 import { MenuController } from '../src/renderer/src/menus/MenuController'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
+import { previousWelcomeQueryText, welcomeQueryText } from '../src/renderer/src/services/documents'
+import { languageLimits } from '../src/shared/language-service'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
 import type { QueryHintId } from '../src/shared/query-hints/catalog'
 import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
@@ -159,6 +161,28 @@ describe('column trace in Monaco', () => {
     expect(highlights()).toHaveLength(0)
   })
 
+  it('rejects blank, welcome and oversized text at invocation without reading text for menu state', async () => {
+    const { controller, queryHints, model } = traceFixture({ 'textEditor.queryHints.trace.trigger': 'command' })
+    const read = vi.spyOn(model, 'getValue')
+    for (const sql of ['', ' \r\n ', welcomeQueryText, previousWelcomeQueryText.replaceAll('\n', '\r\n')]) {
+      model.setValue(sql)
+      read.mockClear()
+      expect(controller.canTrace(tab)).toBe(true)
+      expect(read).not.toHaveBeenCalled()
+      expect(controller.trace(tab)).toBe(false)
+      expect(controller.inspectTrace(tab)).toBe(false)
+      expect(controller.clearTrace(tab)).toBe(false)
+    }
+    model.setValue(insert)
+    vi.spyOn(model, 'getValueLength').mockReturnValue(languageLimits.documentCharacters + 1)
+    read.mockClear()
+    expect(controller.trace(tab)).toBe(false)
+    expect(controller.inspectTrace(tab)).toBe(false)
+    expect(read).not.toHaveBeenCalled()
+    await tick()
+    expect(queryHints).not.toHaveBeenCalled()
+  })
+
   it.each(['missing', 'failed', 'preempted'])('allows a new explicit request after %s analysis without looping', async outcome => {
     const { controller, queryHints, quickInput } = traceFixture({ 'textEditor.queryHints.trace.trigger': 'command' })
     if (outcome === 'preempted') queryHints.mockResolvedValueOnce('preempted').mockResolvedValueOnce('preempted')
@@ -286,6 +310,51 @@ describe('column trace in Monaco', () => {
     expect(queryHints).toHaveBeenCalledOnce()
     expect(controller.returnTrace(tab)).toBe(true)
     expect(editor.getPosition()?.column).toBe(15)
+  })
+
+  it('retains a pin across unrelated provider, presentation and tab overrides', async () => {
+    const { editor, controller, settings, queryHints, highlights } = traceFixture({
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+    })
+    const origin = new monaco.Selection(1, 16, 1, 15)
+    editor.setSelection(origin)
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    settings.set({ 'textEditor.queryHints.outputType.bigquery.mode': 'always' })
+    expect(controller.canStepTrace(tab)).toBe(true)
+    await tick()
+    settings.set({ 'textEditor.queryHints.appearance.brackets': false, 'textEditor.queryHints.trace.bigquery.mode': 'off' })
+    expect(highlights()).toHaveLength(2)
+    await tick()
+    expect(controller.setMode(tab, 'trace', 'always')).toBe(true)
+    expect(controller.canStepTrace(tab)).toBe(true)
+    expect(queryHints).toHaveBeenCalledOnce()
+    controller.setMode(tab, 'outputType', 'always')
+    expect(highlights()).toHaveLength(0)
+    await tick()
+    expect(highlights()).toHaveLength(2)
+    expect(editor.getPosition()?.column).toBe(25)
+    controller.restoreModes(tab)
+    await tick()
+    expect(controller.stepTrace(tab, -1)).toBe(true)
+    expect(editor.getSelection()).toEqual(origin)
+    expect(queryHints.mock.calls.map(call => call[1])).toEqual([['trace'], ['outputType', 'trace'], ['trace']])
+  })
+
+  it.each(['trace settings', 'disabled', 'mute'])('clears a pinned command when changing %s', async change => {
+    const { controller, highlights, settings } = traceFixture({
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+    })
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    if (change === 'trace settings') settings.set({ 'textEditor.queryHints.trace.direction': 'inputs' })
+    if (change === 'disabled') controller.setMode(tab, 'trace', 'off')
+    if (change === 'mute') controller.toggleMute(tab)
+    expect(highlights()).toHaveLength(0)
+    await tick()
+    expect(controller.returnTrace(tab)).toBe(false)
   })
 
   it('does not restore a pin onto a different editor sharing the same model', async () => {

@@ -124,6 +124,11 @@ internal static class GoogleSqlQueryHintChecks
             "GoogleSQL reports syntax forms and keeps alias placement separate from UTF-16 expression spans");
 
         const string grouped = "SELECT s.Id AS a, s.Label AS b FROM Sales.Orders AS s\r\nGROUP BY 2, 1 ORDER BY 1 DESC NULLS LAST, 2;";
+        const string malformed = "SELECT CAST((*) AS INT64) AS x ORDER BY 1";
+        check(Bind(malformed, ["outputType", "ordinal"]) is { IsIncomplete: true, Items.Count: 0 } &&
+            Bind(malformed + "; SELECT 1", ["outputType"]) is { IsIncomplete: true, Items: [_, { Type.Value.Base: "INT64" }] } &&
+            Bind("SELECT COUNT(*), 2 * 3 ORDER BY 2", ["ordinal"]) is { IsIncomplete: false, Items: [_, _, _, { Kind: "ordinal" }] },
+            "GoogleSQL rejects invalid scalar stars in an ordinary SELECT and still binds later statements");
         var result = Bind(grouped, ["ordinal"]);
         var sites = result.Items.Where(i => i.Kind == "ordinal").ToArray();
         check(!result.IsIncomplete && result.Items is [{ Id: 0 }, { Id: 1, Form: "column" }, { Id: 2, Form: "column" },
