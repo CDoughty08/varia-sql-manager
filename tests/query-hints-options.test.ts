@@ -247,6 +247,25 @@ describe('Query Hints in Tools › Options', () => {
     expect(update).toHaveBeenLastCalledWith({ [size]: 5 })
   })
 
+  it('retires resolved conflicts before accepting saved values for the remaining fields', async () => {
+    const { update, push } = await mount('inline')
+    await enter(field(output)!, 'always')
+    await enter(field(ordinal)!, 'off')
+    await push({ [output]: 'statement', [ordinal]: 'onDemand' })
+    await click(button('Apply'))
+    const alert = () => host.querySelector('[role="alert"]')
+    expect(alert()?.textContent).toContain('Output type · Visibility')
+    await enter(field(output)!, 'statement')
+    expect(alert()?.textContent).not.toContain('Output type · Visibility')
+    expect(alert()?.textContent).toContain('Ordinal column references · Visibility')
+    await enter(field(output)!, 'smart')
+    await click(button('Use saved values'))
+    expect(field(output)?.value).toBe('smart')
+    expect(field(ordinal)?.value).toBe('onDemand')
+    await click(button('Apply'))
+    expect(update).toHaveBeenLastCalledWith({ [output]: 'smart' }, { [output]: 'statement' })
+  })
+
   it.each([true, false])('keeps unrelated edits when choosing whether to retain a conflicting draft (%s)', async keep => {
     const { update, push } = await mount('inline')
     await enter(field(output)!, 'always')

@@ -393,6 +393,10 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const unsavedList = useMemo(() => unsavedSettings(draft, stored, platform), [draft, stored, platform])
   const hiddenEdits = useMemo(() => unsavedList.filter(def => !applicable.includes(def)), [unsavedList, applicable])
   const unsavedSet = useMemo(() => new Set(unsavedList.map(def => def.key as SettingKey)), [unsavedList])
+  // A reverted field can be edited again while another conflict is still awaiting a decision.
+  useEffect(() => {
+    if (conflicts.some(key => !unsavedSet.has(key))) setConflicts(conflicts.filter(key => unsavedSet.has(key)))
+  }, [conflicts, unsavedSet])
   const unsavedTheme = !!themeState && themePreferenceChanged(themeDraft, storedTheme)
   const totalUnsaved = unsavedList.length + (unsavedTheme ? 1 : 0) + stagedShortcuts
 
