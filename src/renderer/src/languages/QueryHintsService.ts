@@ -30,6 +30,12 @@ interface Plan {
   readonly families: readonly QueryHintId[]
 }
 
+// Known ready dependencies are charged by name. Ambiguous events share one follow-up per snapshot
+// and a separate bounded allowance for the entire epoch, even as the cold set shrinks.
+function attachHistory() {
+  return { names: new Set<string>(), pending: false, lastSequence: 0, truncated: 0, limit: 0 }
+}
+
 interface Entry {
   readonly model: Model
   readonly subscriptions: Disposable[]
@@ -39,7 +45,7 @@ interface Entry {
   active?: AbortController
   retried: boolean
   readonly attached: Attach[]
-  readonly rechecked: Set<string | number>
+  rechecked: ReturnType<typeof attachHistory>
 }
 
 /** One dormant scheduler per workbench. Only visible, ordinary query views acquire a reference to their model. */
@@ -76,7 +82,7 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     if (this.disposed || model.isDisposed()) return { dispose() {} }
     let entry = this.entries.get(model)
     if (!entry) {
-      const created: Entry = { model, views: 0, subscriptions: [], retried: false, attached: [], rechecked: new Set() }
+      const created: Entry = { model, views: 0, subscriptions: [], retried: false, attached: [], rechecked: attachHistory() }
       this.entries.set(model, created)
       created.subscriptions.push(model.onDidChangeContent(() => this.reconcile(created)), model.onWillDispose(() => this.remove(created)))
       if (model.onDidChangeLanguage) created.subscriptions.push(model.onDidChangeLanguage(() => this.reconcile(created)))
@@ -129,12 +135,20 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     const names = result.provider === 'bigquery'
       ? event.datasets?.map(({ project, dataset }) => project + '.' + dataset)
       : event.databases?.map(normalize)
-    const previous = entry.rechecked.size
+    const history = entry.rechecked
+    const previous = history.names.size
     const matched = result.coldDatabases.map(normalize).filter(key => names?.includes(key))
-    for (const key of matched) entry.rechecked.add(key)
-    if ((event.truncated || result.coldTruncated && !matched.length) && entry.rechecked.size < Math.min(result.coldCount ?? 1, languageLimits.coldDatabases))
-      entry.rechecked.add(event.sequence)
-    return previous !== entry.rechecked.size
+    for (const key of matched) history.names.add(key)
+    const uncertain = event.truncated || result.coldTruncated && !matched.length
+    const fresh = event.sequence > history.lastSequence
+    history.lastSequence = Math.max(history.lastSequence, event.sequence)
+    if (history.pending) return false
+    if (history.names.size === previous) {
+      if (!uncertain || !fresh || history.truncated >= history.limit) return false
+      history.truncated++
+    }
+    history.pending = true
+    return true
   }
 
   private plan(model: Model): Plan | undefined {
@@ -161,7 +175,7 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     if (!force && plan?.key === entry.plan?.key) return
     entry.plan = plan
     entry.retried = false
-    entry.rechecked.clear()
+    entry.rechecked = attachHistory()
     this.cancel(entry)
     if (plan) this.schedule(entry)
   }
@@ -203,6 +217,8 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
       const result = await this.language.queryHints(entry.model, plan.families, controller.signal)
       if (controller.signal.aborted || !result || entry.plan !== plan || this.plan(entry.model)?.key !== plan.key) return
       if (result === 'preempted') { this.retry(entry); return }
+      entry.rechecked.pending = false
+      entry.rechecked.limit = Math.max(entry.rechecked.limit, Math.min(result.coldCount ?? 0, languageLimits.coldDatabases))
       let rerun = false
       for (const event of entry.attached) if (this.matched(entry, result, event)) rerun = true
       if (rerun) this.schedule(entry)

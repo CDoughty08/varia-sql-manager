@@ -292,6 +292,9 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
             entered = true;
             lock (gate)
             {
+                // Preemption marks the request here, then signals its token outside the lock. A queued hint
+                // must not stamp a newer version while the foreground prepass is signalling cancellations.
+                if (background) CheckBackgroundLocked(binding);
                 if (binding.Closing) throw new RequestException("STALE", "The SQL language document has closed.");
                 if (binding.Epoch != epoch || resetCount != resetBefore) throw new RequestException("STALE", "A newer language refresh superseded this request.");
                 if (suspensions != 0) throw new RequestException("BUSY", "SQL language services are paused while a database management action finishes.");
@@ -332,7 +335,10 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                 if (provider is not null) binding.TouchedProviders.Add(provider);
             }
             var result = await run(provider, prepassState, fingerprint, deadline.Token);
-            if (background) deadline.Token.ThrowIfCancellationRequested();
+            if (background)
+            {
+                lock (gate) CheckBackgroundLocked(binding);
+            }
             return result;
         }
         catch (RequestException ex) when (ex.Code == "STALE" && IsSuspended())
@@ -375,6 +381,14 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                 }
             }
             if (entered) admitted!.Serial.Release();
+        }
+
+        void CheckBackgroundLocked(Binding binding)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            if (disposed || analysis?.Preempted == true || binding.Closing || binding.Epoch != epoch ||
+                resetCount != resetBefore || suspensions != 0)
+                throw new RequestException("STALE", "The background language request was superseded.");
         }
 
         bool Preempted()

@@ -6,7 +6,7 @@ import type { ProviderId } from '../src/shared/providers'
 import { hintAnalysisLimits, type QueryHintsRequest, type QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { QueryHintsService, type QueryHintDemand } from '../src/renderer/src/languages/QueryHintsService'
-import { SqlLanguageService } from '../src/renderer/src/languages/SqlLanguageService'
+import { pendingLimits, SqlLanguageService } from '../src/renderer/src/languages/SqlLanguageService'
 import type { BackendSnapshot } from '../src/renderer/src/services/backend'
 import { ConnectionService } from '../src/renderer/src/services/connections'
 import { previousWelcomeQueryText, welcomeQueryText } from '../src/renderer/src/services/documents'
@@ -134,6 +134,31 @@ describe('QueryHintsService', () => {
     expect(f.hints.get(third.model)).toBeDefined()
   })
 
+  it('reserves all eight foreground slots while two hints are pending and serializes their replacements', async () => {
+    const f = await fixture()
+    const held = deferred<ApiResult<QueryHintsResult>>(), hover = deferred<Awaited<ReturnType<VariaApi['languageHover']>>>()
+    f.send.mockReturnValueOnce(held.promise).mockReturnValueOnce(held.promise)
+    f.api.languageHover.mockReturnValue(hover.promise)
+    const model = () => f.documents.getModel(f.documents.create('test.sql', 'SELECT 1', 'Sales').id)!
+    const first = model(), controller = new AbortController()
+    const analyze = (source: Monaco.editor.ITextModel, signal = new AbortController().signal) => f.language.queryHints(source, config.families, signal)
+    const requests = [analyze(first, controller.signal), analyze(model())]
+    expect(f.send).toHaveBeenCalledTimes(hintAnalysisLimits.concurrent)
+    await expect(analyze(model())).resolves.toBeUndefined()
+    const work = Array.from({ length: pendingLimits.documents + 1 }, () => f.foreground(model()))
+    await tick(0)
+    expect(f.api.languageHover).toHaveBeenCalledTimes(8)
+    controller.abort()
+    const next = analyze(first)
+    await tick(0)
+    expect(f.send).toHaveBeenCalledTimes(2)
+    held.resolve(answer(f.send.mock.calls[0][0]))
+    await expect(next).resolves.toMatchObject({ version: 1 })
+    expect(f.send.mock.calls[2][0].documentId).toBe(f.send.mock.calls[0][0].documentId)
+    hover.resolve({ ok: true, value: null })
+    await Promise.all([...requests, ...work])
+  })
+
   it('retires a parked model on disposal even when the document owner has not published the close yet', async () => {
     const f = await fixture()
     const { id, model, view } = f.query()
@@ -194,6 +219,30 @@ describe('QueryHintsService', () => {
     expect(f.hints.get(model)?.version).toBe(2)
   })
 
+  it('recovers after temporary worker saturation and bounds persistent BUSY to one fresh request', async () => {
+    const f = await fixture()
+    const busy = { ok: false, error: 'busy', code: 'BUSY' } as const
+    f.send.mockResolvedValueOnce(busy)
+    const { model, test } = f.query()
+    await tick()
+    expect(f.hints.get(model)).toBeUndefined()
+    const hover = deferred<Awaited<ReturnType<VariaApi['languageHover']>>>()
+    f.api.languageHover.mockReturnValueOnce(hover.promise)
+    const work = f.foreground(model)
+    await tick()
+    expect(f.send).toHaveBeenCalledTimes(1)
+    hover.resolve({ ok: true, value: null })
+    await work
+    await tick(0)
+    expect(f.hints.get(model)?.version).toBe(1)
+    expect(f.send.mock.calls[1][0].requestId).not.toBe(f.send.mock.calls[0][0].requestId)
+    f.send.mockResolvedValue(busy)
+    test.edit('SELECT 2')
+    await tick(5000)
+    expect(f.send).toHaveBeenCalledTimes(4)
+    expect(f.hints.get(model)).toBeUndefined()
+  })
+
   it('invalidates on session, suspension or backend loss, and ignores presentation changes', async () => {
     const f = await fixture()
     const { model } = f.query()
@@ -247,5 +296,38 @@ describe('QueryHintsService', () => {
     f.hints.indexChanged(attach)
     await tick()
     expect(f.send).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps truncated rechecks available after named dependencies resolve, once per snapshot and bounded per epoch', async () => {
+    const f = await fixture(), connectionId = f.connect('sqlserver')
+    const blocked = deferred<ApiResult<QueryHintsResult>>()
+    const cold = (attachSequence: number, coldDatabases: string[]): Partial<QueryHintsResult> => ({
+      attachSequence, coldDatabases, coldCount: coldDatabases.length, isIncomplete: true, reasons: ['incompleteMetadata']
+    })
+    let sequence = 1
+    f.send.mockImplementationOnce(async request => answer(request, cold(sequence, ['A', 'B'])))
+      .mockReturnValueOnce(blocked.promise).mockImplementation(async request => answer(request, cold(sequence, ['B'])))
+    const attach = (truncated = false) => f.hints.indexChanged({
+      reason: 'attached', connectionId, generation: 1, sequence: ++sequence, databases: truncated ? ['other'] : ['A'],
+      ...truncated ? { truncated: true as const } : {}
+    })
+    f.query('SELECT 1', 'sqlserver', connectionId)
+    await tick()
+    attach()
+    await tick()
+    expect(f.send).toHaveBeenCalledTimes(2)
+    // While the second pass is running, several truncated events could include B. Only one follow-up is needed.
+    for (let i = 0; i < 20; i++) attach(true)
+    blocked.resolve(answer(f.send.mock.calls[1][0], cold(2, ['B'])))
+    await tick()
+    expect(f.send).toHaveBeenCalledTimes(3)
+    attach(true)
+    await tick()
+    expect(f.send).toHaveBeenCalledTimes(4)
+    for (let i = 0; i < 5; i++) { attach(true); await tick() }
+    expect(f.send).toHaveBeenCalledTimes(4)
+    f.hints.indexChanged({ reason: 'attached', connectionId, generation: 1, sequence: ++sequence, databases: ['B'] })
+    await tick()
+    expect(f.send).toHaveBeenCalledTimes(5)
   })
 })

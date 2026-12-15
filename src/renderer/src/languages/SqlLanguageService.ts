@@ -1,7 +1,7 @@
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { VariaApi } from '../../../shared/contracts'
 import type { QueryHintId } from '../../../shared/query-hints/catalog'
-import type { QueryHintsRequest, QueryHintsResult } from '../../../shared/query-hints/ipc'
+import { hintAnalysisLimits, type QueryHintsRequest, type QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { googleSqlLanguageId } from './googlesql'
 import { escapeMarkdown, sqlLoadingMarkdown, sqlObjectMarkdown } from '../../../shared/completion/hover'
 import { LookupCache, type LookupAskOptions } from '../../../shared/completion/lookup-cache'
@@ -62,7 +62,7 @@ type ActivityPhase = 'loading' | 'refreshing'
 interface Snapshot { readonly status?: LanguageStatus; readonly checking: boolean; readonly error?: string; readonly cleanupError?: string; readonly documentErrors: ReadonlyMap<string, string>; readonly activities: ReadonlyMap<string, ActivityPhase> }
 /** `peek`: the model is a Peek definition's (read-only), which gets hover and Go to Definition but neither completion nor diagnostics. */
 interface Capture { readonly request: LanguageRequest; readonly key: string; readonly epoch: number; readonly model: Monaco.editor.ITextModel; readonly peek: boolean }
-interface PendingRequest { readonly token: Monaco.CancellationToken; readonly settled: Promise<void>; readonly peek: boolean }
+interface PendingRequest { readonly token: Monaco.CancellationToken; readonly settled: Promise<void>; readonly group: keyof typeof pendingLimits }
 interface RefreshWork { capture: Capture; readonly token: Monaco.CancellationToken; readonly cancel: () => void; work: Promise<boolean>; settled: Promise<void> }
 /** What Go to Definition found: the object `language.definition` resolved, on the model's connection. */
 export interface FoundDefinition { readonly connectionId: string; readonly definition: NonNullable<LanguageDefinition> }
@@ -92,10 +92,8 @@ function cancellable(token: Monaco.CancellationToken): { token: Monaco.Cancellat
     dispose: () => { outer.dispose(); listeners.clear() }
   }
 }
-// Requests still in flight, cancelled or not. Each Peek navigation makes a new document, so Peek's requests have a cap of
-// their own here: a burst of them on a slow server never fills the renderer's slots for query tabs. On the backend they
-// still share the metadata slots with every other metadata request.
-export const pendingLimits = { documents: 8, peek: 2 } as const
+// Count cancelled work until settlement. Neither passive hints nor a burst of Peek navigations can consume query tabs' slots.
+export const pendingLimits = { documents: 8, peek: 2, hints: hintAnalysisLimits.concurrent } as const
 const cleanupLimits = { requests: 4, attempts: 16, deadlineMs: 30_000, retryMs: 250, maxRetryMs: 2000 }
 // LSP's CompletionItemKind numbering differs from Monaco's numbering.
 const kindNames = ['Text', 'Method', 'Function', 'Constructor', 'Field', 'Variable', 'Class', 'Interface', 'Module', 'Property', 'Unit', 'Value', 'Enum', 'Keyword', 'Snippet', 'Color', 'File', 'Reference', 'Folder', 'EnumMember', 'Constant', 'Struct', 'Event', 'Operator', 'TypeParameter'] as const
@@ -232,7 +230,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
         if (!this.getSnapshot().status && !await this.waitFor(this.readStatus(), token)) return null
         if (!this.current(capture, token) || !this.supports(capture, 'hover')) return null
         if (capture.peek && this.peekHoversInFlight >= pendingLimits.peek) return null
-        const pending = this.begin(`${capture.request.documentId}:hover`, token, capture.peek)
+        const pending = this.begin(`${capture.request.documentId}:hover`, token, capture.peek ? 'peek' : 'documents')
         if (!pending) return null
         const foreground = this.beginForeground(capture.request.documentId)
         const activity = this.activity(capture, token, 'loading')
@@ -466,7 +464,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     if (!binding || signal.aborted || !families.length || !this.api.languageQueryHints) return
     const { documentId, key, context, epoch } = binding, version = model.getVersionId()
     const own = cancellable(cancellationToken(signal))
-    const pending = this.begin(documentId + ':hints', own.token)
+    const pending = this.begin(documentId + ':hints', own.token, 'hints')
     if (!pending) { own.dispose(); return }
     this.hintCancels.set(documentId, own.cancel)
     const current = () => {
@@ -496,7 +494,8 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
           documentId, version, text: model.getValue(), context, requestId, families: [...families], ...focus ? { focus } : {}
         }))
         if (!current()) return
-        if (!result.ok) return result.code === 'STALE' ? 'preempted' : undefined
+        // Cancelled workers can still hold both reservations. Share the single foreground retry with transient saturation.
+        if (!result.ok) return result.code === 'STALE' || result.code === 'BUSY' ? 'preempted' : undefined
         if (result.value.version === version && result.value.provider === context.providerId) return result.value
       } finally { cancel.dispose() }
     } finally {
@@ -555,7 +554,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     this.definitionCancels.get(key)?.()
     const own = cancellable(token)
     this.definitionCancels.set(key, own.cancel)
-    const pending = this.begin(key, own.token, capture.peek)
+    const pending = this.begin(key, own.token, capture.peek ? 'peek' : 'documents')
     try {
       if (!pending) return
       try {
@@ -726,20 +725,20 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
       this.backendEpoch + (this.epochs.get(id) ?? 0) === capture.epoch
   }
   /** Keep canceled IPC work in the barrier until it really settles, so only its latest successor reaches the backend. */
-  private begin(key: string, token: Monaco.CancellationToken, peek = false): { previous?: Promise<void>; finish: () => void } | undefined {
+  private begin(key: string, token: Monaco.CancellationToken, group: keyof typeof pendingLimits = 'documents'): { previous?: Promise<void>; finish: () => void } | undefined {
     const previous = this.pending.get(key)
-    if (previous ? !previous.token.isCancellationRequested : this.pendingCount(peek) >= (peek ? pendingLimits.peek : pendingLimits.documents)) return
+    if (previous ? !previous.token.isCancellationRequested : this.pendingCount(group) >= pendingLimits[group]) return
     let finish!: () => void
     const done = new Promise<void>(resolve => { finish = resolve })
     const settled = previous ? Promise.all([previous.settled, done]).then(() => {}) : done
-    const request: PendingRequest = { token, settled, peek }
+    const request: PendingRequest = { token, settled, group }
     this.pending.set(key, request)
     void settled.then(() => { if (this.pending.get(key) === request) this.pending.delete(key) })
     return { previous: previous?.settled, finish }
   }
-  private pendingCount(peek: boolean): number {
+  private pendingCount(group: keyof typeof pendingLimits): number {
     let count = 0
-    for (const request of this.pending.values()) if (request.peek === peek) count++
+    for (const request of this.pending.values()) if (request.group === group) count++
     return count
   }
   private waitForValue<T>(work: Promise<T>, token: Monaco.CancellationToken): Promise<T | undefined> {
