@@ -82,14 +82,14 @@ function scopeReply(result, text, named) {
 
 const basis = 'basis AS (\n    SELECT 24 AS price\n)'
 const prices = 'prices AS (\n    SELECT price FROM basis\n)'
-const remote = 'remote_prices AS (SELECT * FROM store_prices)'
+const remote = 'remote_prices AS (\n    SELECT * FROM store_prices\n)'
 export const cteInput = provider => {
   const clause = 'WITH ' + [basis, remote, prices].join(',\n')
   const insert = 'INSERT INTO Orders (price)'
   return (provider === 'bigquery' ? insert + '\n' + clause : clause + '\n' + insert) + '\nSELECT price FROM prices;'
 }
-export const cteOutput = provider => 'WITH\n' + basis + ',\n' + prices + '\n' +
-  (provider === 'bigquery' ? 'SELECT * FROM `prices` LIMIT 7;' : 'SELECT TOP (7) * FROM [prices];')
+export const cteOutput = (provider, name = 'prices') => 'WITH\n' + basis + (name === 'prices' ? ',\n' + prices : '') + '\n' +
+  (provider === 'bigquery' ? 'SELECT * FROM `' + name + '` LIMIT 7;' : 'SELECT TOP (7) * FROM [' + name + '];')
 
 function cteAnchors(text, context) {
   const statement = { start: 0, end: text.length }
@@ -117,13 +117,19 @@ export function runHintFixture(params, big, column) {
   if (!params.runHints) return
   const sql = params.sql.replaceAll('\r\n', '\n')
   const insert = !big && sql === hintInsert
-  const cte = sql === cteOutput(big ? 'bigquery' : 'sqlserver')
+  const provider = big ? 'bigquery' : 'sqlserver'
+  if (params.runHints.guarded && params.readOnly && sql === cteOutput(provider, 'basis')) {
+    // Located error in the generated SELECT, with no result or proof of a successful run.
+    return { sets: [], patch: { status: 'completedWithErrors',
+      messages: [{ kind: 'error', line: 5, text: 'Line 5: Unable to return the preview rows.' }] } }
+  }
+  const cte = params.runHints.guarded && params.readOnly && sql === cteOutput(provider)
   if (!insert && !cte && sql !== (big ? hintSamples.bigquery : hintSamples.sqlserver)) return
   const shape = cte ? [['price', big ? 'INT64' : 'int']] : big ? [['id', 'INT64'], ['customer', 'STRING']] : [['a', 'int'], ['b', 'varchar(96)']]
   const sets = insert ? [] : [{ columns: shape.map(([name, type]) => column(name, type)), rows: [cte ? ['24'] : ['1', 'Example']] }]
   const patch = {
     elapsedMs: 42, recordsAffected: insert ? 1 : -1,
-    ...big ? { job: { ...hintJob, statementType: 'SELECT' } } : {},
+    ...big ? { job: { ...hintJob, ...cte ? { jobId: 'varia_smoke_cte_prices' } : {}, statementType: 'SELECT' } } : {},
     ...big && !params.noSession ? { bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' } } : {}
   }
   const proof = {
