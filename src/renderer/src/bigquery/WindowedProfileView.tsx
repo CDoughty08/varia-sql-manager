@@ -19,8 +19,9 @@ import { formatCount, plural } from '../results/status'
 import type { SpendJobInput } from './BigQuerySpendService'
 import {
   clearInFlightWindowedProfile, clearWindowedProfileCache, getInFlightWindowedProfile, hasInFlightWindowedProfile,
-  hasMountedWindowedProfile, markInFlightWindowedProfileStopping, readWindowedProfileCache, releaseWindowedProfiles,
-  setInFlightWindowedProfile, subscribeWindowedProfileInFlight, windowedProfileCacheKey, writeWindowedProfileCache,
+  hasMountedWindowedProfile, hasMountedWindowedProfileOutside, markInFlightWindowedProfileStopping,
+  readWindowedProfileCache, releaseWindowedProfiles, setInFlightWindowedProfile, subscribeWindowedProfileInFlight,
+  windowedProfileCacheKey, writeWindowedProfileCache,
   type InFlightWindowedProfile, type WindowedProfileCacheEntry
 } from './WindowedProfileCache'
 
@@ -304,6 +305,11 @@ export default function WindowedProfileView({
         }
         if (mountedRef.current && coversColumns(runColumns, cappedColumnsRef.current)) {
           setResult(res.value)
+        } else if (!flightEntry.released && hasMountedWindowedProfileOutside(cacheKey, runColumns)) {
+          workbench?.notifications?.notify({
+            severity: 'info',
+            message: `Column profile for ${runColumns.length} ${plural(runColumns.length, 'column')} finished — narrow your selection to view it.`
+          })
         }
       } else if (!res.ok) {
         failureMessage = res.error

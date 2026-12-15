@@ -444,14 +444,23 @@ try {
   await expect(inspector).toContainText('FROM __script__')
   const dagRegion = page.getByRole('region', { name: 'BigQuery query plan stage DAG', exact: true })
   const fallbackList = page.getByRole('listbox', { name: 'Query plan stages', exact: true })
+  const firstFallbackOption = fallbackList.getByRole('option').first()
   await expect(dagRegion.or(fallbackList)).toBeVisible({ timeout: 15000 })
-  if (await dagRegion.isVisible()) {
-    await expect(dagRegion).toHaveAttribute('aria-description', 'Arrow keys select stages; + and - zoom; 0 resets; F fits.')
-    await expect(dagRegion).toBeFocused({ timeout: 15000 })
-  } else {
-    await expect(fallbackList).toBeVisible()
-    await expect(fallbackList.getByRole('option').first()).toBeFocused({ timeout: 15000 })
-  }
+  await expect.poll(async () => {
+    if (await dagRegion.isVisible()) {
+      const dagFocused = await dagRegion.evaluate(
+        el => el === document.activeElement && el.getAttribute('aria-description') === 'Arrow keys select stages; + and - zoom; 0 resets; F fits.',
+        undefined,
+        { timeout: 500 }
+      ).catch(() => false)
+      if (dagFocused) return 'dag'
+    }
+    if (await firstFallbackOption.isVisible()) {
+      const fallbackFocused = await firstFallbackOption.evaluate(el => el === document.activeElement, undefined, { timeout: 500 }).catch(() => false)
+      if (fallbackFocused) return 'fallback'
+    }
+    return null
+  }, { timeout: 15000 }).toMatch(/^(dag|fallback)$/)
   expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe('BODY')
   await page.getByRole('button', { name: `Close ${planTabName}`, exact: true }).click()
   await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true', { timeout: 15000 })

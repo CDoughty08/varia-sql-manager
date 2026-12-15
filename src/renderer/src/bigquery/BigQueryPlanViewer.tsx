@@ -357,7 +357,8 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   const childJobs = parentScriptPlan?.childJobs ?? activePlan?.childJobs ?? []
 
   // Hand focus from the focusable viewer container to the interactive canvas / script chooser / fallback card
-  // once the initial fetch settles (or falls back to the non-WebGL listbox) so keyboard navigation works immediately.
+  // once the initial fetch, retry, or child selection settles (or falls back to the non-WebGL listbox) so
+  // keyboard navigation works immediately without stealing focus if the user moved away mid-load.
   // Declared BEFORE the canvas-creation effect so a synchronous WebGL failed() callback sees the focused canvas host
   // and preserves focusTargetOnReadyRef for the fallback render.
   useEffect(() => {
@@ -392,6 +393,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
         const active = viewer?.ownerDocument.activeElement
         if (viewer && (active === viewer || active === root)) {
           focusTargetOnReadyRef.current = true
+          viewer.focus()
         }
         setWebglFailed(true)
       }
@@ -473,7 +475,13 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
     {loading ? (
       <EmptyState icon="loading" title="Loading BigQuery execution plan…" detail={`Fetching stages and slot timeline for job ${activeJob.jobId}.`} />
     ) : error ? (
-      <InlineError message={error} actions={[{ label: 'Retry', run: () => setReloadSeq(n => n + 1) }]} />
+      <InlineError message={error} actions={[{
+        label: 'Retry',
+        run: () => {
+          viewerRootRef.current?.focus()
+          setReloadSeq(n => n + 1)
+        }
+      }]} />
     ) : stages.length === 0 ? (
       activeJob.jobId === jobId && childJobs.length > 0 ? (
         <div className="bq-plan-script-chooser">
@@ -483,7 +491,6 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
             {childJobs.map((child, idx) => (
               <li key={child.jobId}>
                 <button type="button" className="bq-plan-child-btn" onClick={() => {
-                  focusTargetOnReadyRef.current = true
                   viewerRootRef.current?.focus()
                   setSelectedChild({ rootKey, jobId: child.jobId, location: child.location ?? location })
                 }}>

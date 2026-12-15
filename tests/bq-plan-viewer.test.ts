@@ -42,12 +42,20 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 
-const canvasMock = vi.hoisted(() => ({ fail: false }))
+const canvasMock = vi.hoisted(() => ({ fail: false, failAsync: false, activeClassAtAsyncFail: '' }))
 vi.mock('../src/renderer/src/bigquery/BigQueryPlanCanvas', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/renderer/src/bigquery/BigQueryPlanCanvas')>()
   class MockBigQueryPlanCanvas {
+    private disposed = false
     constructor(opts: { failed?: () => void }) {
       if (canvasMock.fail) opts.failed?.()
+      else if (canvasMock.failAsync) {
+        queueMicrotask(() => {
+          if (this.disposed) return
+          canvasMock.activeClassAtAsyncFail = document.activeElement?.className ?? ''
+          opts.failed?.()
+        })
+      }
     }
     setLayout() {}
     setColors() {}
@@ -56,7 +64,7 @@ vi.mock('../src/renderer/src/bigquery/BigQueryPlanCanvas', async importOriginal 
     actualSize() {}
     fit() {}
     handleKeyDown() {}
-    dispose() {}
+    dispose() { this.disposed = true }
   }
   return { ...actual, BigQueryPlanCanvas: MockBigQueryPlanCanvas }
 })
@@ -66,6 +74,8 @@ const cleanups: (() => void)[] = []
 afterEach(() => {
   cleanups.splice(0).reverse().forEach(fn => fn())
   canvasMock.fail = false
+  canvasMock.failAsync = false
+  canvasMock.activeClassAtAsyncFail = ''
   clearWindowedProfileCache()
   clearBigQueryPlanCache()
   vi.useRealTimers()
@@ -619,6 +629,144 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(fallbackMount.host.querySelector('.bq-plan-canvas-host')).toBeNull()
     expect(fallbackCard).toBeTruthy()
     expect(document.activeElement).toBe(fallbackCard)
+  })
+
+  it('hands focus from canvas host to fallback card on async WebGL failure and never lands on BODY (Nit)', async () => {
+    canvasMock.failAsync = true
+    let resolveAsyncFb!: (res: { ok: true; value: BigQueryJobPlan }) => void
+    const asyncFbApi = vi.fn(() => new Promise<{ ok: true; value: BigQueryJobPlan }>(resolve => { resolveAsyncFb = resolve }))
+    const { host } = await mount(createElement(BigQueryPlanViewer, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      jobId: 'job_focus_async_fb',
+      location: 'US',
+      api: { bigQueryJobPlan: asyncFbApi }
+    }))
+    const viewerRoot = host.querySelector<HTMLElement>('.bq-plan-viewer')!
+    await act(async () => { viewerRoot.focus() })
+    expect(document.activeElement).toBe(viewerRoot)
+
+    let sawBody = false
+    const onFocusIn = () => {
+      if (document.activeElement === document.body) sawBody = true
+    }
+    document.addEventListener('focusin', onFocusIn)
+    try {
+      resolveAsyncFb({
+        ok: true,
+        value: {
+          jobId: 'job_focus_async_fb',
+          project: 'varia-alpha',
+          location: 'US',
+          state: 'done',
+          statementType: 'SELECT',
+          stages: sampleStages,
+          timeline: []
+        }
+      })
+      await flush()
+    } finally {
+      document.removeEventListener('focusin', onFocusIn)
+    }
+
+    expect(canvasMock.activeClassAtAsyncFail).toBe('bq-plan-canvas-host')
+    const fallbackCard = host.querySelector<HTMLElement>('.bq-plan-fallback-card')
+    expect(host.querySelector('.bq-plan-canvas-host')).toBeNull()
+    expect(fallbackCard).toBeTruthy()
+    expect(document.activeElement).toBe(fallbackCard)
+    expect(document.activeElement).not.toBe(document.body)
+    expect(sawBody).toBe(false)
+  })
+
+  it('preserves focus onto canvas host after a successful Retry and does not steal focus if user moves away mid-load (SF1, SF2)', async () => {
+    let resolveRetry!: (res: { ok: true; value: BigQueryJobPlan }) => void
+    let callCount = 0
+    const retryApi = vi.fn(() => {
+      callCount++
+      if (callCount === 1) return Promise.resolve({ ok: false as const, error: 'Temporary BigQuery error' })
+      return new Promise<{ ok: true; value: BigQueryJobPlan }>(resolve => { resolveRetry = resolve })
+    })
+    const { host } = await mount(createElement(BigQueryPlanViewer, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      jobId: 'job_retry_focus',
+      location: 'US',
+      api: { bigQueryJobPlan: retryApi }
+    }))
+    await flush()
+    const viewerRoot = host.querySelector<HTMLElement>('.bq-plan-viewer')!
+    const retryBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Retry')!
+    expect(retryBtn).toBeTruthy()
+    await act(async () => { retryBtn.focus() })
+    expect(document.activeElement).toBe(retryBtn)
+
+    await act(async () => { retryBtn.click() })
+    expect(document.activeElement).toBe(viewerRoot)
+    expect(document.activeElement).not.toBe(document.body)
+
+    resolveRetry({
+      ok: true,
+      value: {
+        jobId: 'job_retry_focus',
+        project: 'varia-alpha',
+        location: 'US',
+        state: 'done',
+        statementType: 'SELECT',
+        stages: sampleStages,
+        timeline: []
+      }
+    })
+    await flush()
+    const canvasHost = host.querySelector<HTMLElement>('.bq-plan-canvas-host')
+    expect(canvasHost).toBeTruthy()
+    expect(document.activeElement).toBe(canvasHost)
+    expect(document.activeElement).not.toBe(document.body)
+
+    // SF2: Picking a child statement and then focusing an outside textarea mid-load must NOT steal focus when the child resolves.
+    let resolveChild!: (res: { ok: true; value: BigQueryJobPlan }) => void
+    const scriptPlan: BigQueryJobPlan = {
+      jobId: 'script_no_steal',
+      project: 'varia-alpha',
+      location: 'US',
+      state: 'done',
+      statementType: 'SCRIPT',
+      numChildJobs: 2,
+      stages: [],
+      timeline: [],
+      childJobs: [
+        { jobId: 'child_ns_1', location: 'US', state: 'done', statement: 'DECLARE', sql: 'DECLARE x INT64' },
+        { jobId: 'child_ns_2', location: 'US', state: 'done', statement: 'SELECT', sql: 'SELECT * FROM sales.orders' }
+      ]
+    }
+    const childApi = vi.fn((params: { jobId: string }) => {
+      if (params.jobId === 'child_ns_2') {
+        return new Promise<{ ok: true; value: BigQueryJobPlan }>(resolve => { resolveChild = resolve })
+      }
+      return Promise.resolve({ ok: true as const, value: scriptPlan })
+    })
+    const scriptMount = await mount(createElement(BigQueryPlanViewer, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      jobId: 'script_no_steal',
+      location: 'US',
+      api: { bigQueryJobPlan: childApi }
+    }))
+    await flush()
+    const childBtn = [...scriptMount.host.querySelectorAll<HTMLButtonElement>('button.bq-plan-child-btn')].find(b => b.textContent?.includes('sales.orders'))!
+    const outsideTextarea = document.createElement('textarea')
+    document.body.appendChild(outsideTextarea)
+    cleanups.push(() => outsideTextarea.remove())
+
+    await act(async () => { childBtn.focus() })
+    await act(async () => { childBtn.click() })
+    const scriptRoot = scriptMount.host.querySelector<HTMLElement>('.bq-plan-viewer')!
+    expect(document.activeElement).toBe(scriptRoot)
+
+    await act(async () => { outsideTextarea.focus() })
+    expect(document.activeElement).toBe(outsideTextarea)
+
+    resolveChild({ ok: true, value: { ...samplePlan, jobId: 'child_ns_2' } })
+    await flush()
+    expect(scriptMount.host.textContent).toContain('S00: Input')
+    expect(scriptMount.host.querySelector('.bq-plan-canvas-host')).toBeTruthy()
+    expect(document.activeElement).toBe(outsideTextarea)
   })
 
   it('mounts BigQueryPlanViewer inside OutputPane Execution plan branch when plans.length === 0 (SF6)', async () => {
@@ -1929,6 +2077,79 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         severity: 'error',
         message: expect.stringContaining('Remounted diff columns failure')
       }))
+
+      // Part 8 (Nit): Billed profile that SUCCEEDS after columns were widened mid-run caches the result, records spend,
+      // and emits a short info notification telling the user to narrow their selection to view it (so they don't pay twice).
+      await act(async () => { clearWindowedProfileCache() })
+      notify.mockClear()
+      const spendWidened = vi.fn()
+      let resolveWidened!: (v: unknown) => void
+      const widenedSuccessRpc = vi.fn((params: { dryRun: boolean; columns?: number[] }) => {
+        if (params.dryRun) {
+          const count = params.columns?.length ?? 1
+          return Promise.resolve({
+            ok: true as const,
+            value: { dryRun: true, bytesProcessed: 1024 * count, totalRows: 100, profiledColumns: count, skippedColumns: 0, skippedStatsColumns: [] }
+          })
+        }
+        return new Promise(resolve => { resolveWidened = resolve }) as never
+      })
+      const view9 = await mount(createElement(WindowedProfileView, {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        project: 'varia-alpha',
+        resultId: 18, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+        onBilledJob: spendWidened,
+        api: { bigQueryWindowedProfile: widenedSuccessRpc, cancelBigQueryWindowedProfile: cancelSpy }
+      }), { notifications: { notify } as never })
+      await flush()
+      await act(async () => { ([...view9.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      // Widen columns mid-run to [0, 1] before the [0] billed run finishes
+      await act(async () => {
+        view9.root.render(createElement(WorkbenchProvider, {
+          workbench: view9.wb,
+          children: createElement(WindowedProfileView, {
+            connectionId: '00000000-0000-4000-8000-000000000001',
+            project: 'varia-alpha',
+            resultId: 18, generation: 1, columns: [0, 1], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+            onBilledJob: spendWidened,
+            api: { bigQueryWindowedProfile: widenedSuccessRpc, cancelBigQueryWindowedProfile: cancelSpy }
+          })
+        }))
+      })
+      await flush()
+      resolveWidened({
+        ok: true,
+        value: {
+          dryRun: false, jobId: 'prof_widened_1', location: 'US', bytesProcessed: 2048, bytesBilled: 10_485_760,
+          totalRows: 100, profiledColumns: 1, skippedColumns: 1, skippedStatsColumns: [],
+          columns: [{ column: 0, name: 'order_id', type: 'INT64', nullCount: 0, nonNullCount: 100, distinctApprox: 100, min: '1', max: '100' }]
+        }
+      })
+      await flush()
+      expect(spendWidened).toHaveBeenCalledTimes(1)
+      expect(view9.host.querySelectorAll('.profile-card')).toHaveLength(0)
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+        severity: 'info',
+        message: expect.stringMatching(/1 column finished.*narrow your selection/i)
+      }))
+      // Narrowing back to [0] surfaces the cached card with zero additional billed runs
+      const billedCallsBeforeNarrow = widenedSuccessRpc.mock.calls.filter(c => !c[0].dryRun).length
+      await act(async () => {
+        view9.root.render(createElement(WorkbenchProvider, {
+          workbench: view9.wb,
+          children: createElement(WindowedProfileView, {
+            connectionId: '00000000-0000-4000-8000-000000000001',
+            project: 'varia-alpha',
+            resultId: 18, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(),
+            onBilledJob: spendWidened,
+            api: { bigQueryWindowedProfile: widenedSuccessRpc, cancelBigQueryWindowedProfile: cancelSpy }
+          })
+        }))
+      })
+      await flush()
+      expect(view9.host.querySelectorAll('.profile-card')).toHaveLength(1)
+      expect(view9.host.textContent).toContain('order_id')
+      expect(widenedSuccessRpc.mock.calls.filter(c => !c[0].dryRun)).toHaveLength(billedCallsBeforeNarrow)
     } finally {
       ;(window as unknown as { varia?: unknown }).varia = prevVaria
     }

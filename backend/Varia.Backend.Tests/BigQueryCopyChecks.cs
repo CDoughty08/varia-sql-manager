@@ -325,39 +325,43 @@ internal static class BigQueryCopyChecks
         check(vpcPreserved, "bigquery.copyToTable preserves VPC Service Controls refusal without adding permission advice");
 
         // 9. Must Fix 3a: Slow copy still RUNNING when poll budget expires -> TIMEOUT naming copyJobId and ZERO jobs.cancel!
-        service.CopyDeadlineMargin = TimeSpan.FromMilliseconds(20);
+        service.CopyDeadlineMargin = TimeSpan.FromMilliseconds(500);
         var cancelsBeforeSlow = cancelUrls.Count;
         var slowTimedOutWithJobId = false;
+        string? slowErrorDetail = null;
         try
         {
             await service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "slow_ds", "slow_tbl"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"),
-                CancellationToken.None, remaining: TimeSpan.FromMilliseconds(150), isDeadlineCancel: () => false);
+                CancellationToken.None, remaining: TimeSpan.FromSeconds(2), isDeadlineCancel: () => false);
         }
-        catch (RequestException ex) when (ex.Code == "TIMEOUT"
-            && lastSlowJobId is not null
-            && ex.Message.Contains(lastSlowJobId, StringComparison.Ordinal)
-            && ex.Message.Contains("Job History", StringComparison.OrdinalIgnoreCase))
+        catch (RequestException ex)
         {
-            slowTimedOutWithJobId = true;
+            slowErrorDetail = $"{ex.Code}: {ex.Message}";
+            slowTimedOutWithJobId = ex.Code == "TIMEOUT"
+                && lastSlowJobId is not null
+                && ex.Message.Contains(lastSlowJobId, StringComparison.Ordinal)
+                && ex.Message.Contains("Job History", StringComparison.OrdinalIgnoreCase);
         }
         check(slowTimedOutWithJobId && cancelUrls.Count == cancelsBeforeSlow,
-            "bigquery.copyToTable returns TIMEOUT naming copyJobId when poll budget runs out and sends ZERO jobs.cancel");
+            $"bigquery.copyToTable returns TIMEOUT naming copyJobId when poll budget runs out and sends ZERO jobs.cancel [{slowErrorDetail ?? "no exception"}]");
 
         // 9b. Nit 5: Budget floor check BEFORE InsertJobAsync -> TIMEOUT saying no copy job was created, ZERO POST /jobs!
         var insertsBeforeFloor = insertBodies.Count;
         var floorRejected = false;
+        string? floorErrorDetail = null;
         try
         {
             await service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "slow_ds", "floor_tbl"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"),
                 CancellationToken.None, remaining: TimeSpan.FromMilliseconds(5), isDeadlineCancel: () => false);
         }
-        catch (RequestException ex) when (ex.Code == "TIMEOUT"
-            && ex.Message.Contains("No copy job was created", StringComparison.OrdinalIgnoreCase))
+        catch (RequestException ex)
         {
-            floorRejected = true;
+            floorErrorDetail = $"{ex.Code}: {ex.Message}";
+            floorRejected = ex.Code == "TIMEOUT"
+                && ex.Message.Contains("No copy job was created", StringComparison.OrdinalIgnoreCase);
         }
         check(floorRejected && insertBodies.Count == insertsBeforeFloor,
-            "bigquery.copyToTable enforces budget floor before InsertJobAsync (no copy job created; safe to retry)");
+            $"bigquery.copyToTable enforces budget floor before InsertJobAsync (no copy job created; safe to retry) [{floorErrorDetail ?? "no exception"}]");
 
         // 10. Must Fix 3b: 5xx on insert (BigQueryJobMayExist) -> error message names copyJobId & warns to check Job History!
         var ambiguousHasJobId = false;
@@ -380,7 +384,7 @@ internal static class BigQueryCopyChecks
         using var deadlineCts = new CancellationTokenSource();
         var deadlineTask = service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "cancel_ds", "deadline_tbl"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"),
             deadlineCts.Token, isDeadlineCancel: () => true);
-        var deadlinePollStarted = await Task.WhenAny(cancelPollStarted.Task, Task.Delay(5000)) == cancelPollStarted.Task;
+        var deadlinePollStarted = await Task.WhenAny(cancelPollStarted.Task, Task.Delay(30_000)) == cancelPollStarted.Task;
         deadlineCts.Cancel();
         var deadlineTimedOut = false;
         try
@@ -400,7 +404,7 @@ internal static class BigQueryCopyChecks
         using var copyCts = new CancellationTokenSource();
         var copyTask = service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "cancel_ds", "cancelled_tbl"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"),
             copyCts.Token, isDeadlineCancel: () => false);
-        var pollStarted = await Task.WhenAny(cancelPollStarted.Task, Task.Delay(5000)) == cancelPollStarted.Task;
+        var pollStarted = await Task.WhenAny(cancelPollStarted.Task, Task.Delay(30_000)) == cancelPollStarted.Task;
         copyCts.Cancel();
         var copyCancelled = false;
         try
@@ -409,7 +413,7 @@ internal static class BigQueryCopyChecks
         }
         catch (OperationCanceledException) { copyCancelled = true; }
         var cancelWaiter11b = job11b is not null ? CancelWaiter(job11b).Task : Task.FromResult("");
-        var cancelHit = job11b is not null && await Task.WhenAny(cancelWaiter11b, Task.Delay(5000)) == cancelWaiter11b;
+        var cancelHit = job11b is not null && await Task.WhenAny(cancelWaiter11b, Task.Delay(30_000)) == cancelWaiter11b;
         var cancelUrl11b = cancelHit ? await cancelWaiter11b : "";
         var allCancelUrls = cancelUrls.ToArray();
         var no11aCancel = job11a is not null && !allCancelUrls.Any(u => u.Contains(job11a, StringComparison.Ordinal));
@@ -484,6 +488,7 @@ internal static class BigQueryCopyChecks
         var failWithCostCap = false;
         var holdProfilePoll = false;
         var failQueryResults503 = false;
+        TaskCompletionSource<bool>? profilePollSeen = null;
         string? lastProfileJobId = null;
         var profileCancelSignals = new ConcurrentDictionary<string, TaskCompletionSource<string>>();
         TaskCompletionSource<string> ProfileCancelWaiter(string id) =>
@@ -556,12 +561,20 @@ internal static class BigQueryCopyChecks
             }.ToJsonString());
         });
 
+        fake.Hold = (req, ct) =>
+        {
+            if (holdProfilePoll && req.Method == "GET" && req.Url.Contains("/queries/", StringComparison.Ordinal))
+            {
+                profilePollSeen?.TrySetResult(true);
+                return Task.Delay(Timeout.Infinite, ct);
+            }
+            return Task.CompletedTask;
+        };
+
         fake.On("GET", Base + "/queries/[^/]+", _ =>
         {
             if (failQueryResults503)
                 return new(503, "{\"error\":{\"code\":503,\"message\":\"Service Unavailable\",\"errors\":[{\"reason\":\"backendError\",\"message\":\"Service Unavailable\"}]}}");
-            if (holdProfilePoll)
-                return new(200, "{\"jobComplete\":false}");
             return new(200, """
             {
               "jobComplete": true,
@@ -656,21 +669,26 @@ internal static class BigQueryCopyChecks
         check(costCapMapped, "windowedProfile maps BigQueryJobException via BigQueryErrors.Job to COST_CAP respecting prices=false");
         failWithCostCap = false;
 
-        // Step 4: Cancelling the profile token triggers jobs.cancel
+        // Step 4: Cancelling the profile token after insert/poll begins triggers jobs.cancel deterministically
         holdProfilePoll = true;
-        using var profCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
+        profilePollSeen = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var profCts = new CancellationTokenSource();
+        var profTask = service.WindowedProfileAsync(conn, table, "US", fields, 1000,
+            new(connInfo.Id, 1, 1, DryRun: false, RequestId: Guid.NewGuid().ToString(), ApprovedMaxBytesBilled: 50_000_000), profCts.Token);
+        var pollSeen4 = await Task.WhenAny(profilePollSeen.Task, Task.Delay(30_000)) == profilePollSeen.Task;
+        profCts.Cancel();
         var profCancelled = false;
         try
         {
-            await service.WindowedProfileAsync(conn, table, "US", fields, 1000,
-                new(connInfo.Id, 1, 1, DryRun: false, RequestId: Guid.NewGuid().ToString(), ApprovedMaxBytesBilled: 50_000_000), profCts.Token);
+            await profTask;
         }
         catch (OperationCanceledException) { profCancelled = true; }
         var cancelJobId4 = lastProfileJobId;
         var profCancelTask = cancelJobId4 is not null ? ProfileCancelWaiter(cancelJobId4).Task : Task.FromResult("");
-        var profCancelHit = cancelJobId4 is not null && await Task.WhenAny(profCancelTask, Task.Delay(2000)) == profCancelTask;
-        check(profCancelled && profCancelHit, "windowedProfile cancels the inserted BigQuery job via jobs.cancel when its token is cancelled");
+        var profCancelHit = cancelJobId4 is not null && await Task.WhenAny(profCancelTask, Task.Delay(30_000)) == profCancelTask;
+        check(pollSeen4 && profCancelled && profCancelHit, "windowedProfile cancels the inserted BigQuery job via jobs.cancel when its token is cancelled");
         holdProfilePoll = false;
+        profilePollSeen = null;
 
         // Step 5 (SF4): Non-cancel 503 failure on getQueryResults after jobs.insert triggers CancelJob + JobSettled and includes jobId in error
         var prevReadAttempts = service.ReadAttempts;
@@ -690,9 +708,9 @@ internal static class BigQueryCopyChecks
         }
         var job503 = lastProfileJobId;
         var cancelTask503 = job503 is not null ? ProfileCancelWaiter(job503).Task : Task.FromResult("");
-        var cancel503Hit = job503 is not null && await Task.WhenAny(cancelTask503, Task.Delay(5000)) == cancelTask503;
+        var cancel503Hit = job503 is not null && await Task.WhenAny(cancelTask503, Task.Delay(30_000)) == cancelTask503;
         var settledTask503 = job503 is not null ? SettledWaiter(job503).Task : Task.FromResult<BigQueryJobSummary>(null!);
-        var settled503Hit = job503 is not null && await Task.WhenAny(settledTask503, Task.Delay(5000)) == settledTask503;
+        var settled503Hit = job503 is not null && await Task.WhenAny(settledTask503, Task.Delay(30_000)) == settledTask503;
         var settled503 = settled503Hit ? await settledTask503 : null;
         check(job503 is not null
             && failed503Message is not null && failed503Message.Contains(job503, StringComparison.Ordinal)
@@ -721,9 +739,9 @@ internal static class BigQueryCopyChecks
         }
         var jobTooLarge = lastProfileJobId;
         var cancelTooLargeTask = jobTooLarge is not null ? ProfileCancelWaiter(jobTooLarge).Task : Task.FromResult("");
-        var cancelTooLargeHit = jobTooLarge is not null && await Task.WhenAny(cancelTooLargeTask, Task.Delay(5000)) == cancelTooLargeTask;
+        var cancelTooLargeHit = jobTooLarge is not null && await Task.WhenAny(cancelTooLargeTask, Task.Delay(30_000)) == cancelTooLargeTask;
         var settledTooLargeTask = jobTooLarge is not null ? SettledWaiter(jobTooLarge).Task : Task.FromResult<BigQueryJobSummary>(null!);
-        var settledTooLargeHit = jobTooLarge is not null && await Task.WhenAny(settledTooLargeTask, Task.Delay(5000)) == settledTooLargeTask;
+        var settledTooLargeHit = jobTooLarge is not null && await Task.WhenAny(settledTooLargeTask, Task.Delay(30_000)) == settledTooLargeTask;
         var settledTooLarge = settledTooLargeHit ? await settledTooLargeTask : null;
         check(jobTooLarge is not null && jobTooLarge != job503
             && tooLargeCode == "BACKEND_ERROR"
@@ -997,7 +1015,7 @@ internal static class BigQueryCopyChecks
                 ["destination"] = new JsonObject { ["project"] = "varia-emulator", ["dataset"] = "ds_eu", ["table"] = $"out_{reason}" },
                 ["writeDisposition"] = "WRITE_EMPTY"
             }, ctx);
-            var polled = await Task.WhenAny(dispatchCopyPolled.Task, Task.Delay(5000)) == dispatchCopyPolled.Task;
+            var polled = await Task.WhenAny(dispatchCopyPolled.Task, Task.Delay(30_000)) == dispatchCopyPolled.Task;
             ctx.Cancel(reason);
             var outcome = await copyTask;
             dispatchCopyJobsByTable.TryGetValue($"out_{reason}", out var reasonJobId);
@@ -1012,12 +1030,12 @@ internal static class BigQueryCopyChecks
                 ["destination"] = new JsonObject { ["project"] = "varia-emulator", ["dataset"] = "ds_eu", ["table"] = "out_user_cancel" },
                 ["writeDisposition"] = "WRITE_EMPTY"
             }, ctx);
-            var polled = await Task.WhenAny(dispatchCopyPolled.Task, Task.Delay(5000)) == dispatchCopyPolled.Task;
+            var polled = await Task.WhenAny(dispatchCopyPolled.Task, Task.Delay(30_000)) == dispatchCopyPolled.Task;
             ctx.Cancel(CancelReason.User);
             var outcome = await copyTask;
             dispatchCopyJobsByTable.TryGetValue("out_user_cancel", out var userCancelJobId);
             var userCancelTask = userCancelJobId is not null ? DispatchCancelWaiter(userCancelJobId).Task : Task.FromResult("");
-            var cancelled = userCancelJobId is not null && await Task.WhenAny(userCancelTask, Task.Delay(5000)) == userCancelTask;
+            var cancelled = userCancelJobId is not null && await Task.WhenAny(userCancelTask, Task.Delay(30_000)) == userCancelTask;
             var userCancelUrl = cancelled ? await userCancelTask : "";
             var seenCancels = dispatchCancelUrls.ToArray();
             foreach (var item in deadlineOutcomes)
@@ -1087,7 +1105,7 @@ internal static class BigQueryCopyChecks
             sql.BigQuery.RetryDelay = TimeSpan.FromMilliseconds(1);
             sql.BigQuery.CopyPollDelay = TimeSpan.FromMilliseconds(5);
             sql.BigQuery.CopyPollMaxDelay = TimeSpan.FromMilliseconds(10);
-            sql.BigQuery.CopyDeadlineMargin = TimeSpan.FromMilliseconds(1000);
+            sql.BigQuery.CopyDeadlineMargin = TimeSpan.FromMilliseconds(2500);
             return sql;
         });
 
@@ -1100,12 +1118,12 @@ internal static class BigQueryCopyChecks
             location = "US",
             credential = new { source = "anonymous" }
         });
-        var connectFrame = harness.Next(FrameKind.Response);
+        var connectFrame = harness.Next(FrameKind.Response, timeoutMs: 30_000);
         var connectJson = JsonBridge.ParseControl(connectFrame!.Value.Body);
         var connId = connectJson.GetProperty("result").GetProperty("id").GetString()!;
 
-        // 1500 ms header deadline with 1000 ms CopyDeadlineMargin -> budgetCts cancels the hung poll at ~500 ms,
-        // leaving ~1000 ms of headroom so CopyPollTimeout wins TrySettle ahead of ProtocolHost.Cancelled!
+        // 6000 ms header deadline with 2500 ms CopyDeadlineMargin -> generous ~3500 ms for the pre-insert guards + insert,
+        // and ~2500 ms of unwind headroom so CopyPollTimeout wins TrySettle ahead of ProtocolHost.Cancelled even under CPU starvation!
         harness.Request(2, "bigquery.copyToTable", new
         {
             connectionId = connId,
@@ -1113,14 +1131,16 @@ internal static class BigQueryCopyChecks
             location = "US",
             destination = new { project = "varia-emulator", dataset = "ds_us", table = "host_hung_tbl" },
             writeDisposition = "WRITE_EMPTY"
-        }, deadline: 1500);
+        }, deadline: 6000);
 
-        var copyFrame = harness.Next(FrameKind.Response, timeoutMs: 10_000);
+        var copyFrame = harness.Next(FrameKind.Response, timeoutMs: 30_000);
         var copyReply = copyFrame is not null ? JsonBridge.ParseControl(copyFrame.Value.Body) : default;
         JsonElement errEl = default;
         var hasError = copyFrame is not null && copyReply.TryGetProperty("error", out errEl);
         var code = hasError ? errEl.GetProperty("code").GetString() : null;
         var message = hasError ? errEl.GetProperty("message").GetString() ?? "" : "";
+        check(hungPollJobId is not null,
+            $"ProtocolHost copy timeout check inserts the copy job before poll budget expires [got {code}: {message}]");
         check(code == "TIMEOUT"
             && hungPollJobId is not null
             && message.Contains(hungPollJobId, StringComparison.Ordinal)

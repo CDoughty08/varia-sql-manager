@@ -97,6 +97,21 @@ export function hasMountedWindowedProfile(key: string, columnsKey: string): bool
   return false
 }
 
+/** True when at least one mounted view for `key` is visible on columns that are not covered by `coveredColumns`. */
+export function hasMountedWindowedProfileOutside(key: string, coveredColumns: readonly number[]): boolean {
+  const getters = mountedSubscribers.get(key)
+  if (!getters || getters.size === 0) return false
+  const set = new Set(coveredColumns)
+  let anyVisible = false
+  for (const getCols of getters) {
+    anyVisible = true
+    const currentKey = getCols()
+    const current = currentKey ? currentKey.split(',').map(Number) : []
+    if (current.length > 0 && current.every(c => set.has(c))) return false
+  }
+  return anyVisible
+}
+
 function notifyWindowedProfileListeners(): void {
   for (const listener of inFlightListeners) listener()
 }
