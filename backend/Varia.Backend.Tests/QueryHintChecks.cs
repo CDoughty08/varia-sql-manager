@@ -51,6 +51,7 @@ internal static class QueryHintChecks
             credential = new { source = "anonymous" } }, "connections.connect");
         var seen = fake.Seen.Count;
         GoogleSqlQueryHintChecks.Run(check, service.BigQuery.Find(bq.Id)!);
+        await QueryCtePreviewChecks.Run(check, service, sqlId, bq.Id, Wire);
         check(service.Methods.Contains("language.queryHints") && service.LaneOf("language.queryHints") == RequestLane.Metadata &&
             ((LanguageStatus)await Invoke(new { }, "language.status")).Providers is [{ Id: Providers.SqlServer }],
             "HELLO advertises background hints for both providers without advertising GoogleSQL IntelliSense");

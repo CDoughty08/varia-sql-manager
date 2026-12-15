@@ -19,7 +19,7 @@ internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, in
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
     bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,
-    int? ColdCount = null, long? AttachSequence = null) : IBoundedResponse
+    int? ColdCount = null, long? AttachSequence = null, IReadOnlyList<QueryCteAnchor>? CtePreviews = null) : IBoundedResponse
 {
     int IBoundedResponse.MaxFrameBytes => 1024 * 1024;
     object IBoundedResponse.Truncated() => Budget(Version, Provider, AttachSequence);
@@ -37,6 +37,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     private const int MaxCold = TsqlDiagnosticService.MaxColdDatabases;
     private readonly Dictionary<int, QueryHintItem> items = [];
     private readonly List<QueryHintEdge> edges = [];
+    private readonly List<QueryCteAnchor> previews = [];
     private readonly HashSet<string> reasons = new(StringComparer.Ordinal);
     private readonly HashSet<string> cold = new(StringComparer.Ordinal);
     private int metadata;
@@ -61,9 +62,18 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         Incomplete("incompleteMetadata");
     }
 
+    internal bool Preview(QueryCteAnchor anchor)
+    {
+        if (previews.Count >= QueryCtePreviews.MaxDefinitions) { Incomplete("budget"); return false; }
+        if (exhausted || items.Count + previews.Count >= MaxItems || !Fits(LabelBytes(anchor.Name) + 8 * anchor.Definitions.Length))
+        { exhausted = true; return false; }
+        previews.Add(anchor);
+        return true;
+    }
+
     internal bool Add(QueryHintItem item)
     {
-        if (exhausted || items.Count >= MaxItems) { exhausted = true; return false; }
+        if (exhausted || items.Count + previews.Count >= MaxItems) { exhausted = true; return false; }
         if (item.Id < 0 || !item.Span.Valid(request.Text) || items.ContainsKey(item.Id) ||
             !Facet(item.Name) || !Facet(item.Type) || !Facet(item.Nullable)) throw Invalid();
         var owner = item.Kind == "scope" ? item.Parent : item.Scope;
@@ -162,7 +172,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 scope.Kind != "scope" || scope.DeclarationKind is null)) throw Invalid();
         }
         return new(request.Version, request.Context.ProviderId, [.. items.Values], edges, reasons.Count != 0, [.. reasons],
-            cold.Count == 0 ? null : [.. cold.Take(MaxCold)], cold.Count > MaxCold ? true : null, cold.Count > 0 ? cold.Count : null, sequence);
+            cold.Count == 0 ? null : [.. cold.Take(MaxCold)], cold.Count > MaxCold ? true : null, cold.Count > 0 ? cold.Count : null,
+            sequence, previews.Count == 0 ? null : previews);
     }
 
     private bool Fits(int bytes)

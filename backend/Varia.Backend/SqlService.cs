@@ -875,7 +875,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.parse" => await StepParser.ParseAsync(Read<LanguageParseArgs>(parameters, json), Token(context)),
         "language.lookup" => await LookupIndexAsync(Read<LanguageLookupArgs>(parameters, json), context),
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
-        "language.classifySafety" => await ClassifySafetyAsync(Read<ClassifySafetyArgs>(parameters, json), Token(context)),
+        "language.classifySafety" => await ClassifySafetyAsync(QueryCtePreviews.Requested(parameters)
+            ? QueryCtePreviews.ReadSafety(parameters) : Read<ClassifySafetyArgs>(parameters, json), Token(context)),
         "language.resolveStatement" => await ResolveStatementAsync(Read<ResolveStatementArgs>(parameters, json), Token(context)),
         "language.formatSql" => await FormatSqlAsync(Read<FormatSqlArgs>(parameters, json), Token(context)),
         _ when method.StartsWith("ssisStudio.", StringComparison.Ordinal) => await ssisStudio.DispatchAsync(method, parameters, json, Token(context)),
@@ -1779,7 +1780,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.");
         }
 
-        return await StatementSafetyClassifier.ClassifyAsync(args with { Dialect = dialect }, token);
+        var result = await StatementSafetyClassifier.ClassifyAsync(args with { Dialect = dialect }, token);
+        return await QueryCtePreviews.VerifyAsync(args, result, token);
     }
 
     private async Task<ResolveStatementResult> ResolveStatementAsync(ResolveStatementArgs args, CancellationToken token)
