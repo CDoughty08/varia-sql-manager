@@ -1,0 +1,125 @@
+using Varia.Backend.BigQuery;
+
+namespace Varia.Backend.Language;
+
+internal sealed partial class GoogleSqlQueryHints
+{
+    // The persistent BigQuery index cannot yet certify a complete projection. Reuse the
+    // scope binder's exact relation identities for simple, fully named local shapes only.
+    private bool LocalSources(GoogleSqlSelectExpression select, List<Relation> inputs)
+    {
+        if (select.FromClause is not { } from || select.GroupByClause is not null ||
+            inputs.Count is < 1 or > QueryHintBuilder.MaxStarSources) return false;
+        foreach (var input in inputs)
+        {
+            token.ThrowIfCancellationRequested();
+            if (input.Definition is not { StarColumns: not null, Unknown: false, Written: false } definition ||
+                definition.Kind == "temp" || input.Path.LastOrDefault() != definition.Name ||
+                definition.Name is null && inputs.Count > 1) return false;
+        }
+
+        // A single USING join has a provable input order. The shared expansion helper
+        // owns the output order and the contributors of each coalesced key.
+        var pending = new Stack<GoogleSqlTableExpression>();
+        pending.Push(from.Source);
+        while (pending.TryPop(out var node))
+        {
+            token.ThrowIfCancellationRequested();
+            if (node is not GoogleSqlJoinTableExpression join) continue;
+            if (join.Condition is GoogleSqlUsingJoinCondition keys)
+            {
+                if (!ReferenceEquals(node, from.Source) || inputs.Count != 2) return false;
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (!keys.Columns.All(key => Identifier(key.Identifier) is { } col &&
+                    seen.Add(col) && inputs.All(input => HasColumn(input, col)))) return false;
+            }
+            pending.Push(join.Right);
+            pending.Push(join.Left);
+        }
+        return true;
+    }
+
+    private static bool HasColumn(Relation input, string name) => input.Definition!.StarColumns!.Contains(name);
+
+    private static string? Single(GoogleSqlNameNode path) =>
+        path.Segments is [{ Tokens: [var token] }] ? Identifier(token) : null;
+
+    private HashSet<string>? Shape(GoogleSqlQueryExpression expression)
+    {
+        if (expression is not GoogleSqlSelectExpression { AsModifier: null } query ||
+            query.Items.Count is < 1 or > QueryHintBuilder.MaxItems) return null;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in query.Items)
+        {
+            token.ThrowIfCancellationRequested();
+            if (item is not GoogleSqlExpressionSelectItem output ||
+                output.Expression is GoogleSqlStarExpression or GoogleSqlMemberAccessExpression { Member.Kind: GoogleSqlTokenKind.Star } ||
+                (output.Alias is { } alias ? Identifier(alias.Alias) : OperandName(output.Expression)) is not { } name || !names.Add(name)) return null;
+        }
+        return names;
+    }
+
+    private bool AddStar(GoogleSqlSelectItem item, int scope, QueryHintSpan slot, List<Relation>? inputs,
+        List<GoogleSqlReplaceItem> replacements, int afterSources)
+    {
+        int[]? ids = null, replacementIds = null;
+        if (item is GoogleSqlStarSelectItem star && inputs is not null)
+        {
+            if (star.Qualifier is { } path)
+            {
+                // Do not mistake a struct field for an alias.
+                inputs = Single(path) is { } name && inputs.All(input => !HasColumn(input, name)) &&
+                    inputs.FirstOrDefault(input => (input.Alias ?? input.Path.LastOrDefault()) == name) is { } one ? [one] : null;
+            }
+            if (inputs is not null && ValidModifiers(star, inputs))
+            {
+                ids = inputs.Select(input => input.Id).ToArray();
+                if (Follow && star.ReplaceClause is { Items.Count: > 0 } replace)
+                {
+                    replacementIds = new int[replace.Items.Count];
+                    for (var i = 0; i < replace.Items.Count; i++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        replacementIds[i] = afterSources + replacements.Count;
+                        replacements.Add(replace.Items[i]);
+                    }
+                }
+            }
+        }
+        return facts.Add(new QueryHintItem(next++, "star", slot, Scope: scope, Replacements: replacementIds,
+            Source: ids is [var single] ? single : null, Sources: ids is { Length: > 1 } ? ids : null));
+    }
+
+    private bool Replacements(List<GoogleSqlReplaceItem> replacements, int scope, List<Relation> sources)
+    {
+        // Replacement names identify destination slots only. Trace the expression on
+        // its own merits and never inherit the old column's origin or type.
+        var start = next;
+        foreach (var item in replacements)
+        {
+            token.ThrowIfCancellationRequested();
+            var origin = Resolve(item.Expression, sources);
+            if (!facts.Add(new QueryHintItem(next++, "expression", Span(item.Expression), Scope: scope,
+                Name: new(Identifier(item.Alias), "syntax"), Origin: origin?.Path, Qualifier: origin?.Input.Alias,
+                Relation: origin?.Input.Id, SourceFree: Form(item.Expression, true) == "literal" ? true : null))) return false;
+        }
+        for (var i = 0; i < replacements.Count; i++)
+            if (!Trace(replacements[i].Expression, scope, start + i, sources)) return false;
+        return true;
+    }
+
+    private static bool ValidModifiers(GoogleSqlStarSelectItem star, List<Relation> inputs)
+    {
+        if (star.ExceptClause is null && star.ReplaceClause is null) return true;
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (star.ExceptClause is { } except)
+            foreach (var column in except.Columns)
+                if (Identifier(column.Identifier) is not { } name || !used.Add(name) ||
+                    !inputs.Any(i => HasColumn(i, name))) return false;
+        if (star.ReplaceClause is { } replace)
+            foreach (var column in replace.Items)
+                if (Identifier(column.Alias) is not { } name || !used.Add(name) ||
+                    inputs.Count(i => HasColumn(i, name)) != 1) return false;
+        return true;
+    }
+}

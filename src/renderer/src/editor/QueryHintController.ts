@@ -13,12 +13,15 @@ import type { Workbench } from '../core/workbench'
 import { isQueryDocument } from '../documents'
 import { QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
 import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
+import { queryHintActions, type QueryHintAction } from './query-hint-actions'
+import { WildcardHints } from './query-hint-wildcards'
 import { projectionLabels } from './query-hint-projections'
 import { QueryHintTrace, traceEscapeFree } from './query-hint-trace-view'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
 
 type Dependencies = Pick<Workbench, 'monaco' | 'documents' | 'connections' | 'backend' | 'sqlLanguage' | 'objectSearch'
   | 'settings' | 'quickInput' | 'editorPeek' | 'editorGroups' | 'panes' | 'workspace' | 'queries' | 'events'>
+  & { commands: () => Workbench['commands'], sqlQuickFixes: Workbench['sqlQuickFixes'] }
 type Editor = editor.IStandaloneCodeEditor
 type Model = editor.ITextModel
 type Timer = ReturnType<typeof setTimeout>
@@ -56,13 +59,14 @@ interface Slot {
   reveal: boolean
   picker?: number
   labels?: readonly QueryHintLabel[]
+  stars?: WildcardHints
 }
 
 const appearance = (values: SettingsValues): QueryHintAppearance => ({
   align: values['textEditor.queryHints.appearance.align'],
   maxGap: values['textEditor.queryHints.appearance.maxGap'],
   labels: values['textEditor.queryHints.appearance.labels'],
-  actionCap: 0,
+  actionCap: values['textEditor.queryHints.appearance.actionCap'],
   fontSize: values['textEditor.queryHints.appearance.fontSize'],
   maxWidth: values['textEditor.queryHints.appearance.maxWidth'],
   hideCaret: values['textEditor.queryHints.appearance.hideCaret'],
@@ -76,7 +80,8 @@ const sameLabels = (items: readonly QueryHintLabel[], previous?: readonly QueryH
   previous?.length === items.length && items.every((label, i) => {
     const old = previous[i]
     return old.line === label.line && old.column === label.column && old.label === label.label &&
-      old.evidence === label.evidence && old.priority === label.priority && old.projection === label.projection
+      old.evidence === label.evidence && old.priority === label.priority && old.projection === label.projection &&
+      old.statement === label.statement && old.action === label.action
   })
 const heldKeys = (event: KeyDownEvent, gesture: SettingsValues['textEditor.queryHints.hold']) =>
   !event.metaKey && event.altKey && !event.getModifierState?.('AltGraph') &&
@@ -173,10 +178,18 @@ export class QueryHintController implements Disposable {
       editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false,
       trace: new QueryHintTrace(instance, this.deps.quickInput, graph => !!slot.binding &&
         this.deps.documents.getSnapshot().activeId === slot.binding.id && this.target(slot.binding.id) === slot &&
-        slot.binding.model.getVersionId() === graph.version && this.service.get(slot.binding.model) === graph)
+        slot.binding.model.getVersionId() === graph.version && (slot.stars
+          ? slot.stars.current(graph, this.service.get(slot.binding.model))
+          : this.service.get(slot.binding.model) === graph))
     }
     this.slots.set(instance, slot)
+    const refresh = () => {
+      if (!slot.stars) return
+      slot.cursor = undefined
+      this.queue(slot)
+    }
     const subscriptions = [
+      instance.onDidScrollChange(refresh), instance.onDidChangeHiddenAreas(refresh), instance.onDidLayoutChange(refresh),
       instance.onDidDispose(release),
       instance.onWillChangeModel(() => { slot.composing = false; this.unbind(slot) }),
       instance.onDidChangeModel(sync),
@@ -307,6 +320,8 @@ export class QueryHintController implements Disposable {
   }
 
   private clearView(slot: Slot) {
+    slot.stars?.dispose()
+    slot.stars = undefined
     slot.trace.retire()
     this.clearLabels(slot)
   }
@@ -348,23 +363,43 @@ export class QueryHintController implements Disposable {
     const caret = model.getOffsetAt(position)
     const cursor = JSON.stringify([caret, selections])
     const view = this.view(slot, binding)
-    // A jump and a manual move can finish at the last painted position within one frame.
-    if (slot.demand.families.includes('trace')) slot.trace.update(facts, values, view)
+    if (slot.demand.families.some(id => ['starPreview', 'starCount', 'starAction', 'insertTarget', 'setMapping', 'lineage', 'trace'].includes(id)) &&
+      facts.items.length <= values['textEditor.queryHints.maxItems'] && facts.items.some(node => node.kind === 'star')) {
+      if (!slot.stars) {
+        const stars: WildcardHints = new WildcardHints({
+          editor, model, facts, resolver: this.deps.sqlQuickFixes, quickInput,
+          current: () => slot.stars === stars && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
+            this.service.get(model) === facts && model.getVersionId() === facts.version,
+          repaint: () => { slot.cursor = undefined; this.queue(slot) }
+        })
+        slot.stars = stars
+      }
+      slot.stars.refresh()
+    }
+    const graph = slot.stars?.graph(values['textEditor.queryHints.maxItems']) ?? facts
+    // Keep a command waiting for the same snapshot's visible wildcard resolutions.
+    if (slot.demand.families.includes('trace') && !slot.stars?.resolving) slot.trace.update(graph, values, view)
     if (slot.facts === facts && slot.cursor === cursor) return
     slot.cursor = cursor
-    const items = projectionLabels(facts, {
+    const actions: QueryHintAction[] = []
+    const items: QueryHintLabel[] = projectionLabels(graph, {
       text: model.getValue(), caret, selections, settings: values, view
     }).map(({ anchor, label, evidence, projection, priority }) => {
       const { lineNumber, column } = model.getPositionAt(anchor)
       return { line: lineNumber, column, label, evidence, projection, priority }
     })
+    if (slot.stars) items.push(...slot.stars.labels(values, view, caret, selections, actions))
     if (slot.facts === facts && sameLabels(items, slot.labels)) return
     this.clearLabels(slot)
     slot.labels = items
     slot.facts = facts
+    const current = () => slot.facts === facts && slot.labels === items && slot.binding === binding &&
+      sameBinding(binding, this.binding(slot)) && this.service.get(model) === facts
     slot.view = renderQueryHints(monaco, editor, quickInput, {
-      current: () => slot.facts === facts && slot.binding === binding && sameBinding(binding, this.binding(slot))
-        && this.service.get(model) === facts,
+      current,
+      activate: index => {
+        if (actions[index]) void queryHintActions.execute(this.deps.commands(), binding.id, current, actions[index])
+      },
       subscribe: listener => {
         const stop = this.service.subscribe(listener)
         return () => { stop(); slot.view = slot.facts = slot.labels = undefined }
@@ -456,7 +491,7 @@ export class QueryHintController implements Disposable {
     this.sync()
     if (slot.binding && this.service.get(slot.binding.model)) {
       this.paint(slot)
-      return slot.trace.visible
+      return !!slot.stars?.resolving || slot.trace.visible
     }
     return true
   }

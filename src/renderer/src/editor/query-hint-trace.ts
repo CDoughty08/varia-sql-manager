@@ -66,15 +66,20 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
   const entries = vertices(graph)
   const site = hasSelection && (explicit || trigger === 'selection') ? selection : { start: caret, end: caret }
   let root: Vertex | undefined
+  let ambiguous = false
   let best = Infinity
   for (const vertex of entries.values()) {
     const { start, end } = vertex.span
     if (start > site.start || site.end > end || !(vertex.inputs.length || vertex.outputs.length)) continue
     // Prefer the innermost operand and the token starting at a shared boundary.
     const score = (site.start === end ? Number.MAX_SAFE_INTEGER / 2 : 0) + end - start
-    if (score < best || score === best && vertex.node.kind === 'output') { root = vertex; best = score }
+    if (score < best || score === best && vertex.node.kind === 'output') {
+      ambiguous = score === best && root?.node.kind === 'output' && root.span.start === start && root.span.end === end
+      root = vertex
+      best = score
+    }
   }
-  if (!root) return
+  if (!root || ambiguous) return
   let current: Extract<QueryHintItem, { kind: 'scope' }> | undefined
   for (const node of graph.items) {
     if (node.kind === 'scope' && node.span.start <= caret && caret <= node.span.end

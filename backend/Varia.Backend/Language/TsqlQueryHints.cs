@@ -16,19 +16,21 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private readonly bool trace = request.Families.Contains("trace");
     private readonly bool lineage = request.Families.Contains("lineage");
     private readonly List<QueryHintEdge> edges = [];
+    private readonly bool stars = request.WantsStars;
     private readonly List<(QueryHintItem Item, TsqlQueryHintCatalog.Column? Column)> slots = [];
     private readonly Dictionary<string, QueryHintType?> variables = new(StringComparer.Ordinal);
     private string? database = target;
     private bool? quotedIdentifiers;
 
     private bool oversized;
-    private bool OverBudget => oversized || slots.Count > QueryHintBuilder.MaxItems || edges.Count > QueryHintBuilder.MaxEdges;
+    private bool OverBudget => oversized || slots.Count > QueryHintBuilder.MaxItems ||
+        edges.Count > QueryHintBuilder.MaxEdges || starLinks > QueryHintBuilder.MaxEdges;
 
     internal void Bind()
     {
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage")))
+        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage") && !QueryHintRequest.IsStar(f)))
             facts.Incomplete("unsupported");
-        if (!types && !nullability && !ordinals && !inserts && !sets && !trace && !lineage) return;
+        if (!types && !nullability && !ordinals && !inserts && !sets && !trace && !lineage && !stars) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -40,7 +42,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             return;
         }
         Plan(script);
-        if (OverBudget || catalog?.Resolve() == false)
+        if (OverBudget || catalog?.Resolve() == false || !LinkStars())
         {
             facts.Incomplete("budget");
             return;
@@ -164,17 +166,21 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         }
         if (select.QueryExpression is QuerySpecification query && SimpleProjection(query))
         {
-            if (!types && !nullability && !ordinals && !trace && !lineage) return;
-            if (!Flat(query) && !trace && !lineage && query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])
+            var wildcard = stars && query.SelectElements.Any(element => element is SelectStarExpression);
+            if (!types && !nullability && !ordinals && !trace && !lineage && !wildcard) return;
+            if (!wildcard && !Flat(query) && !trace && !lineage && query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])
             {
                 facts.Incomplete("unsupported");
                 return;
             }
             var scope = slots.Count;
             slots.Add((new(scope, "scope", Span(select), ReturnsRows: true), null));
-            if (With(select.WithCtesAndXmlNamespaces, scope)) Project(query, scope, 0);
+            var standalone = wildcard && !trace && !lineage;
+            if (!standalone && !With(select.WithCtesAndXmlNamespaces, scope)) return;
+            var first = Project(query, scope, 0, standalone && (!Flat(query) || select.WithCtesAndXmlNamespaces is not null));
+            if (wildcard && first >= 0 && !OverBudget) PlanStars(select.WithCtesAndXmlNamespaces, query, scope, first);
         }
-        else if (sets || trace || lineage) MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
+        else if (sets || trace || lineage || stars) MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
         else facts.Incomplete("unsupported");
     }
 
@@ -185,9 +191,9 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private static bool Flat(QuerySpecification query) => SimpleProjection(query) &&
         (query.FromClause is null || query.FromClause.TableReferences is [NamedTableReference]);
 
-    private int Project(QuerySpecification query, int scope, int depth)
+    private int Project(QuerySpecification query, int scope, int depth, bool skipSources = false)
     {
-        var inputs = Sources(query, scope, depth);
+        List<Input>? inputs = skipSources ? [] : Sources(query, scope, depth);
         if (inputs is null) { facts.Incomplete("unresolved"); return -1; }
         var source = inputs.Count == 1 ? inputs[0].Table : null;
         var first = slots.Count;
@@ -322,11 +328,13 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             return item;
         }
         var type = types ? TsqlQueryHintTypes.Indexed(detail) : null;
-        if (types && type is null) facts.Incomplete("incompleteMetadata");
+        // A missing is_nullable field and a known false share the same legacy representation.
+        bool? nullable = nullability && (detail.Flags & Search.TypedFlags.Nullable) != 0 ? true : null;
+        if (types && type is null || nullability && nullable is null) facts.Incomplete("incompleteMetadata");
         return item with
         {
             Type = type is not null ? new(type, "index") : null,
-            Nullable = nullability ? new((detail.Flags & Search.TypedFlags.Nullable) != 0, "index") : null
+            Nullable = nullable is not null ? new(nullable, "index") : null
         };
     }
 }

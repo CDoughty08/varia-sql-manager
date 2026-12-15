@@ -4,6 +4,10 @@ export const hintSamples = {
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
 }
 
+// The caret ends on FROM, outside the existing Quick Fix's automatic wildcard trigger.
+export const starSample = 'SELECT *\nFROM dbo.Orders o'
+export const starMappingSample = 'INSERT INTO Archive (OrderKey, BuyerKey)\n' + starSample
+
 export const importSample = 'INSERT INTO Contacts (CustomerId, PostalCode)\n' +
   'SELECT\n    account AS id,\n    zip AS code\nFROM Customers\n' +
   'UNION ALL\nSELECT\n    customer_id,\n    postcode\nFROM Subscribers'
@@ -85,8 +89,40 @@ export function queryHintReply({ context, version, text, families }) {
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
   if (text.replaceAll('\r\n', '\n') === importSample) return importReply(result, text, families)
+  if (provider === 'sqlserver' && text.replaceAll('\r\n', '\n') === starMappingSample && context.connectionId &&
+    families.some(id => ['insertTarget', 'trace'].includes(id))) {
+    const path = ['AppData', 'dbo', 'Orders']
+    const span = part => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length })
+    const name = value => ({ value, evidence: 'syntax' })
+    items.push(
+      { id: 0, kind: 'scope', span: span(text), destination: ['Archive'] },
+      { id: 1, kind: 'target', scope: 0, ordinal: 1, name: name('OrderKey'), span: span('OrderKey') },
+      { id: 2, kind: 'target', scope: 0, ordinal: 2, name: name('BuyerKey'), span: span('BuyerKey') },
+      { id: 3, kind: 'scope', parent: 0, span: { start: span('SELECT').start, end: text.length }, wildcardMatch: 'position' },
+      { id: 4, kind: 'star', scope: 3, span: span('*'), source: 5 },
+      { id: 5, kind: 'source', scope: 3, path, span: span('dbo.Orders'), name: name('o') }
+    )
+    return { ...result, isIncomplete: true, reasons: ['unknownWidth'], projections: [{ path, columns: ['OrderId', 'CustomerId'] }] }
+  }
   if (text.replaceAll('\r\n', '\n') === scopeSample) return scopeReply(result, text, false)
   if (provider === 'bigquery' && text.replaceAll('\r\n', '\n') === namedSample) return scopeReply(result, text, true)
+  if (provider === 'sqlserver' && text.replaceAll('\r\n', '\n') === starSample && context.connectionId && context.database === 'AppData' &&
+    families.some(id => ['starCount', 'starAction', 'starPreview'].includes(id))) {
+    const path = ['AppData', 'dbo', 'Orders']
+    const start = text.indexOf('dbo.Orders')
+    items.push(
+      { id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true },
+      { id: 1, kind: 'star', scope: 0, span: { start: 7, end: 8 }, source: 2 },
+      { id: 2, kind: 'source', scope: 0, path, span: { start, end: start + 'dbo.Orders'.length }, name: { value: 'o', evidence: 'syntax' } }
+    )
+    return {
+      ...result, isIncomplete: true, reasons: ['unknownWidth'],
+      projections: [{
+        path, columns: ['OrderId', 'CustomerId', 'PlacedAt', 'TotalAmount'],
+        ...families.includes('starPreview') ? { types: ['int', 'int', 'datetime2(3)', 'decimal(19,4)'] } : {}
+      }]
+    }
+  }
   if (!context.connectionId || text.replaceAll('\r\n', '\n') !== hintSamples[provider]) return result
   items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })
   const column = (ordinal, name, type, nullable) => {

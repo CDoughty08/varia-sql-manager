@@ -18,6 +18,7 @@ internal sealed partial class GoogleSqlQueryHints
         internal readonly Dictionary<string, int> Columns = new(StringComparer.Ordinal);
         internal int Scope;
         internal bool Unknown, Written;
+        internal HashSet<string>? StarColumns;
 
         internal void Add(string? name, int output)
         {

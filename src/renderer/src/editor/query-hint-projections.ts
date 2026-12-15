@@ -2,6 +2,7 @@ import { queryHintLimits, type QueryHintGraph, type QueryHintItem, type QueryHin
 import { showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import { hintPrefix, type HintOverrides } from '../../../shared/settings/query-hints'
 import { mappingLabels } from './query-hint-mappings'
+import { isWildcardOutput } from './query-hint-wildcard-mappings'
 import { lineageLabels } from './query-hint-lineage'
 
 type Scope = Extract<QueryHintItem, { kind: 'scope' }>
@@ -141,7 +142,8 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     }
     for (const mapping of mappings(item)) {
       if (!mapping || !accept(mapping.id, item, mapping.smart, span)) continue
-      add(mapping.id, span, short(mapping.label, compact ? 64 : 384), mapping.evidence, item.scope)
+      const input = isWildcardOutput(item) && item.name && 'value' in item.name ? item.name.value + ' ' : ''
+      add(mapping.id, span, short(input + mapping.label, compact ? 64 : 384), mapping.evidence, item.scope)
     }
     const smart = item.form !== 'column' || item.aliasEnd !== undefined || item.aliasStart !== undefined ||
       caret >= span.start && caret <= span.end

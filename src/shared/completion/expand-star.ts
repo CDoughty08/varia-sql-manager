@@ -41,6 +41,8 @@ export interface ExpandStarDefaults {
 
 /** One BigQuery `* REPLACE (expr AS alias)` substitution item. */
 export interface StarReplaceItem {
+  /** UTF-16 span in the original document, excluding AS and the alias. */
+  readonly expressionSpan?: TextSpan
   /** Expression text before `AS`, trimmed. */
   readonly expression: string
   /** Unquoted target column name after `AS`. */
@@ -48,7 +50,7 @@ export interface StarReplaceItem {
 }
 
 /** A table, view, CTE, derived table, or TVF source referenced in a `SELECT`'s `FROM` clause. */
-export type StarFromSource =
+export type StarFromSource = { readonly span?: TextSpan } & (
   | {
     readonly kind: 'object'
     readonly parts: readonly string[]
@@ -75,6 +77,7 @@ export type StarFromSource =
     readonly refName?: string
     readonly unindexableReason?: string
   }
+)
 
 /** A `JOIN ... USING (col1, col2)` clause coalescing columns across the participating source indices. */
 export interface StarUsingJoin {
@@ -113,6 +116,7 @@ export interface ParsedSelectBlock {
 
 interface ParsedCte {
   readonly name: string
+  readonly ambiguous?: boolean
   readonly explicitColumns?: readonly string[]
   bodyBlock?: ParsedSelectBlock
 }
@@ -155,8 +159,19 @@ export interface StarTarget {
   readonly inExists?: boolean
 }
 
-/** One resolved column emitted by `expandStar`. */
+/** One contributing column in the original projection. */
+export interface ExpandedColumnInput {
+  /** Zero-based index in selectedStarSources, one-based ordinal within that source. */
+  readonly sourceIndex: number
+  readonly ordinal: number
+  readonly name: string
+  readonly path?: readonly string[]
+  readonly span?: TextSpan
+}
+
 export interface ExpandedColumnEntry {
+  readonly inputs?: readonly ExpandedColumnInput[]
+  readonly replacementSpan?: TextSpan
   /** Unquoted column name. */
   readonly name: string
   /** Qualifier prefix applied (already formatted for the dialect), if any. */
@@ -822,7 +837,7 @@ function parseWithCtes(
     const bodyOpen = i
     const bodyClose = match[bodyOpen]
     if (bodyClose < 0 || bodyClose >= end) break
-    const cteEntry: ParsedCte = { name: cteName, explicitColumns }
+    const cteEntry: ParsedCte = { name: cteName, explicitColumns, ambiguous: frameEntries.has(cteName.toLowerCase()) }
     const cteOrder = order++
     frameEntries.set(cteName.toLowerCase(), { cte: cteEntry, order: cteOrder })
     const bodyScope: CteScope = { parent: outerCtes, entries: frameEntries, visibleUpTo: cteOrder }
@@ -884,7 +899,9 @@ function parseBigQueryStarModifiers(
           const exprText = sql.slice(tokens[startIdx].start, tokens[asIdx - 1].end).trim()
           const aliasTok = tokens[asIdx + 1]
           const alias = aliasTok.parts[aliasTok.parts.length - 1] ?? aliasTok.text
-          if (exprText && alias) replaceItems.push({ expression: exprText, alias })
+          if (exprText && alias) replaceItems.push({
+            expression: exprText, alias, expressionSpan: { start: tokens[startIdx].start, end: tokens[asIdx - 1].end }
+          })
         }
       }
       for (let k = open + 1; k < close; k++) {
@@ -1190,6 +1207,7 @@ function parseFromClause(
         } else {
           sources.push({
             kind: 'derived',
+            span: { start: tokens[open].start, end: tokens[i - 1].end },
             alias: aliasRead?.alias,
             refName: aliasRead?.alias,
             explicitColumns,
@@ -1298,6 +1316,7 @@ function parseFromClause(
     // Named table, view, CTE, or table-valued function.
     const nameRead = readMultipartName(tokens, i, fromEnd, dialect)
     if (!nameRead) { i++; continue }
+    const span = { start: tokens[i].start, end: tokens[nameRead.next - 1].end }
     i = nameRead.next
 
     // Table-valued function call `dbo.MyTvf(...)` or `OPENJSON(...)` (excluding legacy T-SQL `(NOLOCK)` table hints).
@@ -1354,14 +1373,14 @@ function parseFromClause(
       })
     } else if (nameRead.parts.length === 1 && lookupCte(ctes, leaf.toLowerCase())) {
       sources.push({
-        kind: 'cte',
+        kind: 'cte', span,
         cteName: leaf,
         alias: aliasRead?.alias,
         refName: aliasRead?.alias ?? leaf
       })
     } else {
       sources.push({
-        kind: 'object',
+        kind: 'object', span,
         parts: nameRead.parts,
         alias: aliasRead?.alias,
         refName: aliasRead?.alias ?? leaf,
@@ -1774,7 +1793,7 @@ function effectiveTsqlDefaultSchema(
 ): string | undefined {
   if (!defaults.defaultSchema) return undefined
   if (source.databaseOverride
-    && (!defaults.database || source.databaseOverride.toLowerCase() !== defaults.database.toLowerCase())) {
+    && (!defaults.database || source.databaseOverride !== defaults.database)) {
     return undefined
   }
   return defaults.defaultSchema
@@ -1802,7 +1821,7 @@ function objectLookupPaths(
         } else {
           // `db..table`: try default schema only if same DB, else wildcard.
           const sameDbDefault = defaults.defaultSchema && defaults.database
-            && parts[0].toLowerCase() === defaults.database.toLowerCase()
+            && parts[0] === defaults.database
             ? defaults.defaultSchema
             : undefined
           if (sameDbDefault) {
@@ -1837,7 +1856,14 @@ function objectLookupPaths(
   return candidates.filter(isValidLookupPath)
 }
 
-const pathKey = (path: readonly string[]) => `${path.length}\0${path.join('\0').toLowerCase()}`
+/** Index identity includes both the spelling and segment boundaries. No collation key is present on this wire. */
+export const starPathKey = (path: readonly string[]) => JSON.stringify(path)
+const pathKey = starPathKey
+
+export function matchesStarPath(path: readonly string[], answer: LanguageLookupAnswer, dialect: ExpandStarDialect): boolean {
+  return path.length === 3 && answer.path.length === 3 && answer.object?.name === path[2] &&
+    path.every((part, i) => part === answer.path[i] || dialect === 'sqlserver' && i === 1 && part === '*')
+}
 
 function matchesQualifier(source: StarFromSource, qualifier: readonly string[]): boolean {
   const qLower = qualifier.map(part => part.toLowerCase())
@@ -1857,7 +1883,7 @@ function matchesQualifier(source: StarFromSource, qualifier: readonly string[]):
 }
 
 function objectSourceDedupKey(source: Extract<StarFromSource, { kind: 'object' }>): string {
-  return `${(source.databaseOverride ?? '').toLowerCase()}\0${pathKey(source.parts)}`
+  return JSON.stringify([source.databaseOverride, source.parts])
 }
 
 /**
@@ -1931,7 +1957,8 @@ async function batchedLookupPaths(
         : { path: [...path], limit: languageLookupLimits.items }
     })
     const answers = await lookup(requests).catch(() => undefined)
-    if (!answers) return undefined
+    if (!answers || answers.length !== requests.length ||
+      answers.some((answer, i) => answer.object && !matchesStarPath(requests[i].path, answer, dialect))) return undefined
     batchKeys.forEach((key, index) => {
       const answer = answers[index]
       if (answer) answersByKey.set(key, answer)
@@ -2122,6 +2149,7 @@ function resolveBlockColumns(
       ? block.sources.filter(src => matchesQualifier(src, item.qualifier!))
       : block.sources
     if (!matching.length) return { unresolvedReason: 'absent' }
+    if (item.qualifier && matching.length !== 1 || collidingAliases(block.sources)) return { unresolvedReason: 'ambiguous' }
     const exceptSet = new Set(item.exceptColumns.map(name => name.toLowerCase()))
     const useUsingPlan = !item.qualifier && !!block.usingJoins?.length
     const resolvedList: (readonly string[])[] = []
@@ -2217,6 +2245,7 @@ function resolveSourceColumns(
     const key = source.cteName.toLowerCase()
     const cte = lookupCte(cteScope, key)
     if (!cte) return { unresolvedReason: 'absent' }
+    if (cte.ambiguous || dialect === 'sqlserver' && cte.name !== source.cteName) return { unresolvedReason: 'ambiguous' }
     if (seenCtes.has(cte)) return { unresolvedReason: 'unindexed', cycleHit: true }
     if (cte.explicitColumns?.length) {
       if (cte.explicitColumns.length > activeBudget.maxColumns) {
@@ -2477,10 +2506,36 @@ function sourceDisplayName(source: StarFromSource): string {
   return source.alias ?? source.refName ?? '(subquery)'
 }
 
-/**
- * Expands a `SELECT *` or `SELECT qualifier.*` target using Varia's cached `language.lookup` index
- * (zero extra database round-trips) and script-local CTE / derived-table shapes.
- */
+function collidingAliases(sources: readonly StarFromSource[]): boolean {
+  const names = new Map<string, StarFromSource>()
+  for (const source of sources) {
+    if (!source.refName) continue
+    const key = source.refName.toLowerCase()
+    const previous = names.get(key)
+    if (previous && (source.alias || previous.alias || previous.kind !== 'object' || source.kind !== 'object' ||
+      pathKey(source.parts) === pathKey(previous.parts))) return true
+    names.set(key, source)
+  }
+  return false
+}
+
+export function selectedStarSources(target: StarTarget): readonly StarFromSource[] | undefined {
+  if (collidingAliases(target.sources)) return
+  if (!target.qualifier) return target.sources
+  const matching = target.sources.filter(src => matchesQualifier(src, target.qualifier!))
+  return matching.length > 1 ? undefined : matching
+}
+
+/** Only a named, directly enumerated local shape is safe to join to backend syntax evidence. */
+export function isDirectStarSource(target: StarTarget, source: StarFromSource): boolean {
+  const cte = source.kind === 'cte' ? lookupCte(target.block.cteScope, source.cteName.toLowerCase()) : undefined
+  const block = source.kind === 'derived' ? source.selectBlock : cte?.bodyBlock
+  const names = source.kind === 'derived' ? source.explicitColumns : cte?.explicitColumns
+  return !!block?.selectItems.length && !cte?.ambiguous && (!names || names.length === block.selectItems.length) &&
+    block.selectItems.every((item, i) => item.kind === 'column' && !!(names?.[i] ?? item.name))
+}
+
+/** Expands a wildcard using the supplied index lookup and script-local CTE / derived-table shapes. */
 export async function expandStarTarget(target: StarTarget, options: ExpandStarOptions): Promise<ExpandStarResult> {
   const maxColumns = Math.max(1, options.maxColumns ?? DEFAULT_EXPAND_STAR_CAP)
   const separator = options.separator ?? ', '
@@ -2489,9 +2544,11 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     return { status: 'noSources', target, columnCount: 0, maxColumns, message: 'No FROM table or CTE found to expand *.' }
   }
 
-  const targetSources = target.qualifier
-    ? target.sources.filter(src => matchesQualifier(src, target.qualifier!))
-    : target.sources
+  const targetSources = selectedStarSources(target)
+  if (!targetSources) return {
+    status: 'unresolvedSource', target, columnCount: 0, maxColumns, canRefresh: false,
+    message: 'Use distinct table aliases before expanding SELECT *.'
+  }
 
   if (!targetSources.length) {
     const label = target.qualifier?.join('.') ?? '*'
@@ -2763,8 +2820,15 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   }
 
   const entries: ExpandedColumnEntry[] = []
+  const input = (sourceIndex: number, index: number): ExpandedColumnInput => {
+    const { src, columns } = resolvedPerSource[sourceIndex]
+    return {
+      sourceIndex, ordinal: index + 1, name: columns[index], span: src.span,
+      path: src.kind === 'object' ? src.parts : src.kind === 'cte' ? [src.cteName] : src.refName ? [src.refName] : undefined
+    }
+  }
   let estimatedReplacementLength = 0
-  const emitColumn = (colName: string, prefix: string | undefined): 'ok' | 'columns' | 'chars' => {
+  const emitColumn = (colName: string, prefix: string | undefined, inputs: ExpandedColumnInput[]): 'ok' | 'columns' | 'chars' => {
     const lower = colName.toLowerCase()
     if (exceptSet.has(lower)) return 'ok'
     const replacementItem = replaceMap.get(lower)
@@ -2772,12 +2836,14 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
       ? {
         name: replacementItem.alias,
         sql: `${replacementItem.expression} AS ${quoteSqlIdentifier(replacementItem.alias, options.dialect)}`,
-        replaced: true
+        replaced: true,
+        replacementSpan: replacementItem.expressionSpan
       }
       : (() => {
         const quoted = quoteSqlIdentifier(colName, options.dialect)
         return {
           name: colName,
+          inputs,
           ...prefix ? { qualifier: prefix } : {},
           sql: prefix ? `${prefix}.${quoted}` : quoted
         }
@@ -2791,15 +2857,24 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   }
 
   if (useUsingPlan) {
+    const contributors = new Map<string, ExpandedColumnInput[]>()
+    for (const [index, skipped] of skippedBySource) {
+      const source = resolvedPerSource[index]
+      if (!source) continue
+      source.columns.forEach((name, column) => {
+        const key = name.toLowerCase()
+        if (!skipped.has(key)) return
+        let list = contributors.get(key)
+        if (!list) contributors.set(key, list = [])
+        list.push(input(index, column))
+      })
+    }
     for (const usingCol of orderedUsingCols) {
       const low = usingCol.toLowerCase()
-      let canonical = usingCol
-      for (const item of resolvedPerSource) {
-        const hit = item.columns.find(c => c.toLowerCase() === low)
-        if (hit) { canonical = hit; break }
-      }
+      const inputs = contributors.get(low) ?? []
+      const canonical = inputs[0]?.name ?? usingCol
       // GoogleSQL JOIN ... USING emits coalesced join keys ONCE, unqualified, and first.
-      const emitStatus = emitColumn(canonical, undefined)
+      const emitStatus = emitColumn(canonical, undefined, inputs)
       if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, emitStatus === 'columns' ? entries.length + 1 : entries.length)
     }
   }
@@ -2808,9 +2883,9 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     const { src, columns } = resolvedPerSource[srcIdx]
     const prefix = shouldPrefix ? formatSourcePrefix(src, options.dialect, duplicateRefNames, target.qualifier) : undefined
     const skipSet = skippedBySource.get(srcIdx)
-    for (const colName of columns) {
+    for (const [index, colName] of columns.entries()) {
       if (skipSet?.has(colName.toLowerCase())) continue
-      const emitStatus = emitColumn(colName, prefix)
+      const emitStatus = emitColumn(colName, prefix, [input(srcIdx, index)])
       if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, emitStatus === 'columns' ? entries.length + 1 : entries.length)
     }
   }

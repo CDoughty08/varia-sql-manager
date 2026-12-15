@@ -34,6 +34,9 @@ internal static class GoogleSqlQueryHintChecks
         Mappings(check);
         NameBasedSets(check);
         Scopes(check);
+        Stars(check);
+        WildcardMappings(check);
+        WildcardLineage(check);
         Limits(check);
         Metadata(check, connection);
     }
@@ -102,6 +105,130 @@ internal static class GoogleSqlQueryHintChecks
             "WITH c AS (SELECT 1) SELECT 1 FROM c", "SET @@dataset_id='other'; SELECT 1", "SELECT AS STRUCT 1 AS x",
             "SELECT CAST(7 AS", "SELECT 'open" })
             check(Bind(query) is { IsIncomplete: true, Items.Count: 0 }, "GoogleSQL suppresses unproven scope " + query);
+    }
+
+    private static void Stars(Action<bool, string> check)
+    {
+        const string sql = "WITH src AS (SELECT 1 AS id, '🌊' AS note, 3 AS value_col)\r\n" +
+            "SELECT s.* EXCEPT (note) REPLACE (CAST(2 AS STRING) AS value_col), * FROM src s";
+        foreach (var family in new[] { "starCount", "starPreview", "starAction" })
+        {
+            var result = Bind(sql, [family]);
+            var slots = result.Items.Where(i => i.Kind == "star").ToArray();
+            check(result is { Projections: null, Reasons: ["unknownWidth"] } &&
+                result.Items.Single(i => i.Kind == "source") is { Local: true, Name.Value: "s", Id: var id } &&
+                slots is [{ Source: var first, Type: null }, { Source: var second }] && first == id && second == id &&
+                sql[slots[0].Span.Start..slots[0].Span.End] == "s.* EXCEPT (note) REPLACE (CAST(2 AS STRING) AS value_col)",
+                family + " keeps the exact GoogleSQL modifier span and one local source, without inferring replacement types");
+        }
+        var joined = Bind("SELECT *, r.* FROM (SELECT 1 AS id, 2 AS x) l JOIN (SELECT 3 AS id, 4 AS y) r USING (id)", ["starAction"]);
+        check(joined.Projections is null && joined.Items.Where(i => i.Kind == "source").ToArray() is
+                [{ Local: true, Name.Value: "l", Id: var left }, { Local: true, Name.Value: "r", Id: var right }] &&
+            joined.Items.Where(i => i.Kind == "star").ToArray() is [{ Sources: [var a, var b] }, { Source: var c }] &&
+            a == left && b == right && c == right,
+            "local GoogleSQL USING preserves source order and resolves the exact qualifier separately");
+        check(Bind("SELECT * FROM (SELECT l.x AS x, r.y AS y FROM a l JOIN b r USING (id)) s", ["starCount"])
+            .Items.Any(i => i is { Kind: "star", Source: not null }),
+            "an explicitly named derived shape remains addressable over an inner join");
+        foreach (var text in new[]
+        {
+            "SELECT COUNT(*), 7 * 3", "SELECT * FROM Sales.Orders", "SELECT * FROM (SELECT * FROM Sales.Orders) s",
+            "SELECT * FROM (SELECT 1, 2) s", "SELECT * FROM (SELECT 1 AS x, 2 AS X) s",
+            "SELECT * FROM (SELECT AS VALUE 1) s", "SELECT * FROM (SELECT AS STRUCT 1 AS x) s",
+            "SELECT * FROM (SELECT 1 AS x) a JOIN (SELECT 2 AS y) b USING (missing)",
+            "SELECT x.* FROM (SELECT STRUCT(1 AS y) AS x) src",
+            "SELECT src.* FROM (SELECT STRUCT(1 AS y) AS src) src",
+            "SELECT src.* FROM (SELECT 1 AS id) SRC",
+            "SELECT * FROM (SELECT 1 AS id) a JOIN (SELECT 2 AS id) b USING (id, ID)",
+            "SELECT * REPLACE (7 AS x) FROM (SELECT 1 AS x) a CROSS JOIN (SELECT 2 AS x) b",
+            "SELECT * EXCEPT (missing) FROM (SELECT 1 AS id) s", "SELECT * REPLACE (2 AS missing) FROM (SELECT 1 AS id) s",
+            "WITH src AS (SELECT 1 AS x) SELECT * FROM SRC",
+            "WITH src AS (SELECT 1 AS x) SELECT * FROM src a CROSS JOIN src A",
+            "SET @@dataset_id = 'other'; SELECT * FROM (SELECT 1 AS x) s",
+            "SELECT * FROM " + string.Join(',', Enumerable.Range(0, QueryHintBuilder.MaxStarSources + 1)
+                .Select(n => "(SELECT 1 AS id) x" + n))
+        })
+            check(Bind(text, ["starCount", "starPreview", "starAction"]) is { Projections: null } result &&
+                result.Items.All(i => i.Source is null && i.Sources is null),
+                "no local GoogleSQL projection proof for an unsupported wildcard: " + text);
+    }
+
+    private static void WildcardMappings(Action<bool, string> check)
+    {
+        const string insert = "INSERT Sales.Target (a, b, c) WITH src AS (SELECT 1 AS x, 2 AS y)\r\n" +
+            "SELECT /* 🧭 */ 7, s.* EXCEPT (y), 9 FROM src s";
+        foreach (var family in new[] { "insertTarget", "trace" })
+        {
+            var result = Bind(insert, [family]);
+            var arm = result.Items.Single(i => i.WildcardMatch == "position");
+            var slots = result.Items.Where(i => i.Scope == arm.Id).ToArray();
+            check(result.Reasons.SequenceEqual(["unknownWidth"]) && arm.Parent == 0 &&
+                slots is [{ Ordinal: 1 }, { Kind: "star", Source: var source }, { Kind: "output", Ordinal: null },
+                    { Kind: "source", Local: true, Name.Value: "s", DefinitionId: not null, Id: var id }] &&
+                source == id && slots[0].Id + 2 == slots[2].Id && result.Edges.Count == 0,
+                $"GoogleSQL {family} leaves consecutive projection IDs around an opaque local gap without pairing its prefix");
+        }
+
+        const string first = "SELECT s.* FROM (SELECT 1 AS a, 2 AS b) s ";
+        const string last = " SELECT 3 AS b, 4 AS a";
+        foreach (var op in new[] { "UNION ALL", "UNION ALL BY NAME", "INTERSECT DISTINCT STRICT CORRESPONDING" })
+        {
+            var result = Bind(first + op + last, ["setMapping"]);
+            var mode = op == "UNION ALL" ? "position" : "name";
+            check(result.Items.Where(i => i.Parent == 0).ToArray() is [{ WildcardMatch: var a }, { WildcardMatch: var b }] &&
+                a == mode && b == mode && result.Items.Any(i => i is { Kind: "star", Source: not null }) &&
+                result.Edges.Count == 0 && result.Reasons.SequenceEqual(["unknownWidth"]),
+                $"GoogleSQL {op} defers the entire route until the local projection is available");
+        }
+        foreach (var op in new[] { "UNION ALL BY NAME ON (b, a)", "UNION ALL CORRESPONDING",
+            "INNER UNION ALL BY NAME", "LEFT OUTER UNION ALL BY NAME", "FULL UNION ALL CORRESPONDING" })
+        {
+            var result = Bind(first + op + last, ["setMapping"]);
+            check(result.Items.Any(i => i is { Kind: "star", Source: not null }) &&
+                result.Items.All(i => i.WildcardMatch is null) && result.Edges.Count == 0,
+                $"GoogleSQL {op} cannot be stitched as a positional or strict-name wildcard route");
+        }
+        var mixed = Bind(first + "UNION ALL BY NAME" + last + " UNION ALL" + last, ["setMapping"]);
+        check(mixed.Items.All(i => i.WildcardMatch is null) && mixed.Edges.Count == 0,
+            "a mixed set never leaves a stitchable named prefix");
+        var unknown = Bind("INSERT T (x, y) SELECT *, 1 FROM Sales.Orders", ["insertTarget", "trace"]);
+        check(unknown.Reasons.Contains("unknownWidth") && unknown.Edges.Count == 0 &&
+            unknown.Items.Single(i => i.Kind == "star") is { Source: null, Sources: null, Replacements: null },
+            "an unverified persistent wildcard never supplies positions or source proofs");
+    }
+
+    private static void WildcardLineage(Action<bool, string> check)
+    {
+        const string sql = "SELECT /* 🧭 */ * EXCEPT (note) REPLACE (l.x + r.y AS x, '🌊' AS y),\r\n" +
+            "r.* REPLACE (CAST(l.x AS STRING) AS y), r.y AS tail " +
+            "FROM (SELECT 1 AS id, 2 AS x, 'a' AS note) l JOIN (SELECT 3 AS id, 4 AS y) r USING (id)";
+        foreach (var family in new[] { "trace", "lineage" })
+        {
+            var result = Bind(sql, [family]);
+            var slots = result.Items.Where(i => i.Kind == "star").ToArray();
+            check(result.Reasons.SequenceEqual(["unknownWidth"]) && slots is
+                [{ Sources: [var a, var b], Replacements: [var x, var y] }, { Source: var right, Replacements: [var cast] }] &&
+                b == right && result.Items[a] is { Name.Value: "l", Local: true, DefinitionId: not null } &&
+                result.Items[b] is { Name.Value: "r", Local: true, DefinitionId: not null } &&
+                result.Items[x] is { Kind: "expression", Name.Value: "x", Origin: null, Type: null } &&
+                sql[result.Items[x].Span.Start..result.Items[x].Span.End] == "l.x + r.y" &&
+                result.Items[y] is { Name.Value: "y", SourceFree: true, Origin: null, Type: null } &&
+                result.Items[cast] is { Name.Value: "y", SourceFree: null, Origin: null, Type: null } &&
+                sql[result.Items[cast].Span.Start..result.Items[cast].Span.End] == "CAST(l.x AS STRING)" &&
+                result.Edges.Where(e => e.To == x).Select(e => result.Items[e.From].Relation).SequenceEqual([a, b]) &&
+                result.Edges.Where(e => e.To == cast).Select(e => result.Items[e.From].Relation).SequenceEqual([a]) &&
+                result.Items.Single(i => i.Name?.Value == "tail") is { Ordinal: null, Relation: var tail } && tail == b,
+                $"GoogleSQL {family} keeps USING contributors and traces each replacement independently of the old column");
+        }
+        var direct = Bind("SELECT * REPLACE (s.y AS x) FROM (SELECT 1 AS x, 2 AS y) s", ["trace"]);
+        check(direct.Items.Single(i => i.Kind == "star").Replacements is [var id] &&
+            direct.Items[id] is { Origin: ["s", "y"], Name.Value: "x", Relation: not null } &&
+            direct.Edges.Any(e => e.To == id && direct.Items[e.From] is { Kind: "output", Name.Value: "y" }),
+            "a direct replacement links the new input to the destination name");
+        var missing = Bind("SELECT * REPLACE (s.x + s.missing AS y) FROM (SELECT 1 AS x, 2 AS y) s", ["lineage"]);
+        check(missing.Reasons.Contains("unresolved") && missing.Items.Single(i => i.Kind == "star").Replacements is [var orphan] &&
+            missing.Items[orphan] is { Origin: null, SourceFree: null } && missing.Edges.Count == 0,
+            "an unresolved replacement cannot report a partial origin or inherit the replaced column");
     }
 
     private static void ProjectionSites(Action<bool, string> check)
@@ -454,6 +581,9 @@ internal static class GoogleSqlQueryHintChecks
         foreach (var path in new[] { "Orders", "Sales.Orders", "`varia-emulator.Sales.Orders`", "`varia-emulator`.Sales.Orders",
             "varia-emulator.Sales.Orders" })
             check(Known($"SELECT S.iD FROM {path} AS s"), "exact GoogleSQL table and case-insensitive alias/column for " + path);
+        check(Local("SELECT * FROM Orders", families: ["starCount", "starPreview", "starAction"]) is
+            { Projections: null, Items: [_, { Kind: "star", Source: null, Sources: null }] },
+            "even a hot detailed GoogleSQL object cannot certify a complete persistent field list");
         check(Local("SELECT Id, Label, price FROM Orders", families: Both) is
             { IsIncomplete: true, Items: [_, { Type.Value.Base: "INT64", Nullable: null },
                 { Type.Value.Base: "STRING", Type.Value.Capacity: null, Nullable: null },
@@ -521,6 +651,9 @@ internal static class GoogleSqlQueryHintChecks
         check(Local("SELECT Id FROM Orders") is { IsIncomplete: true, ColdDatabases: ["varia-emulator.Sales"], ColdCount: 1,
             Reasons: ["incompleteMetadata"], Items: [_, { Type: null }] } && read.Table.ChildrenCold,
             "a cold BigQuery tier records its exact attach key without loading columns");
+        search.Store.RaiseCopyDroppedAt(read, search.Store.NextFetchNumber());
+        check(!Current(read) && Local("SELECT Id FROM Orders") is { ColdDatabases: null, IsIncomplete: true },
+            "a held copy that missed newer details cannot publish cold notifications");
         var fresh = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, Dataset,
             [Entry("Orders", detail)], children: true, definitions: true)!;
         index.Put(fresh);
@@ -528,6 +661,26 @@ internal static class GoogleSqlQueryHintChecks
             "a replaced dataset cannot publish facts or cold notifications through an old lookup");
         lookup = search.LookupBigQuery(connection.Id, Project);
         check(Known("SELECT Id FROM Orders"), "a new lookup observes the replacement dataset");
+
+        // A pending update dropped for space no longer appears in the overlay. Its slot still carries the drop.
+        var scope = index.Sink?.Scope;
+        calls = 0;
+        try
+        {
+            Bind("SELECT Id FROM Sales.Orders", ["outputType"], lookup, connection.Id, current: held =>
+            {
+                if (++calls == 2) search.Store.RaiseDroppedAt(scope, IndexUnitKind.Dataset, Project, Dataset, search.Store.NextFetchNumber());
+                return Current(held);
+            });
+            check(false, "a dropped pending schema update returned a stale hint");
+        }
+        catch (RequestException error) { check(error.Code == "STALE", "a dropped update during binding retires GoogleSQL hints"); }
+        check(Unknown("SELECT Id FROM Sales.Orders"), "a dropped update blocks old types even with a hot dataset and no pending overlay");
+        fresh.BuiltByNumber = search.Store.NextFetchNumber();
+        fresh.ClearsDroppedAt = true;
+        search.Store.ClearDroppedAtOnPass(scope, IndexUnitKind.Dataset, Project, Dataset, fresh);
+        check(Known("SELECT Id FROM Orders"), "a newer full pass can supply GoogleSQL hints again");
+
         calls = 0;
         try
         {

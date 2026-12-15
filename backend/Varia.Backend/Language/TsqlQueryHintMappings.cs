@@ -25,7 +25,7 @@ internal sealed partial class TsqlQueryHints
         }
         if (insert.InsertSource is SelectInsertSource select)
         {
-            if (inserts || sets || trace || lineage) MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
+            if (inserts || sets || trace || lineage || stars) MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
             return;
         }
         if (!inserts && !trace && !lineage) return;
@@ -112,7 +112,7 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert is not null && !inserts && !trace && !lineage && branches.Count == 1) return;
+        if (insert is not null && !inserts && !trace && !lineage && !stars && branches.Count == 1) return;
         var root = slots.Count;
         if (insert is null) slots.Add((new(root, "scope", span, ReturnsRows: true), null));
         else if (!Targets(insert, span)) return;
@@ -129,9 +129,12 @@ internal sealed partial class TsqlQueryHints
         {
             token.ThrowIfCancellationRequested();
             var scope = slots.Count;
-            slots.Add((new(scope, "scope", Span(query), Parent: root, SetOperator: operation), null));
+            slots.Add((new(scope, "scope", Span(query), Parent: root, SetOperator: operation,
+                WildcardMatch: stars && !known ? "position" : null), null));
             var first = Project(query, scope, 0);
             if (OverBudget) return;
+            if (stars && first >= 0 && query.SelectElements.Any(element => element is SelectStarExpression))
+                PlanStars(clause, query, scope, first);
             // A failed local binding leaves no output list for this branch. Never link a partial route.
             if (first < 0) matches = false;
             starts.Add(first);
@@ -149,7 +152,7 @@ internal sealed partial class TsqlQueryHints
         if (expression.ForClause is not null) return false;
         if (expression is QuerySpecification query)
         {
-            if (!Flat(query) && (!SimpleProjection(query) ||
+            if (!Flat(query) && (!SimpleProjection(query) || !(stars && query.SelectElements.Any(e => e is SelectStarExpression)) &&
                 query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])) return false;
             branches.Add((query, operation));
             return true;

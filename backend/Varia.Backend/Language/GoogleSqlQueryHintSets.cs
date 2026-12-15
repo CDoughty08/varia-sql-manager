@@ -15,7 +15,7 @@ internal sealed partial class GoogleSqlQueryHints
         {
             if (query is GoogleSqlWithQueryExpression with)
             {
-                if (!Follow && !sets && !inserts || with.WithClause.RecursiveKeyword is not null)
+                if (!Follow && !sets && !inserts && !stars || with.WithClause.RecursiveKeyword is not null)
                     return Reject("unsupported");
                 // Each WITH has a distinct namespace. Bind a definition before making its name
                 // visible, so a nested definition can still read an enclosing object of that name.
@@ -49,8 +49,8 @@ internal sealed partial class GoogleSqlQueryHints
         int? parent, Definition? definition)
     {
         var branches = new List<Branch>();
-        if (!Branches(query, branches)) return Reject("unsupported");
-        if (insert is not null && !inserts && !Follow && branches.Count == 1) return true;
+        if (!Branches(query, branches, definition is not null)) return Reject("unsupported");
+        if (insert is not null && !inserts && !Follow && !stars && branches.Count == 1) return true;
         var root = parent;
         if (insert is not null && parent is null)
         {
@@ -82,7 +82,22 @@ internal sealed partial class GoogleSqlQueryHints
             stable = false;
             facts.Incomplete("unsupported");
         }
-        if (definition is not null) definition.Unknown = !stable;
+        if (definition is not null)
+        {
+            definition.Unknown = !stable;
+            if (request.WantsStars && stable && branches.Count == 1) definition.StarColumns = Shape(query);
+        }
+        // Let the renderer stitch only full shapes in the original first-arm order.
+        // A nested definition can share a parent with unrelated branches, so it is
+        // not a self-contained route. Never treat a named subset as positional.
+        string? wildcardMatch = null;
+        if (!known && definition is null && (sets || inserts || Follow) && (branches.Count > 1 || insert is not null))
+        {
+            if (!named) wildcardMatch = "position";
+            else if (branches.Skip(1).All(b => b.Operator is
+                { MatchMode: null, MatchColumns: null, ColumnMatchKeywords: [var firstKeyword, _] } &&
+                (firstKeyword.IsKeyword("BY") || firstKeyword.IsKeyword("STRICT")))) wildcardMatch = "name";
+        }
         var starts = new int[branches.Count];
         for (var index = 0; index < branches.Count; index++)
         {
@@ -90,7 +105,8 @@ internal sealed partial class GoogleSqlQueryHints
             var (select, op) = branches[index];
             var declares = index == 0 ? definition : null;
             var site = declares is not null || root is null ? span : Span(select);
-            if (!Project(select, site, root, op?.OperatorKeyword.Text.ToLowerInvariant(), declares, out starts[index])) return false;
+            if (!Project(select, site, root, op?.OperatorKeyword.Text.ToLowerInvariant(), declares,
+                out starts[index], wildcardMatch)) return false;
         }
         // A later unsupported FROM expression must not leave an apparently valid route prefix.
         var first = starts[0];
@@ -178,7 +194,7 @@ internal sealed partial class GoogleSqlQueryHints
     }
 
     // Long unparenthesized UNION ALL chains are left-deep, independent of the parser's depth limit.
-    private bool Branches(GoogleSqlQueryExpression query, List<Branch> branches)
+    private bool Branches(GoogleSqlQueryExpression query, List<Branch> branches, bool local)
     {
         var pending = new Stack<(GoogleSqlQueryExpression, GoogleSqlSetOperationExpression?)>();
         pending.Push((query, null));
@@ -188,7 +204,8 @@ internal sealed partial class GoogleSqlQueryHints
             var (node, operation) = entry;
             switch (node)
             {
-                case GoogleSqlSelectExpression select when Flat(select) || Follow && SimpleProjection(select):
+                case GoogleSqlSelectExpression select when Flat(select) ||
+                    (Follow || request.WantsStars && (local || select.Items.Any(Star))) && SimpleProjection(select):
                     branches.Add(new(select, operation));
                     break;
                 case GoogleSqlParenthesizedQueryExpression parens:
