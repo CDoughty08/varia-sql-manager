@@ -32,7 +32,8 @@ export interface CostHygieneHint {
   readonly column?: string
   readonly leadingColumn?: string
   readonly starLabel?: string
-  readonly starSite?: TextSpan & { readonly qualified: boolean }
+  /** Enclosing statement for the optional editor shortcut. Advisory-only findings omit it. */
+  readonly starSite?: TextSpan & { readonly qualified: boolean; readonly usesDefaults: boolean }
 }
 
 export interface CostHygieneAnalysisResult {
@@ -737,6 +738,7 @@ interface ResolvedTableMeta {
   readonly displayName: string
   readonly object: LanguageLookupObject
   readonly topLevelColumnCount: number
+  readonly editable: boolean
   readonly columnNames: ReadonlySet<string>
 }
 
@@ -827,17 +829,23 @@ export async function analyzeBigQueryCostHygieneResult(
 
   // Split statements by top-level `;` and analyze every query block under COST_HYGIENE_MAX_BLOCKS.
   const ctx: AnalysisContext = { blocks: [], nodes: [] }
+  const statements: TextSpan[] = []
   let stmtStart = 0
+  const statement = (end: number) => {
+    const previous = ctx.blocks.length
+    analyzeRange(toks, match, stmtStart, end, EMPTY_CTE_SCOPE, ctx)
+    if (ctx.blocks.length > previous) statements.push({ start: toks[stmtStart].start, end: (toks[end] ?? toks[end - 1]).end })
+  }
   for (let i = 0; i < toks.length; i++) {
     if (isPunct(toks[i], '(')) { i = match[i] >= 0 ? match[i] : toks.length; continue }
     if (isPunct(toks[i], ';')) {
-      if (i > stmtStart) analyzeRange(toks, match, stmtStart, i, EMPTY_CTE_SCOPE, ctx)
+      if (i > stmtStart) statement(i)
       stmtStart = i + 1
       if (ctx.blocks.length >= COST_HYGIENE_MAX_BLOCKS) break
     }
   }
   if (stmtStart < toks.length && ctx.blocks.length < COST_HYGIENE_MAX_BLOCKS) {
-    analyzeRange(toks, match, stmtStart, toks.length, EMPTY_CTE_SCOPE, ctx)
+    statement(toks.length)
   }
   propagateOuterPredicates(ctx.nodes)
   const { blocks } = ctx
@@ -878,10 +886,12 @@ export async function analyzeBigQueryCostHygieneResult(
       const obj = answer?.object
       if (!obj || !matchesStarPath(path, answer, 'bigquery') || obj.kind === 'bqRoutine' || obj.kind === 'bqModel') continue
       const topLevelNames = new Set<string>()
+      const roots = new Set<string>()
       for (const item of answer.items) {
         if (item.kind !== 'bqColumn') continue
         const top = item.name.includes('.') ? item.name.slice(0, item.name.indexOf('.')) : item.name
         topLevelNames.add(top.toLowerCase())
+        if (top === item.name) roots.add(top.toLowerCase())
       }
       const displayName = defaults.project && path[0].toLowerCase() === defaults.project.toLowerCase()
         ? `${path[1]}.${path[2]}`
@@ -890,6 +900,9 @@ export async function analyzeBigQueryCostHygieneResult(
         path,
         displayName,
         object: obj,
+        editable: answer.state === 'ready' && !answer.truncated && obj.detailed && !obj.columnsCut &&
+          !obj.ambiguous && !obj.shards && !path[2].endsWith('*') && path[1].toUpperCase() !== '_SESSION' &&
+          roots.size > 0 && roots.size === topLevelNames.size,
         topLevelColumnCount: topLevelNames.size,
         columnNames: topLevelNames
       })
@@ -995,10 +1008,22 @@ export async function analyzeBigQueryCostHygieneResult(
   }
 
   // 2. `SELECT *` on wide tables (reusing QOL-08's `findStarsInQuery`, skipping struct wildcards).
+  // SET and temporary DDL can change what a short table name denotes across the entire script.
+  const changesDefaults = stars.length > 0 && toks.some(t => isWord(t, 'SET', 'CREATE', 'DROP', 'ALTER', 'EXECUTE', 'CALL'))
   for (const star of stars) {
     if (isStructWildcardStar(star, metaByKey, defaults)) continue
     const targetSources = selectedStarSources(star)
     if (!targetSources) continue
+    const usesDefaults = star.sources.some(src => src.kind === 'object' && src.parts.length < 3)
+    // A wide table is enough for the warning, but an editor edit needs the whole selected shape.
+    // For t.* rule out a same-named STRUCT field in every input before treating t as an alias.
+    const qualifier = star.qualifier?.[0]?.toLowerCase()
+    const editable = !star.inExists && !(usesDefaults && changesDefaults) && star.sources.every(src => {
+      if (src.kind !== 'object') return false
+      const path = resolveTablePath(src.parts, defaults)
+      const meta = path && metaByKey.get(starPathKey(path))
+      return meta?.editable && (!qualifier || !meta.columnNames.has(qualifier))
+    })
     for (const src of targetSources) {
       if (src.kind !== 'object') continue
       const path = resolveTablePath(src.parts, defaults)
@@ -1008,6 +1033,8 @@ export async function analyzeBigQueryCostHygieneResult(
       const bytes = meta.object.bytes ?? 0
       if (meta.topLevelColumnCount >= COST_HYGIENE_WIDE_TABLE_MIN_COLUMNS && bytes >= COST_HYGIENE_WIDE_TABLE_MIN_BYTES) {
         const starExpr = star.qualifier ? `SELECT ${star.label}` : 'SELECT *'
+        const owner = editable && starHints.length < COST_HYGIENE_MAX_HINTS &&
+          statements.find(s => s.start <= star.span.start && s.end >= star.span.end)
         pushHint(starHints, {
           code: 'select-star-wide',
           severity: 'hint',
@@ -1016,7 +1043,7 @@ export async function analyzeBigQueryCostHygieneResult(
           span: star.span,
           tableName: meta.displayName,
           starLabel: star.label,
-          ...!star.inExists && { starSite: { start: star.blockSpan.start, end: star.blockSpan.end, qualified: !!star.qualifier } }
+          ...owner && { starSite: { ...owner, qualified: !!star.qualifier, usesDefaults } }
         })
       }
     }

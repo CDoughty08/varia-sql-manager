@@ -15,7 +15,7 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
       <p>Direct columns need current schema information. An expression with no label may have an unknown type or be outside the visibility filters.</p>
       <p>For <code>SELECT *</code>, choose <SettingRef id="textEditor.queryHints.starCount.mode" /> for the count and <SettingRef id="textEditor.queryHints.starPreview.mode" /> for an ordered preview. Both require a complete list. Opening the preview leaves the SQL unchanged.</p>
       <p>Enable <SettingRef id="textEditor.queryHints.starAction.mode" /> for a shortcut to the existing Expand * Quick Fix. It uses the same formatting and confirmation limit. Undo restores the wildcard.</p>
-      <p>When BigQuery flags a wide table, the same shortcut can appear beside the star. Turning off the shortcut leaves the cost advisory available.</p>
+      <p>When BigQuery flags a wide table, the same shortcut can appear beside the star. If the cached column list expires, use the regular Quick Fix. Turning off the shortcut leaves the cost advisory available.</p>
     </>,
     choose: <>
       <p>Start with <SettingRef id="textEditor.queryHints.enabled" />. Choose visibility separately for <SettingRef id="textEditor.queryHints.outputType.mode" />, <SettingRef id="textEditor.queryHints.nullability.mode" /> and <SettingRef id="textEditor.queryHints.ordinal.mode" />.</p>

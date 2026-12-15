@@ -37,6 +37,7 @@ interface Binding {
   readonly id: string
   readonly model: Model
   readonly provider: ProviderId
+  readonly unverifiedDefaults: boolean
   readonly key: string
 }
 
@@ -117,12 +118,16 @@ export class QueryHintController implements Disposable {
       this.sync()
     })
     let previous = settings.getSnapshot()
+    let advisory = deps.hygiene?.getSnapshot()
     let session = 0
     this.stops = [
       () => bus.dispose(),
       ...deps.hygiene ? [deps.hygiene.subscribe(() => {
+        const before = advisory
+        advisory = deps.hygiene?.getSnapshot()
         for (const slot of this.slots.values()) {
           if (slot.binding?.provider !== 'bigquery' || !slot.demand?.families.includes('starAction')) continue
+          if (before?.get(slot.binding.id) === advisory?.get(slot.binding.id)) continue
           this.clearView(slot, true)
           slot.cursor = undefined
           this.queue(slot)
@@ -227,12 +232,16 @@ export class QueryHintController implements Disposable {
     if (query?.running?.kind === 'preview' || query?.resettingBigQuery || query?.transaction?.actionInFlight) return
     const provider = binding.context.providerId
     const bq = query?.bigQuerySession?.info
+    // Cost hygiene uses the configured project and dataset. A session or pending job can
+    // override either or shadow one-part names, even with an empty reported temp list.
+    const unverifiedDefaults = provider === 'bigquery' && !!(bq || query?.running || query?.jobs?.length ||
+      query?.heldOutputJob || queries.sessionLocation(id) || doc.sessionNotice)
     // Do not key on query progress, returned data, user names or parameter values.
     const key = JSON.stringify([id, group.id, doc.targetId, binding.key, binding.epoch, state.generation,
       this.sessions.get(id), query?.session?.spid, doc.sessionNotice, queries.executionVersion(id),
       provider === 'bigquery' && [doc.bigQueryMode ?? prefs.values['queryExecution.bigQuery.queryMode'], queries.sessionLocation(id),
-        bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction]])
-    return { id, model, provider, key }
+        bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction, unverifiedDefaults]])
+    return { id, model, provider, key, unverifiedDefaults }
   }
 
   private view(slot: Slot, binding: Binding): HintView {
@@ -369,11 +378,14 @@ export class QueryHintController implements Disposable {
       items.push(...slot.stars.labels(values, this.view(slot, binding), caret, selections, actions))
     }
     const hygiene = this.deps.hygiene
-    if (hygiene && slot.demand.families.includes('starAction') && facts.items.length <= values['textEditor.queryHints.maxItems']) {
+    if (hygiene && slot.demand.families.includes('starAction') && !facts.reasons.includes('budget') &&
+      facts.items.length <= values['textEditor.queryHints.maxItems']) {
       items.push(...wideStarActions(hygiene, {
         id: binding.id, model, editor, settings: values, view: this.view(slot, binding), caret, selections, actions,
+        unverifiedDefaults: binding.unverifiedDefaults,
         existing: span => !!slot.stars?.hasExpansion(span),
         current: () => slot.labels === items && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
+          this.deps.documents.getSnapshot().activeId === binding.id && this.target(binding.id) === slot &&
           this.service.get(model) === facts && model.getVersionId() === facts.version
       }))
     }

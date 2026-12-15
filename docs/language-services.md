@@ -51,8 +51,10 @@ existing Quick Fix available under its usual conditions. **Expand \*** invokes t
 formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
 
 BigQuery can also offer **Expand \*** beside a star already flagged by its wide-table advisory.
-The action shares the advisory’s expansion and confirmation. Turning off **Expand wildcard** leaves
-the cost marker and cost menu available. The table width alone cannot predict the number of output columns.
+The shortcut reuses the advisory’s cached columns and confirmation. If the list expires, use the ordinary
+Quick Fix. In a session, use a fully qualified table name so the shortcut can identify the source.
+Turning off **Expand wildcard** leaves the cost marker and cost menu available. The table width alone
+cannot predict the number of output columns.
 
 ### Control what appears
 

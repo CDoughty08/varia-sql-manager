@@ -2,6 +2,7 @@
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Emitter, EventBus } from '../src/renderer/src/core/events'
 import { QueryHintController } from '../src/renderer/src/editor/QueryHintController'
+import { queryHintActions } from '../src/renderer/src/editor/query-hint-actions'
 import { queryHintViews } from '../src/renderer/src/editor/query-hint-target'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
@@ -36,7 +37,7 @@ function signal() {
   }
 }
 
-function fixture(prefs: Partial<SettingsValues> = {}, revision = 1) {
+function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, hygiene?: unknown) {
   const root = document.createElement('div')
   document.body.append(root)
   const model = monaco.editor.createModel(text, 'sql')
@@ -78,7 +79,8 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1) {
     hintBinding: () => ({ documentId: tab, context: { providerId: doc.provider }, key: doc.provider, epoch: 1 })
   }
   const controller = new QueryHintController({
-    monaco, quickInput, settings, documents, events, queries, workspace, sqlLanguage,
+    monaco, quickInput, settings, documents, events, queries, workspace, sqlLanguage, hygiene,
+    commands: () => ({ execute: (_id: string, args: { tabId: string }) => queryHintActions.accept(args) }),
     editorGroups: { ...signal(), groupOf: () => group }, panes: { ...signal(), getSnapshot: () => ({ editor: true }) },
     backend: { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }, connections: signal(),
     objectSearch: { ...signal(), getSnapshot: () => ({ indexes: {} }) }, editorPeek: { cancelHover: vi.fn() }
@@ -99,6 +101,44 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1) {
 }
 
 describe('editor query hints', () => {
+  it('keeps an active wide-table action across another tab’s advisory update and retires it on owner changes', async () => {
+    const hint = { span: { start: 7, end: 8 }, starSite: { start: 0, end: text.length, qualified: false, usesDefaults: false } }
+    let states = new Map([[tab, { hints: [hint] }]])
+    let authorized: (() => boolean) | undefined
+    const hygiene = {
+      ...signal(), getSnapshot: () => states, editableStars: () => states.get(tab)?.hints ?? [],
+      expandStarHint: (_id: string, _hint: unknown, current: () => boolean) => { authorized = current }
+    }
+    const { slot, doc, model, controller, queryHints, quickInput } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.starAction.mode': 'always'
+    }, 1, hygiene)
+    doc.provider = 'bigquery'
+    model.setValue('SELECT * FROM t')
+    queryHints.mockImplementation(async source => ({ ...graph, provider: 'bigquery' as const, items: [], version: source.getVersionId() }))
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual([expect.stringContaining('Expand *')])
+    states = new Map(states).set('other', { hints: [hint] })
+    hygiene.notify()
+    await tick()
+    expect(quickInput.visible).toBe(true)
+    quickInput.accept(0)
+    await tick()
+    expect(authorized?.()).toBe(true)
+    states = new Map(states)
+    states.delete('other')
+    hygiene.notify()
+    await tick()
+    expect(authorized?.()).toBe(true)
+    states = new Map()
+    hygiene.notify()
+    expect(authorized?.()).toBe(false)
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
   it('requires loaded settings and an ordinary visible editor, and revokes the proof fixture and preview owners', async () => {
     const { slot, controller, doc, group, documents, model, queryHints, queries, settings, workspace } = fixture({}, 0)
     slot.setVisible(true)

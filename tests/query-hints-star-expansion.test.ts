@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { expandStarTarget, findStarsInQuery } from '../src/shared/completion/expand-star'
+import { lookupCacheLimits } from '../src/shared/completion/lookup-cache'
 import type { LanguageLookupAnswer, LanguageLookupPath } from '../src/shared/language-lookup'
 import { analyzeBigQueryCostHygiene } from '../src/shared/googlesql/cost-hygiene'
 import { matchesQueryHintsRequest, queryHintsResultSchema, type QueryHintsRequest, type QueryHintsResult } from '../src/shared/query-hints/ipc'
@@ -59,7 +60,8 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
     state.version++
     return true
   })
-  const editor = { getModel: () => active, getOption: () => state.readOnly, pushUndoStop: undo, executeEdits: edit } as unknown as Monaco.editor.ICodeEditor
+  const editor = { getModel: () => active, getOption: () => state.readOnly, pushUndoStop: undo, executeEdits: edit,
+    getPosition: () => model.getPositionAt(0), getSelections: () => [] } as unknown as Monaco.editor.ICodeEditor
   const listeners = new Set<() => void>()
   const subscribe = (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) }
   const changed = () => { for (const fn of listeners) fn() }
@@ -88,7 +90,7 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
     return () => fixes.runExpandStarConfirm(action.command!.arguments![0] as object)
   }
   const advisory = () => new BigQueryCostHygieneService({
-    monaco, documents, connections, api, settings: { get: (key: keyof typeof defaultSettings) => defaultSettings[key], subscribe },
+    monaco, documents, connections, api, notify, settings: { get: (key: keyof typeof defaultSettings) => defaultSettings[key], subscribe },
     confirmExpandStar: (args: object) => fixes.runExpandStarConfirm(args)
   } as never)
   return { fixes, hints, quick, advisory, notify, model, editor, conn, state, tab, lookup, undo, edit, changed,
@@ -289,6 +291,104 @@ describe('passive stars and Quick Fix parity', () => {
       expect(fx.edit).toHaveBeenCalledOnce()
       expect(fx.undo).toHaveBeenCalledTimes(2)
     }
+    hygiene.dispose()
+    fx.fixes.dispose()
+  })
+
+  it('keeps an expired advisory shortcut cache-only and lets the ordinary cost menu refresh it', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10)
+    const fx = setup(Array.from({ length: 16 }, (_, i) => 'c' + i), 'SELECT * FROM ds.Orders', true)
+    const hygiene = fx.advisory()
+    try {
+      const [hint] = await hygiene.refreshTab('q')
+      expect((await hygiene.refreshTab('q'))[0]).toBe(hint)
+      clock.mockReturnValue(11 + lookupCacheLimits.ttlMs)
+      expect(await hygiene.expandStarHint('q', hint, () => true)).toBe(false)
+      expect(fx.lookup).toHaveBeenCalledOnce()
+      expect(fx.notify).toHaveBeenCalledWith(expect.stringContaining('Quick Fix'), 'info')
+      expect(fx.edit).not.toHaveBeenCalled()
+      expect(await hygiene.expandStarHint('q', hint)).toBe(true)
+      expect(fx.lookup).toHaveBeenCalledTimes(2)
+      expect(fx.edit).toHaveBeenCalledOnce()
+    } finally { clock.mockRestore(); hygiene.dispose(); fx.fixes.dispose() }
+  })
+
+  it('requires the published column list and the existing confirmation before expanding 201 columns', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10)
+    const confirm = vi.fn(async () => true).mockResolvedValueOnce(false)
+    const fx = setup(Array.from({ length: 201 }, (_, i) => 'c' + i), 'SELECT * FROM ds.Orders', true, confirm)
+    const hygiene = fx.advisory()
+    try {
+      const [hint] = await hygiene.refreshTab('q')
+      clock.mockReturnValue(11 + lookupCacheLimits.ttlMs)
+      // The menu refreshes the same cache path. The previous publication cannot borrow its answer.
+      expect(await hygiene.expandStarHint('q', hint)).toBe(false)
+      expect(await hygiene.expandStarHint('q', hint, () => true)).toBe(false)
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(fx.edit).not.toHaveBeenCalled()
+      const [current] = await hygiene.refreshTab('q')
+      expect(await hygiene.expandStarHint('q', current, () => true)).toBe(true)
+      expect(confirm).toHaveBeenCalledTimes(2)
+      expect(fx.lookup).toHaveBeenCalledTimes(2)
+      expect(fx.edit).toHaveBeenCalledOnce()
+      expect(fx.undo).toHaveBeenCalledTimes(2)
+    } finally { clock.mockRestore(); hygiene.dispose(); fx.fixes.dispose() }
+  })
+
+  it('offers one action for a wide join and checks the current selection even before the next paint', async () => {
+    const fx = setup(Array.from({ length: 16 }, (_, i) => 'c' + i), 'SELECT * FROM ds.A a JOIN ds.B b ON 1=1;', true)
+    const hygiene = fx.advisory()
+    const hints = await hygiene.refreshTab('q')
+    expect(hints).toHaveLength(2)
+    const actions: (() => void | Promise<void>)[] = []
+    const settings = { ...defaultSettings, 'textEditor.queryHints.starAction.mode': 'statement' as const }
+    const context = { id: 'q', model: fx.model, editor: fx.editor, actions, settings, current: () => true,
+      view: { provider: 'bigquery' as const }, caret: fx.state.text.length, selections: [], existing: () => false }
+    expect(wideStarActions(hygiene, { ...context, unverifiedDefaults: true })).toEqual([])
+    expect(wideStarActions(hygiene, { ...context, selections: [hints[0].span],
+      settings: { ...settings, 'textEditor.queryHints.starAction.scope': 'selection' } })).toHaveLength(1)
+    await actions[0]()
+    expect(fx.edit).not.toHaveBeenCalled()
+    expect(wideStarActions(hygiene, context)).toHaveLength(1)
+    await actions[1]()
+    expect(fx.lookup).toHaveBeenCalledOnce()
+    expect(fx.edit).toHaveBeenCalledOnce()
+    expect(fx.state.text).toContain('a.c15, b.c0')
+    hygiene.dispose()
+    fx.fixes.dispose()
+  })
+
+  it('keeps wide warnings but withholds editor edits on incomplete, temporary or default-changing sources', async () => {
+    const wide = Array.from({ length: 16 }, (_, i) => 'c' + i)
+    for (const query of [
+      'SELECT * FROM ds.A a JOIN ds.incomplete b ON 1=1',
+      'SELECT * FROM ds.A a JOIN ds.partial b ON 1=1',
+      'SELECT * FROM ds.A a JOIN ds.missing b ON 1=1',
+      'SELECT c0.* FROM ds.A c0',
+      'SELECT * FROM ds.A a JOIN ds.nested b ON 1=1',
+      'SELECT * FROM ds.A; SET @@dataset_project_id = "another";',
+      'CREATE TEMP TABLE A AS SELECT 1; SELECT * FROM A',
+      'SELECT * FROM _SESSION.A'
+    ]) {
+      const hints = await analyzeBigQueryCostHygiene(query, { project: 'proj', dataset: 'ds' }, async requests =>
+        requests.map(({ path }) => ({ ...answer(path, path[2] === 'missing' ? [] : path[2] === 'nested' ? ['field.child'] : wide, true),
+          state: path[2] === 'partial' ? 'partial' : 'ready', truncated: path[2] === 'incomplete' })))
+      expect(hints.length, query).toBeGreaterThan(0)
+      expect(hints.every(hint => !hint.starSite), query).toBe(true)
+    }
+  })
+
+  it('keeps fully qualified sources available in sessions and respects qualified and bare switches separately', async () => {
+    const fx = setup(Array.from({ length: 16 }, (_, i) => 'c' + i), 'SELECT a.* FROM proj.ds.A a', true)
+    const hygiene = fx.advisory()
+    await hygiene.refreshTab('q')
+    const settings = { ...defaultSettings, 'textEditor.queryHints.starAction.mode': 'always' as const,
+      'textEditor.queryHints.starAction.bare': false }
+    const context = { id: 'q', model: fx.model, editor: fx.editor, actions: [], settings, current: () => true,
+      view: { provider: 'bigquery' as const }, unverifiedDefaults: true, caret: 0, selections: [], existing: () => false }
+    expect(wideStarActions(hygiene, { ...context,
+      settings: { ...settings, 'textEditor.queryHints.starAction.qualified': false } })).toEqual([])
+    expect(wideStarActions(hygiene, context)).toHaveLength(1)
     hygiene.dispose()
     fx.fixes.dispose()
   })
