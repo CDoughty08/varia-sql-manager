@@ -319,7 +319,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   /** BigQuery: the dry-run estimate in bytes of exactly `sql` (BigQueryCostService), kept with a run for the job prompt. */
   estimateOf?: (tabId: string, sql: string, slice?: import('../bigquery/BigQueryParameterService').BigQueryParameterSliceContext, prebuiltParams?: Extract<import('../bigquery/BigQueryParameterService').BuiltParametersResult, { readonly ok: true }>) => number | undefined
   /** BigQuery: builds session-only query parameter payloads (never persisted); returns an error when mixed-mode or invalid. */
-  bigQueryParametersForSql?: (tabId: string, sql: string, slice?: import('../bigquery/BigQueryParameterService').BigQueryParameterSliceContext) => import('../bigquery/BigQueryParameterService').BuiltParametersResult
+  bigQueryParametersForSql?: (tabId: string, sql: string, slice?: import('../bigquery/BigQueryParameterService').BigQueryParameterSliceContext, exact?: true) => import('../bigquery/BigQueryParameterService').BuiltParametersResult
   /** BigQuery: invoked when Execute is blocked due to unset, mixed-mode, or invalid parameter values (opens the ParameterPopover). */
   onBigQueryParametersBlocked?: (tabId: string, error: string, parameterKey?: string) => void
   /** Optional hook called after each completed/failed/cancelled SQL execution to record local query history. */
@@ -1554,19 +1554,21 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     let builtParams: Extract<import('../bigquery/BigQueryParameterService').BuiltParametersResult, { readonly ok: true }> | undefined
     let queryParameters: import('../../../shared/bigquery/parameters').BigQueryQueryParameter[] | undefined
     if (bigQuery && !attach && !preview && this.bigQueryParametersForSql) {
-      const built = this.bigQueryParametersForSql(tabId, sql, paramSlice)
+      const built = lens ? this.bigQueryParametersForSql(tabId, sql, paramSlice, true)
+        : this.bigQueryParametersForSql(tabId, sql, paramSlice)
       if (!built.ok) {
         this.onBigQueryParametersBlocked?.(tabId, built.error, built.parameterKey)
         return
       }
       builtParams = built
       queryParameters = built.parameters
-      if (lens && queryParameters?.length) return
+      if (lens && queryParameters?.length && !built.proof?.slots.length) return
     }
     const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
     // The hint observer takes only an immutable origin and revision. It cannot alter the query or either prompt.
-    const observer = !attach && !preview && !rerunOf && !queryParameters?.length ? this.runEvidence : undefined
-    observer?.capture(tabId, queryId, sql, startLine, startColumn, lineMap)
+    const observer = !attach && !preview && !rerunOf && (!queryParameters?.length || builtParams?.proof?.slots.length)
+      ? this.runEvidence : undefined
+    observer?.capture(tabId, queryId, sql, startLine, startColumn, lineMap, builtParams?.proof?.revision)
     const provenance: QueryProvenance = Object.freeze({ queryId, connectionId: connection.id, generation: connection.generation, database: document.database, ...connection.targetId ? { targetId: connection.targetId } : {} })
     // A BigQuery query has no SQL Server options (plans, client statistics) and takes the tab's dataset, not a database.
     // Fresh each run: the query runs outside any session and opens none, Preview Rows included (a re-attach takes no session
@@ -1626,7 +1628,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       try {
         const gateCall = lens
           ? this.statementEstimate!(tabId, sql, lens.kind, lens.request.session === 'fresh', lens.request.session === 'reuse',
-            stop.signal, lens.current, lineMap).then(receipt => { approved = receipt; return !!receipt?.current() })
+            stop.signal, lens.current, lineMap, builtParams).then(receipt => { approved = receipt; return !!receipt?.current() })
           : builtParams !== undefined
           ? this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf, lineMap, builtParams)
           : lineMap !== undefined

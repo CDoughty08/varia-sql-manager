@@ -22,10 +22,13 @@ import { reviewAndRun, type RunTools } from './query-hint-execution'
 import { projectionLabels } from './query-hint-projections'
 import { estimateLabels, estimateOverlay, estimateStatement } from './query-hint-estimates'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
+import { parameterOverlay } from './query-hint-parameters'
+import type { ParameterProof } from '../bigquery/parameter-proof'
 
 type Dependencies = Pick<Workbench, 'monaco' | 'documents' | 'connections' | 'backend' | 'sqlLanguage' | 'objectSearch'
   | 'settings' | 'quickInput' | 'editorPeek' | 'editorGroups' | 'panes' | 'workspace' | 'queries' | 'events' | 'notifications'>
-  & { commands: () => Workbench['commands'], hintBudget: HintCacheBudget, runs?: QueryRunEvidenceService, bigQueryCost?: Workbench['bigQueryCost'], execution?: RunTools }
+  & { commands: () => Workbench['commands'], hintBudget: HintCacheBudget, runs?: QueryRunEvidenceService, bigQueryCost?: Workbench['bigQueryCost'],
+    parameters?: Pick<Workbench['bigQueryParameters'], 'parameterRevision' | 'describeHintParameters' | 'onDidChangeParameters'>, execution?: RunTools }
 type Editor = editor.IStandaloneCodeEditor
 type Model = editor.ITextModel
 type Timer = ReturnType<typeof setTimeout>
@@ -55,6 +58,7 @@ interface Slot {
   demand?: Demand
   view?: QueryHintView
   facts?: QueryHintsResult
+  parameters?: { version: number; executions: QueryHintsResult['executions']; proof?: ParameterProof; verified: ReadonlySet<number> }
   run?: QueryRunEvidence
   clock?: Timer
   frame?: number
@@ -122,9 +126,14 @@ export class QueryHintController implements Disposable {
       } else return
       this.sync()
     })
+    const params = deps.parameters?.onDidChangeParameters(id => {
+      deps.runs?.invalidate(id)
+      this.sync(id)
+    })
     let previous = settings.getSnapshot()
     let session = 0
     this.stops = [
+      () => params?.dispose(),
       deps.runs?.subscribe(id => {
         for (const slot of this.slots.values()) if (slot.binding?.id === id) this.present(slot)
       }) ?? (() => {}),
@@ -245,7 +254,8 @@ export class QueryHintController implements Disposable {
     const key = JSON.stringify([id, group.id, doc.targetId, binding.key, binding.epoch, state.generation,
       this.sessions.get(id), query?.session?.spid, doc.sessionNotice, execution ?? queries.executionVersion(id),
       provider === 'bigquery' && [doc.bigQueryMode ?? prefs.values['queryExecution.bigQuery.queryMode'], queries.sessionLocation(id),
-        bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction]])
+        bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction,
+        this.deps.parameters?.parameterRevision(id)]])
     return { id, model, provider, key }
   }
 
@@ -335,6 +345,7 @@ export class QueryHintController implements Disposable {
   }
 
   private unbind(slot: Slot) {
+    slot.parameters = undefined
     const prior = slot.binding
     this.release(slot)
     slot.binding = slot.demand = undefined
@@ -408,7 +419,16 @@ export class QueryHintController implements Disposable {
     const estimated = facts && estimate && root && values['textEditor.queryHints.estimatedSchema']
       ? estimateOverlay(facts, root.id, estimate, values['textEditor.queryHints.outputType.depth']) : undefined
     const limit = values['textEditor.queryHints.maxItems']
-    const overlay = facts && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) ?? estimated : estimated
+    const schema = facts && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) ?? estimated : estimated
+    const params = binding.provider === 'bigquery' && facts && facts.items.length <= limit &&
+      (facts.executions?.length || slot.demand?.families.includes('outputType') && facts.items.some(item => item.kind === 'output')) &&
+      /[@?]/.test(text) ? this.deps.parameters : undefined
+    if (!params || !facts) slot.parameters = undefined
+    else if (slot.parameters?.version !== version || slot.parameters.executions !== facts.executions) {
+      const executions = facts.executions
+      slot.parameters = { version, executions, ...params.describeHintParameters(id, text, executions?.map(item => item.span) ?? []) }
+    }
+    const overlay = params && facts ? parameterOverlay(facts, slot.parameters?.proof, schema) : schema
     const items: QueryHintLabel[] = facts ? projectionLabels(facts, {
       text, caret, selections, settings: values, view, overlay
     }).map(({ anchor, label, evidence, projection, priority }) => {
@@ -457,6 +477,9 @@ export class QueryHintController implements Disposable {
           !showsHint(values, 'run', view, { smart: true, current: start <= caret && (caret < end || caret === end && end === text.length),
             hasSelection: false, selected: false })) continue
         const { lineNumber: line, column } = model.getPositionAt(start)
+        // Prove just the selected statement when an unrelated statement has unset bindings or
+        // the whole script exceeds the wire limit. Never renumber a partial selection.
+        if (params && slot.parameters && !slot.parameters.proof && !slot.parameters.verified.has(start)) continue
         const mode = values['textEditor.queryHints.run.label']
         const kind = anchor.kind.toUpperCase()
         const label = mode === 'short' ? 'Run' : mode === 'statement' ? 'Run this statement' : 'Run ' + kind

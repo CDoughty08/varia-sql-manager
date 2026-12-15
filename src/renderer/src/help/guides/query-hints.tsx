@@ -12,6 +12,7 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
         <p>With types and sort positions visible, both numbers in the SELECT have type <code>int</code> in SQL Server and <code>INT64</code> in GoogleSQL. The last <code>2</code> points to <code>shelf</code>.</p>
         <p>This fixed example assumes local inference and alias labels. No SQL is sent. Your editor follows the settings below.</p>
       </figure>
+      <p>In a BigQuery tab, try <code>SELECT @input AS example</code>. Open the Parameters chip, choose <code>INT64</code> and enter <code>42</code>. With output types visible, the hint shows <code>INT64</code>. Changing the value clears previous estimates and run links.</p>
       <p>Direct columns need current schema information. An expression with no label may have an unknown type or be outside the visibility filters.</p>
     </>,
     choose: <>

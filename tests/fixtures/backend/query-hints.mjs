@@ -4,6 +4,7 @@ export const hintSamples = {
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
 }
 
+export const hintParameter = 'SELECT @input AS example'
 export const hintInsert = "INSERT INTO dbo.SampleColumns (a, b)\nVALUES (1, 'Example')"
 export const hintJob = { project: 'varia-fake', jobId: 'varia_smoke_query_hint', location: 'US' }
 export const hintJobDetails = {
@@ -43,6 +44,14 @@ export function queryHintReply({ context, version, text, families }) {
       { span: { start: text.indexOf('SELECT'), end: text.length }, kind: 'select', verifiedRead: true }
     ]
     return result
+  }
+  if (provider === 'bigquery' && context.connectionId && text === hintParameter) {
+    // Like the syntax binder, return only the expression and alias spans. The live popover supplies the type.
+    const start = text.indexOf('@input')
+    items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true },
+      { id: 1, kind: 'output', scope: 0, ordinal: 1, form: 'expression', span: { start, end: start + '@input'.length },
+        aliasEnd: text.length, name: { value: 'example', evidence: 'syntax' } })
+    return { ...result, isIncomplete: true, reasons: ['unsupported'] }
   }
   if (!context.connectionId || text.replaceAll('\r\n', '\n') !== hintSamples[provider]) return result
   items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })

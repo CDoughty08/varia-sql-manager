@@ -26,6 +26,7 @@ export interface ProjectionLabel {
 }
 
 const source = {
+  parameter: 'BigQuery parameter type',
   syntax: 'SQL syntax', index: 'Indexed column', inferred: 'Inferred from expression',
   described: 'SQL Server result description', estimated: 'BigQuery estimate', observed: 'Execution result'
 } as const

@@ -1,8 +1,8 @@
 import { expect } from './smoke.mjs'
-import { hintInsert, hintJob, hintSamples } from '../../tests/fixtures/backend/query-hints.mjs'
+import { hintInsert, hintJob, hintParameter, hintSamples } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
-  hideOutput, outputPane, queryHintActions, queryHintJobDetails, resultGrid, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
+  hideOutput, outputPane, queryHintActions, queryHintJobDetails, resultGrid, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter,
   quickInput, quickInputActive, quickInputBox, quickInputRows
 } from './ui.mjs'
 
@@ -509,6 +509,51 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   console.log('Query hints: SQL Server types, keyboard inspection, visibility, presets, conflicts, hold and overflow passed.')
 }
 
+async function checkParameterHint(page, mod, application, languageCalls) {
+  const ui = queryHintParameter(page)
+  const bind = async change => {
+    await ui.chip.click()
+    await expect(ui.dialog).toBeVisible()
+    await change()
+    await ui.close.click()
+    await expect(ui.dialog).toBeHidden()
+  }
+  await pasteScript(page, mod, application, hintParameter)
+  await page.keyboard.press('Escape')
+  await expect(ui.chip).toHaveAccessibleName('Parameters (1) (1 issue)')
+  await expect.poll(async () => (await languageCalls('language.queryHints')).at(-1)?.params.text).toBe(hintParameter)
+  await expect(labels(page)).toHaveCount(0)
+  await bind(async () => {
+    await expect(ui.value).toHaveAttribute('aria-invalid', 'true')
+    await ui.value.fill('42')
+  })
+  await expect(labels(page)).toHaveText('[STRING]')
+  await bind(async () => {
+    await ui.type.selectOption('INT64')
+    await expect(ui.value).toHaveValue('42')
+    await ui.dialog.screenshot({ path: imagePath('bigquery-parameter-binding') })
+  })
+  await expect(labels(page)).toHaveText('[INT64]')
+  await captureEditor(page, 'bigquery-parameter')
+  await palette(page, 'Inspect Query Hints')
+  await expect(option(page, 'INT64')).toContainText('BigQuery parameter type')
+  await expect(quickInput(page)).not.toContainText('42')
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  // Keep both the SQL and type constant. An invalid value alone must revoke the hint.
+  await bind(async () => {
+    await ui.value.fill('sample')
+    await expect(ui.value).toHaveAttribute('aria-invalid', 'true')
+  })
+  await expect(labels(page)).toHaveCount(0)
+  await bind(() => ui.value.fill('7'))
+  await expect(labels(page)).toHaveText('[INT64]')
+  expect((await snapshot(page)).text).toBe(hintParameter)
+  await pasteScript(page, mod, application, hintSamples.bigquery)
+  await page.keyboard.press('Escape')
+  await expect(labels(page)).toHaveText(['[INT64]', '[STRING]', '[customer]'])
+}
+
 export async function checkBigQueryHints(page, mod, application, languageCalls, connectionId) {
   // Isolate hints from the existing independent dry-run diagnostics feature.
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': false }))).toMatchObject({ ok: true })
@@ -523,6 +568,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
   expect(calls.at(-1).params).toMatchObject({ families: ['ordinal', 'outputType'], context: { providerId: 'bigquery', connectionId } })
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
+  await checkParameterHint(page, mod, application, languageCalls)
   await settings(page, { enabled: false })
   await expect(labels(page)).toHaveCount(0)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)

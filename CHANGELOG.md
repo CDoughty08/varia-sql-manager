@@ -9,6 +9,7 @@
 - **Run a statement beside the SQL.** Review the destination and exact SQL before running one statement on a connected tab. The action starts on demand and only offers verified reads by default.
 - **Query hints.** See types, nullability and the columns behind numeric sort positions in the SQL Server and BigQuery editors. After a single statement, check elapsed time and row counts, return to a retained grid or open the BigQuery job. Choose each hint independently by engine or tab.
 - **BigQuery estimates.** Inspect bytes, price and schema from an existing dry run without starting another request.
+- **BigQuery parameters.** See a bound parameter’s type beside a SELECT. Changing its type or value clears earlier estimates and run links.
 - **Output per query.** Keep results, messages, execution plans and client statistics with their query in split groups and separate windows. Choose Below or Right, switch focus with F6 and show or hide output with Ctrl+R (⌘R on macOS). The Query Bar marks new output while hidden. Upgrading SQL layouts removes the old output panels and their docking commands `pane.tabWithResults`, `pane.tabWithMessages` and `pane.tabWithPlan`. Move the query to place its output on a different monitor.
 - Varia copies your connections, remembered SQL passwords, settings, open queries and recovery files into a separate workbench profile on first launch. If you return to 0.11.2, it opens its own copies. Later changes in either version stay with that version.
 

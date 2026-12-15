@@ -55,7 +55,9 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
   if (big) documents.update(id, { bigQueryMode: 'fresh' })
   const revealGrid = vi.fn((_id: string, _key: string, current: () => boolean) => current())
   const openJob = vi.fn(async () => true)
+  const params = { revision: 1 }
   const service = new QueryRunEvidenceService({
+    parameterRevision: () => params.revision,
     documents, events, queries,
     connections: { get: () => connection, isLive: () => true, subscribe, bindingRevision: () => 1 },
     results: results as never, settings: { get: (() => 'fresh') as never, subscribe },
@@ -63,12 +65,43 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
   })
   const evidence = () => service.evidence(id, model(id).asModel())
   onTestFinished(() => { service.dispose(); queries.dispose(); documents.dispose() })
-  return { id, revealGrid, openJob, events, queries, api, service, options, publish, evidence, results, reply, connection, model: model(id),
+  return { id, revealGrid, openJob, events, queries, api, service, options, publish, evidence, results, reply, connection, params, model: model(id),
     release: () => { released = true; publish() },
     replace: () => { entry = { ...entry, handle: { ...handle } as unknown as ResultSetEntry['handle'] }; publish() } }
 }
 
 describe('guarded statement dispatch', () => {
+  it.each(['verified', 'missing', 'changed'])('uses one exact wire for approval and execution (%s)', async state => {
+    const sql = 'SELECT ? AS a'
+    const f = fixture(sql, true)
+    const session = f.service.executionContext(f.id)!
+    const lens = { kind: 'select' as const, current: session.current, request: session.request }
+    const parameters = [{ type: 'STRING' as const, value: 'internal-only' }]
+    const proof = { revision: 1, slots: [{ start: 7, end: 8, ordinal: 0, type: 'STRING' as const, array: false }] }
+    const build = vi.fn(() => ({ ok: true as const, parameters, signature: JSON.stringify(parameters),
+      proof: state === 'missing' ? undefined : proof }))
+    f.queries.bigQueryParametersForSql = build
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    f.queries.setCostGate(async () => true)
+    let approved: unknown
+    f.queries.statementEstimate = async (...args) => {
+      approved = args[8]?.parameters
+      if (state === 'changed') f.params.revision++
+      return { epoch: 'a'.repeat(32), current: () => true }
+    }
+    await f.queries.execute(f.id, undefined, undefined, { sql, startLine: 1, startColumn: 1, lens })
+    expect(build).toHaveBeenCalledExactlyOnceWith(f.id, sql, { startLine: 1, startColumn: 1 }, true)
+    expect(f.api.execute).toHaveBeenCalledTimes(state === 'verified' ? 1 : 0)
+    if (state === 'verified') {
+      expect(approved).toBe(parameters)
+      expect(f.api.execute.mock.calls[0][0].parameters).toBe(approved)
+      expect(f.evidence()?.job?.jobId).toBe('job_1')
+      expect(JSON.stringify(f.evidence())).not.toContain('internal-only')
+      f.params.revision++
+      expect(f.evidence()).toBeUndefined()
+    }
+  })
+
   function positioned(big = false) {
     const f = fixture(select, big)
     const proof = f.service.executionContext(f.id)!

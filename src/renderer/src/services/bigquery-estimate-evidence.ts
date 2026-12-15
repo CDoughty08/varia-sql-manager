@@ -2,6 +2,8 @@ import type { editor } from 'monaco-editor'
 import {
   dryRunLimits, editorEstimateSchema, type BigQueryDryRunResult, type BigQueryEstimateField, type BigQueryHintRequest, type IncompleteReason
 } from '../../../shared/bigquery/dry-run'
+import type { BigQueryQueryParameter } from '../../../shared/bigquery/parameters'
+import type { ParameterProof } from '../bigquery/parameter-proof'
 import { scanGoogleSql } from '../../../shared/googlesql/lexer'
 import { hintBoundary } from '../../../shared/query-hints/facts'
 import type { LineMapSegment } from '../../../shared/statement-scope'
@@ -20,7 +22,44 @@ export interface BigQueryEstimateEvidence {
   readonly schema?: readonly BigQueryEstimateField[]
 }
 
+export interface EstimateBindings {
+  readonly parameters?: BigQueryQueryParameter[]
+  readonly proof?: ParameterProof
+}
+
+/** Only the binding owner can prove original ordinals. Verify each proved occurrence belongs to
+ * this submitted SQL and typed payload. Never retain the bindings, names or signatures. */
+export function estimateBindingsMatch(sql: string, built?: EstimateBindings, revision?: number, tokens = scanGoogleSql(sql)): boolean {
+  const { parameters = [], proof } = built ?? {}
+  if (proof && (revision === undefined || proof.revision !== revision)) return false
+  const spans = new Map(proof?.slots.map(slot => [slot.start, slot]))
+  if (spans.size !== (proof?.slots.length ?? 0)) return false
+  const names = new Map<string, number>()
+  let last = -1, position = 0
+  for (const token of tokens) {
+    const named = token.kind === 'parameter'
+    if (token.kind === 'punctuation' && sql[token.start] === '@') return false
+    if (!named && !(token.kind === 'punctuation' && sql[token.start] === '?')) continue
+    const slot = spans.get(token.start)
+    if (!slot || slot.end !== token.end || !Number.isSafeInteger(slot.ordinal) || slot.ordinal < 0) return false
+    spans.delete(token.start)
+    const param = parameters[named ? slot.ordinal : position]
+    if (!param || param.type !== slot.type || !!param.isArray !== slot.array) return false
+    if (named) {
+      const name = sql.slice(token.start + 1, token.end).toLowerCase()
+      if (position || param.name?.toLowerCase() !== name || slot.ordinal !== (names.get(name) ?? names.size)) return false
+      names.set(name, slot.ordinal)
+    } else {
+      if (names.size || param.name !== undefined || slot.ordinal <= last) return false
+      last = slot.ordinal
+      position++
+    }
+  }
+  return !spans.size && names.size + position === parameters.length
+}
+
 export interface HintContext {
+  readonly parameterRevision?: number
   readonly key: string
   readonly request: BigQueryHintRequest
   readonly fresh: boolean
@@ -35,7 +74,8 @@ export interface EstimateTicket extends HintContext {
 
 /** A model revision and offsets identify the exact text without copying it. Accept only a single contiguous
  *  segment, with no synthetic preamble. The backend independently checks for a single SELECT dry run. */
-export function estimateSpan(model: editor.ITextModel, sql: string, line: number, column: number, lineMap?: readonly LineMapSegment[]): BigQueryEstimateEvidence['span'] | undefined {
+export function estimateSpan(model: editor.ITextModel, sql: string, line: number, column: number, lineMap?: readonly LineMapSegment[],
+  built?: EstimateBindings, revision?: number): BigQueryEstimateEvidence['span'] | undefined {
   if (model.getValueLength() > dryRunLimits.hintCharacters || !sql || sql.length > dryRunLimits.hintCharacters ||
       line < 1 || line > model.getLineCount() || column < 1 || column > model.getLineMaxColumn(line)) return
   const start = model.getOffsetAt({ lineNumber: line, column }), end = start + sql.length
@@ -47,11 +87,12 @@ export function estimateSpan(model: editor.ITextModel, sql: string, line: number
         (segment.sourceStartColumn ?? 1) !== column || segment.lineCount !== model.getPositionAt(end).lineNumber - line + 1) return
   }
   let first = true, finished = false
-  for (const token of scanGoogleSql(sql)) {
+  const tokens = scanGoogleSql(sql)
+  if (!estimateBindingsMatch(sql, built, revision, tokens)) return
+  for (const token of tokens) {
     const char = sql[token.start]
     if (token.kind === 'whitespace' || token.kind === 'comment' && !(token.open && char === '/')) continue
-    // Parameter-specific identity and remapping belong to the binding owner.
-    if (token.open || token.kind === 'parameter' || token.kind === 'punctuation' && (char === '?' || char === '@') || finished) return
+    if (token.open || finished) return
     if (first) {
       if (token.kind === 'punctuation' && char === '(') continue
       if (token.kind !== 'word' || !/^(SELECT|WITH|FROM)$/i.test(sql.slice(token.start, token.end))) return

@@ -695,7 +695,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   costChoiceChanged = () => bigQueryCost.optOutChanged()
   queries.estimateOf = (id, sql, slice, prebuiltParams) => bigQueryCost.estimateFor(id, sql, slice, prebuiltParams)
-  queries.bigQueryParametersForSql = (tabId, sql, slice) => bigQueryParameters.buildForSql(tabId, sql, slice)
+  queries.bigQueryParametersForSql = (tabId, sql, slice, exact) => bigQueryParameters.buildForSql(tabId, sql, slice, exact ?? 'observe')
   const bigQueryParamBlockSub = wireBigQueryParameterBlockHandler({ queries, parameters: bigQueryParameters, notifications, events })
   queries.setCostGate((tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams))
   queries.statementEstimate = bigQueryCost.approveStatement.bind(bigQueryCost)
@@ -1149,12 +1149,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const hintBudget = bigQueryCost.hintBudget
   const runs: QueryRunEvidenceService = new QueryRunEvidenceService({
+    parameterRevision: id => bigQueryParameters.parameterRevision(id),
     documents, connections, queries, results, settings, events, hintBudget,
     hintOptions: id => queryHints.runOptions(id),
     revealGrid: (tabId, entryKey, current) => revealRunGrid({ output, results, settings, documents, queries, editorGroups }, tabId, entryKey, current),
     openJob: (job, current) => jobHistory.openOwnJob(job, current)
   })
   const queryHints = new QueryHintController({
+    parameters: bigQueryParameters,
     execution: { api, sqlFormatting, statementPreview: () => statementPreview },
     bigQueryCost,
     commands: () => commands, runs, hintBudget, notifications,

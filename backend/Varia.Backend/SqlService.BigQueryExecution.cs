@@ -404,7 +404,8 @@ internal sealed partial class SqlService
             observedSession = session.Id;
             if (attach is null && args.RunHints is not null && !defaultsUse.Mentions && KnownDefaults()
                 && dataset == args.Dataset && (dataset is not null || args.NoDefaultDataset))
-                observedEpoch = QueryRunEvidence.Begin(args, observedSession is not null, session.ObservedEpoch);
+                observedEpoch = QueryRunEvidence.Begin(args, observedSession is not null, session.ObservedEpoch,
+                    parametersValidated: queryParameters is { Count: > 0 });
             if (guarded && (observedEpoch is null || executionEpoch is null || estimateEpoch is null ||
                 args.RunHints?.EstimateEpoch != estimateEpoch || bigQuery.Find(args.ConnectionId) != connection ||
                 !estimateEpoch.StartsWith(connection.Binding.Epoch, StringComparison.Ordinal) ||

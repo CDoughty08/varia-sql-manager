@@ -259,6 +259,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     limits concurrent requests to two across windows. The backend separately holds two reservations at most
     until the actual workers finish, even when cancellation releases a caller first. Validate responses against
     the originating text and binding. A missing dialect binder yields incomplete analysis with no fabricated facts.
+  - `BigQueryParameterService` verifies effective SQL against the full model and maps each positional occurrence
+    to its original ordinal. Hint identities use a monotonic parameter revision. Only verified type, array flag,
+    ordinal and source spans can reach local type hints. Never retain raw bindings or wire signatures in hints.
+    A parameterized Run action uses a single typed payload for preflight and submission. Any intervening
+    binding edit invalidates approval, estimates and run links even if the SQL and final value are unchanged.
   - Editor-only BigQuery estimates can opt into bounded evidence on an existing dry run. The cost service
     owns live request identity, model revision, connection, session and parameter eligibility. Keep evidence
     out of the execution approval cache, drop it on invalidation and share the in-memory limit with local

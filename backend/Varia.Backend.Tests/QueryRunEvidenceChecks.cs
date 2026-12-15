@@ -29,7 +29,7 @@ internal static class QueryRunEvidenceChecks
             && QueryRunEvidence.Begin(reuse, true, Guid.NewGuid().ToString()) is null && QueryRunEvidence.Begin(args, true, null) is null
             && QueryRunEvidence.Begin(args with { Parameters = [] }, false, null) is null
             && QueryRunEvidence.Begin(args with { RunHints = new("reuse", true, new('x', 500)) }, true, new('x', 500)) is null,
-            "session continuity requires an unbroken epoch, no fallback to fresh and no parameters");
+            "session continuity requires an unbroken epoch, no fallback to fresh and validated parameters");
         var first = QueryRunEvidence.SqlColumn(1, "a", "decimal", null, false, 38, 12, null);
         var second = QueryRunEvidence.SqlColumn(2, "a", "varchar", 20, false, null, null, true);
         check(first is { Type: "decimal(38,12)", Nullable: null } && second is { Type: "varchar(20)", Nullable: true }

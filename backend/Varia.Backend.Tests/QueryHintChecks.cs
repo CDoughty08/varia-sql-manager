@@ -117,6 +117,10 @@ internal static class QueryHintChecks
             }
             else
             {
+                check(await Anchors("SELECT @input AS a") is [{ VerifiedRead: true }] &&
+                    await Anchors("SELECT ? + 1 AS a") is [{ VerifiedRead: true }] &&
+                    await Anchors("SELECT @@dataset_id") is not [{ VerifiedRead: true }],
+                    "only user-bound parameter slots are candidates for scalar read verification");
                 check(await Anchors("SELECT dataset.fn(1)") is not [{ VerifiedRead: true }] &&
                     await Anchors("SELECT * FROM EXTERNAL_QUERY('c', 'SELECT 1')") is not [{ VerifiedRead: true }] &&
                     await Anchors("DECLARE a INT64 DEFAULT 1; SELECT a") is null,

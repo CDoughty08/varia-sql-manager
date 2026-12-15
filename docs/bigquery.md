@@ -765,6 +765,11 @@ Messages).
   parameterized runs also omit raw BigQuery error text from Query History), or disk. Both free dry-run estimates and
   query execution send your typed parameters, and re-running a re-attached parameterized result preserves its original
   parameters. SQL Server tabs reject BigQuery query parameters.
+  With [Output type hints](language-services.md#query-hints) enabled, a direct parameter such as
+  `SELECT @input AS example` can show its bound type. Changing the type or value clears earlier estimates
+  and result links. **Run this statement** requires a fresh estimate using the same bindings as execution.
+  If a binding changes during review, start again. Parameter-dependent hints cover up to 256 occurrences
+  per query, counting repeated names. The usual execution limits still apply when hints are unavailable.
 - **Free cost-hygiene hints.** With **Tools › Options › Text Editor › GoogleSQL › Show free cost-hygiene hints**
   (`textEditor.googleSql.costHygieneHints`, on by default), Varia checks your query against the cached Search Objects
   table metadata (partitioning, `require_partition_filter`, clustering, column count, and table size) at 0 bytes billed.

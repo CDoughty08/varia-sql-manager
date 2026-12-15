@@ -635,6 +635,15 @@ export const editorTextbox = scope => editorSurface(scope).locator('[role="textb
 export const editorViewLines = scope => editorSurface(scope).locator('.view-lines')
 export const queryHintLabels = scope => editorViewLines(scope).locator('.query-hint-inline')
 export const queryHintActions = scope => editorSurface(scope).locator('.query-hint-action')
+export function queryHintParameter(page) {
+  const dialog = page.getByRole('dialog', { name: 'BigQuery Query Parameters', exact: true })
+  return {
+    chip: queryBar(page).getByRole('button', { name: /^Parameters \(1\)/ }),
+    dialog, type: dialog.getByLabel('Type for @input', { exact: true }),
+    value: dialog.getByLabel('Value for @input', { exact: true }),
+    close: dialog.getByRole('button', { name: 'Close', exact: true })
+  }
+}
 export const queryHintJobDetails = page => page.getByRole('region', { name: 'Job details', exact: true })
 export const queryHintOverflow = scope => editorSurface(scope).locator('.query-hint-overflow')
 export const queryHintMenuItem = (page, name) => openMenus(page).getByRole('menuitem', { name, exact: true })

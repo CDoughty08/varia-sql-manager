@@ -56,6 +56,33 @@ internal static partial class BigQueryChecks
             Text(field.GetProperty("fields")[1], "mode") == "NULLABLE" && !valid.GetRawText().Contains("secret", StringComparison.Ordinal),
             "complete nested dry-run fields have canonical types, modes, names and no provider descriptions");
 
+        foreach (var (sql, mode, request) in new[]
+        {
+            ("SELECT @label", "NAMED", "schema"),
+            ("SELECT ?", "POSITIONAL", "estimate"),
+            ("SELECT ?", "POSITIONAL", "execute")
+        })
+        {
+            var binding = new JsonObject { ["type"] = "STRING", ["value"] = "private-binding" };
+            if (mode == "NAMED") binding["name"] = "label";
+            args["sql"] = sql;
+            args["parameters"] = new JsonArray(binding);
+            args["hintEvidence"] = request;
+            var observed = await Read();
+            var submitted = JsonNode.Parse(harness.Fake.To(BigQueryFake.Jobs).Last().Body)!["configuration"]!;
+            check(submitted["dryRun"]!.GetValue<bool>() && submitted["query"]!["parameterMode"]!.GetValue<string>() == mode &&
+                submitted["query"]!["queryParameters"]![0]!["parameterValue"]!["value"]!.GetValue<string>() == "private-binding" &&
+                Text(observed, "contextEpoch") == Text(valid, "contextEpoch") && observed.TryGetProperty("schema", out _) == (request == "schema") &&
+                !observed.GetRawText().Contains("private-binding", StringComparison.Ordinal),
+                "typed bindings go only to the original dry run, with independently requested parameter-free evidence");
+        }
+        var jobs = harness.Fake.To(BigQueryFake.Jobs).Count();
+        args["parameters"]!.AsArray().Add(new JsonObject { ["name"] = "other", ["type"] = "INT64", ["value"] = "42" });
+        check((await harness.Call("bigquery.dryRun", args)).Code == "INVALID_PARAMS" && harness.Fake.To(BigQueryFake.Jobs).Count() == jobs,
+            "requesting editor evidence cannot bypass mixed parameter rejection");
+        args.Remove("parameters");
+        args["sql"] = "SELECT * FROM orders";
+        args["hintEvidence"] = "schema";
         statistics.AsObject().Remove("totalBytesProcessed");
         query.AsObject().Remove("totalBytesProcessed");
         query["schema"]!["fields"]![0]!["fields"]![0]!["name"] = "bad\nname";
