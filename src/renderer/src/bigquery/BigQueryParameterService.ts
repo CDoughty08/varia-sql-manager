@@ -1,6 +1,6 @@
 import {
+  bigQueryParameterIssue,
   bigQueryParameterLimits,
-  validateBigQueryParameter,
   type BigQueryParameterScalarType,
   type BigQueryQueryParameter
 } from '../../../shared/bigquery/parameters'
@@ -47,12 +47,15 @@ export interface TabParameterRow {
   /** True when the parameter was auto-discovered from SQL and has not yet been given a value by the user. */
   readonly unset: boolean
   readonly error?: string
+  readonly invalidItemIndex?: number
 }
 
 export interface TabBigQueryParametersState {
   readonly tabId: string
   readonly extracted: ExtractedGoogleSqlParameters
   readonly rows: readonly TabParameterRow[]
+  /** Zero-based start of the rendered window in a document larger than the per-query limit. */
+  readonly rowOffset: number
   readonly count: number
   readonly hasErrors: boolean
   readonly error?: string
@@ -112,6 +115,7 @@ interface TabEntry {
   shapeSig: string
   openRequestSeq: number
   openRequestKey?: string
+  rowOffset: number
   consumedOpenSeq: number
 }
 
@@ -265,58 +269,49 @@ function toWireParameter(row: Pick<TabParameterRow, 'name' | 'binding'>): BigQue
   }
 }
 
-function validateRowParameter(param: BigQueryQueryParameter): string | undefined {
-  if (!param.isNull && param.isArray) {
-    const items = param.arrayValues ?? []
-    if (items.length > bigQueryParameterLimits.maxArrayItems) {
-      return validateBigQueryParameter(param)
-    }
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].length === 0) {
-        return `Item ${i + 1} is empty: enter a value or remove it.`
-      }
-    }
+function validateRowParameter(param: BigQueryQueryParameter) {
+  // An empty editor item needs a value or removal, even when the wire type allows an empty string.
+  const items = param.arrayValues
+  if (items && items.length <= bigQueryParameterLimits.maxArrayItems) {
+    const invalidItemIndex = items.indexOf('')
+    if (invalidItemIndex >= 0) return { error: `Item ${invalidItemIndex + 1} is empty: enter a value or remove it.`, invalidItemIndex }
   }
-  return validateBigQueryParameter(param)
+  return bigQueryParameterIssue(param)
 }
 
 function buildState(entry: TabEntry): TabBigQueryParametersState {
   const { extracted } = entry
   const rows: TabParameterRow[] = []
-  let totalCount = 0
+  const totalCount = extracted.named.length + extracted.positional.length
   let totalValueChars = 0
   const maxRows = bigQueryParameterLimits.maxCount
-  if (extracted.mode === 'named' || extracted.mode === 'mixed') {
-    totalCount += extracted.named.length
-    for (const item of extracted.named) {
-      if (rows.length >= maxRows) break
-      const key = `named:${item.key}`
-      const binding = entry.bindings.get(key) ?? DEFAULT_BINDING
-      const unset = !isBigQueryBindingSet(binding)
-      const wire = toWireParameter({ name: item.name, binding })
-      if (!unset) totalValueChars += wireValueChars(wire)
-      const nameError = item.name.length > bigQueryParameterLimits.maxNameChars
-        ? `Parameter name exceeds ${bigQueryParameterLimits.maxNameChars} characters.`
-        : undefined
-      const error = nameError ?? (unset ? `Parameter @${item.name} has no value` : validateRowParameter(wire))
-      rows.push({ key, label: `@${item.name}`, name: item.name, binding, unset, ...error ? { error } : {} })
-    }
+  const rowOffset = entry.rowOffset < totalCount ? entry.rowOffset : 0
+  for (let i = rowOffset; i < extracted.named.length && rows.length < maxRows; i++) {
+    const item = extracted.named[i]
+    const key = `named:${item.key}`
+    const binding = entry.bindings.get(key) ?? DEFAULT_BINDING
+    const unset = !isBigQueryBindingSet(binding)
+    const wire = toWireParameter({ name: item.name, binding })
+    if (!unset) totalValueChars += wireValueChars(wire)
+    const nameError = item.name.length > bigQueryParameterLimits.maxNameChars
+      ? `Parameter name exceeds ${bigQueryParameterLimits.maxNameChars} characters.`
+      : undefined
+    const issue = nameError ? { error: nameError } : unset ? { error: `Parameter @${item.name} has no value` } : validateRowParameter(wire)
+    rows.push({ key, label: `@${item.name}`, name: item.name, binding, unset, ...issue })
   }
-  if (extracted.mode === 'positional' || extracted.mode === 'mixed') {
-    totalCount += extracted.positional.length
-    for (const item of extracted.positional) {
-      if (rows.length >= maxRows) break
-      const key = `pos:${item.index}`
-      const binding = entry.bindings.get(key) ?? DEFAULT_BINDING
-      const unset = !isBigQueryBindingSet(binding)
-      const wire = toWireParameter({ binding })
-      if (!unset) totalValueChars += wireValueChars(wire)
-      const error = unset ? `Positional parameter #${item.index + 1} has no value` : validateRowParameter(wire)
-      rows.push({ key, label: item.label, index: item.index, binding, unset, ...error ? { error } : {} })
-    }
+  const positionalStart = Math.max(0, rowOffset - extracted.named.length)
+  for (let i = positionalStart; i < extracted.positional.length && rows.length < maxRows; i++) {
+    const item = extracted.positional[i]
+    const key = `pos:${item.index}`
+    const binding = entry.bindings.get(key) ?? DEFAULT_BINDING
+    const unset = !isBigQueryBindingSet(binding)
+    const wire = toWireParameter({ binding })
+    if (!unset) totalValueChars += wireValueChars(wire)
+    const issue = unset ? { error: `Positional parameter #${item.index + 1} has no value` } : validateRowParameter(wire)
+    rows.push({ key, label: item.label, index: item.index, binding, unset, ...issue })
   }
   const countError = totalCount > maxRows
-    ? `At most ${maxRows} query parameters are allowed.`
+    ? `The full query exceeds the limit of ${maxRows} parameters. Run a selection or statement within the limit.`
     : undefined
   const totalError = totalValueChars > bigQueryParameterLimits.maxTotalValueChars
     ? `Total parameter value size exceeds ${bigQueryParameterLimits.maxTotalValueChars.toLocaleString()} characters.`
@@ -328,6 +323,7 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
     tabId: entry.id,
     extracted,
     rows,
+    rowOffset,
     count: totalCount,
     hasErrors: Boolean(error),
     ...error ? { error } : {},
@@ -492,6 +488,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
           extracted,
           shapeSig: shapeSignature(extracted),
           openRequestSeq: 0,
+          rowOffset: 0,
           consumedOpenSeq: 0
         }
         this.entries.set(doc.id, entry)
@@ -631,6 +628,19 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     }
     entry.openRequestSeq++
     entry.openRequestKey = parameterKey
+    // A selection can be valid even when the full document exceeds the per-query limit.
+    // Locate its page once per request, never scanning the document on each edit to a value.
+    entry.rowOffset = 0
+    const limit = bigQueryParameterLimits.maxCount
+    if (parameterKey && extracted.named.length + extracted.positional.length > limit) {
+      const named = parameterKey.startsWith('named:')
+      const item = named ? extracted.named.findIndex(p => `named:${p.key}` === parameterKey)
+        : extracted.positional.findIndex(p => `pos:${p.index}` === parameterKey)
+      if (item >= 0) {
+        const row = named ? item : extracted.named.length + item
+        entry.rowOffset = Math.floor(row / limit) * limit
+      }
+    }
     this.publishEntry(entry)
     return true
   }
@@ -676,7 +686,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
           return { ok: false, error: `Parameter @${item.name} has no value`, reason: 'unset', parameterKey: key }
         }
         const param = toWireParameter({ name: item.name, binding: binding! })
-        const err = validateRowParameter(param)
+        const err = validateRowParameter(param)?.error
         if (err) return { ok: false, error: `Parameter @${item.name}: ${err}`, reason: 'invalid', parameterKey: key }
         totalValueChars += wireValueChars(param)
         wire.push(param)
@@ -723,7 +733,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
           return { ok: false, error: `Positional parameter #${docIndex + 1} has no value`, reason: 'unset', parameterKey: key }
         }
         const param = toWireParameter({ binding: binding! })
-        const err = validateRowParameter(param)
+        const err = validateRowParameter(param)?.error
         if (err) return { ok: false, error: `Parameter ${label}: ${err}`, reason: 'invalid', parameterKey: key }
         totalValueChars += wireValueChars(param)
         wire.push(param)

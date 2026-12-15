@@ -485,18 +485,24 @@ try {
 
   // T-SQL Lightbulb Quick Fix menu (Ctrl+. / ⌘.): verifies Expand SELECT *, Normalize AS Aliases, Qualify Unqualified Columns,
   // and Format Statement at Caret rewrite the editor text cleanly with zero error/warning notifications.
-  await setText(page, bottomB, 'SELECT * FROM dbo.Orders o')
-  await editorTextbox(bottomB).focus()
-  await page.keyboard.press('Home')
-  for (let i = 0; i < 'SELECT '.length; i++) await page.keyboard.press('ArrowRight')
-  // A bookmark takes the gutter slot. Wait until Monaco actually tries its inline fallback, then check
-  // that the bulb cannot cover SELECT while the keyboard action still works.
+  await setText(page, bottomB, 'SELECT *\nFROM dbo.Orders o')
+  await page.keyboard.press(`${mod}+Home`)
   await page.keyboard.press(`${mod}+K`)
   await page.keyboard.press(`${mod}+K`)
   await expect(editorSurface(bottomB).locator(part.bookmarkGlyph)).toBeVisible()
-  await page.keyboard.press('ArrowRight')
-  await page.keyboard.press('ArrowLeft')
+  // A forward selection moves the caret to line two while Quick Fix remains anchored on the bookmark.
+  await page.keyboard.press(`${mod}+A`)
   const inlineBulb = editorSurface(bottomB).locator('[widgetid="LightBulbWidget"][monaco-visible-content-widget="true"]')
+  await expect(inlineBulb).toHaveCount(1)
+  await expect(inlineBulb).toBeHidden()
+  // Join the lines. Monaco's inline fallback must still stay off SELECT on an empty selection.
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('End')
+  await page.keyboard.press('Delete')
+  await page.keyboard.insertText(' ')
+  await expect.poll(() => text(bottomB)).toBe('SELECT * FROM dbo.Orders o')
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 'SELECT '.length; i++) await page.keyboard.press('ArrowRight')
   await expect(inlineBulb).toHaveCount(1)
   await expect(inlineBulb).toBeHidden()
   await page.keyboard.press(`${mod}+Period`)

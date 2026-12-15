@@ -87,19 +87,20 @@ export class BookmarkService extends SnapshotStore<BookmarkSnapshot> implements 
     const container = instance.getContainerDomNode()
     let line: number | undefined
     const refresh = () => {
-      line = instance.getPosition()?.lineNumber
+      // Code actions are anchored to the normalized selection start, even when the caret is at the other end.
+      line = instance.getSelection()?.startLineNumber
       const marked = this.tabs.size > 0 && line !== undefined && instance.getLineDecorations(line)?.some(d => d.options.glyphMarginClassName === bookmarkOptions.glyphMarginClassName)
-      container.classList.toggle('bookmark-at-caret', !!marked)
+      container.classList.toggle('bookmark-at-selection-start', !!marked)
     }
     const model = instance.onDidChangeModel(refresh)
-    const cursor = instance.onDidChangeCursorPosition(event => { if (line !== event.position.lineNumber) refresh() })
+    const selection = instance.onDidChangeCursorSelection(event => { if (line !== event.selection.startLineNumber) refresh() })
     const margins = instance.onDidChangeModelDecorations(event => { if (event.affectsGlyphMargin) refresh() })
     refresh()
     return { dispose: () => {
       margins.dispose()
-      cursor.dispose()
+      selection.dispose()
       model.dispose()
-      container.classList.remove('bookmark-at-caret')
+      container.classList.remove('bookmark-at-selection-start')
     } }
   }
   private modelOf(tabId: string, pane: BookmarkPane): BookmarkModel | undefined {

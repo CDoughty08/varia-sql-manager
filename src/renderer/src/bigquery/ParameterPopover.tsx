@@ -34,6 +34,7 @@ interface ParameterRowProps {
   readonly binding: BigQueryParameterBinding
   readonly unset: boolean
   readonly error?: string
+  readonly invalidItemIndex?: number
   readonly draft: string
   readonly isAutoFocusRow: boolean
   readonly onUpdate: (key: string, patch: Partial<BigQueryParameterBinding>) => void
@@ -48,6 +49,7 @@ const ParameterRow = memo(function ParameterRow({
   binding,
   unset,
   error,
+  invalidItemIndex,
   draft,
   isAutoFocusRow,
   onUpdate,
@@ -105,7 +107,7 @@ const ParameterRow = memo(function ParameterRow({
           disabled
         />
       ) : binding.isArray ? (() => {
-        const firstEmptyIdx = binding.arrayValues.findIndex(item => item.length === 0)
+        const focusAdd = invalidItemIndex === undefined
         return (
           <div className="bigquery-params-array">
             {binding.arrayValues.length > 0 && (
@@ -115,10 +117,10 @@ const ParameterRow = memo(function ParameterRow({
                     <input
                       type="text"
                       className="ui-field bigquery-params-input"
-                      data-autofocus={isAutoFocusRow && idx === firstEmptyIdx ? '' : undefined}
+                      data-autofocus={isAutoFocusRow && idx === invalidItemIndex ? '' : undefined}
                       aria-label={`${label} item ${idx + 1}`}
-                      aria-invalid={error ? true : undefined}
-                      aria-describedby={errorId}
+                      aria-invalid={idx === invalidItemIndex || undefined}
+                      aria-describedby={idx === invalidItemIndex ? errorId : undefined}
                       value={item}
                       placeholder={placeholderForParameterType(binding.type)}
                       onChange={e => {
@@ -146,10 +148,10 @@ const ParameterRow = memo(function ParameterRow({
               <input
                 type="text"
                 className="ui-field bigquery-params-input"
-                data-autofocus={isAutoFocusRow && firstEmptyIdx < 0 ? '' : undefined}
+                data-autofocus={isAutoFocusRow && focusAdd ? '' : undefined}
                 aria-label={`Add item to ${label}`}
-                aria-invalid={error ? true : undefined}
-                aria-describedby={errorId}
+                aria-invalid={error && focusAdd ? true : undefined}
+                aria-describedby={focusAdd ? errorId : undefined}
                 value={draft}
                 placeholder={`Add ${binding.type} item (${placeholderForParameterType(binding.type)})`}
                 onChange={e => onDraftChange(rowKey, e.target.value)}
@@ -410,7 +412,9 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
 
       {state.count > state.rows.length && (
         <div className="bigquery-params-session-note">
-          Showing first {state.rows.length} of {state.count} parameters.
+          {state.rowOffset > 0
+            ? `Showing parameters ${state.rowOffset + 1}–${state.rowOffset + state.rows.length} of ${state.count}.`
+            : `Showing first ${state.rows.length} of ${state.count} parameters.`}
         </div>
       )}
 
@@ -424,6 +428,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
             binding={row.binding}
             unset={row.unset}
             error={row.error}
+            invalidItemIndex={row.invalidItemIndex}
             draft={draftArrayItem[row.key] ?? ''}
             isAutoFocusRow={row.key === firstFocusKey}
             onUpdate={handleUpdate}

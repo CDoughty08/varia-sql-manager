@@ -159,6 +159,7 @@ describe('BigQuery parameter schema, ARRAY<T>, NULL, validation & provider bound
     expect(validateBigQueryScalarValue('INT64', 'not_int')).toBeDefined()
     expect(validateBigQueryScalarValue('DATE', '2026-02-30')).toBeDefined()
     expect(validateBigQueryScalarValue('JSON', '{broken')).toBeDefined()
+    expect(validateBigQueryParameter({ type: 'STRING', isArray: true, arrayValues: [''] })).toBeUndefined()
     expect(validateBigQueryParameter({ name: 'bad_arr', type: 'INT64', isArray: true, arrayValues: ['1', 'abc'] })).toContain('Item 2')
   })
 

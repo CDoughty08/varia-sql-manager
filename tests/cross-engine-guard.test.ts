@@ -77,7 +77,7 @@ function makeFakeEditor(container: HTMLElement) {
     getSelection: () => null,
     getContribution: () => undefined,
     onDidChangeModel: (fn: () => void) => { modelListeners.add(fn); return { dispose: () => modelListeners.delete(fn) } },
-    onDidChangeCursorPosition: () => ({ dispose: () => {} }),
+    onDidChangeCursorSelection: () => ({ dispose: () => {} }),
     onDidChangeModelDecorations: () => ({ dispose: () => {} }),
     getLineDecorations: () => [],
     onDidFocusEditorWidget: (fn: () => void) => { focusListeners.add(fn); return { dispose: () => focusListeners.delete(fn) } },

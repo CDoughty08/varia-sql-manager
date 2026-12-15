@@ -96,6 +96,37 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     params.dispose()
   })
 
+  it.each(['named', 'positional'])('keeps a later %s statement editable within the 128-row cap', async mode => {
+    const statements = Array.from({ length: 200 }, (_, i) => mode === 'named' ? `SELECT @p${i + 1};` : 'SELECT ?;')
+    const sql = statements.join('\n')
+    const id = 'tab-later'
+    const { params, root: r } = mountPopover(sql, id)
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: id })
+      }))
+    })
+    const blocked = params.buildForSql(id, statements[199], { startLine: 200 })
+    if (blocked.ok || !blocked.parameterKey) throw new Error('Expected an unset parameter on line 200')
+    await act(async () => { params.requestOpen(id, blocked.parameterKey) })
+    const label = mode === 'named' ? 'Value for @p200' : 'Value for ?200'
+    const input = document.activeElement as HTMLInputElement
+    expect(input.getAttribute('aria-label')).toBe(label)
+    expect(document.querySelectorAll('.bigquery-params-row')).toHaveLength(72)
+    expect(document.body.textContent).toContain('Showing parameters 129–200 of 200.')
+    await act(async () => { params.updateBinding(id, blocked.parameterKey!, { value: 'bound' }) })
+    expect(input.value).toBe('bound')
+    expect(params.buildForSql(id, statements[199], { startLine: 200 }).ok).toBe(true)
+    expect(params.buildForSql(id, sql).ok).toBe(false)
+    await act(async () => { params.requestOpen(id) })
+    expect(document.querySelectorAll('.bigquery-params-row')).toHaveLength(128)
+    expect(document.body.textContent).toContain('Showing first 128 of 200 parameters.')
+    await act(async () => { params.requestOpen(id, blocked.parameterKey) })
+    expect((document.activeElement as HTMLInputElement).value).toBe('bound')
+    params.dispose()
+  })
+
   it('lets the user explicitly confirm an empty array ([]) via button in the popover', async () => {
     const { params, root: r } = mountPopover('SELECT * FROM ds.t WHERE id IN UNNEST(@ids)', 'tab-arr')
     params.updateBinding('tab-arr', 'named:ids', { isArray: true })
@@ -157,6 +188,30 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Value for ?2')
     await act(async () => { params.requestOpen('tab-selected') })
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Value for ?1')
+    params.dispose()
+  })
+
+  it.each([
+    { items: ['oops', '2', '3'], expected: 1 },
+    { items: ['1', 'oops', '3'], expected: 2 },
+    // The editor flags empty entries before type errors. Focus must follow its diagnostic.
+    { items: ['oops', '2', ''], expected: 3 }
+  ])('focuses the invalid array item in a selected statement ($items)', async ({ items, expected }) => {
+    const { params, root: r } = mountPopover('SELECT @other;\nSELECT @ids;', 'tab-invalid-array')
+    params.updateBinding('tab-invalid-array', 'named:ids', { type: 'INT64', isArray: true, arrayValues: items })
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: 'tab-invalid-array' })
+      }))
+    })
+    const selected = params.buildForSql('tab-invalid-array', 'SELECT @ids;', { startLine: 2 })
+    if (selected.ok) throw new Error('Expected an invalid array item')
+    expect(selected.error).toContain(`Item ${expected}`)
+    await act(async () => { params.requestOpen('tab-invalid-array', selected.parameterKey) })
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(`@ids item ${expected}`)
+    expect(document.activeElement?.getAttribute('aria-invalid')).toBe('true')
+    expect(document.querySelector('[aria-label="Add item to @ids"]')?.hasAttribute('aria-invalid')).toBe(false)
     params.dispose()
   })
 

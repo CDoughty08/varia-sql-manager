@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path'
 import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
-import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputAnnouncer, outputView, outputEmpty, outputPane, outputStatus, queryBar, queryBarButton, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputAnnouncer, outputView, outputEmpty, outputPane, outputStatus, queryBar, queryBarButton, queryScope, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-results-profile-'))
@@ -300,6 +300,24 @@ try {
   await expect(lastInput).toBeInViewport({ ratio: 1 })
   await page.keyboard.press('Escape')
   await expect(paramsDialog).toHaveCount(0)
+  // The failing value can be near the top of an array taller than the whole popover.
+  await sixParams.click()
+  await paramsDialog.getByLabel('Type for @f', { exact: true }).selectOption('INT64')
+  await paramsDialog.getByLabel('ARRAY for @f', { exact: true }).check()
+  const addItem = paramsDialog.getByLabel('Add item to @f', { exact: true })
+  for (let i = 1; i <= 15; i++) {
+    await addItem.fill(i === 1 ? 'oops' : String(i))
+    await addItem.press('Enter')
+  }
+  await page.keyboard.press('Escape')
+  await expect(paramsDialog).toHaveCount(0)
+  await editorTextbox(page).focus()
+  await page.keyboard.press('F5')
+  const badItem = paramsDialog.getByLabel('@f item 1', { exact: true })
+  await expect(badItem).toBeFocused()
+  await expect(badItem).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Escape')
+  await expect(paramsDialog).toHaveCount(0)
   expect(fake.inserted.length).toBe(jobsBeforeParams)
   await resizeContent(application, page, 1280, 720)
   await editorTextbox(page).focus()
@@ -308,6 +326,20 @@ try {
   const paramsChip = page.getByRole('button', { name: /^Parameters \(1\)/ })
   await expect(paramsChip).toBeVisible({ timeout: 20000 })
   await expect(paramsChip).toHaveAccessibleName('Parameters (1) (1 issue)')
+  // Wait out the previous job's estimate. Only the preview text should change during the measurement.
+  await expect(queryBar(page).getByRole('status', { name: 'Estimate: Set parameters to estimate' })).toBeVisible()
+  await expect(queryScope(page)).toHaveText('All')
+  const paramsBox = await paramsChip.boundingBox()
+  const previewModifier = process.platform === 'darwin' ? 'Meta' : 'Control'
+  await page.keyboard.down(previewModifier)
+  await page.keyboard.down('Shift')
+  try {
+    await expect(queryScope(page)).toContainText('Statement ·')
+    expect((await paramsChip.boundingBox()).x).toBe(paramsBox.x)
+  } finally {
+    await page.keyboard.up('Shift')
+    await page.keyboard.up(previewModifier)
+  }
   // Execute while @region is unset MUST block before sending a job, open the popover, and focus the first unset input.
   await page.keyboard.press('F5')
   await expect(paramsDialog).toBeVisible({ timeout: 20000 })
