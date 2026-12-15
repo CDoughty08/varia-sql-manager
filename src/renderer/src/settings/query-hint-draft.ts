@@ -32,8 +32,8 @@ export class QueryHintDraft {
   private readonly unfinished = new Map<HintKey, { before: Value, value: string | number }>()
   private readonly rows = new Map<HintKey, HintRow>()
   private saved: HintOverrides
-  private edits = new Map<HintKey, Change>()
-  private previous?: Map<HintKey, Change>
+  private readonly edits = new Map<HintKey, Change>()
+  private previous?: Map<HintKey, Change | undefined>
 
   constructor(private readonly catalog: Catalog, stored: HintOverrides) {
     for (const row of catalog.rows) this.rows.set(row.def.key as HintKey, row)
@@ -106,7 +106,7 @@ export class QueryHintDraft {
     const row = this.rows.get(key)
     if (row?.def.type === 'integer' && typeof value !== 'boolean' && !valueSchema(row.def).safeParse(value).success) {
       this.unfinished.set(key, { value, before: this.unfinished.get(key)?.before ?? this.edits.get(key)?.before ?? this.saved[key]! })
-      this.previous = undefined
+      this.forgetPresetKey(key)
       return
     }
     this.set(key, value as Value)
@@ -115,13 +115,19 @@ export class QueryHintDraft {
   set<K extends HintKey>(key: K, value: HintValues[K]) {
     this.put(key, value)
     this.discardHiddenText()
-    this.previous = undefined
+    this.forgetPresetKey(key)
   }
 
   reset(filter: Filter) {
-    for (const [key, row] of this.rows) if (applies(row, filter)) this.put(key, this.catalog.defaults[key]!)
+    for (const [key, row] of this.rows) if (applies(row, filter)) {
+      this.put(key, this.catalog.defaults[key]!)
+      this.forgetPresetKey(key)
+    }
     this.discardHiddenText()
-    this.previous = undefined
+  }
+
+  private forgetPresetKey(key: HintKey) {
+    if (this.previous?.delete(key) && !this.previous.size) this.previous = undefined
   }
 
   preview(preset: Preset, options: PresetOptions = {}) {
@@ -138,15 +144,17 @@ export class QueryHintDraft {
 
   applyPreset(preset: Preset, options: PresetOptions = {}) {
     const changes = this.preview(preset, options)
-    if (changes.length) this.previous = new Map(this.edits)
+    if (changes.length) this.previous = new Map(changes.map(({ key }) => [key, this.edits.get(key)]))
     for (const change of changes) this.put(change.key, change.to)
   }
 
   undoPreset() {
     if (!this.previous) return
-    this.edits = this.previous
+    for (const [key, edit] of this.previous) {
+      if (edit && edit.value !== this.saved[key]) this.edits.set(key, edit)
+      else this.edits.delete(key)
+    }
     this.previous = undefined
-    this.reconcile(this.saved)
   }
 
   /** Return one settings write. Keep the draft until main accepts it. */

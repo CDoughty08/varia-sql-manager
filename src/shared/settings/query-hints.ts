@@ -14,7 +14,7 @@ const general = {
   defaultMode: choice('Default visibility', modes, 'smart'),
   typingPause: range('Typing pause', 100, 5000, 500, 'ms'),
   hold: choice('Hold to reveal', { none: 'Use the command only', altShift: 'Alt + Shift', ctrlAlt: 'Ctrl + Alt' }, 'none'),
-  maxItems: range('Maximum analysis items', 100, 2000, 2000),
+  maxItems: range('Maximum items to display', 100, 2000, 2000),
   localInference: toggle('Use local type inference'),
   describedSchema: toggle('Use SQL Server described schemas'),
   estimatedSchema: toggle('Use BigQuery dry-run schemas'),
@@ -30,7 +30,7 @@ const appearance = {
   labels: range('Maximum labels per line', 1, 12, 3),
   maxWidth: range('Maximum hint width', 40, 800, 280, 'px'),
   fontSize: range('Hint font size', 11, 32, 11, 'px'),
-  opacity: range('Text opacity', 60, 100, 85, '%'),
+  opacity: range('Text opacity', 70, 100, 85, '%'),
   hover: toggle('Show details on hover'),
   hideCaret: toggle('Hide on the caret line', false),
   hideEditing: toggle('Hide while editing'),
@@ -63,7 +63,7 @@ const help: Record<string, string> = {
   defaultMode: 'Smart picks useful sites for each hint. On demand waits for Show hints now or the hold gesture.',
   typingPause: 'Wait this long after typing before refreshing hints.',
   hold: 'Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture.',
-  maxItems: 'Limit the number of items considered in a single analysis.',
+  maxItems: 'Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels.',
   localInference: 'Infer types locally from the SQL and metadata already available to the editor.',
   inlineDensity: 'Choose how much space inline labels use.',
   compactNames: 'Shorten names in labels where possible.',
@@ -87,7 +87,7 @@ const help: Record<string, string> = {
   'outputType.numericFacets': 'Show numeric precision and scale when known.',
   'outputType.length': 'Include known lengths, such as varchar(64).',
   'outputType.casing': 'Use the dialect’s type names or force uppercase or lowercase.',
-  'nullability.states': 'Changed only requires evidence that the result differs from its source. Both states includes non-nullable results.',
+  'nullability.states': 'Choose Both states to include known non-nullable results.',
   'nullability.style': 'Use words or a compact symbol to indicate nullability.',
   'ordinal.orderBy': 'Identify the projected column referenced by a position in ORDER BY.',
   'ordinal.groupBy': 'Identify positional references in GoogleSQL GROUP BY. SQL Server does not use these positions.',
@@ -101,9 +101,11 @@ const dependencies = {
   objectSite: ['objectKind', 'objectColumns', 'objectIndexes', 'objectPeek']
 } as const satisfies Record<string, readonly QueryHintId[]>
 const statementOptions = ['statementDensity', 'icons', 'actionCap'] as const
+const inlineOptions = ['inlineDensity', 'brackets', 'align', 'maxGap', 'labels'] as const
 type StatementId = { [K in QueryHintId]: HintSpec[K]['surface'] extends 'statement' ? K : never }[QueryHintId]
 type RequiredBy<K> = K extends keyof typeof dependencies ? (typeof dependencies)[K][number]
-  : K extends typeof statementOptions[number] ? StatementId : QueryHintId
+  : K extends typeof statementOptions[number] ? StatementId
+  : K extends typeof inlineOptions[number] ? Exclude<QueryHintId, StatementId> : QueryHintId
 type Active<T, I> = { [K in keyof T as Extract<I, RequiredBy<K>> extends never ? never : K]: T[K] }
 type Control = ReturnType<typeof choice | typeof toggle | typeof range>
 type Definition<Key extends string, T> = Key extends string ? T & { readonly key: Key, readonly page: string, readonly description: string } : never
@@ -149,8 +151,9 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const option = key.split('.').at(-1)!
     const guidance = provider ? pageDescriptions[provider] : (id && help[`${id}.${option}`]) || help[option]
     const description = `${guidance ?? label + ' in the query editor.'}${hint ? ' The editor can show ' + hint.sample + '.' : ''}`
-    const group = hint && !provider ? hint.label : undefined
-    const def = { ...control, key, page: `${hintPrefix}.${page}`, group, label, description, keywords: ['CodeLens', 'inlay', id ?? page, key] }
+    const group = provider ? 'Visibility overrides' : hint?.label
+    const title = provider ? `${pages[provider]} · ${label}` : undefined
+    const def = { ...control, key, page: `${hintPrefix}.${page}`, group, label, title, description, keywords: ['CodeLens', 'inlay', id ?? page, key] }
     rows.push({ def, id, provider })
   }
   const active = (key: string) => {
@@ -159,6 +162,7 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
       return ids.some(id => required.includes(id))
     }
     if (statementOptions.some(option => option === key)) return ids.some(id => queryHintCatalog[id].surface === 'statement')
+    if (inlineOptions.some(option => option === key)) return ids.some(id => queryHintCatalog[id].surface === 'inline')
     return ids.length > 0
   }
   for (const [key, control] of Object.entries(general)) if (active(key)) add('general', `${hintPrefix}.${key}`, control)
@@ -192,6 +196,7 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
 export const activeHintIds = ['outputType', 'nullability', 'ordinal'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
+  'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates',
   'textEditor.queryHints.outputType.windows', 'textEditor.queryHints.outputType.ctes',
   'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin'

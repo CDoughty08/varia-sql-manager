@@ -1,0 +1,346 @@
+// @vitest-environment happy-dom
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { Emitter, EventBus } from '../src/renderer/src/core/events'
+import { QueryHintController } from '../src/renderer/src/editor/QueryHintController'
+import { queryHintViews } from '../src/renderer/src/editor/query-hint-target'
+import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
+import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
+import type { QueryHintId } from '../src/shared/query-hints/catalog'
+import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
+import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
+
+let monaco: LoadedMonaco['monaco']
+beforeAll(async () => { monaco = (await loadMonaco()).monaco }, 120_000)
+
+const text = 'SELECT a FROM t'
+const graph = queryHintGraphSchema(text).parse({
+  provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [],
+  items: [
+    { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+    { kind: 'output', form: 'column', id: 1, ordinal: 1, scope: 0, span: { start: 7, end: 8 },
+      type: { value: { base: 'tinyint' }, evidence: 'index' } }
+  ]
+})
+const tab = 'query'
+const tick = (ms = 150) => vi.advanceTimersByTimeAsync(ms)
+const onDemand = { 'textEditor.queryHints.defaultMode': 'onDemand' } as const
+
+function signal() {
+  const changed = new Emitter<void>()
+  return {
+    subscribe(listener: () => void) {
+      const handle = changed.subscribe(listener)
+      return () => handle.dispose()
+    },
+    notify() { changed.emit() }
+  }
+}
+
+function fixture(prefs: Partial<SettingsValues> = {}, revision = 1) {
+  const root = document.createElement('div')
+  document.body.append(root)
+  const model = monaco.editor.createModel(text, 'sql')
+  const create = () => {
+    const host = document.createElement('div')
+    root.append(host)
+    return monaco.editor.create(host, { model, dimension: { width: 640, height: 200 }, overviewRulerLanes: 0, minimap: { enabled: false } })
+  }
+  const editor = create(), other = create()
+  const focus = vi.spyOn(editor, 'hasTextFocus').mockReturnValue(true)
+  vi.spyOn(other, 'hasTextFocus').mockReturnValue(false)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => window.setTimeout(() => callback(0), 16))
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => window.clearTimeout(id))
+
+  const quickInput = new QuickInputService({ capture: () => null, restore: vi.fn() })
+  const doc = { id: tab, provider: 'sqlserver', multiMode: undefined as string | undefined, kind: undefined as string | undefined }
+  const group = { id: 'group', active: tab, hidden: false }
+  const workspace = { ...signal(), hidden: false, sqlHidden: { hidden: (): boolean => workspace.hidden } }
+  const documents = {
+    ...signal(), getSnapshot: () => ({ activeId: group.active }),
+    get: (id: string) => id === tab ? doc : undefined, activeEditors: () => [editor, other]
+  }
+  const queries = {
+    ...signal(), running: undefined as string | undefined, version: 0, sessionLocation: () => undefined,
+    getSnapshot: () => ({ [tab]: { running: { kind: queries.running } } }), executionVersion: (): number => queries.version
+  }
+  const events = new EventBus()
+  let values: SettingsValues = { ...defaultSettings, 'textEditor.queryHints.typingPause': 100, ...prefs }
+  const settings = {
+    ...signal(), openDialog: vi.fn(), get: (key: keyof SettingsValues) => values[key],
+    getSnapshot: () => ({ revision, values }),
+    set(changes: Partial<SettingsValues>) { revision++; values = { ...values, ...changes }; settings.notify() }
+  }
+  const queryHints = vi.fn(async (source: typeof model, _ids: readonly QueryHintId[], _signal: AbortSignal) =>
+    ({ ...graph, version: source.getVersionId() }))
+  const sqlLanguage = {
+    ...signal(), queryHints, isForegroundBusy: () => false, onForegroundChange: () => () => {},
+    hintBinding: () => ({ documentId: tab, context: { providerId: doc.provider }, key: doc.provider, epoch: 1 })
+  }
+  const controller = new QueryHintController({
+    monaco, quickInput, settings, documents, events, queries, workspace, sqlLanguage,
+    editorGroups: { ...signal(), groupOf: () => group }, panes: { ...signal(), getSnapshot: () => ({ editor: true }) },
+    backend: { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }, connections: signal(),
+    objectSearch: { ...signal(), getSnapshot: () => ({ indexes: {} }) }, editorPeek: { cancelHover: vi.fn() }
+  } as unknown as ConstructorParameters<typeof QueryHintController>[0])
+  const slot = controller.bindEditor(editor)
+  onTestFinished(() => {
+    controller.dispose()
+    events.dispose()
+    quickInput.dispose()
+    editor.dispose()
+    other.dispose()
+    model.dispose()
+    root.remove()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+  return { controller, slot, editor, other, focus, model, queries, queryHints, settings, doc, group, documents, workspace, events, quickInput }
+}
+
+describe('editor query hints', () => {
+  it('requires loaded settings and an ordinary visible editor, and revokes the proof fixture and preview owners', async () => {
+    const { slot, controller, doc, group, documents, model, queryHints, queries, settings, workspace } = fixture({}, 0)
+    slot.setVisible(true)
+    await tick()
+    slot.setVisible(false)
+    settings.set({})
+    await tick()
+    doc.kind = 'xml'
+    slot.setVisible(true)
+    await tick()
+    doc.kind = undefined
+    doc.multiMode = 'same'
+    documents.notify()
+    await tick()
+    doc.multiMode = 'cross'
+    documents.notify()
+    await tick()
+    doc.multiMode = undefined
+    group.hidden = true
+    documents.notify()
+    await tick()
+    group.hidden = false
+    workspace.hidden = true
+    workspace.notify()
+    await tick()
+    workspace.hidden = false
+    queries.running = 'preview'
+    queries.notify()
+    await tick()
+    queries.running = undefined
+    const proof = controller.suspendFixture(model)
+    await tick()
+    expect(queryHints).not.toHaveBeenCalled()
+    expect(controller.toggleReveal(tab)).toBe(false)
+    proof.dispose()
+    await tick(99)
+    expect(queryHints).not.toHaveBeenCalled()
+    await tick(1)
+    expect(queryHints).toHaveBeenCalledOnce()
+    slot.dispose()
+    expect(controller.available(tab)).toBe(false)
+  })
+
+  it('makes no request for Off or On demand until a scoped reveal or explicit override, and honors master and mute', async () => {
+    const { slot, controller, queryHints, settings, editor } = fixture({ ...onDemand, 'textEditor.queryHints.ordinal.mode': 'off' })
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints).not.toHaveBeenCalled()
+    expect(controller.toggleReveal(tab)).toBe(true)
+    await tick()
+    expect(queryHints.mock.calls[0][1]).toEqual(['nullability', 'outputType'])
+    expect(queryHintViews.has(editor)).toBe(true)
+    expect(controller.toggleMute(tab)).toBe(true)
+    expect(queryHintViews.has(editor)).toBe(false)
+    expect(controller.toggleReveal(tab)).toBe(false)
+    expect(controller.configure(tab, 'outputType')).toBe(true)
+    expect(settings.openDialog).toHaveBeenCalledWith(undefined, 'textEditor.queryHints.outputType.mode')
+    controller.toggleMute(tab)
+    settings.set({ 'textEditor.queryHints.defaultMode': 'off' })
+    controller.toggleReveal(tab)
+    await tick()
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(controller.setMode(tab, 'outputType', 'always')).toBe(true)
+    await tick()
+    expect(queryHints.mock.calls[1][1]).toEqual(['outputType'])
+    settings.set({ 'textEditor.queryHints.enabled': false })
+    expect(queryHintViews.has(editor)).toBe(false)
+    expect(controller.inspect(tab)).toBe(false)
+    expect(controller.setMode(tab, 'ordinal', 'always')).toBe(false)
+    await tick()
+    expect(queryHints).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves the same inspector and decorations when a caret move does not change any labels', async () => {
+    const { controller, slot, editor, queryHints, quickInput } = fixture({ 'textEditor.queryHints.defaultMode': 'always' })
+    slot.setVisible(true)
+    await tick()
+    const view = queryHintViews.get(editor)
+    expect(view).toBeDefined()
+    editor.setPosition({ lineNumber: 1, column: 12 })
+    await tick()
+    expect(queryHintViews.get(editor)).toBe(view)
+    expect(controller.inspect(tab)).toBe(true)
+    editor.setPosition({ lineNumber: 1, column: 13 })
+    await tick()
+    expect(quickInput.visible).toBe(true)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
+  it('uses cached facts for smart caret, selection and appearance changes, including keyboard inspection', async () => {
+    const { controller, slot, editor, settings, queryHints, quickInput } = fixture()
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+    editor.setPosition({ lineNumber: 1, column: 8 })
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(quickInput.getSnapshot().rows[0].item.label).toBe('tinyint')
+    quickInput.hide('cancel')
+    settings.set({ 'textEditor.queryHints.outputType.casing': 'upper', 'textEditor.queryHints.outputType.scope': 'selection' })
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+    editor.setSelection({ startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 })
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(quickInput.getSnapshot().rows[0].item.label).toBe('TINYINT')
+    expect(queryHints).toHaveBeenCalledOnce()
+    slot.setVisible(false)
+    expect(quickInput.visible).toBe(false)
+    expect(queryHintViews.has(editor)).toBe(false)
+  })
+
+  it('shares one analysis while retaining editor-specific reveal, ownership and retirement', async () => {
+    const { controller, slot, editor, other, queryHints } = fixture()
+    const sibling = controller.bindEditor(other)
+    slot.setVisible(true)
+    sibling.setVisible(true)
+    controller.toggleReveal(tab)
+    await tick()
+    expect(queryHintViews.has(editor)).toBe(true)
+    expect(queryHintViews.has(other)).toBe(false)
+    other.setPosition({ lineNumber: 1, column: 8 })
+    await tick()
+    const view = queryHintViews.get(other)
+    expect(view).toBeDefined()
+    slot.setVisible(false)
+    expect(controller.isRevealed(tab)).toBe(false)
+    expect(queryHintViews.has(editor)).toBe(false)
+    expect(queryHintViews.get(other)).toBe(view)
+    expect(queryHints).toHaveBeenCalledOnce()
+    sibling.dispose()
+    expect(queryHintViews.has(other)).toBe(false)
+  })
+
+  it('keeps mode picks scoped to the current tab and revision and drops temporary choices on dialect change', () => {
+    const { controller, slot, quickInput, doc, model, settings, documents } = fixture(onDemand)
+    slot.setVisible(true)
+    expect(controller.chooseMode(tab, 'off')).toBe(true)
+    quickInput.accept(0)
+    expect(controller.mode(tab, 'outputType')).toBe('off')
+    expect(controller.restoreModes(tab)).toBe(true)
+    expect(controller.mode(tab, 'outputType')).toBe('inherit')
+    expect(controller.chooseMode(tab)).toBe(true)
+    quickInput.accept(0)
+    quickInput.accept(quickInput.getSnapshot().rows.findIndex(row => row.item.id === 'always'))
+    expect(controller.mode(tab, 'outputType')).toBe('always')
+    controller.configure(tab)
+    const session = quickInput.getSnapshot().session
+    model.setValue(text + ' ')
+    expect(quickInput.visible).toBe(false)
+    quickInput.accept(0, session)
+    expect(settings.openDialog).not.toHaveBeenCalled()
+    controller.toggleMute(tab)
+    doc.provider = 'bigquery'
+    documents.notify()
+    expect(controller.mode(tab, 'outputType')).toBe('inherit')
+    expect(controller.isMuted(tab)).toBe(false)
+  })
+
+  it('keeps the execution chord, AltGraph and typed Alt shortcuts separate from hold, and releases without consuming keys', async () => {
+    const { controller, slot, queryHints, focus, settings } = fixture(onDemand)
+    slot.setVisible(true)
+    const hold = new KeyboardEvent('keydown', { key: 'Alt', altKey: true, ctrlKey: true, cancelable: true })
+    // happy-dom treats every Alt as AltGraph. Simulate a keyboard with a separate Alt key.
+    vi.spyOn(hold, 'getModifierState').mockImplementation(key => key === 'Alt' || key === 'Control')
+    controller.handleKeyDown(hold)
+    await tick(450)
+    settings.set({ 'textEditor.queryHints.hold': 'ctrlAlt' })
+    controller.handleKeyDown(new KeyboardEvent('keydown', { key: 'Shift', shiftKey: true, ctrlKey: true }))
+    await tick(450)
+    const altGraph = new KeyboardEvent('keydown', { key: 'Alt', ctrlKey: true, altKey: true })
+    vi.spyOn(altGraph, 'getModifierState').mockReturnValue(true)
+    controller.handleKeyDown(altGraph)
+    await tick(450)
+    controller.handleKeyDown(hold)
+    controller.handleKeyDown(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, altKey: true }))
+    await tick(450)
+    expect(queryHints).not.toHaveBeenCalled()
+    controller.handleKeyDown(hold)
+    await tick(450)
+    expect(controller.isRevealed(tab)).toBe(true)
+    expect(hold.defaultPrevented).toBe(false)
+    expect(queryHints).toHaveBeenCalledOnce()
+    controller.handleKeyUp(new KeyboardEvent('keyup', { key: 'Alt' }))
+    expect(controller.isRevealed(tab)).toBe(false)
+    controller.toggleReveal(tab)
+    controller.handleKeyDown(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(controller.isRevealed(tab)).toBe(false)
+    controller.toggleReveal(tab)
+    focus.mockReturnValue(false)
+    controller.blur()
+    expect(controller.isRevealed(tab)).toBe(false)
+  })
+
+  it('tears down in-flight analysis on mute and ignores late completion, even after unmute', async () => {
+    const { slot, controller, editor, model, queryHints } = fixture(onDemand)
+    let resume!: () => void
+    const blocked = new Promise<void>(resolve => { resume = resolve })
+    queryHints.mockImplementationOnce(async () => {
+      await blocked
+      return { ...graph, version: model.getVersionId() }
+    })
+    slot.setVisible(true)
+    controller.toggleReveal(tab)
+    await tick()
+    const signal = queryHints.mock.calls[0][2]
+    expect(signal.aborted).toBe(false)
+    controller.toggleMute(tab)
+    expect(signal.aborted).toBe(true)
+    controller.toggleMute(tab)
+    resume()
+    await tick()
+    expect(queryHintViews.has(editor)).toBe(false)
+    expect(queryHints).toHaveBeenCalledOnce()
+    controller.toggleReveal(tab)
+    await tick()
+    expect(queryHintViews.has(editor)).toBe(true)
+    model.setValue(text + ' ')
+    expect(controller.isRevealed(tab)).toBe(false)
+    expect(queryHintViews.has(editor)).toBe(false)
+    await tick()
+    expect(queryHints).toHaveBeenCalledTimes(2)
+  })
+
+  it('retires session-dependent facts immediately but ignores unrelated query progress', async () => {
+    const { slot, editor, events, queries, queryHints, controller } = fixture({ 'textEditor.queryHints.defaultMode': 'always' })
+    slot.setVisible(true)
+    await tick()
+    expect(queryHintViews.has(editor)).toBe(true)
+    queries.notify()
+    await tick()
+    expect(queryHints).toHaveBeenCalledOnce()
+    queries.version++
+    queries.notify()
+    expect(queryHintViews.has(editor)).toBe(false)
+    events.emit({ type: 'query.finished', queryId: 'run', tabId: tab })
+    await tick()
+    expect(queryHints).toHaveBeenCalledTimes(2)
+    events.emit({ type: 'session.ended', tabId: tab })
+    expect(queryHintViews.has(editor)).toBe(false)
+    controller.dispose()
+    await tick()
+    expect(queryHints).toHaveBeenCalledTimes(2)
+  })
+})

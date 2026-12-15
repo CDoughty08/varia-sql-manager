@@ -33,7 +33,7 @@ export const hintControls = {
     depth: range('Nested type depth', 0, 8, 2)
   },
   nullability: {
-    states: choice('Which states to show', { changed: 'Changed only', nullable: 'All nullable', both: 'Both states' }, 'nullable'),
+    states: choice('Which states to show', { nullable: 'All nullable', both: 'Both states' }, 'nullable'),
     style: choice('Label style', { words: 'Words', symbol: 'Compact symbol' }, 'words'),
     origin: toggle('Include source nullability', false)
   },
@@ -108,7 +108,7 @@ export const hintControls = {
   tempSchema: { ...tempSites, typeDetail },
   objectKind: sources,
   objectColumns: { ...sources, countDetail },
-  objectIndexes: { qualification, firstOnly: toggle('First occurrence only'), countDetail },
+  objectIndexes: { qualification, firstOnly: sources.firstOnly, tables: sources.tables, views: sources.views, countDetail },
   objectPeek: sources,
   scanBytes: { ...estimate, unit: choice('Units', { auto: 'Automatic', bytes: 'Bytes', mib: 'MiB', gib: 'GiB', tib: 'TiB' }, 'auto') },
   scanCost: estimate,

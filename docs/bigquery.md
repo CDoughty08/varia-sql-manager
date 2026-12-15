@@ -15,6 +15,14 @@ have a BigQuery chip of their own ([Object Explorer](#object-explorer), Running 
 [docs/mockups/bigquery-ui.html](mockups/bigquery-ui.html) mocks the BigQuery screens on Varia's own renderer; where it and
 this page differ, this page describes what ships.
 
+## Editor hints
+
+In a single GoogleSQL query, [query hints](language-services.md#query-hints) show known output types,
+nullability and the columns referenced by numeric `ORDER BY` and `GROUP BY` positions. Use the BigQuery
+overrides in Options to change visibility just for this dialect. A session default, temporary table or
+incomplete field path can make a column uncertain. The editor skips those labels. Revealing a hint does
+not submit a job, run a dry run or request additional schema data.
+
 ## Connect dialog
 
 **Server type** (SQL Server or BigQuery) sits above the details tabs on the right pane. A new dialog opens on the type connected to

@@ -147,14 +147,18 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
                 _ => "expression"
             };
             // A prefix assignment ([alias] = expr) identifies the output but cannot anchor a trailing hint.
-            int? aliasEnd = null;
-            if (scalar.ColumnName is { } alias && alias.StartOffset >= expressionSpan.End)
+            int? aliasStart = null, aliasEnd = null;
+            if (scalar.ColumnName is { } alias)
             {
                 var aliasSpan = Span(alias);
-                if (aliasSpan.Valid(request.Text) && aliasSpan.End <= span.End) aliasEnd = aliasSpan.End;
+                if (aliasSpan.Valid(request.Text) && aliasSpan.Start >= span.Start && aliasSpan.End <= span.End)
+                {
+                    if (aliasSpan.Start >= expressionSpan.End) aliasEnd = aliasSpan.End;
+                    else if (aliasSpan.End <= expressionSpan.Start) aliasStart = aliasSpan.Start;
+                }
             }
             var item = new QueryHintItem(slots.Count, "output", expressionSpan, Scope: scope, Ordinal: ordinal++,
-                Name: name is null ? null : new(name, "syntax"), Form: form, AliasEnd: aliasEnd);
+                Name: name is null ? null : new(name, "syntax"), Form: form, AliasEnd: aliasEnd, AliasStart: aliasStart);
             if (!types && !nullability) slots.Add((item, null));
             else if (parts is { Count: 1 or 2 })
             {

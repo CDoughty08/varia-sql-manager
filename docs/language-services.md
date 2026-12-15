@@ -10,6 +10,54 @@ completion & hover). BigQuery queries are GoogleSQL, which completes from the Se
 SQL Server language services run directly inside Varia's .NET backend with zero external language-server child processes,
 separate installation, path setting, or first-launch download.
 
+## Query hints
+
+Pause after typing a SELECT to see muted labels beside the expressions. The labels belong to the editor.
+Copying, saving or running the SQL leaves them out. The analysis runs locally. It never executes a statement,
+requests a BigQuery estimate or loads a table on your behalf.
+
+For example, suppose SQL Server has indexed the columns `a tinyint` and `b varchar(64)` in `dbo.Sample`.
+In **Options › Text Editor › Query Hints › Inline**, set Output type visibility to **Always**. With brackets
+on and other hints off the editor can show
+
+```text
+SELECT
+    a,  [tinyint]
+    b   [varchar(64)]
+FROM dbo.Sample
+```
+
+Use a single-target SQL Server or GoogleSQL query. A supported literal or cast can have a type even when
+disconnected. A column needs current, unambiguous metadata. A missing hint means the editor could not prove
+the fact, the site is filtered out or there was no room. **Inspect Query Hints** in the Command Palette
+lists eligible labels with their source, including labels that would wrap or overlap SQL. Choose an entry
+to move to the expression.
+
+| Inline hint | What to look for |
+| --- | --- |
+| Output type | Smart highlights the current column, renamed outputs and supported expressions. Choose whether to include literals, casts, direct columns, length, precision and scale. |
+| Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
+| Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
+
+### Control what appears
+
+Right-click in the editor and open **Query Hints**. **Show Hints Now** temporarily reveals eligible hints
+for that editor. Press Escape, edit, leave the editor or use the command again to hide the temporary labels.
+Use **Set Visibility for This Tab** for one kind, **Restore Inherited Visibility** to clear those choices,
+or **Toggle Hints for This Tab** to mute all kinds. Closing the tab or changing dialect clears the temporary
+choices. You can assign shortcuts in Keyboard Shortcuts.
+
+Under **Options › Text Editor › Query Hints** choose a general mode, set each hint independently and override
+it for either provider. The first explicit choice wins, in order from tab to provider to hint to general.
+Off stays off during reveal. On demand waits for reveal or a configured modifier hold. Current statement
+follows the caret. Always includes every eligible site within the configured limits. Selection and statement
+filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
+
+Preview a preset before applying it. Include existing customizations only when you want to change them.
+Undo a preset in the draft, or cancel to discard pending changes. **Appearance** controls alignment,
+spacing, font size, opacity and label limits. See [the settings reference](settings.md) for individual controls.
+The existing **Expand `*`** Quick Fix remains available independently.
+
 ## Using IntelliSense
 
 - **Completion.** **Ctrl+Space**, or a provider trigger character such as `.` (and `` ` `` in GoogleSQL). Suggestions use the query tab's

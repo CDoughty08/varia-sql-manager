@@ -60,6 +60,7 @@ export function renderQueryHints(
     editor.focus()
     if (!current()) return false
     quickInput.show({
+      purpose: 'queryHints',
       ariaLabel: pickerName, title: pickerName, placeholder: 'Filter by label or source', noun: 'hints', sort: 'none',
       matchOnDescription: true,
       items: eligible.map((item, index) => ({ id: String(index), label: item.label, description: describe(item), item })),

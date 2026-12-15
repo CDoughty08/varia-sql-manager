@@ -115,8 +115,8 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       const name = output.name && 'value' in output.name ? output.name.value : undefined
       const expression = settings['textEditor.queryHints.ordinal.expression'] === 'expression'
       // Don't duplicate a long expression when multiple ORDER BY sites refer to the same output.
-      const sourceText = () => short(text.slice(output.span.start, Math.min(output.span.end, output.span.start + 257))
-        .replace(/[\r\n\t ]+/g, ' ').trim(), settings['textEditor.queryHints.ordinal.maxLength'] ?? 48)
+      const sourceText = () => short(text.slice(output.span.start, Math.min(output.span.end, output.span.start + 257)),
+        expression ? settings['textEditor.queryHints.ordinal.maxLength'] ?? 48 : 48)
       const target = expression || !name ? sourceText() : short(name, compact ? 48 : 256)
       if (!target || /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(target)) continue
       const clause = item.clause === 'orderBy' ? 'ORDER BY' : 'GROUP BY'
@@ -124,8 +124,9 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       continue
     }
     if (item.kind !== 'output') continue
-    const span = { start: item.span.start, end: item.aliasEnd ?? item.span.end }
-    const smart = item.form !== 'column' || item.aliasEnd !== undefined || caret >= span.start && caret <= span.end
+    const span = { start: item.aliasStart ?? item.span.start, end: item.aliasEnd ?? item.span.end }
+    const smart = item.form !== 'column' || item.aliasEnd !== undefined || item.aliasStart !== undefined ||
+      caret >= span.start && caret <= span.end
     const local = settings['textEditor.queryHints.localInference']
     const type = item.type
     if (type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
@@ -136,8 +137,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     const nullable = item.nullable
     if (!nullable || !('value' in nullable) || !local && nullable.evidence === 'inferred') continue
     const states = settings['textEditor.queryHints.nullability.states']
-    // A column being nullable does not prove the projection changed its nullability.
-    if (states === 'changed' || states !== 'both' && !nullable.value) continue
+    if (states !== 'both' && !nullable.value) continue
     if (!accept('nullability', item, nullable.evidence !== 'index' || smart, span)) continue
     const words = nullable.value ? 'nullable' : 'not null'
     const symbol = nullable.value ? '?' : '!'

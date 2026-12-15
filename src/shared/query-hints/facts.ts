@@ -43,7 +43,8 @@ const item = z.discriminatedUnion('kind', [
     ...typed, kind: z.literal('output'), ordinal: ordinal.optional(),
     // Keep the expression range for inspection and mapping. Place a label after any explicit alias.
     form: z.enum(['column', 'cast', 'literal', 'local', 'expression']).optional(),
-    aliasEnd: offset.optional()
+    aliasEnd: offset.optional(),
+    aliasStart: offset.optional()
   }),
   z.strictObject({ ...site, kind: z.literal('ordinal'), output: id, clause: z.enum(['orderBy', 'groupBy']) }),
   // A star is a gap in the projection, never a one-column expression. Hints resolve it through Expand *.
@@ -169,6 +170,9 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
       }
       if (node.kind === 'output' || node.kind === 'star') {
         if (start < scope.projectionEnd || scope.ordinalEnd !== undefined) return false
+        if (node.kind === 'output' && node.aliasStart !== undefined && (value.provider !== 'sqlserver' ||
+          node.aliasEnd !== undefined || !hintBoundary(text, node.aliasStart) ||
+          node.aliasStart < scope.projectionEnd || node.aliasStart >= start)) return false
         scope.projectionEnd = end
         if (node.kind === 'output' && node.aliasEnd !== undefined) {
           if (!hintBoundary(text, node.aliasEnd) || node.aliasEnd <= end || node.aliasEnd > scope.end) return false

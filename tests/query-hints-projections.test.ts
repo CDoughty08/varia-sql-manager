@@ -35,6 +35,31 @@ describe('inline query projection labels', () => {
     expect(labels(always).map(item => item.label)).toEqual(['tinyint', 'varchar(64)', 'nullable', 'name'])
   })
 
+  it('keeps a T-SQL prefix alias visible in Smart while anchoring after the expression', () => {
+    const text = 'SELECT renamed = t.Id FROM dbo.T t'
+    const start = text.indexOf('t.Id'), end = start + 4
+    const output = { ...graph.items[1], span: { start, end }, aliasStart: 7 }
+    const input = { ...graph, items: [{ ...graph.items[0], span: { start: 0, end: text.length } }, output] }
+    const schema = queryHintGraphSchema(text)
+    expect(projectionLabels(schema.parse(input), { settings: activeHintSettings.defaults, text, caret: text.length,
+      selections: [], view: { provider: 'sqlserver' } })[0]).toMatchObject({ anchor: end, label: 'tinyint' })
+    expect(schema.safeParse({ ...input, provider: 'bigquery' }).success).toBe(false)
+    expect(schema.safeParse({ ...input, items: [input.items[0], { ...output, aliasStart: start }] }).success).toBe(false)
+  })
+
+  it('preserves literal spacing in ordinals and ignores a hidden expression limit', () => {
+    const expression = "'a  b  c  d'"
+    const text = 'SELECT ' + expression + ' ORDER BY 1'
+    const input = queryHintGraphSchema(text).parse({ ...graph, items: [
+      { ...graph.items[0], span: { start: 0, end: text.length } },
+      { kind: 'output', form: 'literal', id: 1, ordinal: 1, scope: 0, span: { start: 7, end: 7 + expression.length } },
+      { kind: 'ordinal', id: 2, scope: 0, output: 1, clause: 'orderBy', span: { start: text.length - 1, end: text.length } }
+    ] })
+    const labels = projectionLabels(input, { settings: { ...activeHintSettings.defaults, 'textEditor.queryHints.ordinal.maxLength': 8 },
+      text, caret: 0, selections: [], view: { provider: 'sqlserver' } })
+    expect(labels.map(row => row.label)).toEqual([expression])
+  })
+
   it('keeps type, nullability and ordinal visibility independent in every combination', () => {
     for (let enabled = 0; enabled < 8; enabled++) {
       const rows = labels({
@@ -61,7 +86,7 @@ describe('inline query projection labels', () => {
       ...always, 'textEditor.queryHints.nullability.states': 'both', 'textEditor.queryHints.nullability.style': 'symbol',
       'textEditor.queryHints.ordinal.expression': 'expression', 'textEditor.queryHints.ordinal.maxLength': 8
     }).map(item => item.label)).toEqual(['tinyint', '!', 'varchar(64)', '?', 'CAST(NU…'])
-    expect(labels({ 'textEditor.queryHints.nullability.states': 'changed', 'textEditor.queryHints.ordinal.orderBy': false })
+    expect(labels({ 'textEditor.queryHints.nullability.mode': 'off', 'textEditor.queryHints.ordinal.orderBy': false })
       .map(item => item.label)).toEqual(['varchar(64)'])
   })
 

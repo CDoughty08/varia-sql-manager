@@ -134,6 +134,7 @@ internal static class TsqlQueryHintChecks
             { Form: "column", Name.Value: "Id", AliasEnd: null }, { Form: "expression", AliasEnd: null }] &&
             outputs[0].AliasEnd == text.IndexOf("[nice name]", StringComparison.Ordinal) + "[nice name]".Length &&
             outputs[1].AliasEnd == text.IndexOf("amount", StringComparison.Ordinal) + "amount".Length &&
+            outputs[2].AliasStart == text.IndexOf("[prefix]", StringComparison.Ordinal) &&
             text[outputs[0].Span.Start..outputs[0].Span.End] == "1",
             "projection forms and trailing alias anchors preserve expression spans and skip prefix aliases");
         var sites = result.Items.Where(item => item.Kind == "ordinal").ToArray();

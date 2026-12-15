@@ -24,6 +24,17 @@ editor.context, for the query editor
   &Display Estimated Execution Plan  Ctrl+L  -+--
   Display &Estimated Plan in Query Session  -+--
   ---
+  Query &Hints >
+    &Inspect Query Hints  ----
+    &Show Hints Now  ----
+    ---
+    &Toggle Hints for This Tab  ----
+    Set &Visibility for This Tab…  ----
+    &Hide This Kind…  ----
+    &Restore Inherited Visibility  ----
+    ---
+    &Configure This Hint…  ----
+  ---
   Cu&t  Ctrl+X  ++++
   &Copy  Ctrl+C  ++++
   &Paste  Ctrl+V  ++++

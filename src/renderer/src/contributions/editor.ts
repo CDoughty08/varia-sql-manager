@@ -1,5 +1,5 @@
 import { editorGroupLimits } from '../../../shared/editor-groups'
-import { isTextDocument, type QueryTab } from '../documents'
+import { documentProvider, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { triggerEditorAction } from '../editor/actions'
@@ -33,7 +33,8 @@ interface SharedTabDocs {
  * Document & editor-group commands: Monaco action wrappers, word wrap, insert or overtype, workspace-aware moving
  * between open documents in tab order, pinning, and editor groups' splits and moves (docs/editor-groups.md).
  */
-export function editorContribution({ commands, documents, editorOptions, editorGroups, inputMode, tabRename, ssisDocuments, ssisEditorGroups }: Pick<Workbench, 'commands' | 'documents' | 'editorOptions' | 'editorGroups' | 'inputMode' | 'tabRename'> & {
+export function editorContribution({ commands, documents, editorOptions, editorGroups, inputMode, tabRename, ssisDocuments, ssisEditorGroups, queryHints }: Pick<Workbench, 'commands' | 'documents' | 'editorOptions' | 'editorGroups' | 'inputMode' | 'tabRename'> & {
+  readonly queryHints?: Workbench['queryHints']
   readonly ssisDocuments?: Workbench['ssisDocuments']
   readonly ssisEditorGroups?: Workbench['ssisEditorGroups']
 }): Disposable {
@@ -87,7 +88,29 @@ export function editorContribution({ commands, documents, editorOptions, editorG
       ? (ssis ? 'Open a second document in its editor group first.' : 'Open a second query in its editor group first.')
       : undefined
   }
+  const hintCommand = (invoke: (id: string) => void, allowMuted = false) => {
+    const available = (id: string) => !!queryHints?.available(id) && (allowMuted || !queryHints.isMuted(id))
+    return {
+      capture: (args?: CommandArgs) => ({ ...args, tabId: tab(args) }),
+      targetState: (args?: CommandArgs) => {
+        const doc = documents.get(tab(args))
+        return { activeDocumentIsQuery: !!doc && isQueryDocument(doc), activeDocumentProvider: documentProvider(doc), activeDocumentIsMultiServer: !!doc?.multiMode }
+      },
+      when: (args?: CommandArgs) => !isSsis(args) && available(tab(args)),
+      run: (args?: CommandArgs) => {
+        const id = tab(args)
+        if (!isSsis(args) && available(id)) invoke(id)
+      }
+    }
+  }
   const registrations = [
+    commands.register('editor.inspectQueryHints', hintCommand(id => { if (!queryHints?.inspect(id)) commands.reportWarning('There are no visible hints to inspect. Try Show Query Hints Now or check Query Hints in Options.') })),
+    commands.register('editor.showQueryHints', hintCommand(id => { queryHints?.toggleReveal(id) })),
+    commands.register('editor.toggleQueryHints', hintCommand(id => { queryHints?.toggleMute(id) }, true)),
+    commands.register('editor.setQueryHintMode', hintCommand(id => { queryHints?.chooseMode(id) }, true)),
+    commands.register('editor.hideQueryHint', hintCommand(id => { queryHints?.chooseMode(id, 'off') }, true)),
+    commands.register('editor.resetQueryHints', hintCommand(id => { queryHints?.restoreModes(id) }, true)),
+    commands.register('editor.configureQueryHint', hintCommand(id => { queryHints?.configure(id) }, true)),
     ...editorActions.map(([id, action]) => commands.register(id, { run: () => triggerEditorAction(documents, action) })),
     commands.register('editor.toggleWordWrap', { run: () => editorOptions.toggleWordWrap() }),
     // Disabled when a Monaco upgrade took away what the toggle relies on.

@@ -41,6 +41,28 @@ export const guideCatalog = {
     related: ['connect', 'query-output', 'results', 'multi-server-query'], commands: [{ id: 'file.new', context: 'workbench' }, { id: 'edit.quickFix', context: 'queryEditor' }, { id: 'query.execute', context: 'queryEditor' }, { id: 'query.executeStatementAtCaret', context: 'queryEditor' }, { id: 'query.parse', context: 'queryEditor' }, { id: 'edit.formatDocument', context: 'queryEditor' }, { id: 'edit.formatSelection', context: 'queryEditor' }, { id: 'edit.formatStatementAtCaret', context: 'queryEditor' }, { id: 'edit.formatWithProfile', context: 'queryEditor' }, { id: 'window.planHistory', context: 'workbench' }, { id: 'query.commitTransaction', context: 'workbench' }, { id: 'query.rollbackTransaction', context: 'workbench' }, { id: 'view.queryHistory', context: 'workbench' }], settings: ['queryExecution.statementAtCaret.withSelection', 'queryExecution.statementAtCaret.includeBatchSetPreamble', 'queryExecution.sqlServer.openTransactionWarningMinutes', 'queryExecution.sqlServer.openTransactionFallbackProbe', 'queryExecution.safety.enabled', 'queryExecution.safety.productionPrompt', 'queryExecution.safety.allowDeclareInReadOnly', 'textEditor.editorTab.activeTabEmphasis', 'textEditor.editorTab.showDialectIcons', 'textEditor.sqlFormatting.parseFailurePolicy', 'textEditor.sqlFormatting.verifyFormattingOutput', 'textEditor.sqlFormatting.lintOnlyMode', 'textEditor.sqlFormatting.confirmRewriteDiff', 'textEditor.sqlFormatting.formatOnSave', 'textEditor.sqlFormatting.formatOnPaste', 'textEditor.sqlFormatting.formatOnExecute', 'environment.queryHistory.enabled', 'environment.queryHistory.maxEntries', 'environment.queryHistory.maxPayloadMiB', 'environment.queryHistory.recordFailedQueries'], gestures: ['editor.wheelZoom'],
     sourceAreas: ['src/renderer/src/contributions/query.ts', 'src/renderer/src/plans/', 'src/renderer/src/services/queries.ts', 'src/renderer/src/services/documents.ts', 'src/renderer/src/services/targets.ts', 'src/renderer/src/services/session.ts', 'src/renderer/src/editor/create-editor.ts', 'src/renderer/src/editor/statement-preview.ts', 'src/renderer/src/editor/sql-quick-fixes.ts', 'src/shared/completion/expand-star.ts', 'src/renderer/src/editor/FormatProfileWidget.ts', 'src/renderer/src/services/sql-formatting.ts', 'src/renderer/src/settings/SqlFormattingStudio.tsx', 'src/renderer/src/settings/SqlFormattingPreview.tsx', 'src/shared/formatting/', 'src/shared/settings/sql-formatting.ts', 'src/main/sql-format-trust.ts', 'src/main/varia-format-config.ts', 'backend/Varia.Backend/Language/StatementScopeResolver.cs', 'src/renderer/src/OpenTransactionPopover.tsx', 'src/renderer/src/services/safety-guard.ts', 'src/renderer/src/safety/SafetyGuardDialog.tsx', 'src/shared/safety/guardrails.ts', 'src/renderer/src/editor-groups/SqlDocumentTab.tsx', 'src/renderer/src/settings/EditorTabOptionsPreview.tsx', 'src/shared/query-history.ts', 'src/main/query-history-store.ts', 'src/renderer/src/services/query-history.ts', 'src/renderer/src/history/QueryHistoryPanel.tsx']
   },
+  'query-hints': {
+    title: 'Read a query without running it',
+    summary: 'See output types, nullability and what a numeric sort position means in SQL Server and BigQuery.',
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL'],
+    sections: [
+      { id: 'read', title: 'Read labels beside a SELECT' },
+      { id: 'choose', title: 'Choose which hints appear' },
+      { id: 'inspect', title: 'Inspect labels from the keyboard' }
+    ],
+    related: ['run-query', 'bigquery'],
+    commands: [
+      { id: 'editor.showQueryHints', context: 'queryEditor' },
+      { id: 'editor.setQueryHintMode', context: 'queryEditor' },
+      { id: 'editor.toggleQueryHints', context: 'queryEditor' },
+      { id: 'editor.inspectQueryHints', context: 'queryEditor' }
+    ],
+    settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
+      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align'],
+    gestures: [],
+    sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
+      'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
+  },
   'query-output': {
     title: 'Keep each query with its output', summary: 'Show two queries side by side, resize their output and find missing results, messages or plans.',
     keywords: ['per-editor', 'hidden', 'toggle', 'switch', 'focus', 'below', 'right', 'position', 'split', 'window', 'popout', 'divider', 'status bar', 'execution plan', 'client statistics', 'unread'],

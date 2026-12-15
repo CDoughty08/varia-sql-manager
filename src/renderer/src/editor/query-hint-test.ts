@@ -33,6 +33,7 @@ export function queryHintTestHook(workbench: Workbench) {
         return handle && connections.isLive(handle.id) ? connections.bindingRevision(handle) : undefined
       }
       const revision = binding()
+      const suspension = workbench.queryHints.suspendFixture(model)
       const view = renderQueryHints(monaco, editor, quickInput, {
         current() {
           const shown = editorGroups.groupOf(id), now = documents.languageContext(model)
@@ -47,11 +48,12 @@ export function queryHintTestHook(workbench: Workbench) {
           return () => {
             for (const stop of stops) stop()
             active = undefined
+            suspension.dispose()
           }
         },
         cancelHover: () => editorPeek.cancelHover()
       }, items, appearance(options))
-      if (!view) return false
+      if (!view) { suspension.dispose(); return false }
       active = { id, view }
       return true
     },

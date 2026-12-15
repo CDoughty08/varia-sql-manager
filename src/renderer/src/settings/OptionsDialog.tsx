@@ -146,8 +146,6 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
         {appliesBadge && <span className="options-badge" data-tone="warning">{appliesBadge}</span>}
       </div>
       {descriptionSnippet && <p className="options-row-desc">{descriptionSnippet}</p>}
-      {key === 'textEditor.queryHints.nullability.states' && row.value === 'changed' &&
-        <span className="options-hint-effective">Shown only when the projection can be proven to change nullability.</span>}
       {effective && <span className="options-hint-effective">{effective}</span>}
       {error && <span className="options-field-error" id={id + '-error'}>{error}</span>}
     </div>

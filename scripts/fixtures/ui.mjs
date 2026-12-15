@@ -636,6 +636,22 @@ export const editorViewLines = scope => editorSurface(scope).locator('.view-line
 export const queryHintLabels = scope => editorViewLines(scope).locator('.query-hint-inline')
 export const queryHintActions = scope => editorSurface(scope).locator('.query-hint-action')
 export const queryHintOverflow = scope => editorSurface(scope).locator('.query-hint-overflow')
+export const queryHintMenuItem = (page, name) => openMenus(page).getByRole('menuitem', { name, exact: true })
+/** Options may open in a separate OS window. Scope tree pages and settings by their stable IDs, including Search. */
+export function queryHintOptions(window) {
+  const dialog = window.getByRole('dialog', { name: 'Options', exact: true })
+  return {
+    dialog, heading: optionsHeading(dialog),
+    page: id => dialog.locator(`[data-page="textEditor.queryHints.${id}"]`),
+    control: id => dialog.locator(`[data-setting="textEditor.queryHints.${id}"]`),
+    button: name => dialog.getByRole('button', { name, exact: true }),
+    preset: dialog.getByRole('combobox', { name: 'Visibility preset', exact: true }),
+    preview: dialog.getByRole('table', { name: 'Preset preview', exact: true }),
+    modified: dialog.getByRole('button', { name: /^Modified \(/ }),
+    search: dialog.getByRole('searchbox', { name: 'Search Options', exact: true }),
+    conflict: dialog.getByRole('alert').filter({ hasText: 'Settings changed elsewhere' })
+  }
+}
 export const editorFindWidget = scope => editorSurface(scope).locator('.find-widget')
 export const editorText = page => editorViewLines(page).innerText()
 /**

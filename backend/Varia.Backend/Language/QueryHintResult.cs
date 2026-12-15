@@ -11,7 +11,7 @@ internal sealed record QueryHintType(string Base, QueryHintCapacity? Capacity = 
 internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, int? Parent = null, bool? ReturnsRows = null,
     int? Scope = null, int? Source = null, int? Ordinal = null, QueryHintFacet<string>? Name = null,
     QueryHintFacet<QueryHintType>? Type = null, QueryHintFacet<bool?>? Nullable = null,
-    string? Form = null, int? AliasEnd = null, int? Output = null, string? Clause = null);
+    string? Form = null, int? AliasEnd = null, int? Output = null, string? Clause = null, int? AliasStart = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
     bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,
@@ -74,7 +74,10 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.Parent is not null || item.ReturnsRows is not null || item.Scope is null ||
             item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
             item.Kind is "star" or "ordinal" && item.Name is not null) throw Invalid();
-        if (item.Kind != "output" && (item.Form is not null || item.AliasEnd is not null) ||
+        if (item.Kind != "output" && (item.Form is not null || item.AliasEnd is not null || item.AliasStart is not null) ||
+            item.AliasStart is { } aliasStart && (request.Context.ProviderId != Providers.SqlServer ||
+                item.AliasEnd is not null || aliasStart < items[item.Scope!.Value].Span.Start ||
+                !new QueryHintSpan(aliasStart, item.Span.Start).Valid(request.Text)) ||
             item.Form is not (null or "column" or "cast" or "local" or "literal" or "expression") ||
             item.AliasEnd is { } aliasEnd && (aliasEnd > items[item.Scope!.Value].Span.End ||
                 !new QueryHintSpan(item.Span.End, aliasEnd).Valid(request.Text))) throw Invalid();
