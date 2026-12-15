@@ -1283,7 +1283,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   the Scripting page from `src/shared/scripting/options.ts`), with defaults, bounds, platforms and zod schemas built from
   the definitions. Only main reads and writes `settings.json` (`SettingsStore`: overrides only, read before every
   write, atomic, invalid files quarantined); the renderer gets validated values through `SettingsService` and changes
-  them only with `updateSettings` patches.
+  them only with `updateSettings` patches. A guarded update sends the original saved values for exactly the changed
+  keys, even on reset. A missing override uses the default. Main compares the values during the serialized read and merge. A mismatch rejects
+  the entire patch and returns the conflicting keys. Session-only toggles never establish a saved base.
 - **Colours** live only in `src/shared/theme/`; CSS and TSX use `var(--varia-*)` (`tests/theme-css.test.ts`). Theme files
   are untrusted: only main reads them, and the renderer applies only the validated map main sends.
 - **Metrics.** Sizes, radii, shadows and motion are tokens in `src/shared/theme/metrics.ts`, mirrored on `:root` in

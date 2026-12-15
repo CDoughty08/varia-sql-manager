@@ -90,6 +90,7 @@ import { sessionLimits, type ReloadPins, type RestoredDocument, type RestoredSes
 import { remapEditorGroups, type EditorGroupsLayout } from '../shared/editor-groups'
 import { lossDetails } from '../shared/files/recovery'
 import { commandTitle } from '../shared/settings/catalog'
+import { SettingsConflictError } from '../shared/settings/schema'
 import { anyPopoutWindowName, dialogWindowKind, dialogWindowName, editorPopoutWindowName } from '../shared/popouts'
 import { windowControls } from '../shared/theme/metrics'
 import { AppearanceService, windowChromeFor } from './appearance'
@@ -520,6 +521,7 @@ function errorMessage(error: unknown, fallback: string): string {
 
 /** A backend failure keeps its code and, for a failed connection, its details (never the connection string or password). */
 function failure(error: unknown, fallback: string): ApiResult<never> {
+  if (error instanceof SettingsConflictError) return error.response
   if (!(error instanceof BackendError)) return { ok: false, error: errorMessage(error, fallback) }
   return { ok: false, error: errorMessage(error, fallback), code: error.code, ...(error.details ? { details: error.details } : {}) }
 }
