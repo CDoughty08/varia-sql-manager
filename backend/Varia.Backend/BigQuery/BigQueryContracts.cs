@@ -149,13 +149,13 @@ internal sealed record BigQueryChildTable(int ResultIndex, string? Name, string 
 internal sealed record BigQueryJobSummary(string Project, string JobId, string? Location = null, string? StatementType = null, long? BytesProcessed = null,
     long? BytesBilled = null, bool? CacheHit = null, long? SlotMs = null, string? User = null, long? CreatedAt = null, long? StartedAt = null, long? EndedAt = null,
     string? Priority = null, bool? UseLegacySql = null, long? MaximumBytesBilled = null, bool? Session = null, List<BigQueryJobLabel>? Labels = null, BigQueryDestinationTable? Destination = null,
-    List<BigQueryChildTable>? ChildTables = null);
+    List<BigQueryChildTable>? ChildTables = null, string? ParentJobId = null);
 
 /// <summary>bigquery.dryRun's parameters (src/shared/bigquery/dry-run.ts): a connected handle, GoogleSQL text (the editor's,
 /// or the text Execute is about to run) and the tab's default dataset; or, instead of text, Remote: a results.remoteQuery request
 /// whose query is estimated (docs/bigquery.md, Sort and filter in BigQuery). SessionId is the tab's (query.execute's sessionId):
 /// when the tab already has a BigQuery session the text is dry-run in it, so temp tables and variables resolve; none is created.</summary>
-internal sealed record BigQueryDryRunArgs(string ConnectionId, string? Sql = null, string? Dataset = null, RemoteDryRunArgs? Remote = null, string? SessionId = null, bool NoDefaultDataset = false, IReadOnlyList<LineMapSegment>? LineMap = null, int? StartColumn = null);
+internal sealed record BigQueryDryRunArgs(string ConnectionId, string? Sql = null, string? Dataset = null, RemoteDryRunArgs? Remote = null, string? SessionId = null, bool NoDefaultDataset = false, IReadOnlyList<LineMapSegment>? LineMap = null, int? StartColumn = null, IReadOnlyList<BigQueryQueryParameterDto>? Parameters = null);
 
 /// <summary>A results.remoteQuery request (view, distinct, sample or rerun) to estimate, without its query ID; the answer says
 /// whether running it would fall back to the original query (BigQueryDryRunResult.Fallback).</summary>
@@ -267,7 +267,7 @@ internal sealed record BigQueryProperties(
 /// </summary>
 internal sealed record BigQueryAttachArgs(string ConnectionId, string SessionId, string QueryId, string JobKey, string JobId, string Project, string? Location = null,
     int MaxRows = 0, int MaxResultSets = 10, bool AdoptSession = false, string? Transaction = null, bool Detached = false, string? Residence = null,
-    int? WindowCacheMiB = null, bool? Prices = null);
+    int? WindowCacheMiB = null, bool? Prices = null, bool Owned = false);
 
 /// <summary>bigquery.endIdleSessions (main only, before every backend stop main makes): KeepJobKeys are the job keys of
 /// tabs kept at quit, whose idle sessions with an open or unknown transaction are left for the next start.</summary>

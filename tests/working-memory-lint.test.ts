@@ -130,7 +130,7 @@ it('reads BigQuery\'s remote rows only through the block cache, and builds unlim
   // index's billed bulk read (BigQueryService.Bulk.cs) reads only its own INFORMATION_SCHEMA jobs' rows: a page per job and a dataset's
   // rows at a time, under the page and dataset character limits, before the index holds them under its budget.
   // Reading a session's default project and dataset back (BigQueryService.Sessions.cs) reads one row of two system variables.
-  expect(uses(/\bQueryResultsAsync\b/g).sort()).toEqual(['BigQuery/BigQueryService.Bulk.cs', 'BigQuery/BigQueryService.Jobs.cs','BigQuery/BigQueryService.Script.cs', 'BigQuery/BigQueryService.Sessions.cs', ...Array(3).fill('SqlService.BigQueryExecution.cs'), 'SqlService.BigQueryResidence.cs', 'SqlService.BigQueryViews.cs'])
+  expect(uses(/\bQueryResultsAsync\b/g).sort()).toEqual(['BigQuery/BigQueryService.Bulk.cs', 'BigQuery/BigQueryService.Jobs.cs', 'BigQuery/BigQueryService.Script.cs', 'BigQuery/BigQueryService.Sessions.cs', 'BigQuery/BigQueryWindowedProfile.cs', ...Array(3).fill('SqlService.BigQueryExecution.cs'), 'SqlService.BigQueryResidence.cs', 'SqlService.BigQueryViews.cs'])
   const load = residence.indexOf('private async Task<QueryResult> RemoteLoadAsync(')
   expect(load).toBeGreaterThan(0)
   expect(residence.indexOf('bigQuery.QueryResultsAsync(')).toBeGreaterThan(load)
@@ -212,7 +212,7 @@ it('reads BigQuery\'s remote rows only through the block cache, and builds unlim
   // table's metadata and its tabledata.list), by Job History (a jobs.list page and a jobs.get, under a byte limit) and by a
   // script's children (a jobs.list page of full jobs, under a byte limit): no request of another shape (a table's data
   // endpoint by hand) reaches it.
-  expect(uses(/\bSendRawAsync\b/g).sort()).toEqual([...Array(2).fill('BigQuery/BigQueryService.History.cs'), ...Array(3).fill('BigQuery/BigQueryService.Jobs.cs'), 'BigQuery/BigQueryService.Sessions.cs', ...Array(2).fill('SqlService.BigQueryPreview.cs')])
+  expect(uses(/\bSendRawAsync\b/g).sort()).toEqual(['BigQuery/BigQueryJobPlan.cs', ...Array(2).fill('BigQuery/BigQueryService.History.cs'), ...Array(3).fill('BigQuery/BigQueryService.Jobs.cs'), 'BigQuery/BigQueryService.Sessions.cs', ...Array(2).fill('SqlService.BigQueryPreview.cs')])
   expect(count(tableRowsBody, /\bSendRawAsync\(service, request, t\)/g)).toBe(1)
   expect(count(jobs.slice(jobs.indexOf('async Task<BigQueryPage> ResultsPageAsync('), jobs.indexOf('internal Task<BigQueryPage> TableRowsAsync(')), /\bSendRawAsync\(service, request, token\)/g)).toBe(1)
   // ...and Save Results As, which writes a windowed result's pages to the file as they come (SqlService.BigQueryExport.cs).

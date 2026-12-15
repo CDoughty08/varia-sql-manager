@@ -74,6 +74,24 @@ internal static class ColumnProfiler
 
     internal sealed class ProfileTooLargeException() : Exception("The profile needs more result memory than the budget has.");
 
+    /// <summary>One layout per active run, reused for raw and packed pages. A run skipped by the view needs neither
+    /// a layout nor an unpack room.</summary>
+    private sealed class ProfileReader(PageRooms? rooms, int columns) : IDisposable
+    {
+        private PageRoom? room;
+        private int[]? scratch;
+
+        public PageView Read(StoredPage page)
+        {
+            var body = rooms is not null && page.Set is { } set
+                ? set.Raw(page) ?? set.Read(page, (room ??= rooms.Rent()).Bytes)
+                : page.Body();
+            return PageView.Parse(body.AsSpan(0, page.Length), columns, scratch ??= new int[PageView.ScratchLength(columns)]);
+        }
+
+        public void Dispose() => room?.Dispose();
+    }
+
     /// <summary>The profile of a result's sealed rows, or of a view's. The pages are read in <paramref name="workers"/> runs
     /// at once (<see cref="WorkersFor"/> by default), on the share of the threads the gate gives it, each with figures of its own, merged in page order: every figure is a
     /// count, a sum, a lowest or highest, or a set, so the profile is the one a single thread gives, whose lowest and highest
@@ -84,13 +102,18 @@ internal static class ColumnProfiler
         using var pin = set.Pin();
         long baseRows = 0;
         foreach (var page in pages) baseRows += page.Rows;
-        byte[]? included = null;
+        RowBitmap? included = null;
         if (view is not null)
         {
-            included = new byte[(baseRows + 7) / 8];
-            foreach (var row in view.Order) if (row < baseRows) included[row >> 3] |= (byte)(1 << (row & 7));
+            included = new RowBitmap(baseRows);
+            for (var i = 0; i < view.Order.Length; i++)
+            {
+                if ((i & (ViewSorter.CancelEvery - 1)) == 0) token.ThrowIfCancellationRequested();
+                var row = view.Order[i];
+                if (row < baseRows) included.Add(row);
+            }
         }
-        bool Included(long row) => included is null || (included[row >> 3] & (1 << (int)(row & 7))) != 0;
+        bool Included(long row) => included is null || included.Contains(row);
         var rows = view?.Rows ?? baseRows;
         var guessed = set.Lengths.Any(length => length.Estimated);
         var count = set.Wires.Count;
@@ -98,9 +121,14 @@ internal static class ColumnProfiler
         // the budget (refused: the profile is too large, and SqlService tries again on one thread, which needs one room).
         // A page with no set (a view read's, its own bytes) is read as it is, as the other fused readers read it (PageRooms.Over).
         var largest = 0;
-        foreach (var page in pages) if (page.Set is not null && set.Raw(page) is null) largest = Math.Max(largest, page.Length);
+        if (columns.Count > 0)
+            foreach (var page in pages)
+            {
+                token.ThrowIfCancellationRequested();
+                if (page.Length > largest && page.Set is not null && (included is null || included.Intersects(page)) && set.Raw(page) is null)
+                    largest = page.Length;
+            }
         using var rooms = largest > 0 ? new PageRooms(set, largest, 0, () => new ProfileTooLargeException()) : null;
-        ReadOnlySpan<byte> Body(StoredPage page, PageRoom? room) => room is null || page.Set is null ? page.Body() : set.Read(page, room.Bytes).AsSpan(0, page.Length);
         // A run for each thread asked for (the working memory is reserved for that many), read on the share of the
         // threads the gate gives. A run is one item, so a profile holding more than its share gives a thread back only
         // as one of its runs ends; more, smaller runs would each need figures (and memory) of their own.
@@ -134,19 +162,19 @@ internal static class ColumnProfiler
         {
             var own = parts[run] = [.. columns.Select(column => new Accumulator(set, column, charges))];
             var size = sized[run] = new LengthStats();
-            var scratch = new int[PageView.ScratchLength(count)];
-            using var room = own.Length > 0 ? rooms?.Rent() : null;
+            using var reader = own.Length > 0 ? new ProfileReader(rooms, count) : null;
             for (var index = From(run); index < From(run + 1); index++)
             {
                 if (Volatile.Read(ref failed) != 0) return;
                 token.ThrowIfCancellationRequested();
                 var page = pages[index];
+                if (included is not null && !included.Intersects(page)) { pass.Done(); continue; }
                 var first = page.FirstRow;
                 var measured = page.Lengths.Rows == page.Rows;
                 var estimated = new HashSet<int>();
                 if (measured) page.Lengths.EstimatedRows(0, page.Rows, row => estimated.Add(row));
                 // Row sizes come from the page's lengths: with no columns asked (the row-size bar), the body is never parsed.
-                var parsed = own.Length > 0 ? PageView.Parse(Body(page, room), count, scratch) : default;
+                var parsed = reader is null ? default : reader.Read(page);
                 for (var r = 0; r < page.Rows; r++)
                 {
                     if (!Included(first + r)) continue;
@@ -174,14 +202,14 @@ internal static class ColumnProfiler
             Each(run =>
             {
                 var own = counts[run] = [.. binned.Select(_ => new long[Bins])];
-                var scratch = new int[PageView.ScratchLength(count)];
-                using var room = rooms?.Rent();
+                using var reader = new ProfileReader(rooms, count);
                 for (var index = From(run); index < From(run + 1); index++)
                 {
                     if (Volatile.Read(ref failed) != 0) return;
                     token.ThrowIfCancellationRequested();
                     var page = pages[index];
-                    var parsed = PageView.Parse(Body(page, room), count, scratch);
+                    if (included is not null && !included.Intersects(page)) { second.Done(); continue; }
+                    var parsed = reader.Read(page);
                     for (var r = 0; r < page.Rows; r++)
                     {
                         if (!Included(page.FirstRow + r)) continue;

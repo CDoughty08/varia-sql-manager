@@ -139,6 +139,7 @@ import { ProxyDocumentService } from '../../src/renderer/src/agent/ProxyDocument
 import { CredentialDocumentService } from '../../src/renderer/src/agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../../src/renderer/src/contributions/bigquery-jobs'
 import { JobHistoryService } from '../../src/renderer/src/bigquery/JobHistoryService'
+import { BigQueryPlanService } from '../../src/renderer/src/bigquery/BigQueryPlanService'
 import { agentProxyContribution } from '../../src/renderer/src/contributions/agent-proxy'
 import { ObjectSearchService } from '../../src/renderer/src/search/ObjectSearchService'
 import { fakeLive } from './live-handle'
@@ -664,7 +665,8 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   queries.onQueryRecorded = record => { void queryHistory.recordExecution(record) }
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
   const output = new QueryOutputService()
-  const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf, output, results, notifications })
+  const bigQueryPlans = new BigQueryPlanService(documents)
+  const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf, output, results, notifications, openPlan: params => { bigQueryPlans.open(params); documents.focusActive() } })
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
   const unbindOutput = output.bind({
     documents, queries, results, queryPlans, events, editorGroups, workspace, page: mainPage,
@@ -853,6 +855,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     deadlocks,
     operations,
     jobHistory,
+    bigQueryPlans,
     jobActivity,
     ssisCandidates,
     agentRuns,
@@ -988,6 +991,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     ssisPlaces.dispose()
     ssisDbBridge.dispose()
     jobHistory.dispose()
+    bigQueryPlans.dispose()
     ssisCandidates.dispose()
     agentRuns.dispose()
     jobActivity.dispose()
@@ -1100,6 +1104,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     liveViews,
     operations,
     jobHistory,
+    bigQueryPlans,
     jobActivity,
     ssisCandidates,
     agentRuns,

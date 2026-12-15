@@ -91,7 +91,7 @@ export function focusOutput(host: FocusHost, tabId: string, target: Destination 
     let candidate: HTMLElement | null = null
     switch (view) {
       case 'messages': candidate = root.querySelector('[data-pane-focus="messages"]:not([data-messages-strip] *)'); break
-      case 'plan': candidate = root.querySelector('.plan-canvas'); break
+      case 'plan': candidate = root.querySelector('.plan-canvas, .bq-plan-canvas-host, .bq-plan-script-chooser button, .bq-plan-fallback-card'); break
       case 'statistics': candidate = root.querySelector('.client-statistics [data-output-view="live"]'); break
       case 'results': {
         if (!key) return fallback()

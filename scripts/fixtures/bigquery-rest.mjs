@@ -9,7 +9,7 @@ import { createServer } from 'node:http'
 import { gunzipSync } from 'node:zlib'
 
 /** Starts the fake on a free loopback port; `expire(table)` makes a result table answer 404, as an expired one does. */
-export async function startBigQueryRest({ project = 'varia-emulator', dataset = 'varia_fixture', rows = 60_000, sampleRows = 400, objects = false } = {}) {
+export async function startBigQueryRest({ project = 'varia-emulator', dataset = 'varia_fixture', rows = 60_000, sampleRows = 400, objects = false, bytesBilled = 0 } = {}) {
   const schema = { fields: [{ name: 'n', type: 'INTEGER', mode: 'NULLABLE' }, { name: 's', type: 'STRING', mode: 'NULLABLE' }] }
   const row = i => ({ f: [{ v: String(i) }, { v: `row ${i}` }] })
   /** Result tables by id: their row count. */
@@ -33,10 +33,12 @@ export async function startBigQueryRest({ project = 'varia-emulator', dataset = 
   const destination = table => ({ projectId: project, datasetId: '_anon_fake', tableId: table })
   const job = (id, state = running === id ? 'RUNNING' : 'DONE') => {
     const entry = jobs.get(id)
+    const createdAt = entry.createdAt ?? Date.now()
+    const endedAt = Math.max(createdAt + 1, Date.now())
     return {
       kind: 'bigquery#job', id: `${project}:US.${id}`, jobReference: reference(id), status: { state },
       configuration: { jobType: 'QUERY', query: { query: entry.query, useLegacySql: false, destinationTable: destination(entry.table), ...entry.dataset ? { defaultDataset: entry.dataset } : {} } },
-      statistics: { creationTime: '1', startTime: '1', endTime: '2', query: { statementType: 'SELECT', totalBytesProcessed: '0', totalBytesBilled: '0', cacheHit: false } }
+      statistics: { creationTime: String(createdAt), startTime: String(createdAt), endTime: String(endedAt), query: { statementType: 'SELECT', totalBytesProcessed: String(bytesBilled), totalBytesBilled: String(bytesBilled), cacheHit: false } }
     }
   }
   const notFound = what => [404, { error: { code: 404, message: `Not found: ${what}`, errors: [{ reason: 'notFound', message: `Not found: ${what}` }] } }]
@@ -91,7 +93,7 @@ export async function startBigQueryRest({ project = 'varia-emulator', dataset = 
       const sample = /TABLESAMPLE/i.test(config.query ?? '')
       const table = `anon_${++next}`
       tables.set(table, sample ? Math.min(sampleRows, rows) : rows)
-      jobs.set(id, { query: config.query ?? '', table, dataset: config.defaultDataset })
+      jobs.set(id, { query: config.query ?? '', table, dataset: config.defaultDataset, createdAt: Date.now() })
       if (holdNext) { running = id; holdNext = false }
       inserted.push({ id, query: config.query ?? '', parameters: config.queryParameters ?? [] })
       return [200, job(id)]

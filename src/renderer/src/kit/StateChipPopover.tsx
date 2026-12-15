@@ -160,9 +160,10 @@ export default function StateChipPopover({
       wasPopoverOpenRef.current = true
       const popover = popoverRef.current
       if (popover) {
-        const firstFocusable = popover.querySelector<HTMLElement>(
-          'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
-        )
+        const firstFocusable = popover.querySelector<HTMLElement>('[data-autofocus]:not(:disabled)')
+          ?? popover.querySelector<HTMLElement>(
+            'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+          )
         ;(firstFocusable ?? popover).focus({ preventScroll: true })
       }
     } else if (!wasPopoverOpenRef.current) {

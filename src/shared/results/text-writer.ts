@@ -55,8 +55,9 @@ export interface TextColumn { readonly name: string; readonly dataType: string; 
 /** Inclusive [first, last] ranges of rows and of columns. */
 export interface TextPart { readonly rows: readonly (readonly [number, number])[]; readonly columns: readonly (readonly [number, number])[] }
 export interface ResolvedPart { readonly rows: readonly (readonly [number, number])[]; readonly columns: readonly number[] }
-/** The decoded page containing a row. Row-wise writers also supply the end of the range and its selected columns. */
+/** The decoded page containing a row. Writers also supply the end of the range and its selected columns. */
 export type PageAt = (row: number, last?: number, selected?: readonly number[]) => PageView
+export type WriteChunk = (chunk: Uint8Array) => Promise<void>
 
 export const isCopyFormat = (value: unknown): value is CopyFormat =>
   value === 'tsv' || value === 'raw' || value === 'quotedTsv' || value === 'csv' || value === 'json' || value === 'sqlIn' || value === 'sqlInsert' || value === 'markdown'
@@ -114,6 +115,25 @@ export class ChunkedBytes {
   }
   /** Sealed chunks, oldest first; each is taken once. */
   take(): Uint8Array[] { return this.full.splice(0) }
+  get hasChunks(): boolean { return this.full.length > 0 }
+  /** Await each write before producing more output. The sink borrows each chunk only until its write settles. */
+  async drain(write: WriteChunk, final = false): Promise<void> {
+    const chunks = this.take()
+    if (final && this.used > 0) {
+      chunks.push(this.chunk.subarray(0, this.used))
+      this.used = 0
+    }
+    try {
+      for (const chunk of chunks) {
+        await write(chunk)
+        chunk.fill(0)
+      }
+    } catch (error) {
+      for (const chunk of chunks) chunk.fill(0)
+      this.chunk.fill(0)
+      throw error
+    }
+  }
   /** Everything written, as one array. */
   bytes(): Uint8Array {
     this.seal()
@@ -843,17 +863,37 @@ export function resolvePart(part: unknown, columnCount: number, available: numbe
  * Writes rows [first, last] through `pageAt(row)`, which returns a decoded page holding the row (with `firstRow` and
  * `rowCount`); `afterPage` runs after each page (the fake backend streams or writes chunks there).
  */
-export async function writeRows(writer: TextWriter, pageAt: PageAt, selected: readonly number[], first: number, last: number, afterPage: () => Promise<void> = async () => {}): Promise<void> {
+export async function writeRows(writer: TextWriter, pageAt: PageAt, selected: readonly number[], first: number, last: number, afterPage: () => Promise<void> = async () => {}, writeChunk?: WriteChunk): Promise<void> {
   for (let row = first; row <= last;) {
     const page = pageAt(row, last, selected)
     const end = Math.min(last, page.firstRow + page.rowCount - 1)
-    for (let r = row; r <= end; r++) writer.row(page, r - page.firstRow, selected)
+    for (let r = row; r <= end; r++) {
+      writer.row(page, r - page.firstRow, selected)
+      if (writeChunk && writer.out.hasChunks) await writer.out.drain(writeChunk)
+    }
     row = end + 1
     await afterPage()
   }
 }
 
 export interface TurnedPart { readonly positions: readonly number[]; readonly names: readonly string[]; readonly columns: readonly number[]; readonly capped: number }
+
+/** Request only one source column at a time. A gap in the selection ends the current run. */
+function* columnPages(pageAt: PageAt, positions: readonly number[], column: number) {
+  const selected = [column]
+  for (let i = 0; i < positions.length;) {
+    let row = positions[i++]
+    while (i < positions.length && positions[i] === positions[i - 1] + 1) i++
+    const last = positions[i - 1]
+    while (row <= last) {
+      const page = pageAt(row, last, selected)
+      const end = Math.min(last, page.firstRow + page.rowCount - 1)
+      yield { page, first: row - page.firstRow, last: end - page.firstRow }
+      row = end + 1
+    }
+  }
+}
+
 /**
  * A resolved part as a transposed grid draws it: the rows written (those at positions under MAX_TRANSPOSED_ROWS), their
  * fields' names ("Row N", or `headerColumn`'s values, made distinct), and the rows left out past them.
@@ -865,22 +905,26 @@ export function turnPlan(plan: ResolvedPart, pageAt: PageAt, headerColumn: numbe
     for (let position = first; position <= Math.min(last, MAX_TRANSPOSED_ROWS - 1); position++) positions.push(position)
     capped += Math.max(0, last - Math.max(first, MAX_TRANSPOSED_ROWS) + 1)
   }
-  const names = !named ? [] : positions.map(position => {
-    if (headerColumn === undefined) return `Row ${position + 1}`
-    const page = pageAt(position)
-    return fieldName(page, position - page.firstRow, headerColumn)
-  })
+  const names: string[] = []
+  if (named && headerColumn === undefined) {
+    for (const position of positions) names.push(`Row ${position + 1}`)
+  } else if (named && headerColumn !== undefined) {
+    for (const { page, first, last } of columnPages(pageAt, positions, headerColumn))
+      for (let row = first; row <= last; row++) names.push(fieldName(page, row, headerColumn))
+  }
   return { positions, names: uniqueFields(names), columns: plan.columns, capped }
 }
 
 /** Writes a transposed part: the line that names its fields, then a line per column; `afterLine` runs after each. */
-export async function writeColumns(writer: TextWriter, pageAt: PageAt, turned: TurnedPart, afterLine: () => Promise<void> = async () => {}): Promise<void> {
+export async function writeColumns(writer: TextWriter, pageAt: PageAt, turned: TurnedPart, afterLine: () => Promise<void> = async () => {}, writeChunk?: WriteChunk): Promise<void> {
   writer.transposedHeader(turned.names)
   for (const column of turned.columns) {
     writer.beginColumn(column)
-    for (const position of turned.positions) {
-      const page = pageAt(position)
-      writer.columnCell(page, position - page.firstRow, column)
+    for (const { page, first, last } of columnPages(pageAt, turned.positions, column)) {
+      for (let row = first; row <= last; row++) {
+        writer.columnCell(page, row, column)
+        if (writeChunk && writer.out.hasChunks) await writer.out.drain(writeChunk)
+      }
     }
     writer.endColumn()
     await afterLine()
@@ -952,6 +996,8 @@ export async function copyText({ columns, pageAt, available, parts, headers, crl
 }
 
 export interface ExportRequest {
+  /** Stream output instead of retaining it in writer.out. Each chunk is cleared when the write settles. */
+  readonly writeChunk?: WriteChunk
   readonly columns: readonly TextColumn[]
   /** The result's kind: a diff saves its marker and row numbers first (savedColumns). */
   readonly kind?: string
@@ -965,20 +1011,21 @@ export interface ExportRequest {
 }
 /** A whole result as Save Results As writes it; `transposed`, as a transposed grid draws it (the writer's `rows` are then
  *  the source rows written and its `capped` those left out). */
-export async function exportText({ columns, kind, pageAt, rows, format, headers, nullText, transposed = false, headerColumn }: ExportRequest, afterPage?: (writer: TextWriter) => Promise<void>): Promise<TextWriter> {
+export async function exportText({ columns, kind, pageAt, rows, format, headers, nullText, transposed = false, headerColumn, writeChunk }: ExportRequest, afterPage?: (writer: TextWriter) => Promise<void>): Promise<TextWriter> {
   const writer = new TextWriter(exportOptions(format, headers, nullText), columns)
   const all = savedColumns(columns, kind)
   const after = afterPage && (() => afterPage(writer))
   writer.begin()
   if (transposed) {
     const turned = turnPlan({ rows: rows > 0 ? [[0, rows - 1]] : [], columns: all }, pageAt, headerColumn, headers || format === 'json')
-    if (all.length > 0 && (headers || format === 'json' || turned.positions.length > 0)) await writeColumns(writer, pageAt, turned, after)
+    if (all.length > 0 && (headers || format === 'json' || turned.positions.length > 0)) await writeColumns(writer, pageAt, turned, after, writeChunk)
     writer.rows = turned.positions.length
     writer.capped = turned.capped
   } else {
     writer.header(all)
-    if (rows > 0) await writeRows(writer, pageAt, all, 0, rows - 1, after)
+    if (rows > 0) await writeRows(writer, pageAt, all, 0, rows - 1, after, writeChunk)
   }
   writer.end()
+  if (writeChunk) await writer.out.drain(writeChunk, true)
   return writer
 }

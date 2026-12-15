@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
-import type { ApiResult, BackendState, IndexChangedEvent, OpenedFiles, RecentFile, ResultsJobProgress, RpcMethod, RpcMethods, ShortcutsSnapshot, VariaApi } from '../shared/contracts'
+import type { ApiResult, BackendState, BigQueryJobSummary, IndexChangedEvent, OpenedFiles, RecentFile, ResultsJobProgress, RpcMethod, RpcMethods, ShortcutsSnapshot, VariaApi } from '../shared/contracts'
 import type { ConnectContext } from '../shared/connections'
 import type { ConnectionBindingsChanged } from '../shared/connection-bindings'
 import type { CommandId } from '../shared/commands/catalog'
@@ -97,6 +97,10 @@ const api: VariaApi = {
   bigQueryProperties: params => request('bigquery.properties', params),
   bigQueryJob: params => request('bigquery.jobs.get', params),
   bigQueryCancelJob: params => request('bigquery.jobs.cancel', params),
+  bigQueryJobPlan: params => request('bigquery.jobs.plan', params),
+  bigQueryCopyToTable: params => request('bigquery.copyToTable', params),
+  bigQueryWindowedProfile: params => request('bigquery.windowedProfile', params),
+  cancelBigQueryWindowedProfile: requestIds => ipcRenderer.invoke('varia:bigquery-profile-cancel', { requestIds }),
   bigQueryResetSessionDefaults: params => request('bigquery.resetSessionDefaults', params),
   bigQueryIndexEstimate: params => request('bigquery.indexEstimate', params),
   databases: connectionId => request('databases.list', { connectionId }),
@@ -218,6 +222,11 @@ const api: VariaApi = {
     const listener = (_event: Electron.IpcRendererEvent, event: IndexChangedEvent) => callback(event)
     ipcRenderer.on('varia:index-changed', listener)
     return () => { ipcRenderer.removeListener('varia:index-changed', listener) }
+  },
+  onBigQueryJobSettled: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, job: BigQueryJobSummary) => callback(job)
+    ipcRenderer.on('varia:bigquery-job-settled', listener)
+    return () => { ipcRenderer.removeListener('varia:bigquery-job-settled', listener) }
   },
   restartBackend: () => ipcRenderer.invoke('varia:backend-restart'),
   openResultsPort: () => ipcRenderer.invoke('varia:results-port-open'),

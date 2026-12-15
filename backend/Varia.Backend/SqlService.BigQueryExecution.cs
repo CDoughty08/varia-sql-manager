@@ -155,6 +155,7 @@ internal sealed partial class SqlService
         // (so it goes without a default dataset BigQuery would refuse) (docs/bigquery.md, Session defaults).
         var defaultsUse = attach is null ? GoogleSqlScanner.SessionDefaults(args.Sql) : default;
         if (attach is null && BigQueryErrors.IsLegacySql(args.Sql)) throw new RequestException("LEGACY_SQL", BigQueryErrors.LegacySql);
+        var (parameterMode, queryParameters) = attach is null ? BigQueryParameters.Build(args.Parameters) : (null, null);
         if (args.MaximumBytesBilled is < 1 or > BigQueryLimits.MaxSafeInteger) throw new RequestException("INVALID_PARAMS", "Maximum bytes billed is outside its supported range.");
         // Checked before any job runs, so a bad setting costs nothing.
         var cellCaps = CellCaps.Resolve(args.MaxTextChars, args.MaxDocumentChars, args.MaxBinaryBytes);
@@ -291,15 +292,18 @@ internal sealed partial class SqlService
         // could not be confirmed (cancelFailed).
         var unconfirmedCancel = false;
         var cancelFailed = false;
+        // Only jobs inserted by this backend process (or in-session recoveries flagged Owned / tracked by this backend)
+        // emit bigquery.jobSettled; Job History Re-attach, Open Results, and Hot Exit restores from prior sessions must never inflate Today's Spend.
+        var reportSettled = attach is null || attach.Owned;
         void StopJob()
         {
             // Leave it running, or a later attach that took the job over: the job carries on in BigQuery.
             if (running.LeavesJob) return;
             session.ActiveCancelled = true;
             if (!Volatile.Read(ref insertSettled)) return;
-            if (!Volatile.Read(ref sent) || Volatile.Read(ref complete)) return;
+            if (!Volatile.Read(ref sent) || Volatile.Read(ref complete) || Volatile.Read(ref attachedDone)) return;
             if (Interlocked.Exchange(ref stopAsked, 1) != 0) return;
-            bigQuery.CancelJob(connection, project, jobId, location, maybeUnborn: !Volatile.Read(ref created));
+            bigQuery.CancelJob(connection, project, jobId, location, maybeUnborn: !Volatile.Read(ref created), reportSettled: Volatile.Read(ref reportSettled));
         }
         using var stopJob = token.Register(StopJob);
 
@@ -399,6 +403,11 @@ internal sealed partial class SqlService
             // A re-attach of the session's own held job (cut off by the network, left running, or followed by a superseded
             // attach) follows that job rather than waiting for it; the tail stays until the identity check passes.
             var following = attach is { AdoptSession: true } && session.Tail is { } held && held.JobId == attach.JobId;
+            if (attach is { AdoptSession: true })
+            {
+                var ownedByBackend = attach.Owned || (following ? session.Tail!.ReportSettled : session.HasInserted(jobId));
+                Volatile.Write(ref reportSettled, ownedByBackend);
+            }
             if (session.Tail is { } tail && !following)
             {
                 // The session's last job (stopped, or cut off by the network) must reach DONE first; Stop cancels it.
@@ -410,7 +419,7 @@ internal sealed partial class SqlService
                 {
                     if (running.LeavesJob || Interlocked.Exchange(ref tailAsked, 1) != 0) return;
                     tail.Cancelled = true;
-                    bigQuery.CancelJob(connection, project, tail.JobId, tail.Location, maybeUnborn: !tail.Created);
+                    bigQuery.CancelJob(connection, project, tail.JobId, tail.Location, maybeUnborn: !tail.Created, reportSettled: tail.ReportSettled);
                 }
                 BigQuerySettled settled;
                 using (token.Register(StopTail))
@@ -446,7 +455,7 @@ internal sealed partial class SqlService
                 {
                     if (running.LeavesJob || session.Tail is not { } followed || followed.JobId != jobId || followed.Cancelled) return;
                     followed.Cancelled = true;
-                    bigQuery.CancelJob(connection, project, followed.JobId, followed.Location, maybeUnborn: !followed.Created);
+                    bigQuery.CancelJob(connection, project, followed.JobId, followed.Location, maybeUnborn: !followed.Created, reportSettled: followed.ReportSettled || attach.Owned);
                 }) : default)
                 {
                     var ours = following || session.HasInserted(jobId);
@@ -469,19 +478,26 @@ internal sealed partial class SqlService
                                 Volatile.Write(ref sent, true);
                             }
                             if (!ownCancelled) { session.CancelUnconfirmed = jobId; cancelFailed = true; }
+                            if (Volatile.Read(ref reportSettled))
+                            {
+                                if (checkedJob.Status?.State == "DONE")
+                                    bigQuery.PublishJobSettled(project, location, jobId, checkedJob);
+                                else
+                                    bigQuery.WatchDetachedJob(connection, project, jobId, location);
+                            }
                         }
                         throw;
                     }
                 }
+                Volatile.Write(ref attachedDone, own.Status?.State == "DONE");
                 Volatile.Write(ref created, true);
                 Volatile.Write(ref sent, true);
-                // A Stop between the check and here found nothing sent to cancel: it is asked again now.
+                // A Stop between the check and here found nothing sent to cancel: it is asked again now (never for an already-DONE Open Results attach).
                 if (token.IsCancellationRequested) StopJob();
                 // The adopted session's transaction starts from the job record's, not from a listing.
                 Adopt(own);
                 // Set before the tail is cleared, so a close in between still sees a job to leave running; only a job in the
                 // tab's own session holds it.
-                attachedDone = own.Status?.State == "DONE";
                 session.ActiveJob = sessionJob && !attachedDone;
                 // A running job outside the tab's session (another tab holds it, or the tab has a session of its own): a close
                 // stops following it, never cancels it.
@@ -534,8 +550,8 @@ internal sealed partial class SqlService
                 if (attach is null && args.ReadOnly)
                 {
                     var readOnlyEst = await bigQuery.EstimateAsync(connection, args.Sql, token,
-                        dataset: defaultDataset?.DatasetId, location: location,
-                        session: session.Id is not null ? (session.Id, session.Location) : null);
+                        dataset: defaultDataset?.DatasetId, parameters: queryParameters, location: location,
+                        session: session.Id is not null ? (session.Id, session.Location) : null, parameterMode: parameterMode);
                     if (!readOnlyEst.Faked && readOnlyEst.StatementType is not ("SELECT" or "SCRIPT"))
                         throw new RequestException("READ_ONLY_VIOLATION", $"Read-Only BigQuery dry run reported non-read-only statement type '{readOnlyEst.StatementType ?? "unknown"}'.");
                 }
@@ -550,6 +566,8 @@ internal sealed partial class SqlService
                         Query = new JobConfigurationQuery
                         {
                             Query = args.Sql, UseLegacySql = false,
+                            ParameterMode = parameterMode,
+                            QueryParameters = queryParameters,
                             DefaultDataset = defaultDataset,
                             MaximumBytesBilled = cap,
                             // The tab's first job creates its session (emulator mode has none); later jobs carry its id.
@@ -771,7 +789,7 @@ internal sealed partial class SqlService
             nothingRan = !created && BigQueryService.NeverCreated(error) || created && !complete && error is BigQueryJobException && !refusedScript;
             if (childFailed && sent && !complete)
             {
-                bigQuery.CancelJob(connection, project, jobId, location);
+                bigQuery.CancelJob(connection, project, jobId, location, reportSettled: Volatile.Read(ref reportSettled));
                 messages.Add("Varia asked BigQuery to cancel job " + JobName(project, location, jobId) + ", whose results could not be read. Cancelling is best-effort: BigQuery may still bill work done before the job stopped.");
             }
             if (currentSet is not null) currentSet.Incomplete = true;
@@ -779,6 +797,17 @@ internal sealed partial class SqlService
             // marks the index once BigQuery reports it DONE.
             if (sent && !indexMarked && (created || error is BigQueryJobMayExist { Exists: true }))
                 MarkIndexWhenDone(args.ConnectionId, connection, project, jobId, location, attach is null ? dataset : null, attach is null ? args.Sql : null);
+            // A job that finished (`complete`) before GetJobAsync returned its billing summary, or a Fresh-mode run that failed
+            // on the network after reaching BigQuery, hands off to WatchDetachedJob so Today's Spend still receives final bytesBilled.
+            var shouldReportSettled = Volatile.Read(ref reportSettled);
+            if (shouldReportSettled && !running.Superseded && summary is null)
+            {
+                if (complete && created)
+                    bigQuery.WatchDetachedJob(connection, project, jobId, location);
+                else if (!complete && !token.IsCancellationRequested && (session.Id is null || (attach is not null && !sessionJob)) && sent
+                    && !(created && error is BigQueryJobException) && (created || error is BigQueryJobMayExist { Exists: true }))
+                    bigQuery.WatchDetachedJob(connection, project, jobId, location);
+            }
             // A disconnect that closed the handle under the run (its client disposed) stopped it, as one that cancelled it does.
             if (!token.IsCancellationRequested && bigQuery.Find(args.ConnectionId) != connection) running.Cancel();
             // A job the session started and Varia stopped, or lost track of, holds the session until it is DONE.
@@ -788,7 +817,7 @@ internal sealed partial class SqlService
             // A superseded attach keeps the job for the session too, until the attach that took it over passes its own checks.
             if (sent && !complete && session.Id is not null && (attach is null || sessionJob) && (!running.Superseded || attach is { AdoptSession: true }) && !(created && error is BigQueryJobException) && (created || !BigQueryService.NeverCreated(error)))
             {
-                var tail = new BigQueryTail(jobId, location, cancelled: token.IsCancellationRequested && !running.LeavesJob || childFailed, created || error is BigQueryJobMayExist { Exists: true });
+                var tail = new BigQueryTail(jobId, location, cancelled: token.IsCancellationRequested && !running.LeavesJob || childFailed, created || error is BigQueryJobMayExist { Exists: true }, reportSettled: shouldReportSettled);
                 session.Tail = tail;
                 bigQuery.WatchHeld(session, tail);
             }
@@ -802,6 +831,8 @@ internal sealed partial class SqlService
             if (token.IsCancellationRequested && running.LeavesJob && (sent && !complete && !attachedDone || running.Superseded))
             {
                 status = running.Superseded ? "superseded" : "detached";
+                if (!running.Superseded && shouldReportSettled && (session.Id is null || (attach is not null && !sessionJob)) && created)
+                    bigQuery.WatchDetachedJob(connection, project, jobId, location);
                 messages.Add(!running.Superseded
                     ? "Varia stopped following BigQuery job " + JobName(project, location, jobId) + ", which keeps running in BigQuery"
                         + (session.Id is null || !sessionJob ? "." : " and holds this tab's BigQuery session: the next Execute waits for it, and Stop cancels it.")
@@ -1210,10 +1241,11 @@ internal sealed partial class SqlService
         }
         var keptChildren = childTables is { Count: > 0 } ? childTables : null;
         if (keptChildren is not null) destination = null;
+        var parentJobId = BigQueryJobLimits.IsJobId(statistics?.ParentJobId) ? statistics!.ParentJobId : null;
         return new(project, jobId, KnownLocation(job.JobReference?.Location) ?? location, statement, Count(query?.TotalBytesProcessed ?? statistics?.TotalBytesProcessed),
             Count(query?.TotalBytesBilled), query?.CacheHit, Count(query?.TotalSlotMs ?? statistics?.TotalSlotMs),
             user, Count(statistics?.CreationTime), Count(statistics?.StartTime), Count(statistics?.EndTime),
-            priority, queryConfig?.UseLegacySql, Count(queryConfig?.MaximumBytesBilled), session, labels, destination, keptChildren);
+            priority, queryConfig?.UseLegacySql, Count(queryConfig?.MaximumBytesBilled), session, labels, destination, keptChildren, parentJobId);
         static long? Count(long? value) => value is >= 0 and <= BigQueryLimits.MaxSafeInteger ? value : null;
     }
 

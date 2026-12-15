@@ -129,6 +129,7 @@ import { BookmarkService } from '../editor/bookmarks'
 import { EditorDialogs } from '../editor/go-to-line'
 import { StatementPreviewService } from '../editor/statement-preview'
 import { createFormatOnSaveGate, SqlFormattingService } from '../services/sql-formatting'
+import { SqlQuickFixService } from '../editor/sql-quick-fixes'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
 import type { SettingsService } from '../settings/SettingsService'
 import { ScriptingService } from '../scripting/ScriptingService'
@@ -180,6 +181,14 @@ import { ProxyDocumentService } from '../agent/ProxyDocumentService'
 import { CredentialDocumentService } from '../agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../contributions/bigquery-jobs'
 import { JobHistoryService } from '../bigquery/JobHistoryService'
+import { BigQueryPlanService } from '../bigquery/BigQueryPlanService'
+import { clearBigQueryPlanCacheForConnection } from '../bigquery/BigQueryPlanCache'
+import { clearWindowedProfileCache, releaseWindowedProfiles } from '../bigquery/WindowedProfileCache'
+import { SaveToTableService } from '../bigquery/SaveToTableService'
+import { TimeTravelService } from '../bigquery/TimeTravelService'
+import { BigQueryParameterService, wireBigQueryParameterBlockHandler } from '../bigquery/BigQueryParameterService'
+import { BigQueryCostHygieneService } from '../bigquery/BigQueryCostHygieneService'
+import { BigQuerySpendService } from '../bigquery/BigQuerySpendService'
 import type { JobsWithoutTabReview } from '../../../shared/bigquery/jobs'
 import { agentProxyContribution } from '../contributions/agent-proxy'
 import { SearchDetailsService } from '../search/SearchDetailsService'
@@ -229,8 +238,16 @@ export interface Workbench extends Disposable {
   readonly sqlDiagnostics: SqlDiagnosticsService
   /** BigQuery tabs' completion and hover from the Search Objects index (docs/language-services.md, Completion from the index). */
   readonly indexCompletion: IndexCompletionService
+  /** Monaco Lightbulb Quick Fixes for T-SQL and GoogleSQL (Expand SELECT *, Qualify Columns, Normalize AS, Format Statement). */
+  readonly sqlQuickFixes: SqlQuickFixService
   /** BigQuery tabs' estimates, dry-run diagnostics and cost prompts (docs/bigquery.md, Cost). */
   readonly bigQueryCost: BigQueryCostService
+  /** BigQuery session-only query parameter bindings (never persisted to disk, Hot Exit, or Query History). */
+  readonly bigQueryParameters: BigQueryParameterService
+  /** BigQuery free cost-hygiene metadata hints & Monaco markers. */
+  readonly bigQueryCostHygiene: BigQueryCostHygieneService
+  /** BigQuery local-day completed top-level job spend counter. */
+  readonly bigQuerySpend: BigQuerySpendService
   readonly costPrompts: CostPromptService
   readonly costOptOut: CostOptOut
   /** Same-engine multi-server Run Mode prompt queue (`MultiExecuteDialog`). */
@@ -400,6 +417,12 @@ export interface Workbench extends Disposable {
   readonly ssisWatched: SsisWatchedService
   /** BigQuery Job History: each BigQuery connection's document, its filters, details and row actions. */
   readonly jobHistory: JobHistoryService
+  /** BigQuery Query Plan tabs opened from Job History (Pixi stage DAG + slot timeline + steps inspector). */
+  readonly bigQueryPlans: BigQueryPlanService
+  /** Zero-requery Save Results to BigQuery Table dialog coordinator. */
+  readonly bigQuerySaveTable: SaveToTableService
+  /** BigQuery Time Travel (`FOR SYSTEM_TIME AS OF`) helper dialog coordinator. */
+  readonly bigQueryTimeTravel: TimeTravelService
   /** SQL Server Agent's Job Activity Monitors (AG-3): one per connection, each a live view of its jobs. */
   readonly jobActivity: JobActivityService
   readonly ssisCandidates: SsisCandidateService
@@ -590,7 +613,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // Sorts, filters and value lists of results windowed in BigQuery, each after its estimate and the cost prompts (the cost
   // service is built further down; the closure reads it when one runs).
   const remoteViews = new RemoteViews({ api, client: resultClient, estimate: (tabId, remote, signal) => bigQueryCost.beforeRemote(tabId, remote, signal),
-    messages: (tabId, messages) => results.remoteMessages(tabId, messages) })
+    messages: (tabId, messages) => results.remoteMessages(tabId, messages),
+    onJobSummary: (tabId, summary) => { bigQuerySpend.recordFromSummary(summary, documents.get(tabId)?.connectionId) } })
   const results = new ResultsService({ client: resultClient, api, events, documents, retainedPlans, frame: callback => { frame(callback) }, sortText: () => settings.get('queryResults.grid.sortText'), memory: () => resultMemory.getSnapshot(),
     remote: remoteViews,
     cellPreview: { get: () => settings.get('queryResults.grid.cellPreview'), subscribe: settings.subscribe },
@@ -651,15 +675,24 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // The saved choice is read after the service exists, so it re-renders the chips once a choice is known.
   let costChoiceChanged = () => {}
   const optOut = costOptOut(api, () => costChoiceChanged())
+  const bigQueryParameters = new BigQueryParameterService(documents, { connections })
+  const bigQuerySpend = new BigQuerySpendService({
+    events,
+    onJobSettled: api.onBigQueryJobSettled ? cb => api.onBigQueryJobSettled!(cb) : undefined,
+    connectionForTab: tabId => documents.get(tabId)?.connectionId
+  })
   const bigQueryCost = new BigQueryCostService({
     api, documents, connections, settings, events, monaco,
     ask: (request, signal, stillAsks, onAnswer) => costPrompts.ask(request, signal, stillAsks, onAnswer),
     optOut,
-    connectionForResult: (tabId, resultId) => results.connectionForResult(tabId, resultId)
+    connectionForResult: (tabId, resultId) => results.connectionForResult(tabId, resultId),
+    parameters: bigQueryParameters
   })
   costChoiceChanged = () => bigQueryCost.optOutChanged()
-  queries.estimateOf = (id, sql) => bigQueryCost.estimateFor(id, sql)
-  queries.setCostGate((tabId, sql, origin, signal, rerunOf, lineMap) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf, lineMap))
+  queries.estimateOf = (id, sql, slice, prebuiltParams) => bigQueryCost.estimateFor(id, sql, slice, prebuiltParams)
+  queries.bigQueryParametersForSql = (tabId, sql, slice) => bigQueryParameters.buildForSql(tabId, sql, slice)
+  const bigQueryParamBlockSub = wireBigQueryParameterBlockHandler({ queries, parameters: bigQueryParameters, notifications, events })
+  queries.setCostGate((tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams))
   const safetyPrompts = new SafetyPromptService()
   const safetyGuard = new SafetyGuardService({ api, monaco, documents, connections, queries, settings, safetyPrompts, events })
   queries.setSafetyGate((tabId, sql, origin, signal, lineMap) => safetyGuard.beforeExecute(tabId, sql, origin, signal, lineMap))
@@ -675,8 +708,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   panes.bindOutput(output)
   const planPreparation = new PlanPreparationCache()
-  const planReleases = resultClient.onRelease(keys => planPreparation.release(keys))
-  const planGenerations = resultClient.onGeneration(() => planPreparation.clear())
+  const planReleases = resultClient.onRelease(keys => {
+    planPreparation.release(keys)
+    releaseWindowedProfiles(keys, api.cancelBigQueryWindowedProfile ? ids => api.cancelBigQueryWindowedProfile!(ids) : undefined)
+  })
+  const planGenerations = resultClient.onGeneration(() => {
+    planPreparation.clear()
+    clearWindowedProfileCache(api.cancelBigQueryWindowedProfile ? ids => api.cancelBigQueryWindowedProfile!(ids) : undefined)
+  })
   const sqlFormatting = new SqlFormattingService(
     api,
     settings,
@@ -906,9 +945,31 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       focus?.focus()
     })
   })
+  const bigQueryPlans = new BigQueryPlanService(documents, {
+    focus: id => focusLater(() => {
+      const root = findInWindows(`[data-bq-plan-tab="${CSS.escape(id)}"]`)
+      const target = root?.querySelector<HTMLElement>('.bq-plan-canvas-host, .bq-plan-script-chooser button, .bq-plan-fallback-card')
+        ?? root?.querySelector<HTMLElement>('.bq-plan-viewer')
+      target?.focus()
+    })
+  })
+  const liveBigQueryPlanConnections = new Set<string>(connections.liveBigQuery().map(c => c.id))
+  const stopBigQueryPlanCacheSync = connections.subscribe(() => {
+    const current = new Set(connections.liveBigQuery().map(c => c.id))
+    for (const id of [...liveBigQueryPlanConnections]) {
+      if (!current.has(id)) {
+        liveBigQueryPlanConnections.delete(id)
+        clearBigQueryPlanCacheForConnection(id)
+      }
+    }
+    for (const id of current) liveBigQueryPlanConnections.add(id)
+  })
+  const bigQuerySaveTable = new SaveToTableService({ api, notifications })
+  const bigQueryTimeTravel = new TimeTravelService()
   const jobHistory = new JobHistoryService({
     output, notifications, results,
     api, documents, panes, groups: editorGroups, live, connections, settings, queries, targetIdOf,
+    openPlan: params => { bigQueryPlans.open(params); documents.focusActive() },
     focus: id => focusLater(() => findInWindows(`[data-bq-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
   // The SQL Server Agent job document (AG-6a): its first section's item in the list once loaded, or New Job's start panel.
@@ -1016,8 +1077,29 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       return true
     }
   })
+  const sqlQuickFixes = new SqlQuickFixService({
+    monaco,
+    api,
+    documents,
+    connections,
+    indexState: objectSearch,
+    notify: toast => { notifications.notify(toast) },
+    refreshIntelliSense: documentId => commands.execute('edit.refreshIntelliSense', { tabId: documentId }, 'api'),
+    refreshShortcut: () => keybindings.lookup('edit.refreshIntelliSense')?.text,
+    rulerColumn: () => editorOptions.getSnapshot().rulerColumn
+  })
+  const bigQueryCostHygiene = new BigQueryCostHygieneService({
+    api,
+    documents,
+    connections,
+    settings,
+    monaco,
+    indexState: objectSearch,
+    confirmExpandStar: args => sqlQuickFixes.runExpandStarConfirm(args),
+    notify: (message, severity = 'warning') => notifications.notify({ severity, key: 'bigquery.costHygiene.expandStar', message })
+  })
   // explorer.index.changed: evictions un-record hydrate targets; attaches clear lookup caches & re-run cold SQL diagnostics; invalidations clear and rebuild.
-  const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, search: objectSearch })
+  const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, sqlQuickFixes, bigQueryCostHygiene, search: objectSearch })
   const bigQueryProperties = new BigQueryPropertiesService({
     api, documents, connections, results, scriptingOptions,
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
@@ -1191,7 +1273,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     queryBarHasFocus: () => context.getState().queryBarFocus,
     onPreviewChange: (tabId, resolved) => {
       if (resolved && resolved.found && !resolved.fallbackToBatch && resolved.effectiveSql.trim() && resolved.dialect === 'bigquery') {
-        bigQueryCost.previewStatement(tabId, resolved.effectiveSql, resolved.lineMap, resolved.primaryRange?.startColumn)
+        bigQueryCost.previewStatement(tabId, resolved.effectiveSql, resolved.lineMap, resolved.primaryRange?.startColumn, resolved.primaryRange?.startLine)
       } else {
         bigQueryCost.clearStatementPreview(tabId)
       }
@@ -1278,7 +1360,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     sqlLanguage,
     sqlDiagnostics,
     indexCompletion,
+    sqlQuickFixes,
     bigQueryCost,
+    bigQueryParameters,
+    bigQueryCostHygiene,
+    bigQuerySpend,
     costPrompts,
     costOptOut: optOut,
     multiExecutePrompts,
@@ -1374,6 +1460,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisExplorer,
     ssisWatched,
     jobHistory,
+    bigQueryPlans,
+    bigQuerySaveTable,
+    bigQueryTimeTravel,
     jobActivity,
     ssisCandidates,
     agentRuns,
@@ -1446,6 +1535,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       planHistory.dispose()
       retainedPlans.dispose()
       planReleases.dispose(); planGenerations.dispose(); planEvents.dispose(); planPreparation.dispose()
+      stopBigQueryPlanCacheSync()
       queries.dispose()
       highlights.dispose()
       compare.dispose()
@@ -1472,6 +1562,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       ssisDbBridge.dispose()
       ssisWatched.dispose()
       jobHistory.dispose()
+      bigQueryPlans.dispose()
       ssisCandidates.dispose()
       agentRuns.dispose()
       jobActivity.dispose()
@@ -1516,12 +1607,17 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       restore.dispose()
       sqlDiagnostics.dispose()
       bigQueryCost.dispose()
+      bigQueryParamBlockSub.dispose()
+      bigQueryParameters.dispose()
+      bigQueryCostHygiene.dispose()
+      bigQuerySpend.dispose()
       costPrompts.dispose()
       multiExecutePrompts.dispose()
       safetyGuard.dispose()
       safetyPrompts.dispose()
       sqlLanguage.dispose()
       indexCompletion.dispose()
+      sqlQuickFixes.dispose()
       documents.dispose()
       backend.dispose()
       explorer.dispose()

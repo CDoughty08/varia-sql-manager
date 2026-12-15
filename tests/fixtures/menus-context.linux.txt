@@ -2,6 +2,7 @@
 editor.context, for the query editor
   &Insert Snippet…  Ctrl+K Ctrl+X  +++-
   &Surround With…  Ctrl+K Ctrl+S  +++-
+  &Quick Fix…  Ctrl+.  +++-
   ---
   C&onnection >
     &Connect…  ++++

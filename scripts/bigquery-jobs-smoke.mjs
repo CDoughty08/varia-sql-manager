@@ -6,10 +6,15 @@
 // older days it adds, and closing ends the view.
 import { electron, expect } from './fixtures/smoke.mjs'
 import { createServer } from 'node:http'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { resolve } from 'node:path'
-import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
-import { connectDialogWindow, documentFrame, documentTab, gridPart, gridTones, liveGrid, liveGridSelector, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { gunzipSync } from 'node:zlib'
+import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
+import {
+  columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, gridCell, gridPart,
+  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, resultGrid,
+  resultsToolsMenu, statusBar, submitConnect, toastStack, toolbarButton
+} from './fixtures/ui.mjs'
 
 const project = 'varia-emulator'
 const started = Date.now()
@@ -24,12 +29,30 @@ const jobs = new Map([
 ])
 const children = [
   { id: 'script_1_a', created: 598, statement: 'DECLARE', sql: 'DECLARE x INT64 DEFAULT 1' },
-  { id: 'script_1_b', created: 597, statement: 'SELECT', sql: 'SELECT x' }
+  {
+    id: 'script_1_b', created: 597, statement: 'SELECT', sql: 'SELECT x',
+    queryPlan: [
+      {
+        id: '0', name: 'S00: Input', status: 'COMPLETE', slotMs: '1200',
+        waitMsAvg: '10', waitMsMax: '20', waitRatioAvg: 0.05, waitRatioMax: 0.1,
+        readMsAvg: '80', readMsMax: '120', readRatioAvg: 0.4, readRatioMax: 0.5,
+        computeMsAvg: '100', computeMsMax: '150', computeRatioAvg: 0.45, computeRatioMax: 0.6,
+        writeMsAvg: '20', writeMsMax: '30', writeRatioAvg: 0.1, writeRatioMax: 0.15,
+        recordsRead: '100', recordsWritten: '1', shuffleOutputBytes: '1024', shuffleOutputBytesSpilled: '0',
+        parallelInputs: '1', completedParallelInputs: '1', inputStages: [],
+        steps: [{ kind: 'READ', substeps: ['$1:x', 'FROM __script__'] }]
+      }
+    ],
+    timeline: [
+      { elapsedMs: '100', totalSlotMs: '400', activeUnits: '1', pendingUnits: '0', completedUnits: '0' },
+      { elapsedMs: '500', totalSlotMs: '1200', activeUnits: '0', pendingUnits: '0', completedUnits: '1' }
+    ]
+  }
 ]
 const resource = (id, job, parent) => ({
   kind: 'bigquery#job', id: `${project}:US.${id}`, jobReference: { projectId: project, jobId: id, location: 'US' }, state: job.state ?? 'DONE', user_email: 'smoke@example.com',
   statistics: { creationTime: at(job.created), startTime: at(job.created - 1), ...job.state === 'RUNNING' ? {} : { endTime: at(job.created - 5) }, ...parent ? { parentJobId: parent } : {},
-    ...job.children ? { numChildJobs: String(job.children) } : {}, query: { statementType: job.statement, ...job.billed ? { totalBytesBilled: job.billed } : {} } },
+    ...job.children ? { numChildJobs: String(job.children) } : {}, query: { statementType: job.statement, ...job.billed ? { totalBytesBilled: job.billed } : {}, ...job.queryPlan ? { queryPlan: job.queryPlan, totalSlotMs: '1200', totalBytesProcessed: '1024' } : {}, ...job.timeline ? { timeline: job.timeline } : {} } },
   configuration: { jobType: 'QUERY', ...job.labels ? { labels: job.labels } : {}, query: { query: job.sql } },
   status: { state: job.state ?? 'DONE', ...job.error ? { errorResult: job.error } : {} }
 })
@@ -44,37 +67,237 @@ const listed = (url, job) => {
   return minimal
 }
 const requests = []
+const dynamicJobs = new Map()
+const copyJobs = new Set()
+const profileJobs = new Set()
+let allowCopyDone = false
+let copyStarted = Promise.withResolvers()
+let profileStarted = Promise.withResolvers()
+let profileGate = Promise.withResolvers()
+let nextJobSeq = 0
+const queryPlanStages = [
+  {
+    id: '0', name: 'S00: Input', status: 'COMPLETE', slotMs: '640',
+    waitMsAvg: '5', waitMsMax: '10', waitRatioAvg: 0.05, waitRatioMax: 0.1,
+    readMsAvg: '40', readMsMax: '60', readRatioAvg: 0.35, readRatioMax: 0.45,
+    computeMsAvg: '50', computeMsMax: '80', computeRatioAvg: 0.45, computeRatioMax: 0.6,
+    writeMsAvg: '15', writeMsMax: '25', writeRatioAvg: 0.15, writeRatioMax: 0.2,
+    recordsRead: '200', recordsWritten: '200', shuffleOutputBytes: '4096', shuffleOutputBytesSpilled: '0',
+    parallelInputs: '1', completedParallelInputs: '1', inputStages: [],
+    steps: [{ kind: 'READ', substeps: ['$1:order_id, $2:region', 'FROM sales.orders'] }]
+  }
+]
+const queryTimeline = [
+  { elapsedMs: '50', totalSlotMs: '220', activeUnits: '1', pendingUnits: '0', completedUnits: '0' },
+  { elapsedMs: '200', totalSlotMs: '640', activeUnits: '0', pendingUnits: '0', completedUnits: '1' }
+]
+const querySchema = {
+  fields: [
+    { name: 'order_id', type: 'INT64', mode: 'NULLABLE' },
+    { name: 'region', type: 'STRING', mode: 'NULLABLE' }
+  ]
+}
+const queryRows = Array.from({ length: 200 }, (_, i) => ({
+  f: [{ v: String(i + 1) }, { v: i % 2 === 0 ? 'APAC' : 'US' }]
+}))
+const futureExpiry = String(Date.now() + 12 * 60 * 60 * 1000)
+
 const server = createServer((request, response) => {
-  const url = new URL(request.url, 'http://127.0.0.1')
-  requests.push({ method: request.method, path: url.pathname, query: url.searchParams })
-  const send = (status, body) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
-  const denied = message => send(403, { error: { code: 403, message, errors: [{ message, domain: 'global', reason: 'accessDenied' }], status: 'PERMISSION_DENIED' } })
-  request.resume()
-  const base = `/bigquery/v2/projects/${project}`
-  if (request.method === 'GET' && url.pathname === `${base}/jobs`) {
-    if (url.searchParams.get('allUsers') === 'true') return denied(`Access Denied: Project ${project}: User does not have bigquery.jobs.list permission in project ${project}.`)
-    if (url.searchParams.get('parentJobId') === 'script_1') return send(200, { kind: 'bigquery#jobList', jobs: children.map(child => listed(url, resource(child.id, child, 'script_1'))) })
-    return send(200, { kind: 'bigquery#jobList', jobs: [...jobs].map(([id, job]) => listed(url, resource(id, job))) })
-  }
-  const job = /^\/bigquery\/v2\/projects\/[^/]+\/jobs\/([\w-]+)(\/cancel)?$/.exec(url.pathname)
-  if (job && jobs.has(job[1])) {
-    const held = jobs.get(job[1])
-    if (request.method === 'POST' && job[2]) {
-      // BigQuery answers at once with the job as it was, and ends it shortly after: later reads see it cancelled.
-      const answer = resource(job[1], held)
-      Object.assign(held, { state: 'DONE', error: { reason: 'stopped', message: 'Job execution was cancelled: User requested cancellation' } })
-      return send(200, { kind: 'bigquery#jobCancelResponse', job: answer })
+  const chunks = []
+  request.on('data', chunk => { chunks.push(chunk) })
+  request.on('end', async () => {
+    const url = new URL(request.url, 'http://127.0.0.1')
+    requests.push({ method: request.method, path: url.pathname, query: url.searchParams })
+    const send = (status, body) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
+    const denied = message => send(403, { error: { code: 403, message, errors: [{ message, domain: 'global', reason: 'accessDenied' }], status: 'PERMISSION_DENIED' } })
+    let body = {}
+    if (chunks.length) {
+      const raw = Buffer.concat(chunks)
+      const text = (request.headers['content-encoding'] === 'gzip' ? gunzipSync(raw) : raw).toString('utf8')
+      if (text) body = JSON.parse(text)
     }
-    if (request.method === 'GET' && !job[2]) return send(200, resource(job[1], held))
-  }
-  if (request.method === 'GET' && url.pathname === `${base}/datasets`) return send(200, { kind: 'bigquery#datasetList', datasets: [] })
-  send(404, { error: { code: 404, message: 'Not found.', errors: [{ message: 'Not found.', domain: 'global', reason: 'notFound' }], status: 'NOT_FOUND' } })
+    const base = `/bigquery/v2/projects/${project}`
+    if (request.method === 'GET' && url.pathname === '/bigquery/v2/projects') {
+      return send(200, { kind: 'bigquery#projectList', projects: [{ id: project, numericId: '1', friendlyName: project }] })
+    }
+    if (request.method === 'POST' && url.pathname === `${base}/jobs`) {
+      const id = body.jobReference?.jobId ?? `smoke_job_${++nextJobSeq}`
+      if (body.configuration?.dryRun === true) {
+        return send(200, {
+          kind: 'bigquery#job',
+          jobReference: { projectId: project, jobId: id, location: 'US' },
+          status: { state: 'DONE' },
+          statistics: { totalBytesProcessed: '4096', query: { statementType: 'SELECT', totalBytesProcessed: '4096', totalBytesBilled: '10485760', cacheHit: false } }
+        })
+      }
+      if (body.configuration?.copy) {
+        copyJobs.add(id)
+        dynamicJobs.set(id, { kind: 'copy', id })
+        copyStarted.resolve(id)
+        return send(200, {
+          kind: 'bigquery#job',
+          jobReference: { projectId: project, jobId: id, location: 'US' },
+          status: { state: allowCopyDone ? 'DONE' : 'RUNNING' }
+        })
+      }
+      const sql = body.configuration?.query?.query ?? ''
+      if (sql.includes('COUNTIF(')) {
+        profileJobs.add(id)
+        dynamicJobs.set(id, { kind: 'profile', id, sql })
+        profileStarted.resolve(id)
+        return send(200, {
+          kind: 'bigquery#job',
+          jobReference: { projectId: project, jobId: id, location: 'US' },
+          status: { state: 'DONE' },
+          statistics: { totalBytesProcessed: '4096', query: { statementType: 'SELECT', totalBytesProcessed: '4096', totalBytesBilled: '10485760', cacheHit: false } }
+        })
+      }
+      dynamicJobs.set(id, { kind: 'query', id, sql })
+      return send(200, {
+        kind: 'bigquery#job',
+        jobReference: { projectId: project, jobId: id, location: 'US' },
+        status: { state: 'DONE' },
+        configuration: {
+          jobType: 'QUERY',
+          query: { query: sql, useLegacySql: false, destinationTable: { projectId: project, datasetId: '_anon_smoke', tableId: 'anon_res_1' } }
+        },
+        statistics: {
+          creationTime: String(Date.now()), startTime: String(Date.now()), endTime: String(Date.now() + 1),
+          totalBytesProcessed: '8192',
+          query: { statementType: 'SELECT', totalBytesProcessed: '8192', totalBytesBilled: '10485760', totalSlotMs: '640', cacheHit: false, queryPlan: queryPlanStages, timeline: queryTimeline }
+        }
+      })
+    }
+    if (request.method === 'GET' && url.pathname === `${base}/jobs`) {
+      if (url.searchParams.get('allUsers') === 'true') return denied(`Access Denied: Project ${project}: User does not have bigquery.jobs.list permission in project ${project}.`)
+      if (url.searchParams.get('parentJobId') === 'script_1') return send(200, { kind: 'bigquery#jobList', jobs: children.map(child => listed(url, resource(child.id, child, 'script_1'))) })
+      return send(200, { kind: 'bigquery#jobList', jobs: [...jobs].map(([id, job]) => listed(url, resource(id, job))) })
+    }
+    const queryMatch = /^\/bigquery\/v2\/projects\/[^/]+\/queries\/([\w-]+)$/.exec(url.pathname)
+    if (request.method === 'GET' && queryMatch) {
+      const dyn = dynamicJobs.get(queryMatch[1])
+      if (dyn?.kind === 'profile') {
+        await profileGate.promise
+        return send(200, {
+          kind: 'bigquery#getQueryResultsResponse',
+          jobReference: { projectId: project, jobId: dyn.id, location: 'US' },
+          jobComplete: true,
+          totalRows: '1',
+          rows: [{ f: [{ v: '200' }, { v: '4' }, { v: '180' }, { v: '1' }, { v: '999' }, { v: '2' }, { v: '5' }, { v: 'APAC' }, { v: 'US' }] }]
+        })
+      }
+      if (dyn?.kind === 'query') {
+        const start = url.searchParams.get('pageToken') ? Number(url.searchParams.get('pageToken').slice(5)) : Number(url.searchParams.get('startIndex') ?? 0)
+        const max = Number(url.searchParams.get('maxResults') ?? 50)
+        const end = Math.min(queryRows.length, start + Math.min(max, 50))
+        return send(200, {
+          kind: 'bigquery#getQueryResultsResponse',
+          jobReference: { projectId: project, jobId: dyn.id, location: 'US' },
+          jobComplete: true,
+          schema: querySchema,
+          totalRows: String(queryRows.length),
+          totalBytesProcessed: '8192',
+          cacheHit: false,
+          rows: queryRows.slice(start, end),
+          ...end < queryRows.length ? { pageToken: `page-${end}` } : {}
+        })
+      }
+    }
+    const job = /^\/bigquery\/v2\/projects\/[^/]+\/jobs\/([\w-]+)(\/cancel)?$/.exec(url.pathname)
+    if (job) {
+      const held = jobs.get(job[1])
+      if (held) {
+        if (request.method === 'POST' && job[2]) {
+          // BigQuery answers at once with the job as it was, and ends it shortly after: later reads see it cancelled.
+          const answer = resource(job[1], held)
+          Object.assign(held, { state: 'DONE', error: { reason: 'stopped', message: 'Job execution was cancelled: User requested cancellation' } })
+          return send(200, { kind: 'bigquery#jobCancelResponse', job: answer })
+        }
+        if (request.method === 'GET' && !job[2]) return send(200, resource(job[1], held))
+      }
+      const child = children.find(c => c.id === job[1])
+      if (child && request.method === 'GET' && !job[2]) return send(200, resource(child.id, child, 'script_1'))
+      const dyn = dynamicJobs.get(job[1])
+      if (dyn) {
+        if (request.method === 'POST' && job[2]) {
+          return send(200, { kind: 'bigquery#jobCancelResponse' })
+        }
+        if (request.method === 'GET' && !job[2]) {
+          if (dyn.kind === 'copy') {
+            return send(200, {
+              kind: 'bigquery#job',
+              jobReference: { projectId: project, jobId: dyn.id, location: 'US' },
+              status: { state: allowCopyDone ? 'DONE' : 'RUNNING' }
+            })
+          }
+          if (dyn.kind === 'profile') {
+            return send(200, {
+              kind: 'bigquery#job',
+              jobReference: { projectId: project, jobId: dyn.id, location: 'US' },
+              status: { state: 'DONE' },
+              statistics: { totalBytesProcessed: '4096', query: { statementType: 'SELECT', totalBytesProcessed: '4096', totalBytesBilled: '10485760', cacheHit: false } }
+            })
+          }
+          return send(200, {
+            kind: 'bigquery#job',
+            jobReference: { projectId: project, jobId: dyn.id, location: 'US' },
+            status: { state: 'DONE' },
+            configuration: {
+              jobType: 'QUERY',
+              query: { query: dyn.sql, useLegacySql: false, destinationTable: { projectId: project, datasetId: '_anon_smoke', tableId: 'anon_res_1' } }
+            },
+            statistics: {
+              totalBytesProcessed: '8192',
+              query: { statementType: 'SELECT', totalBytesProcessed: '8192', totalBytesBilled: '10485760', totalSlotMs: '640', cacheHit: false, queryPlan: queryPlanStages, timeline: queryTimeline }
+            }
+          })
+        }
+      }
+    }
+    if (request.method === 'GET' && url.pathname === `${base}/datasets`) {
+      return send(200, { kind: 'bigquery#datasetList', datasets: [{ datasetReference: { projectId: project, datasetId: 'sales' }, location: 'US' }] })
+    }
+    if (request.method === 'GET' && url.pathname === `${base}/datasets/sales`) {
+      return send(200, { kind: 'bigquery#dataset', datasetReference: { projectId: project, datasetId: 'sales' }, location: 'US', maxTimeTravelHours: '168' })
+    }
+    if (request.method === 'GET' && url.pathname === `${base}/datasets/sales/tables`) {
+      return send(200, { kind: 'bigquery#tableList', tables: [{ kind: 'bigquery#table', id: `${project}:sales.orders`, tableReference: { projectId: project, datasetId: 'sales', tableId: 'orders' }, type: 'TABLE' }] })
+    }
+    if (request.method === 'GET' && /^\/bigquery\/v2\/projects\/[^/]+\/datasets\/sales\/(routines|models)$/.test(url.pathname)) {
+      return send(200, { kind: 'bigquery#list' })
+    }
+    if (request.method === 'GET' && url.pathname === `${base}/datasets/sales/tables/orders`) {
+      return send(200, {
+        kind: 'bigquery#table', id: `${project}:sales.orders`,
+        tableReference: { projectId: project, datasetId: 'sales', tableId: 'orders' },
+        type: 'TABLE', location: 'US', numRows: '200', numBytes: '16384', schema: querySchema
+      })
+    }
+    if (request.method === 'GET' && url.pathname === `${base}/datasets/_anon_smoke/tables/anon_res_1`) {
+      return send(200, {
+        kind: 'bigquery#table', id: `${project}:_anon_smoke.anon_res_1`,
+        tableReference: { projectId: project, datasetId: '_anon_smoke', tableId: 'anon_res_1' },
+        location: 'US', numRows: '200', numBytes: '16384', expirationTime: futureExpiry, schema: querySchema
+      })
+    }
+    if (request.method === 'GET' && url.pathname === `${base}/datasets/_anon_smoke/tables/anon_res_1/data`) {
+      const start = url.searchParams.get('pageToken') ? Number(url.searchParams.get('pageToken').slice(5)) : Number(url.searchParams.get('startIndex') ?? 0)
+      const max = Number(url.searchParams.get('maxResults') ?? 50)
+      const end = Math.min(queryRows.length, start + Math.min(max, 50))
+      return send(200, {
+        kind: 'bigquery#tableDataList', totalRows: String(queryRows.length),
+        rows: queryRows.slice(start, end), ...end < queryRows.length ? { pageToken: `page-${end}` } : {}
+      })
+    }
+    send(404, { error: { code: 404, message: 'Not found.', errors: [{ message: 'Not found.', domain: 'global', reason: 'notFound' }], status: 'NOT_FOUND' } })
+  })
 })
 await new Promise(done => server.listen(0, '127.0.0.1', done))
 const endpoint = `http://127.0.0.1:${server.address().port}/`
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-jobs-profile-'))
+await writeFile(join(profile, 'settings.json'), JSON.stringify({ version: 1, values: { 'queryResults.grid.layout': 'stacked', 'queryResults.bigQuery.residence': 'windowed' } }))
 const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile, VARIA_TEST_BIGQUERY_ENDPOINT: endpoint }
 delete env.ELECTRON_RUN_AS_NODE
 delete env.VARIA_TEST_BACKEND
@@ -110,6 +333,7 @@ const listings = () => requests.filter(request => request.method === 'GET' && re
 try {
   step = 'connect'
   await expect(statusBar(page)).toContainText(/Ready/, { timeout: 30000 })
+  await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await toolbarButton(page, 'Connect').click()
   const { window: connectWindow, dialog } = await connectDialogWindow(app)
   await dialog.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true }).click()
@@ -194,10 +418,130 @@ try {
   await expect.poll(async () => (await rows()).map(row => row.job)).toEqual(['varia_running', '▸ script_1', 'failed_1', 'cancelled_1'])
   console.log('Range passed: Last 14 days lists only the 13 older days, keeping the rows held.')
 
+  step = 'view plan'
+  // View Query Plan from the Job History context menu opens the standalone Query Plan tab (script_1 -> child statement script_1_b stage DAG & inspector)
+  // and transfers keyboard focus out of the hidden Job History grid into the plan viewer on first open (SF5).
+  await jobCell('script_1').click()
+  await expect(async () => {
+    if (await menu.isVisible()) await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await jobCell('script_1').click({ button: 'right' })
+    await expect(menu.getByRole('menuitem', { name: 'View Query Plan', exact: true })).toBeEnabled({ timeout: 1000 })
+  }).toPass({ timeout: 15000 })
+  await menu.getByRole('menuitem', { name: 'View Query Plan', exact: true }).click()
+  const planTabName = 'Query Plan - script_1'
+  await expect(documentTab(page, planTabName)).toHaveAttribute('aria-selected', 'true', { timeout: 15000 })
+  const planToolbar = page.getByRole('toolbar', { name: 'BigQuery query plan toolbar', exact: true })
+  await expect(planToolbar).toBeVisible({ timeout: 15000 })
+  const firstChildBtn = page.getByRole('button', { name: /DECLARE\s+DECLARE x/ })
+  await expect(firstChildBtn).toBeFocused({ timeout: 15000 })
+  const childSelectBtn = page.getByRole('button', { name: /SELECT\s+SELECT x/ })
+  await expect(childSelectBtn).toBeVisible({ timeout: 15000 })
+  await childSelectBtn.focus()
+  await childSelectBtn.click()
+  const inspector = page.getByRole('complementary', { name: 'Stage inspector', exact: true })
+  await expect(inspector).toContainText('S00: Input', { timeout: 15000 })
+  await expect(inspector).toContainText('FROM __script__')
+  const dagRegion = page.getByRole('region', { name: 'BigQuery query plan stage DAG', exact: true })
+  const fallbackList = page.getByRole('listbox', { name: 'Query plan stages', exact: true })
+  const firstFallbackOption = fallbackList.getByRole('option').first()
+  await expect(dagRegion.or(fallbackList)).toBeVisible({ timeout: 15000 })
+  await expect.poll(async () => {
+    if (await dagRegion.isVisible()) {
+      const dagFocused = await dagRegion.evaluate(
+        el => el === document.activeElement && el.getAttribute('aria-description') === 'Arrow keys select stages; + and - zoom; 0 resets; F fits.',
+        undefined,
+        { timeout: 500 }
+      ).catch(() => false)
+      if (dagFocused) return 'dag'
+    }
+    if (await firstFallbackOption.isVisible()) {
+      const fallbackFocused = await firstFallbackOption.evaluate(el => el === document.activeElement, undefined, { timeout: 500 }).catch(() => false)
+      if (fallbackFocused) return 'fallback'
+    }
+    return null
+  }, { timeout: 15000 }).toMatch(/^(dag|fallback)$/)
+  expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe('BODY')
+  await page.getByRole('button', { name: `Close ${planTabName}`, exact: true }).click()
+  await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true', { timeout: 15000 })
+  console.log('View Query Plan passed: opened standalone plan tab with focus, picked child statement, and rendered stage inspector.')
+
   step = 'close'
   await page.getByRole('button', { name: `Close ${tabName}`, exact: true }).click()
   await expect.poll(async () => (await views()).length).toBe(0)
   console.log('Close passed: closing ends the view.')
+
+  step = 'output execution plan'
+  // 1. Run a windowed BigQuery query, open Execution plan in OutputPane, and assert the plan toolbar renders.
+  await toolbarButton(page, 'New query').click()
+  await editorTextbox(page).focus()
+  await page.keyboard.insertText('SELECT order_id, region FROM sales.orders')
+  await page.keyboard.press('F5')
+  await expect(outputStatus(page)).toContainText(/^Completed · /, { timeout: 30000 })
+  const result = resultGrid(page, 'Result 1')
+  await expect(gridCell(result, 0, 1)).toHaveText('APAC', { timeout: 20000 })
+  await outputView(page, 'Execution plan').click()
+  await expect(page.getByRole('toolbar', { name: 'BigQuery query plan toolbar', exact: true })).toBeVisible({ timeout: 15000 })
+  await expect(page.getByRole('complementary', { name: 'Stage inspector', exact: true })).toContainText('S00: Input', { timeout: 15000 })
+  console.log('Output Execution plan passed: running a query renders BigQueryPlanViewer toolbar and inspector in OutputPane.')
+
+  step = 'save to table'
+  // 2. Open Save Results to BigQuery Table…, choose Overwrite (WRITE_TRUNCATE), verify OK stays disabled until confirmed,
+  // press Escape mid-copy, and assert the completion toast appears once the copy settles.
+  await outputView(page, /^Results/).click()
+  await gridCell(result, 0, 0).click()
+  await moreResultsTools(page).click()
+  await resultsToolsMenu(page).getByRole('menuitem', { name: 'Save Results to BigQuery Table…', exact: true }).click()
+  const saveDialog = page.getByRole('dialog', { name: 'Save Results to BigQuery Table', exact: true })
+  await expect(saveDialog).toBeVisible({ timeout: 15000 })
+  await saveDialog.getByLabel('Dataset', { exact: true }).fill('sales')
+  await saveDialog.getByLabel('Table', { exact: true }).fill('saved_orders')
+  await saveDialog.getByLabel('Write mode', { exact: true }).selectOption('WRITE_TRUNCATE')
+  const overwriteBtn = saveDialog.getByRole('button', { name: 'Overwrite Table', exact: true })
+  await expect(overwriteBtn).toBeDisabled()
+  await saveDialog.getByRole('checkbox').check()
+  await expect(overwriteBtn).toBeEnabled()
+  await overwriteBtn.click()
+  await copyStarted.promise
+  await page.keyboard.press('Escape')
+  await expect(saveDialog).toHaveCount(0)
+  allowCopyDone = true
+  await expect(toastStack(page)).toContainText('Overwrote BigQuery table varia-emulator.sales.saved_orders', { timeout: 20000 })
+  console.log('Save to Table passed: WRITE_TRUNCATE confirmation gated OK, Escape mid-copy delivered completion toast.')
+
+  step = 'windowed profile'
+  // 3. Open Column Profile on the windowed result, run the push-down profile, switch to Messages mid-run and back,
+  // and assert 0 cancels and the profile cards appear (tests MF1 live in Electron!).
+  await moreResultsTools(page).click()
+  await resultsToolsMenu(page).getByRole('menuitemcheckbox', { name: 'Column Profile', exact: true }).click()
+  const profilePanel = columnProfile(page)
+  await expect(profilePanel).toBeVisible({ timeout: 15000 })
+  const runProfileBtn = profilePanel.getByRole('button', { name: 'Run Push-Down Profile', exact: true })
+  await expect(runProfileBtn).toBeEnabled({ timeout: 20000 })
+  await runProfileBtn.click()
+  const profileJobId = await profileStarted.promise
+  await outputView(page, /^Messages/).click()
+  expect(requests.some(r => r.method === 'POST' && r.path.endsWith(`/jobs/${profileJobId}/cancel`))).toBe(false)
+  profileGate.resolve()
+  await outputView(page, /^Results/).click()
+  await expect(profileCard(page, 'order_id')).toBeVisible({ timeout: 20000 })
+  await expect(profileCard(page, 'order_id')).toContainText('999')
+  await expect(profileCard(page, 'region')).toContainText('APAC')
+  expect(requests.some(r => r.method === 'POST' && r.path.endsWith(`/jobs/${profileJobId}/cancel`))).toBe(false)
+  console.log('Windowed profile passed: billed push-down profile survived switching to Messages mid-run and rendered cards on return.')
+
+  step = 'time travel'
+  // 4. Open Time Travel from a BigQuery table node and assert FOR SYSTEM_TIME AS OF appears in the new query tab.
+  await expandExplorerPath(page, project, project, 'sales', 'Tables')
+  await chooseExplorerMenuItem(page, [project, project, 'sales', 'Tables', 'orders'], 'Query at Point in Time…')
+  const ttDialog = page.getByRole('dialog', { name: 'BigQuery Time Travel', exact: true })
+  await expect(ttDialog).toBeVisible({ timeout: 15000 })
+  await ttDialog.getByRole('button', { name: 'Open SQL in New Tab', exact: true }).click()
+  await expect(ttDialog).toHaveCount(0)
+  const queryText = async () => (await editorText(page)).replaceAll(String.fromCharCode(0xa0), ' ')
+  await expect.poll(queryText, { timeout: 15000 }).toContain('FOR SYSTEM_TIME AS OF TIMESTAMP')
+  await expect.poll(queryText, { timeout: 15000 }).toContain('`varia-emulator`.`sales`.`orders`')
+  console.log('Time Travel passed: table context menu opened new tab with FOR SYSTEM_TIME AS OF query.')
 
   if (failures.length) throw new Error('Page errors: ' + failures.join(' | '))
   console.log('BigQuery Job History suite passed.')

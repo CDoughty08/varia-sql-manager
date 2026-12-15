@@ -14,9 +14,13 @@ import type { BigQueryLibraryView, BigQueryProfileInput, BigQueryStarProjectInpu
 import type { StepScriptSubsystem } from './agent/step-file'
 import type { SuspendSnapshot, SuspendSnapshotLoad, SuspendSnapshotSaveResult } from './agent/suspend-snapshot'
 import type { BigQueryDryRunRequest, BigQueryDryRunResult } from './bigquery/dry-run'
+import type { BigQueryQueryParameter } from './bigquery/parameters'
 import type { ResultsRemoteQueryParams } from './bigquery/remote-view'
 import type { BigQueryPreviewTarget, BigQueryProperties, BigQueryPropertiesRequest } from './bigquery/objects'
 import type { JobHistoryCancelResult, JobHistoryDetails, JobHistoryGetParams, JobHistoryJobParams } from './bigquery/history'
+import type { BigQueryJobPlan, BigQueryJobPlanParams } from './bigquery/plan'
+import type { BigQueryCopyToTableParams, BigQueryCopyToTableResult } from './bigquery/copy'
+import type { BigQueryWindowedProfileParams, BigQueryWindowedProfileResult } from './bigquery/windowed-profile'
 import type { CancelJobsResult, JobsWithoutTabRequest, JobsWithoutTabReview, QueryAttachParams, RecordedJobsCancel } from './bigquery/jobs'
 import type { ResolvedTheme, ThemePreferencePatch, ThemePreview, ThemeState } from './theme/types'
 import type { CommandId, RendererRole } from './commands/catalog'
@@ -441,7 +445,7 @@ export interface ConnectionInfo {
   targetId?: string
   /** The connection's engine, from the backend. An older backend omits it: such a connection is SQL Server. */
   providerId?: ProviderId
-  id: string; server: string; database: string; serverVersion: string; displayName?: string; color?: string; commandTimeout?: number; historyWarning?: string; generation: number
+  id: string; server: string; database: string; serverVersion: string; displayName?: string; color?: string; commandTimeout?: number; historyWarning?: string; generation: number; defaultSchema?: string
   /** Set by main: the saved entry's environment label, which a connect without one kept. */
   environment?: string
   /** Set by main when the connection profile defaults new tabs to Read-Only mode. */
@@ -534,6 +538,8 @@ export interface QueryOptions {
   allowDeclareInReadOnly?: boolean
   /** Optional bounded line-mapping segments (max 256) translating synthesized effective SQL lines back to source editor lines. */
   lineMap?: LineMapSegment[]
+  /** BigQuery: bounded session-only query parameters (`NAMED` or `POSITIONAL`, never mixed); SQL Server refuses them. */
+  parameters?: BigQueryQueryParameter[]
 }
 /** A BigQuery tab's session as the query bar shows it (docs/bigquery.md, Session defaults): its default project and dataset as
  *  Varia last read them (`defaultProjectSet` when the project is set, even to a value not shown), the temp tables its
@@ -833,6 +839,8 @@ export interface BigQueryJobSummary {
   labels?: BigQueryJobLabel[]
   destination?: BigQueryDestinationTable
   childTables?: BigQueryChildTable[]
+  /** Parent script job id when this job is a script child; absent on top-level jobs. */
+  parentJobId?: string
 }
 /** An idle session's open transaction as `query.session.state` read it: `checked` is false when its SET options (SHOWPLAN_*,
  *  NOEXEC, PARSEONLY or FMTONLY ON) kept the SELECT from returning @@TRANCOUNT, so it may hold one. */
@@ -1275,6 +1283,12 @@ export interface RpcMethods {
   'bigquery.jobs.get': { params: JobHistoryGetParams; result: JobHistoryDetails }
   /** Job History's Cancel Job: jobs.cancel, which BigQuery answers at once. */
   'bigquery.jobs.cancel': { params: JobHistoryJobParams; result: JobHistoryCancelResult }
+  /** On-demand BigQuery Query Plan stages, slot timeline, and script child-job picker (docs/bigquery.md, Query Plan Stages & Slot Timeline). */
+  'bigquery.jobs.plan': { params: BigQueryJobPlanParams; result: BigQueryJobPlan }
+  /** Zero-requery copy of an unexpired result destination table to a user-chosen BigQuery table (docs/bigquery.md). */
+  'bigquery.copyToTable': { params: BigQueryCopyToTableParams; result: BigQueryCopyToTableResult }
+  /** Opt-in push-down column profiling (free dryRun estimate or execution) on a windowed BigQuery result (docs/bigquery.md). */
+  'bigquery.windowedProfile': { params: BigQueryWindowedProfileParams; result: BigQueryWindowedProfileResult }
   /** Reset in the query bar: the session's @@dataset_project_id and @@dataset_id back to NULL (docs/bigquery.md, Session defaults). */
   'bigquery.resetSessionDefaults': { params: { connectionId: string; sessionId: string }; result: BigQuerySessionInfo }
   'bigquery.indexEstimate': { params: BigQueryIndexEstimateRequest; result: BigQueryIndexEstimateResult }
@@ -1653,6 +1667,14 @@ export interface VariaApi {
   bigQueryJob(params: JobHistoryGetParams): Promise<ApiResult<JobHistoryDetails>>
   /** Job History's Cancel Job: asks BigQuery to cancel one job of the connection's billing project. */
   bigQueryCancelJob(params: JobHistoryJobParams): Promise<ApiResult<JobHistoryCancelResult>>
+  /** On-demand BigQuery Query Plan stages, slot timeline, and script child jobs. */
+  bigQueryJobPlan(params: BigQueryJobPlanParams): Promise<ApiResult<BigQueryJobPlan>>
+  /** Zero-requery copy of a BigQuery query result's unexpired destination table to a permanent table. */
+  bigQueryCopyToTable(params: BigQueryCopyToTableParams): Promise<ApiResult<BigQueryCopyToTableResult>>
+  /** Opt-in push-down quick profile (dryRun estimate or execute) for a windowed BigQuery result. */
+  bigQueryWindowedProfile(params: BigQueryWindowedProfileParams): Promise<ApiResult<BigQueryWindowedProfileResult>>
+  /** Cancels in-flight BigQuery windowed profile requests (dryRun or billed execute) by their `requestId`s (1–16). */
+  cancelBigQueryWindowedProfile(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   bigQueryResetSessionDefaults(params: { connectionId: string; sessionId: string }): Promise<ApiResult<BigQuerySessionInfo>>
   /** The billed bulk index path's estimate: free dry runs of each location's INFORMATION_SCHEMA queries (docs/object-search.md, Bulk index). */
   bigQueryIndexEstimate(params: BigQueryIndexEstimateRequest): Promise<ApiResult<BigQueryIndexEstimateResult>>
@@ -1803,6 +1825,7 @@ export interface VariaApi {
   onBackendState(callback: (state: BackendState) => void): () => void
   /** The backend's explorer.index.changed events, validated by main; returns the unsubscribe. */
   onIndexChanged(callback: (event: IndexChangedEvent) => void): () => void
+  onBigQueryJobSettled?(callback: (job: BigQueryJobSummary) => void): () => void
   /** Ends the current backend generation and starts the next one; main asks first when servers are connected.
    *  Resolves to false when the user cancels. */
   restartBackend(): Promise<ApiResult<boolean>>

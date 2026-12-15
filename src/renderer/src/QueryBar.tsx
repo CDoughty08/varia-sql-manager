@@ -18,6 +18,7 @@ import MultiTargetPopover, { multiTargetTriggerSummary, resolveMultiTargets } fr
 import ClientStatisticsToggle from './statistics/ClientStatisticsToggle'
 import BigQueryCostChip from './BigQueryCostChip'
 import BigQuerySessionChip, { DatasetOverridePill, useDatasetOverride } from './BigQuerySessionChip'
+import ParameterPopover from './bigquery/ParameterPopover'
 import ConnectedOpenTransactionChip from './OpenTransactionPopover'
 import StateChipPopover from './kit/StateChipPopover'
 import type { ReadOnlyBlockedState } from './services/queries'
@@ -388,6 +389,16 @@ export function QueryElapsed({ startedAt }: { startedAt: number }) {
   return <span className="query-elapsed" aria-hidden="true">{formatElapsed(now - startedAt)}</span>
 }
 
+const EMPTY_PARAM_STORE = {
+  subscribe: () => () => {},
+  getSnapshot: () => new Map<string, { readonly count: number }>()
+}
+
+const EMPTY_HYGIENE_STORE = {
+  subscribe: () => () => {},
+  getSnapshot: () => new Map<string, { readonly hints: readonly unknown[] }>()
+}
+
 /**
  * A query document's own bar holds Execute (morphing to Cancel with live elapsed time while running), the anchored
  * Execution Scope pill, the unified Plan ▾ menu, Client Statistics and the connection pickers, mounted inside the SQL
@@ -396,9 +407,12 @@ export function QueryElapsed({ startedAt }: { startedAt: number }) {
  * moves to its nearest enabled neighbor. F5 runs the query from the bar or editor.
  */
 export default function QueryBar({ tabId, onActivate, status }: { tabId?: string; onActivate?: () => void; status?: EditorStatusService }) {
-  const { commands, documents, queries } = useWorkbench()
+  const { commands, documents, queries, bigQueryParameters, bigQueryCostHygiene, settings } = useWorkbench()
   const { tab, model, running, startedAt, busy, commandArgs, canExecute } = useQueryCommands(tabId)
   const queryKey = tab?.id ?? ''
+  const bqParamCount = useServiceSelector(bigQueryParameters ?? EMPTY_PARAM_STORE, snapshot => snapshot.get(queryKey)?.count ?? 0)
+  const bqHygieneEnabled = useServiceSelector(settings, snapshot => snapshot.values['textEditor.googleSql.costHygieneHints'] !== false)
+  const bqHygieneCount = useServiceSelector(bigQueryCostHygiene ?? EMPTY_HYGIENE_STORE, snapshot => (bqHygieneEnabled ? (snapshot.get(queryKey)?.hints.length ?? 0) : 0))
   const tranState = useServiceSelector(queries, snapshot => snapshot[queryKey]?.transaction?.tranState)
   const tranCount = useServiceSelector(queries, snapshot => snapshot[queryKey]?.transaction?.tranCount)
   const readOnlyBlocked = useServiceSelector(queries, snapshot => (tabId ?? tab?.id) ? snapshot[(tabId ?? tab?.id)!]?.readOnlyBlocked : undefined)
@@ -446,7 +460,9 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
     tabId, tab?.id, tab?.kind, tab?.provider, tab?.connectionId, isMulti, isCross, tab?.crossView,
     running, busy, canExecute, canCancel, model.live, model.connection?.id, model.connection?.lost, model.database,
     tranState, tranCount,
-    Boolean(readOnlyBlocked)
+    Boolean(readOnlyBlocked),
+    bqParamCount,
+    bqHygieneCount
   ])
   const activate = (focusEditor = false) => {
     if (!tabId) return
@@ -507,6 +523,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
       {isCross && <span className="query-readonly-pill" title="Cross-Engine queries are read-only (SELECT / WITH only).">
         <Icon name="lock" /><span className="query-readonly-label">SELECT-only</span>
       </span>}
+      {isBigQuery && <ParameterPopover tabId={tab.id} />}
       {isBigQuery && <BigQueryCostChip tabId={tab.id} />}
       {isBigQuery && <BigQuerySessionChip tabId={tab.id} />}
       {!isMulti && <>

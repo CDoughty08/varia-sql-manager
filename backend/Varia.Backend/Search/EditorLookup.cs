@@ -47,7 +47,8 @@ internal static class EditorLookup
         + (item.Recent is null ? 0 : 8)
         + (item.Indexing is null ? 0 : 10)
         + (item.Project is null ? 0 : 8 + StrBytes(item.Project))
-        + (item.Dataset is null ? 0 : 8 + StrBytes(item.Dataset));
+        + (item.Dataset is null ? 0 : 8 + StrBytes(item.Dataset))
+        + (item.RequirePartitionFilter is null ? 0 : 25);
 
     private static int ObjectBytes(LanguageLookupObject? shown) => shown is null ? 0 :
         10 + 5 + StrBytes(shown.Name) + 5 + StrBytes(shown.Kind)
@@ -61,7 +62,8 @@ internal static class EditorLookup
         + ShardsBytes(shown.Shards)
         + (shown.ColumnsCut is null ? 0 : 12)
         + (shown.Modified is null ? 0 : 48)
-        + (shown.Description is null ? 0 : 12 + StrBytes(shown.Description));
+        + (shown.Description is null ? 0 : 12 + StrBytes(shown.Description))
+        + (shown.RequirePartitionFilter is null ? 0 : 25);
 
     private static int AnswerOverheadBytes(IReadOnlyList<string> path, string? skip, LanguageLookupObject? shown = null)
     {
@@ -356,7 +358,8 @@ internal static class EditorLookup
                 var detailed = !summary.Database.Gaps.HasFlag(LookupGaps.ChildrenLeftOut);
                 var signature = SqlSignature(summary);
                 var shown = new LanguageLookupObject(entry.Name, entry.Kind, entry.Subtype, detailed,
-                    Signature: signature is null ? null : ClipDetail(signature), Modified: entry.Table.Modified(entry.At));
+                    Signature: signature is null ? null : ClipDetail(signature), Modified: entry.Table.Modified(entry.At),
+                    Ambiguous: summary.Ambiguous ? true : null);
                 var answerState = IsLoading(summary.Database, needChildren: request.Details == true) ? "loading" : State(summary.Database.State);
                 var baseOverhead = AnswerOverheadBytes(resolvedPath, summary.Database.Skip?.Code);
                 var availableForObject = Math.Max(0, bytesLeft - reserveForLater - baseOverhead);
@@ -429,6 +432,8 @@ internal static class EditorLookup
             if ((flags & TypedFlags.Identity) != 0) markers.Add("IDENTITY");
             if ((flags & TypedFlags.Computed) != 0) markers.Add("COMPUTED");
             if ((flags & TypedFlags.Default) != 0) markers.Add("DEFAULT");
+            if ((flags & TypedFlags.Hidden) != 0) markers.Add("HIDDEN");
+            if ((flags & TypedFlags.ColumnSet) != 0) markers.Add("COLUMN_SET");
             yield return new LanguageLookupItem(
                 column.Name, "column", column.Entry.Subtype,
                 Type: column.Type?.TypeText,
@@ -540,7 +545,8 @@ internal static class EditorLookup
                         Partial: d.ColumnsCut ? true : null,
                         Rows: SafeCount(d.Rows), Bytes: SafeCount(d.Bytes),
                         Partitioning: d.Partitioning, Clustering: d.Clustering,
-                        Recent: hit.Recent ? true : null, Project: hit.Project, Dataset: hit.Dataset);
+                        Recent: hit.Recent ? true : null, Project: hit.Project, Dataset: hit.Dataset,
+                        RequirePartitionFilter: d.RequirePartitionFilter ? true : null);
                 }
                 var childCold = entry.Table.ChildrenCold;
                 if (details && childCold) anyColdDetails = true;
@@ -550,7 +556,8 @@ internal static class EditorLookup
                     Partial: !IsDetailed(lookup, ds, entry, facts) || facts?.ColumnsCut == true || (details && childCold) ? true : null,
                     Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
                     Partitioning: facts?.Partitioning, Clustering: facts?.Clustering,
-                    Recent: hit.Recent ? true : null, Project: hit.Project, Dataset: hit.Dataset);
+                    Recent: hit.Recent ? true : null, Project: hit.Project, Dataset: hit.Dataset,
+                    RequirePartitionFilter: facts?.RequirePartitionFilter == true ? true : null);
             }), ref left, ref bytesLeft, AnswerOverheadBytes([], null));
             return new(lookup.Index == "none" ? "absent" : anyColdDetails ? "partial" : "ready", [], items, truncated || jumpTruncated);
         }
@@ -607,7 +614,8 @@ internal static class EditorLookup
                             Description: details ? d.Description : null, Shards: lookup.ShardsOf(entry),
                             Partial: d.ColumnsCut ? true : null,
                             Rows: SafeCount(d.Rows), Bytes: SafeCount(d.Bytes),
-                            Partitioning: d.Partitioning, Clustering: d.Clustering));
+                            Partitioning: d.Partitioning, Clustering: d.Clustering,
+                            RequirePartitionFilter: d.RequirePartitionFilter ? true : null));
                     }
                     else
                     {
@@ -615,7 +623,8 @@ internal static class EditorLookup
                             Description: details ? lookup.DescriptionOf(entry) : null, Shards: lookup.ShardsOf(entry),
                             Partial: !IsDetailed(lookup, dataset, entry, facts) || facts?.ColumnsCut == true ? true : null,
                             Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
-                            Partitioning: facts?.Partitioning, Clustering: facts?.Clustering));
+                            Partitioning: facts?.Partitioning, Clustering: facts?.Clustering,
+                            RequirePartitionFilter: facts?.RequirePartitionFilter == true ? true : null));
                     }
                 }
                 IEnumerable<LanguageLookupItem> unlisted;
@@ -648,7 +657,8 @@ internal static class EditorLookup
                                 Description: details ? c.Detail.Description : null,
                                 Partial: c.Detail.ColumnsCut ? true : null,
                                 Rows: SafeCount(c.Detail.Rows), Bytes: SafeCount(c.Detail.Bytes),
-                                Partitioning: c.Detail.Partitioning, Clustering: c.Detail.Clustering)];
+                                Partitioning: c.Detail.Partitioning, Clustering: c.Detail.Clustering,
+                                RequirePartitionFilter: c.Detail.RequirePartitionFilter ? true : null)];
                         }
                         else
                         {
@@ -667,7 +677,8 @@ internal static class EditorLookup
                                 Description: details ? d.Description : null,
                                 Partial: d.ColumnsCut ? true : null,
                                 Rows: SafeCount(d.Rows), Bytes: SafeCount(d.Bytes),
-                                Partitioning: d.Partitioning, Clustering: d.Clustering);
+                                Partitioning: d.Partitioning, Clustering: d.Clustering,
+                                RequirePartitionFilter: d.RequirePartitionFilter ? true : null);
                         });
                 }
                 var (items, truncated) = Take(mapped.Concat(unlisted), ref left, ref bytesLeft, AnswerOverheadBytes(resolved, dataset.Skip?.Code));
@@ -704,7 +715,7 @@ internal static class EditorLookup
                     var shownOverlay = new LanguageLookupObject(resolvedName, overlay.Kind, overlay.Subtype ?? owner?.Subtype, Detailed: true,
                         SafeCount(d.Rows), SafeCount(d.Bytes), d.Partitioning, d.Clustering, d.Signature,
                         owner is { } ow ? lookup.ShardsOf(ow) : null, d.ColumnsCut ? true : null,
-                        overlayMod, d.Description);
+                        overlayMod, d.Description, d.RequirePartitionFilter ? true : null);
                     var resolvedOverlayPath = new List<string> { dataset.Project, dataset.Dataset, resolvedName };
                     var overlayState = State(lookup.DatasetStateWithoutChildrenCold(dataset));
                     var overlayOverhead = AnswerOverheadBytes(resolvedOverlayPath, dataset.Skip?.Code);
@@ -724,7 +735,8 @@ internal static class EditorLookup
                 var facts = heldFacts;
                 var detailed = IsDetailed(lookup, dataset, entry, facts);
                 var shown = new LanguageLookupObject(entry.Name, entry.Kind, entry.Subtype, detailed, SafeCount(facts?.Rows), SafeCount(facts?.Bytes), facts?.Partitioning, facts?.Clustering,
-                    facts?.Signature, lookup.ShardsOf(entry), facts?.ColumnsCut == true ? true : null, entry.Table.Modified(entry.At), lookup.DescriptionOf(entry));
+                    facts?.Signature, lookup.ShardsOf(entry), facts?.ColumnsCut == true ? true : null, entry.Table.Modified(entry.At), lookup.DescriptionOf(entry),
+                    facts?.RequirePartitionFilter == true ? true : null);
                 var needChildren = details || entry.Kind is not ("bqRoutine" or "bqModel");
                 var answerState = IsLoading(dataset, needChildren ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names)
                     ? "loading"

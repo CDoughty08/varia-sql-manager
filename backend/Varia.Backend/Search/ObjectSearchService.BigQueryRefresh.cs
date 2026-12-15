@@ -144,7 +144,7 @@ internal sealed partial class ObjectSearchService
     /// subtype only whether it is a clone counts: that is all a held read keeps of it (a routine's kind is its listing's).</summary>
     internal static bool SameDetails(BigQueryDetail had, BigQueryDetail now, bool definitions) =>
         (had.Subtype == "clone") == (now.Subtype == "clone") && (!definitions || had.Definition == now.Definition) && had.Partitioning == now.Partitioning && had.Clustering == now.Clustering
-        && had.Signature == now.Signature && had.ColumnsCut == now.ColumnsCut && had.Columns.SequenceEqual(now.Columns);
+        && had.Signature == now.Signature && had.ColumnsCut == now.ColumnsCut && had.RequirePartitionFilter == now.RequirePartitionFilter && had.Columns.SequenceEqual(now.Columns);
 
     /// <summary>Starts a BigQuery connection's background re-read once, after a full build ran its course.</summary>
     private void StartSweep(string connectionId, State state, IBigQueryIndexSource source)

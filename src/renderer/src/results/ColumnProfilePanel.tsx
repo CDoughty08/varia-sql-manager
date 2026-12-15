@@ -20,6 +20,7 @@ import { clampSplitWidth } from '../kit/resizable-split'
 import { cellPreviewWidthBounds } from './cell-preview'
 import { observeResize } from '../core/windows'
 import { useMenuTarget } from '../menus/useMenuTarget'
+import WindowedProfileView from '../bigquery/WindowedProfileView'
 
 interface Profiled { readonly profile: ColumnProfile; readonly rows: number }
 
@@ -134,7 +135,7 @@ const widthSaveDelay = 300
 export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivotOpen = false, previewOpen = false, paneVisible = true }: {
   tabId: string; tab: TabResults; shown?: EntryKey; pivotOpen?: boolean; previewOpen?: boolean; paneVisible?: boolean
 }) {
-  const { results, commands, settings, profilePeek, gestures, compare } = useWorkbench()
+  const { results, commands, settings, profilePeek, gestures, compare, documents } = useWorkbench()
   useServiceSnapshot(results)
   // Its side and width (queryResults.grid.columnProfilePosition, columnProfileWidth); a drag shows its width at once and
   // saves it when it ends, so the setting is written once a gesture.
@@ -234,6 +235,12 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   const base = isRemoteView(view) ? view : entry?.handle
   const handle = view ?? base
   const snapshot = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noSnapshot)
+  const isRemoteBigQuery = snapshot?.residence === 'remote' && !!entry
+  const tabFallbackConnectionId = useSyncExternalStore(
+    documents?.subscribe ?? noSubscribe,
+    () => { const doc = documents?.get(tabId); return doc?.multiMode ? undefined : doc?.connectionId },
+    () => { const doc = documents?.get(tabId); return doc?.multiMode ? undefined : doc?.connectionId }
+  )
   const [profiles, setProfiles] = useState<Profiles | undefined>(undefined)
   // The latest profiles, read when a new request starts: asking again for the same rows keeps the cards shown until each
   // chunk's new figures arrive, rather than going back to "Profiling…".
@@ -250,7 +257,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   // A profile that failed is asked again when the grid shows another view of the same rows (a sort after closing other
   // results, say), as a new view always did before sorts kept the profile. Other rows start a request anyway.
   const [retry, setRetry] = useState(0)
-  const enabled = paneVisible && needProfile
+  const enabled = paneVisible && needProfile && !isRemoteBigQuery
   const wasEnabled = useRef(false)
   useEffect(() => {
     // Revealing the panel already checks the newest view. Retry separately only during a visible sort.
@@ -490,9 +497,23 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     </div>}
     {sizes && needProfile && <div className="profile-note">{sizes}</div>}
     {!held ? <div className="profile-note">{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</div>
+      : isRemoteBigQuery && entry && handle ? (list.only && list.columns.length === 0
+        ? <div className="profile-note">Select cells or columns in the grid to see their profiles here.</div>
+        : paneVisible ? <WindowedProfileView
+          key={`${handle.key.generation}:${handle.key.resultId}`}
+          connectionId={results.connectionForResult?.(tabId, entry.descriptor.resultId) ?? tabFallbackConnectionId}
+          resultId={handle.key.resultId}
+          generation={handle.key.generation}
+          columns={list.columns.length > 0 ? list.columns : columns}
+          totalRows={snapshot?.rowsTotal}
+          keptRows={snapshot?.rowsAvailable}
+          timeoutSeconds={preferences['queryExecution.executionTimeout']}
+          prices={preferences['queryExecution.bigQuery.showCost'] !== 'bytes'}
+          onPickColumn={pick}
+        /> : null)
       : needProfile && shown?.error ? <div className="profile-note error" role="status">The profile could not be computed: {shown.error}</div>
       : list.only && list.columns.length === 0 ? <div className="profile-note">Select cells or columns in the grid to see their profiles here.</div> : null}
-    <div className="profile-cards" ref={scroller} onKeyDown={cardKeys}
+    {!isRemoteBigQuery && <div className="profile-cards" ref={scroller} onKeyDown={cardKeys}
       onFocus={() => { hadFocus.current = true }}
       onBlur={event => { if (!scroller.current?.contains(event.relatedTarget as Node | null)) hadFocus.current = false }}>
       <div className="profile-ghosts" ref={ghosts} aria-hidden="true" />
@@ -503,7 +524,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
           selected={selected.has(column)} current={column === active} tabStop={column === tabStop} cardRef={cardRef(column)} onPick={pick} hint={hint}
           {...diff ? { changes: diff.changes, isKey: diff.isKey } : {}} statistics={needProfile} pendingText={shown?.cancelled ? 'Cancelled' : shown?.failed ? 'Unavailable' : undefined} />
       })}
-    </div>
+    </div>}
     <div className="visually-hidden" role="status">{said}</div>
     <span id={hint} hidden>Enter selects this column in the grid.</span>
     {docksLeft && sash}

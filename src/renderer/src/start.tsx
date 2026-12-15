@@ -30,6 +30,8 @@ import 'monaco-editor/editor/contrib/gotoError/browser/gotoError.js'
 import 'monaco-editor/editor/contrib/suggest/browser/suggestController.js'
 // Signature help (GoogleSQL's, from its function catalogue) needs the parameter hints controller.
 import 'monaco-editor/editor/contrib/parameterHints/browser/parameterHints.js'
+// Lightbulb and Quick Fix UI for SQL code actions (Expand SELECT *, Qualify Columns, Normalize AS, Format Statement).
+import 'monaco-editor/editor/contrib/codeAction/browser/codeActionContributions.js'
 // The codicon font face: Monaco generates the glyph rules but loads the font only with this stylesheet.
 import 'monaco-editor/features/codicon/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'

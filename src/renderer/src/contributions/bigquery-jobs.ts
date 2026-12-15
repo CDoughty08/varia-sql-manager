@@ -59,6 +59,7 @@ export function bigQueryJobsContribution({ commands, jobHistory, documents, conn
     }),
     commands.register('bigquery.openJobResults', on((id, row) => jobHistory.attach(id, 'openResults', row))),
     commands.register('bigquery.reattachJob', on((id, row) => jobHistory.attach(id, 'reattach', row))),
+    commands.register('bigquery.viewJobPlan', on((id, row) => jobHistory.openPlan(id, row))),
     commands.register('bigquery.openJobSql', on((id, row) => jobHistory.openSql(id, false, row))),
     commands.register('bigquery.rerunJob', on((id, row) => jobHistory.openSql(id, true, row))),
     commands.register('bigquery.cancelJob', on((id, row) => jobHistory.requestCancel(id, row))),

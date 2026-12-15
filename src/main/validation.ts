@@ -7,11 +7,15 @@ import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared
 import { queryParseRequestSchema, queryParseResultSchema, tooLargeParseScript } from '../shared/query-parse'
 import { indexChangedMaxItems, indexStoreConfigureModes, type RpcMethod } from '../shared/contracts'
 import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema } from '../shared/bigquery/dry-run'
+import { bigQueryQueryParametersSchema } from '../shared/bigquery/parameters'
 import { resultsRemoteQuerySchema } from '../shared/bigquery/remote-view'
 import { bigQueryPreviewTargetSchema, bigQueryPropertiesRequestSchema, bigQueryPropertiesSchema } from '../shared/bigquery/objects'
 import { jobKeySchema, queryAttachParamsSchema } from '../shared/bigquery/jobs'
 import { bigQuerySessionInfoSchema } from '../shared/bigquery/session'
 import { jobHistoryCancelResultSchema, jobHistoryDetailsSchema, jobHistoryGetParamsSchema, jobHistoryJobParamsSchema } from '../shared/bigquery/history'
+import { bigQueryJobPlanParamsSchema, bigQueryJobPlanResultSchema } from '../shared/bigquery/plan'
+import { bigQueryCopyToTableParamsSchema, bigQueryCopyToTableResultSchema } from '../shared/bigquery/copy'
+import { bigQueryWindowedProfileParamsSchema, bigQueryWindowedProfileResultSchema } from '../shared/bigquery/windowed-profile'
 import { bigQueryAccountSchema, bigQueryConnectionProjectsParamsSchema, bigQueryDatasetSchema, bigQueryCredentialParamsSchema, bigQueryProjectListSchema, bigQueryProjectsParamsSchema, changePasswordParamsSchema, connectionOptionsSchema, providerConnectionOptionsSchema } from '../shared/connections'
 import { environmentSchema } from '../shared/environments'
 import { networkLimits, normalizeProxyServer, proxySignInLimits } from '../shared/network'
@@ -140,6 +144,9 @@ export const requestSchemas = {
   'bigquery.properties': bigQueryPropertiesRequestSchema,
   'bigquery.jobs.get': jobHistoryGetParamsSchema,
   'bigquery.jobs.cancel': jobHistoryJobParamsSchema,
+  'bigquery.jobs.plan': bigQueryJobPlanParamsSchema,
+  'bigquery.copyToTable': bigQueryCopyToTableParamsSchema,
+  'bigquery.windowedProfile': bigQueryWindowedProfileParamsSchema,
   'bigquery.resetSessionDefaults': z.object({ connectionId, sessionId: z.uuid() }).strict(),
   'bigquery.indexEstimate': bigQueryIndexEstimateRequestSchema,
   'connections.identity': z.object({}).strict(),
@@ -153,7 +160,8 @@ export const requestSchemas = {
     timeoutSeconds: z.number().int().min(0).max(86400), stopOnError: z.boolean().optional(), includeActualPlan: z.boolean().optional(), includeClientStatistics: z.boolean().optional(), includeLivePlan: z.boolean().optional(), discardResults: z.boolean().optional(),
     maximumBytesBilled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(), prices: z.boolean().optional(), preview: bigQueryPreviewTargetSchema.optional(),
     residence: z.enum(['automatic', 'memory', 'windowed']).optional(), windowCacheMiB: z.number().int().min(16).max(4096).optional(), jobKey: jobKeySchema.optional(),
-    noSession: z.literal(true).optional(), probeTransactionFallback: z.boolean().optional(), readOnly: z.boolean().optional(), allowDeclareInReadOnly: z.boolean().optional(), lineMap: lineMapSchema.optional()
+    noSession: z.literal(true).optional(), probeTransactionFallback: z.boolean().optional(), readOnly: z.boolean().optional(), allowDeclareInReadOnly: z.boolean().optional(), lineMap: lineMapSchema.optional(),
+    parameters: bigQueryQueryParametersSchema.optional()
   }).strict().refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A query cannot name both a dataset and no default dataset.'),
   'query.executeMulti': queryExecuteMultiSchema,
   'query.parse': queryParseRequestSchema,
@@ -233,7 +241,8 @@ export const requestSchemas = {
     dialect: z.enum(['sqlserver', 'bigquery']).optional(),
     connectionId: connectionId.optional(),
     includeBatchSetPreamble: z.boolean().optional(),
-    requestId: z.uuid().optional()
+    requestId: z.uuid().optional(),
+    mode: z.enum(['execute', 'format']).optional()
   }).strict(),
   'language.formatSql': formatSqlRequestSchema
 } satisfies Record<RpcMethod, z.ZodType>
@@ -251,7 +260,7 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
     id: z.uuid(), server: z.string().max(256), database: z.string().max(1024), serverVersion: z.string().max(256), generation: z.number().int().min(0),
     displayName: z.string().max(128).optional(), color: z.string().regex(/^#[\da-f]{6}$/i).optional(), commandTimeout: z.number().int().min(0).max(86400).optional(),
     productVersion: z.string().max(32).optional(), login: principal.optional(), engineEdition: z.number().int().optional(), linux: z.boolean().optional(), providerId: z.enum(providerIds).optional(),
-    principalId: connectionPrincipalIdSchema.optional(), bindingRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
+    principalId: connectionPrincipalIdSchema.optional(), bindingRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(), defaultSchema: z.string().max(128).optional()
   }).strict().refine(value => value.providerId === 'bigquery' ? value.principalId?.startsWith('bigquery:') !== false : value.database.length <= 128 && !value.principalId?.startsWith('bigquery:'),
     'A connection answer must match its provider.'),
   'bigquery.account': bigQueryAccountSchema,
@@ -261,6 +270,9 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'bigquery.properties': bigQueryPropertiesSchema,
   'bigquery.jobs.get': jobHistoryDetailsSchema,
   'bigquery.jobs.cancel': jobHistoryCancelResultSchema,
+  'bigquery.jobs.plan': bigQueryJobPlanResultSchema,
+  'bigquery.copyToTable': bigQueryCopyToTableResultSchema,
+  'bigquery.windowedProfile': bigQueryWindowedProfileResultSchema,
   'bigquery.resetSessionDefaults': bigQuerySessionInfoSchema,
   'bigquery.indexEstimate': bigQueryIndexEstimateResultSchema,
   'connections.databases': databaseListSchema,

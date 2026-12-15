@@ -805,7 +805,12 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `IndexUnitCodec` (its doc comment is the layout; `IndexFileUnit`'s accounting and `IndexFileLimits` are shared with it)
   encodes one unit of the index (a `DatabaseIndex`, or the shared resource set) into the store's sections and blocks
   (Names, Listing, Children's two ranges, Definitions as stored `PackedText` frames) and decodes it back; only the
-  `IndexStore` calls it. Its rules: a stored block is untrusted, so every length is
+  `IndexStore` calls it. BigQuery's `BigQueryFactSlot` keeps `sizeof(BigQueryFactSlot) == 64` (using a `ushort` flags
+  field whose high byte carries flags such as `RequirePartitionFilter`); when any entry sets a high-byte fact flag,
+  `IndexUnitCodec` sets `IndexUnitSummary.Flag.FactExtraFlags` and writes a trailing 1-byte-per-entry high-flags array
+  immediately after the 61-byte fact slots (preserving legacy 61-byte units unchanged), and all three cold stub readers in
+  `ColdStubNames.cs` (`InSlotStubNames.Parse`, `StubNamesStreamer`, `StubNamesScanFilter`) skip
+  `namesCount * (FactExtraFlags ? 62 : 61)` bytes. Its rules: a stored block is untrusted, so every length is
   checked against `IndexFileLimits`, whatever a load keeps is charged to the budget before there is anywhere to keep it
   (what it does not charge is bounded by those limits alone), and every reference a search or a lookup follows is checked
   before a table exists (in clear text nothing else vouches for the content); a load takes texts from the `StringPool` and

@@ -1,8 +1,7 @@
 # Execution plans and Client Statistics
 
-Varia shows Actual, Live and Estimated execution plans in one **Execution Plan** output, keeps a per-window history of
-plan XML, compares two plans side by side, and records per-execution SqlClient statistics. This page describes how each
-works, what it needs from SQL Server, and its limits. The [Limits](#limits) section collects the numbers in one place.
+Varia shows SQL Server Actual, Live and Estimated execution plans in one **Execution Plan** output, keeps a per-window history of
+plan XML, compares two plans side by side, and records per-execution SqlClient statistics. Completed BigQuery queries also show an interactive Stage DAG, elapsed-time Slot Timeline, and `steps[]` inspector on the **Execution plan** tab and from BigQuery Job History ([BigQuery › Query Plan Stages & Slot Timeline](bigquery.md#query-plan-stages--slot-timeline)). This page describes how SQL Server plans work, what they need from SQL Server, and their limits. The [Limits](#limits) section collects the numbers in one place.
 
 ## Viewing plans
 

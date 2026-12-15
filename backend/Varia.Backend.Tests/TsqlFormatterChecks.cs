@@ -50,6 +50,7 @@ internal static class TsqlFormatterChecks
         PostReviewAdversarialRegressionChecks(service, check);
         await Round2ReviewRegressionChecksAsync(service, check);
         Round4ReviewRegressionChecks(service, check);
+        Pr1001ReviewRegressionChecks(service, check);
         AdversarialCorpusPropertyChecks(service, check);
         await RpcAndParseFailureChecksAsync(check);
     }
@@ -1914,6 +1915,201 @@ internal static class TsqlFormatterChecks
             var cat3 = liveSvc.TryBuildTsqlFormatCatalog(connId, CancellationToken.None);
             check(cat3 is not null && !ReferenceEquals(cat1, cat3) && cat3.Tables.Count == 2,
                 "MF-7h/Perf-4: Swapping DatabaseIndex ObjectTable invalidates cached format catalog");
+
+            // QOL-08 C1: FormatSqlArgs.Database overrides the connection's home DB so tabs switched to another DB qualify accurately
+            var archOrders = new IndexedObject("table", "tables", "dbo", "ArchiveOrders");
+            var archOrderId = DatabaseReader.Child(archOrders, "column", "columns", "ArchiveOrderId")!;
+            var archCust = new IndexedObject("table", "tables", "dbo", "ArchiveCustomers");
+            var archCustName = DatabaseReader.Child(archCust, "column", "columns", "CustomerName")!;
+            liveSvc.Search.Held(connId).Put(new DatabaseIndex("ArchiveDb", ObjectTable.Of([archOrders, archOrderId, archCust, archCustName]), 0, 0, 0) { CaseSensitive = false });
+
+            var overrideRes = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "SELECT ArchiveOrderId, CustomerName FROM dbo.ArchiveOrders o JOIN dbo.ArchiveCustomers c ON o.ArchiveOrderId = c.CustomerName;",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = true, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "preserve", clauseAlign = "preserve", nlAfterSelect = false }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!overrideRes.Aborted && overrideRes.Report.Verified && overrideRes.Report.Idempotent
+                && overrideRes.Report.ChangedTokensByClass.Rewrite == 2
+                && overrideRes.FormattedSql.Contains("o.ArchiveOrderId", StringComparison.Ordinal)
+                && overrideRes.FormattedSql.Contains("c.CustomerName", StringComparison.Ordinal),
+                $"QOL-08 C1: FormatSqlArgs.Database qualifies against tab's active non-home DB ArchiveDb (got: {overrideRes.AbortReason ?? overrideRes.FormattedSql})");
+
+            // QOL-08 C1/R2-M1 security boundary: reject empty, whitespace-only, control, lone surrogate, supplementary format, and >1024-char Database values
+            var invalidDbs = new[] { "", "   ", "Bad\0Db", "Bad\nDb", "\uD800", "\uDB40\uDC01", new string('a', 1025) };
+            var allRejected = true;
+            foreach (var badDb in invalidDbs)
+            {
+                var caught = false;
+                try
+                {
+                    _ = liveSvc.FormatSql(new FormatSqlArgs(Sql: "SELECT 1;", Dialect: Providers.SqlServer, ConnectionId: connId, Database: badDb), CancellationToken.None);
+                }
+                catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { caught = true; }
+                allRejected &= caught;
+            }
+            check(allRejected, "QOL-08 R2 M1: FormatSqlArgs.Database rejects empty, blank, NUL/control, lone surrogate, supplementary format (U+E0001), and >1024-char values with INVALID_PARAMS");
+
+            // QOL-08 R2 H2: T-SQL Layout-OFF in-place AST qualification and AS normalization preserve custom spaces/newlines verbatim without semicolonWith leak
+            const string customTsql = "SELECT   ArchiveOrderId,  CustomerName   cname\n    FROM   dbo.ArchiveOrders   o\n    JOIN   dbo.ArchiveCustomers   c   ON   o.ArchiveOrderId = c.CustomerName";
+            var tsqlQualOff = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: customTsql,
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            const string expectedTsqlQualOff = "SELECT   o.ArchiveOrderId,  c.CustomerName   cname\n    FROM   dbo.ArchiveOrders   o\n    JOIN   dbo.ArchiveCustomers   c   ON   o.ArchiveOrderId = c.CustomerName";
+            check(!tsqlQualOff.Aborted && tsqlQualOff.Report.Verified && tsqlQualOff.Report.Idempotent
+                && tsqlQualOff.Report.ChangedTokensByClass.Layout == 0
+                && tsqlQualOff.Report.ChangedTokensByClass.Rewrite == 2
+                && tsqlQualOff.FormattedSql == expectedTsqlQualOff,
+                $"QOL-08 R2 H2: T-SQL Layout-OFF qualifyColumns preserves every space/newline byte-for-byte (got:\n{tsqlQualOff.FormattedSql})");
+
+            var tsqlAsOff = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: customTsql,
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", colAliasAs = "always", inequalityOp = "preserve", sqlBrackets = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            const string expectedTsqlAsOff = "SELECT   ArchiveOrderId,  CustomerName   AS cname\n    FROM   dbo.ArchiveOrders   AS o\n    JOIN   dbo.ArchiveCustomers   AS c   ON   o.ArchiveOrderId = c.CustomerName";
+            check(!tsqlAsOff.Aborted && tsqlAsOff.Report.Verified && tsqlAsOff.Report.Idempotent
+                && tsqlAsOff.Report.ChangedTokensByClass.Layout == 0
+                && tsqlAsOff.Report.ChangedTokensByClass.Normalize == 3
+                && tsqlAsOff.FormattedSql == expectedTsqlAsOff,
+                $"QOL-08 R2 H2: T-SQL Layout-OFF Normalize AS Aliases preserves every space/newline byte-for-byte (got:\n{tsqlAsOff.FormattedSql})");
+
+            const string cteWithSql = "SELECT 1\nWITH cte AS (SELECT 1 AS a) SELECT a FROM cte";
+            var tsqlCteNoLeak = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: cteWithSql,
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", colAliasAs = "always", inequalityOp = "preserve", sqlBrackets = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!tsqlCteNoLeak.Aborted && !tsqlCteNoLeak.Changed && tsqlCteNoLeak.FormattedSql == cteWithSql,
+                $"QOL-08 R2 H2: T-SQL Layout-OFF Normalize AS Aliases never leaks semicolonWith onto WITH cte (got:\n{tsqlCteNoLeak.FormattedSql})");
+
+            // QOL-08 R3 C1: Layout-OFF qualifyColumns + autoGenAliases=initials must NOT emit phantom aliases and reports autoGenAliases:requiresLayout
+            var r3c1 = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "SELECT ArchiveOrderId FROM dbo.ArchiveOrders",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false, autoGenAliases = "initials" }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3c1.Aborted && r3c1.Report.Verified && r3c1.Report.Idempotent
+                && r3c1.FormattedSql == "SELECT ArchiveOrders.ArchiveOrderId FROM dbo.ArchiveOrders"
+                && r3c1.Report.InactiveRules.Any(r => r.Rule == "autoGenAliases" && r.Reason == "requiresLayout"),
+                $"QOL-08 R3 C1: T-SQL Layout-OFF qualifyColumns ignores autoGenAliases (no phantom alias) and reports requiresLayout (got: {r3c1.FormattedSql})");
+
+            // QOL-08 R3 H1: Layout-OFF colAliasAs/tableAliasAs: omit with >=2 spaces on both sides of AS does not abort
+            var r3h1 = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "SELECT ArchiveOrderId   AS   oid FROM dbo.ArchiveOrders   AS   o",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { colAliasAs = "omit", tableAliasAs = "omit", inequalityOp = "preserve", sqlBrackets = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3h1.Aborted && r3h1.Report.Verified && r3h1.Report.Idempotent
+                && r3h1.Report.ChangedTokensByClass.Layout == 0
+                && r3h1.FormattedSql == "SELECT ArchiveOrderId   oid FROM dbo.ArchiveOrders   o",
+                $"QOL-08 R3 H1: T-SQL Layout-OFF omit AS collapses trailing space run cleanly without abort (got: {r3h1.AbortReason ?? r3h1.FormattedSql})");
+
+            // QOL-08 R3 M1: Deep 1,500-conjunct AND chain under Layout-OFF qualifyColumns runs iteratively without stack overflow
+            var deepChain = "SELECT ArchiveOrderId FROM dbo.ArchiveOrders o WHERE " + string.Join(" AND ", Enumerable.Repeat("ArchiveOrderId > 0", 1500));
+            var r3m1 = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: deepChain,
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3m1.Aborted && r3m1.Report.Verified && r3m1.Report.ChangedTokensByClass.Rewrite == 1501,
+                $"QOL-08 R3 M1: T-SQL Layout-OFF iterative spine handles 1,500-conjunct AND chain cleanly (aborted={r3m1.Aborted}, rw={r3m1.Report.ChangedTokensByClass.Rewrite})");
+
+            // QOL-08 R3 M2: catalogInvalidatedByUse reports qualifyColumns:requiresMetadata and non-default module schema is respected
+            var r3m2Use = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "USE OtherDb;\nSELECT ArchiveOrderId FROM dbo.ArchiveOrders o;",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3m2Use.Aborted && !r3m2Use.Changed
+                && r3m2Use.Report.InactiveRules.Any(r => r.Rule == "qualifyColumns" && r.Reason == "requiresMetadata"),
+                $"QOL-08 R3 M2: Layout-OFF USE OtherDb reports qualifyColumns:requiresMetadata (got: {r3m2Use.FormattedSql})");
+
+            var r3m2Proc = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "CREATE PROCEDURE other_schema.P AS BEGIN SELECT ArchiveOrderId, CustomerName FROM ArchiveOrders JOIN ArchiveCustomers ON ArchiveOrders.ArchiveOrderId = ArchiveCustomers.CustomerName END",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3m2Proc.Aborted && !r3m2Proc.Changed
+                && r3m2Proc.Report.InactiveRules.Any(r => r.Rule == "qualifyColumns" && r.Reason == "requiresMetadata"),
+                $"QOL-08 R3 M2: Layout-OFF CREATE PROCEDURE in non-default schema pushes enclosing module schema (got: {r3m2Proc.FormattedSql})");
+
+            // QOL-08 R3 L1: Legacy (SNAPSHOT) hint inside FROM is NOT qualified under Layout-OFF
+            var r3l1 = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "SELECT ArchiveOrderId FROM dbo.ArchiveOrders (SNAPSHOT)",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3l1.Aborted && r3l1.Report.Verified && r3l1.Report.Idempotent
+                && r3l1.FormattedSql == "SELECT ArchiveOrders.ArchiveOrderId FROM dbo.ArchiveOrders (SNAPSHOT)",
+                $"QOL-08 R3 L1: Layout-OFF preserves legacy (SNAPSHOT) table hint without misqualifying it (got: {r3l1.FormattedSql})");
+
+            // QOL-08 R3 L3: Layout-OFF parseFailurePolicy=casingOnly rolls back normalize edits when AST parse fails
+            var r3l3 = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "select a from t where x != 1; SELECT FROM WHERE ???;",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = true, normalize = true, rewrite = false }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", inequalityOp = "<>" }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { parseFailurePolicy = "casingOnly", insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3l3.Aborted && r3l3.Report.Verified
+                && r3l3.FormattedSql.Contains("SELECT a FROM t WHERE x != 1;", StringComparison.Ordinal)
+                && r3l3.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+                $"QOL-08 R3 L3: Layout-OFF casingOnly rolls back normalize edits on parse error (got: {r3l3.FormattedSql})");
         }
 
         // ── MF-8 (Inline #8): forceBeginEnd: removeRedundant dangling ELSE guard across nested WHILE/IF ──
@@ -4297,6 +4493,153 @@ internal static class TsqlFormatterChecks
         var siblingBeginStarRes = Fmt(service, siblingBeginSelectStarEnd, behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
         check(!siblingBeginStarRes.Aborted && siblingBeginStarRes.Report.Verified && siblingBeginStarRes.Report.SkippedSpans.Count == 0,
             $"PR1000-BE1o (200 sibling BEGIN SELECT * END): formats cleanly with 0 skipped spans (aborted={siblingBeginStarRes.Aborted}, skipped={siblingBeginStarRes.Report.SkippedSpans.Count}, reason={siblingBeginStarRes.AbortReason})");
+    }
+
+    private static void Pr1001ReviewRegressionChecks(SqlFormatService service, Action<bool, string> check)
+    {
+        // Should Fix #8: Layout-OFF partial range ending before table alias must NOT qualify bare column as table name
+        const string partialSql = "SELECT 1;\nSELECT Total FROM dbo.Orders o WHERE Id > 1;";
+        var partialRes = service.Format(new FormatSqlArgs(
+            Sql: partialSql,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(1, 1, 2, 29),
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)),
+            catalog: CiCatalog);
+        check(!partialRes.Aborted && !partialRes.FormattedSql.Contains("Orders.Total", StringComparison.Ordinal)
+            && partialRes.Report.Conflicts.Any(c => c.Rule == "partialStatementRange"),
+            $"PR1001 SF8/R2 SF1: T-SQL Layout-OFF partial range ending before alias never qualifies Total and reports partialStatementRange conflict (got: {partialRes.FormattedSql})");
+
+        // PR #1001 R2 SF1: Broken sibling statement in T-SQL:
+        // (a) Separated by `;`: narrows cleanly to line 3 and normalizes line 3 just like BigQuery!
+        const string brokenSiblingSemi = "SELECT a b FROM t x;\nSELEC oops FROM;\nSELECT c d FROM u y;";
+        var brokenSemiRes = service.Format(new FormatSqlArgs(
+            Sql: brokenSiblingSemi,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(3, 1, 3, 21),
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", colAliasAs = "always", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)));
+        check(!brokenSemiRes.Aborted && brokenSemiRes.Changed
+            && brokenSemiRes.FormattedSql == "SELECT a b FROM t x;\nSELEC oops FROM;\nSELECT c AS d FROM u AS y;",
+            $"PR1001 R2 SF1a: T-SQL ranged Normalize AS succeeds on valid statement after semicolon-terminated broken sibling (got: {brokenSemiRes.AbortReason ?? brokenSemiRes.FormattedSql})");
+
+        // (b) Unseparated syntax error (no `;` before line 3): fails closed AND reports parseError in skippedSpans!
+        const string brokenSiblingNoSemi = "SELECT a b FROM t x;\nSELEC oops FROM\nSELECT c d FROM u y;";
+        var brokenNoSemiRes = service.Format(new FormatSqlArgs(
+            Sql: brokenSiblingNoSemi,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(3, 1, 3, 21),
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", colAliasAs = "always", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)));
+        check(!brokenNoSemiRes.Aborted && !brokenNoSemiRes.Changed
+            && brokenNoSemiRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+            $"PR1001 R2 SF1b: T-SQL ranged Normalize AS reports parseError skippedSpan when unseparated syntax error blocks parsing (skipped={brokenNoSemiRes.Report.SkippedSpans.Count})");
+
+        // Should Fix #9: Chained CTEs in T-SQL Layout-OFF push each CTE into scope before visiting subsequent CTE bodies
+        const string chainedCteSql = "WITH x AS (SELECT Total FROM dbo.Orders), y AS (SELECT Total, Region FROM x JOIN dbo.Customers c ON 1=1) SELECT Total FROM y;";
+        var chainedCteRes = Fmt(
+            service,
+            chainedCteSql,
+            options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false },
+            enabledClasses: new { layout = false, casing = false, normalize = false, rewrite = true },
+            catalog: CiCatalog);
+        check(!chainedCteRes.Aborted && chainedCteRes.Report.Verified && chainedCteRes.Report.Idempotent
+            && chainedCteRes.FormattedSql == "WITH x AS (SELECT Orders.Total FROM dbo.Orders), y AS (SELECT x.Total, c.Region FROM x JOIN dbo.Customers c ON 1=1) SELECT y.Total FROM y;",
+            $"PR1001 SF9: T-SQL Layout-OFF chained CTE resolves earlier CTE columns in subsequent CTE body (got: {chainedCteRes.AbortReason ?? chainedCteRes.FormattedSql})");
+
+        // Should Fix #13: Renderer's exact qualifyColumnsOverrides + enabledClasses preserves whitespace byte-for-byte
+        const string qualWhitespaceSql = "SELECT   Id  FROM   dbo.Orders   o";
+        var qualWhitespaceRes = Fmt(
+            service,
+            qualWhitespaceSql,
+            options: new
+            {
+                qualifyColumns = "qualify",
+                qualifySingleTableExempt = false,
+                autoGenAliases = "preserve",
+                qualifyDefaultSchema = "preserve",
+                identCase = "preserve",
+                whereAnchor = "preserve",
+                havingAnchor = "preserve",
+                qualifyAnchor = "preserve"
+            },
+            enabledClasses: new { layout = false, casing = false, normalize = false, rewrite = true },
+            behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true },
+            catalog: CiCatalog);
+        check(!qualWhitespaceRes.Aborted && qualWhitespaceRes.Report.Verified && qualWhitespaceRes.Report.Idempotent
+            && qualWhitespaceRes.FormattedSql == "SELECT   o.Id  FROM   dbo.Orders   o",
+            $"PR1001 SF13: T-SQL Layout-OFF Qualify preserves whitespace byte-for-byte (got: {qualWhitespaceRes.AbortReason ?? qualWhitespaceRes.FormattedSql})");
+
+        // Nit #4: MERGE target + USING aliases normalize AS, and omit AS before newline leaves no trailing space
+        var mergeAsRes = Fmt(
+            service,
+            "MERGE dbo.Orders t USING dbo.Customers s ON t.Id = s.Id WHEN MATCHED THEN DELETE;",
+            options: new { tableAliasAs = "always", colAliasAs = "preserve", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+            enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false },
+            behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true });
+        check(!mergeAsRes.Aborted && mergeAsRes.Report.Verified && mergeAsRes.Report.Idempotent
+            && mergeAsRes.FormattedSql == "MERGE dbo.Orders AS t USING dbo.Customers AS s ON t.Id = s.Id WHEN MATCHED THEN DELETE;",
+            $"PR1001 Nit4: T-SQL Layout-OFF MERGE normalizes AS on both target and USING aliases (got: {mergeAsRes.AbortReason ?? mergeAsRes.FormattedSql})");
+
+        var omitNlRes = Fmt(
+            service,
+            "SELECT Id FROM dbo.Orders AS\n o;",
+            options: new { tableAliasAs = "omit", colAliasAs = "preserve", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+            enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false },
+            behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true });
+        check(!omitNlRes.Aborted && omitNlRes.Report.Verified && omitNlRes.Report.Idempotent
+            && omitNlRes.FormattedSql == "SELECT Id FROM dbo.Orders\n o;",
+            $"PR1001 Nit4: T-SQL Layout-OFF omit AS before newline leaves no trailing space (got: {omitNlRes.AbortReason ?? omitNlRes.FormattedSql})");
+
+        // Perf #3: Forward-append in-place edit application stays fast on 250K-char multi-statement script
+        const string stmt = "SELECT a b FROM dbo.T o;\n";
+        var repeatCount = (250_000 / stmt.Length) + 1;
+        var bigSql = string.Concat(Enumerable.Repeat(stmt, repeatCount));
+        var sw = Stopwatch.StartNew();
+        var bigRes = Fmt(
+            service,
+            bigSql,
+            options: new { tableAliasAs = "always", colAliasAs = "always", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+            enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false },
+            behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = false });
+        sw.Stop();
+        check(!bigRes.Aborted && bigRes.Changed && bigRes.FormattedSql.StartsWith("SELECT a AS b FROM dbo.T AS o;\n", StringComparison.Ordinal)
+            && sw.ElapsedMilliseconds < 5_000,
+            $"PR1001 Perf3: 250K-char Layout-OFF Normalize AS applies {repeatCount * 2} edits in {sw.ElapsedMilliseconds} ms (< 5000 ms)");
+
+        // PR #1001 R3 Nit (TsqlFormatter.cs:2812): parseError skipped-span line & column are document-relative when narrowed
+        var big30kPrefix = string.Concat(Enumerable.Repeat("SELECT 1;\n", 30_000));
+        var big30kBroken = big30kPrefix + "SELECT a b FROM t x WHERE;";
+        var big30kErrRes = service.Format(new FormatSqlArgs(
+            Sql: big30kBroken,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(30_001, 1, 30_001, 27),
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", colAliasAs = "always", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)));
+        var errSpan30k = big30kErrRes.Report.SkippedSpans.FirstOrDefault(s => s.Kind == "parseError");
+        check(!big30kErrRes.Aborted && !big30kErrRes.Changed
+            && errSpan30k is { StartLine: 30_001 }
+            && errSpan30k.Reason.Contains("Line 30001, column 26", StringComparison.Ordinal),
+            $"PR1001 R3 Nit: narrowed 30K-line parseError reports line 30001 col 26 (got startLine={errSpan30k?.StartLine}, reason={errSpan30k?.Reason})");
+
+        var midLinePrefix = string.Concat(Enumerable.Repeat("SELECT 1;\n", 500));
+        var midLineBroken = midLinePrefix + "SELECT 1; SELECT a b FROM t x WHERE;";
+        var midLineErrRes = service.Format(new FormatSqlArgs(
+            Sql: midLineBroken,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(501, 11, 501, 37),
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", colAliasAs = "always", joinInner = "preserve", joinOuter = "preserve", explicitAsc = "preserve", semicolons = "preserve", inequalityOp = "preserve", sqlBrackets = "preserve", colAliasStyle = "preserve", topParens = "preserve", nolockWith = "preserve", tsqlSynProc = "preserve", tsqlSynTran = "preserve", tsqlSynExec = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)));
+        var errSpanMid = midLineErrRes.Report.SkippedSpans.FirstOrDefault(s => s.Kind == "parseError");
+        check(!midLineErrRes.Aborted && !midLineErrRes.Changed
+            && errSpanMid is { StartLine: 501 }
+            && errSpanMid.Reason.Contains("Line 501, column 36", StringComparison.Ordinal),
+            $"PR1001 R3 Nit: mid-line narrowed parseError adjusts column to 36 on line 501 (got startLine={errSpanMid?.StartLine}, reason={errSpanMid?.Reason})");
     }
 
     /// <summary>

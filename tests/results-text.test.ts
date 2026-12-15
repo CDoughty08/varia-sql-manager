@@ -49,6 +49,25 @@ describe('fake backend Copy and Save text', () => {
       })
     }
   }
+  it('projects only requested transposed ranges and the separate header column', async () => {
+    const columns: Column[] = ['Key', 'Skip', 'Data'].map(name => ({ name, dataType: 'nvarchar', wire: 'text' }))
+    const rows = Array.from({ length: 8 }, (_, i) => ['key' + i, 'unused', 'data' + i])
+    const requests: unknown[] = []
+    const result = await copyText({
+      columns, available: rows.length, headers: true, crlf: false, transposed: true, headerColumn: 0,
+      parts: [{ rows: [[1, 3], [6, 7]], columns: [[2, 2]] }],
+      pageAt(firstRow, last, selected) {
+        requests.push([firstRow, last, selected])
+        const cells = rows.slice(firstRow, Math.min(firstRow + 2, last! + 1))
+        return decodePage(encodePage({ resultId: 1, firstRow, columns, rows: cells }), columns)
+      }
+    })
+    expect(requests).toEqual([
+      [1, 3, [0]], [3, 3, [0]], [6, 7, [0]],
+      [1, 3, [2]], [3, 3, [2]], [6, 7, [2]]
+    ])
+    expect(new TextDecoder().decode(result.text)).toBe('Column\tkey1\tkey2\tkey3\tkey6\tkey7\nData\tdata1\tdata2\tdata3\tdata6\tdata7')
+  })
   it('writes the rows a transposed grid draws and counts the rest as capped', async () => {
     expect(MAX_TRANSPOSED_ROWS).toBe(limits.transpose.maxRows)
     const columns: Column[] = [{ name: 'n', dataType: 'int', wire: 'text' }], count = MAX_TRANSPOSED_ROWS + 5

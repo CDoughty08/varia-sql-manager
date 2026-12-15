@@ -160,6 +160,46 @@ internal static class PlanChecks
         var live = PlanParser.Parse(new StringReader(File.ReadAllText(Path.Combine("tests", "fixtures", "plans", "diagnostics.sqlplan"))), includeDiagnostics: false);
         check(live.Statements[0].DiagnosticPayload is null && live.Statements[0].Nodes.All(n => n.DiagnosticPayload is null)
             && live.Statements[0].Nodes[0] is { ActualRows: 100, CpuMs: 18, ElapsedMs: 30 }, "live parse skips detailed text allocation and serialization while retaining aggregate counters");
+        string Counters(int rows, int threads = 8) => "<Warnings SpillOccurred=\"1\"><SpillToTempDb SpillLevel=\"1\"/></Warnings><RunTimeInformation>"
+            + string.Concat(Enumerable.Range(1, threads).Select(i => $"<RunTimeCountersPerThread Thread=\"{i}\" ActualRows=\"{rows}\" ActualRowsRead=\"100\" ActualExecutions=\"1\" ActualCPUms=\"1\" ActualElapsedms=\"3\" ActualEndOfScans=\"1\" ActualExecutionMode=\"Row\"/>"))
+            + "</RunTimeInformation>";
+        string ParallelXml(int rows, int literal, int threads = 8) => Wrap(Counters(rows, threads)
+            + $"<ScalarOperator ScalarString=\"[Id]=({literal})\"><Const ConstValue=\"({literal})\"/></ScalarOperator>");
+        PlanDocument ParallelLive(int rows, int literal) => PlanParser.Parse(new StringReader(ParallelXml(rows, literal)), includeDiagnostics: false);
+        var parallel = ParallelLive(100, 1);
+        var op = parallel.Statements.Single().Nodes.Single();
+        var target = new LivePlanTarget(1, Guid.Empty, "master", 1, 1);
+        var signature = LivePlanSampler.Signature(target, parallel);
+        check(op is { ActualRows: 800, CpuMs: 8, Executions: 8 } && op.Warnings.Contains("SpillOccurred")
+            && op.Properties.All(p => !p.Name.Contains("Spill", StringComparison.Ordinal) && !p.Name.Contains("RunTimeCounters", StringComparison.Ordinal))
+            && op.DetailsShortened == true && parallel.Notices.Count == 1
+            && signature == LivePlanSampler.Signature(target, ParallelLive(200, 1))
+            && signature == LivePlanSampler.Signature(target, PlanParser.Parse(new StringReader(ParallelXml(100, 1, 1)), includeDiagnostics: false))
+            && signature != LivePlanSampler.Signature(target, ParallelLive(100, 2)),
+            "live revisions include literals beyond the property cap and ignore counter values and thread counts");
+        check(Parse(ParallelXml(100, 1)).Statements[0].Nodes[0].Properties.Any(p => p.Name.StartsWith("RunTimeCountersPerThread", StringComparison.Ordinal)),
+            "captured actual plans still retain raw thread details");
+        var longLiteral = new string('x', 1024);
+        var wide = Open + "<StmtSimple QueryHash=\"0x123\"><QueryPlan><RelOp NodeId=\"0\"><Const ConstValue=\"(1)\"/></RelOp>"
+            + string.Concat(Enumerable.Range(1, 100).Select(i => $"<RelOp NodeId=\"{i}\" PhysicalOp=\"Filter\">" + Counters(100)
+                + $"<ScalarOperator ScalarString=\"{longLiteral}\"><Const ConstValue=\"{longLiteral}\"/></ScalarOperator></RelOp>"))
+            + "</QueryPlan></StmtSimple>" + Close;
+        var wideLive = PlanParser.Parse(new StringReader(wide), includeDiagnostics: false);
+        var wideActual = Parse(wide);
+        static IEnumerable<(string, string, string)> Scalars(PlanDocument document) => document.Statements.Single().Nodes.SelectMany(n =>
+            n.Properties.Where(p => p.Name is "ScalarOperator.ScalarString" or "Const.ConstValue").Select(p => (n.NodeId, p.Name, p.Value)));
+        var frame = new LivePlanFrame(1, 1, 1, wideLive, [.. wideLive.Statements.Single().Nodes.Select(n =>
+            new LivePlanCounter(n.Id, n.ActualRows, n.ElapsedMs, n.CpuMs, n.Executions))]);
+        check(wide.Length < 1_048_576 && JsonSerializer.SerializeToUtf8Bytes(frame).Length <= LivePlanSampler.MaxPayload
+            && wideLive.Statements.Single().Nodes[^1].ActualRows == 800 && Scalars(wideLive).Count() == 1
+            && Scalars(wideLive).SequenceEqual(Scalars(wideActual)),
+            "parallel live plans fit the frame and keep the captured plan's scalar identity across serial and parallel operators");
+        var clipped = Wrap($"<ScalarOperator ScalarString=\"{longLiteral}A\"/>");
+        var clippedLive = PlanParser.Parse(new StringReader(clipped), includeDiagnostics: false);
+        var different = PlanParser.Parse(new StringReader(clipped.Replace(longLiteral + "A", longLiteral + "B", StringComparison.Ordinal)), includeDiagnostics: false);
+        check(Scalars(clippedLive).SequenceEqual(Scalars(different))
+            && LivePlanSampler.Signature(target, clippedLive) != LivePlanSampler.Signature(target, different),
+            "changes past a scalar's display cap update live revisions without enlarging the displayed property");
         var verbosePredicates = Open + "<StmtSimple><QueryPlan>" + string.Concat(Enumerable.Range(0, 215).Select(i =>
             "<RelOp NodeId=\"" + i + "\" PhysicalOp=\"Filter\"><Predicate><ScalarOperator ScalarString=\"" + new string('x', 4096) + "\"/></Predicate></RelOp>"))
             + "<RelOp NodeId=\"215\" PhysicalOp=\"Compute Scalar\"><Const ConstValue=\"identity literal\"/></RelOp></QueryPlan></StmtSimple>" + Close;

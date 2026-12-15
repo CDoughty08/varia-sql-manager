@@ -85,6 +85,7 @@ export interface JobHistoryServiceOptions extends CustomDocumentTargetOptions {
   readonly queries: Pick<QueryService, 'restoreJobs' | 'tabHoldingJob' | 'execute' | 'addSessionMessage'>
   /** Focuses a document's grid (the app's DOM); tests leave it out. */
   readonly focus?: (id: string) => void
+  readonly openPlan?: (params: { readonly connectionId: string; readonly jobId: string; readonly location?: string; readonly allUsers?: boolean }) => void
   readonly now?: () => number
 }
 
@@ -149,7 +150,7 @@ function jobFromCells(text: readonly (string | null | undefined)[]): SelectedJob
 export function actionKeys(job: SelectedJob | undefined, refused: JobHistoryRefusals, cancelling: readonly string[], usable: boolean): Omit<JobHistoryKeys, 'paused' | 'refreshable' | 'pausable'> {
   const can = (action: JobHistoryAction) => usable && !!job && (!!job.pending || jobHistoryActionState(action, job, refused).enabled)
   return {
-    selected: usable && !!job, openResults: can('openResults'), reattach: can('reattach'), openSql: can('openSql'), rerun: can('rerun'),
+    selected: usable && !!job, openResults: can('openResults'), reattach: can('reattach'), viewPlan: can('viewPlan'), openSql: can('openSql'), rerun: can('rerun'),
     cancel: can('cancel') && !!job && !cancelling.includes(job.jobId)
   }
 }
@@ -614,6 +615,20 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       jobId: job.jobId, project: state.project, ...job.location ? { location: job.location } : {}, state: action === 'reattach' ? 'running' : 'done',
       transaction: 'unknown', createdAt: job.createdAt ?? this.now(), ...action === 'openResults' ? { adopt: false as const } : {}
     }], 'jobHistory')
+  }
+  /** View Query Plan (a completed query or script job): opens a dedicated BigQuery Query Plan tab. */
+  async openPlan(id: string, row?: number): Promise<void> {
+    const job = await this.jobFor(id, row)
+    const state = this.get(id)
+    if (!job || !state?.connectionId) return
+    const allowed = jobHistoryActionState('viewPlan', job, this.refused(id))
+    if (!allowed.enabled) { this.patch(id, { notice: { tone: 'info', text: allowed.reason! } }); return }
+    this.options.openPlan?.({
+      connectionId: state.connectionId,
+      jobId: job.jobId,
+      ...job.location ? { location: job.location } : {},
+      ...!job.mine ? { allUsers: true } : {}
+    })
   }
   /** Open SQL in New Tab, or Re-run (Execute in that tab, so the cost rules apply as to any query): the job's whole SQL.
    *  Re-run of a statement that may change table data, or of another user's job, asks first, naming the job. */

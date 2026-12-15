@@ -96,8 +96,9 @@ internal sealed class ResultTextWriter
     private long records;
     private int field;
     private readonly int maxInsertRows;
-    private readonly HashSet<string>? seenInValues;
+    private readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>>? seenInValues;
     private readonly ArrayBufferWriter<byte>? sqlInScratch;
+    private char[]? sqlInChars;
     private long sqlInCount;
     private byte[]? insertPrefix;
     private int insertRowsInChunk;
@@ -117,7 +118,7 @@ internal sealed class ResultTextWriter
         maxInsertRows = options.Dialect == SqlDialect.SqlServer ? 1000 : int.MaxValue;
         if (options.Format == TextFormat.SqlIn && options.Distinct)
         {
-            seenInValues = new HashSet<string>(StringComparer.Ordinal);
+            seenInValues = new HashSet<string>(StringComparer.Ordinal).GetAlternateLookup<ReadOnlySpan<char>>();
             sqlInScratch = new ArrayBufferWriter<byte>(256);
         }
     }
@@ -584,16 +585,27 @@ internal sealed class ResultTextWriter
         WriteSqlValue(destination, page.Span(column, row), kinds[column], temporals[column]);
     }
 
+    // Probe with reusable scratch, keeping the original ordinal UTF-16 keys. A UTF-8 copy of
+    // every unique literal can retain considerably more memory for e.g. Chinese text.
+    private bool AddLiteral(HashSet<string>.AlternateLookup<ReadOnlySpan<char>> seen, ReadOnlySpan<byte> literal)
+    {
+        // Avoid retaining a second cell-sized buffer for very large literals.
+        if (literal.Length > 32 * 1024) return seen.Set.Add(Encoding.UTF8.GetString(literal));
+        if (sqlInChars is null || sqlInChars.Length < literal.Length)
+            sqlInChars = new char[Math.Max(256, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)literal.Length))];
+        var length = Encoding.UTF8.GetChars(literal, sqlInChars);
+        return seen.Add(sqlInChars.AsSpan(0, length));
+    }
+
     private void EmitSqlInValue(in PageView page, int row, int column)
     {
         if (page.IsNull(column, row)) { NullsOmitted++; return; }
         if (page.IsTruncated(column, row)) TruncatedCells++;
-        if (seenInValues is not null && sqlInScratch is not null)
+        if (seenInValues is { } seen && sqlInScratch is not null)
         {
             sqlInScratch.Clear();
             WriteSqlCell(sqlInScratch, page, row, column);
-            var key = Encoding.UTF8.GetString(sqlInScratch.WrittenSpan);
-            if (!seenInValues.Add(key)) return;
+            if (!AddLiteral(seen, sqlInScratch.WrittenSpan)) return;
             Write(sqlInCount == 0 ? "IN ("u8 : ", "u8);
             Write(sqlInScratch.WrittenSpan);
         }

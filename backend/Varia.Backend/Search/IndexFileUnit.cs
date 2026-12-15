@@ -90,8 +90,10 @@ internal sealed record LoadedUnit(string Name, string? Dataset, ObjectTable Tabl
 internal static class IndexFileUnit
 {
     internal const ushort ChildrenLeftOutFlag = 1, DefinitionsLeftOutFlag = 2, DetailedFlag = 4, FailedPartFlag = 8, CaseKnownFlag = 16, CaseSensitiveFlag = 32, DottedIFlag = 64,
-        FactsFlag = 128, DatasetFlag = 256, UnitFlags = 511;
+        FactsFlag = 128, DatasetFlag = 256, FactExtraFlagsFlag = 512, UnitFlags = 1023;
     internal const byte EntryFlags = ObjectTable.SystemFlag | ObjectTable.CutFlag | ObjectTable.ChildFlag;
+    internal const ushort ValidFactFlags = 511;
+    internal const byte ValidExtraFactFlags = 1;
     internal const byte OwnUses = (byte)(TextUse.Name | TextUse.Definition), Uses5 = 31;
     /// <summary>What a read's charge may exceed its content's by: rows it charged and then left out (a child whose parent the
     /// login cannot see). Past as much again as the content, and this, a file's stated charge is not believed.</summary>
@@ -290,10 +292,11 @@ internal static class IndexFileUnit
     /// an object's whose details were read and are not whole; and a read without definitions leaves no text out for memory.</summary>
     /// A slot that is not an object's holds nothing (<see cref="BigQueryFactSlot.Empty"/>).
     internal static bool FactFits(in BigQueryFactSlot fact, bool definitionsLeftOut) =>
+        ((ushort)fact.Flags & ~ValidFactFlags) == 0 && (
         !fact.Has(BigQueryFactFlags.Present) ? fact.Equals(BigQueryFactSlot.Empty)
         : fact.Rows >= -1 && fact.Bytes >= -1 && fact.Listed >= -1 && fact.Partitioning >= -1 && fact.Clustering >= -1 && fact.Signature >= -1
             && (!(fact.Has(BigQueryFactFlags.Stale) || fact.Has(BigQueryFactFlags.TextLeftOut))
-                || fact.Has(BigQueryFactFlags.Detailed) && !fact.Has(BigQueryFactFlags.Whole) && !(fact.Has(BigQueryFactFlags.TextLeftOut) && definitionsLeftOut));
+                || fact.Has(BigQueryFactFlags.Detailed) && !fact.Has(BigQueryFactFlags.Whole) && !(fact.Has(BigQueryFactFlags.TextLeftOut) && definitionsLeftOut)));
     /// <summary>Whether a description may be held at <paramref name="at"/>: a detail child's (a column's), or an object's (a
     /// table's, held with its columns in the Children tier).</summary>
     internal static bool Describable(in ObjectEntry entry, int at, bool[] detailShape, ReadOnlySpan<BigQueryFactSlot> facts) =>
@@ -441,9 +444,11 @@ internal static class IndexFileUnit
         var entries = table.Entries;
         var textIds = plan.TextIds;
         int Id(int id) => id < 0 ? id : textIds[id];
+        var hasExtraFactFlags = unit.Facts is not null && plan.Facts.Any(fact => ((ushort)fact.Flags >> 8) != 0);
         writer.UInt16((ushort)((unit.ChildrenLeftOut ? ChildrenLeftOutFlag : 0) | (unit.DefinitionsLeftOut ? DefinitionsLeftOutFlag : 0) | (unit.Detailed ? DetailedFlag : 0)
             | (unit.FailedPart ? FailedPartFlag : 0) | (unit.CaseSensitive is not null ? CaseKnownFlag : 0) | (unit.CaseSensitive == true ? CaseSensitiveFlag : 0)
-            | (unit.DottedI ? DottedIFlag : 0) | (unit.Facts is not null ? FactsFlag : 0) | (unit.Dataset is not null ? DatasetFlag : 0)));
+            | (unit.DottedI ? DottedIFlag : 0) | (unit.Facts is not null ? FactsFlag : 0) | (unit.Dataset is not null ? DatasetFlag : 0)
+            | (hasExtraFactFlags ? FactExtraFlagsFlag : 0)));
         writer.Text(unit.Name);
         if (unit.Dataset is { } dataset) writer.Text(dataset);
         writer.Int32(unit.Modules);
@@ -547,6 +552,10 @@ internal static class IndexFileUnit
                 writer.Int32(Id(fact.Partitioning));
                 writer.Int32(Id(fact.Clustering));
                 writer.Int32(Id(fact.Signature));
+            }
+            if (hasExtraFactFlags)
+            {
+                foreach (var fact in plan.Facts) writer.Byte((byte)((ushort)fact.Flags >> 8));
             }
             writer.Int32(plan.Descriptions.Length);
             foreach (var (at, description) in plan.Descriptions)
@@ -925,7 +934,7 @@ internal static class IndexFileUnit
         if ((unitFlags & ~UnitFlags) != 0) throw Corrupt();
         bool Has(ushort flag) => (unitFlags & flag) != 0;
         var dataset = kind == IndexUnitKind.Dataset;
-        if (Has(DatasetFlag) != dataset || Has(FactsFlag) != dataset || Has(DetailedFlag) && (!dataset || Has(ChildrenLeftOutFlag)) || Has(CaseSensitiveFlag) && !Has(CaseKnownFlag)
+        if (Has(DatasetFlag) != dataset || Has(FactsFlag) != dataset || Has(FactExtraFlagsFlag) && !dataset || Has(DetailedFlag) && (!dataset || Has(ChildrenLeftOutFlag)) || Has(CaseSensitiveFlag) && !Has(CaseKnownFlag)
             || resource && (unitFlags & ~DefinitionsLeftOutFlag) != 0 || header.Definitions == Has(DefinitionsLeftOutFlag) || header.Children == Has(ChildrenLeftOutFlag)) throw Corrupt();
         var name = reader.Text(IndexFileLimits.NameChars);
         var datasetName = dataset ? reader.Text(IndexFileLimits.NameChars) : null;
@@ -1113,23 +1122,36 @@ internal static class IndexFileUnit
             // A slot for each Names entry, which come first in the file as in the table, so a slot's entry is the same in both.
             // Charged whole, as names, as the read charges the array.
             if (reader.Count(count, IndexFileProblem.Corrupt) != ownEntries) throw Corrupt();
-            // A slot is 61 bytes of the content to come.
-            reader.Backed(ownEntries * 61L);
+            // A slot is 61 bytes of the content to come, plus 1 extra-flags byte when FactExtraFlagsFlag is set.
+            var hasExtraFactFlags = Has(FactExtraFlagsFlag);
+            reader.Backed(ownEntries * (hasExtraFactFlags ? 62L : 61L));
             whole += BigQueryFacts.Bytes(ownEntries);
             account.Fact(BigQueryFacts.Bytes(ownEntries));
             slots = new BigQueryFactSlot[ownEntries];
             for (var at = 0; at < ownEntries; at++)
             {
                 if ((at & (Batch - 1)) == 0) token.ThrowIfCancellationRequested();
-                var slot = new BigQueryFactSlot
+                slots[at] = new BigQueryFactSlot
                 {
                     Flags = (BigQueryFactFlags)reader.Byte(), Created = reader.Int64(), Rows = reader.Int64(), Bytes = reader.Int64(), Listed = reader.Int64(),
                     Digest = unchecked((ulong)reader.Int64()), DetailFetch = reader.Int64(), Partitioning = FactText(reader.Int32()), Clustering = FactText(reader.Int32()),
                     Signature = FactText(reader.Int32())
                 };
+            }
+            if (hasExtraFactFlags)
+            {
+                for (var at = 0; at < ownEntries; at++)
+                {
+                    if ((at & (Batch - 1)) == 0) token.ThrowIfCancellationRequested();
+                    var extraByte = reader.Byte();
+                    if ((extraByte & ~ValidExtraFactFlags) != 0) throw Corrupt();
+                    slots[at].Flags |= (BigQueryFactFlags)(extraByte << 8);
+                }
+            }
+            for (var at = 0; at < ownEntries; at++)
+            {
                 // Facts are an object's, never a column's, so a load without children keeps them all.
-                if (!FactFits(slot, Has(DefinitionsLeftOutFlag)) || slot.Has(BigQueryFactFlags.Present) && (entries[at].Flags & ObjectTable.ChildFlag) != 0) throw Corrupt();
-                slots[at] = slot;
+                if (!FactFits(slots[at], Has(DefinitionsLeftOutFlag)) || slots[at].Has(BigQueryFactFlags.Present) && (entries[at].Flags & ObjectTable.ChildFlag) != 0) throw Corrupt();
             }
             var descriptionCount = reader.Count(count, IndexFileProblem.Corrupt);
             if (Has(ChildrenLeftOutFlag) && descriptionCount != 0) throw Corrupt();

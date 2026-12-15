@@ -38,10 +38,30 @@ internal static partial class DiffChecks
         Refusals(check);
         LowMemorySteps(check);
         Matches(check);
+        RepeatedKeys(check);
         IndexChecks(check);
         LayoutChecks(check);
         AllowanceChecks(check);
         BaselineChecks(check);
+    }
+
+    private static void RepeatedKeys(Action<bool, string> check)
+    {
+        void Verify(long[] left, long[] right)
+        {
+            static IEnumerable<long> Duplicates(long[] ids) => ids.GroupBy(id => id).Where(group => group.Count() > 1).Select(group => group.Key);
+            var duplicates = Duplicates(left).Concat(Duplicates(right)).ToHashSet();
+            var flags = ResultDiffer.Repeats(left, right, CancellationToken.None);
+            check(flags.Left.SequenceEqual(left.Select(duplicates.Contains)) && flags.Right.SequenceEqual(right.Select(duplicates.Contains)),
+                $"both sides flag keys repeated within either side ({left.Length} + {right.Length} rows, {duplicates.Count} repeated keys)");
+        }
+        Verify([], []);
+        Verify([4, 2, 3], [3, 2, 1]);
+        Verify([], [7, 7, 7]);
+        Verify([0, 12, 9, 12, 0, 9_007_199_254_740_991], [9, 12, 9, 9_007_199_254_740_991]);
+        var random = new Random(894);
+        Verify([.. Enumerable.Range(0, 2000).Select(_ => (long)random.Next(3000))],
+            [.. Enumerable.Range(0, 1000).Select(_ => (long)random.Next(250))]);
     }
 
     private static ResultSetBuffer Fill(ResultStore store, QueryBudget budget, int index, string?[][] rows, ResultColumn[]? columns = null, string kind = "rows", int batchNumber = 1, int iteration = 1)

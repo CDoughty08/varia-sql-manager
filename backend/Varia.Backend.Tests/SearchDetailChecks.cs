@@ -50,6 +50,13 @@ internal static class SearchDetailChecks
         check(!with.Contains("p.parameter_id > 0", StringComparison.Ordinal) && ObjectSearchSql.ResourceObjects(false).Contains("p.user_type_id", StringComparison.Ordinal)
             && ObjectSearchSql.ResourceObjects(false).Contains("t.is_user_defined = 0", StringComparison.Ordinal),
             "parameters include a scalar function's return (parameter 0), and the system objects' read types their columns and parameters by the system types");
+        // PR #1001 Should Fix #1: SQL Server column metadata includes is_hidden (band >= 13) and is_column_set.
+        check(with.Contains("c.is_hidden", StringComparison.Ordinal) && with.Contains("c.is_column_set", StringComparison.Ordinal),
+            "PR1001 SF1: typed column query selects c.is_hidden and c.is_column_set on SQL Server 2016+");
+        var pre2016 = ObjectSearchSql.Batch(new SqlRender(12), false, children: true);
+        check(!pre2016.Contains("c.is_hidden", StringComparison.Ordinal) && pre2016.Contains("CONVERT(bit, 0)", StringComparison.Ordinal)
+            && pre2016.Contains("c.is_column_set", StringComparison.Ordinal),
+            "PR1001 SF1: pre-2016 band falls back to CONVERT(bit, 0) for is_hidden while keeping c.is_column_set");
     }
 
     private static readonly DateTime At = DateTime.UnixEpoch;
@@ -154,6 +161,44 @@ internal static class SearchDetailChecks
         connection.Put(index);
         connection.Dispose();
         check(budget.Used == 0 && pool.Count == 0, "a disconnect gives the details back with the records");
+
+        // PR #1001 Should Fix #1: DatabaseReader reads is_hidden + is_column_set flags and EditorLookup emits HIDDEN / COLUMN_SET markers
+        var flagsReader = SearchChecks.Batch(
+            children: true,
+            objects: [[10, "dbo", "TemporalOrders", "U", At, 0, false, (byte)0, null]],
+            types: [],
+            named: [],
+            columns:
+            [
+                [10, "Id", 1, 56, (short)4, (byte)10, (byte)0, false, true, false, false, null, false, false],
+                [10, "ValidFrom", 2, 42, (short)8, (byte)27, (byte)7, false, false, false, false, null, true, false],
+                [10, "SparseCols", 3, 241, (short)-1, (byte)0, (byte)0, true, false, false, false, null, false, true]
+            ],
+            indexes: [],
+            stats: [],
+            parameters: [],
+            allTypes: [.. SearchChecks.SystemTypes, [42, "sys", "datetime2", (byte)42, false, false], [241, "sys", "xml", (byte)241, false, false]],
+            columnFlags: true);
+        var flagPool = new StringPool(new IndexBudget(1 << 24));
+        var flagDb = (await new DatabaseReader("FlagDb", new ObjectIndexLimits(), flagPool).ReadAsync(flagsReader, false, CancellationToken.None))!;
+        var flagTable = flagDb.Table;
+        int FindFlag(string colName) => Enumerable.Range(0, flagTable.Count).Single(at => flagTable.Name(at) == colName);
+        check(flagTable.Typed(FindFlag("ValidFrom")) is { Flags: var vf } && vf.HasFlag(TypedFlags.Hidden)
+            && flagTable.Typed(FindFlag("SparseCols")) is { Flags: var sc } && sc.HasFlag(TypedFlags.ColumnSet)
+            && flagTable.Typed(FindFlag("Id")) is { Flags: var idf } && !idf.HasFlag(TypedFlags.Hidden) && !idf.HasFlag(TypedFlags.ColumnSet),
+            "PR1001 SF1: DatabaseReader sets TypedFlags.Hidden and TypedFlags.ColumnSet on columns");
+
+        var flagBudget = new IndexBudget(1 << 24);
+        var flagConn = new ConnectionIndex(flagBudget, pool: flagPool);
+        flagConn.Put(flagDb);
+        var flagLookup = new IndexLookup(flagConn, flagBudget, building: false, new LookupLedger().Snapshot());
+        var summaryResp = EditorLookup.Answer(flagLookup, new LanguageLookupArgs("11111111-1111-4111-8111-111111111111", [new(["FlagDb", "dbo", "TemporalOrders"], Details: true)]));
+        var items = summaryResp.Answers[0].Items;
+        check(items.Any(i => i.Name == "ValidFrom" && i.Detail is { } d && d.Contains("HIDDEN", StringComparison.Ordinal))
+            && items.Any(i => i.Name == "SparseCols" && i.Detail is { } d && d.Contains("COLUMN_SET", StringComparison.Ordinal))
+            && items.Any(i => i.Name == "Id" && (i.Detail is null || (!i.Detail.Contains("HIDDEN", StringComparison.Ordinal) && !i.Detail.Contains("COLUMN_SET", StringComparison.Ordinal)))),
+            "PR1001 SF1: EditorLookup emits HIDDEN and COLUMN_SET markers in column Detail");
+        flagConn.Dispose();
     }
 
     /// <summary>The details count toward the budget: a budget that holds the children's records and names but not their details

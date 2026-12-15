@@ -15,9 +15,11 @@ internal sealed partial class BigQueryService : IBigQueryIndexSource
     internal TimeSpan IndexCallBudget { get; set; } = TimeSpan.FromSeconds(30);
     /// <summary>The fields tables.get returns for the index (a partial response, <c>fields</c>): what search, details and the editor
     /// need, never the rows or the full resource. Not tables.get's <c>selectedFields</c>, which picks the table's columns by name.</summary>
-    internal const string IndexTableFields = "type,creationTime,lastModifiedTime,numRows,numBytes,description,schema,timePartitioning,rangePartitioning,clustering,view,materializedView,cloneDefinition,snapshotDefinition";
+    internal const string IndexTableFields = "type,creationTime,lastModifiedTime,numRows,numBytes,description,schema,timePartitioning,rangePartitioning,requirePartitionFilter,clustering,view,materializedView,cloneDefinition,snapshotDefinition";
 
     string IBigQueryIndexSource.BillingProject(string connectionId) => Connection(connectionId).Options.Project;
+
+    internal string? DefaultDataset(string connectionId) => Find(connectionId)?.Binding.Options.Dataset;
 
     string? IBigQueryIndexSource.Principal(string connectionId) => Find(connectionId)?.Principal.PrincipalId;
 

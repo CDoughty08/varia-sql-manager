@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { estimatedPlanCacheCharacters, estimatedPlanLimits } from '../src/shared/estimated-plans'
 import type { ApiResult, BigQuerySessionInfo, ConnectionInfo, QueryResult, VariaApi } from '../src/shared/contracts'
 import { bigQueryLostSessionMessage, cancelSettleMs, lostSessionMessage, newSessionMessage, QueryService, sessionRequests, stateBudgetMs, type QueryApi } from '../src/renderer/src/services/queries'
+import { BigQuerySpendService } from '../src/renderer/src/bigquery/BigQuerySpendService'
 import { CommandService } from '../src/renderer/src/core/commands'
 import type { WorkbenchEvent } from '../src/renderer/src/core/types'
 import type { ResultsService } from '../src/renderer/src/results/ResultsService'
@@ -1285,5 +1286,104 @@ describe('BigQuery session state (docs/bigquery.md, Session defaults)', () => {
     expect(reset).toHaveBeenCalledOnce()
     expect(f.queries.getSnapshot()[f.tab.id]).not.toHaveProperty('resettingBigQuery')
     expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession?.info.tempTableCount).toBe(0)
+  })
+  it('emits attach origin/adopt metadata on query.finished for jobHistory and restore attaches, and emits multiSummary on executeMulti', async () => {
+    const f = bigQuery()
+    const attachMock = vi.fn<NonNullable<QueryApi['attach']>>(async () => ({
+      ok: true,
+      value: output({
+        job: { project: 'acme', jobId: 'job_hist_1', location: 'US', bytesBilled: 10 * 1024 * 1024, endedAt: 1_700_000_000_000 }
+      })
+    }))
+    Object.assign(f.queryApi, { attach: attachMock })
+
+    // 1. Job History Open Results (adopt: false, origin: 'jobHistory')
+    f.queries.restoreJobs(f.tab.id, [{ jobId: 'job_hist_1', project: 'acme', location: 'US', state: 'done', transaction: 'none', createdAt: 1000, adopt: false }], 'jobHistory')
+    await vi.waitFor(() => {
+      expect(f.events.some(e => e.type === 'query.finished' && e.attach?.origin === 'jobHistory')).toBe(true)
+    })
+    const openResultsEv = f.events.find(e => e.type === 'query.finished' && e.attach?.origin === 'jobHistory')
+    expect(openResultsEv).toMatchObject({ type: 'query.finished', attach: { adopt: false, origin: 'jobHistory' } })
+
+    // 2. Hot Exit restore (adopt: true, origin: 'restore')
+    const tab2 = f.documents.create('restored.sql', 'SELECT 1', 'ds', f.connection.id)
+    f.queries.restoreJobs(tab2.id, [{ jobId: 'job_rest_1', project: 'acme', location: 'US', state: 'running', transaction: 'none', createdAt: 2000 }], 'restore')
+    await vi.waitFor(() => {
+      expect(f.events.some(e => e.type === 'query.finished' && e.tabId === tab2.id)).toBe(true)
+    })
+    const restoreEv = f.events.find(e => e.type === 'query.finished' && e.tabId === tab2.id)
+    expect(restoreEv).toMatchObject({ type: 'query.finished', attach: { adopt: true, origin: 'restore' } })
+
+    // 3. Multi-target executeMulti emits multiSummary on query.finished
+    const multiTab = f.documents.create('multi.sql', 'SELECT 1', 'ds', f.connection.id)
+    f.documents.update(multiTab.id, { multiMode: 'combined' } as never)
+    const multiSummary = {
+      status: 'completed' as const,
+      mode: 'combined' as const,
+      targets: [{
+        targetKey: 't1', provider: 'bigquery' as const, label: 'BQ', status: 'succeeded' as const,
+        batchesCompleted: 1, batchesTotal: 1, rowsAffected: 1, elapsedMs: 12, resultSetIds: [],
+        job: { project: 'acme', jobId: 'multi_job_1', location: 'US', bytesBilled: 10 * 1024 * 1024, endedAt: 1_700_000_000_000 }
+      }],
+      resultSets: [], discardedResultSets: 0, messages: [], messagesTruncated: false, elapsedMs: 12,
+      budget: { usedBytes: 0, globalBytes: 1, queryBytes: 1, generation: 1, seq: 1 }, completedAt: '2026-10-08T21:48:01.1234567+00:00'
+    }
+    Object.assign(f.queryApi, { executeMulti: vi.fn(async () => ({ ok: true as const, value: multiSummary })) })
+    await f.queries.executeMulti(multiTab.id, {
+      mode: 'combined',
+      targets: [{ key: 't1', label: 'BQ', provider: 'bigquery', connectionId: f.connection.id, database: 'ds' }],
+      sql: 'SELECT 1'
+    } as never)
+    const multiEv = f.events.find(e => e.type === 'query.finished' && e.tabId === multiTab.id)
+    expect(multiEv).toMatchObject({ type: 'query.finished', multiSummary })
+  })
+  it('tags in-session BACKEND_LOST recovery attaches as origin recover and counts them exactly once in BigQuerySpendService', async () => {
+    const nowMs = new Date(2026, 11, 14, 12, 0, 0).getTime()
+    const f = bigQuery()
+    const spend = new BigQuerySpendService({ events: f.bus, now: () => nowMs, enableTimers: false })
+
+    const billed = 15 * 1024 * 1024
+    let onJobCb: ((job: { type: 'query.job'; jobId: string; project: string; location?: string; state: 'running' | 'done'; transaction: 'none' | 'open' | 'unknown' }) => void) | undefined
+    const origBegin = f.results.begin.bind(f.results)
+    f.results.begin = vi.fn(((tabId: string, queryId: string, onSession: unknown, options: { onJob?: typeof onJobCb } | undefined) => {
+      onJobCb = options?.onJob
+      return origBegin(tabId, queryId, onSession as never, options as never)
+    }) as ResultsService['begin'])
+
+    f.queryApi.execute.mockImplementationOnce(async () => {
+      onJobCb?.({ type: 'query.job', jobId: 'job_rec_1', project: 'acme', location: 'US', state: 'running', transaction: 'none' })
+      f.connection.lost = true
+      return { ok: false as const, code: 'BACKEND_LOST' as const, error: 'The SQL backend restarted.' }
+    })
+    const attachMock = vi.fn<NonNullable<QueryApi['attach']>>(async () => ({
+      ok: true as const,
+      value: output({
+        job: { project: 'acme', jobId: 'job_rec_1', location: 'US', bytesBilled: billed, endedAt: nowMs, cacheHit: false }
+      })
+    }))
+    Object.assign(f.queryApi, { attach: attachMock })
+
+    // 1. Run fails mid-job with BACKEND_LOST after reporting the job id; spend is still 0.
+    await f.queries.execute(f.tab.id)
+    expect(spend.getSnapshot().jobCount).toBe(0)
+
+    // 2. Connection reconnects on a new generation -> reattach() recovers the job with origin 'recover' and counts it once.
+    f.connection.lost = undefined
+    f.connection.generation += 1
+    f.queries.reattach()
+    await vi.waitFor(() => {
+      expect(f.events.some(e => e.type === 'query.finished' && e.attach?.origin === 'recover')).toBe(true)
+    })
+    const recoverEv = f.events.find(e => e.type === 'query.finished' && e.attach?.origin === 'recover')
+    expect(recoverEv).toMatchObject({ type: 'query.finished', attach: { adopt: true, origin: 'recover' } })
+    expect(attachMock).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'job_rec_1', owned: true }))
+    expect(spend.getSnapshot().jobCount).toBe(1)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(billed)
+
+    // 3. A duplicate settled notification for the same job does not double-count.
+    expect(spend.recordSummaryJob({ project: 'acme', jobId: 'job_rec_1', location: 'US', bytesBilled: billed, endedAt: nowMs, cacheHit: false })).toBe(false)
+    expect(spend.getSnapshot().jobCount).toBe(1)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(billed)
+    spend.dispose()
   })
 })

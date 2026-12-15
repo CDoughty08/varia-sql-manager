@@ -21,6 +21,14 @@ export interface IndexChangedListeners {
   readonly sqlDiagnostics?: {
     indexAttached(connectionId: string, generation: number, sequence: number, databases: readonly string[], truncated: boolean): void
   }
+  /** Quick Fix provider's cached `language.lookup` answers (SqlQuickFixService). */
+  readonly sqlQuickFixes?: {
+    clearConnectionCache(connectionId: string): void
+  }
+  /** BigQuery free cost-hygiene analyzer's cached `language.lookup` answers. */
+  readonly bigQueryCostHygiene?: {
+    clearConnectionCache(connectionId: string): void
+  }
   /** Search Objects' builds (ObjectSearchService). */
   readonly search: { rebuildInvalidated(connectionId: string): boolean }
 }
@@ -43,15 +51,21 @@ export function listenIndexChanged(o: IndexChangedListeners): Disposable {
     switch (event.reason) {
       case 'evicted':
         o.completion.forgetHydrated(event.connectionId, event.generation, event.truncated ? 'all' : event.targets)
+        o.sqlQuickFixes?.clearConnectionCache(event.connectionId)
+        o.bigQueryCostHygiene?.clearConnectionCache(event.connectionId)
         return
       case 'invalidated':
         o.completion.indexInvalidated(event.connectionId, event.generation)
         o.sqlLanguage.indexInvalidated(event.connectionId)
+        o.sqlQuickFixes?.clearConnectionCache(event.connectionId)
+        o.bigQueryCostHygiene?.clearConnectionCache(event.connectionId)
         o.search.rebuildInvalidated(event.connectionId)
         return
       case 'attached':
         o.completion.indexAttached?.(event.connectionId, event.generation)
         o.sqlLanguage.indexAttached?.(event.connectionId)
+        o.sqlQuickFixes?.clearConnectionCache(event.connectionId)
+        o.bigQueryCostHygiene?.clearConnectionCache(event.connectionId)
         o.sqlDiagnostics?.indexAttached(event.connectionId, event.generation, event.sequence, event.databases ?? [], event.truncated === true)
         return
     }

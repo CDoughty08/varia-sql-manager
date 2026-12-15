@@ -65,6 +65,21 @@ public sealed class AggregateOperator : IPipelineOperator
 
         public override bool Equals(object? obj) => obj is GroupKey gk && Equals(gk);
         public override int GetHashCode() => _hash;
+
+        // Hash order spreads adjacent keys over the merge passes. Break collisions by the
+        // grouping comparison so two distinct groups always have a boundary between them.
+        public int Compare(GroupKey other)
+        {
+            var order = _hash.CompareTo(other._hash);
+            for (var i = 0; order == 0 && i < Values.Length; i++)
+            {
+                var a = Values[i];
+                var b = other.Values[i];
+                order = a is null ? b is null ? 0 : -1 : b is null ? 1
+                    : PipelineValueComparer.CompareNonNullValues(a, b, _ignoreCase[i]);
+            }
+            return order;
+        }
     }
 
     private sealed class AggAccumulator
@@ -77,6 +92,60 @@ public sealed class AggregateOperator : IPipelineOperator
         public object? Min;
         public object? Max;
         public HashSet<object>? DistinctSet;
+    }
+
+    // A skewed partition may still exceed the budget. Keep one complete range of groups at
+    // a time. Only an overflow builds the heap and replays the existing encrypted partition,
+    // without charging a second copy to the run's cumulative spill quota.
+    private sealed class MergeWindow(long budget)
+    {
+        private GroupKey? first, excluded;
+        private long bytes;
+        private PriorityQueue<GroupKey, GroupKey>? largest;
+        private HashSet<object>? payloads;
+
+        public bool Includes(GroupKey key) =>
+            (first is null || key.Compare(first) >= 0) && (excluded is null || key.Compare(excluded) < 0);
+
+        public void Account(Dictionary<GroupKey, AggAccumulator[]> groups, GroupKey key, bool created, long delta)
+        {
+            bytes += delta;
+            if (created)
+            {
+                bytes += GroupBytes(key, groups[key].Length);
+                largest?.Enqueue(key, key);
+            }
+            if (bytes <= budget || groups.Count <= 1) return;
+            if (largest is null)
+            {
+                largest = new(groups.Count, Comparer<GroupKey>.Create((a, b) => b.Compare(a)));
+                foreach (var group in groups.Keys) largest.Enqueue(group, group);
+            }
+            // An indivisible group may itself exceed the budget. Always finish at least
+            // the lowest key, so each replay advances even with a single huge value.
+            while (bytes > budget && groups.Count > 1)
+            {
+                excluded = largest.Dequeue();
+                var removed = groups[excluded];
+                groups.Remove(excluded);
+                bytes -= GroupBytes(excluded, removed.Length) + RetainedExtrema(removed, ref payloads);
+                foreach (var acc in removed)
+                {
+                    if (acc.DistinctSet is { } set)
+                        foreach (var value in set) bytes -= 32 + EstimateObjectBytes(value);
+                }
+            }
+        }
+
+        public bool Advance()
+        {
+            if (excluded is null) return false;
+            first = excluded;
+            excluded = null;
+            largest = null;
+            bytes = 0;
+            return true;
+        }
     }
 
     public async Task<long> ExecuteAsync(PipelineOperatorContext context, CancellationToken cancellationToken)
@@ -133,7 +202,39 @@ public sealed class AggregateOperator : IPipelineOperator
 
         var groups = new Dictionary<GroupKey, AggAccumulator[]>();
         long estimatedStateBytes = 0;
+        long retainedExtrema = 0;
         var hasSpilledState = false;
+        static bool IsExtreme(AggColumnSpec spec) => spec.Kind is AggregateKind.Minimum or AggregateKind.Maximum;
+        var variableExtrema = measureSpecs.Any(spec => IsExtreme(spec)
+            && spec.InputOrdinal >= 0 && spec.InputOrdinal < input.Schema.Count
+            && input.Schema[spec.InputOrdinal].DataType.Kind is SsisDataTypeKind.Str or SsisDataTypeKind.Wstr
+                or SsisDataTypeKind.Text or SsisDataTypeKind.NText or SsisDataTypeKind.Image or SsisDataTypeKind.Bytes);
+        // New partial sums could overflow or round differently before a cancelling value is
+        // merged. Preserve the original accumulation boundaries for SUM and AVG.
+        var splitOnExtrema = variableExtrema && groupSpecs.Count > 0
+            && !measureSpecs.Any(spec => spec.Kind is AggregateKind.Sum or AggregateKind.Average);
+        // For the same input and equality rules the group key or distinct set already
+        // holds the first occurrence of each extremum. Spill replay decodes separate
+        // objects, so this exemption applies only to the original input.
+        bool[]? accounted = null;
+        if (splitOnExtrema)
+        {
+            var held = specs.Where(s => s.Kind is AggregateKind.GroupBy or AggregateKind.CountDistinct)
+                .Select(s => (s.InputOrdinal, s.IgnoreCase)).ToHashSet();
+            accounted = measureSpecs.Select(s => IsExtreme(s) && held.Contains((s.InputOrdinal, s.IgnoreCase))).ToArray();
+        }
+        var bufferLimit = variableExtrema ? Math.Min(memBudget, 1024 * 1024) : long.MaxValue;
+
+        void FlushStagedRows()
+        {
+            for (var p = 0; p < PartitionCount; p++)
+            {
+                Flush(partialStatePartitions![p], partialStateBuffers![p]);
+                if (distinctPartitions is null) continue;
+                for (var d = 0; d < distinctMeasureIndices.Count; d++)
+                    Flush(distinctPartitions[d][p], distinctBuffers![d][p]);
+            }
+        }
 
         try
         {
@@ -142,10 +243,17 @@ public sealed class AggregateOperator : IPipelineOperator
                 cancellationToken.ThrowIfCancellationRequested();
                 if (inBatch.RowCount == 0) continue;
 
-                estimatedStateBytes += AccumulateBatch(inBatch, groupSpecs, measureSpecs, ignoreCaseFlags, groups, context.Component.Name);
-
-                if ((groupSpecs.Count > 0 || distinctMeasureIndices.Count > 0) && estimatedStateBytes >= memBudget)
+                for (var row = 0; row < inBatch.RowCount;)
                 {
+                    var stopAt = splitOnExtrema ? memBudget - estimatedStateBytes : long.MaxValue;
+                    estimatedStateBytes += AccumulateBatch(inBatch, groupSpecs, measureSpecs, ignoreCaseFlags, groups,
+                        context.Component.Name, ref row, ref retainedExtrema, stopAt, accounted);
+                    // One key and its extrema are indivisible. Repeatedly spilling them cannot
+                    // reduce the required memory. A growing distinct set still has its own charge.
+                    if (groups.Count == 1 && distinctMeasureIndices.Count == 0 && (splitOnExtrema || groupSpecs.Count == 0)) continue;
+                    var payload = splitOnExtrema && groups.Count > 1 ? retainedExtrema : 0;
+                    if (estimatedStateBytes + payload < memBudget) continue;
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (!hasSpilledState)
                     {
                         hasSpilledState = true;
@@ -191,9 +299,14 @@ public sealed class AggregateOperator : IPipelineOperator
                         distinctMeasureIndices,
                         distinctSchemas,
                         distinctPartitions,
-                        distinctBuffers);
+                        distinctBuffers,
+                        bufferLimit);
+                    // Buffers reference the very same extrema as the groups. Release both
+                    // before starting another budget's worth of variable-width input.
+                    if (variableExtrema) FlushStagedRows();
                     groups.Clear();
                     estimatedStateBytes = 0;
+                    retainedExtrema = 0;
                 }
             }
 
@@ -216,33 +329,12 @@ public sealed class AggregateOperator : IPipelineOperator
                     distinctMeasureIndices,
                     distinctSchemas,
                     distinctPartitions,
-                    distinctBuffers);
+                    distinctBuffers,
+                    bufferLimit);
                 groups.Clear();
             }
 
-            // Flush all buffered partial spill batches to their encrypted partitions.
-            for (var p = 0; p < PartitionCount; p++)
-            {
-                if (partialStateBuffers![p].RowCount > 0)
-                {
-                    partialStatePartitions![p].WriteBatch(partialStateBuffers[p]);
-                    partialStateBuffers[p] = new PipelineBatch(partialStateSchema!, 1);
-                }
-            }
-            if (distinctBuffers is not null && distinctPartitions is not null)
-            {
-                for (var d = 0; d < distinctMeasureIndices.Count; d++)
-                {
-                    for (var p = 0; p < PartitionCount; p++)
-                    {
-                        if (distinctBuffers[d][p].RowCount > 0)
-                        {
-                            distinctPartitions[d][p].WriteBatch(distinctBuffers[d][p]);
-                            distinctBuffers[d][p] = new PipelineBatch(distinctSchemas![d], 1);
-                        }
-                    }
-                }
-            }
+            FlushStagedRows();
 
             // Merge each encrypted hash partition independently with bounded memory!
             long totalEmitted = 0;
@@ -311,43 +403,42 @@ public sealed class AggregateOperator : IPipelineOperator
             {
                 for (var p = 0; p < PartitionCount; p++)
                 {
+                    var window = variableExtrema ? new MergeWindow(memBudget) : null;
                     var partGroups = new Dictionary<GroupKey, AggAccumulator[]>();
-                    foreach (var pBatch in partialStatePartitions![p].ReadAllBatches())
+                    do
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        MergePartialStateBatch(
-                            pBatch,
-                            groupSpecs,
-                            measureSpecs,
-                            measureStateBaseCol!,
-                            ignoreCaseFlags,
-                            partGroups,
-                            context.Component.Name);
-                    }
-
-                    if (distinctPartitions is not null)
-                    {
-                        for (var d = 0; d < distinctMeasureIndices.Count; d++)
+                        partGroups.Clear();
+                        foreach (var pBatch in partialStatePartitions![p].ReadAllBatches())
                         {
-                            var mIdx = distinctMeasureIndices[d];
-                            foreach (var dBatch in distinctPartitions[d][p].ReadAllBatches())
+                            cancellationToken.ThrowIfCancellationRequested();
+                            MergePartialStateBatch(pBatch, groupSpecs, measureSpecs, measureStateBaseCol!,
+                                ignoreCaseFlags, partGroups, context.Component.Name, window);
+                        }
+                        if (distinctPartitions is not null)
+                        {
+                            for (var d = 0; d < distinctMeasureIndices.Count; d++)
                             {
-                                cancellationToken.ThrowIfCancellationRequested();
-                                MergeDistinctSpillBatch(dBatch, groupSpecs, measureSpecs, mIdx, ignoreCaseFlags, partGroups);
+                                var mIdx = distinctMeasureIndices[d];
+                                foreach (var dBatch in distinctPartitions[d][p].ReadAllBatches())
+                                {
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    MergeDistinctSpillBatch(dBatch, groupSpecs, measureSpecs, mIdx, ignoreCaseFlags, partGroups, window);
+                                }
                             }
                         }
-                    }
 
-                    foreach (var (key, accs) in partGroups)
-                    {
-                        WriteGroupRow(outBatch, key, accs, groupSpecs, measureSpecs, context.Component.Name);
-                        totalEmitted++;
-                        if (outBatch.IsFull)
+                        foreach (var (key, accs) in partGroups)
                         {
-                            await primaryOut.WriteBatchAsync(outBatch, cancellationToken).ConfigureAwait(false);
-                            outBatch = new PipelineBatch(outSchema, batchCap);
+                            cancellationToken.ThrowIfCancellationRequested();
+                            WriteGroupRow(outBatch, key, accs, groupSpecs, measureSpecs, context.Component.Name);
+                            totalEmitted++;
+                            if (outBatch.IsFull || outBatch.EstimatedBytes >= bufferLimit)
+                            {
+                                await primaryOut.WriteBatchAsync(outBatch, cancellationToken).ConfigureAwait(false);
+                                outBatch = new PipelineBatch(outSchema, batchCap);
+                            }
                         }
-                    }
+                    } while (window?.Advance() == true);
                 }
             }
 
@@ -459,6 +550,13 @@ public sealed class AggregateOperator : IPipelineOperator
         return new PipelineSchema(cols);
     }
 
+    private static void Flush(EncryptedSpillPartition partition, PipelineBatch batch)
+    {
+        if (batch.RowCount == 0) return;
+        partition.WriteBatch(batch);
+        batch.ResetForReuse();
+    }
+
     private static void SpillPartialGroupsToPartitions(
         Dictionary<GroupKey, AggAccumulator[]> groups,
         IReadOnlyList<AggColumnSpec> groupSpecs,
@@ -470,7 +568,8 @@ public sealed class AggregateOperator : IPipelineOperator
         IReadOnlyList<int> distinctMeasureIndices,
         PipelineSchema[]? distinctSchemas,
         EncryptedSpillPartition[][]? distinctPartitions,
-        PipelineBatch[][]? distinctBuffers)
+        PipelineBatch[][]? distinctBuffers,
+        long bufferLimit = long.MaxValue)
     {
         var partCount = partitions.Length;
         foreach (var (key, accs) in groups)
@@ -514,11 +613,7 @@ public sealed class AggregateOperator : IPipelineOperator
                     }
                 }
                 buf.CommitRowEstimatedBytes(row);
-                if (buf.IsFull)
-                {
-                    partitions[p].WriteBatch(buf);
-                    buffers[p] = new PipelineBatch(partialStateSchema, buf.Capacity);
-                }
+                if (buf.IsFull || buf.EstimatedBytes >= bufferLimit) Flush(partitions[p], buf);
             }
 
             if (distinctPartitions is not null && distinctBuffers is not null && distinctSchemas is not null)
@@ -530,7 +625,6 @@ public sealed class AggregateOperator : IPipelineOperator
                     var set = accs[mIdx].DistinctSet;
                     if (set is null || set.Count == 0) continue;
 
-                    var dSchema = distinctSchemas[d];
                     foreach (var dv in set)
                     {
                         var dp = groupSpecs.Count == 0
@@ -544,11 +638,7 @@ public sealed class AggregateOperator : IPipelineOperator
                         }
                         dBuf.Columns[groupSpecs.Count].SetValueDirect(dRow, dv);
                         dBuf.CommitRowEstimatedBytes(dRow);
-                        if (dBuf.IsFull)
-                        {
-                            distinctPartitions[d][dp].WriteBatch(dBuf);
-                            distinctBuffers[d][dp] = new PipelineBatch(dSchema, dBuf.Capacity);
-                        }
+                        if (dBuf.IsFull || dBuf.EstimatedBytes >= bufferLimit) Flush(distinctPartitions[d][dp], dBuf);
                     }
                 }
             }
@@ -562,8 +652,10 @@ public sealed class AggregateOperator : IPipelineOperator
         int[] measureBaseCols,
         bool[] ignoreCaseFlags,
         Dictionary<GroupKey, AggAccumulator[]> groups,
-        string componentName)
+        string componentName,
+        MergeWindow? window = null)
     {
+        HashSet<object>? payloads = null;
         for (var r = 0; r < batch.RowCount; r++)
         {
             var vals = new object?[groupSpecs.Count];
@@ -572,7 +664,9 @@ public sealed class AggregateOperator : IPipelineOperator
                 vals[g] = batch.Columns[g].IsNull(r) ? null : batch.Columns[g].GetValueAsObject(r);
             }
             var key = new GroupKey(vals, ignoreCaseFlags);
-            var accs = GetOrCreateAccumulators(groups, key, measureSpecs, out _);
+            if (window is not null && !window.Includes(key)) continue;
+            var accs = GetOrCreateAccumulators(groups, key, measureSpecs, out var created);
+            var before = window is null || created ? 0 : RetainedExtrema(accs, ref payloads);
 
             for (var m = 0; m < measureSpecs.Count; m++)
             {
@@ -629,32 +723,13 @@ public sealed class AggregateOperator : IPipelineOperator
                         }
                         break;
                     }
-                    case AggregateKind.Minimum:
-                    {
+                    case AggregateKind.Minimum or AggregateKind.Maximum:
                         if (!batch.Columns[c].IsNull(r))
-                        {
-                            var v = batch.Columns[c].GetValueAsObject(r)!;
-                            if (acc.Min is null || PipelineValueComparer.CompareNonNullValues(v, acc.Min, spec.IgnoreCase) < 0)
-                            {
-                                acc.Min = v;
-                            }
-                        }
+                            UpdateExtreme(acc, spec, batch.Columns[c].GetValueAsObject(r)!);
                         break;
-                    }
-                    case AggregateKind.Maximum:
-                    {
-                        if (!batch.Columns[c].IsNull(r))
-                        {
-                            var v = batch.Columns[c].GetValueAsObject(r)!;
-                            if (acc.Max is null || PipelineValueComparer.CompareNonNullValues(v, acc.Max, spec.IgnoreCase) > 0)
-                            {
-                                acc.Max = v;
-                            }
-                        }
-                        break;
-                    }
                 }
             }
+            window?.Account(groups, key, created, RetainedExtrema(accs, ref payloads) - before);
         }
     }
 
@@ -664,7 +739,8 @@ public sealed class AggregateOperator : IPipelineOperator
         IReadOnlyList<AggColumnSpec> measureSpecs,
         int measureIndex,
         bool[] ignoreCaseFlags,
-        Dictionary<GroupKey, AggAccumulator[]> groups)
+        Dictionary<GroupKey, AggAccumulator[]> groups,
+        MergeWindow? window)
     {
         var valCol = batch.Columns[groupSpecs.Count];
         for (var r = 0; r < batch.RowCount; r++)
@@ -676,8 +752,11 @@ public sealed class AggregateOperator : IPipelineOperator
                 vals[g] = batch.Columns[g].IsNull(r) ? null : batch.Columns[g].GetValueAsObject(r);
             }
             var key = new GroupKey(vals, ignoreCaseFlags);
+            if (window is not null && !window.Includes(key)) continue;
             var accs = GetOrCreateAccumulators(groups, key, measureSpecs, out _);
-            accs[measureIndex].DistinctSet!.Add(valCol.GetValueAsObject(r)!);
+            var value = valCol.GetValueAsObject(r)!;
+            if (accs[measureIndex].DistinctSet!.Add(value))
+                window?.Account(groups, key, false, 32 + EstimateObjectBytes(value));
         }
     }
 
@@ -716,27 +795,66 @@ public sealed class AggregateOperator : IPipelineOperator
         _ => 24,
     };
 
+    // MIN and MAX over one column can retain the very same object. Count each payload
+    // once per group, including when an update leaves just one accumulator holding it.
+    // The common single measure and MIN/MAX pair need no set.
+    private static long RetainedExtrema(AggAccumulator[] accs, ref HashSet<object>? seen, bool[]? accounted = null)
+    {
+        object? first = null;
+        long total = 0;
+        for (var i = 0; i < accs.Length; i++)
+        {
+            if (accounted?[i] == true) continue;
+            var value = accs[i].Min ?? accs[i].Max;
+            if (value is not (string or byte[]) || ReferenceEquals(first, value)) continue;
+            if (first is null) first = value;
+            else if (accs.Length > 2 && !(seen ??= new(ReferenceEqualityComparer.Instance)).Add(value)) continue;
+            total += EstimateObjectBytes(value);
+        }
+        seen?.Clear();
+        return total;
+    }
+
+    private static long GroupBytes(GroupKey key, int measureCount)
+    {
+        var bytes = 128 + measureCount * 64L;
+        foreach (var value in key.Values) bytes += EstimateObjectBytes(value);
+        return bytes;
+    }
+
+    private static void UpdateExtreme(AggAccumulator acc, AggColumnSpec spec, object value)
+    {
+        var minimum = spec.Kind == AggregateKind.Minimum;
+        ref var current = ref (minimum ? ref acc.Min : ref acc.Max);
+        if (current is not null)
+        {
+            var order = PipelineValueComparer.CompareNonNullValues(value, current, spec.IgnoreCase);
+            if (minimum ? order >= 0 : order <= 0) return;
+        }
+        current = value;
+    }
+
     private static long AccumulateBatch(
         PipelineBatch batch,
         IReadOnlyList<AggColumnSpec> groupSpecs,
         IReadOnlyList<AggColumnSpec> measureSpecs,
         bool[] ignoreCaseFlags,
         Dictionary<GroupKey, AggAccumulator[]> groups,
-        string componentName)
+        string componentName,
+        ref int nextRow,
+        ref long retainedExtrema,
+        long stopAt = long.MaxValue,
+        bool[]? accounted = null)
     {
         long addedStateBytes = 0;
-        for (var r = 0; r < batch.RowCount; r++)
+        HashSet<object>? payloads = null;
+        while (nextRow < batch.RowCount)
         {
+            var r = nextRow++;
             var key = ExtractGroupKey(batch, r, groupSpecs, ignoreCaseFlags);
             var accs = GetOrCreateAccumulators(groups, key, measureSpecs, out var created);
-            if (created)
-            {
-                addedStateBytes += 128 + (measureSpecs.Count * 64L);
-                for (var g = 0; g < key.Values.Length; g++)
-                {
-                    addedStateBytes += EstimateObjectBytes(key.Values[g]);
-                }
-            }
+            if (created) addedStateBytes += GroupBytes(key, measureSpecs.Count);
+            var before = stopAt == long.MaxValue || created ? 0 : RetainedExtrema(accs, ref payloads, accounted);
 
             for (var m = 0; m < measureSpecs.Count; m++)
             {
@@ -811,20 +929,15 @@ public sealed class AggregateOperator : IPipelineOperator
                         break;
                     }
 
-                    case AggregateKind.Minimum:
-                        if (acc.Min is null || PipelineValueComparer.CompareNonNullValues(val, acc.Min, spec.IgnoreCase) < 0)
-                        {
-                            acc.Min = val;
-                        }
-                        break;
-
-                    case AggregateKind.Maximum:
-                        if (acc.Max is null || PipelineValueComparer.CompareNonNullValues(val, acc.Max, spec.IgnoreCase) > 0)
-                        {
-                            acc.Max = val;
-                        }
+                    case AggregateKind.Minimum or AggregateKind.Maximum:
+                        UpdateExtreme(acc, spec, val);
                         break;
                 }
+            }
+            if (stopAt != long.MaxValue)
+            {
+                retainedExtrema += RetainedExtrema(accs, ref payloads, accounted) - before;
+                if (groups.Count > 1 && addedStateBytes + retainedExtrema >= stopAt) break;
             }
         }
         return addedStateBytes;
@@ -1854,7 +1967,9 @@ public sealed class AggregateOperator : IPipelineOperator
                 cancellationToken.ThrowIfCancellationRequested();
                 if (inBatch.RowCount == 0) continue;
 
-                estimatedStateBytes += AccumulateBatch(inBatch, groupSpecs, measureSpecs, ignoreCaseFlags, groups, context.Component.Name);
+                var row = 0;
+                long retainedExtrema = 0;
+                estimatedStateBytes += AccumulateBatch(inBatch, groupSpecs, measureSpecs, ignoreCaseFlags, groups, context.Component.Name, ref row, ref retainedExtrema);
                 if (estimatedStateBytes >= memBudget)
                 {
                     SpillPartialGroupsToPartitions(

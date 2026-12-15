@@ -32,6 +32,7 @@ internal sealed partial class SqlService
     private sealed record RemotePlan(ResultSetBuffer Set, BigQueryWindow Window, string Sql, List<QueryParameter> Parameters, bool Fallback, int? Column, bool Lists)
     {
         public string Kind { get; init; } = "view";
+        public string ParameterMode { get; init; } = "NAMED";
         public int SampleRows { get; init; }
         public bool FirstRows { get; init; }
         public bool FromJob { get; init; }
@@ -39,10 +40,10 @@ internal sealed partial class SqlService
     }
 
     /// <summary>Whether a windowed result's original query may run again in place of its expired result table: one query the
-    /// scanner finds deterministic, not a script's child, run outside a session. Every tab job runs in the tab's session
+    /// scanner finds deterministic, not a script's child, not parameterized, run outside a session. Every tab job runs in the tab's session
     /// except in emulator mode, which has none, so only there.</summary>
     private bool CanFallBack(BigQueryWindow window) =>
-        bigQuery.Environment.Emulator && !window.Child && GoogleSqlScanner.IsDeterministicQuery(window.Args.Sql);
+        bigQuery.Environment.Emulator && !window.Child && window.Args.Parameters is not { Count: > 0 } && GoogleSqlScanner.IsDeterministicQuery(window.Args.Sql);
 
     private static RequestException NotWindowed() => new("INVALID_PARAMS", "Only a windowed BigQuery result is sorted or filtered in BigQuery.");
 
@@ -175,7 +176,7 @@ internal sealed partial class SqlService
     private async Task<BigQueryDryRunResult> RemoteDryRunAsync(BigQueryDryRunArgs args, CancellationToken token)
     {
         var remote = args.Remote!;
-        if (args.Sql is not null || args.Dataset is not null || args.NoDefaultDataset || args.SessionId is not null) throw new RequestException("INVALID_PARAMS", "A dry run takes query text or a remote query, not both.");
+        if (args.Sql is not null || args.Dataset is not null || args.NoDefaultDataset || args.SessionId is not null || args.Parameters is not null) throw new RequestException("INVALID_PARAMS", "A dry run takes query text or a remote query, not both.");
         var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         var set = store.Find(remote.ResultId) ?? throw Unavailable(remote.ResultId);
         if (set.Remote is not { Source: BigQueryWindow window }) throw NotWindowed();
@@ -186,10 +187,22 @@ internal sealed partial class SqlService
         if (plan.FirstRows) return new(0, StatementType: "SELECT");
         var sql = plan.Sql;
         var dataset = plan.Dataset;
+        var planParameters = plan.Parameters;
+        var planParameterMode = plan.ParameterMode;
         if (plan.Kind == "rerun")
         {
             // A rerun reads what its statement reads, not the result table, so whether that expired does not matter.
-            if (plan.FromJob) (sql, dataset, _) = await StatementAsync(plan, token);
+            if (plan.FromJob)
+            {
+                var stmt = await StatementAsync(plan, token);
+                sql = stmt.Sql;
+                dataset = stmt.Dataset;
+                if (stmt.Parameters is { Count: > 0 })
+                {
+                    planParameters = [.. stmt.Parameters];
+                    planParameterMode = stmt.ParameterMode ?? "NAMED";
+                }
+            }
         }
         // TABLESAMPLE reads a table, never a subquery: a sample of an expired result has nothing to fall back to.
         else if (plan.Kind == "sample") await SampleTableAsync(connection, window.Table, token);
@@ -198,9 +211,11 @@ internal sealed partial class SqlService
             plan = PlanRemote(remote.ResultId, remote.Kind, remote.Sort, remote.Filters, remote.Column, remote.Kept, true, estimate: true);
             sql = plan.Sql;
             dataset = window.Args.NoDefaultDataset ? null : window.Args.Dataset ?? connection.Options.Dataset;
+            planParameters = plan.Parameters;
+            planParameterMode = plan.ParameterMode;
         }
         BigQueryEstimate estimate;
-        try { estimate = await bigQuery.EstimateAsync(connection, sql, token, dataset, plan.Parameters, window.Location); }
+        try { estimate = await bigQuery.EstimateAsync(connection, sql, token, dataset, planParameters, window.Location, parameterMode: planParameters.Count > 0 ? planParameterMode : null); }
         catch (RequestException error) when (plan.Kind == "rerun" && ShouldAddDeclareRerunHint(error, window, plan.Kind))
         {
             throw WithDeclareRerunHint(error, window, plan.Kind);
@@ -317,13 +332,20 @@ internal sealed partial class SqlService
                 // A random sample's table is checked against TABLESAMPLE's limitations (free) before anything is billed.
                 var sampled = sample ? await SampleTableAsync(connection, window.Table, token) : null;
                 // A rerun's statement is read from its job (free) before anything is billed.
+                var jobParameters = plan.Parameters;
+                var jobParameterMode = plan.ParameterMode;
                 if (plan.FromJob)
                 {
-                    var (statement, from, session) = await StatementAsync(plan, token);
+                    var stmt = await StatementAsync(plan, token);
                     // The window it opens keeps them, so its own rerun starts from what ran.
-                    queryArgs = queryArgs with { Sql = statement, Dataset = from, NoDefaultDataset = from is null };
-                    dataset = from;
-                    if (session) messages.Add(RerunOutsideSession);
+                    queryArgs = queryArgs with { Sql = stmt.Sql, Dataset = stmt.Dataset, NoDefaultDataset = stmt.Dataset is null, Parameters = stmt.ParameterDtos ?? queryArgs.Parameters };
+                    dataset = stmt.Dataset;
+                    if (stmt.Parameters is { Count: > 0 })
+                    {
+                        jobParameters = [.. stmt.Parameters];
+                        jobParameterMode = stmt.ParameterMode ?? "NAMED";
+                    }
+                    if (stmt.Session) messages.Add(RerunOutsideSession);
                     if (plan.Kind == "rerun" && window.Child && GoogleSqlScanner.HasTopLevelDeclare(window.Args.Sql))
                         messages.Add(RerunWithoutDeclareVariables);
                 }
@@ -336,7 +358,7 @@ internal sealed partial class SqlService
                         JobTimeoutMs = timeout > 0 ? timeout * 1000L : null,
                         Query = new JobConfigurationQuery
                         {
-                            Query = queryArgs.Sql, UseLegacySql = false, QueryParameters = plan.Parameters, ParameterMode = "NAMED",
+                            Query = queryArgs.Sql, UseLegacySql = false, QueryParameters = jobParameters, ParameterMode = jobParameterMode,
                             DefaultDataset = dataset is null ? null : new DatasetReference { ProjectId = project, DatasetId = dataset },
                             MaximumBytesBilled = cap
                         }
@@ -443,6 +465,17 @@ internal sealed partial class SqlService
                 events.Closed(derived);
                 if (store.Release([derived.ResultId]) > 0) ReportMemory();
                 derived = null;
+            }
+            // Mirror ExecuteBigQueryAsync: if the remote job completed before GetJobAsync returned its billing summary,
+            // or failed on a transport error while polling after reaching BigQuery, hand off to WatchDetachedJob so
+            // Today's Spend still receives final bytesBilled.
+            if (summary is null)
+            {
+                if (complete && created)
+                    bigQuery.WatchDetachedJob(connection, project, jobId, location);
+                else if (!complete && !token.IsCancellationRequested && !set.IsReleased && sent
+                    && !(created && error is BigQueryJobException) && (created || error is BigQueryJobMayExist { Exists: true }))
+                    bigQuery.WatchDetachedJob(connection, project, jobId, location);
             }
             if (!token.IsCancellationRequested && bigQuery.Find(connection.Id) != connection) running.Cancel();
             if (set.IsReleased)
@@ -577,5 +610,57 @@ internal sealed partial class SqlService
         }
         var (ticked, nullsTicked) = built.Ticks;
         return new ResultsDistinctResult(built.SnapshotId, built.Rows, built.Complete, built.Nulls, built.Distinct, built.Approximate, ticked, nullsTicked);
+    }
+
+    /// <summary>bigquery.copyToTable (docs/bigquery.md): copies an unexpired query result destination table to a named
+    /// BigQuery table via a free copy job. Resolves windowed results from store.Find without reading stored pages.</summary>
+    private Task<BigQueryCopyToTableResult> BigQueryCopyToTableAsync(BigQueryCopyToTableArgs args, RequestContext? context)
+    {
+        BigQueryService.CheckCopyArgs(args);
+        if (args.ReadOnly == true)
+            throw new RequestException("READ_ONLY_VIOLATION", "This query tab is locked Read-Only. Unlock Read-Only to copy query results to a table.");
+        var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        TableReference? sourceTable = null;
+        string? sourceLocation = args.Location;
+        if (args.ResultId is { } copyResultId)
+        {
+            var set = store.Find(copyResultId) ?? throw Unavailable(copyResultId);
+            if (set.Remote is not { Source: BigQueryWindow window })
+                throw new RequestException("INVALID_PARAMS", "Only a windowed BigQuery result can be copied by resultId.");
+            if (window.Connection != connection)
+                throw new RequestException("INVALID_PARAMS", "The result is not this connection's.");
+            sourceTable = window.Table;
+            sourceLocation = window.Location;
+        }
+        return bigQuery.CopyToTableAsync(
+            connection,
+            sourceTable,
+            sourceLocation,
+            args,
+            Token(context),
+            remaining: context?.Remaining,
+            isDeadlineCancel: context is null ? null : () => context.Reason is CancelReason.Deadline or CancelReason.Expired);
+    }
+
+    /// <summary>bigquery.windowedProfile (docs/bigquery.md): opt-in push-down column profiling (free dryRun estimate or
+    /// execution) over an unexpired windowed BigQuery result table.</summary>
+    private Task<BigQueryWindowedProfileResult> BigQueryWindowedProfileAsync(BigQueryWindowedProfileArgs args, CancellationToken token)
+    {
+        var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        var set = store.Find(args.ResultId) ?? throw Unavailable(args.ResultId);
+        if (set.Remote is not { Source: BigQueryWindow window })
+            throw new RequestException("INVALID_PARAMS", "Push-down column profiling is only available for windowed BigQuery results.");
+        if (window.Connection != connection)
+            throw new RequestException("INVALID_PARAMS", "The result is not this connection's.");
+        return bigQuery.WindowedProfileAsync(
+            connection,
+            window.Table,
+            window.Location,
+            window.Plan.Fields,
+            window.TotalRows,
+            args,
+            token,
+            queryMaxBytesBilled: window.Args.MaximumBytesBilled,
+            prices: window.Args.Prices != false);
     }
 }

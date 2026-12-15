@@ -41,16 +41,23 @@ internal sealed partial class SqlService
             throw new RequestException("INVALID_PARAMS", "Only a query's own result runs again in place. Run the query again for a sorted or filtered view, a value list or a sample.");
         // The text kept here may be a whole script's (a script child's, or a script whose children were not listed) or none (a
         // re-attached job's): the statement is always read from the job, which also says whether it was one SELECT.
-        return new RemotePlan(set, window, "", [], false, null, false)
+        // Parameters stored on window.Args were already validated on query.execute or recovered from BigQuery jobs.get;
+        // keep all size/count/type/mode bounds without re-rejecting Console date/timezone formats on a 2nd rerun.
+        var (rerunMode, rerunParams) = BigQueryParameters.Build(window.Args.Parameters, validateScalarFormats: false);
+        return new RemotePlan(set, window, "", rerunParams is null ? [] : [.. rerunParams], false, null, false)
         {
-            Kind = kind, FromJob = true, Dataset = window.Args.NoDefaultDataset ? null : window.Args.Dataset ?? window.Connection.Options.Dataset
+            Kind = kind,
+            ParameterMode = rerunMode ?? "NAMED",
+            FromJob = true,
+            Dataset = window.Args.NoDefaultDataset ? null : window.Args.Dataset ?? window.Connection.Options.Dataset
         };
     }
 
     /// <summary>A rerun's statement from its job (jobs.get, free): the statement that made the result (a script child's alone),
-    /// and the default dataset it ran with when that was the billing project's. Only one SELECT runs again: a script's job, or
+    /// the default dataset it ran with when that was the billing project's, and any query parameters recovered from the job
+    /// when the window came from <c>query.attach</c> without local parameters. Only one SELECT runs again: a script's job, or
     /// any other statement, is refused before anything is billed.</summary>
-    private async Task<(string Sql, string? Dataset, bool Session)> StatementAsync(RemotePlan plan, CancellationToken token)
+    private async Task<(string Sql, string? Dataset, bool Session, string? ParameterMode, IList<QueryParameter>? Parameters, List<BigQueryQueryParameterDto>? ParameterDtos)> StatementAsync(RemotePlan plan, CancellationToken token)
     {
         var window = plan.Window;
         var job = await bigQuery.GetJobAsync(window.Connection, window.Project, window.JobId, window.Location, token);
@@ -69,7 +76,15 @@ internal sealed partial class SqlService
         if (query.DefaultDataset is { DatasetId: { Length: > 0 } externalDataset, ProjectId: { } externalProject } && externalProject != window.Project)
             throw new RequestException("INVALID_PARAMS", $"This result came from default dataset {externalProject}.{externalDataset} in another project, so it cannot run again in place. Open the job's SQL in a new tab and choose a dataset.");
         var own = query.DefaultDataset is { DatasetId: { } dataset, ProjectId: var project } && (project is null || project == window.Project) && BqNames.IsDataset(dataset) ? dataset : null;
-        return (query.Query, own ?? plan.Dataset, job.Statistics?.SessionInfo?.SessionId is { Length: > 0 });
+        string? recoveredMode = null;
+        IList<QueryParameter>? recoveredParams = null;
+        List<BigQueryQueryParameterDto>? recoveredDtos = null;
+        if (plan.Parameters.Count == 0 && (window.Args.Parameters is null or { Count: 0 }))
+        {
+            if (BigQueryParameters.FromJobQuery(query) is { } recovered)
+                (recoveredDtos, recoveredMode, recoveredParams) = recovered;
+        }
+        return (query.Query, own ?? plan.Dataset, job.Statistics?.SessionInfo?.SessionId is { Length: > 0 }, recoveredMode, recoveredParams, recoveredDtos);
     }
 
     /// <summary>

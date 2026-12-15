@@ -695,7 +695,13 @@ export class ResultClient implements Disposable {
     const replaces = o.replaces && o.replaces.base === base.handle && this.views.has(`${base.id}#${o.replaces.viewId}`) ? o.replaces.viewId : undefined
     const sort = keys.map(item => ({ column: item.column, descending: item.descending, mode: item.mode }))
     const revision = base.snapshot.revision
-    const response = await this.request(id => ({ type: 'view', id, key: base.key, sort, ...(filters ? { filters } : {}), ...(replaces === undefined ? {} : { replaces }) }), o.signal, undefined, o.onProgress)
+    // The worker may have posted a successful view just before the abort. No handle will own it.
+    const late = (message: WorkerResponse) => {
+      if (message.type !== 'view') return
+      if (replaces !== undefined) this.endView(this.views.get(`${base.id}#${replaces}`), 'released')
+      void this.request(id => ({ type: 'viewClose', id, key: base.key, viewIds: [message.viewId] })).catch(() => {})
+    }
+    const response = await this.request(id => ({ type: 'view', id, key: base.key, sort, ...(filters ? { filters } : {}), ...(replaces === undefined ? {} : { replaces }) }), o.signal, late, o.onProgress)
     if (response.type !== 'view') throw new ResultError('RESULT_DECODER_FAILED', workerStopped)
     if (replaces !== undefined) this.endView(this.views.get(`${base.id}#${replaces}`), 'released')
     const key: ResultKey = { ...base.key, view: response.viewId }

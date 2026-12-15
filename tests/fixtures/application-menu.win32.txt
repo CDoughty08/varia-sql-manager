@@ -82,6 +82,7 @@
   {"id":"edit.intellisense","label":"IntelliSense"}
     {"id":"edit.insertSnippet","label":"Insert Snippet…","registerAccelerator":false,"type":"normal","click":[["command","edit.insertSnippet"]]}
     {"id":"edit.surroundWith","label":"Surround With…","registerAccelerator":false,"type":"normal","click":[["command","edit.surroundWith"]]}
+    {"accelerator":"Ctrl+.","id":"edit.quickFix","label":"Quick Fix…","registerAccelerator":false,"type":"normal","click":[["command","edit.quickFix"]]}
     {"type":"separator"}
     {"accelerator":"Ctrl+Shift+R","id":"edit.refreshIntelliSense","label":"Refresh Local Cache","registerAccelerator":false,"type":"normal","click":[["command","edit.refreshIntelliSense"]]}
     {"type":"separator"}

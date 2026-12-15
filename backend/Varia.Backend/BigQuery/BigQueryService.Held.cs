@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using Google;
 using Google.Cloud.BigQuery.V2;
@@ -16,6 +17,8 @@ internal sealed partial class BigQueryService
     /// <summary>The background poll of a held job: its first wait, and the longest after backoff.</summary>
     internal TimeSpan HeldPoll { get; set; } = TimeSpan.FromSeconds(5);
     internal TimeSpan HeldPollMax { get; set; } = TimeSpan.FromSeconds(60);
+    /// <summary>Maximum interval between RUNNING polls for <see cref="WatchDetachedJob"/> (backs off 5s -> 10s -> 20s -> 30s).</summary>
+    internal TimeSpan DetachedPollMax { get; set; } = TimeSpan.FromSeconds(30);
     /// <summary>Past this a held job counts as finished even unread (a query job runs at most 6 hours), so a job that can no
     /// longer be read (permission revoked, credentials refused) never holds its session for ever.</summary>
     internal TimeSpan HeldGiveUp { get; set; } = TimeSpan.FromHours(7);
@@ -25,6 +28,91 @@ internal sealed partial class BigQueryService
     private readonly List<FailedAbort> failedAborts = [];
     /// <summary>Test seam: failed aborts waiting for their retry.</summary>
     internal int FailedAbortCount { get { lock (failedGate) return failedAborts.Count; } }
+    /// <summary>Callback invoked when a cancelled, timed-out, or detached job reaches DONE so spend tracking receives its final billed bytes.</summary>
+    internal Action<BigQueryJobSummary>? JobSettled { get; set; }
+
+    internal void PublishJobSettled(string project, string? location, string jobId, Job job)
+    {
+        if (JobSettled is not { } notify) return;
+        try { notify(SqlService.JobSummary(project, location, jobId, job)); }
+        catch (Exception) { /* Best-effort spend notification. */ }
+    }
+
+    /// <summary>Maximum concurrent detached non-session job watchers.</summary>
+    internal const int MaxDetachedWatchers = 64;
+    private readonly Lock detachedGate = new();
+    private readonly HashSet<string> detachedWatchers = new(StringComparer.Ordinal);
+    /// <summary>Test seam: active detached non-session job watchers.</summary>
+    internal int DetachedWatcherCount { get { lock (detachedGate) return detachedWatchers.Count; } }
+    /// <summary>Test seam: invoked when a detached watcher starts for a jobId.</summary>
+    internal Action<string>? DetachedWatcherStarted { get; set; }
+    /// <summary>Test seam: invoked after a detached watcher exits and removes its tracking entry.</summary>
+    internal Action<string>? DetachedWatcherExited { get; set; }
+
+    /// <summary>Polls a detached non-session job (Fresh each run, slow cancel settle, or post-complete fetch interruption) with
+    /// exponential backoff on both RUNNING and transient errors until DONE, then emits <see cref="JobSettled"/>. Exits cleanly
+    /// if the connection is disconnected or replaced. Deduplicated per (project, jobId) and bounded at <see cref="MaxDetachedWatchers"/>.</summary>
+    internal void WatchDetachedJob(BigQueryConnection connection, string project, string jobId, string? location)
+    {
+        if (JobSettled is null) return;
+        if (!ReferenceEquals(Find(connection.Id), connection)) return;
+        var key = project.ToLowerInvariant() + "\0" + jobId;
+        lock (detachedGate)
+        {
+            if (detachedWatchers.Count >= MaxDetachedWatchers || !detachedWatchers.Add(key)) return;
+        }
+        var lease = connection.Lease();
+        if (lease is null)
+        {
+            lock (detachedGate) detachedWatchers.Remove(key);
+            return;
+        }
+        DetachedWatcherStarted?.Invoke(jobId);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using (lease)
+                {
+                    var wait = HeldPoll;
+                    var since = System.Diagnostics.Stopwatch.StartNew();
+                    try
+                    {
+                        while (!stopping.IsCancellationRequested && ReferenceEquals(Find(connection.Id), connection))
+                        {
+                            var delay = wait;
+                            try
+                            {
+                                var job = await GetJobAsync(connection, project, jobId, location, stopping.Token);
+                                Reached();
+                                if (job.Status?.State == "DONE")
+                                {
+                                    PublishJobSettled(project, location, jobId, job);
+                                    return;
+                                }
+                                delay = wait;
+                                wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, DetachedPollMax.Ticks));
+                            }
+                            catch (GoogleApiException error) when (error.HttpStatusCode == HttpStatusCode.NotFound) { return; }
+                            catch (Exception) when (!stopping.IsCancellationRequested)
+                            {
+                                wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, HeldPollMax.Ticks));
+                                delay = wait;
+                            }
+                            if (since.Elapsed >= HeldGiveUp || !ReferenceEquals(Find(connection.Id), connection)) return;
+                            await Task.Delay(delay, stopping.Token);
+                        }
+                    }
+                    catch (Exception) { /* Best-effort spend notification. */ }
+                }
+            }
+            finally
+            {
+                lock (detachedGate) detachedWatchers.Remove(key);
+                DetachedWatcherExited?.Invoke(jobId);
+            }
+        });
+    }
 
     sealed record FailedAbort(BigQueryConnection Connection, IDisposable Lease, string SessionId, string? Location);
 
@@ -54,7 +142,7 @@ internal sealed partial class BigQueryService
                         {
                             var job = await GetJobAsync(connection, connection.Options.Project, tail.JobId, tail.Location, stopping.Token);
                             Reached();
-                            if (job.Status?.State == "DONE") { tail.Finished = true; break; }
+                            if (job.Status?.State == "DONE") { tail.Finished = true; if (tail.ReportSettled) PublishJobSettled(connection.Options.Project, tail.Location, tail.JobId, job); break; }
                             wait = HeldPoll;
                         }
                         catch (GoogleApiException error) when (!tail.Created && error.HttpStatusCode == HttpStatusCode.NotFound) { tail.Finished = true; break; }

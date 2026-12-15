@@ -549,33 +549,42 @@ internal static class ResultDiffer
         return (matchedLeft, rightMatch);
     }
 
-    /// <summary>Which rows' keys occur more than once in either result. Each key is tagged with its side in its lowest bit
-    /// and sorted; a run of one key with two copies on a side has its bits set, so that every copy of the key (both sides')
-    /// then finds itself repeated by a binary search, the array staying sorted.</summary>
+    /// <summary>Which rows' keys occur more than once in either result. Sort the keys tagged by side, then compact
+    /// just the repeated keys into the sorted prefix. A unique key on both sides needs no lookup pass.</summary>
     internal static (bool[] Left, bool[] Right) Repeats(long[] leftIds, long[] rightIds, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var tagged = new long[leftIds.Length + rightIds.Length];
         for (var i = 0; i < leftIds.Length; i++) tagged[i] = leftIds[i] << 1;
         for (var j = 0; j < rightIds.Length; j++) tagged[leftIds.Length + j] = rightIds[j] << 1 | 1;
         token.ThrowIfCancellationRequested();
         Array.Sort(tagged);
         token.ThrowIfCancellationRequested();
+        var count = 0;
         for (var start = 0; start < tagged.Length;)
         {
             var key = tagged[start] >> 1;
             int end = start, lefts = 0, rights = 0;
             for (; end < tagged.Length && tagged[end] >> 1 == key; end++)
+            {
+                if ((end & (CancelEvery - 1)) == 0) token.ThrowIfCancellationRequested();
                 if ((tagged[end] & 1) == 0) lefts++; else rights++;
-            var repeated = lefts > 1 || rights > 1;
-            for (var k = start; k < end; k++) tagged[k] = key << 1 | (repeated ? 1L : 0L);
+            }
+            if (lefts > 1 || rights > 1) tagged[count++] = key;
             start = end;
         }
-        var left = new bool[leftIds.Length];
-        var right = new bool[rightIds.Length];
-        for (var i = 0; i < left.Length; i++) left[i] = Array.BinarySearch(tagged, leftIds[i] << 1 | 1) >= 0;
-        token.ThrowIfCancellationRequested();
-        for (var j = 0; j < right.Length; j++) right[j] = Array.BinarySearch(tagged, rightIds[j] << 1 | 1) >= 0;
-        return (left, right);
+        bool[] Flags(long[] ids)
+        {
+            var flags = new bool[ids.Length];
+            if (count == 0) return flags;
+            for (var i = 0; i < ids.Length; i++)
+            {
+                if ((i & (CancelEvery - 1)) == 0) token.ThrowIfCancellationRequested();
+                flags[i] = Array.BinarySearch(tagged, 0, count, ids[i]) >= 0;
+            }
+            return flags;
+        }
+        return (Flags(leftIds), Flags(rightIds));
     }
 
     /// <summary>Possible matches (D5): removed and added rows whose <paramref name="compared"/> pairs mostly agree, the hint

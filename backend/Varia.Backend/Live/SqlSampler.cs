@@ -171,6 +171,8 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
             {
                 unavailable = sourceReader.Unavailable(spec, profile);
                 if (unavailable is null) readable.Add(spec.Id);
+                if (sourceReader is SsisExecutionReader execution && spec.Id == LiveSql.ExecutionLiveProbe)
+                    execution.MessageSnapshot = tables.Snapshot(spec, 0);
             }
             else if (!gated)
             {

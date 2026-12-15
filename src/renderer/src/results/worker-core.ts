@@ -798,11 +798,14 @@ export class ResultsWorkerCore {
       this.sorts.delete(rid)
       const view = result as ResultsViewResult
       if (sort.replaces !== undefined) this.forgetView(resultOf({ ...sort.key, view: sort.replaces }))
-      // Built before the cancel reached it: nobody holds the view, so it goes (the answer is not awaited).
-      if (sort.cancelled) {
+      // A successful replacement also retired the previous view. Deliver that success
+      // to ResultClient's late handler so it releases the old handle and closes the new one.
+      // For an ordinary cancelled sort we can close the orphan immediately.
+      if (sort.cancelled && sort.replaces === undefined) {
         const close = this.allocate()
         this.orphanCloses.add(close)
-        return this.send({ t: 'viewClose', rid: close, generation: sort.key.generation, resultId: sort.key.resultId, viewIds: [view.viewId] })
+        this.send({ t: 'viewClose', rid: close, generation: sort.key.generation, resultId: sort.key.resultId, viewIds: [view.viewId] })
+        return this.error(sort.id, 'CANCELLED', 'The sort was cancelled.')
       }
       this.post({ type: 'view', id: sort.id, viewId: view.viewId, rows: view.rows, baseRows: view.baseRows, complete: view.complete, approximate: view.approximate, ...(view.filters ? { filters: view.filters } : {}) })
       return

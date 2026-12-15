@@ -59,17 +59,24 @@ internal sealed class SsisExecutionMessageWindow(SsisCatalog catalog, LiveSettle
     /// <summary>Ids whose event columns were NULL when last read and are still within the settle window (at most 256).</summary>
     public long[] IncompleteIds() => [.. rows.Values.Where(row => row.Incomplete && seen.ContainsKey(row.Id)).Select(row => row.Id).Take(256)];
 
-    public void Merge(IReadOnlyList<SsisLiveMessage> read, long nowMs, bool more)
+    public bool Merge(IReadOnlyList<SsisLiveMessage> read, long nowMs, bool more)
     {
         ticks++;
+        var modified = false;
         if (more) Truncated = true;
         foreach (var row in read)
         {
-            rows[row.Id] = row;
+            // The settle window rereads messages. Equal instants with different offsets display differently.
+            if (!rows.TryGetValue(row.Id, out var old) || old != row || old.Time.Offset != row.Time.Offset)
+            {
+                rows[row.Id] = row;
+                modified = true;
+            }
             seen.TryAdd(row.Id, (ticks, nowMs));
         }
         Settle(nowMs);
         Trim();
+        return modified;
     }
 
     private void Settle(long nowMs)
@@ -156,6 +163,10 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
     private bool hasRead;
     private string? prologue;
     private int finalTicks;
+    internal LiveSnapshotTable? MessageSnapshot { private get; set; }
+    private long beforeProjection;
+    private SsisExecutionLiveArgs? projected;
+    private LiveTrackArgs? projectedTrack;
 
     public string? Prologue => prologue;
 
@@ -280,7 +291,7 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
         lock (gate)
         {
             if (!CanRecomputeLocked(display)) return null;
-            return new(null, [window.ToTable(row => Matches(row, display, catalog), forceRefilter: true)], []);
+            return new(null, [ProjectMessages(display, item, refilter: true)], []);
         }
     }
 
@@ -309,14 +320,23 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
     }
 
     /// <summary>Completes a read taken by <see cref="TakeForTest"/> (offline checks only).</summary>
-    internal LiveReaderTable CompleteReadForTest(SsisExecutionLiveArgs filter, IReadOnlyList<SsisLiveMessage> read, long nowMs, bool more = false)
+    internal LiveReaderTable? CompleteReadForTest(SsisExecutionLiveArgs filter, IReadOnlyList<SsisLiveMessage> read, long nowMs, bool more = false, LiveDue? item = null)
     {
-        lock (gate) return FinishReadLocked(filter, read, nowMs, more, out _);
+        lock (gate) return FinishReadLocked(filter, read, nowMs, more, item, out _);
     }
 
-    private LiveReaderTable FinishReadLocked(SsisExecutionLiveArgs filter, IReadOnlyList<SsisLiveMessage> readMessages, long nowMs, bool moreMessages, out bool truncated)
+    private LiveReaderTable ProjectMessages(SsisExecutionLiveArgs showing, LiveDue? item, bool refilter)
     {
-        window.Merge(readMessages, nowMs, moreMessages);
+        beforeProjection = MessageSnapshot?.Revision ?? 0;
+        projected = showing;
+        projectedTrack = item?.Tracks.GetValueOrDefault(0);
+        return window.ToTable(!refilter && ReferenceEquals(showing, fetched) ? null : row => Matches(row, showing, catalog), refilter);
+    }
+
+    private LiveReaderTable? FinishReadLocked(SsisExecutionLiveArgs filter, IReadOnlyList<SsisLiveMessage> readMessages, long nowMs, bool moreMessages, LiveDue? item, out bool truncated)
+    {
+        var modified = window.Merge(readMessages, nowMs, moreMessages);
+        var first = !hasRead;
         fetched = filter;
         truncated = window.Truncated;
         // If a non-recomputable ApplyArgs arrived mid-flight (changed == true), keep hasRead = false and do not project
@@ -329,9 +349,14 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
             changed = true;
             hasRead = false;
         }
-        return !changed && !ReferenceEquals(display, fetched) && Covers(fetched, display)
-            ? window.ToTable(row => Matches(row, display, catalog))
-            : window.ToTable();
+        var showing = !changed && !ReferenceEquals(display, fetched) && Covers(fetched, display) ? display : fetched;
+        // A missing table leaves its latest result readable. Keep sampling status, tasks and counts
+        // without formatting or storing another complete copy of the same message window.
+        if (!first && !changed && !modified && item is { Refresh: false } && ReferenceEquals(projected, showing)
+            && ReferenceEquals(projectedTrack, item.Tracks.GetValueOrDefault(0))
+            && MessageSnapshot?.HasCompleteSnapshotAfter(beforeProjection, item.Sort) == true)
+            return null;
+        return ProjectMessages(showing, item, refilter: false);
     }
 
     public async Task<LiveReaderSample> ReadAsync(SqlConnection connection, string scopePrologue, LiveDue item, Func<string, string, string>? testText, CancellationToken token)
@@ -467,11 +492,11 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
             }
         }
 
-        LiveReaderTable messagesTable;
+        LiveReaderTable? messagesTable;
         bool truncated;
         lock (gate)
         {
-            messagesTable = FinishReadLocked(filter, readMessages, now(), moreMessages, out truncated);
+            messagesTable = FinishReadLocked(filter, readMessages, now(), moreMessages, item, out truncated);
         }
 
         var openRun = catalog.OpenStatuses.Contains(status);
@@ -529,6 +554,11 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
             new("totalMessages", totalMessages)
         };
 
-        return new(null, [messagesTable, new(1, taskRows), new(2, dataFlowRows), new(3, countRows)], [], Status: statusList);
+        var tables = new List<LiveReaderTable>(4);
+        if (messagesTable is not null) tables.Add(messagesTable);
+        tables.Add(new(1, taskRows));
+        tables.Add(new(2, dataFlowRows));
+        tables.Add(new(3, countRows));
+        return new(null, tables, [], Status: statusList);
     }
 }

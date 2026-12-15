@@ -3043,6 +3043,78 @@ async function workbench(id, method, params, credit) {
         fallbackToBatch: false
       })
     }
+    case 'language.formatSql': {
+      const sql = String(params?.sql ?? '')
+      const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
+      const opts = params?.options ?? {}
+      const classes = params?.enabledClasses ?? { layout: true, casing: true, normalize: true, rewrite: true }
+      const range = params?.range
+      const toOffset = (text, line, col) => {
+        const ls = text.split('\n')
+        let off = 0
+        for (let i = 0; i < line - 1 && i < ls.length; i++) off += ls[i].length + 1
+        return Math.min(text.length, off + Math.max(0, col - 1))
+      }
+      const startOff = range ? toOffset(sql, range.startLine, range.startColumn) : 0
+      const endOff = range ? toOffset(sql, range.endLine, range.endColumn) : sql.length
+      const slice = sql.slice(startOff, endOff)
+      let nextSlice = slice
+      const counts = { layout: 0, casing: 0, normalize: 0, rewrite: 0 }
+      if (classes.normalize && !classes.layout && opts.tableAliasAs === 'always') {
+        nextSlice = nextSlice.replace(/\b(FROM\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*)(\s+)(?!AS\b|WHERE\b|JOIN\b|LEFT\b|RIGHT\b|INNER\b|FULL\b|CROSS\b|GROUP\b|ORDER\b|HAVING\b|LIMIT\b)([A-Za-z_][A-Za-z0-9_]*)\b/gi,
+          (_, head, ws, alias) => { counts.normalize++; return `${head}${ws}AS ${alias}` })
+      } else if (classes.rewrite && !classes.layout && opts.qualifyColumns === 'qualify') {
+        const aliasMatch = /\bFROM\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*\s+(?:AS\s+)?([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(nextSlice)
+        if (aliasMatch) {
+          const alias = aliasMatch[1]
+          nextSlice = nextSlice.replace(/^(\s*SELECT\s+)([\s\S]+?)(\s+FROM\b)/i, (_, lead, cols, tail) => {
+            const rewritten = cols.split(',').map(part => {
+              const trimmed = part.trim()
+              if (!trimmed || trimmed.includes('.') || trimmed === '*') return part
+              counts.rewrite++
+              return part.replace(trimmed, `${alias}.${trimmed}`)
+            }).join(',')
+            return `${lead}${rewritten}${tail}`
+          })
+        }
+      } else if (classes.layout !== false) {
+        const formatted = nextSlice
+          .replace(/\bselect\b/gi, 'SELECT')
+          .replace(/[ \t]*\bfrom\b/gi, '\nFROM')
+          .replace(/[ \t]*\bwhere\b/gi, '\nWHERE')
+          .replace(/[ \t]{2,}/g, ' ')
+          .replace(/\n /g, '\n')
+        if (formatted !== nextSlice) {
+          nextSlice = formatted
+          counts.layout = 1
+        }
+      }
+      const formattedSql = sql.slice(0, startOff) + nextSlice + sql.slice(endOff)
+      const changed = formattedSql !== sql
+      return respond(id, {
+        dialect,
+        formattedSql,
+        changed,
+        wouldChange: changed,
+        aborted: false,
+        report: {
+          verified: true,
+          idempotent: true,
+          changed,
+          wouldChange: changed,
+          lintOnly: false,
+          aborted: false,
+          linesOverWidth: 0,
+          changedTokensByClass: counts,
+          inactiveRules: [],
+          conflicts: [],
+          skippedSpans: [],
+          ambiguousColumns: [],
+          directivesSeen: [],
+          sentinelsMasked: 0
+        }
+      })
+    }
     case 'language.classifySafety': {
       const sql = String(params?.sql ?? '')
       const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'

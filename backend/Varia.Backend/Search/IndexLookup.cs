@@ -74,7 +74,7 @@ internal sealed record LookupAnswer<T>(LookupDatabase Database, T Value);
 
 /// <summary>A SQL Server object's in-memory summary for the editor's lazy details drawer: columns, parameters, keys, indexes, and foreign keys.</summary>
 internal sealed record LookupObjectSummary(LookupDatabase Database, LookupObject Object, IReadOnlyList<LookupColumn> Columns, IReadOnlyList<LookupColumn> Parameters,
-    IReadOnlyList<LookupIndex> Indexes, IReadOnlyList<LookupForeignKey> ForeignKeys, IReadOnlyList<LookupForeignKey> ReferencedBy);
+    IReadOnlyList<LookupIndex> Indexes, IReadOnlyList<LookupForeignKey> ForeignKeys, IReadOnlyList<LookupForeignKey> ReferencedBy, bool Ambiguous = false);
 
 /// <summary>
 /// One table's lookup arrays, 4 bytes per entry and per foreign key: its entries without a parent sorted by name (case ignored),
@@ -580,16 +580,26 @@ internal sealed class IndexLookup
     /// <summary>Top-level objects in <paramref name="schema"/> of <paramref name="database"/>, in name order.</summary>
     public IEnumerable<LookupObject> ObjectsInSchema(string database, string schema)
     {
+        var found = new List<LookupObject>();
+        VisitSchemaObjects(database, schema, found.Add, CancellationToken.None);
+        return found.OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal);
+    }
+
+    /// <summary>Visits the same objects in storage order for callers that rank their own bounded subset.</summary>
+    internal void VisitSchemaObjects(string database, string schema, Action<LookupObject> visit, CancellationToken token)
+    {
         var known = Database(database);
         var dotted = known.CaseSensitive != true && known.DottedI;
         Func<string, string, bool> same = known.CaseSensitive == true ? string.Equals
             : dotted ? TurkishCase.Same : (left, right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
-        var found = new List<LookupObject>();
         void Collect(ObjectTable table, DatabaseIndex? source)
         {
             for (var at = 0; at < table.NamesCount; at++)
+            {
+                if ((at & 1023) == 0) token.ThrowIfCancellationRequested();
                 if (table.Parent(at) < 0 && table.Schema(at) is { } s && same(s, schema))
-                    found.Add(new(known.Database, table, at, source));
+                    visit(new(known.Database, table, at, source));
+            }
         }
         if (known.Held is { } read)
         {
@@ -602,7 +612,6 @@ internal sealed class IndexLookup
             }
         }
         if (resource is not null && known.State != LookupState.Absent) { MarkResourceUsed(); Collect(resource.Table, null); }
-        return found.OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal);
     }
 
     /// <summary>Thin object-summary lookup for completion-item resolution: finds the best matching object in RAM and collects its columns,
@@ -614,7 +623,34 @@ internal sealed class IndexLookup
         var answer = Objects(database, schema, name, kinds);
         if (answer.Value.Count == 0) return null;
         var chosen = PickSummaryObject(answer.Value, schema);
-        return new(answer.Database, chosen, Columns(chosen), Parameters(chosen), Indexes(chosen), ForeignKeys(chosen), ReferencedBy(chosen));
+        var schemaComparer = answer.Database.CaseSensitive == true
+            ? StringComparer.Ordinal
+            : StringComparer.OrdinalIgnoreCase;
+        var ambiguous = false;
+        if (schema is null)
+        {
+            var dotted = answer.Database.CaseSensitive != true && answer.Database.DottedI;
+            string? firstSchema = null;
+            foreach (var item in answer.Value)
+            {
+                if (item.Kind is not ("table" or "view" or "synonym")) continue;
+                var s = item.Schema ?? "";
+                if (firstSchema is null)
+                {
+                    firstSchema = s;
+                    continue;
+                }
+                var sameSchema = dotted
+                    ? TurkishCase.Same(firstSchema, s)
+                    : schemaComparer.Equals(firstSchema, s);
+                if (!sameSchema)
+                {
+                    ambiguous = true;
+                    break;
+                }
+            }
+        }
+        return new(answer.Database, chosen, Columns(chosen), Parameters(chosen), Indexes(chosen), ForeignKeys(chosen), ReferencedBy(chosen), ambiguous);
     }
 
     private static LookupObject PickSummaryObject(IReadOnlyList<LookupObject> matches, string? requestedSchema)

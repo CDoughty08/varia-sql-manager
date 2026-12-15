@@ -44,7 +44,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill", "activity.sessionPlan", "activity.bufferPoolSnapshot", "queryStore.query", "deadlocks.list", "deadlocks.get",
         "ssis.describe", "ssis.execute", "ssis.catalogSetup", "ssis.execution", "ssis.packageRuns",
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
-        "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
+        "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.jobs.plan", "bigquery.copyToTable", "bigquery.windowedProfile", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
         "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "language.classifySafety", "language.resolveStatement", "language.formatSql", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
         "ssisStudio.openSolution", "ssisStudio.openProject", "ssisStudio.createProject", "ssisStudio.closeSolution",
         "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
@@ -424,7 +424,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             combiner: combiner,
             sqlValidator: readOnlyValidator,
             providerOf: LiveProvider);
-        if (publish is not null) memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); IndexChanges.Tick(); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
+        if (publish is not null)
+        {
+            JobSettled = new BigQueryJobSettledNotifier(publish);
+            this.bigQuery.JobSettled = JobSettled.Enqueue;
+            memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); IndexChanges.Tick(); JobSettled.Tick(); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
+        }
     }
 
     /// <summary>The service as the backend process runs it. Test hooks, and the budget override VARIA_RESULT_BUDGET_BYTES,
@@ -454,6 +459,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     internal ObjectSearchService Search => search;
     /// <summary>The explorer.index.changed EVENT's sender (the index calls it; the memory timer retries what was refused).</summary>
     internal IndexChangedNotifier IndexChanges { get; }
+    /// <summary>The bigquery.jobSettled EVENT's sender (queued and retried on the memory timer so billed jobs are never dropped).</summary>
+    internal BigQueryJobSettledNotifier? JobSettled { get; }
     /// <summary>Script As (the checks set its test options).</summary>
     public ScriptingService Scripting => scripting;
     /// <summary>Object actions (the checks reach its dry run and test options).</summary>
@@ -621,7 +628,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// copies and exports take one of 16 result slots.</summary>
     public RequestLane LaneOf(string method) => method switch
     {
-        "query.execute" or "query.executeMulti" or "query.parse" or "plans.estimate" or "results.remoteQuery" or "query.attach" => RequestLane.Query,
+        "query.execute" or "query.executeMulti" or "query.parse" or "plans.estimate" or "results.remoteQuery" or "query.attach" or "bigquery.windowedProfile" => RequestLane.Query,
         "results.read" or "results.copy" or "results.export" or "results.view" or "results.identify" or "results.findRows" or "results.diff" or "results.search" or "results.profile" or "results.selectionStats" or "results.pivot" or "results.combine" or "results.distinct" or "results.distinctRead" or "results.distinctTick" or "results.diffSeek" => RequestLane.Results,
         "explorer.children" or "explorer.peek" or "explorer.peekDependencies" or "explorer.peekDefinition" or "explorer.dependencies" or "explorer.index" or "explorer.indexStatus" or "explorer.search" or "explorer.search.more" or "agent.profile" => RequestLane.Explorer,
         "actions.execute" => RequestLane.Actions,
@@ -755,6 +762,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "bigquery.properties" => await bigQuery.PropertiesAsync(Read<BigQueryPropertiesArgs>(parameters, json), Token(context)),
         "bigquery.jobs.get" => await bigQuery.JobDetailsAsync(Read<BigQueryJobArgs>(parameters, json), Token(context)),
         "bigquery.jobs.cancel" => await bigQuery.CancelHistoryJobAsync(Read<BigQueryJobArgs>(parameters, json), Token(context)),
+        "bigquery.jobs.plan" => await bigQuery.JobPlanAsync(Read<BigQueryJobArgs>(parameters, json), Token(context)),
+        "bigquery.copyToTable" => await BigQueryCopyToTableAsync(Read<BigQueryCopyToTableArgs>(parameters, json), context),
+        "bigquery.windowedProfile" => await BigQueryWindowedProfileAsync(Read<BigQueryWindowedProfileArgs>(parameters, json), Token(context)),
         "bigquery.resetSessionDefaults" => await ResetSessionDefaultsAsync(Read<BigQueryResetDefaultsArgs>(parameters, json), Token(context)),
         "bigquery.indexEstimate" => await bigQuery.IndexEstimateAsync(Read<BigQueryIndexEstimateArgs>(parameters, json), Token(context)),
         "language.status" => GetLanguageStatus(parameters, json),
@@ -988,7 +998,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         }
         var probed = profile.ProductVersion is not null;
         return new(id, options.Server, database, serverVersion, options.DisplayName, options.Color, builder.CommandTimeout,
-            profile.ProductVersion, profile.Login, probed ? profile.EngineEdition : null, probed ? profile.Linux : null, principalId, BindingRevisionOf(id));
+            profile.ProductVersion, profile.Login, probed ? profile.EngineEdition : null, probed ? profile.Linux : null, principalId, BindingRevisionOf(id),
+            DefaultSchema: profile.DefaultSchema);
     }
 
     /// <summary>Records a connected profile under a new id: its settings, the server's profile, and the database its session
@@ -1295,6 +1306,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             // Its Job History views end with disconnected before the client they read through is disposed.
             live.Forget(args.ConnectionId);
             var disconnected = await bigQuery.DisconnectAsync(args.ConnectionId, CancellationToken.None);
+            bqFormatCatalogCache.ForgetConnection(args.ConnectionId);
             search.Forget(args.ConnectionId);
             IndexChanges.Forget(args.ConnectionId);
             ReportIndexMemory();
@@ -1768,6 +1780,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             || args.Line is < 1 or > QueryMessages.MaxLineNumber
             || args.Column is < 1 or > QueryMessages.MaxLineNumber)
             throw new RequestException("INVALID_PARAMS", "Query text or caret position is out of range for statement resolution.");
+        if (args.Mode is not (null or "execute" or "format"))
+            throw new RequestException("INVALID_PARAMS", "Statement resolution mode must be 'execute' or 'format'.");
         string dialect;
         if (!string.IsNullOrEmpty(args.ConnectionId))
         {
@@ -1806,6 +1820,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (args.Dataset is not null || args.NoDefaultDataset) throw new RequestException("INVALID_PARAMS", "A dataset applies only to BigQuery connections.");
         if (args.MaximumBytesBilled is not null || args.Prices is not null) throw new RequestException("INVALID_PARAMS", "Maximum bytes billed and prices apply only to BigQuery connections.");
         if (args.Residence is not null || args.WindowCacheMiB is not null) throw new RequestException("INVALID_PARAMS", "Result residence and the window cache apply only to BigQuery connections.");
+        if (args.Parameters is not null) throw new RequestException("UNSUPPORTED_PROVIDER", "BigQuery query parameters apply only to BigQuery connections.");
         if (args.ReadOnly)
         {
             var effectiveStart = args.LineMap is { Count: > 0 } ? 1 : args.StartLine;

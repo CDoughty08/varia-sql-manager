@@ -55,6 +55,7 @@ internal sealed class BqQueryScope
     /// </summary>
     public string? ResolveColumnQualifier(BqFormatContext ctx, string rawColName)
     {
+        if (!ctx.PrintConfig.IsCompleteStatementRange) return null;
         if (!ctx.CanRewrite("qualifyColumns") || ctx.Options.QualifyColumns != "qualify")
             return null;
         if (Sources.Count == 0) return null;
@@ -63,10 +64,12 @@ internal sealed class BqQueryScope
         if (ctx.DeclaredVariables.ContainsKey(clean)) return null;
         if (SelectAliases.Contains(clean)) return null;
         if (ExemptColumnNames.Contains(clean)) return null;
+        if (TableQualifiersInScope.Contains(clean)) return null;
 
         if (Sources.Count == 1)
         {
             if (ctx.Options.QualifySingleTableExempt || Sources[0].IsUnnest) return null;
+            if (Sources[0].KnownColumns is not { } knownCols || !knownCols.Contains(clean)) return null;
             return Sources[0].EffectiveQualifier;
         }
 
@@ -115,6 +118,47 @@ internal static class BqRewriteRules
         GoogleSqlExpressionNode EffectivePredicate,
         bool ForceLeadingBool,         // true when anchored (overrides boolPos: after)
         List<GoogleSqlToken> RemovedTokens);
+
+    /// <summary>
+    /// Returns true when argument <paramref name="argIndex"/> (0-based) of <paramref name="fn"/> is a
+    /// GoogleSQL date-part or keyword argument position (e.g. <c>DATE_TRUNC(ts, MONTH)</c>,
+    /// <c>DATE_TRUNC(ts, WEEK(MONDAY))</c>, <c>TIMESTAMP_TRUNC(ts, HOUR)</c>, <c>DATE_DIFF(a, b, DAY)</c>,
+    /// <c>LAST_DAY(d, MONTH)</c>, <c>NORMALIZE(s, NFC)</c>) that must NEVER be qualified as a column.
+    /// </summary>
+    public static bool IsNonColumnFunctionArgument(GoogleSqlFunctionCallExpression fn, int argIndex)
+    {
+        if (fn.Name.Segments.Count == 0 || argIndex < 0) return false;
+        // Only built-in / SAFE.* functions have keyword/date-part argument positions.
+        if (fn.Name.Segments.Count > 2) return false;
+        if (fn.Name.Segments.Count == 2)
+        {
+            var ns = BqTokenRules.UnquoteBacktickSingle(fn.Name.Segments[0].Text);
+            if (!ns.Equals("SAFE", StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        var leaf = BqTokenRules.UnquoteBacktickSingle(fn.Name.Segments[^1].Text);
+        if (leaf.Equals("DATE_TRUNC", StringComparison.OrdinalIgnoreCase)
+            || leaf.Equals("DATETIME_TRUNC", StringComparison.OrdinalIgnoreCase)
+            || leaf.Equals("TIME_TRUNC", StringComparison.OrdinalIgnoreCase)
+            || leaf.Equals("TIMESTAMP_TRUNC", StringComparison.OrdinalIgnoreCase)
+            || leaf.Equals("LAST_DAY", StringComparison.OrdinalIgnoreCase)
+            || leaf.Equals("NORMALIZE", StringComparison.OrdinalIgnoreCase)
+            || leaf.Equals("NORMALIZE_AND_CASEFOLD", StringComparison.OrdinalIgnoreCase))
+        {
+            return argIndex == 1;
+        }
+        if (leaf.Equals("DATE_DIFF", StringComparison.OrdinalIgnoreCase)
+            || leaf.Equals("DATETIME_DIFF", StringComparison.OrdinalIgnoreCase)
+            || leaf.Equals("TIME_DIFF", StringComparison.OrdinalIgnoreCase)
+            || leaf.Equals("TIMESTAMP_DIFF", StringComparison.OrdinalIgnoreCase))
+        {
+            return argIndex == 2;
+        }
+        if (leaf.Equals("WEEK", StringComparison.OrdinalIgnoreCase))
+        {
+            return argIndex == 0;
+        }
+        return false;
+    }
 
     public static AnchorPlan PlanClauseAnchor(
         BqFormatContext ctx,
@@ -317,7 +361,7 @@ internal static class BqRewriteRules
             }
         }
 
-        var autoGenMode = ctx.CanRewrite("autoGenAliases") ? ctx.Options.AutoGenAliases : "preserve";
+        var autoGenMode = ctx.Classes.Layout && ctx.CanRewrite("autoGenAliases") ? ctx.Options.AutoGenAliases : "preserve";
         HashSet<string>? unsafeToAliasLeaves = null;
         if (autoGenMode is "initials" or "firstLetter")
             unsafeToAliasLeaves = CollectUnsafeAutoGenAliasLeaves(select, tableNodes);
@@ -337,16 +381,21 @@ internal static class BqRewriteRules
         {
             if (node is GoogleSqlTableReference tr)
             {
-                var leaf = ExtractTableLeafName(tr.Name);
+                var hasSentinel = ContainsSentinel(ctx, tr.Name);
+                var leaf = hasSentinel ? null : ExtractTableLeafName(tr.Name);
                 var existing = tr.Alias is not null ? BqTokenRules.UnquoteBacktickSingle(tr.Alias.Alias.Text) : null;
-                var isCte = tr.Name.Segments.Count == 1 && leaf is not null && ctx.ActiveCteColumns.ContainsKey(leaf);
-                HashSet<string>? knownCols = isCte && leaf is not null ? ctx.ActiveCteColumns[leaf] : null;
+                var isCte = !hasSentinel && tr.Name.Segments.Count == 1 && leaf is not null && ctx.ActiveCteColumns.ContainsKey(leaf);
+                HashSet<string>? knownCols = hasSentinel
+                    ? null
+                    : (isCte && leaf is not null
+                        ? ctx.ActiveCteColumns[leaf]
+                        : ResolveCatalogColumns(ctx.Metadata, tr.Name));
 
                 string? generated = null;
                 if (existing is null
                     && autoGenMode is "initials" or "firstLetter"
                     && leaf is not null
-                    && !ContainsSentinel(ctx, tr.Name)
+                    && !hasSentinel
                     && (unsafeToAliasLeaves is null || !unsafeToAliasLeaves.Contains(leaf)))
                 {
                     generated = GenerateSafeAlias(leaf, autoGenMode, usedAliases);
@@ -562,6 +611,59 @@ internal static class BqRewriteRules
         var dot = unquoted.LastIndexOf('.');
         var leaf = dot >= 0 ? unquoted[(dot + 1)..] : unquoted;
         return leaf.Length > 0 ? leaf : null;
+    }
+
+    private static HashSet<string>? ResolveCatalogColumns(SqlFormatCatalogMetadata? metadata, GoogleSqlNameNode name)
+    {
+        if (metadata is null || name.Segments.Count == 0) return null;
+        var parts = SplitTableNameParts(name);
+        SqlFormatCatalogTable? found = parts.Count switch
+        {
+            1 => metadata.FindTable(null, parts[0]),
+            2 => metadata.FindTable(parts[0], parts[1]),
+            3 => metadata.FindTable(string.Concat(parts[0], ".", parts[1]), parts[2])
+                ?? (string.Equals(parts[0], metadata.DatabaseName, StringComparison.OrdinalIgnoreCase)
+                    ? metadata.FindTable(parts[1], parts[2])
+                    : null),
+            _ => null
+        };
+        if (found is not { ColumnsComplete: true, Columns.Count: > 0 }) return null;
+        return found.ColumnsIgnoreCase;
+    }
+
+    private static List<string> SplitTableNameParts(GoogleSqlNameNode name)
+    {
+        var parts = new List<string>(3);
+        foreach (var seg in name.Segments)
+        {
+            var raw = BqTokenRules.UnquoteBacktickSingle(seg.Text);
+            if (string.IsNullOrEmpty(raw)) continue;
+
+            // Preserve domain-scoped projects like `example.com:my-proj.dataset.table`
+            var colonIdx = raw.IndexOf(':');
+            if (colonIdx >= 0)
+            {
+                var dotAfterColon = raw.IndexOf('.', colonIdx + 1);
+                if (dotAfterColon < 0)
+                {
+                    parts.Add(raw);
+                    continue;
+                }
+                parts.Add(raw[..dotAfterColon]);
+                raw = raw[(dotAfterColon + 1)..];
+            }
+
+            if (raw.Contains('.', StringComparison.Ordinal))
+            {
+                foreach (var piece in raw.Split('.', StringSplitOptions.RemoveEmptyEntries))
+                    parts.Add(piece);
+            }
+            else if (raw.Length > 0)
+            {
+                parts.Add(raw);
+            }
+        }
+        return parts;
     }
 
     private static bool ContainsSentinel(BqFormatContext ctx, GoogleSqlNameNode name)

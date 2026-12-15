@@ -13,6 +13,7 @@ import type { DocumentService } from './documents'
 import type { ConnectionService, LiveConnection } from './connections'
 import { isBigQueryConnection } from './connection-availability'
 import { disableIncompleteWarning, isIncompleteWarningEnabled } from './bigquery-cost-prompt'
+import type { BigQueryParameterService, BigQueryParameterSliceContext, BuiltParametersResult } from '../bigquery/BigQueryParameterService'
 
 export const dryRunMarkerOwner = 'varia.googlesql.dryRun'
 /** The editing pause before a diagnostics dry run (docs/bigquery.md, Cost). */
@@ -33,6 +34,7 @@ export type EstimateState =
   | { readonly phase: 'estimate'; readonly bytes: number; readonly incomplete?: IncompleteReason; readonly faked?: true }
   | { readonly phase: 'ran'; readonly bytes: number }
   | { readonly phase: 'refused'; readonly message: string }
+  | { readonly phase: 'parameters'; readonly message: string; readonly unset?: boolean }
   | { readonly phase: 'unavailable'; readonly message: string }
 export type EstimateSnapshot = ReadonlyMap<string, EstimateState>
 
@@ -176,8 +178,8 @@ interface Entry {
   again?: boolean
   /** Bumped by every edit, context change and execution: a dry run's answer for an older revision is dropped. */
   revision: number
-  /** The text and dataset the current estimate is for, so Execute reuses it instead of dry-running the same text again. */
-  estimated?: { readonly sql: string; readonly dataset?: string; readonly result: BigQueryDryRunResult }
+  /** The text, dataset and parameter signature the current estimate is for, so Execute reuses it instead of dry-running the same text again. */
+  estimated?: { readonly sql: string; readonly dataset?: string; readonly paramSig?: string; readonly result: BigQueryDryRunResult }
   /** The incomplete-estimate prompt asks once per tab (docs/bigquery.md, Cost). */
   warnedIncomplete?: boolean
   /** The revision Execute last ran: a run that finishes after an edit leaves the newer state alone. */
@@ -188,7 +190,7 @@ interface Entry {
   previewSeq?: number
   previewActive?: boolean
   previewPrior?: EstimateState
-  previewCached?: { readonly sql: string; readonly dataset?: string; readonly result: BigQueryDryRunResult }
+  previewCached?: { readonly sql: string; readonly dataset?: string; readonly paramSig?: string; readonly result: BigQueryDryRunResult }
 }
 
 export interface BigQueryCostDeps {
@@ -204,6 +206,8 @@ export interface BigQueryCostDeps {
   readonly schedule?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   /** Multi-server BigQuery results: resolves a stored result's owning connection handle (`targetKey -> connectionId`). */
   readonly connectionForResult?: (tabId: string, resultId: number) => string | undefined
+  /** Session-only BigQuery query parameter bindings (attached to dryRun when present; mixed/invalid blocks dryRun). */
+  readonly parameters?: Pick<BigQueryParameterService, 'buildForSql' | 'onDidChangeParameters'>
 }
 
 /**
@@ -258,6 +262,13 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       if (event.type === 'query.finished') this.finished(event.tabId, event.summary?.job?.bytesProcessed)
     })
     this.subscriptions.push(() => events.dispose())
+    if (deps.parameters) {
+      const stopParams = deps.parameters.onDidChangeParameters(tabId => {
+        const entry = this.entries.get(tabId)
+        if (entry) this.edited(entry)
+      })
+      this.subscriptions.push(() => stopParams.dispose())
+    }
     this.reconcile()
   }
 
@@ -506,9 +517,23 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   /** Dry-runs `sql` for the tab and records the outcome when it is still current: the estimate, or BigQuery's error marked
    *  at its position (`origin` is where `sql` starts in the document: a selection's start). Resolves with the estimate,
    *  or undefined when there is none. */
-  private async dryRun(entry: Entry, sql: string, origin: { readonly line: number; readonly column: number }, lineMap?: readonly LineMapSegment[]): Promise<BigQueryDryRunResult | undefined> {
+  private async dryRun(entry: Entry, sql: string, origin: { readonly line: number; readonly column: number }, lineMap?: readonly LineMapSegment[], prebuiltParams?: Extract<BuiltParametersResult, { readonly ok: true }>): Promise<BigQueryDryRunResult | undefined> {
     const connection = this.connection(entry.id)
     if (!connection) return undefined
+    const slice: BigQueryParameterSliceContext = { startLine: origin.line, startColumn: origin.column, ...lineMap?.length ? { lineMap } : {} }
+    const builtParams = prebuiltParams ?? this.deps.parameters?.buildForSql(entry.id, sql, slice)
+    if (builtParams && !builtParams.ok) {
+      this.clearMarkers(entry)
+      const unset = builtParams.reason === 'unset'
+      this.putDocumentState(entry, {
+        phase: 'parameters',
+        message: unset ? 'Set the query parameters to estimate.' : builtParams.error,
+        ...unset ? { unset: true } : {}
+      })
+      return undefined
+    }
+    const paramSig = builtParams?.ok ? builtParams.signature : ''
+    const parameters = builtParams?.ok ? builtParams.parameters : undefined
     const revision = entry.revision, version = entry.model.getVersionId(), dataset = this.dataset(entry.id)
     const checking: EstimateState = { phase: 'checking' }
     this.putDocumentState(entry, checking)
@@ -518,7 +543,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // A Fresh each run tab dry-runs outside the session too: its next run will not see the session's temp tables or SETs.
     const fresh = runsFresh(this.deps.documents.get(entry.id), this.deps.settings.get('queryExecution.bigQuery.queryMode'))
     const startColumn = lineMap?.length && origin.column > 1 ? origin.column : undefined
-    try { response = await this.deps.api.bigQueryDryRun({ connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true }, ...isMulti || fresh ? {} : { sessionId: entry.id }, ...lineMap?.length ? { lineMap: [...lineMap] } : {}, ...startColumn ? { startColumn } : {} }) }
+    try { response = await this.deps.api.bigQueryDryRun({ connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true }, ...isMulti || fresh ? {} : { sessionId: entry.id }, ...lineMap?.length ? { lineMap: [...lineMap] } : {}, ...startColumn ? { startColumn } : {}, ...parameters?.length ? { parameters } : {} }) }
     catch (error) { response = { ok: false, error: error instanceof Error ? error.message : 'The dry run failed.' } as ApiResult<BigQueryDryRunResult> }
     const current = !this.disposed && this.entries.get(entry.id) === entry && !entry.model.isDisposed() && entry.revision === revision
     if (!current) {
@@ -535,7 +560,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       return response.ok ? response.value : undefined
     }
     if (response.ok) {
-      entry.estimated = { sql, dataset, result: response.value }
+      entry.estimated = { sql, dataset, paramSig, result: response.value }
       this.clearMarkers(entry)
       this.putDocumentState(entry, { phase: 'estimate', bytes: response.value.bytesProcessed, ...response.value.incomplete ? { incomplete: response.value.incomplete } : {}, ...response.value.faked ? { faked: true } : {} })
       return response.value
@@ -580,13 +605,22 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
    * dataset, else a new dry run, which goes first: a pending diagnostics run is dropped), then the prompts. Resolves
    * whether to run.
    */
-  /** The bytes of the last dry run of exactly `sql` on the tab's dataset, if it is the one held. */
-  estimateFor(tabId: string, sql: string): number | undefined {
-    const estimated = this.entries.get(tabId)?.estimated
-    return estimated && estimated.sql === sql && estimated.dataset === this.dataset(tabId) ? estimated.result.bytesProcessed : undefined
+  private paramSig(tabId: string, sql: string, slice?: BigQueryParameterSliceContext): string | undefined {
+    if (!this.deps.parameters) return ''
+    const built = this.deps.parameters.buildForSql(tabId, sql, slice)
+    return built.ok ? built.signature : undefined
   }
 
-  async beforeExecute(tabId: string, sql: string, origin: { readonly line: number; readonly column: number } = { line: 1, column: 1 }, signal?: AbortSignal, rerunOf?: string, lineMap?: readonly LineMapSegment[]): Promise<boolean> {
+  /** The bytes of the last dry run of exactly `sql` (with the same dataset and parameters), if it is the one held. */
+  estimateFor(tabId: string, sql: string, slice?: BigQueryParameterSliceContext, prebuiltParams?: Extract<BuiltParametersResult, { readonly ok: true }>): number | undefined {
+    const estimated = this.entries.get(tabId)?.estimated
+    if (!estimated || estimated.sql !== sql || estimated.dataset !== this.dataset(tabId)) return undefined
+    const sig = prebuiltParams ? prebuiltParams.signature : this.paramSig(tabId, sql, slice)
+    if (sig === undefined || (estimated.paramSig ?? '') !== sig) return undefined
+    return estimated.result.bytesProcessed
+  }
+
+  async beforeExecute(tabId: string, sql: string, origin: { readonly line: number; readonly column: number } = { line: 1, column: 1 }, signal?: AbortSignal, rerunOf?: string, lineMap?: readonly LineMapSegment[], prebuiltParams?: Extract<BuiltParametersResult, { readonly ok: true }>): Promise<boolean> {
     const connection = this.connection(tabId), entry = this.entries.get(tabId)
     if (!connection || !entry) return true
     clearTimeout(entry.timer)
@@ -596,13 +630,26 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     entry.previewActive = false
     entry.previewPrior = undefined
     const dataset = this.dataset(tabId)
-    let estimate = entry.estimated && entry.estimated.sql === sql && entry.estimated.dataset === dataset
+    const slice: BigQueryParameterSliceContext = { startLine: origin.line, startColumn: origin.column, ...lineMap?.length ? { lineMap } : {} }
+    const builtParams = prebuiltParams ?? this.deps.parameters?.buildForSql(tabId, sql, slice)
+    if (builtParams && !builtParams.ok) {
+      this.clearMarkers(entry)
+      const unset = builtParams.reason === 'unset'
+      this.putDocumentState(entry, {
+        phase: 'parameters',
+        message: unset ? 'Set the query parameters to estimate.' : builtParams.error,
+        ...unset ? { unset: true } : {}
+      })
+      return false
+    }
+    const paramSig = builtParams?.ok ? builtParams.signature : ''
+    let estimate = entry.estimated && entry.estimated.sql === sql && entry.estimated.dataset === dataset && (entry.estimated.paramSig ?? '') === paramSig
       ? entry.estimated.result
-      : entry.previewCached && entry.previewCached.sql === sql && entry.previewCached.dataset === dataset
+      : entry.previewCached && entry.previewCached.sql === sql && entry.previewCached.dataset === dataset && (entry.previewCached.paramSig ?? '') === paramSig
         ? entry.previewCached.result
         : undefined
-    if (estimate && (!entry.estimated || entry.estimated.sql !== sql || entry.estimated.dataset !== dataset)) {
-      entry.estimated = { sql, dataset, result: estimate }
+    if (estimate && (!entry.estimated || entry.estimated.sql !== sql || entry.estimated.dataset !== dataset || (entry.estimated.paramSig ?? '') !== paramSig)) {
+      entry.estimated = { sql, dataset, paramSig, result: estimate }
     }
     if (!estimate) {
       if (sql.length > dryRunLimits.characters) return true
@@ -611,7 +658,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // The revision of the text Execute runs, read before any await: an edit while the dry run is out is newer.
     entry.executed = entry.revision
     if (!estimate) {
-      const run = this.dryRun(entry, sql, origin, lineMap)
+      const run = this.dryRun(entry, sql, origin, lineMap, builtParams?.ok ? builtParams : undefined)
       this.hold(entry, run)
       estimate = await run
     }
@@ -623,18 +670,30 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   }
 
   /** Free dry-run estimate for a resolved statement-at-caret slice while holding Ctrl+Shift (restored on release). */
-  previewStatement(tabId: string, sql: string, lineMap?: readonly LineMapSegment[], startColumn?: number): void {
+  previewStatement(tabId: string, sql: string, lineMap?: readonly LineMapSegment[], startColumn?: number, startLine?: number): void {
     if (this.disposed || !sql.trim() || sql.length > dryRunLimits.characters) return
     const connection = this.connection(tabId), entry = this.entries.get(tabId)
     if (!connection || !entry || !this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) return
     const dataset = this.dataset(tabId)
+    const slice: BigQueryParameterSliceContext = {
+      ...startLine !== undefined ? { startLine } : {},
+      ...startColumn !== undefined ? { startColumn } : {},
+      ...lineMap?.length ? { lineMap } : {}
+    }
+    const builtParams = this.deps.parameters?.buildForSql(tabId, sql, slice)
+    if (builtParams && !builtParams.ok) {
+      this.clearStatementPreview(tabId)
+      return
+    }
+    const paramSig = builtParams?.ok ? builtParams.signature : ''
+    const parameters = builtParams?.ok ? builtParams.parameters : undefined
     if (!entry.previewActive) {
       entry.previewActive = true
       entry.previewPrior = this.getSnapshot().get(tabId)
     }
     const seq = (entry.previewSeq ?? 0) + 1
     entry.previewSeq = seq
-    if (entry.previewCached && entry.previewCached.sql === sql && entry.previewCached.dataset === dataset) {
+    if (entry.previewCached && entry.previewCached.sql === sql && entry.previewCached.dataset === dataset && (entry.previewCached.paramSig ?? '') === paramSig) {
       const cached = entry.previewCached.result
       this.put(tabId, { phase: 'estimate', bytes: cached.bytesProcessed, ...cached.incomplete ? { incomplete: cached.incomplete } : {}, ...cached.faked ? { faked: true } : {} })
       return
@@ -647,11 +706,12 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       ...dataset ? { dataset } : { noDefaultDataset: true },
       ...isMulti || fresh ? {} : { sessionId: tabId },
       ...lineMap?.length ? { lineMap: [...lineMap] } : {},
-      ...startColumn && startColumn > 1 ? { startColumn } : {}
+      ...startColumn && startColumn > 1 ? { startColumn } : {},
+      ...parameters?.length ? { parameters } : {}
     }).then(response => {
       if (this.disposed || this.entries.get(tabId) !== entry || entry.previewSeq !== seq) return
       if (response.ok) {
-        entry.previewCached = { sql, dataset, result: response.value }
+        entry.previewCached = { sql, dataset, paramSig, result: response.value }
         this.put(tabId, { phase: 'estimate', bytes: response.value.bytesProcessed, ...response.value.incomplete ? { incomplete: response.value.incomplete } : {}, ...response.value.faked ? { faked: true } : {} })
       }
     }).catch(() => {})
@@ -815,6 +875,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     if (!state) return undefined
     if (state.phase === 'checking') return { label: 'Checking with BigQuery', detail: 'A free dry run is checking this query. It sends the query text to Google; nothing runs.' }
     if (state.phase === 'refused') return { label: 'BigQuery: 1 error', detail: 'From a free dry run. Alt+F8 goes to the error.' }
+    if (state.phase === 'parameters') return state.unset
+      ? { label: 'BigQuery: parameters needed', detail: state.message }
+      : { label: 'BigQuery: invalid parameters', detail: state.message }
     if (state.phase === 'unavailable') return { label: 'Dry run unavailable', detail: state.message }
     return { label: 'BigQuery: no issues', detail: 'From a free dry run, which runs nothing and bills nothing.' }
   }
