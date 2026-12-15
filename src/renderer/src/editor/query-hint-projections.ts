@@ -3,6 +3,7 @@ import { showsHint, type HintView } from '../../../shared/query-hints/visibility
 import { hintPrefix, type HintOverrides } from '../../../shared/settings/query-hints'
 import { mappingLabels } from './query-hint-mappings'
 import { lineageLabels } from './query-hint-lineage'
+import { hintEvidenceLimit } from './query-hint-layout'
 
 type Scope = Extract<QueryHintItem, { kind: 'scope' }>
 type Output = Extract<QueryHintItem, { kind: 'output' }>
@@ -83,14 +84,16 @@ function selectionState(selections: readonly Span[]) {
   }
 }
 
-function activeScope(scopes: Scope[], caret: number, length: number) {
-  let current: Scope | undefined
+function activeScope(scopes: Scope[], caret: number) {
+  let current: Scope | undefined, boundary: Scope | undefined
   for (const scope of scopes) {
     const { start, end } = scope.span
-    if (start <= caret && (caret < end || caret === end && end === length)
-      && (!current || end - start <= current.span.end - current.span.start)) current = scope
+    if (start <= caret && caret < end && (!current || end - start <= current.span.end - current.span.start)) current = scope
+    if (caret === end && (!boundary || start > boundary.span.start)) boundary = scope
   }
-  return current?.id
+  // At the end of a line the caret is just outside the preceding span. A following
+  // statement starting at that exact offset still takes precedence.
+  return (current ?? boundary)?.id
 }
 
 /** Take only validated facts for this exact snapshot. Filters never add another family's text to a label or tooltip. */
@@ -104,7 +107,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   for (const node of graph.items) {
     if (node.kind === 'scope') roots.set(node.id, node.parent === undefined ? node.id : roots.get(node.parent) ?? node.id)
   }
-  const current = activeScope(graph.items.filter((node): node is Scope => node.kind === 'scope' && node.parent === undefined), caret, text.length)
+  const current = activeScope(graph.items.filter((node): node is Scope => node.kind === 'scope' && node.parent === undefined), caret)
   const mappings = mappingLabels(graph, byId, settings)
   const lineage = lineageLabels(graph, byId, settings)
   const selection = selectionState(context.selections)
@@ -136,7 +139,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     if (accept('lineage', item, true, span)) {
       const source = lineage(item)
       if (source && accept('lineage', item, source.smart, span)) {
-        add('lineage', span, short(source.label, compact ? 64 : 384), short(source.evidence, 512), item.scope)
+        add('lineage', span, short(source.label, compact ? 64 : 384), short(source.evidence, hintEvidenceLimit), item.scope)
       }
     }
     for (const mapping of mappings(item)) {

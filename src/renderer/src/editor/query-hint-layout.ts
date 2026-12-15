@@ -4,6 +4,9 @@ import type { HintValues } from '../../../shared/settings/query-hints'
 import { spaceScale } from '../../../shared/theme/metrics'
 import { quickInputLimits } from '../quickinput/QuickInputService'
 
+// The inspector includes a line and column before the explanation.
+export const hintEvidenceLimit = quickInputLimits.description - 40
+
 /** An already eligible label with a one-based Monaco anchor. For a projection, anchor after the expression or alias. */
 export interface QueryHintLabel {
   readonly line: number
@@ -41,7 +44,7 @@ export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'ge
   for (const item of items) {
     if (!item) continue
     const { line, column, label, evidence, projection, statement, priority, action } = item
-    if (!safe(label, quickInputLimits.label) || !safe(evidence, quickInputLimits.description - 40)
+    if (!safe(label, quickInputLimits.label) || !safe(evidence, hintEvidenceLimit)
       || !Number.isInteger(line) || line < 1 || line > model.getLineCount() || !Number.isInteger(column) || column < 1
       || (priority !== undefined && (!Number.isInteger(priority) || priority < 0 || priority > 100))
       || (projection !== undefined && !Number.isSafeInteger(projection))
