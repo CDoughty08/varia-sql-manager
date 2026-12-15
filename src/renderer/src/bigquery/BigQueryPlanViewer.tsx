@@ -344,7 +344,6 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
 
   const viewerRootRef = useRef<HTMLDivElement>(null)
   const canvasHostRef = useRef<HTMLDivElement>(null)
-  const focusTargetOnReadyRef = useRef(false)
   const canvasRef = useRef<BigQueryPlanCanvas | null>(null)
   const layoutRef = useRef(layout)
   const colorsRef = useRef(canvasColors)
@@ -360,19 +359,11 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   // once the initial fetch, retry, or child selection settles (or falls back to the non-WebGL listbox) so
   // keyboard navigation works immediately without stealing focus if the user moved away mid-load.
   // Declared BEFORE the canvas-creation effect so a synchronous WebGL failed() callback sees the focused canvas host
-  // and preserves focusTargetOnReadyRef for the fallback render.
+  // and moves focus back to viewerRootRef before setWebglFailed triggers the fallback render.
   useEffect(() => {
-    if (error) {
-      focusTargetOnReadyRef.current = false
-      return
-    }
-    if (loading || !activePlan) return
+    if (error || loading || !activePlan) return
     const root = viewerRootRef.current
-    if (!root) return
-    const active = root.ownerDocument.activeElement
-    const shouldFocus = active === root || focusTargetOnReadyRef.current
-    focusTargetOnReadyRef.current = false
-    if (!shouldFocus) return
+    if (!root || root.ownerDocument.activeElement !== root) return
     const target = canvasHostRef.current
       ?? root.querySelector<HTMLElement>('.bq-plan-script-chooser button, .bq-plan-fallback-card')
     target?.focus()
@@ -392,7 +383,6 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
         const viewer = viewerRootRef.current
         const active = viewer?.ownerDocument.activeElement
         if (viewer && (active === viewer || active === root)) {
-          focusTargetOnReadyRef.current = true
           viewer.focus()
         }
         setWebglFailed(true)
@@ -438,7 +428,6 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
           aria-label="Select script child statement"
           value={activeJob.jobId}
           onChange={event => {
-            focusTargetOnReadyRef.current = false
             const nextId = event.target.value
             if (nextId === jobId) {
               setSelectedChild(undefined)

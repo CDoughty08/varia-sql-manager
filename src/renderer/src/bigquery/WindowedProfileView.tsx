@@ -308,7 +308,7 @@ export default function WindowedProfileView({
         } else if (!flightEntry.released && hasMountedWindowedProfileOutside(cacheKey, runColumns)) {
           workbench?.notifications?.notify({
             severity: 'info',
-            message: `Column profile for ${runColumns.length} ${plural(runColumns.length, 'column')} finished — narrow your selection to view it.`
+            message: `Column profile for ${runColumns.length} ${plural(runColumns.length, 'column')} finished — re-select those columns to view it.`
           })
         }
       } else if (!res.ok) {

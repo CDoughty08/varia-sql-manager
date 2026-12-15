@@ -42,7 +42,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 
-const canvasMock = vi.hoisted(() => ({ fail: false, failAsync: false, activeClassAtAsyncFail: '' }))
+const canvasMock = vi.hoisted(() => ({ fail: false, failAsync: false, activeClassAtAsyncFail: '', activeClassAfterAsyncFail: '' }))
 vi.mock('../src/renderer/src/bigquery/BigQueryPlanCanvas', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/renderer/src/bigquery/BigQueryPlanCanvas')>()
   class MockBigQueryPlanCanvas {
@@ -54,6 +54,9 @@ vi.mock('../src/renderer/src/bigquery/BigQueryPlanCanvas', async importOriginal 
           if (this.disposed) return
           canvasMock.activeClassAtAsyncFail = document.activeElement?.className ?? ''
           opts.failed?.()
+          canvasMock.activeClassAfterAsyncFail = document.activeElement === document.body
+            ? 'BODY'
+            : (document.activeElement?.className ?? '')
         })
       }
     }
@@ -76,6 +79,7 @@ afterEach(() => {
   canvasMock.fail = false
   canvasMock.failAsync = false
   canvasMock.activeClassAtAsyncFail = ''
+  canvasMock.activeClassAfterAsyncFail = ''
   clearWindowedProfileCache()
   clearBigQueryPlanCache()
   vi.useRealTimers()
@@ -645,36 +649,28 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     await act(async () => { viewerRoot.focus() })
     expect(document.activeElement).toBe(viewerRoot)
 
-    let sawBody = false
-    const onFocusIn = () => {
-      if (document.activeElement === document.body) sawBody = true
-    }
-    document.addEventListener('focusin', onFocusIn)
-    try {
-      resolveAsyncFb({
-        ok: true,
-        value: {
-          jobId: 'job_focus_async_fb',
-          project: 'varia-alpha',
-          location: 'US',
-          state: 'done',
-          statementType: 'SELECT',
-          stages: sampleStages,
-          timeline: []
-        }
-      })
-      await flush()
-    } finally {
-      document.removeEventListener('focusin', onFocusIn)
-    }
+    resolveAsyncFb({
+      ok: true,
+      value: {
+        jobId: 'job_focus_async_fb',
+        project: 'varia-alpha',
+        location: 'US',
+        state: 'done',
+        statementType: 'SELECT',
+        stages: sampleStages,
+        timeline: []
+      }
+    })
+    await flush()
 
     expect(canvasMock.activeClassAtAsyncFail).toBe('bq-plan-canvas-host')
+    expect(canvasMock.activeClassAfterAsyncFail).toBe('bq-plan-viewer')
+    expect(canvasMock.activeClassAfterAsyncFail).not.toBe('BODY')
     const fallbackCard = host.querySelector<HTMLElement>('.bq-plan-fallback-card')
     expect(host.querySelector('.bq-plan-canvas-host')).toBeNull()
     expect(fallbackCard).toBeTruthy()
     expect(document.activeElement).toBe(fallbackCard)
     expect(document.activeElement).not.toBe(document.body)
-    expect(sawBody).toBe(false)
   })
 
   it('preserves focus onto canvas host after a successful Retry and does not steal focus if user moves away mid-load (SF1, SF2)', async () => {
@@ -2130,7 +2126,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       expect(view9.host.querySelectorAll('.profile-card')).toHaveLength(0)
       expect(notify).toHaveBeenCalledWith(expect.objectContaining({
         severity: 'info',
-        message: expect.stringMatching(/1 column finished.*narrow your selection/i)
+        message: expect.stringMatching(/1 column finished.*re-select those columns/i)
       }))
       // Narrowing back to [0] surfaces the cached card with zero additional billed runs
       const billedCallsBeforeNarrow = widenedSuccessRpc.mock.calls.filter(c => !c[0].dryRun).length
