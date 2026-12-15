@@ -16,6 +16,16 @@ const focused: HintSite = { smart: true, current: true, selected: false, hasSele
 const distant = { ...focused, smart: false, current: false }
 
 describe('independent query hint settings', () => {
+  it('disambiguates conflict titles across providers and can filter indexed views independently', () => {
+    const titles = fixtures.rows.filter(row => row.id === 'outputType' && row.def.key.endsWith('.mode'))
+      .map(({ def }) => def.title ?? def.label)
+    expect(titles).toEqual(['Output type · Visibility', 'SQL Server overrides · Output type · Visibility', 'BigQuery overrides · Output type · Visibility'])
+    const draft = new QueryHintDraft(fixtures, {})
+    draft.set('textEditor.queryHints.objectIndexes.views', false)
+    expect(draft.values['textEditor.queryHints.objectIndexes.tables']).toBe(true)
+    expect(draft.pending()?.patch).toEqual({ 'textEditor.queryHints.objectIndexes.views': false })
+  })
+
   it('keeps literal keys, per-option value types, and only the requested features', () => {
     expectTypeOf<HintValues[typeof output]>().toEqualTypeOf<HintMode>()
     expectTypeOf<HintValues['textEditor.queryHints.run.scope']>().toEqualTypeOf<'all' | 'statement'>()
@@ -120,6 +130,20 @@ describe('independent query hint settings', () => {
 })
 
 describe('query hint draft', () => {
+  it('undoes only remaining preset changes after edits and resets to individual rows', () => {
+    const draft = new QueryHintDraft(fixtures, {})
+    draft.applyPreset('all')
+    draft.set('textEditor.queryHints.appearance.fontSize', 16)
+    draft.set(output, 'off')
+    draft.reset({ id: 'ordinal' })
+    draft.undoPreset()
+    expect(draft.pending()?.patch).toEqual({ 'textEditor.queryHints.appearance.fontSize': 16, [output]: 'off' })
+    draft.applyPreset('quiet', { includeCustomized: true })
+    draft.reset({ key: output })
+    draft.undoPreset()
+    expect(draft.pending()?.patch).toEqual({ 'textEditor.queryHints.appearance.fontSize': 16 })
+  })
+
   it('previews without mutating, excludes customizations by default and leaves unrelated options alone', () => {
     const draft = new QueryHintDraft(fixtures, { [output]: 'off', [engine]: 'always' })
     draft.set('textEditor.queryHints.trace.mode', 'off')

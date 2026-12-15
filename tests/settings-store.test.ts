@@ -205,6 +205,26 @@ describe('migration from scripting-options.json', () => {
 
 describe('guarded settings updates', () => {
   const size = 'textEditor.sql.tabSize', wrap = 'textEditor.sql.wordWrap', timeout = 'queryExecution.executionTimeout'
+  it('rejects an oversized merge without truncating future settings or publishing an unsaved draft', async () => {
+    const settings = store(), seen: SettingsState[] = []
+    // Use two-byte characters so each value is legal while the pretty-printed file has just seven bytes free.
+    const future = Object.fromEntries(Array.from({ length: settingsLimits.unknownKeys }, (_, i) =>
+      ['future.label' + i, 'é'.repeat(i < 97 ? 499 : 498)]))
+    const original = JSON.stringify({ version: 1, values: future }, null, 2) + '\n'
+    expect(Buffer.byteLength(original)).toBeLessThanOrEqual(settingsLimits.fileBytes)
+    expect(Buffer.byteLength(original)).toBeGreaterThan(settingsLimits.fileBytes - 16)
+    await writeFile(path(), original)
+    const before = await settings.load()
+    settings.onDidChange(state => seen.push(state))
+    const patch = { [size]: 2, [timeout]: 30 }
+    const expected = { [size]: before.values[size], [timeout]: before.values[timeout] }
+    await expect(settings.update({ patch, expected })).rejects.toThrow('Settings exceed their size limit.')
+    expect(await readFile(path(), 'utf8')).toBe(original)
+    expect(await quarantined('settings.json')).toEqual([])
+    expect(await settings.load()).toEqual(before)
+    expect(seen).toEqual([])
+  })
+
   it('keeps the flat preload call and refuses a second window’s stale draft after its last reconciliation', async () => {
     const settings = store()
     const invoke = vi.fn(async (channel: string, value: unknown) => {

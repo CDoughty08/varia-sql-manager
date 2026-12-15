@@ -108,7 +108,7 @@ export const hintControls = {
   tempSchema: { ...tempSites, typeDetail },
   objectKind: sources,
   objectColumns: { ...sources, countDetail },
-  objectIndexes: { qualification, firstOnly: toggle('First occurrence only'), countDetail },
+  objectIndexes: { qualification, firstOnly: sources.firstOnly, tables: sources.tables, views: sources.views, countDetail },
   objectPeek: sources,
   scanBytes: { ...estimate, unit: choice('Units', { auto: 'Automatic', bytes: 'Bytes', mib: 'MiB', gib: 'GiB', tib: 'TiB' }, 'auto') },
   scanCost: estimate,

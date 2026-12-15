@@ -78,12 +78,18 @@ export class QueryHintDraft {
 
   set<K extends HintKey>(key: K, value: HintValues[K]) {
     this.put(key, value)
-    this.previous = undefined
+    this.forgetPresetKey(key)
   }
 
   reset(filter: Filter) {
-    for (const [key, row] of this.rows) if (applies(row, filter)) this.put(key, this.catalog.defaults[key]!)
-    this.previous = undefined
+    for (const [key, row] of this.rows) if (applies(row, filter)) {
+      this.put(key, this.catalog.defaults[key]!)
+      this.forgetPresetKey(key)
+    }
+  }
+
+  private forgetPresetKey(key: HintKey) {
+    if (this.previous?.delete(key) && !this.previous.size) this.previous = undefined
   }
 
   preview(preset: Preset, options: PresetOptions = {}) {

@@ -104,7 +104,8 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const hint = id && queryHintCatalog[id]
     const label = hint ? `${hint.label} · ${control.label}` : control.label
     const description = hint ? `${label}. The editor can show ${hint.sample}.` : `${label} in the query editor.`
-    const def = { ...control, key, page: `${hintPrefix}.${page}`, label, description, keywords: ['CodeLens', 'inlay', id ?? page] }
+    const title = provider ? `${pages[provider]} · ${label}` : undefined
+    const def = { ...control, key, page: `${hintPrefix}.${page}`, label, title, description, keywords: ['CodeLens', 'inlay', id ?? page] }
     rows.push({ def, id, provider })
   }
   const active = (key: string) => {
