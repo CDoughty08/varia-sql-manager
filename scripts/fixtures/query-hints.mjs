@@ -553,9 +553,17 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await palette(page, 'Show Query Hints Now')
   await expect(labels(page)).toHaveText(['[tinyint]'])
   await captureEditor(page, 'selection')
+  await settings(page, { 'outputType.scope': null })
+  await expect(labels(page)).toHaveText(['[tinyint]', '[varchar(64)]'])
+  // Monaco owns the first Escape and collapses the selection. The second ends Show Hints Now.
   await page.keyboard.press('Escape')
-  await page.keyboard.press('ArrowLeft')
-  await expect(labels(page)).toHaveCount(0)
+  await expect.poll(async () => {
+    const selection = (await snapshot(page)).selections[0]
+    return selection.positionColumn === selection.selectionStartColumn
+  }).toBe(true)
+  await expect(labels(page)).toHaveText(['[tinyint]', '[varchar(64)]'])
+  await page.keyboard.press('Escape')
+  await expect(labels(page)).toHaveText(['[tinyint]'])
   await settings(page, { defaultMode: 'statement', 'outputType.scope': null, 'nullability.scope': null, 'ordinal.scope': null })
   await expect(labels(page)).toHaveText(complete)
   expect(await requests()).toHaveLength(analyzed)

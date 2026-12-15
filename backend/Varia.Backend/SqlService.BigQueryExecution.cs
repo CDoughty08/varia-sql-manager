@@ -614,6 +614,10 @@ internal sealed partial class SqlService
                     Volatile.Write(ref created, true);
                     session.AddInserted(jobId);
                     bigQuery.Reached();
+                    // Never attach a receipt to a different job, even if subsequent page reads succeed.
+                    if (observedEpoch is not null && (inserted.JobReference?.ProjectId != project ||
+                        inserted.JobReference.JobId != jobId || location is not null &&
+                        inserted.JobReference.Location is { } placed && placed != location)) observedEpoch = null;
                     location = KnownLocation(inserted.JobReference?.Location) ?? location;
                     BigQueryService.CaptureSession(session, inserted, location);
                     sessionJob |= session.Id is not null;
@@ -701,6 +705,7 @@ internal sealed partial class SqlService
                 isScript = script;
                 if (observedEpoch is not null && !script && finished.Statistics?.ParentJobId is null
                     && finished.JobReference?.ProjectId == project && finished.JobReference.JobId == jobId
+                    && (location is null || finished.JobReference.Location is null || finished.JobReference.Location == location)
                     && page is { JobComplete: true } && QueryRunEvidence.MatchesPage(page.Root, project, jobId, location)
                     && finished.Statistics?.SessionInfo?.SessionId == session.Id
                     && (outside ? session.Id is null : session.Id is not null && (observedSession is null || observedSession == session.Id)))

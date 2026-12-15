@@ -537,7 +537,7 @@ internal static class TsqlHoverService
                 var parts = new List<string>(4);
                 if (col.Type?.TypeText is { Length: > 0 } t) parts.Add(TsqlCatalog.EscapeMarkdown(t));
                 var flags = col.Type?.Flags ?? TypedFlags.None;
-                if (col.Type is not null && (flags & TypedFlags.Nullable) == 0) parts.Add("NOT NULL");
+                if (col.Type?.SqlNullable == false) parts.Add("NOT NULL");
                 if (col.Ordinal > 0 && pkIds.Contains(col.Ordinal)) parts.Add("PK");
                 if (col.Ordinal > 0 && ukIds.Contains(col.Ordinal)) parts.Add("UK");
                 if (fkCols.Contains(col.Name)) parts.Add("FK");

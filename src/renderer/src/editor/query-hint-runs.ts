@@ -43,6 +43,7 @@ interface RunPresentation {
   view: HintView
   anchor: { lineNumber: number, column: number }
   length: number
+  after?: string
   caret: number
   selections: readonly Span[]
   action(id: 'viewResults' | 'viewJob'): number
@@ -64,8 +65,11 @@ export function runLabels(run: QueryRunEvidence, context: RunPresentation): Quer
   const { settings, view, anchor, selections, caret, length } = context
   const { start, end } = run.span
   if (view.provider !== run.provider || start < 0 || start >= end || end > length) return []
+  // At a line break or delimiter the caret still belongs to this statement. An immediately
+  // adjacent statement claiming the same offset takes precedence.
+  const boundary = end === length || /[\s;]/.test(context.after ?? '')
   const site = {
-    smart: true, current: start <= caret && (caret < end || caret === end && end === length),
+    smart: true, current: start <= caret && (caret < end || caret === end && boundary),
     hasSelection: selections.some(s => s.start < s.end),
     selected: selections.some(s => s.start < s.end && start < s.end && s.start < end)
   }

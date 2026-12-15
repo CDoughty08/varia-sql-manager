@@ -338,6 +338,37 @@ describe('exact run evidence', () => {
     expect(f.evidence()?.schema).toHaveLength(1)
   })
 
+  it('drops a parked observation immediately when an already dirty model changes', async () => {
+    const f = fixture('SELECT 0')
+    f.model.edit(select)
+    await f.queries.execute(f.id)
+    expect(f.evidence()?.grid).toBeDefined()
+    const changed = vi.fn()
+    f.service.subscribe(changed)
+    f.model.edit('SELECT 2')
+    expect(changed).toHaveBeenCalledExactlyOnceWith(f.id)
+    f.model.undo()
+    f.release()
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(f.evidence()).toBeUndefined()
+  })
+
+  it.each(['schema', 'grid'] as const)('returns released %s bytes to the cache without evicting the run', async facet => {
+    const limit = 2048, budget = new HintCacheBudget(limit)
+    const f = fixture(select, false, budget)
+    await f.queries.execute(f.id)
+    const prior = f.evidence()!
+    expect(prior[facet]).toBeDefined()
+    if (facet === 'grid') f.release()
+    else { f.options.schema = false; f.service.optionsChanged(f.id) }
+    const remaining = f.evidence()!
+    expect(remaining[facet]).toBeUndefined()
+    const other = { pad: '' }
+    other.pad = ' '.repeat(limit - new TextEncoder().encode(JSON.stringify(remaining) + JSON.stringify(other)).length)
+    expect(budget.retain(other, other, vi.fn())).toBe(true)
+    expect(f.evidence()?.queryId).toBe(prior.queryId)
+  })
+
   it('keeps settings opt-in and drops the least recently used model on eviction', async () => {
     const budget = new HintCacheBudget(570)
     const first = fixture(select, false, budget), second = fixture(select, false, budget)
