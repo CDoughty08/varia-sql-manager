@@ -90,7 +90,7 @@ internal sealed record LoadedUnit(string Name, string? Dataset, ObjectTable Tabl
 internal static class IndexFileUnit
 {
     internal const ushort ChildrenLeftOutFlag = 1, DefinitionsLeftOutFlag = 2, DetailedFlag = 4, FailedPartFlag = 8, CaseKnownFlag = 16, CaseSensitiveFlag = 32, DottedIFlag = 64,
-        FactsFlag = 128, DatasetFlag = 256, FactExtraFlagsFlag = 512, UnitFlags = 1023;
+        FactsFlag = 128, DatasetFlag = 256, FactExtraFlagsFlag = 512, BigQueryMetadataFlag = 2048, UnitFlags = 1023 | BigQueryMetadataFlag;
     internal const byte EntryFlags = ObjectTable.SystemFlag | ObjectTable.CutFlag | ObjectTable.ChildFlag;
     internal const ushort ValidFactFlags = 511;
     internal const byte ValidExtraFactFlags = 1;
@@ -314,7 +314,7 @@ internal static class IndexFileUnit
     /// <param name="Charge">The charge the header states: the unit's, kept within what a load believes.</param>
     internal sealed record Plan(int[] TextIds, int[] Order, byte[] Uses, int OwnStrings, int Strings, int OwnLong, long Charge, ObjectShapes.Shape[] Shapes, ushort[] ShapeIds,
         int DetailEntries, ObjectDetails.Parts? Details, KeyValuePair<int, DateTime>[] Dates, BigQueryFactSlot[] Facts, KeyValuePair<int, string>[] Descriptions,
-        KeyValuePair<int, Varia.Backend.BigQueryShardsDto>[] Shards);
+        KeyValuePair<int, Varia.Backend.BigQueryShardsDto>[] Shards, KeyValuePair<int, BigQueryMetadata>[] Metadata);
 
     /// <summary>Checks <paramref name="unit"/> against the format's limits and rules: refused as Limits or Unsupported, so that
     /// whatever is written loads.</summary>
@@ -409,8 +409,12 @@ internal static class IndexFileUnit
                 if ((uint)at >= (uint)entries.Length || entries[at].Modified != uint.MaxValue) throw Corrupt();
             var descriptions = unit.Facts?.Descriptions.OrderBy(pair => pair.Key).ToArray() ?? [];
             var shards = unit.Facts?.ShardGroups.OrderBy(pair => pair.Key).ToArray() ?? [];
+            var metadata = unit.Facts?.Metadata.OrderBy(pair => pair.Key).ToArray() ?? [];
+            foreach (var (at, value) in metadata)
+                if ((uint)at >= facts.Length || !BigQueryMetadata.Fits(at, facts, table.Kind(at)) || value.Encoded.Length is <= 0 or > BigQueryMetadata.MaxBytes)
+                    throw Corrupt();
             // A unit read without its children holds none of what a load without children leaves out.
-            if (unit.ChildrenLeftOut && (detailEntries != 0 || details is not null || descriptions.Length != 0)) throw Corrupt();
+            if (unit.ChildrenLeftOut && (detailEntries != 0 || details is not null || descriptions.Length != 0 || metadata.Length != 0)) throw Corrupt();
             foreach (var (at, description) in descriptions)
             {
                 if ((uint)at >= (uint)entries.Length || !Describable(entries[at], at, detailShape, facts)) throw Corrupt();
@@ -427,10 +431,10 @@ internal static class IndexFileUnit
             // left out: a charge below its content is no read's, and one far above it (a read that failed part way, with most
             // of its rows still waiting for their parent) is stated as the most a load believes.
             var whole = entries.Length * IndexMemory.RecordBytes + order.Length * IndexMemory.SlotBytes + (table.Details?.Bytes ?? 0) + (dataset ? BigQueryFacts.Bytes(facts.Length) : 0)
-                + descriptions.Sum(pair => DescriptionBytesOf(pair.Value)) + shards.Sum(pair => ShardBytesOf(pair.Value));
+                + descriptions.Sum(pair => DescriptionBytesOf(pair.Value)) + shards.Sum(pair => ShardBytesOf(pair.Value)) + metadata.Sum(pair => pair.Value.Bytes);
             if (resource ? unit.Bytes != entries.Length * IndexMemory.RecordBytes + (table.Details?.Bytes ?? 0) : unit.Bytes < whole) throw Corrupt();
             var charge = resource ? unit.Bytes : Math.Min(unit.Bytes, 2 * whole + ChargeSlack);
-            return new(textIds, order, fileUses, ownStrings, strings, ownLong, charge, [.. used], ids, detailEntries, details, dates, facts, descriptions, shards);
+            return new(textIds, order, fileUses, ownStrings, strings, ownLong, charge, [.. used], ids, detailEntries, details, dates, facts, descriptions, shards, metadata);
         }
         catch (IndexFileRefused refused) when (refused.Problem == IndexFileProblem.Corrupt)
         {
@@ -448,7 +452,7 @@ internal static class IndexFileUnit
         writer.UInt16((ushort)((unit.ChildrenLeftOut ? ChildrenLeftOutFlag : 0) | (unit.DefinitionsLeftOut ? DefinitionsLeftOutFlag : 0) | (unit.Detailed ? DetailedFlag : 0)
             | (unit.FailedPart ? FailedPartFlag : 0) | (unit.CaseSensitive is not null ? CaseKnownFlag : 0) | (unit.CaseSensitive == true ? CaseSensitiveFlag : 0)
             | (unit.DottedI ? DottedIFlag : 0) | (unit.Facts is not null ? FactsFlag : 0) | (unit.Dataset is not null ? DatasetFlag : 0)
-            | (hasExtraFactFlags ? FactExtraFlagsFlag : 0)));
+            | (hasExtraFactFlags ? FactExtraFlagsFlag : 0) | (plan.Metadata.Length > 0 ? BigQueryMetadataFlag : 0)));
         writer.Text(unit.Name);
         if (unit.Dataset is { } dataset) writer.Text(dataset);
         writer.Int32(unit.Modules);
@@ -562,6 +566,18 @@ internal static class IndexFileUnit
             {
                 writer.Int32(at);
                 writer.Text(description);
+            }
+            if (plan.Metadata.Length > 0)
+            {
+                writer.Byte(BigQueryMetadata.Version);
+                writer.Int32(plan.Metadata.Length);
+                foreach (var (at, schema) in plan.Metadata)
+                {
+                    token.ThrowIfCancellationRequested();
+                    writer.Int32(at);
+                    writer.Int32(schema.Encoded.Length);
+                    writer.Bytes(schema.Encoded);
+                }
             }
             writer.Int32(plan.Shards.Length);
             foreach (var (at, group) in plan.Shards)
@@ -934,7 +950,8 @@ internal static class IndexFileUnit
         if ((unitFlags & ~UnitFlags) != 0) throw Corrupt();
         bool Has(ushort flag) => (unitFlags & flag) != 0;
         var dataset = kind == IndexUnitKind.Dataset;
-        if (Has(DatasetFlag) != dataset || Has(FactsFlag) != dataset || Has(FactExtraFlagsFlag) && !dataset || Has(DetailedFlag) && (!dataset || Has(ChildrenLeftOutFlag)) || Has(CaseSensitiveFlag) && !Has(CaseKnownFlag)
+        if (Has(DatasetFlag) != dataset || Has(FactsFlag) != dataset || Has(BigQueryMetadataFlag) && (!dataset || Has(ChildrenLeftOutFlag))
+            || Has(FactExtraFlagsFlag) && !dataset || Has(DetailedFlag) && (!dataset || Has(ChildrenLeftOutFlag)) || Has(CaseSensitiveFlag) && !Has(CaseKnownFlag)
             || resource && (unitFlags & ~DefinitionsLeftOutFlag) != 0 || header.Definitions == Has(DefinitionsLeftOutFlag) || header.Children == Has(ChildrenLeftOutFlag)) throw Corrupt();
         var name = reader.Text(IndexFileLimits.NameChars);
         var datasetName = dataset ? reader.Text(IndexFileLimits.NameChars) : null;
@@ -1116,6 +1133,7 @@ internal static class IndexFileUnit
 
         BigQueryFactSlot[] slots = [];
         Dictionary<int, string>? descriptions = null;
+        Dictionary<int, BigQueryMetadata>? metadata = null;
         Dictionary<int, Varia.Backend.BigQueryShardsDto>? shards = null;
         if (dataset)
         {
@@ -1170,6 +1188,14 @@ internal static class IndexFileUnit
                 account.Description(DescriptionBytesOf(description));
                 descriptions[at] = description;
             }
+            if (Has(BigQueryMetadataFlag))
+                metadata = BigQueryMetadata.ReadSection(slots, at => shapeList[entries[at].Shape].Kind, reader.Byte(), reader.Int32(), reader.Int32,
+                    bytes => reader.Bytes(bytes), length =>
+                    {
+                        reader.Backed(length);
+                        whole += BigQueryMetadata.Charge(length);
+                        if (children) account.Description(BigQueryMetadata.Charge(length));
+                    }, token, children ? null : reader.Skip);
             var shardCount = reader.Count(count, IndexFileProblem.Corrupt);
             shards = [];
             for (int item = 0, last = -1; item < shardCount; item++)
@@ -1284,7 +1310,7 @@ internal static class IndexFileUnit
         if (!resource) account.Rest(children ? charge - whole : extraBytes);
 
         var table = ObjectTable.FromParts(entries, held.ToArray(), shapeList, dates, parts is null ? null : ObjectDetails.FromParts(parts));
-        return new(name, datasetName, table, dataset ? new BigQueryFacts(table, slots, descriptions!, shards!) : null, modules, cut, leftOut, Has(ChildrenLeftOutFlag) || !children,
+        return new(name, datasetName, table, dataset ? new BigQueryFacts(table, slots, descriptions!, shards!, metadata) : null, modules, cut, leftOut, Has(ChildrenLeftOutFlag) || !children,
             Has(DefinitionsLeftOutFlag), Has(DetailedFlag) && children, Has(FailedPartFlag), Has(CaseKnownFlag) ? Has(CaseSensitiveFlag) : null, Has(DottedIFlag), key, extra);
     }
 }
