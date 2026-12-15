@@ -279,7 +279,8 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     entry.published = { revision, version }
     this.applyMarkers(entry, result.hints, version)
     this.put(entry.id, result)
-    return result.hints
+    // Identical results keep the previous snapshot. Actions are bound to its published entries.
+    return this.getSnapshot().get(entry.id)?.hints ?? []
   }
 
   private applyMarkers(entry: Entry, hints: readonly CostHygieneHint[], version: number): void {

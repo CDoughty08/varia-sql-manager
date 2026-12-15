@@ -49,7 +49,7 @@ internal sealed partial class GoogleSqlQueryHints
         int? parent, Definition? definition, List<StarInput>? starInputs)
     {
         var branches = new List<Branch>();
-        if (!Branches(query, branches)) return Reject("unsupported");
+        if (!Branches(query, branches, definition is not null)) return Reject("unsupported");
         if (insert is not null && !Projects && !inserts && !Follow && branches.Count == 1) return true;
 
         // Never pair a prefix of a mismatched positional set. Named sets can have unmatched
@@ -192,7 +192,7 @@ internal sealed partial class GoogleSqlQueryHints
     }
 
     // Long unparenthesized UNION ALL chains are left-deep, independent of the parser's depth limit.
-    private bool Branches(GoogleSqlQueryExpression query, List<Branch> branches)
+    private bool Branches(GoogleSqlQueryExpression query, List<Branch> branches, bool local)
     {
         // A trailing ORDER BY or LIMIT belongs at the end of the entire chain. A grouped
         // arm can also have its own clauses inside the parentheses.
@@ -205,7 +205,7 @@ internal sealed partial class GoogleSqlQueryHints
             switch (node)
             {
                 case GoogleSqlSelectExpression select when Flat(select) || SimpleProjection(select) &&
-                    (Follow || select.FromClause?.Source is GoogleSqlSubqueryTableExpression || stars && select.Items.Any(Star)):
+                    (Follow || select.FromClause?.Source is GoogleSqlSubqueryTableExpression || stars && (local || select.Items.Any(Star))):
                     if (!allowTail && (select.OrderByClause is not null || select.LimitClause is not null)) return false;
                     if (HasInvalidOperand(select)) return false;
                     branches.Add(new(select, operation));

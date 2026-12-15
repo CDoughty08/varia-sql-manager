@@ -59,7 +59,7 @@ internal sealed partial class GoogleSqlQueryHints
                     return keys.Columns.All(key => Identifier(key.Identifier) is { } col &&
                         seen.Add(col) && list.All(input => input.Columns.Contains(col)));
                 case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table
-                    when Single(table.Name) is { } name && ctes.TryGetValue(name, out var columns):
+                    when Single(table.Name) is { } name && !name.Contains('.') && ctes.TryGetValue(name, out var columns):
                     var exposed = table.Alias is null ? name : Identifier(table.Alias.Alias);
                     if (exposed is null || !aliases.Add(exposed)) return false;
                     list.Add(new(Span(table.Name), exposed, columns));

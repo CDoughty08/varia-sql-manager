@@ -57,6 +57,9 @@ internal sealed partial class GoogleSqlQueryHints
                     if (alias is null && table.Alias is not null) return Reject("unsupported");
                     Definition? definition = null;
                     if (path.Length == 1) ctes.TryGetValue(Key(path[0]), out definition);
+                    // A single quoted identifier can also be a dotted table path. A matching local
+                    // declaration prevents treating the same token as a verified permanent object.
+                    else if (Single(table.Name) is { } quoted && ctes.ContainsKey(Key(quoted))) return Reject("ambiguous");
                     if (definition is null && TempPath(path))
                     {
                         if (temporary.TryGetValue(Key(path[^1]), out definition))

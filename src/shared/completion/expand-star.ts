@@ -993,8 +993,22 @@ function parseSelectItem(
 
   // Otherwise infer column name for CTE / derived table shape resolution.
   // T-SQL `alias = expr`
-  if (dialect === 'sqlserver' && start + 1 < end && isIdent(tokens[start]) && isPunct(tokens[start + 1], '=')) {
-    return { kind: 'column', name: tokens[start].parts[tokens[start].parts.length - 1] ?? tokens[start].text }
+  if (dialect === 'sqlserver' && start + 1 < end && isPunct(tokens[start + 1], '=')) {
+    const token = tokens[start]
+    if (start + 2 >= end) return { kind: 'column' }
+    if (token.kind === 'word' || token.kind === 'quoted') return { kind: 'column', name: token.parts[0] }
+    // In SELECT 'alias' = t.column, the rightmost identifier belongs to the input.
+    // Only accept complete string tokens whose alias survives the unknown database code page.
+    if (token.kind === 'string' && token.text.length <= 259) {
+      const unicode = token.text[0].toUpperCase() === 'N'
+      const quoted = unicode ? token.text.slice(1) : token.text
+      const content = quoted.slice(1, -1)
+      const name = content.replaceAll("''", "'")
+      if (quoted[0] === "'" && quoted.at(-1) === "'" && !content.replaceAll("''", '').includes("'") &&
+        name.length > 0 && name.length <= 128 && !/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(name) &&
+        (unicode || /^[\x20-\x7e]+$/.test(name))) return { kind: 'column', name }
+    }
+    return { kind: 'column' }
   }
   // Trailing `AS alias`
   if (end - start >= 2 && isWord(tokens[end - 2], 'AS') && isIdent(tokens[end - 1])) {
@@ -1012,6 +1026,9 @@ function parseSelectItem(
   }
   // Plain or dotted column reference `col` or `t.col` (excluding bare SQL literals & niladic functions).
   if (isIdent(tokens[end - 1]) && (end - start === 1 || isPunct(tokens[end - 2], '.'))) {
+    for (let i = start; i < end; i++) {
+      if ((i - start) % 2 ? !isPunct(tokens[i], '.') : !isIdent(tokens[i])) return { kind: 'column' }
+    }
     const tok = tokens[end - 1]
     if (end - start === 1 && tok.kind === 'word' && BARE_NON_COLUMN_KEYWORDS.has(tok.upper)) {
       return { kind: 'column' }
@@ -1859,13 +1876,16 @@ function objectLookupPaths(
   return candidates.filter(isValidLookupPath)
 }
 
-/** Index identity includes both the spelling and segment boundaries. No collation key is present on this wire. */
+/** Keep the requested spelling and segment boundaries even when SQL Server resolves another case. */
 export const starPathKey = (path: readonly string[]) => JSON.stringify(path)
 const pathKey = starPathKey
 
 export function matchesStarPath(path: readonly string[], answer: LanguageLookupAnswer, dialect: ExpandStarDialect): boolean {
-  return path.length === 3 && answer.path.length === 3 && answer.object?.name === path[2] &&
-    path.every((part, i) => part === answer.path[i] || dialect === 'sqlserver' && i === 1 && part === '*')
+  if (path.length !== 3 || answer.path.length !== 3 || answer.object?.name !== answer.path[2]) return false
+  const original = answer.object.requestPath
+  if (original) return dialect === 'sqlserver' && !answer.object.ambiguous && original.length === 3 &&
+    path.every((part, i) => part === original[i])
+  return path.every((part, i) => part === answer.path[i] || dialect === 'sqlserver' && i === 1 && part === '*')
 }
 
 function matchesQualifier(source: StarFromSource, qualifier: readonly string[]): boolean {

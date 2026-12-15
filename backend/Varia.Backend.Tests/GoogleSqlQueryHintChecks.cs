@@ -145,6 +145,16 @@ internal static class GoogleSqlQueryHintChecks
         check(joined is { Projections: null, Items: [_, { Local: true, Name.Value: "l" }, { Local: true, Name.Value: "r" },
                 { Sources: [1, 2] }, { Source: 2 }] },
             "local GoogleSQL USING preserves source order and resolves the exact qualifier separately");
+        const string projection = "SELECT l.x AS x, r.y AS y FROM a l JOIN b r USING (id)";
+        foreach (var text in new[] { $"WITH c AS ({projection}) SELECT * FROM c", $"SELECT * FROM ({projection}) c" })
+        foreach (var family in new[] { "outputType", "nullability", "ordinal" })
+        {
+            var combined = Bind(text, ["starAction", family]);
+            check(combined.Items.Single(i => i.Kind == "star").Source is { } local &&
+                combined.Items[local] is { Local: true, Name.Value: "c" } && combined.Projections is null &&
+                combined.Items.Where(i => i.Kind == "output").Select(i => i.Name?.Value).SequenceEqual(["x", "y"]),
+                "adding " + family + " preserves the independently proven local wildcard over a joined projection");
+        }
         foreach (var expression in new[] { "COUNT(*)", "2 * 3" })
             check(Bind($"SELECT * REPLACE ({expression} AS a) FROM (SELECT {expression} AS a) d", ["starAction"])
                 is { Items: [_, { Local: true }, { Source: 1 }] }, "valid GoogleSQL star operand in a local shape and REPLACE: " + expression);
@@ -754,6 +764,19 @@ internal static class GoogleSqlQueryHintChecks
         })
             check(Stars(sql) is { Projections: null } rejected && rejected.Items.All(i => i.Source is null && i.Sources is null),
                 "no catalog fallback for an ambiguous source or unsupported syntax in " + sql);
+        const string dotted = "WITH `Sales.Orders` AS (SELECT 'local' AS Id) SELECT Id, * FROM ";
+        foreach (var spelling in new[] { "`Sales.Orders`", "`Sales.orders`" })
+        {
+            var mixedCase = Stars(dotted + spelling, "starAction", "outputType", "lineage");
+            check(Stars(dotted + spelling).Items.All(i => i.Source is null) &&
+                mixedCase.Reasons.Contains("ambiguous") && mixedCase.Projections is null &&
+                mixedCase.Items.All(i => i.Origin is null && i.Type?.Evidence != "index" && i.Source is null),
+                "a single quoted CTE name cannot also certify a permanent path: " + spelling);
+        }
+        var explicitPath = Stars(dotted + "Sales.Orders", "starAction", "outputType", "lineage");
+        check(explicitPath.Projections is [{ Path: [Project, Dataset, "Orders"] }] &&
+            explicitPath.Items.Any(i => i is { Origin: [Dataset, "Orders", "Id"], Type.Evidence: "index" }),
+            "a two-token table path remains independent of a dotted CTE identifier");
         var wide = Stars("SELECT * FROM Sales.Wide");
         check(wide.Reasons.Contains("budget") && wide.Projections is null, "a wide table cannot publish a partial shape");
 
