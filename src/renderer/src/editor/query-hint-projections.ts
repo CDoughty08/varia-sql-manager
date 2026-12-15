@@ -83,14 +83,16 @@ function selectionState(selections: readonly Span[]) {
   }
 }
 
-function activeScope(scopes: Scope[], caret: number, length: number) {
-  let current: Scope | undefined
+function activeScope(scopes: Scope[], caret: number) {
+  let current: Scope | undefined, boundary: Scope | undefined
   for (const scope of scopes) {
     const { start, end } = scope.span
-    if (start <= caret && (caret < end || caret === end && end === length)
-      && (!current || end - start <= current.span.end - current.span.start)) current = scope
+    if (start <= caret && caret < end && (!current || end - start <= current.span.end - current.span.start)) current = scope
+    if (caret === end && (!boundary || start > boundary.span.start)) boundary = scope
   }
-  return current?.id
+  // At the end of a line the caret is just outside the preceding span. A following
+  // statement starting at that exact offset still takes precedence.
+  return (current ?? boundary)?.id
 }
 
 /** Take only validated facts for this exact snapshot. Filters never add another family's text to a label or tooltip. */
@@ -100,7 +102,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   const limit = Math.min(queryHintLimits.items, settings['textEditor.queryHints.maxItems'] ?? queryHintLimits.items)
   if (graph.provider !== view.provider || graph.items.length > limit || !settings['textEditor.queryHints.enabled'] || view.muted) return labels
   const byId = new Map(graph.items.map(item => [item.id, item]))
-  const current = activeScope(graph.items.filter(node => node.kind === 'scope'), caret, text.length)
+  const current = activeScope(graph.items.filter(node => node.kind === 'scope'), caret)
   const selection = selectionState(context.selections)
   const compact = settings['textEditor.queryHints.appearance.compactNames']
   const detailed = (id: ProjectionId) => settings[`${hintPrefix}.${id}.detail`] === 'detailed'

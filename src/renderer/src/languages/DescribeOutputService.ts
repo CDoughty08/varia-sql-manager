@@ -6,8 +6,9 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { isQueryDocument } from '../documents'
+import { HintCacheBudget } from './HintCacheBudget'
 
-type Dependencies = Pick<Workbench, 'documents' | 'queries' | 'connections' | 'backend' | 'sqlLanguage' | 'settings' | 'quickInput' | 'notifications'> &
+type Dependencies = Pick<Workbench, 'documents' | 'queries' | 'connections' | 'backend' | 'sqlLanguage' | 'objectSearch' | 'settings' | 'quickInput' | 'notifications'> &
   { api: Pick<VariaApi, 'languageDescribeOutput' | 'languageCancel'> }
 
 export interface DescribeOwner {
@@ -39,10 +40,10 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
   private readonly stops: (() => void)[]
   private disposed = false
 
-  constructor(private readonly deps: Dependencies) {
+  constructor(private readonly deps: Dependencies, readonly hintBudget = new HintCacheBudget()) {
     super(0)
     const { documents, queries, connections, backend, sqlLanguage, settings } = deps
-    this.stops = [documents, queries, connections, backend, sqlLanguage, settings].map(store => store.subscribe(() => {
+    this.stops = [documents, queries, connections, backend, sqlLanguage, settings, deps.objectSearch].map(store => store.subscribe(() => {
       if (this.ticket && !this.valid(this.ticket)) this.invalidate()
     }))
   }
@@ -74,7 +75,11 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
       connectionId: connection.id, generation: connection.generation, bindingRevision: connection.bindingRevision ?? 0,
       database, sessionId: id, version: model.getVersionId()
     }
-    const key = JSON.stringify([target, doc.targetId, binding.key, binding.epoch, prefs.revision, queries.executionVersion(id)])
+    // Ordinary rebuilds change the local graph without publishing an index reset.
+    const index = this.deps.objectSearch.getSnapshot().indexes[connection.id]
+    const status = index?.status
+    const key = JSON.stringify([target, doc.targetId, binding.key, binding.epoch, prefs.revision, queries.executionVersion(id),
+      index?.requestId, status?.state, status?.builtAt, status?.indexed, status?.objects])
     return { target, key, model, server: connection.server }
   }
 
@@ -89,7 +94,10 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
   evidence(owner: DescribeOwner): DescribedSchema | undefined {
     const ticket = this.ticket
     if (ticket?.schema && ticket.owner.id === owner.id && ticket.owner.editor === owner.editor &&
-        owner.current() && this.valid(ticket)) return ticket.schema
+        owner.current() && this.valid(ticket)) {
+      this.hintBudget.touch(ticket)
+      return ticket.schema
+    }
   }
 
   async describe(owner: DescribeOwner): Promise<void> {
@@ -135,6 +143,13 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
         notifications.notify({ severity: 'warning', message: 'SQL Server could not verify the output schema. Use one supported SELECT and check metadata permissions.' })
         return
       }
+      if (!this.hintBudget.retain(ticket, result.data, () => {
+        if (this.ticket === ticket) this.invalidate()
+      })) return
+      if (!this.valid(ticket)) {
+        this.hintBudget.release(ticket)
+        return
+      }
       ticket.schema = result.data
       this.publish(this.getSnapshot() + 1)
       if (this.valid(ticket) && !quickInput.visible) this.inspect(ticket, result.data)
@@ -153,7 +168,7 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
       noun: 'columns', matchOnDescription: true,
       items: schema.columns.map(({ ordinal, span, type, nullable, name }) => ({
         id: String(ordinal), label: ordinal + ' · ' + (name ?? 'Unnamed column'), span,
-        description: formatType(type) + (nullable === undefined ? '' : nullable ? ' · Nullable' : ' · Not null')
+        description: formatType(type) + (nullable === undefined ? '' : nullable ? ' · May be null' : ' · Not null')
       })),
       onDidAccept: ({ span }) => {
         if (!this.valid(ticket)) return
@@ -171,6 +186,7 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
     const ticket = this.ticket
     if (!ticket || editor && editor !== ticket.owner.editor) return
     this.ticket = undefined
+    this.hintBudget.release(ticket)
     for (const sub of ticket.subscriptions) sub.dispose()
     const { quickInput, api } = this.deps
     if (ticket.picker === quickInput.getSnapshot().session) quickInput.hide('blur')

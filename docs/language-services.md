@@ -43,19 +43,21 @@ to move to the expression.
 
 Open a new connected SQL Server tab with a simple SELECT and clear any selection. Choose **Describe Output
 Schema…** from the Command Palette or reveal the statement action. Check the server, database and full text
-before choosing **Send to SQL Server**. The request includes the **entire document**, including comments and
-literals. Cancel is the default. The server compiles the text for metadata. Varia never runs the query
+before choosing **Send to SQL Server**. Cancel is the default. For a supported query, Varia sends the
+**entire document**, including literals. SQL Server compiles it for metadata. Varia never runs the query
 to discover its schema.
 
 The action supports one restricted SELECT, optionally preceded by simple local declarations, in a document
-of at most 32,768 characters. An active query session, a transaction, a wildcard or an unverified table can
-prevent a description. For a table, use the schema and table name and a login with database **VIEW DEFINITION**.
-The inspector lists up to 128 verified outputs. Choose one to return to its expression.
+of at most 32,768 characters. Omit comments and wildcards. An active query session, a transaction or an
+unverified table can prevent a description. For a table, use the schema and table name and a login with
+database **VIEW DEFINITION**. The inspector lists up to 128 verified outputs. Choose one to return to its
+expression. **May be null** means SQL Server could not guarantee a non-null value.
 
 Under **Query Hints › Statements**, turn on **Use verified output facts inline** to apply the response to
 matching output types and nullability. Keep **Use SQL Server described schemas** enabled in General.
-An inspection identifies conflicts with local inference. Editing, reconnecting or changing the target
-discards the response. Revealing hints and turning on either setting never send a description request.
+An inspection identifies conflicts with local inference. Editing, reconnecting, changing the target or
+rebuilding its index discards the response. Revealing hints and turning on either setting never send a
+description request.
 
 ### Control what appears
 

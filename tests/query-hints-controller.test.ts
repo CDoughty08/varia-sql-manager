@@ -92,8 +92,9 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, connected = 
     version: request.version, status: 'available', statement: { start: 0, end: text.length },
     columns: [{ ordinal: 1, name: 'a', span: { start: 7, end: 8 }, type: { base: 'varchar', capacity: { size: 64, unit: 'bytes' } } }]
   } }))
+  const objectSearch = { ...signal(), getSnapshot: () => ({ indexes: {} }) }
   const describeOutput = new DescribeOutputService({
-    documents, queries, connections, settings, sqlLanguage, backend, quickInput,
+    documents, queries, connections, settings, sqlLanguage, backend, objectSearch, quickInput,
     notifications: { notify: vi.fn() }, api: { languageDescribeOutput: send, languageCancel: vi.fn() }
   } as unknown as ConstructorParameters<typeof DescribeOutputService>[0])
   const execute = vi.fn((_id, args) => queryHintActions.accept(args))
@@ -102,7 +103,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, connected = 
     monaco, quickInput, settings, documents, events, queries, workspace, sqlLanguage,
     editorGroups: { ...signal(), groupOf: () => group }, panes: { ...signal(), getSnapshot: () => ({ editor: true }) },
     backend, connections,
-    objectSearch: { ...signal(), getSnapshot: () => ({ indexes: {} }) }, editorPeek: { cancelHover: vi.fn() }
+    objectSearch, editorPeek: { cancelHover: vi.fn() }
   } as unknown as ConstructorParameters<typeof QueryHintController>[0])
   const slot = controller.bindEditor(editor)
   onTestFinished(() => {
@@ -166,6 +167,23 @@ describe('editor query hints', () => {
     expect(controller.inspect(tab)).toBe(true)
     expect(labels()).toContain('tinyint')
     expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('offers Describe at the end of a SELECT before a newline and leaves the following blank line alone', async () => {
+    const { slot, controller, editor, model, quickInput, send } = fixture({
+      'textEditor.queryHints.defaultMode': 'statement', 'textEditor.queryHints.describeSchema.mode': 'statement'
+    }, 1, true)
+    model.setValue(text + '\n')
+    editor.setPosition({ lineNumber: 1, column: text.length + 1 })
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(expect.arrayContaining(['Describe schema…', 'tinyint']))
+    quickInput.hide('cancel')
+    editor.setPosition({ lineNumber: 2, column: 1 })
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('does not schedule a provider call from mode changes or selection and revokes a pending consent on mute or hide', async () => {

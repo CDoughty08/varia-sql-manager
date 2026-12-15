@@ -263,7 +263,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     every step. `language.describeOutput` has its own request limits, restricted batch grammar and metadata
     SQL. Pass the approved text only as a parameter to `sys.sp_describe_first_result_set`. Fail closed on
     unsupported source shapes, metadata permission, context or evidence. Never fall back to execution.
-    `mergeOutputSchema` verifies every ordinal, span and known name without mutating local analysis.
+    `mergeOutputSchema` verifies every ordinal, span and known name without mutating local analysis. Charge
+    descriptions and local graphs to one `HintCacheBudget`. Discard a description on a target index rebuild or
+    binding change. Keep SQL Server's backend binding revision distinct from main's event sequence.
   - `TsqlQueryHints` uses guarded ScriptDom parsing to keep source spans and ordered projection slots. Resolve
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index

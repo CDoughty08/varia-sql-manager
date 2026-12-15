@@ -434,7 +434,7 @@ async function checkDescribeHints(page, mod, application, languageCalls, connect
   await compact.click()
   await expect(quickInputActive(page)).toContainText('Cancel')
   await send.click()
-  await expect(option(page, '2 · customer')).toContainText('varchar(64) · Nullable')
+  await expect(option(page, '2 · customer')).toContainText('varchar(64) · May be null')
   await expect(option(page, '1 · a')).toContainText('tinyint · Not null')
   await quickInput(page).screenshot({ path: imagePath('describe-result') })
   await option(page, '2 · customer').click()

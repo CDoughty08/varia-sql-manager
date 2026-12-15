@@ -115,7 +115,7 @@ export class QueryHintController implements Disposable {
         const registration = this.demandChanged.subscribe(listener)
         return () => registration.dispose()
       }
-    }, objectSearch)
+    }, objectSearch, deps.describeOutput)
     const bus = events.subscribe(event => {
       if (event.type === 'documents.closed') {
         this.tabs.delete(event.tabId)
@@ -383,7 +383,8 @@ export class QueryHintController implements Disposable {
       const statement = facts.items.find(item => item.kind === 'scope' && item.describeCandidate && item.returnsRows && item.parent === undefined)
       if (statement) {
         const { start, end } = statement.span
-        const current = caret >= start && (caret < end || caret === end && end === text.length)
+        // Only a single SELECT can be a candidate, so no following scope can own its end.
+        const current = caret >= start && caret <= end
         if (showsHint(values, 'describeSchema', view, { current, smart: current, selected: false, hasSelection: false })) {
           const { lineNumber, column } = model.getPositionAt(start)
           const full = values['textEditor.queryHints.appearance.statementDensity'] === 'full'

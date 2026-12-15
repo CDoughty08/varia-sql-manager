@@ -1146,7 +1146,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const queryHints = new QueryHintController({
     commands: () => commands,
-    describeOutput: new DescribeOutputService({ api, documents, queries, connections, backend, sqlLanguage, settings, quickInput, notifications }),
+    describeOutput: new DescribeOutputService({ api, documents, queries, connections, backend, sqlLanguage, objectSearch, settings, quickInput, notifications }),
     monaco, documents, connections, backend, sqlLanguage, objectSearch, settings, quickInput, editorPeek, editorGroups, panes, workspace, queries, events
   })
   const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, sqlQuickFixes, bigQueryCostHygiene, queryHints, search: objectSearch })

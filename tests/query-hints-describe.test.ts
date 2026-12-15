@@ -5,6 +5,7 @@ import { methodPolicies, methodProviders, optionsAllow, requestProvider } from '
 import { describeLimits, type DescribeOutputRequest, type DescribedSchema } from '../src/shared/query-hints/describe'
 import { Emitter } from '../src/renderer/src/core/events'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
+import { HintCacheBudget } from '../src/renderer/src/languages/HintCacheBudget'
 import { DescribeOutputService, type DescribeOwner } from '../src/renderer/src/languages/DescribeOutputService'
 import type { VariaApi } from '../src/shared/contracts'
 
@@ -61,12 +62,12 @@ describe('Describe output schema IPC', () => {
   })
 })
 
-function fixture() {
+function fixture(budget = new HintCacheBudget()) {
   const quickInput = new QuickInputService({ capture: () => null, restore: vi.fn() })
   const describe = vi.fn<VariaApi['languageDescribeOutput']>(async () => ({ ok: true, value: schema }))
   const cancel = vi.fn<VariaApi['languageCancel']>(async () => ({ ok: true, value: { cancelled: 1 } }))
   const state = {
-    owner: true, live: true, generation: 1, epoch: 0, revision: 1, version: 1, enabled: true, selected: false, activeId: id,
+    owner: true, live: true, generation: 1, epoch: 0, revision: 1, bindingRevision: 0, version: 1, enabled: true, selected: false, activeId: id,
     provider: 'sqlserver', query: {} as object, multiMode: undefined as string | undefined, database: request.database
   }
   const signal = new Emitter<void>()
@@ -84,7 +85,13 @@ function fixture() {
   }
   const owner: DescribeOwner = { editor: editor as unknown as DescribeOwner['editor'], id, current: () => state.owner }
   const notifications = { notify: vi.fn() }
+  const indexes: Record<string, { requestId?: string, status?: { builtAt: string } }> = {}
+  const indexSignal = new Emitter<void>()
   const service = new DescribeOutputService({
+    objectSearch: {
+      getSnapshot: () => ({ indexes }),
+      subscribe(f: () => void) { const sub = indexSignal.subscribe(f); return () => sub.dispose() }
+    },
     api: { languageDescribeOutput: describe, languageCancel: cancel }, quickInput, notifications,
     settings: { ...store, getSnapshot: () => ({ revision: state.revision, values: { 'textEditor.queryHints.enabled': state.enabled } }) },
     documents: {
@@ -93,15 +100,15 @@ function fixture() {
     backend: { ...store, getSnapshot: () => ({ state: { status: 'ready', generation: state.generation } }) },
     queries: { ...store, executionVersion: () => 0, getSnapshot: () => ({ [id]: state.query }) },
     connections: {
-      ...store, isLiveSqlServer: () => state.live, get: () => ({ id: connectionId, generation: 1, server: 'Example', database: request.database })
+      ...store, isLiveSqlServer: () => state.live, get: () => ({ id: connectionId, generation: 1, server: 'Example', database: request.database, bindingRevision: state.bindingRevision })
     },
     sqlLanguage: { ...store, hintBinding: () => ({
       key: 'key', epoch: state.epoch, documentId: id, generation: 1,
       context: { providerId: 'sqlserver', connectionId, database: state.database }
     }) }
-  } as unknown as ConstructorParameters<typeof DescribeOutputService>[0])
-  onTestFinished(() => { service.dispose(); quickInput.dispose(); signal.dispose(); changes.dispose(); cursor.dispose() })
-  return { service, state, quickInput, describe, cancel, owner, editor, model, signal, cursor, changes, notifications }
+  } as unknown as ConstructorParameters<typeof DescribeOutputService>[0], budget)
+  onTestFinished(() => { service.dispose(); quickInput.dispose(); signal.dispose(); changes.dispose(); cursor.dispose(); indexSignal.dispose() })
+  return { service, state, quickInput, describe, cancel, owner, editor, model, signal, cursor, changes, notifications, indexes, indexSignal }
 }
 
 describe('explicit SQL Server schema requests', () => {
@@ -124,12 +131,67 @@ describe('explicit SQL Server schema requests', () => {
     expect(service.evidence(owner)).toEqual(schema)
     expect(JSON.stringify(service.evidence(owner))).not.toContain(text)
     expect(service.evidence({ ...owner, id: crypto.randomUUID() })).toBeUndefined()
-    expect(quickInput.getSnapshot().rows[0].item.description).toBe('nvarchar(2) · Nullable')
+    expect(quickInput.getSnapshot().rows[0].item.description).toBe('nvarchar(2) · May be null')
     quickInput.accept(1)
     expect(editor.setPosition).toHaveBeenCalledWith({ lineNumber: 1, column: text.length - 1 })
     state.epoch++
     signal.emit()
     expect(service.evidence(owner)).toBeUndefined()
+    expect(describe).toHaveBeenCalledOnce()
+  })
+
+  it('rechecks the backend binding revision and allows fresh consent after a binding change', async () => {
+    const { service, state, quickInput, owner, describe, signal } = fixture()
+    const stale = service.describe(owner)
+    state.bindingRevision = 7
+    signal.emit()
+    expect(quickInput.visible).toBe(false)
+    await stale
+    expect(describe).not.toHaveBeenCalled()
+    const fresh = service.describe(owner)
+    quickInput.accept(1)
+    await fresh
+    expect(describe).toHaveBeenCalledExactlyOnceWith({ ...request, bindingRevision: 7, requestId: expect.any(String) })
+    expect(service.evidence(owner)).toEqual(schema)
+  })
+
+  it('drops only the affected schema on a rebuild and cancels a description racing a new index snapshot', async () => {
+    const { service, quickInput, owner, describe, indexes, indexSignal, cancel } = fixture()
+    const first = service.describe(owner)
+    quickInput.accept(1)
+    await first
+    indexes[crypto.randomUUID()] = { requestId: crypto.randomUUID() }
+    indexSignal.emit()
+    expect(service.evidence(owner)).toEqual(schema)
+    indexes[connectionId] = { requestId: crypto.randomUUID() }
+    indexSignal.emit()
+    expect(service.evidence(owner)).toBeUndefined()
+    expect(quickInput.visible).toBe(false)
+    let complete!: (answer: Awaited<ReturnType<VariaApi['languageDescribeOutput']>>) => void
+    describe.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    const pending = service.describe(owner)
+    quickInput.accept(1)
+    await Promise.resolve()
+    indexes[connectionId] = { ...indexes[connectionId], status: { builtAt: '2026-01-01T00:00:00Z' } }
+    indexSignal.emit()
+    expect(cancel).toHaveBeenCalledWith([describe.mock.calls[1][0].requestId])
+    complete({ ok: true, value: schema })
+    await pending
+    expect(service.evidence(owner)).toBeUndefined()
+    expect(quickInput.visible).toBe(false)
+  })
+
+  it('closes the schema inspector and discards evidence when the graph budget evicts it', async () => {
+    const budget = new HintCacheBudget(512)
+    const { service, owner, quickInput, describe } = fixture(budget)
+    const pending = service.describe(owner)
+    quickInput.accept(1)
+    await pending
+    expect(service.evidence(owner)).toEqual(schema)
+    expect(quickInput.visible).toBe(true)
+    expect(budget.retain({}, { items: 'x'.repeat(470) }, vi.fn())).toBe(true)
+    expect(service.evidence(owner)).toBeUndefined()
+    expect(quickInput.visible).toBe(false)
     expect(describe).toHaveBeenCalledOnce()
   })
 
