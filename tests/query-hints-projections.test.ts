@@ -28,6 +28,44 @@ function labels(prefs: HintOverrides = {}, context: Partial<Omit<ProjectionConte
 const always = { 'textEditor.queryHints.defaultMode': 'always' } as const
 
 describe('inline query projection labels', () => {
+  it('distinguishes an indexed scalar function return from an indexed column', () => {
+    const sql = 'SELECT app.TotalPrice(Id) FROM Thing'
+    const end = sql.indexOf(' FROM')
+    const result = projectionLabels({ ...graph, items: [
+      { kind: 'scope', id: 0, span: { start: 0, end: sql.length }, returnsRows: true },
+      { kind: 'output', form: 'expression', id: 1, ordinal: 1, scope: 0, span: { start: 7, end },
+        type: { value: { base: 'money' }, evidence: 'index' } }
+    ] }, {
+      settings: { ...activeHintSettings.defaults, ...always, 'textEditor.queryHints.outputType.computed': true },
+      text: sql, caret: 7, selections: [], view: { provider: 'sqlserver' }
+    })
+    expect(result).toMatchObject([{ id: 'outputType', label: 'money', evidence: 'Indexed metadata' }])
+  })
+
+  it.each(['\n', '\r\n'])('keeps the exact end boundary active before %j without spanning whitespace', nl => {
+    const input = text + nl + '  '
+    for (const prefs of [
+      { 'textEditor.queryHints.outputType.mode': 'statement' },
+      { ...always, 'textEditor.queryHints.outputType.scope': 'statement' }
+    ] as const) {
+      const types = (caret: number) => labels(prefs, { caret, text: input }).filter(x => x.id === 'outputType')
+      expect(types(text.length)).toHaveLength(2)
+      expect(types(text.length + nl.length)).toHaveLength(0)
+    }
+  })
+
+  it('prefers the next statement when two scopes touch', () => {
+    const input = 'SELECT a;SELECT b'
+    const items = [0, 9].flatMap((start, index) => [
+      { kind: 'scope', id: index * 2, span: { start, end: index ? input.length : 9 }, returnsRows: true },
+      { ...graph.items[1], id: index * 2 + 1, scope: index * 2, span: { start: start + 7, end: start + 8 } }
+    ])
+    const result = projectionLabels(queryHintGraphSchema(input).parse({ ...graph, items }), {
+      settings: { ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'statement' },
+      text: input, caret: 9, selections: [], view: { provider: 'sqlserver' }
+    })
+    expect(result.filter(x => x.id === 'outputType').map(x => x.anchor)).toEqual([input.length])
+  })
   it('separates computed expressions, aggregates, windows and source nullability', () => {
     const values = (prefs: HintOverrides) => projectionLabels({
       ...graph, items: [

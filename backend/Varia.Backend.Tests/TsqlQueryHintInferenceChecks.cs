@@ -257,5 +257,51 @@ internal static partial class TsqlQueryHintChecks
             (await Bind(service, narrow, families: ["implicitConversion"])).Items.Count(i => i.Conversion is not null) == 1 &&
             (await Bind(service, narrow, families: ["outputType"])).Items.All(i => i.Conversion is null),
             "explicit casts require narrowing, suppress certainty for discarded spaces, and never retain literal contents");
+
+        const string nested = "DECLARE @n smallint, @b bigint; SELECT CAST(@n+@b AS int), CONVERT(bigint,@n+@b), " +
+            "TRY_CAST(@n+@b AS int), TRY_CONVERT(bigint,@n+@b); SELECT COUNT(@n+@b), COUNT_BIG(@n+@b), COUNT(*)";
+        foreach (var families in new string[][] { ["implicitConversion"], ["narrowing"], ["implicitConversion", "narrowing"] })
+        {
+            var graph = await Bind(service, nested, families: families);
+            var inner = graph.Items.Where(i => i.Conversion is { Explicit: false }).ToArray();
+            check(!graph.IsIncomplete && inner.Length == 6 &&
+                inner.All(i => nested[i.Span.Start..i.Span.End] == "@n" &&
+                    i.Conversion is { From.Base: "smallint", To.Base: "bigint", Context: "expression" }) &&
+                graph.Items.Count(i => i.Conversion is { Explicit: true }) == (families.Contains("narrowing") ? 2 : 0),
+                "COUNT and non-text CAST operands emit implicit changes independently of explicit cast hints");
+        }
+
+        const string wrapped = "DECLARE @b bigint; SELECT CAST(('private') AS varchar(3)) " +
+            "FROM (SELECT 1 AS id) AS d WHERE ((d.id)) = @b";
+        var wrappers = await Bind(service, wrapped, families: ["narrowing"]);
+        check(wrappers.Items.Where(i => i.Conversion is not null).ToArray() is [
+                { Conversion: { Explicit: true, CertainLoss: true } },
+                { Conversion: { Column: true, Context: "predicate", From.Base: "int", To.Base: "bigint" } } site] &&
+            wrapped[site.Span.Start..site.Span.End] == "((d.id))",
+            "transparent parentheses preserve literal and column evidence along with the original operand span");
+
+        foreach (var condition in new[] { "CASE @n WHEN @b", "CASE WHEN @n = @b" })
+        {
+            var sql = "DECLARE @n smallint, @b bigint; SELECT " + condition + " THEN 1 ELSE 0 END";
+            var converted = await Bind(service, sql, families: ["implicitConversion"]);
+            check(converted.Items.Where(i => i.Conversion is not null).ToArray() is
+                [{ Conversion: { Context: "predicate", From.Base: "smallint", To.Base: "bigint" } } operand] &&
+                sql[operand.Span.Start..operand.Span.End] == "@n", "simple and searched CASE compare the same operand");
+        }
+        check((await Bind(service, "DECLARE @n smallint, @b bigint; SELECT CASE @n WHEN @b THEN 1 WHEN 2 THEN 3 END",
+            families: ["implicitConversion"])).Items.All(i => i.Conversion is null),
+            "multiple comparisons do not invent a single conversion at the shared CASE site");
+
+        foreach (var newline in new[] { "\n", "\r\n" })
+        {
+            var literal = "'a\\" + newline + "b'";
+            var continued = await Bind(service, "SELECT " + literal + ", N" + literal +
+                ", CAST(" + literal + " AS varchar(2)), CAST(N" + literal + " AS nvarchar(2)), 'a\\b'",
+                families: ["outputType", "narrowing"]);
+            check(Outputs(continued) is [{ Type: null }, { Type: null }, { Type.Value.Capacity.Size: 2 },
+                { Type.Value.Capacity.Size: 2 }, { Type.Value.Capacity.Size: 3 }] &&
+                continued.Items.All(i => i.Conversion is null),
+                "line continuations cannot inflate literal widths or prove truncation, but a plain backslash counts");
+        }
     }
 }

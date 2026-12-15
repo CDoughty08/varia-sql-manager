@@ -1,5 +1,6 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import projections from './fixtures/query-hints/projections.json'
+import { googleSqlFunctions } from '../src/shared/googlesql/catalog'
 import { join, resolve } from 'node:path'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -132,6 +133,48 @@ describe('real .NET sidecar over protocol v2', () => {
       const values = await run('INSERT T (id) VALUES (CAST(NULL AS int))', ['nullability'])
       expect(values).toContainEqual(expect.objectContaining({ kind: 'output', nullable: { value: true, evidence: 'inferred' } }))
       expect(values.some(item => 'type' in item)).toBe(false)
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+  it.each(['sqlserver', 'bigquery'] as const)('validates %s argument roles and implicit destinations over the wire', async providerId => {
+    type Query = BackendMethods['language.queryHints']['params']
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    const run = async (text: string, families: Query['families']) => {
+      const request: Query = { documentId, requestId: crypto.randomUUID(), version: ++version, text, context: { providerId }, families }
+      expect(validateRequest('language.queryHints', request)).toEqual(request)
+      const result = await call(connection, 'language.queryHints', request)
+      expect(validateResult('language.queryHints', result, request)).toEqual(result)
+      return result
+    }
+    try {
+      const google = providerId === 'bigquery'
+      const sample = "SELECT /* 😀 */ " + (google ? "SUBSTR('hello', 2, 3)" : "SUBSTRING('hello', 2, 3)")
+      const built = await run(sample, ['argument'])
+      const roles = built.items.filter(item => item.kind === 'argument')
+      expect(roles.map(item => item.argument.parameter)).toEqual(google ? ['value', 'position', 'length'] : ['expression', 'start', 'length'])
+      expect(roles.map(item => sample.slice(item.span.start, item.span.end))).toEqual(["'hello'", '2', '3'])
+      if (google) {
+        const values = { SUBSTR: "'abc', 1, 2", REPEAT: "'abc', 2", STRPOS: "'abc', 'a'", REPLACE: "'abc', 'a', 'z'" }
+        for (const [fn, args] of Object.entries(values)) {
+          const signatures = googleSqlFunctions.find(f => f.name === fn)!.signatures
+          expect(signatures).toHaveLength(1)
+          const parameters = signatures[0].parameters.map(p => p.replace(/[\[\]]/g, ''))
+          const actual = await run('SELECT ' + fn + '(' + args + ')', ['argument'])
+          expect(actual.items.flatMap(i => i.kind === 'argument' ? [i.argument.parameter] : [])).toEqual(parameters)
+        }
+      }
+      const local = google
+        ? "CREATE TEMP TABLE t (x INT64, y STRING); INSERT t VALUES (2,'abc')"
+        : "DECLARE @t TABLE (x int, y varchar(8)); INSERT @t VALUES (2,'abc')"
+      const write = await run(local, ['insertTarget'])
+      expect(write.edges.map(edge => edge.kind)).toEqual(['assigns', 'assigns'])
+      expect(write.items.filter(i => i.kind === 'target')).toMatchObject([
+        { implicit: true, name: { evidence: 'syntax', value: 'x' } }, { implicit: true, name: { evidence: 'syntax', value: 'y' } }
+      ])
+      const unknown = await run('SELECT a.k FROM A a JOIN B b ON a.k=b.k', ['relationship', 'partialKey'])
+      expect(unknown.items.some(i => i.kind === 'relationship' || i.kind === 'partialKey')).toBe(false)
     } finally {
       expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
     }

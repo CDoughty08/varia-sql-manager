@@ -16,8 +16,10 @@ internal sealed partial class GoogleSqlQueryHints
         internal readonly string? Kind = kind, Name = name;
         internal readonly QueryHintSpan? Identifier = identifier;
         internal readonly Dictionary<string, int> Columns = new(StringComparer.Ordinal);
+        internal Dictionary<int, string>? Types;
         internal int Scope;
         internal bool Unknown, Written;
+        internal HashSet<string>? StarColumns;
 
         internal void Add(string? name, int output)
         {
@@ -175,6 +177,12 @@ internal sealed partial class GoogleSqlQueryHints
                 if (!facts.Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
                     Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"), Form: "column"))) return false;
             }
+            if ((inserts || trace) && create.Columns.Elements is [.., GoogleSqlColumnDefinition { TrailingComma: null }] &&
+                create.Columns.Elements.All(item => item is GoogleSqlColumnDefinition
+                    { Type: GoogleSqlSimpleTypeNode { Parameters: null, Collate: null } simple, ConstraintsAndOptions.Count: 0 } column &&
+                    BqNames.IsColumn(Identifier(column.Name)) && Scalar(simple.TypeName.Text) is not null))
+                declaredTargets[temp.Scope] = [.. create.Columns.Elements.Cast<GoogleSqlColumnDefinition>()
+                    .Select(column => Identifier(column.Name)!)];
         }
         temporary[key] = temp;
         return true;

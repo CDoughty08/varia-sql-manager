@@ -5,9 +5,8 @@ namespace Varia.Backend.Language;
 
 internal sealed partial class TsqlQueryHints
 {
-    private Func<Value>? Target(InsertSpecification insert, ColumnReferenceExpression column)
+    private Func<Value>? Target(InsertSpecification insert, string column)
     {
-        var parts = column.MultiPartIdentifier.Identifiers;
         var table = insert.Target as NamedTableReference;
         var variable = (insert.Target as VariableTableReference)?.Variable;
         if (variable is not null || table is not null && Temp(table.SchemaObject))
@@ -15,14 +14,14 @@ internal sealed partial class TsqlQueryHints
             var name = variable?.Name ?? table!.SchemaObject.BaseIdentifier.Value;
             var definitions = variable is null ? temps : tableVariables;
             if (definitions.GetValueOrDefault(Key(name)) is not { } local || name != local.Name ||
-                !local.Columns.TryGetValue(Key(parts[0].Value), out var id) || slots[id].Item.Name?.Value != parts[0].Value)
+                !local.Columns.TryGetValue(Key(column), out var id) || slots[id].Item.Name?.Value != column)
                 return null;
-            return () => new(values[id].Type);
+            return () => new(values[id].Type, Evidence: slots[id].Item.Form is null ? "syntax" : null);
         }
         if (table is null || catalog is null || table.SchemaObject.Identifiers.Count == 1 &&
             ctes.ContainsKey(Key(table.SchemaObject.BaseIdentifier.Value))) return null;
-        var probe = catalog.Request(database, table, parts);
-        return () => IndexedValue(probe);
+        var probe = catalog.Request(database, table, column);
+        return () => IndexedValue(probe, destination: true);
     }
 
     private void Results(List<int> starts, int width, int? destination, bool rows = false)
@@ -69,31 +68,36 @@ internal sealed partial class TsqlQueryHints
                 Predicate(binary.SecondExpression, inputs, scope, context, depth + 1);
                 break;
             case BooleanComparisonExpression comparison:
-                var first = Compile(comparison.FirstExpression, inputs, scope, depth + 1);
-                var second = Compile(comparison.SecondExpression, inputs, scope, depth + 1);
-                afterValues.Add(() =>
-                {
-                    var left = first();
-                    var right = second();
-                    if (left.Type is not { } a || right.Type is not { } b) return;
-                    if (Text(a) && Text(b))
-                    {
-                        if (Collated(a, left, right).Type is null) return;
-                        Promote(comparison.FirstExpression, a, b);
-                        Promote(comparison.SecondExpression, b, a);
-                    }
-                    else if (Text(a) && Integral(b)) Conversion(scope, comparison.FirstExpression, a, b, context);
-                    else if (Text(b) && Integral(a)) Conversion(scope, comparison.SecondExpression, b, a, context);
-                    else
-                    {
-                        if (Decimal(a) && IntegerConstant(comparison.SecondExpression) ||
-                            Decimal(b) && IntegerConstant(comparison.FirstExpression)) return;
-                        Conversion(scope, comparison.FirstExpression, a, NumericOperand(a, b), context);
-                        Conversion(scope, comparison.SecondExpression, b, NumericOperand(b, a), context);
-                    }
-                });
+                Compare(comparison.FirstExpression, comparison.SecondExpression, inputs, scope, context, depth + 1);
                 break;
         }
+    }
+
+    private void Compare(ScalarExpression lhs, ScalarExpression rhs, List<Input> inputs, int scope, string context, int depth)
+    {
+        var first = Compile(lhs, inputs, scope, depth);
+        var second = Compile(rhs, inputs, scope, depth);
+        afterValues.Add(() =>
+        {
+            var left = first();
+            var right = second();
+            if (left.Type is not { } a || right.Type is not { } b) return;
+            if (Text(a) && Text(b))
+            {
+                if (Collated(a, left, right).Type is null) return;
+                Promote(lhs, a, b);
+                Promote(rhs, b, a);
+            }
+            else if (Text(a) && Integral(b)) Conversion(scope, lhs, a, b, context);
+            else if (Text(b) && Integral(a)) Conversion(scope, rhs, b, a, context);
+            else
+            {
+                if (Decimal(a) && IntegerConstant(rhs) ||
+                    Decimal(b) && IntegerConstant(lhs)) return;
+                Conversion(scope, lhs, a, NumericOperand(a, b), context);
+                Conversion(scope, rhs, b, NumericOperand(b, a), context);
+            }
+        });
 
         void Promote(ScalarExpression operand, QueryHintType from, QueryHintType other)
         {
@@ -111,11 +115,12 @@ internal sealed partial class TsqlQueryHints
         string context, bool explicitCast = false)
     {
         if (!conversions || from is null || to is null) return;
-        var loss = explicitCast && operand is StringLiteral literal &&
+        var inner = Unwrap(operand);
+        var loss = explicitCast && inner is StringLiteral literal &&
             from.Capacity is { Size: int length } left && to.Capacity is { Size: int limit } right &&
             Text(from) && Text(to) && left.Unit == right.Unit && length > limit &&
             literal.Value.AsSpan(limit).ContainsAnyExcept(' ');
-        Conversion(scope, Span(operand), operand is ColumnReferenceExpression, from, to, context, explicitCast, loss);
+        Conversion(scope, Span(operand), inner is ColumnReferenceExpression, from, to, context, explicitCast, loss);
     }
 
     private void Conversion(int scope, QueryHintSpan span, bool column, QueryHintType? from, QueryHintType? to,

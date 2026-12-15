@@ -4,6 +4,9 @@ import type { HintValues } from '../../../shared/settings/query-hints'
 import { spaceScale } from '../../../shared/theme/metrics'
 import { quickInputLimits } from '../quickinput/QuickInputService'
 
+// The inspector includes a line and column before the explanation.
+export const hintEvidenceLimit = quickInputLimits.description - 40
+
 /** An already eligible label with a one-based Monaco anchor. For a projection, anchor after the expression or alias. */
 export interface QueryHintLabel {
   readonly line: number
@@ -12,6 +15,8 @@ export interface QueryHintLabel {
   readonly evidence: string
   readonly projection?: number
   readonly statement?: boolean
+  /** Index into this editor revision's local actions. The language service cannot send an action. */
+  readonly action?: number
   readonly priority?: number
 }
 
@@ -38,17 +43,18 @@ export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'ge
   const labels: QueryHintLabel[] = []
   for (const item of items) {
     if (!item) continue
-    const { line, column, label, evidence, projection, statement, priority } = item
-    if (!safe(label, quickInputLimits.label) || !safe(evidence, quickInputLimits.description - 40)
+    const { line, column, label, evidence, projection, statement, priority, action } = item
+    if (!safe(label, quickInputLimits.label) || !safe(evidence, hintEvidenceLimit)
       || !Number.isInteger(line) || line < 1 || line > model.getLineCount() || !Number.isInteger(column) || column < 1
       || (priority !== undefined && (!Number.isInteger(priority) || priority < 0 || priority > 100))
       || (projection !== undefined && !Number.isSafeInteger(projection))
+      || (action !== undefined && (!Number.isSafeInteger(action) || action < 0 || action >= queryHintLimits.items))
       || (statement !== undefined && typeof statement !== 'boolean')) continue
     const text = model.getLineContent(line)
     if (column > text.length + 1 || /[\uDC00-\uDFFF]/.test(text.charAt(column - 1))) continue
     bytes += encoder.encode(label).length + encoder.encode(evidence).length
     if (bytes > queryHintLimits.metadataBytes) return []
-    labels.push({ line, column, label, evidence, projection, statement, priority })
+    labels.push({ line, column, label, evidence, projection, statement, priority, action })
   }
   return labels.sort(byPosition)
 }
@@ -61,6 +67,18 @@ export function hintColumn(text: string, item: QueryHintLabel) {
 
 /** Preserve AA contrast on the editor and its selection in both built-in themes. */
 export const hintOpacity = (percent: number) => Math.max(70, percent)
+
+// Monaco's basic wrapping engine measures UTF-16 units, including combining marks, rather than
+// the grapheme clusters returned by getVisibleColumnFromPosition. Budget uncertain units as wide.
+export function wrappedCells(text: string, tabSize: number, wide: number) {
+  let cells = 0
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    if (code === 9) cells += tabSize - cells % tabSize
+    else cells += code < 32 || code > 255 ? wide : 1
+  }
+  return cells
+}
 
 interface Viewport {
   readonly ranges: readonly { startLineNumber: number, endLineNumber: number }[]
@@ -121,6 +139,7 @@ export function hintRows(sorted: readonly QueryHintLabel[], appearance: QueryHin
 export function inlineLabel(label: string, appearance: QueryHintAppearance, width: (text: string) => number): string {
   const format = (text: string) => appearance.brackets ? `[${text}]` : text
   if (width(format(label)) <= appearance.maxWidth) return format(label)
+  if (width(format('…')) > appearance.maxWidth) return ''
   const chars = Array.from(label)
   let lo = 0, hi = chars.length
   while (lo < hi) {
