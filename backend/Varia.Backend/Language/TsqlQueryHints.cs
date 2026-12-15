@@ -133,8 +133,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         break;
                     case InsertStatement { InsertSpecification.InsertSource: SelectInsertSource or ValuesInsertSource } insert:
                         if (InFocus(insert)) Insert(insert);
-                        if (insert.InsertSpecification.Target is NamedTableReference { SchemaObject: var path } && Temp(path) &&
-                            temps.GetValueOrDefault(Key(path.BaseIdentifier.Value)) is { } prior) written.Add(prior.Id);
+                        InvalidateWrites(insert);
                         break;
                     default:
                         // DDL, dynamic SQL, control flow or an unknown SET may invalidate later bindings.

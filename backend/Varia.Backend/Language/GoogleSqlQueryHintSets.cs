@@ -15,7 +15,7 @@ internal sealed partial class GoogleSqlQueryHints
         {
             if (query is GoogleSqlWithQueryExpression with)
             {
-                if (!Follow && !sets && !inserts && !types || with.WithClause.RecursiveKeyword is not null)
+                if (!Follow && !sets && !inserts && !Projects || with.WithClause.RecursiveKeyword is not null)
                     return Reject("unsupported");
                 // Each WITH has a distinct namespace. Bind a definition before making its name
                 // visible, so a nested definition can still read an enclosing object of that name.
@@ -97,6 +97,7 @@ internal sealed partial class GoogleSqlQueryHints
             var site = declares is not null || root is null ? span : Span(select);
             if (!Project(select, site, root, op?.OperatorKeyword.Text.ToLowerInvariant(), declares, out starts[index], starInputs)) return false;
         }
+        if (!sets && !Follow && !inserts) return true;
         // A later unsupported FROM expression must not leave an apparently valid route prefix.
         var first = starts[0];
         if (stable && insert is not null && (inserts || trace) && !Pair("assigns", first - 1, root!.Value, width)) return false;
@@ -193,7 +194,9 @@ internal sealed partial class GoogleSqlQueryHints
             var (node, operation) = entry;
             switch (node)
             {
-                case GoogleSqlSelectExpression select when Flat(select) || Follow && SimpleProjection(select):
+                case GoogleSqlSelectExpression select when Flat(select) || SimpleProjection(select) &&
+                    (Follow || Projects && select.FromClause?.Source is GoogleSqlSubqueryTableExpression ||
+                        stars && select.Items.Any(Star)):
                     branches.Add(new(select, operation));
                     break;
                 case GoogleSqlParenthesizedQueryExpression parens:

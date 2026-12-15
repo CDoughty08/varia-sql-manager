@@ -174,7 +174,7 @@ internal sealed partial class GoogleSqlQueryHints
                     Identifier(column.Name) is not { } name) return Reject("unsupported");
                 if (!temp.Columns.TryAdd(Key(name), next)) return Reject("ambiguous");
                 if (!facts.Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
-                    Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"), Form: "column"))) return false;
+                    Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax")))) return false;
             }
         }
         temporary[key] = temp;

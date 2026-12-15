@@ -107,7 +107,7 @@ internal static class GoogleSqlQueryHintChecks
             "SELECT STRUCT(7 AS x)", "SELECT 1 + 2", "SELECT CAST([1] AS ARRAY<INT64>)" })
             check(Bind(query) is { IsIncomplete: true } partial && partial.Items.All(i => i.Type is null && i.Nullable is null),
                 "GoogleSQL avoids guessing unsupported expression types for " + query);
-        foreach (var query in new[] { "SELECT 1 UNION ALL BY NAME SELECT 2", "SELECT 1 FROM (SELECT 2) AS t",
+        foreach (var query in new[] { "SELECT 1 UNION ALL BY NAME SELECT 2",
             "SELECT 1 FROM UNNEST([1]) AS x", "SELECT 1 FROM a LEFT JOIN b ON a.id=b.id", "SELECT 1 GROUP BY 1",
             "WITH RECURSIVE c AS (SELECT 1) SELECT 1 FROM c", "SET @@dataset_id='other'; SELECT 1", "SELECT AS STRUCT 1 AS x",
             "SELECT CAST(7 AS", "SELECT 'open" })
@@ -397,8 +397,24 @@ internal static class GoogleSqlQueryHintChecks
             [{ Type.Value.Base: "INT64" }, { Type.Value.Base: "INT64", Type.Evidence: "inferred" }] &&
             types.Items.All(i => i.Origin is null && i.Relation is null) && types.Edges.Count == 0,
             "GoogleSQL CTE direct types do not require tracing or mappings");
+        foreach (var sql in new[] { "WITH c AS (SELECT 1 AS x) SELECT x, CAST(3 AS STRING), 4 FROM c ORDER BY 1",
+            "SELECT x, CAST(3 AS STRING), 4 FROM (SELECT 1 AS x) c ORDER BY 1" })
+        {
+            var positions = Bind(sql, ["ordinal"]);
+            var valuesOnly = Bind(sql, ["outputType"]);
+            var states = Bind(sql, ["nullability"]);
+            check(!positions.IsIncomplete && positions.Items.Single(i => i.Kind == "ordinal").Output is { } output &&
+                positions.Items[output].Name?.Value == "x" && !valuesOnly.IsIncomplete &&
+                valuesOnly.Items.Where(i => i.Kind == "output").Select(i => i.Type?.Value?.Base).SequenceEqual(["INT64", "INT64", "STRING", "INT64"]) &&
+                states.Items.Where(i => i.Kind == "output").Select(i => i.Nullable?.Value).SequenceEqual([false, null, false, false]) &&
+                states.Items.All(i => i.Type is null) && new[] { positions, valuesOnly, states }.All(r => r.Edges.Count == 0),
+                "ordinal, type and nullability evidence over a local scope are independent of tracing: " + sql);
+        }
+        var hidden = Bind("DECLARE n STRING; WITH c AS (SELECT 1 AS x) SELECT (n) FROM c", ["outputType"]);
+        check(hidden.Items.Last(i => i.Kind == "output").Type is null, "a local relation cannot fall back to a script variable");
         var union = Bind("WITH c AS (SELECT 1 AS x UNION ALL SELECT 1.5 AS y) SELECT x FROM c", ["outputType"]);
-        check(union.Items.Last(i => i.Kind == "output").Type is null, "a set cannot inherit its first arm's type");
+        check(union.Items.Last(i => i.Kind == "output").Type is null && union.Edges.Count == 0,
+            "a type-only request cannot inherit the first arm's type or enable set mapping");
         var skipped = Bind("SELECT x FROM UNNEST([1]) AS x; SELECT a.id FROM ds.A a", ["lineage"]);
         check(skipped.IsIncomplete && skipped.Items.Last(i => i.Kind == "output").Origin is ["ds", "A", "id"],
             "GoogleSQL unsupported FROM does not suppress a later independent projection");
@@ -443,7 +459,7 @@ internal static class GoogleSqlQueryHintChecks
             anonymous.Edges.Any(e => anonymous.Items[e.From].Origin is ["ds", "Source", "id"] &&
                 anonymous.Items[e.To].Name?.Value == "z"),
             "anonymous GoogleSQL derived columns keep their underlying output without fabricating an alias");
-        foreach (var partial in new[] { "a.x + b.x", "a.x + @unknown", "a.x + (SELECT b.x FROM t b)" })
+        foreach (var partial in new[] { "a.x + b.x", "a.x + @unknown", "a.x + (SELECT b.x FROM t b)", "a.x + ds.lookup_value()" })
         {
             var result = Bind("SELECT " + partial + " AS incomplete, a.y AS known FROM ds.A a", ["lineage", "trace"]);
             check(result.IsIncomplete && result.Items.All(i => i.Kind != "expression") &&
@@ -472,6 +488,10 @@ internal static class GoogleSqlQueryHintChecks
         check(readers.Length == 2 && written.Edges.Single(e => written.Items[e.From].Origin is ["ds", "S", "id"]).To == readers[0].Id &&
             written.Edges.All(e => e.To != readers[1].Id || written.Items[e.From].Kind == "source"),
             "a temporary write no longer exposes the creating projection as the only source after the write");
+        var omitted = Bind("CREATE TEMP TABLE t AS SELECT s.id FROM ds.S s; INSERT t VALUES (9); SELECT id FROM t", ["lineage"]);
+        check(omitted.Items.Where(i => i.DefinitionId is not null).Select(i => i.Usage).SequenceEqual(["write", "read"]) &&
+            omitted.Edges.All(e => e.Kind == "contributes" && omitted.Items[e.From].Kind == "source"),
+            "omitted target lists keep a write without fabricating an assignment or stale row origin");
         var readAt = rewrite.LastIndexOf("SELECT", StringComparison.Ordinal);
         var refocused = Bind(rewrite, ["lineage"], focus: new(readAt, readAt + 6));
         check(refocused.Items.Last(i => i.Kind == "output").Origin is ["t", "id"] &&
@@ -570,9 +590,11 @@ internal static class GoogleSqlQueryHintChecks
             "one-part paths need a dataset while two-part paths only need the billing project");
         check(Known("DECLARE id STRING; SELECT id FROM Sales.Orders") &&
             Unknown("DECLARE id STRING; SELECT id FROM Sales.Listed"), "a missing column does not prove a variable binding");
+        var localTemp = Local("CREATE TEMP TABLE Orders AS SELECT 's' AS Id; SELECT Id FROM Orders");
         check(Unknown("SELECT Id FROM Orders; SET @@dataset_project_id = 'other-project';") &&
-            Unknown("CREATE TEMP TABLE Orders AS SELECT 's' AS Id; SELECT Id FROM Orders"),
-            "job-wide project changes and temporary DDL suppress persistent bindings across the script");
+            localTemp.IsIncomplete && localTemp.Items.Where(i => i.Kind == "output").ToArray() is
+                [{ Type.Value.Base: "STRING" }, { Type: null }] && localTemp.Items.All(i => i.Type?.Evidence != "index"),
+            "job-wide project changes and temporary DDL suppress persistent bindings even without lineage");
         foreach (var source in new[] { "sales.Orders", "Sales.orders", "_SESSION.Orders", "Sales.Listed",
             "Sales.Bulk", "Sales.Prior", "Sales.Cut", "`varia-emulator.Sales.Orders*`" })
             check(Unknown("SELECT Id FROM " + source), "GoogleSQL refuses uncertain metadata at " + source);

@@ -118,7 +118,7 @@ function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['
       to.relation === undefined || left.end > right.start) return false
     const declaration = items.get(from.scope), use = items.get(to.relation)
     return declaration?.kind === 'scope' && (declaration.declarationKind === 'temp' || declaration.declarationKind === 'tableVariable') &&
-      use?.kind === 'source' && use.definitionId === declaration.id && use.usage !== 'write'
+      use?.kind === 'source' && use.definitionId === declaration.id && use.usage === 'read'
   }
   switch (kind) {
     case 'assigns':
@@ -279,7 +279,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   for (const node of items.values()) {
     if ((node.kind === 'expression' || node.kind === 'output') && node.relation !== undefined) {
       const relation = items.get(node.relation)
-      if (relation?.kind !== 'source' || relation.scope !== node.scope) return false
+      if (relation?.kind !== 'source' || relation.scope !== node.scope || relation.usage === 'write') return false
     }
     if (node.kind === 'source' && node.definitionId !== undefined) {
       if (node.path) return false

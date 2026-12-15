@@ -51,7 +51,7 @@ internal sealed partial class TsqlQueryHints
                 token.ThrowIfCancellationRequested();
                 Output(row.ColumnValues[j], scope, j + 1);
             }
-            if (matches) Pair("assigns", scope + 1, root + 1, width);
+            if (matches && (inserts || trace)) Pair("assigns", scope + 1, root + 1, width);
             if (trace)
                 for (var j = 0; j < row.ColumnValues.Count && !OverBudget; j++)
                     Trace(row.ColumnValues[j], scope, scope + 1 + j);

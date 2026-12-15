@@ -423,7 +423,8 @@ internal static class TsqlQueryHintChecks
                 graph.Items.Count(i => i.DeclarationKind == "cte" && i.Identifier is not null) == 2 &&
                 graph.Edges.Contains(new("contributes", output[0].Id, operands[0].Id, "syntax")) &&
                 graph.Edges.Contains(new("contributes", operands[1].Id, output[2].Id, "syntax")) &&
-                graph.Edges.Contains(new("contributes", output[2].Id, output[3].Id, "syntax")),
+                graph.Edges.Contains(new("contributes", output[2].Id, output[3].Id, "syntax")) &&
+                graph.Edges.Contains(new("contributes", output[3].Relation!.Value, output[3].Id, "syntax")),
                 family + " resolves CTE renames, multi-input expressions and final ordinals independently");
         }
 
@@ -467,7 +468,7 @@ internal static class TsqlQueryHintChecks
                     "SELECT c.bad + c.good AS still_bad, c.good FROM c", families: [family]);
                 var projected = Outputs(partial);
                 check(partial.IsIncomplete && projected.Length == 4 &&
-                    !partial.Items.Any(i => i.Kind == "expression") && partial.Edges.Count == 2 &&
+                    !partial.Items.Any(i => i.Kind == "expression") && partial.Edges.Count == 3 &&
                     partial.Edges.All(e => e.To == projected[1].Id || e.To == projected[3].Id),
                     "discard the whole failed expression and its dependants without suppressing siblings: " + tail);
             }
@@ -496,6 +497,27 @@ internal static class TsqlQueryHintChecks
             !changed.Edges.Any(e => e.From == values[0].Id && e.To == values[^1].Id) &&
             changed.Edges.Any(e => e.From == values[^1].Relation && e.To == values[^1].Id),
             "a later insert stops lineage at the temporary table rather than claiming only its original rows");
+        foreach (var insert in new[] {
+            "INSERT dbo.Dest(a) OUTPUT inserted.a INTO #t(a) SELECT b FROM dbo.Added",
+            "WITH w AS (SELECT a FROM #t) INSERT w(a) SELECT b FROM dbo.Added",
+            "INSERT tempdb..#t(a) SELECT b FROM dbo.Added"
+        })
+        {
+            var script = "SELECT CAST(a AS int) AS a INTO #t FROM dbo.Original; " + insert + "; SELECT a AS result FROM #t";
+            var at = script.LastIndexOf("SELECT", StringComparison.Ordinal);
+            foreach (var focus in new QueryHintSpan?[] { null, new(at, at + 6) })
+            {
+                var updated = await Bind(service, script, families: ["lineage", "outputType"], focus: focus);
+                var result = Outputs(updated)[^1];
+                check(result is { Name.Value: "result", Type.Value.Base: "int", Origin: ["#t", "a"] } &&
+                    updated.Edges.Where(e => e.To == result.Id).ToArray() is [{ Kind: "contributes" } read] &&
+                    read.From == result.Relation && updated.Items[read.From].Usage == "read",
+                    "even out-of-focus writes preserve the temp shape but stop prior row provenance: " + insert);
+            }
+        }
+        var unmapped = await Bind(service, "CREATE TABLE #t(a int); INSERT #t(a) VALUES(1)", families: ["lineage"]);
+        check(unmapped.Items.Any(i => i.Usage == "write") && unmapped.Edges.Count == 0,
+            "a lineage request retains local writes without enabling VALUES assignments");
         var missing = await Bind(service, "WITH c AS (SELECT 1 AS x) SELECT c.x + c.missing FROM c", families: ["lineage"]);
         check(missing.IsIncomplete && missing.Edges.Count == 0, "a missing local column invalidates a resolved sibling operand");
         var independent = await Bind(service, "WITH c AS (SELECT CAST(dbo.Udf(1) AS int) AS x) SELECT x FROM c",
@@ -512,7 +534,8 @@ internal static class TsqlQueryHintChecks
             "a write without explicit targets has no assignment edge but a later read still maps");
         var nested = await Bind(service, "WITH c AS (SELECT 1 AS a) INSERT dbo.T(b) SELECT d.x FROM (SELECT a AS x FROM c) d;",
             families: ["trace"]);
-        check(nested.Edges.Count(e => e.Kind == "assigns") == 1 && nested.Edges.Count(e => e.Kind == "contributes") == 2,
+        check(nested.Edges.Count(e => e.Kind == "assigns") == 1 && nested.Edges.Count(e => e.Kind == "contributes" && nested.Items[e.From].Kind == "output") == 2 &&
+            nested.Edges.Count(e => e.Kind == "contributes" && nested.Items[e.From].Kind == "source") == 2,
             "an INSERT follows the final SELECT past CTE and derived declarations");
         foreach (var bad in new[]
         {
