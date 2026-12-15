@@ -18,7 +18,7 @@ export interface QueryHintStar {
 function answer(projection: QueryHintProjection): LanguageLookupAnswer {
   return {
     state: 'ready', path: projection.path, truncated: false,
-    object: { name: projection.path[2], kind: 'table', detailed: true },
+    object: { name: projection.path[2], kind: 'table', detailed: true, starVisibilityKnown: true },
     items: projection.columns.map(name => ({ kind: 'column', name }))
   }
 }

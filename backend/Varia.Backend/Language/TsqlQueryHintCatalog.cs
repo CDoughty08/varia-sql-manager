@@ -30,9 +30,9 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
         internal bool Collect(string name, TypedDetail? value, ref int count)
         {
             if (invalid) return true;
-            if (value is not { Ordinal: > 0 } column || (column.Flags & TypedFlags.ColumnSet) != 0)
+            if (value is not { Ordinal: > 0, Hidden: not null, ColumnSet: false } column)
                 invalid = true;
-            else if ((column.Flags & TypedFlags.Hidden) == 0)
+            else if (column.Hidden == false)
             {
                 if (++count > QueryHintBuilder.MaxItems) return false;
                 var type = preview && TsqlQueryHintTypes.Indexed(column) is not null ? column.TypeText : null;

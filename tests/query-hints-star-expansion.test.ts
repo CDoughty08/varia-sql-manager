@@ -31,7 +31,7 @@ function graph(columns = names): QueryHintsResult {
 
 const answer = (path: string[], names: string[], big = false): LanguageLookupAnswer => ({
   path, state: 'ready', truncated: false,
-  object: { detailed: true, name: path[2], kind: big ? 'bqTable' : 'table', bytes: 200_000_000 },
+  object: { detailed: true, ...!big && { starVisibilityKnown: true as const }, name: path[2], kind: big ? 'bqTable' : 'table', bytes: 200_000_000 },
   items: names.map(name => ({ kind: big ? 'bqColumn' : 'column', name }))
 })
 
