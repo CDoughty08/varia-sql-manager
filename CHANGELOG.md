@@ -6,6 +6,7 @@
 
 #### Workbench
 
+- **Conversion hints.** See which operand changes type in SQL Server and GoogleSQL. Independently flag narrower destinations and check width, encoding, precision or scale before importing data.
 - **Query hints.** See types, nullability and the columns behind numeric sort positions in the SQL Server and BigQuery editors. Customize each hint, choose different defaults for each engine, or reveal hints just for the current tab.
 - **GoogleSQL expression hints.** Follow nested fields through UNNEST, choose how many levels of ARRAY and STRUCT types to display and compare input types with the combined type of a set operation.
 - **Column sources.** Follow aliases through common table expressions, derived tables and temporary objects. Choose the nearest or base source and see how GoogleSQL matches columns by name across set operations.

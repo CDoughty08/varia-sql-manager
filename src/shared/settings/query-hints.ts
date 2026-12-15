@@ -64,7 +64,7 @@ const help: Record<string, string> = {
   typingPause: 'Wait this long after typing before refreshing hints.',
   hold: 'Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture.',
   maxItems: 'Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels.',
-  localInference: 'Infer types locally from the SQL and metadata already available to the editor.',
+  localInference: 'Infer types, conversions and narrowing risks locally from the SQL and metadata already available to the editor.',
   inlineDensity: 'Choose how much space inline labels use.',
   compactNames: 'Shorten names in labels where possible.',
   brackets: 'Enclose labels in square brackets, such as [tinyint].',
@@ -81,6 +81,17 @@ const help: Record<string, string> = {
   scope: 'Narrow the eligible sites. Selection shows nothing when there is no selection.',
   priority: 'Higher values take precedence when labels compete for space.',
   detail: 'Choose a brief or detailed label.',
+  columnOnly: 'Show only conversions on a column, skipping literals, parameters and computed expressions.',
+  'implicitConversion.widening': 'Include type changes that preserve the source range.',
+  'implicitConversion.lossy': 'Include changes that can lose information or reject a value.',
+  'narrowing.precision': 'Include smaller integer ranges or potential precision loss in floating-point conversions.',
+  'narrowing.scale': 'Include destinations that keep fewer fractional digits.',
+  'narrowing.width': 'Include shorter text and binary destinations. Unknown sizes never prove overflow.',
+  'narrowing.encoding': 'Include text conversions where a change of encoding can affect the value.',
+  'narrowing.explicitCasts': 'Include narrowing caused by a written cast in a supported expression.',
+  'narrowing.certain': 'Include literals proven to exceed a destination width.',
+  'narrowing.potential': 'Include type-level risks where individual values could still fit.',
+  'narrowing.units': 'Identify bytes, UTF-16 code units and GoogleSQL characters in narrowing hints.',
   'outputType.direct': 'Include direct column references where the type is known.',
   'outputType.casts': 'Include explicit casts with a known target type.',
   'outputType.literals': 'Include literals where the dialect determines their type.',
@@ -194,7 +205,7 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'implicitConversion', 'narrowing'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.appearance.hideEditing',

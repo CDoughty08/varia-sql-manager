@@ -9,7 +9,27 @@ internal sealed record QueryHintFacet<T>(T? Value, string? Evidence = null, stri
 internal sealed record QueryHintCapacity(object Size, string Unit);
 internal sealed record QueryHintType(string Base, QueryHintCapacity? Capacity = null, byte? Precision = null, byte? Scale = null, string? Collation = null);
 internal sealed record QueryHintConversion(QueryHintType From, QueryHintType To, string Context, bool Column, bool Explicit,
-    bool? CertainLoss = null);
+    bool? CertainLoss = null, int? LiteralLength = null, bool? IntegerFits = null)
+{
+    // Prove the simple value can survive a narrower numeric domain without sending its contents.
+    // Columns, compound expressions, decimals, and non-decimal literal syntax stay type-level risks.
+    internal static bool? Fits(string text, QueryHintSpan span, string from, QueryHintType to)
+    {
+        if (from is not ("INT64" or "int") || span.End - span.Start > 20 ||
+            !long.TryParse(text.AsSpan(span.Start, span.End - span.Start), System.Globalization.NumberStyles.AllowLeadingSign,
+                System.Globalization.CultureInfo.InvariantCulture, out var value)) return null;
+        var fits = to.Base switch
+        {
+            "tinyint" => value is >= 0 and <= byte.MaxValue,
+            "smallint" => value is >= short.MinValue and <= short.MaxValue,
+            "FLOAT64" => value is >= -9_007_199_254_740_992 and <= 9_007_199_254_740_992,
+            "numeric" or "decimal" or "NUMERIC" or "BIGNUMERIC" when to.Precision is { } p && to.Scale is { } s =>
+                value == 0 || p - s >= value.ToString(System.Globalization.CultureInfo.InvariantCulture).TrimStart('-').Length,
+            _ => false
+        };
+        return fits ? true : null;
+    }
+}
 internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, int? Parent = null, bool? ReturnsRows = null,
     int? Scope = null, int? Source = null, int? Ordinal = null, QueryHintFacet<string>? Name = null,
     QueryHintFacet<QueryHintType>? Type = null, QueryHintFacet<bool?>? Nullable = null,
@@ -153,6 +173,12 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 item.NullExtended is not null || item.SetType is not null || item.Computation is not null ||
                 change.Context is not ("predicate" or "join" or "expression" or "set" or "write") ||
                 change.Explicit && change.Context != "expression" || change.CertainLoss == false || change.From == change.To ||
+                change.IntegerFits is not null && (change.IntegerFits != true || change.Column ||
+                    change.CertainLoss is not null || change.LiteralLength is not null) ||
+                change.LiteralLength is { } length && (request.Context.ProviderId != Providers.BigQuery ||
+                    change.Context != "write" || change.Column || length < 0 || length > item.Span.End - item.Span.Start - 2 ||
+                    change.From.Base != change.To.Base || change.To.Capacity?.Size is not int capacity ||
+                    (length > capacity) != (change.CertainLoss == true)) ||
                 !request.Families.Contains("narrowing") && (change.Explicit || !request.Families.Contains("implicitConversion")))
                 throw Invalid();
             return TypeBytes(change.From) + TypeBytes(change.To);

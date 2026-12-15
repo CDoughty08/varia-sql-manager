@@ -1,5 +1,5 @@
 import { expect } from './smoke.mjs'
-import { hintSamples, importSample, namedSample, nestedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { conversionSql, hintSamples, importSample, namedSample, nestedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
@@ -201,6 +201,10 @@ async function configure(page, application, failures) {
   await ui.control('ordinal.maxLength').focus()
   await capture('ordinal')
   await ui.control('ordinal.expression').selectOption('alias')
+  await ui.control('implicitConversion.lossy').focus()
+  await capture('implicit-conversion')
+  await ui.control('narrowing.explicitCasts').focus()
+  await capture('narrowing')
 
   await move('appearance', 'Appearance')
   await ui.control('appearance.align').check()
@@ -254,6 +258,51 @@ async function configure(page, application, failures) {
   await dialogClosed(view, 'Options')
   await page.bringToFront()
   await editorTextbox(page).focus()
+}
+
+async function checkConversions(page, mod, application, provider) {
+  const google = provider === 'bigquery'
+  const sql = conversionSql[provider]
+  const predicate = google ? '[INT64 → NUMERIC]' : '[smallint → int]'
+  const risk = google ? '[Too long · STRING → STRING(3) · characters]' : '[Risk · varchar(12) → varchar(3) · bytes]'
+  await pasteScript(page, mod, application, sql)
+  await page.keyboard.press('Escape')
+  await settings(page, { enabled: true, defaultMode: 'off', 'implicitConversion.mode': 'always',
+    'narrowing.mode': 'off', 'appearance.maxWidth': 490 })
+  await expect(labels(page)).toHaveText(google ? [predicate] : ['[varchar(12) → varchar(3)]', predicate])
+  await captureEditor(page, provider + '-implicit-conversion')
+  await settings(page, { 'implicitConversion.predicates': false, 'implicitConversion.writes': false })
+  await expect(labels(page)).toHaveCount(0)
+  await settings(page, { 'implicitConversion.mode': 'off', 'narrowing.mode': 'always' })
+  await expect(labels(page)).toHaveText([risk])
+  await captureEditor(page, provider + '-narrowing')
+  await palette(page, 'Inspect Query Hints')
+  await expect(quickInputRows(page)).toContainText(google ? 'exceeds the write limit' : 'shortened or rejected')
+  await quickInput(page).screenshot({ path: imagePath(provider + '-narrowing-inspector') })
+  await page.keyboard.press('Escape')
+  if (google) {
+    await settings(page, { 'narrowing.certain': false })
+    await expect(labels(page)).toHaveCount(0)
+  } else {
+    await settings(page, { 'narrowing.explicitCasts': true, 'narrowing.potential': false })
+    await expect(labels(page)).toHaveText(['[Too long · varchar(4) → varchar(2) · bytes]'])
+    await captureEditor(page, 'explicit-cast-overflow')
+    await settings(page, { 'narrowing.explicitCasts': false, 'narrowing.potential': true,
+      'implicitConversion.writes': true, 'implicitConversion.mode': 'always', 'appearance.labels': 2 })
+    await expect(labels(page)).toHaveText([risk, '[Implicit write]'])
+    await captureEditor(page, 'conversion-shared-operand')
+    await settings(page, { 'appearance.labels': 1, 'implicitConversion.priority': 90 })
+    await expect(labels(page)).toHaveText(['[varchar(12) → varchar(3)]'])
+    await expect(queryHintOverflow(page)).toBeVisible()
+    await captureEditor(page, 'conversion-priority')
+  }
+  await settings(page, { localInference: false })
+  await expect(labels(page)).toHaveCount(0)
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(sql)
+  await settings(page, { enabled: !google, defaultMode: 'statement', 'implicitConversion.mode': null, 'narrowing.mode': null,
+    'implicitConversion.predicates': null, 'implicitConversion.writes': null, 'implicitConversion.priority': null,
+    'narrowing.explicitCasts': null, 'narrowing.potential': null, 'narrowing.certain': null, localInference: null,
+    'appearance.labels': null, 'appearance.maxWidth': null })
 }
 
 async function checkMappings(page, mod, application) {
@@ -401,7 +450,8 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
 
   await settings(page, {
     defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
-    'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null
+    'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null,
+    'implicitConversion.mode': null, 'narrowing.mode': null
   })
   const complete = ['[tinyint]', '[varchar(64)]', '[nullable]', '[b]']
   await expect(labels(page)).toHaveText(complete)
@@ -440,6 +490,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await palette(page, 'Toggle Query Hints for This Tab')
   await expect(labels(page)).toHaveText(complete)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
+  await checkConversions(page, mod, application, 'sqlserver')
   await checkMappings(page, mod, application)
   await expect(labels(page)).toHaveCount(0)
   expect(await activity(languageCalls)).toEqual(before)
@@ -458,7 +509,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveText(['[INT64]', '[STRING]', '[customer]'])
   await captureEditor(page, 'bigquery')
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
-  expect(calls.at(-1).params).toMatchObject({ families: ['insertTarget', 'lineage', 'ordinal', 'outputType', 'setMapping', 'trace'], context: { providerId: 'bigquery', connectionId } })
+  expect(calls.at(-1).params).toMatchObject({ families: ['implicitConversion', 'insertTarget', 'lineage', 'narrowing', 'ordinal', 'outputType', 'setMapping', 'trace'], context: { providerId: 'bigquery', connectionId } })
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
   await settings(page, { enabled: false })
   await expect(labels(page)).toHaveCount(0)
@@ -491,6 +542,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveText(['[INT64]'])
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(nestedSample)
   await settings(page, { enabled: false, 'outputType.depth': null, 'outputType.computed': null, 'outputType.windows': null })
+  await checkConversions(page, mod, application, 'bigquery')
   await expect(labels(page)).toHaveCount(0)
   await pasteScript(page, mod, application, hintSamples.bigquery)
   await page.keyboard.press('Escape')

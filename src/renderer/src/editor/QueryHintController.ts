@@ -231,6 +231,7 @@ export class QueryHintController implements Disposable {
     const { values, revision } = this.deps.settings.getSnapshot()
     const view = this.view(slot, binding)
     const families = activeHintIds.filter(id => {
+      if ((id === 'implicitConversion' || id === 'narrowing') && !values['textEditor.queryHints.localInference']) return false
       const { mode } = resolveHintMode(values, id, view)
       if (id !== 'trace') return requestsHint(mode, view.reveal)
       if (slot.trace.explicit) return requestsHint(mode, true)

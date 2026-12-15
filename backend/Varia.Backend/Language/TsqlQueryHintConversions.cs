@@ -126,7 +126,8 @@ internal sealed partial class TsqlQueryHints
             Decimal(from) && Decimal(to) && from.Precision == to.Precision && from.Scale == to.Scale) return;
         if (!Compatible(from, to)) return;
         slots.Add((new(slots.Count, "conversion", span, Scope: scope, Conversion:
-            new(from, to, context, column, explicitCast, certain ? true : null)), null));
+            new(from, to, context, column, explicitCast, certain ? true : null,
+                IntegerFits: column ? null : QueryHintConversion.Fits(request.Text, span, from.Base, to))), null));
     }
 
     private static bool Compatible(QueryHintType from, QueryHintType to) =>

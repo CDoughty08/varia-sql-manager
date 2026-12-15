@@ -110,10 +110,47 @@ function scopeReply(result, text, named) {
   return result
 }
 
+export const conversionSql = {
+  sqlserver: "INSERT dbo.Contacts (Code)\nSELECT\n    s.Reference\nFROM dbo.Incoming s\nWHERE s.Units > 2;\nSELECT CAST('west' AS varchar(2))",
+  bigquery: "INSERT Sales.Contacts (Code)\nSELECT\n    'west'\nFROM Sales.Incoming s\nWHERE s.Units > NUMERIC '2'"
+}
+
+function conversionReply(result, text, families) {
+  const { items, edges } = result
+  if (!families.includes('implicitConversion') && !families.includes('narrowing')) return result
+  const google = result.provider === 'bigquery'
+  const first = google ? text.length : text.indexOf(';') + 1
+  const span = word => ({ start: text.indexOf(word), end: text.indexOf(word) + word.length })
+  const sized = size => ({ base: 'varchar', capacity: { size, unit: 'bytes' } })
+  const operand = span(google ? "'west'" : 's.Reference')
+  items.push({ kind: 'scope', id: 0, span: { start: 0, end: first }, destination: [google ? 'Sales' : 'dbo', 'Contacts'] },
+    { kind: 'target', id: 1, scope: 0, span: span('Code'), ordinal: 1, name: { value: 'Code', evidence: 'syntax' } },
+    { kind: 'scope', id: 2, parent: 0, span: { start: text.indexOf('SELECT'), end: first } },
+    { kind: 'output', id: 3, scope: 2, span: operand, ordinal: 1, form: google ? 'literal' : 'column' },
+    { kind: 'conversion', id: 4, scope: 2, span: operand, conversion: {
+      context: 'write', column: !google, explicit: false,
+      ...google ? { from: { base: 'STRING' }, to: { base: 'STRING', capacity: { size: 3, unit: 'characters' } },
+        literalLength: 4, certainLoss: true } : { from: sized(12), to: sized(3) }
+    } },
+    { kind: 'conversion', id: 5, scope: 2, span: span('s.Units'), conversion: {
+      context: 'predicate', column: true, explicit: false, from: { base: google ? 'INT64' : 'smallint' },
+      to: { base: google ? 'NUMERIC' : 'int' }
+    } })
+  edges.push({ kind: 'assigns', from: 3, to: 1, evidence: 'syntax' })
+  if (!google && families.includes('narrowing')) {
+    items.push({ kind: 'scope', id: 6, returnsRows: true, span: { start: text.lastIndexOf('SELECT'), end: text.length } },
+      { kind: 'conversion', id: 7, scope: 6, span: span("'west'"), conversion: {
+        context: 'expression', column: false, explicit: true, certainLoss: true, from: sized(4), to: sized(2)
+      } })
+  }
+  return result
+}
+
 export function queryHintReply({ context, version, text, families }) {
   const provider = context.providerId
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
+  if (context.connectionId && text.replaceAll('\r\n', '\n') === conversionSql[provider]) return conversionReply(result, text, families)
   if (text.replaceAll('\r\n', '\n') === importSample) return importReply(result, text, families)
   if (text.replaceAll('\r\n', '\n') === scopeSample) return scopeReply(result, text, false)
   if (provider === 'bigquery' && text.replaceAll('\r\n', '\n') === namedSample) {

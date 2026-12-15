@@ -205,5 +205,9 @@ internal static partial class TsqlQueryHintChecks
             (await Bind(service, narrow, families: ["implicitConversion"])).Items.Count(i => i.Conversion is not null) == 1 &&
             (await Bind(service, narrow, families: ["outputType"])).Items.All(i => i.Conversion is null),
             "explicit casts require narrowing, suppress certainty for discarded spaces, and never retain literal contents");
+        const string integer = "SELECT CAST(42 AS tinyint), CAST(-1 AS tinyint), CAST(1000 AS decimal(4,2))";
+        check((await Bind(service, integer, families: ["narrowing"])).Items.Where(i => i.Conversion is not null)
+            .Select(i => i.Conversion).ToArray() is [{ IntegerFits: true }, { IntegerFits: null }, { IntegerFits: null }],
+            "only a direct integer in the target range can rule out numeric narrowing");
     }
 }

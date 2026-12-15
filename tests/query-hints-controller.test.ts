@@ -285,7 +285,7 @@ describe('editor query hints', () => {
     expect(queryHints).not.toHaveBeenCalled()
     expect(controller.toggleReveal(tab)).toBe(true)
     await tick()
-    expect(queryHints.mock.calls[0][1]).toEqual(['insertTarget', 'lineage', 'nullability', 'outputType', 'setMapping', 'trace'])
+    expect(queryHints.mock.calls[0][1]).toEqual(['implicitConversion', 'insertTarget', 'lineage', 'narrowing', 'nullability', 'outputType', 'setMapping', 'trace'])
     expect(queryHintViews.has(editor)).toBe(true)
     expect(controller.toggleMute(tab)).toBe(true)
     expect(queryHintViews.has(editor)).toBe(false)
@@ -304,6 +304,25 @@ describe('editor query hints', () => {
     expect(queryHintViews.has(editor)).toBe(false)
     expect(controller.inspect(tab)).toBe(false)
     expect(controller.setMode(tab, 'ordinal', 'always')).toBe(false)
+    await tick()
+    expect(queryHints).toHaveBeenCalledTimes(2)
+  })
+
+  it('requests each conversion family on its own and withholds both while local inference is disabled', async () => {
+    const { slot, queryHints, settings } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.narrowing.mode': 'always',
+      'textEditor.queryHints.localInference': false
+    })
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints).not.toHaveBeenCalled()
+    settings.set({ 'textEditor.queryHints.localInference': true })
+    await tick()
+    expect(queryHints.mock.calls[0][1]).toEqual(['narrowing'])
+    settings.set({ 'textEditor.queryHints.narrowing.mode': 'off', 'textEditor.queryHints.implicitConversion.mode': 'always' })
+    await tick()
+    expect(queryHints.mock.calls[1][1]).toEqual(['implicitConversion'])
+    settings.set({ 'textEditor.queryHints.localInference': false })
     await tick()
     expect(queryHints).toHaveBeenCalledTimes(2)
   })

@@ -110,6 +110,43 @@ function header(kind: number, length: number, id = 1, arg = 0, flags = 0, magic 
 const requestFrame = (id: number, value: unknown) => encodeFrame(FrameKind.REQUEST, id, 0, encodeControl(value))
 
 describe('real .NET sidecar over protocol v2', () => {
+  it.each(['sqlserver', 'bigquery'] as const)('proves %s conversion direction and length evidence with other families hidden', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    const run = async (text: string, families: ('narrowing' | 'implicitConversion')[]) => {
+      const request = { documentId, requestId: crypto.randomUUID(), version: ++version, context: { providerId }, text, families }
+      expect(validateRequest('language.queryHints', request)).toEqual(request)
+      const response = await call(connection, 'language.queryHints', request)
+      expect(validateResult('language.queryHints', response, request)).toEqual(response)
+      return response.items.filter(item => item.kind === 'conversion').map(({ span, conversion }) =>
+        ({ operand: text.slice(span.start, span.end), ...conversion }))
+    }
+    try {
+      if (providerId === 'bigquery') {
+        const write = "CREATE TEMP TABLE t(code STRING(3), bin BYTES(6)); INSERT t(code, bin) VALUES ('😃abc', b'abc')"
+        expect(await run(write, ['narrowing'])).toMatchObject([
+          { operand: "'😃abc'", context: 'write', certainLoss: true, literalLength: 4, to: { capacity: { size: 3, unit: 'characters' } } },
+          { operand: "b'abc'", context: 'write', literalLength: 3, to: { capacity: { size: 6, unit: 'bytes' } } }
+        ])
+        expect(await run('SELECT 1 n UNION ALL BY NAME SELECT 2.0 n', ['implicitConversion'])).toMatchObject([
+          { operand: '1', context: 'set', integerFits: true, from: { base: 'INT64' }, to: { base: 'FLOAT64' } }
+        ])
+      } else {
+        expect(await run('SELECT CAST(5 AS tinyint)', ['narrowing'])).toMatchObject([{ operand: '5', integerFits: true }])
+        const cast = "SELECT CAST(N'𝄞xyz' AS nvarchar(3))"
+        expect(await run(cast, ['narrowing'])).toMatchObject([
+          { operand: "N'𝄞xyz'", explicit: true, certainLoss: true, from: { capacity: { size: 5, unit: 'utf16' } } }
+        ])
+        expect(await run(cast, ['implicitConversion'])).toEqual([])
+        expect(await run('DECLARE @s smallint, @i int; SELECT @i WHERE @s = @i', ['implicitConversion'])).toMatchObject([
+          { operand: '@s', context: 'predicate', from: { base: 'smallint' }, to: { base: 'int' } }
+        ])
+      }
+      expect(await run('INSERT T (a) SELECT * FROM S', ['narrowing', 'implicitConversion'])).toEqual([])
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
   it('validates GoogleSQL nested types, coercion spans and independent mapping types from the real binder', async () => {
     type Request = BackendMethods['language.queryHints']['params']
     const connection = sharedBackend(), documentId = crypto.randomUUID()

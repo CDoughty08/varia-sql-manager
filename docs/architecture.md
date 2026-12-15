@@ -267,6 +267,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index
     cannot admit a lookup array. An unknown-width wildcard stops ordinal assignment for later columns.
+  - Conversion hints use the binder's exact operand span. A write or set conversion needs a matching
+    assignment or branch edge. Keep implicit conversion visibility independent of narrowing filters.
+    Compare only like units and distinguish source type capacity from a measured literal length. A
+    GoogleSQL write to a narrower parameterized type can reject a value. Omit the literal text and
+    numeric value from evidence.
   - An explicit INSERT owns its target slots. Each VALUES row and positional set branch owns a separate
     projection scope. Publish `assigns` and `branch` edges only for fully proven widths. Later branches point
     to their first counterpart. `query-hint-mappings.ts` follows those links without inferring a common type.

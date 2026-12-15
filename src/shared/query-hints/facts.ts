@@ -30,7 +30,7 @@ const dataType = z.strictObject({
 
 const conversion = z.strictObject({
   from: dataType, to: dataType, context: z.enum(['predicate', 'join', 'expression', 'write', 'set']),
-  column: z.boolean(), explicit: z.boolean(), certainLoss: z.literal(true).optional()
+  column: z.boolean(), explicit: z.boolean(), certainLoss: z.literal(true).optional(), literalLength: offset.optional(), integerFits: z.literal(true).optional()
 }).refine(({ from, to, context, explicit }) =>
   (!explicit || context === 'expression') &&
   (from.base !== to.base || from.capacity?.size !== to.capacity?.size || from.capacity?.unit !== to.capacity?.unit ||
@@ -157,6 +157,34 @@ export function hintBoundary(text: string, at: number): boolean {
       || text[at - 1] === '\r' && text[at] === '\n'))
 }
 
+function conversionUnit(type: QueryHintDataType, provider: ProviderId) {
+  if (!type.capacity) return true
+  const { size, unit } = type.capacity
+  if (provider === 'bigquery') return size !== 'max' &&
+    (type.base === 'STRING' && unit === 'characters' || type.base === 'BYTES' && unit === 'bytes')
+  if (size === 'max' && !['varchar', 'nvarchar', 'varbinary'].includes(type.base)) return false
+  return ['char', 'varchar', 'binary', 'varbinary'].includes(type.base) && unit === 'bytes' ||
+    ['nchar', 'nvarchar'].includes(type.base) && unit === 'utf16'
+}
+
+// Length is a value fact about one direct literal, never an expression type parameter.
+// A cast can establish overflow in SQL Server. An oversized GoogleSQL write can be rejected.
+function validLength(provider: ProviderId, change: QueryHintConversion, span: number) {
+  const { literalLength, certainLoss, from, to } = change
+  if (literalLength === undefined && !certainLoss) return true
+  const limit = to.capacity
+  if (!limit || limit.size === 'max' || change.column) return false
+  if (provider === 'bigquery') return literalLength !== undefined && literalLength <= span - 2 &&
+    change.context === 'write' && from.base === to.base && !from.capacity &&
+    (to.base === 'STRING' && limit.unit === 'characters' || to.base === 'BYTES' && limit.unit === 'bytes') &&
+    (literalLength > limit.size) === !!certainLoss
+  const actual = from.capacity
+  return literalLength === undefined && change.explicit && actual !== undefined && actual.size !== 'max' &&
+    actual.size <= span - 2 && actual.size > limit.size && actual.unit === limit.unit &&
+    (actual.unit === 'bytes' && ['char', 'varchar'].includes(to.base) && from.base === 'varchar' ||
+      actual.unit === 'utf16' && ['nchar', 'nvarchar'].includes(to.base) && from.base === 'nvarchar')
+}
+
 /** Passive analysis cannot claim provider evidence. Index evidence requires a live binding. */
 export function validHintGraph(value: QueryHintGraph, text: string, passive?: { connected: boolean; metadataBytes: number; families: readonly string[] }): boolean {
   if (value.isIncomplete !== (value.reasons.length > 0) || new Set(value.reasons).size !== value.reasons.length) return false
@@ -209,6 +237,12 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
     } else if (scope) {
       if (node.kind === 'conversion') {
         const change = node.conversion
+        if (!conversionUnit(change.from, value.provider) || !conversionUnit(change.to, value.provider)) return false
+        if (!validLength(value.provider, change, end - start)) return false
+        if (change.integerFits && (change.column || change.literalLength !== undefined || change.certainLoss ||
+          end - start > 20 || !/^[+-]?[0-9]+$/.test(text.slice(start, end)) ||
+          (value.provider === 'sqlserver' ? change.from.base !== 'int' || !['smallint', 'tinyint', 'decimal', 'numeric'].includes(change.to.base)
+            : change.from.base !== 'INT64' || !['FLOAT64', 'NUMERIC', 'BIGNUMERIC'].includes(change.to.base)))) return false
         if (passive && !passive.families.includes('narrowing') &&
           (change.explicit || !passive.families.includes('implicitConversion'))) return false
         metadataBytes += typeBytes(change.from) + typeBytes(change.to)

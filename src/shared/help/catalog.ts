@@ -44,7 +44,7 @@ export const guideCatalog = {
   'query-hints': {
     title: 'Read a query without running it',
     summary: 'See output types, nullability and sort positions. Trace columns through INSERT and set operations in SQL Server and BigQuery.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'decimal', 'outer join', 'window functions', 'ARRAY', 'STRUCT', 'UNNEST'],
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'decimal', 'outer join', 'window functions', 'ARRAY', 'STRUCT', 'UNNEST', 'implicit conversion', 'narrowing', 'overflow'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
@@ -68,10 +68,14 @@ export const guideCatalog = {
       'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.insertTarget.mode',
       'textEditor.queryHints.setMapping.mode', 'textEditor.queryHints.trace.mode', 'textEditor.queryHints.trace.trigger',
       'textEditor.queryHints.lineage.mode', 'textEditor.queryHints.setMapping.byName',
+      'textEditor.queryHints.localInference', 'textEditor.queryHints.implicitConversion.mode', 'textEditor.queryHints.narrowing.mode',
+      'textEditor.queryHints.narrowing.explicitCasts', 'textEditor.queryHints.narrowing.potential',
       'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates', 'textEditor.queryHints.outputType.windows',
       'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin', 'textEditor.queryHints.insertTarget.targetType', 'textEditor.queryHints.setMapping.typeDetail'],
     gestures: [],
     sourceAreas: ['backend/Varia.Backend/Language/TsqlQueryHintInference.cs', 'backend/Varia.Backend/Language/GoogleSqlQueryHintExpressions.cs',
+      'src/renderer/src/editor/query-hint-conversions.ts', 'backend/Varia.Backend/Language/TsqlQueryHintConversions.cs',
+      'backend/Varia.Backend/Language/GoogleSqlQueryHintConversions.cs',
       'src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
       'src/renderer/src/editor/query-hint-mappings.ts', 'src/renderer/src/editor/query-hint-trace.ts', 'src/renderer/src/editor/query-hint-trace-view.ts',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']

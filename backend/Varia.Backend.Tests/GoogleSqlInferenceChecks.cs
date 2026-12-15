@@ -140,9 +140,14 @@ internal static partial class GoogleSqlQueryHintChecks
             [{ Type.Value.Capacity: { Size: 3, Unit: "characters" } }, { Type.Value.Capacity: { Size: 8, Unit: "bytes" } },
                 { Type.Value: { Base: "NUMERIC", Precision: 8, Scale: 2 } }] &&
             write.Items.Where(i => i.Kind == "conversion").ToArray() is
-                [{ Conversion: { Context: "write", CertainLoss: true, To.Base: "STRING" } },
-                    { Conversion.To.Base: "BYTES" }, { Conversion: { From.Base: "INT64", To.Precision: 8 } }],
+                [{ Conversion: { Context: "write", CertainLoss: true, LiteralLength: 4, To.Base: "STRING" } },
+                    { Conversion: { To.Base: "BYTES", LiteralLength: 1, CertainLoss: null } }, { Conversion: { From.Base: "INT64", To.Precision: 8 } }],
             "writes retain width units, exact ASCII overflow and parameterized numeric targets");
+        const string literals = "INSERT Sales.Catalog (title) VALUES ('😃ab'), ('😃abc'), ('a\\nbc'), ('')";
+        check(bind(literals, ["narrowing"]).Items.Where(i => i.Conversion is not null).Select(i => i.Conversion).ToArray() is
+            [{ LiteralLength: 3, CertainLoss: null }, { LiteralLength: 4, CertainLoss: true },
+                { LiteralLength: null, CertainLoss: null }, { LiteralLength: 0, CertainLoss: null }],
+            "simple STRING literals count code points, retain empty strings and never guess escape decoding");
         const string compare = "SELECT a.id FROM Sales.Catalog a JOIN Sales.Catalog b ON a.id=b.total WHERE a.id < NUMERIC '2'";
         var comparisons = bind(compare, ["implicitConversion"]);
         check(bind("DECLARE id STRING; SELECT id + CAST(1 AS FLOAT64) FROM Sales.Catalog", ["implicitConversion"])
