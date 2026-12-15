@@ -40,6 +40,7 @@ const expectedTree = [
   '  Query Hints',
   '    General (textEditor.queryHints.general)',
   '    Inline (textEditor.queryHints.inline)',
+  '    Statements (textEditor.queryHints.statement)',
   '    Appearance (textEditor.queryHints.appearance)',
   '    SQL Server overrides (textEditor.queryHints.sqlserver)',
   '    BigQuery overrides (textEditor.queryHints.bigquery)',

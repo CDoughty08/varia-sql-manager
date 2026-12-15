@@ -1,0 +1,187 @@
+import type { editor } from 'monaco-editor/editor/editor.api.js'
+import type { VariaApi } from '../../../shared/contracts'
+import { describeLimits, describeOutputRequestSchema, describeOutputResultSchema, matchesDescribeRequest, type DescribedSchema } from '../../../shared/query-hints/describe'
+import { hintLabelSchema, type QueryHintDataType } from '../../../shared/query-hints/facts'
+import { SnapshotStore } from '../core/store'
+import type { Disposable } from '../core/types'
+import type { Workbench } from '../core/workbench'
+import { isQueryDocument } from '../documents'
+
+type Dependencies = Pick<Workbench, 'documents' | 'queries' | 'connections' | 'backend' | 'sqlLanguage' | 'settings' | 'quickInput' | 'notifications'> &
+  { api: Pick<VariaApi, 'languageDescribeOutput' | 'languageCancel'> }
+
+export interface DescribeOwner {
+  id: string
+  editor: editor.IStandaloneCodeEditor
+  /** The controller still owns this editor, binding and authorized hint action. */
+  current(): boolean
+}
+
+interface Ticket {
+  owner: DescribeOwner
+  model: editor.ITextModel
+  key: string
+  subscriptions: Disposable[]
+  picker?: number
+  sent?: string
+  schema?: DescribedSchema
+}
+
+function formatType(type: QueryHintDataType) {
+  const facets = type.capacity ? [type.capacity.size] : [type.precision, type.scale].filter(value => value !== undefined)
+  return type.base + (facets.length ? '(' + facets.join(', ') + ')' : '')
+}
+
+/** Only an explicit action may capture a document for transmission. Keep one short-lived result, no query text,
+ * no cache keyed by text, and no observer that can reissue a provider request. */
+export class DescribeOutputService extends SnapshotStore<number> implements Disposable {
+  private ticket?: Ticket
+  private readonly stops: (() => void)[]
+  private disposed = false
+
+  constructor(private readonly deps: Dependencies) {
+    super(0)
+    const { documents, queries, connections, backend, sqlLanguage, settings } = deps
+    this.stops = [documents, queries, connections, backend, sqlLanguage, settings].map(store => store.subscribe(() => {
+      if (this.ticket && !this.valid(this.ticket)) this.invalidate()
+    }))
+  }
+
+  private capture(owner: DescribeOwner, allowSelection = false) {
+    if (this.disposed || !owner.current()) return
+    const { id, editor } = owner
+    const { documents, settings, queries, sqlLanguage, connections, backend } = this.deps
+    const doc = documents.get(id), model = editor.getModel(), selections = editor.getSelections()
+    const prefs = settings.getSnapshot()
+    const state = backend.getSnapshot().state
+    const query = queries.getSnapshot()[id]
+    if (!doc || !isQueryDocument(doc) || doc.multiMode || (doc.provider ?? 'sqlserver') !== 'sqlserver' ||
+        !doc.connectionId || !model || model.isDisposed() || editor.inComposition || model.getValueLength() === 0 ||
+        model.getValueLength() > describeLimits.characters || !allowSelection && (selections?.length !== 1 || !selections[0].isEmpty()) ||
+        !prefs.values['textEditor.queryHints.enabled'] || prefs.revision <= 0 || state.status !== 'ready' ||
+        documents.getSnapshot().activeId !== id || documents.getModel(id) !== model || !documents.activeEditors(id).includes(editor) ||
+        query?.running || query?.session || query?.transaction || query?.bigQuerySession) return
+    const binding = sqlLanguage.hintBinding(model)
+    const connection = connections.get(doc.connectionId)
+    if (!binding || binding.documentId !== id || binding.context.providerId !== 'sqlserver' ||
+        !connection || !connections.isLiveSqlServer(connection.id) || binding.context.connectionId !== connection.id ||
+        binding.generation !== state.generation || connection.generation !== state.generation ||
+        doc.targetId && doc.targetId !== connection.targetId) return
+    const database = binding.context.database ?? connection.database
+    if (database !== (doc.database || connection.database) || !hintLabelSchema.max(128).safeParse(database).success ||
+        !hintLabelSchema.safeParse(connection.server).success) return
+    const target = {
+      connectionId: connection.id, generation: connection.generation, bindingRevision: connection.bindingRevision ?? 0,
+      database, sessionId: id, version: model.getVersionId()
+    }
+    const key = JSON.stringify([target, doc.targetId, binding.key, binding.epoch, prefs.revision, queries.executionVersion(id)])
+    return { target, key, model, server: connection.server }
+  }
+
+  available(owner: DescribeOwner) { return !!this.capture(owner) }
+
+  private valid(ticket: Ticket) {
+    if (ticket !== this.ticket) return false
+    const current = this.capture(ticket.owner, !!ticket.schema)
+    return current?.model === ticket.model && current.key === ticket.key
+  }
+
+  evidence(owner: DescribeOwner): DescribedSchema | undefined {
+    const ticket = this.ticket
+    if (ticket?.schema && ticket.owner.id === owner.id && ticket.owner.editor === owner.editor &&
+        owner.current() && this.valid(ticket)) return ticket.schema
+  }
+
+  async describe(owner: DescribeOwner): Promise<void> {
+    const captured = this.capture(owner)
+    if (!captured) return
+    this.invalidate()
+    const { api, quickInput, notifications } = this.deps
+    const { model, target, key, server } = captured
+    const { editor } = owner
+    const cancel = () => this.invalidate(editor)
+    const ticket: Ticket = { owner, model, key, subscriptions: [] }
+    this.ticket = ticket
+    ticket.subscriptions.push(
+      model.onWillDispose(cancel), model.onDidChangeContent(cancel), editor.onWillChangeModel(cancel), editor.onDidDispose(cancel),
+      editor.onDidChangeCursorSelection(() => { if (!ticket.schema) cancel() })
+    )
+    try {
+      editor.focus()
+      if (!this.valid(ticket)) return
+      const title = 'Describe output schema'
+      const destination = server + ' · ' + target.database
+      const approval = quickInput.pick({
+        purpose: 'queryHints', title, ariaLabel: title, placeholder: 'Send the entire document, including literals, for metadata only?',
+        sort: 'none', noun: 'choices', activeId: 'cancel',
+        items: [
+          { id: 'cancel', label: 'Cancel', description: 'Keep the query local' },
+          { id: 'send', label: 'Send to SQL Server', description: destination, tooltip: destination,
+            ariaLabel: 'Send the entire document to ' + destination + ' for metadata only' }
+        ]
+      })
+      ticket.picker = quickInput.getSnapshot().session
+      const consent = await approval
+      ticket.picker = undefined
+      if (consent?.id !== 'send' || !this.valid(ticket) || quickInput.visible) return
+      const request = describeOutputRequestSchema.safeParse({ ...target, requestId: crypto.randomUUID(), text: model.getValue() })
+      if (!request.success || !this.valid(ticket)) return
+      ticket.sent = request.data.requestId
+      const response = await api.languageDescribeOutput(request.data)
+      ticket.sent = undefined
+      if (!this.valid(ticket) || quickInput.visible) return
+      const result = response.ok && describeOutputResultSchema.safeParse(response.value)
+      if (!result || !result.success || result.data.status !== 'available' || !matchesDescribeRequest(result.data, request.data)) {
+        notifications.notify({ severity: 'warning', message: 'SQL Server could not verify the output schema. Use one supported SELECT and check metadata permissions.' })
+        return
+      }
+      ticket.schema = result.data
+      this.publish(this.getSnapshot() + 1)
+      if (this.valid(ticket) && !quickInput.visible) this.inspect(ticket, result.data)
+    } catch {
+      if (this.valid(ticket)) notifications.notify({ severity: 'warning', message: 'Output schema unavailable. Check the connection and try again.' })
+    } finally {
+      if (this.ticket === ticket && !ticket.schema) this.invalidate()
+    }
+  }
+
+  private inspect(ticket: Ticket, schema: DescribedSchema) {
+    const { quickInput } = this.deps
+    const title = 'SQL Server output schema'
+    quickInput.show({
+      purpose: 'queryHints', title, ariaLabel: title, placeholder: 'Filter by column or type', sort: 'none',
+      noun: 'columns', matchOnDescription: true,
+      items: schema.columns.map(({ ordinal, span, type, nullable, name }) => ({
+        id: String(ordinal), label: ordinal + ' · ' + (name ?? 'Unnamed column'), span,
+        description: formatType(type) + (nullable === undefined ? '' : nullable ? ' · Nullable' : ' · Not null')
+      })),
+      onDidAccept: ({ span }) => {
+        if (!this.valid(ticket)) return
+        const position = ticket.model.getPositionAt(span.start)
+        ticket.owner.editor.setPosition(position)
+        ticket.owner.editor.revealPositionInCenterIfOutsideViewport(position)
+        ticket.owner.editor.focus()
+      },
+      onDidHide: () => { ticket.picker = undefined }
+    })
+    ticket.picker = quickInput.getSnapshot().session
+  }
+
+  invalidate(editor?: editor.IStandaloneCodeEditor) {
+    const ticket = this.ticket
+    if (!ticket || editor && editor !== ticket.owner.editor) return
+    this.ticket = undefined
+    for (const sub of ticket.subscriptions) sub.dispose()
+    const { quickInput, api } = this.deps
+    if (ticket.picker === quickInput.getSnapshot().session) quickInput.hide('blur')
+    if (ticket.sent) void api.languageCancel([ticket.sent]).catch(() => {})
+    if (ticket.schema) this.publish(this.getSnapshot() + 1)
+  }
+
+  dispose() {
+    this.disposed = true
+    for (const stop of this.stops) stop()
+    this.invalidate()
+    this.clearListeners()
+  }
+}

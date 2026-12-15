@@ -1046,6 +1046,15 @@ export const commandCatalog = {
     title: 'Move Editor Back into Main Window', category: 'View', keywords: ['popout', 'window', 'dock', 'return', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '5_groups', order: 6, title: 'Move Back into Main Window', mnemonic: 'k', when: 'documentTabPopout' }]
   },
+  'editor.activateQueryHint': {
+    title: 'Activate Query Hint', category: 'View', palette: false, providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer'
+  },
+  'editor.describeOutputSchema': {
+    title: 'Describe Output Schema…', category: 'Query', keywords: ['codelens', 'query', 'hints', 'types', 'metadata'],
+    providers: ['sqlserver'], precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer',
+    unavailableHint: 'Connect a single SQL Server query, clear the selection and enable Describe output schema under Query Hints.'
+  },
   'editor.inspectQueryHints': {
     title: 'Inspect Query Hints', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
     precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',

@@ -34,6 +34,7 @@ those declarations.
   - Query Hints
     - General (`textEditor.queryHints.general`)
     - Inline (`textEditor.queryHints.inline`)
+    - Statements (`textEditor.queryHints.statement`)
     - Appearance (`textEditor.queryHints.appearance`)
     - SQL Server overrides (`textEditor.queryHints.sqlserver`)
     - BigQuery overrides (`textEditor.queryHints.bigquery`)
@@ -346,6 +347,7 @@ Show information alongside SQL without changing the query. Hints use local analy
 | `textEditor.queryHints.hold` | Hold to reveal | One of `none` (Use the command only), `altShift` (Alt + Shift), `ctrlAlt` (Ctrl + Alt) | Use the command only | All | At once | Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture. |
 | `textEditor.queryHints.maxItems` | Maximum items to display | Integer 100–2,000 | 2,000 | All | At once | Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels. |
 | `textEditor.queryHints.localInference` | Use local type inference | Boolean | True | All | At once | Infer types locally from the SQL and metadata already available to the editor. |
+| `textEditor.queryHints.describedSchema` | Use SQL Server described schemas | Boolean | True | All | At once | Use SQL Server described schemas in the query editor. |
 
 ### Text Editor › Query Hints › Inline
 
@@ -378,6 +380,15 @@ Choose what to show beside each expression. Complex expressions can have unknown
 | `textEditor.queryHints.ordinal.expression` | Ordinal column references · Display | One of `alias` (Prefer alias), `expression` (Source expression) | Prefer alias | All | At once | Choose the source expression or prefer its alias when available. The editor can show [Revenue]. |
 | `textEditor.queryHints.ordinal.maxLength` | Ordinal column references · Maximum expression length | Integer 8–256 | 48 | All | At once | Limit how much of the source expression appears in a label. The editor can show [Revenue]. |
 
+### Text Editor › Query Hints › Statements
+
+| Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `textEditor.queryHints.describeSchema.mode` | Describe output schema · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | On demand | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show Describe output schema. |
+| `textEditor.queryHints.describeSchema.detail` | Describe output schema · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show Describe output schema. |
+| `textEditor.queryHints.describeSchema.priority` | Describe output schema · Display priority | Integer 0–100 | 50 | All | At once | Higher values take precedence when labels compete for space. The editor can show Describe output schema. |
+| `textEditor.queryHints.describeSchema.inline` | Describe output schema · Use verified output facts inline | Boolean | False | All | At once | Describe output schema · Use verified output facts inline in the query editor. The editor can show Describe output schema. |
+
 ### Text Editor › Query Hints › Appearance
 
 Adjust label spacing, readability and visibility while you work.
@@ -385,6 +396,7 @@ Adjust label spacing, readability and visibility while you work.
 | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `textEditor.queryHints.appearance.inlineDensity` | Inline density | One of `compact` (Compact), `full` (Full) | Compact | All | At once | Choose how much space inline labels use. |
+| `textEditor.queryHints.appearance.statementDensity` | Statement density | One of `compact` (Compact), `full` (Full) | Compact | All | At once | Statement density in the query editor. |
 | `textEditor.queryHints.appearance.compactNames` | Use short names | Boolean | True | All | At once | Shorten names in labels where possible. |
 | `textEditor.queryHints.appearance.brackets` | Show brackets | Boolean | True | All | At once | Enclose labels in square brackets, such as [tinyint]. |
 | `textEditor.queryHints.appearance.align` | Align consecutive projections | Boolean | False | All | At once | Line up labels on consecutive projections where space allows. |
@@ -395,6 +407,8 @@ Adjust label spacing, readability and visibility while you work.
 | `textEditor.queryHints.appearance.opacity` | Text opacity | Integer 70–100 % | 85 % | All | At once | Adjust label opacity while preserving readable contrast. |
 | `textEditor.queryHints.appearance.hover` | Show details on hover | Boolean | True | All | At once | Show details when the pointer rests on a hint. |
 | `textEditor.queryHints.appearance.hideCaret` | Hide on the caret line | Boolean | False | All | At once | Keep the line containing the text cursor clear of hints. |
+| `textEditor.queryHints.appearance.icons` | Show action icons | Boolean | True | All | At once | Show action icons in the query editor. |
+| `textEditor.queryHints.appearance.actionCap` | Actions per statement row | Integer 1–12 | 4 | All | At once | Actions per statement row in the query editor. |
 
 ### Text Editor › Query Hints › SQL Server overrides
 
@@ -405,6 +419,7 @@ Override visibility for SQL Server. Inherit follows each inline setting, then th
 | `textEditor.queryHints.outputType.sqlserver.mode` | Output type · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show [tinyint]. Named "SQL Server overrides · Output type · Visibility" outside its section. |
 | `textEditor.queryHints.nullability.sqlserver.mode` | Nullability · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show [nullable]. Named "SQL Server overrides · Nullability · Visibility" outside its section. |
 | `textEditor.queryHints.ordinal.sqlserver.mode` | Ordinal column references · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show [Revenue]. Named "SQL Server overrides · Ordinal column references · Visibility" outside its section. |
+| `textEditor.queryHints.describeSchema.sqlserver.mode` | Describe output schema · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show Describe output schema. Named "SQL Server overrides · Describe output schema · Visibility" outside its section. |
 
 ### Text Editor › Query Hints › BigQuery overrides
 
@@ -664,4 +679,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (299 today).
+A patch holds at most one entry per setting (308 today).

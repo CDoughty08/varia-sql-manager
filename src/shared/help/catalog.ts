@@ -55,10 +55,12 @@ export const guideCatalog = {
       { id: 'editor.showQueryHints', context: 'queryEditor' },
       { id: 'editor.setQueryHintMode', context: 'queryEditor' },
       { id: 'editor.toggleQueryHints', context: 'queryEditor' },
+      { id: 'editor.describeOutputSchema', context: 'queryEditor' },
       { id: 'editor.inspectQueryHints', context: 'queryEditor' }
     ],
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
-      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align'],
+      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align',
+      'textEditor.queryHints.describeSchema.mode', 'textEditor.queryHints.describeSchema.inline', 'textEditor.queryHints.describedSchema'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']

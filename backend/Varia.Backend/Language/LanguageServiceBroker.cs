@@ -46,6 +46,24 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
     private readonly Dictionary<string, Binding> documents = new(StringComparer.Ordinal);
     private bool disposed;
     private int suspensions;
+    // Explicit descriptions have independent deadlines and do not preempt language diagnostics or completions.
+    private readonly Dictionary<string, (string ConnectionId, CancellationTokenSource Stop)> descriptions = new(StringComparer.Ordinal);
+
+    internal bool BeginDescribe(DescribeOutputRequest request, CancellationTokenSource stop)
+    {
+        lock (gate)
+        {
+            if (disposed || suspensions != 0 || descriptions.Count >= 2 || stop.IsCancellationRequested ||
+                documents.TryGetValue(request.SessionId, out var binding) && (binding.Closing ||
+                    binding.ConnectionId is not null && binding.ConnectionId != request.ConnectionId)) return false;
+            return descriptions.TryAdd(request.SessionId, (request.ConnectionId, stop));
+        }
+    }
+
+    internal void EndDescribe(string sessionId)
+    {
+        lock (gate) descriptions.Remove(sessionId);
+    }
     private long resetCount;
     private long uses;
     private sealed class Binding
@@ -452,8 +470,9 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
         List<CancellationTokenSource>? toCancel = null;
         lock (gate)
         {
-            if (!documents.TryGetValue(id, out binding)) return new(false);
-            cleanup = BeginCloseLocked(id, binding, ref toCancel);
+            if (descriptions.TryGetValue(id, out var description)) (toCancel ??= []).Add(description.Stop);
+            cleanup = documents.TryGetValue(id, out binding) ? BeginCloseLocked(id, binding, ref toCancel)
+                : Task.FromResult(new LanguageCloseResult(toCancel is not null));
         }
         CancelAll(toCancel);
         try { return await cleanup.WaitAsync(TimeSpan.FromSeconds(5), token); }
@@ -503,7 +522,8 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
     {
         string[] ids;
         lock (gate) ids = [.. documents.Where(pair => pair.Value.ConnectionId == id || pair.Value.PrepassConnections.ContainsKey(id)
-            || pair.Value.Background.Any(pending => pending.ConnectionId == id)).Select(pair => pair.Key)];
+            || pair.Value.Background.Any(pending => pending.ConnectionId == id)).Select(pair => pair.Key)
+            .Concat(descriptions.Where(pair => pair.Value.ConnectionId == id).Select(pair => pair.Key)).Distinct()];
         await Task.WhenAll(ids.Select(document => CloseAsync(document, CancellationToken.None)));
         foreach (var provider in providers.Values) await provider.ForgetConnectionAsync(id);
     }
@@ -523,6 +543,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
         lock (gate)
         {
             resetCount++;
+            foreach (var description in descriptions.Values) (toCancel ??= []).Add(description.Stop);
             foreach (var binding in documents.Values) CollectBindingCancelsLocked(binding, ref toCancel);
         }
         CancelAll(toCancel);
@@ -550,6 +571,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
         lock (gate)
         {
             disposed = true;
+            foreach (var description in descriptions.Values) (toCancel ??= []).Add(description.Stop);
             foreach (var binding in documents.Values) CollectBindingCancelsLocked(binding, ref toCancel);
             documents.Clear();
         }

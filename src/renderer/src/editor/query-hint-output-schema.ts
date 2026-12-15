@@ -1,0 +1,67 @@
+import type { ProviderId } from '../../../shared/providers'
+import type { QueryHintDataType, QueryHintItem } from '../../../shared/query-hints/facts'
+import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
+
+type Span = { readonly start: number, readonly end: number }
+type Output = Extract<QueryHintItem, { kind: 'output' }>
+type Evidence = 'described' | 'estimated' | 'observed'
+interface Column {
+  readonly ordinal: number
+  readonly span: Span
+  readonly name?: string
+  readonly type: QueryHintDataType
+  readonly nullable?: boolean
+}
+interface Schema {
+  readonly provider: ProviderId
+  readonly version: number
+  readonly statement: Span
+  readonly columns: readonly Column[]
+  readonly evidence: Evidence
+}
+interface Supplement {
+  readonly type: { value: QueryHintDataType, evidence: Evidence }
+  readonly nullable?: { value: boolean, evidence: Evidence }
+  readonly typeConflict: boolean
+  readonly nullabilityConflict: boolean
+}
+export type OutputOverlay = ReadonlyMap<number, Supplement>
+
+const sameSpan = (a: Span, b: Span) => a.start === b.start && a.end === b.end
+function conflicts(local: QueryHintDataType, reported: QueryHintDataType) {
+  return local.base.toLowerCase() !== reported.base.toLowerCase() ||
+    !!local.capacity && !!reported.capacity && (local.capacity.size !== reported.capacity.size || local.capacity.unit !== reported.capacity.unit) ||
+    local.precision !== undefined && reported.precision !== undefined && local.precision !== reported.precision ||
+    local.scale !== undefined && reported.scale !== undefined && local.scale !== reported.scale
+}
+
+/** The caller proves the editor, connection, execution and settings identity. Match every visible output
+ * before sharing a facet. A provider can refine the result, never the inputs or the cached local graph. */
+export function mergeOutputSchema(facts: QueryHintsResult, schema: Schema): OutputOverlay | undefined {
+  const { provider, version, statement, columns, evidence } = schema
+  if (provider !== facts.provider || version !== facts.version || !columns.length ||
+      evidence === 'described' && provider !== 'sqlserver' || evidence === 'estimated' && provider !== 'bigquery') return
+  const roots = facts.items.filter(item => item.kind === 'scope' && item.parent === undefined && item.returnsRows)
+  if (roots.length !== 1 || !sameSpan(roots[0].span, statement)) return
+  const scope = roots[0].id
+  const outputs: Output[] = []
+  for (const item of facts.items) {
+    if (item.kind === 'star' && item.scope === scope) return
+    if (item.kind === 'output' && item.scope === scope) outputs.push(item)
+  }
+  if (outputs.length !== columns.length) return
+  const overlay = new Map<number, Supplement>()
+  for (const [index, item] of outputs.entries()) {
+    const column = columns[index]
+    const name = item.name && 'value' in item.name ? item.name.value : undefined
+    if (item.ordinal !== index + 1 || column.ordinal !== item.ordinal || !sameSpan(item.span, column.span) ||
+      name !== undefined && column.name !== name) return
+    overlay.set(item.id, {
+      type: { value: column.type, evidence },
+      nullable: column.nullable === undefined ? undefined : { value: column.nullable, evidence },
+      typeConflict: !!item.type && 'value' in item.type && conflicts(item.type.value, column.type),
+      nullabilityConflict: column.nullable !== undefined && !!item.nullable && 'value' in item.nullable && item.nullable.value !== column.nullable
+    })
+  }
+  return overlay
+}

@@ -11,7 +11,7 @@ internal sealed record QueryHintType(string Base, QueryHintCapacity? Capacity = 
 internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, int? Parent = null, bool? ReturnsRows = null,
     int? Scope = null, int? Source = null, int? Ordinal = null, QueryHintFacet<string>? Name = null,
     QueryHintFacet<QueryHintType>? Type = null, QueryHintFacet<bool?>? Nullable = null,
-    string? Form = null, int? AliasEnd = null, int? Output = null, string? Clause = null, int? AliasStart = null);
+    string? Form = null, int? AliasEnd = null, int? Output = null, string? Clause = null, int? AliasStart = null, bool? DescribeCandidate = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
     bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,

@@ -215,6 +215,20 @@ describe('pinned Monaco hint rendering', () => {
     expect(fresh.rendered).toBe(0)
   })
 
+  it('uses only registered action icons and keeps the action name accessible', () => {
+    const { editor, input, owner, root } = fixture()
+    const items: QueryHintLabel[] = [
+      { ...label(1, 1, 'Describe'), statement: true, icon: 'symbol-structure' },
+      { ...label(1, 11, 'Result'), statement: true, icon: 'icon onclick' as never }
+    ]
+    const view = renderQueryHints(monaco, editor, input, owner, items, appearance)!
+    const buttons = root.querySelectorAll<HTMLButtonElement>('.query-hint-action')
+    expect(buttons[0].textContent).toBe('Describe')
+    expect(buttons[0].querySelector('[data-icon="symbol-structure"]')?.getAttribute('aria-hidden')).toBe('true')
+    expect(buttons[1].childElementCount).toBe(0)
+    view.dispose()
+  })
+
   it('uses inert text for the action and takes the exact second statement from overflow', () => {
     const { editor, input, owner, root } = fixture()
     const items = [label(1, 1, '<b>Results</b>'), label(1, 11, 'Results')].map(item => ({ ...item, statement: true }))

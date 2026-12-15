@@ -259,6 +259,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     limits concurrent requests to two across windows. The backend separately holds two reservations at most
     until the actual workers finish, even when cancellation releases a caller first. Validate responses against
     the originating text and binding. A missing dialect binder yields incomplete analysis with no fabricated facts.
+  - `DescribeOutputService` captures a single SQL Server editor before consent and verifies that owner at
+    every step. `language.describeOutput` has its own request limits, restricted batch grammar and metadata
+    SQL. Pass the approved text only as a parameter to `sys.sp_describe_first_result_set`. Fail closed on
+    unsupported source shapes, metadata permission, context or evidence. Never fall back to execution.
+    `mergeOutputSchema` verifies every ordinal, span and known name without mutating local analysis.
   - `TsqlQueryHints` uses guarded ScriptDom parsing to keep source spans and ordered projection slots. Resolve
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index

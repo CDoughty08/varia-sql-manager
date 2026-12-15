@@ -23,6 +23,16 @@ const result: QueryHintsResult = {
 }
 
 describe('language.queryHints', () => {
+  it('only accepts a Describe candidate on a connected, requested SQL Server result scope', () => {
+    const request = { ...sql, families: ['describeSchema'] }
+    const candidate = { ...result, items: [{ ...result.items[0], describeCandidate: true }, result.items[1]] }
+    expect(validateResult(method, candidate, request)).toEqual(candidate)
+    for (const other of [sql, { ...request, focus: { start: 7, end: 11 } }, { ...request, context: { providerId: 'sqlserver' } }])
+      expect(() => validateResult(method, candidate, other)).toThrow('invalid answer')
+    expect(() => validateResult(method, { ...candidate, provider: 'bigquery' }, bq)).toThrow('invalid answer')
+    expect(() => validateResult(method, { ...candidate, items: [{ ...candidate.items[0], returnsRows: undefined }] }, request)).toThrow('invalid answer')
+  })
+
   it('keeps the backend family allowlists in sync with the catalog', () => {
     const source = readFileSync('backend/Varia.Backend/Language/QueryHintRequest.cs', 'utf8')
     for (const [name, engines] of [['Common', 'sqlserver,bigquery'], ['Sql', 'sqlserver'], ['BigQuery', 'bigquery']]) {
