@@ -7,18 +7,29 @@ internal sealed partial class TsqlQueryHints
     private void Insert(InsertStatement statement)
     {
         var insert = statement.InsertSpecification;
-        if (statement.WithCtesAndXmlNamespaces is not null || insert.OutputClause is not null ||
-            insert.OutputIntoClause is not null || insert.Columns.Count == 0 || insert.Target is not NamedTableReference)
+        if (insert.Columns.Count == 0 && (lineage || trace))
+        {
+            // A known local write is useful even without a proven destination list. Never pair by table order.
+            var id = slots.Count;
+            slots.Add((new(id, "scope", Span(statement)), null));
+            WriteUse(insert, id);
+            if (slots.Count == id + 1) slots.RemoveAt(id);
+            facts.Incomplete("unsupported");
+            return;
+        }
+        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || insert.Columns.Count == 0 ||
+            insert.Target is not (NamedTableReference or VariableTableReference))
         {
             facts.Incomplete("unsupported");
             return;
         }
         if (insert.InsertSource is SelectInsertSource select)
         {
-            if (inserts || sets || trace) MapSelect(select.Select, Span(statement), insert);
+            if (inserts || sets || trace || lineage) MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
             return;
         }
-        if (!inserts && !trace) return;
+        if (!inserts && !trace && !lineage) return;
+        if (statement.WithCtesAndXmlNamespaces is not null) { facts.Incomplete("unsupported"); return; }
         if (insert.InsertSource is not ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 } values)
         {
             facts.Incomplete("unsupported");
@@ -40,7 +51,7 @@ internal sealed partial class TsqlQueryHints
                 token.ThrowIfCancellationRequested();
                 Output(row.ColumnValues[j], scope, j + 1);
             }
-            if (matches) Pair("assigns", scope, root, width);
+            if (matches) Pair("assigns", scope + 1, root + 1, width);
             if (trace)
                 for (var j = 0; j < row.ColumnValues.Count && !OverBudget; j++)
                     Trace(row.ColumnValues[j], scope, scope + 1 + j);
@@ -54,8 +65,10 @@ internal sealed partial class TsqlQueryHints
             oversized = true;
             return false;
         }
-        var path = ((NamedTableReference)insert.Target).SchemaObject.Identifiers;
-        if (path.Count is < 1 or > 4 || path.Any(p => !QueryHintRequest.SafeLabel(p?.Value, 128)))
+        var variable = (insert.Target as VariableTableReference)?.Variable;
+        var table = (insert.Target as NamedTableReference)?.SchemaObject;
+        var path = table is null ? new[] { variable!.Name } : table.Identifiers.Select(p => p?.Value ?? "").ToArray();
+        if (path.Length is < 1 or > 4 || path.Any(part => !Safe(part)))
         {
             facts.Incomplete("unsupported");
             return false;
@@ -78,7 +91,7 @@ internal sealed partial class TsqlQueryHints
         }
 
         var root = slots.Count;
-        slots.Add((new(root, "scope", span, Destination: [.. path.Select(p => p.Value)]), null));
+        slots.Add((new(root, "scope", span, Destination: path), null));
         foreach (var column in insert.Columns)
         {
             token.ThrowIfCancellationRequested();
@@ -86,10 +99,12 @@ internal sealed partial class TsqlQueryHints
             slots.Add((new(slots.Count, "target", Span(column), Scope: root, Ordinal: slots.Count - root,
                 Name: new(label, "syntax")), null));
         }
+        WriteUse(insert, root);
         return true;
     }
 
-    private void MapSelect(QueryExpression expression, QueryHintSpan span, InsertSpecification? insert = null)
+    private void MapSelect(QueryExpression expression, QueryHintSpan span, InsertSpecification? insert = null,
+        WithCtesAndXmlNamespaces? clause = null)
     {
         var branches = new List<(QuerySpecification Query, string? Operation)>();
         if (!Branches(expression, null, branches))
@@ -97,10 +112,11 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert is not null && !inserts && !trace && branches.Count == 1) return;
+        if (insert is not null && !inserts && !trace && !lineage && branches.Count == 1) return;
         var root = slots.Count;
         if (insert is null) slots.Add((new(root, "scope", span, ReturnsRows: true), null));
         else if (!Targets(insert, span)) return;
+        if (!With(clause, root)) return;
 
         // Prove the entire route before publishing even a matching prefix. Each nested output keeps
         // its own input facets. A set result or write conversion would require separate evidence.
@@ -108,17 +124,21 @@ internal sealed partial class TsqlQueryHints
         var known = !branches.Any(b => b.Query.SelectElements.Any(element => element is SelectStarExpression));
         var matches = known && branches.All(b => b.Query.SelectElements.Count == width);
         if (known && !matches) facts.Incomplete("unsupported");
-        var first = slots.Count;
+        var starts = new List<int>();
         foreach (var (query, operation) in branches)
         {
             token.ThrowIfCancellationRequested();
             var scope = slots.Count;
-            Projection(query, Span(query), root, operation);
+            slots.Add((new(scope, "scope", Span(query), Parent: root, SetOperator: operation), null));
+            var first = Project(query, scope, 0);
             if (OverBudget) return;
-            if (!matches) continue;
-            if (scope != first) Pair("branch", scope, first, width);
-            else if (insert is not null && (inserts || trace)) Pair("assigns", scope, root, width);
+            // A failed local binding leaves no output list for this branch. Never link a partial route.
+            if (first < 0) matches = false;
+            starts.Add(first);
         }
+        if (!matches) return;
+        if (insert is not null && (inserts || trace)) Pair("assigns", starts[0], root + 1, width);
+        foreach (var other in starts.Skip(1)) Pair("branch", other, starts[0], width);
     }
 
     // ScriptDom's guarded parse bounds both parenthesis depth and SELECT count. Walk in source order
@@ -129,7 +149,8 @@ internal sealed partial class TsqlQueryHints
         if (expression.ForClause is not null) return false;
         if (expression is QuerySpecification query)
         {
-            if (!Flat(query)) return false;
+            if (!Flat(query) && (!SimpleProjection(query) ||
+                query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])) return false;
             branches.Add((query, operation));
             return true;
         }
@@ -148,41 +169,52 @@ internal sealed partial class TsqlQueryHints
             Branches(binary.SecondQueryExpression, next, branches);
     }
 
-    // Scope ids immediately precede their ordered list. Trace operands and ordinal sites follow it.
+    // Nested declarations can precede a list. Each list itself is contiguous.
     private void Pair(string kind, int from, int to, int width)
     {
-        for (var i = 1; i <= width && !OverBudget; i++)
+        for (var i = 0; i < width && !OverBudget; i++)
         {
             token.ThrowIfCancellationRequested();
             edges.Add(new(kind, from + i, to + i, "syntax"));
         }
     }
 
-    private void TraceProjection(QuerySpecification query, int scope, NamedTableReference? source)
+    private void TraceProjection(QuerySpecification query, int scope, int first, List<Input> inputs)
     {
-        int? sourceId = null;
-        string? qualifier = null;
-        if (source is not null && QueryHintRequest.SafeLabel(source.SchemaObject.BaseIdentifier.Value, 128))
+        foreach (var input in inputs)
         {
-            var name = source.SchemaObject.BaseIdentifier.Value;
-            qualifier = source.Alias?.Value ?? name;
-            sourceId = slots.Count;
-            slots.Add((new(slots.Count, "source", Span(source.SchemaObject), Scope: scope, Name: new(name, "syntax")), null));
+            if (OverBudget) return;
+            input.Source = slots.Count;
+            slots.Add((new(slots.Count, "source", input.Span, Scope: scope, Name: new(input.Path[^1], "syntax"),
+                DefinitionId: input.Local?.Id, Usage: "read"), null));
         }
         for (var i = 0; i < query.SelectElements.Count && !OverBudget; i++)
         {
             token.ThrowIfCancellationRequested();
-            var output = scope + 1 + i;
+            var output = first + i;
             if (query.SelectElements[i] is SelectScalarExpression scalar)
-                Trace(scalar.Expression, scope, output, sourceId, qualifier);
-            else if (sourceId is not null && query.SelectElements[i] is SelectStarExpression star &&
-                (star.Qualifier is null || star.Qualifier.Identifiers is [var id] && id.Value == qualifier))
-                slots[output] = (slots[output].Item with { Source = sourceId }, null);
+                Trace(scalar.Expression, scope, output, inputs);
+            else if (query.SelectElements[i] is SelectStarExpression star)
+            {
+                var source = star.Qualifier is null ? inputs.Count == 1 ? inputs[0] : null
+                    : star.Qualifier.Identifiers is [var id] ? inputs.FirstOrDefault(input => input.Qualifier == id.Value) : null;
+                if (source is not null) slots[output] = (slots[output].Item with { Source = source.Source }, null);
+            }
         }
     }
 
-    // Follow only local operands. Never descend into a subquery or mistake a type argument for data.
-    private void Trace(ScalarExpression expression, int scope, int output, int? source = null, string? qualifier = null)
+    private void Trace(ScalarExpression expression, int scope, int output, List<Input>? inputs = null)
+    {
+        // Consumers treat contributors as exhaustive. Keep an expression only if every operand resolved,
+        // including any local definitions on its path. A neighboring output can still be complete.
+        int firstItem = slots.Count, firstEdge = edges.Count;
+        if (TraceOperands(expression, scope, output, inputs) || OverBudget) return;
+        slots.RemoveRange(firstItem, slots.Count - firstItem);
+        edges.RemoveRange(firstEdge, edges.Count - firstEdge);
+        incompleteOutputs.Add(output);
+    }
+
+    private bool TraceOperands(ScalarExpression expression, int scope, int output, List<Input>? inputs)
     {
         var pending = new Stack<ScalarExpression>();
         pending.Push(expression);
@@ -204,11 +236,27 @@ internal sealed partial class TsqlQueryHints
                 case UnaryExpression unary:
                     pending.Push(unary.Expression);
                     continue;
+                case CoalesceExpression coalesce:
+                    foreach (var argument in coalesce.Expressions.Reverse()) pending.Push(argument);
+                    continue;
+                case FunctionCall { CallTarget: null, OverClause: null } call when
+                    call.FunctionName.Value.ToUpperInvariant() is "ISNULL" or "CONCAT" or "ABS" or "LEN" or "UPPER" or "LOWER":
+                    foreach (var argument in call.Parameters.Reverse()) pending.Push(argument);
+                    continue;
+                case ScalarSubquery { QueryExpression: QuerySpecification
+                    { FromClause: null, WhereClause: null, TopRowFilter: null, OrderByClause: null, SelectElements: [SelectScalarExpression { Expression:
+                        ColumnReferenceExpression { MultiPartIdentifier.Identifiers.Count: 2 } outer }] } inner } when SimpleProjection(inner):
+                    // The only correlated form with no possible nearer relation or extra input.
+                    pending.Push(outer);
+                    continue;
+                case VariableReference or Literal when !SourceFree(current):
+                    facts.Incomplete("unresolved");
+                    return false;
                 case Literal or VariableReference or ColumnReferenceExpression { ColumnType: ColumnType.Regular }:
                     break;
                 default:
                     facts.Incomplete("unsupported");
-                    continue;
+                    return false;
             }
             var operand = output;
             if (current != expression)
@@ -221,16 +269,13 @@ internal sealed partial class TsqlQueryHints
                     _ => null
                 };
                 slots.Add((new(operand, "expression", Span(current), Scope: scope,
-                    Name: QueryHintRequest.SafeLabel(name, 128) ? new(name, "syntax") : null), null));
+                    Name: QueryHintRequest.SafeLabel(name, 128) ? new(name, "syntax") : null,
+                    SourceFree: SourceFree(current) ? true : null), null));
                 edges.Add(new("contributes", operand, output, "syntax"));
             }
-            if (source is { } id && current is ColumnReferenceExpression column)
-            {
-                var parts = column.MultiPartIdentifier?.Identifiers;
-                if (parts is [_] || parts is [var prefix, _] && prefix.Value == qualifier)
-                    edges.Add(new("contributes", id, operand, "syntax"));
-                else facts.Incomplete("unresolved");
-            }
+            if (current is ColumnReferenceExpression column && !BindField(column, operand, inputs ?? [], operand == output))
+                return false;
         }
+        return true;
     }
 }

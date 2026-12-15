@@ -1576,17 +1576,36 @@ internal sealed record GoogleSqlSetOperationExpression(
     IReadOnlyList<GoogleSqlToken> ColumnMatchKeywords,
     GoogleSqlQueryExpression Right,
     GoogleSqlOrderByClause? OrderByClause,
-    GoogleSqlLimitClause? LimitClause) : GoogleSqlQueryExpression
+    GoogleSqlLimitClause? LimitClause,
+    IReadOnlyList<GoogleSqlToken>? MatchMode = null,
+    GoogleSqlMatchColumns? MatchColumns = null) : GoogleSqlQueryExpression
 {
     internal override void CollectChildren(List<object> children)
     {
         children.Add(Left);
+        if (MatchMode is not null) AddChildren(children, MatchMode);
         children.Add(OperatorKeyword);
         AddChild(children, ModifierKeyword);
         AddChildren(children, ColumnMatchKeywords);
+        AddChild(children, MatchColumns);
         children.Add(Right);
         AddChild(children, OrderByClause);
         AddChild(children, LimitClause);
+    }
+}
+
+internal sealed record GoogleSqlMatchColumns(
+    GoogleSqlToken Keyword,
+    GoogleSqlToken OpenParen,
+    IReadOnlyList<GoogleSqlIdentifierItem> Columns,
+    GoogleSqlToken CloseParen) : GoogleSqlNode
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        children.Add(Keyword);
+        children.Add(OpenParen);
+        AddChildren(children, Columns);
+        children.Add(CloseParen);
     }
 }
 

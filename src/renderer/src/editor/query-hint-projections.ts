@@ -2,10 +2,11 @@ import { queryHintLimits, type QueryHintGraph, type QueryHintItem, type QueryHin
 import { showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import { hintPrefix, type HintOverrides } from '../../../shared/settings/query-hints'
 import { mappingLabels } from './query-hint-mappings'
+import { lineageLabels } from './query-hint-lineage'
 
 type Scope = Extract<QueryHintItem, { kind: 'scope' }>
 type Output = Extract<QueryHintItem, { kind: 'output' }>
-type ProjectionId = 'outputType' | 'nullability' | 'ordinal' | 'insertTarget' | 'setMapping'
+type ProjectionId = 'outputType' | 'nullability' | 'ordinal' | 'insertTarget' | 'setMapping' | 'lineage'
 type Span = { start: number, end: number }
 export interface ProjectionContext {
   readonly text: string
@@ -105,6 +106,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   }
   const current = activeScope(graph.items.filter((node): node is Scope => node.kind === 'scope' && node.parent === undefined), caret, text.length)
   const mappings = mappingLabels(graph, byId, settings)
+  const lineage = lineageLabels(graph, byId, settings)
   const selection = selectionState(context.selections)
   const compact = settings['textEditor.queryHints.appearance.compactNames']
   const detailed = (id: ProjectionId) => settings[`${hintPrefix}.${id}.detail`] === 'detailed'
@@ -131,6 +133,12 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     }
     if (item.kind !== 'output') continue
     const span = { start: item.aliasStart ?? item.span.start, end: item.aliasEnd ?? item.span.end }
+    if (accept('lineage', item, true, span)) {
+      const source = lineage(item)
+      if (source && accept('lineage', item, source.smart, span)) {
+        add('lineage', span, short(source.label, compact ? 64 : 384), short(source.evidence, 512), item.scope)
+      }
+    }
     for (const mapping of mappings(item)) {
       if (!mapping || !accept(mapping.id, item, mapping.smart, span)) continue
       add(mapping.id, span, short(mapping.label, compact ? 64 : 384), mapping.evidence, item.scope)
@@ -139,7 +147,9 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       caret >= span.start && caret <= span.end
     const local = settings['textEditor.queryHints.localInference']
     const type = item.type
-    if (type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
+    const owner = byId.get(item.scope)
+    const showScope = owner?.kind !== 'scope' || owner.declarationKind !== 'cte' || settings['textEditor.queryHints.outputType.ctes']
+    if (showScope && type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
       && accept('outputType', item, smart, span)) {
       const label = formatType(type.value, settings)
       add('outputType', span, detailed('outputType') ? `Type ${label}` : label, source[type.evidence], item.scope)

@@ -361,6 +361,7 @@ Choose what to show beside each expression. Complex expressions can have unknown
 | `textEditor.queryHints.outputType.direct` | Output type · Direct columns | Boolean | True | All | At once | Include direct column references where the type is known. The editor can show [tinyint]. |
 | `textEditor.queryHints.outputType.casts` | Output type · Explicit casts | Boolean | True | All | At once | Include explicit casts with a known target type. The editor can show [tinyint]. |
 | `textEditor.queryHints.outputType.literals` | Output type · Literals | Boolean | True | All | At once | Include literals where the dialect determines their type. The editor can show [tinyint]. |
+| `textEditor.queryHints.outputType.ctes` | Output type · CTE outputs | Boolean | True | All | At once | Output type · CTE outputs in the query editor. The editor can show [tinyint]. |
 | `textEditor.queryHints.outputType.numericFacets` | Output type · Show precision and scale | Boolean | True | All | At once | Show numeric precision and scale when known. The editor can show [tinyint]. |
 | `textEditor.queryHints.outputType.length` | Output type · Show length | Boolean | True | All | At once | Include known lengths, such as varchar(64). The editor can show [tinyint]. |
 | `textEditor.queryHints.outputType.casing` | Output type · Type casing | One of `dialect` (Dialect default), `upper` (Uppercase), `lower` (Lowercase) | Dialect default | All | At once | Use the dialect’s type names or force uppercase or lowercase. The editor can show [tinyint]. |
@@ -393,10 +394,21 @@ Choose what to show beside each expression. Complex expressions can have unknown
 | `textEditor.queryHints.setMapping.first` | Set operation mapping · First branch | Boolean | False | All | At once | Set operation mapping · First branch in the query editor. The editor can show [→ CustomerId]. |
 | `textEditor.queryHints.setMapping.later` | Set operation mapping · Later branches | Boolean | True | All | At once | Set operation mapping · Later branches in the query editor. The editor can show [→ CustomerId]. |
 | `textEditor.queryHints.setMapping.positions` | Set operation mapping · Positional mapping | Boolean | True | All | At once | Set operation mapping · Positional mapping in the query editor. The editor can show [→ CustomerId]. |
+| `textEditor.queryHints.setMapping.byName` | Set operation mapping · Name-based mapping | Boolean | True | All | At once | Set operation mapping · Name-based mapping in the query editor. The editor can show [→ CustomerId]. |
 | `textEditor.queryHints.setMapping.mismatchesOnly` | Set operation mapping · Only mismatches | Boolean | False | All | At once | Set operation mapping · Only mismatches in the query editor. The editor can show [→ CustomerId]. |
 | `textEditor.queryHints.setMapping.union` | Set operation mapping · UNION | Boolean | True | All | At once | Set operation mapping · UNION in the query editor. The editor can show [→ CustomerId]. |
 | `textEditor.queryHints.setMapping.intersect` | Set operation mapping · INTERSECT | Boolean | True | All | At once | Set operation mapping · INTERSECT in the query editor. The editor can show [→ CustomerId]. |
 | `textEditor.queryHints.setMapping.except` | Set operation mapping · EXCEPT | Boolean | True | All | At once | Set operation mapping · EXCEPT in the query editor. The editor can show [→ CustomerId]. |
+| `textEditor.queryHints.lineage.mode` | Column source · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show [← Orders.Total]. |
+| `textEditor.queryHints.lineage.scope` | Column source · Limit to | One of `all` (All eligible sites), `statement` (Current statement), `selection` (Selection) | All eligible sites | All | At once | Narrow the eligible sites. Selection shows nothing when there is no selection. The editor can show [← Orders.Total]. |
+| `textEditor.queryHints.lineage.detail` | Column source · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show [← Orders.Total]. |
+| `textEditor.queryHints.lineage.priority` | Column source · Display priority | Integer 0–100 | 50 | All | At once | Higher values take precedence when labels compete for space. The editor can show [← Orders.Total]. |
+| `textEditor.queryHints.lineage.source` | Column source · Source level | One of `nearest` (Nearest), `base` (Base) | Base | All | At once | Column source · Source level in the query editor. The editor can show [← Orders.Total]. |
+| `textEditor.queryHints.lineage.qualification` | Column source · Name qualification | One of `short` (Short), `alias` (Include alias), `full` (Fully qualified) | Short | All | At once | Column source · Name qualification in the query editor. The editor can show [← Orders.Total]. |
+| `textEditor.queryHints.lineage.aliasesOnly` | Column source · Only for aliases | Boolean | False | All | At once | Column source · Only for aliases in the query editor. The editor can show [← Orders.Total]. |
+| `textEditor.queryHints.lineage.maxHops` | Column source · Maximum hops | Integer 1–16 | 5 | All | At once | Column source · Maximum hops in the query editor. The editor can show [← Orders.Total]. |
+| `textEditor.queryHints.lineage.maxSources` | Column source · Maximum sources | Integer 1–32 | 3 | All | At once | Column source · Maximum sources in the query editor. The editor can show [← Orders.Total]. |
+| `textEditor.queryHints.lineage.summarize` | Column source · Summarize multiple sources | Boolean | True | All | At once | Column source · Summarize multiple sources in the query editor. The editor can show [← Orders.Total]. |
 
 ### Text Editor › Query Hints › Tracing
 
@@ -443,6 +455,7 @@ Override visibility for SQL Server. Inherit follows each inline setting, then th
 | `textEditor.queryHints.insertTarget.sqlserver.mode` | INSERT destination · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show [→ FirstName]. Named "SQL Server overrides · INSERT destination · Visibility" outside its section. |
 | `textEditor.queryHints.setMapping.sqlserver.mode` | Set operation mapping · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show [→ CustomerId]. Named "SQL Server overrides · Set operation mapping · Visibility" outside its section. |
 | `textEditor.queryHints.trace.sqlserver.mode` | Trace column references · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show Orders.Total → Revenue. Named "SQL Server overrides · Trace column references · Visibility" outside its section. |
+| `textEditor.queryHints.lineage.sqlserver.mode` | Column source · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each inline setting, then the general default. The editor can show [← Orders.Total]. Named "SQL Server overrides · Column source · Visibility" outside its section. |
 
 ### Text Editor › Query Hints › BigQuery overrides
 
@@ -456,6 +469,7 @@ Override visibility for BigQuery. Inherit follows each inline setting, then the 
 | `textEditor.queryHints.insertTarget.bigquery.mode` | INSERT destination · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show [→ FirstName]. Named "BigQuery overrides · INSERT destination · Visibility" outside its section. |
 | `textEditor.queryHints.setMapping.bigquery.mode` | Set operation mapping · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show [→ CustomerId]. Named "BigQuery overrides · Set operation mapping · Visibility" outside its section. |
 | `textEditor.queryHints.trace.bigquery.mode` | Trace column references · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show Orders.Total → Revenue. Named "BigQuery overrides · Trace column references · Visibility" outside its section. |
+| `textEditor.queryHints.lineage.bigquery.mode` | Column source · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for BigQuery. Inherit follows each inline setting, then the general default. The editor can show [← Orders.Total]. Named "BigQuery overrides · Column source · Visibility" outside its section. |
 
 ### Query Execution › General
 
@@ -705,4 +719,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (334 today).
+A patch holds at most one entry per setting (348 today).

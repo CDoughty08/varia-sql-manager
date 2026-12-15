@@ -1,5 +1,5 @@
 import { expect } from './smoke.mjs'
-import { hintSamples, importSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { hintSamples, importSample, namedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
@@ -267,6 +267,21 @@ async function checkMappings(page, mod, application) {
     await expect(marks).toHaveCount(0)
   }
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(importSample)
+  await pasteScript(page, mod, application, scopeSample)
+  await page.keyboard.press('Escape')
+  await settings(page, { 'lineage.mode': 'always', 'lineage.source': 'base', 'lineage.qualification': 'full' })
+  await expect(labels(page)).toHaveText(['[← dbo.Orders.Total]', '[← dbo.Orders.Total]'])
+  await capture('lineage-base')
+  await settings(page, { 'lineage.source': 'nearest', 'lineage.qualification': 'alias' })
+  await expect(labels(page)).toHaveText(['[← o.Total]', '[← sales.amount]'])
+  await capture('lineage-nearest')
+  await settings(page, { 'lineage.mode': null, 'lineage.qualification': null, 'lineage.source': null, 'trace.style': 'background' })
+  const point = await editorWordPoint(page, 'Revenue')
+  await page.mouse.click(point.x, point.y)
+  await palette(page, 'Trace Query Column')
+  await expect(queryTraceHighlights(page, 'background')).toHaveCount(4)
+  await capture('trace-cte')
+  await page.keyboard.press('Escape')
   await settings(page, { enabled: false, 'trace.style': null, 'trace.trigger': null, 'trace.mode': null, defaultMode: 'statement' })
 }
 
@@ -360,7 +375,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
 
   await settings(page, {
     defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
-    'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null
+    'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null
   })
   const complete = ['[tinyint]', '[varchar(64)]', '[nullable]', '[b]']
   await expect(labels(page)).toHaveText(complete)
@@ -417,11 +432,21 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveText(['[INT64]', '[STRING]', '[customer]'])
   await captureEditor(page, 'bigquery')
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
-  expect(calls.at(-1).params).toMatchObject({ families: ['insertTarget', 'ordinal', 'outputType', 'setMapping', 'trace'], context: { providerId: 'bigquery', connectionId } })
+  expect(calls.at(-1).params).toMatchObject({ families: ['insertTarget', 'lineage', 'ordinal', 'outputType', 'setMapping', 'trace'], context: { providerId: 'bigquery', connectionId } })
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
   await settings(page, { enabled: false })
   await expect(labels(page)).toHaveCount(0)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
+  await pasteScript(page, mod, application, namedSample)
+  await page.keyboard.press('Escape')
+  await settings(page, { enabled: true, 'setMapping.mode': 'always', 'setMapping.positions': false })
+  await expect(labels(page)).toHaveText(['[→ #2 amount]', '[→ #1 id]'])
+  await captureEditor(page, 'set-by-name')
+  await settings(page, { 'setMapping.byName': false })
+  await expect(labels(page)).toHaveCount(0)
+  await settings(page, { enabled: false, 'setMapping.mode': null, 'setMapping.positions': null, 'setMapping.byName': null })
+  await pasteScript(page, mod, application, hintSamples.bigquery)
+  await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': null }))).toMatchObject({ ok: true })
   console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')

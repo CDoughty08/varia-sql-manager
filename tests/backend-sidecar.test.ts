@@ -110,6 +110,33 @@ function header(kind: number, length: number, id = 1, arg = 0, flags = 0, magic 
 const requestFrame = (id: number, value: unknown) => encodeFrame(FrameKind.REQUEST, id, 0, encodeControl(value))
 
 describe('real .NET sidecar over protocol v2', () => {
+  it.each(['sqlserver', 'bigquery'] as const)('checks %s scope, source and identifier metadata through the wire', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    try {
+      const run = async (text: string) => {
+        const request: BackendMethods['language.queryHints']['params'] = {
+          documentId, requestId: crypto.randomUUID(), version: ++version, context: { providerId },
+          text, families: ['lineage', 'setMapping', 'trace', 'outputType']
+        }
+        const response = await call(connection, 'language.queryHints', request)
+        expect(validateResult('language.queryHints', response, request)).toEqual(response)
+        return response
+      }
+      const local = await run('WITH sales AS (SELECT o.Total AS amount FROM Orders AS o)\r\nSELECT sales.amount AS Revenue FROM sales')
+      expect(local.items).toContainEqual(expect.objectContaining({ kind: 'scope', declaration: 'sales', declarationKind: 'cte' }))
+      expect(local.edges.some(edge => edge.kind === 'contributes' && local.items.some(node => node.id === edge.from && node.kind === 'output'))).toBe(true)
+      if (providerId === 'bigquery') {
+        const names = await run('SELECT 1 AS id, 2 AS amount UNION ALL BY NAME SELECT 3 AS amount, 4 AS id')
+        expect(names.edges.filter(edge => edge.kind === 'branchByName')).toHaveLength(2)
+      }
+      const temp = await run(providerId === 'bigquery'
+        ? 'CREATE TEMP TABLE t (id INT64); SELECT id FROM t' : 'CREATE TABLE #t (id INT); SELECT id FROM #t')
+      expect(temp.items).toContainEqual(expect.objectContaining({ kind: 'scope', declarationKind: 'temp' }))
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
   it.each(['sqlserver', 'bigquery'] as const)('checks %s positional edges and every VALUES row over the wire', async providerId => {
     const connection = sharedBackend(), documentId = crypto.randomUUID()
     let version = 0
