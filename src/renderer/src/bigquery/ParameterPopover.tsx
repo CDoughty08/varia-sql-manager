@@ -90,6 +90,7 @@ const ParameterRow = memo(function ParameterRow({
           <input
             type="checkbox"
             aria-label={`NULL for ${label}`}
+            data-autofocus={isAutoFocusRow && binding.isNull ? '' : undefined}
             checked={binding.isNull}
             onChange={e => onUpdate(rowKey, { isNull: e.target.checked })}
           />
@@ -330,26 +331,31 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
     : state.extracted.mode === 'named'
       ? 'Named (@param)'
       : 'Positional (?)'
+  const paged = state.count > state.rows.length
   const errorRowCount = state.rows.filter(r => r.error).length
   const issueCount = errorRowCount > 0 ? errorRowCount : (state.globalError ? 1 : 0)
+  // A page's invalid rows do not describe the whole document. Report the query limit on every page.
+  const issueLabel = paged ? 'full query exceeds parameter limit' : `${issueCount} ${issueCount === 1 ? 'issue' : 'issues'}`
   const chipLabel = `Parameters (${state.count})`
   const triggerAriaLabel = stale
     ? `${chipLabel} (stale — click to refresh)`
     : mixed
       ? `${chipLabel} (mixed mode error)`
       : state.hasErrors
-        ? `${chipLabel} (${issueCount} ${issueCount === 1 ? 'issue' : 'issues'})`
+        ? `${chipLabel} (${issueLabel})`
         : chipLabel
   const chipTitle = stale
     ? 'Live parameter scan paused above 250K characters. Click to refresh parameters.'
-    : mixed
-      ? state.extracted.error
+    : mixed || paged
+      ? state.globalError
       : state.hasErrors
         ? `Query parameters need attention (${issueCount}): ${state.error}`
         : `${state.count} BigQuery query ${state.count === 1 ? 'parameter' : 'parameters'} (${modeLabel}). Session-only in memory.`
 
   const requested = autoFocusFromRequest && state.openRequestKey
-  const firstFocusKey = state.rows.find(r => r.key === requested && !r.binding.isNull)?.key
+  const requestedRow = state.rows.find(r => r.key === requested)
+  const alert = requestedRow && !requestedRow.error && state.openRequestError ? state.openRequestError : state.globalError
+  const firstFocusKey = requestedRow?.key
     ?? state.rows.find(r => (r.unset || !!r.error) && !r.binding.isNull)?.key
     ?? state.rows.find(r => !r.binding.isNull)?.key
 
@@ -404,14 +410,14 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
         <span className="bigquery-params-session-note">Session-only · never saved to disk or history</span>
       </div>
 
-      {state.globalError && (
+      {alert && (
         <div className="bigquery-params-mixed-error" role="alert">
           <Icon name="error" />
-          <span>{state.globalError}</span>
+          <span>{alert}</span>
         </div>
       )}
 
-      {state.count > state.rows.length && (
+      {paged && (
         <div className="bigquery-params-title-row" role="group" aria-label="Parameter pages">
           <button type="button" className="ui-button" data-control-variant="secondary"
             disabled={state.rowOffset === 0} onClick={() => bigQueryParameters.movePage(tabId, -1)}>Previous</button>

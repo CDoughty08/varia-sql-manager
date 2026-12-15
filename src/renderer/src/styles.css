@@ -14672,6 +14672,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bigquery-params-row[data-unset] { border-style: dashed; }
 .bigquery-params-row[data-invalid] { border-color: var(--varia-notificationsError-border); }
 .bigquery-params-row-top { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
+.bigquery-params-name, .bigquery-params-row-error { overflow-wrap: anywhere; }
 .bigquery-params-name { font-family: var(--varia-font-mono); font-weight: 600; color: var(--varia-foreground); margin-right: auto; }
 .bigquery-params-unset-badge { padding: 1px 6px; border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); font-weight: 600; }
 .bigquery-params-type { height: var(--varia-control); padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); }

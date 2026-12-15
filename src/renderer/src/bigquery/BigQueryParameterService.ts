@@ -67,6 +67,8 @@ export interface TabBigQueryParametersState {
   readonly openRequestSeq: number
   /** The blocking row in the executed selection or statement, in document coordinates. */
   readonly openRequestKey?: string
+  /** Execution-specific detail when the selection crosses a limit the rendered page cannot validate. */
+  readonly openRequestError?: string
   /** Highest `openRequestSeq` acknowledged by a mounted `ParameterPopover` for this tab. */
   readonly consumedOpenSeq: number
 }
@@ -115,6 +117,7 @@ interface TabEntry {
   shapeSig: string
   openRequestSeq: number
   openRequestKey?: string
+  openRequestError?: string
   rowOffset: number
   consumedOpenSeq: number
 }
@@ -279,6 +282,8 @@ function validateRowParameter(param: BigQueryQueryParameter) {
   return bigQueryParameterIssue(param)
 }
 
+const totalValueError = () => `Total parameter value size exceeds ${bigQueryParameterLimits.maxTotalValueChars.toLocaleString()} characters.`
+
 function buildState(entry: TabEntry): TabBigQueryParametersState {
   const { extracted } = entry
   const rows: TabParameterRow[] = []
@@ -314,7 +319,7 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
     ? `The full query exceeds the limit of ${maxRows} parameters. Run a selection or statement within the limit.`
     : undefined
   const totalError = totalValueChars > bigQueryParameterLimits.maxTotalValueChars
-    ? `Total parameter value size exceeds ${bigQueryParameterLimits.maxTotalValueChars.toLocaleString()} characters.`
+    ? totalValueError()
     : undefined
   const firstRowError = rows.find(r => r.error)?.error
   const globalError = extracted.error ?? countError ?? totalError
@@ -331,6 +336,7 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
     ...entry.stale ? { stale: true } : {},
     openRequestSeq: entry.openRequestSeq,
     openRequestKey: entry.openRequestKey,
+    openRequestError: entry.openRequestError,
     consumedOpenSeq: entry.consumedOpenSeq
   }
 }
@@ -384,6 +390,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
   }
 
   private scheduleExtraction(entry: TabEntry): void {
+    entry.openRequestError = undefined
     entry.dirty = true
     if (entry.timer !== undefined) {
       clearTimeout(entry.timer)
@@ -505,6 +512,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
         entry.connectionId = doc.connectionId
         if (nextTargetKey !== undefined) entry.targetKey = nextTargetKey
         if (targetChanged && hadBindings) {
+          entry.openRequestError = undefined
           entry.bindings.clear()
           changed = true
           clearedTabs.push(doc.id)
@@ -516,6 +524,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
           clearTimeout(entry.timer)
           entry.timer = undefined
         }
+        entry.openRequestError = undefined
         entry.model = model
         const id = doc.id
         entry.content = model.onDidChangeContent(() => {
@@ -599,6 +608,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     } else if (patch.arrayValues !== undefined && patch.allowEmptyArray === undefined) {
       next = { ...next, allowEmptyArray: false }
     }
+    entry.openRequestError = undefined
     entry.bindings.set(key, next)
     this.publishEntry(entry)
     this.emitChange(tabId)
@@ -608,6 +618,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
   clearTab(tabId: string): void {
     const entry = this.entries.get(tabId)
     if (!entry) return
+    entry.openRequestError = undefined
     entry.bindings.clear()
     this.publishEntry(entry)
     this.emitChange(tabId)
@@ -618,7 +629,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
    * unset/mixed/invalid parameter values), extracting once on demand even above 250K chars.
    * Returns `true` if the document has parameters and the popover was requested to open, or `false` if none exist.
    */
-  requestOpen(tabId: string, parameterKey?: string): boolean {
+  requestOpen(tabId: string, parameterKey?: string, error?: string): boolean {
     const entry = this.entries.get(tabId)
     if (!entry) return false
     const extracted = this.extractOnDemand(tabId, false)
@@ -628,6 +639,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     }
     entry.openRequestSeq++
     entry.openRequestKey = parameterKey
+    entry.openRequestError = error
     // A selection can be valid even when the full document exceeds the per-query limit.
     // Locate its page once per request, never scanning the document on each edit to a value.
     entry.rowOffset = 0
@@ -654,6 +666,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     if (next < 0 || next >= state.count) return
     entry.rowOffset = next
     entry.openRequestKey = undefined
+    entry.openRequestError = undefined
     entry.openRequestSeq++
     this.publishEntry(entry)
   }
@@ -688,12 +701,18 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     const bindings = entry?.bindings
     const wire: BigQueryQueryParameter[] = []
     let totalValueChars = 0
+    let overLimitKey: string | undefined
+    const append = (key: string, param: BigQueryQueryParameter) => {
+      totalValueChars += wireValueChars(param)
+      if (totalValueChars > bigQueryParameterLimits.maxTotalValueChars) overLimitKey ??= key
+      wire.push(param)
+    }
     if (extracted.mode === 'named') {
       for (const item of extracted.named) {
-        if (item.name.length > bigQueryParameterLimits.maxNameChars) {
-          return { ok: false, error: `Parameter @${item.name.slice(0, 32)}…: name exceeds ${bigQueryParameterLimits.maxNameChars} characters.`, reason: 'invalid' }
-        }
         const key = `named:${item.key}`
+        if (item.name.length > bigQueryParameterLimits.maxNameChars) {
+          return { ok: false, error: `Parameter @${item.name.slice(0, 32)}…: name exceeds ${bigQueryParameterLimits.maxNameChars} characters.`, reason: 'invalid', parameterKey: key }
+        }
         const binding = bindings?.get(key)
         if (!isBigQueryBindingSet(binding)) {
           return { ok: false, error: `Parameter @${item.name} has no value`, reason: 'unset', parameterKey: key }
@@ -701,8 +720,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
         const param = toWireParameter({ name: item.name, binding: binding! })
         const err = validateRowParameter(param)?.error
         if (err) return { ok: false, error: `Parameter @${item.name}: ${err}`, reason: 'invalid', parameterKey: key }
-        totalValueChars += wireValueChars(param)
-        wire.push(param)
+        append(key, param)
       }
     } else {
       const fullSql = entry?.model && !entry.model.isDisposed() ? entry.model.getValue() : undefined
@@ -748,13 +766,10 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
         const param = toWireParameter({ binding: binding! })
         const err = validateRowParameter(param)?.error
         if (err) return { ok: false, error: `Parameter ${label}: ${err}`, reason: 'invalid', parameterKey: key }
-        totalValueChars += wireValueChars(param)
-        wire.push(param)
+        append(key, param)
       }
     }
-    if (totalValueChars > bigQueryParameterLimits.maxTotalValueChars) {
-      return { ok: false, error: `Total parameter value size exceeds ${bigQueryParameterLimits.maxTotalValueChars.toLocaleString()} characters.`, reason: 'invalid' }
-    }
+    if (overLimitKey) return { ok: false, error: totalValueError(), reason: 'invalid', parameterKey: overLimitKey }
     return { ok: true, parameters: wire, signature: JSON.stringify(wire) }
   }
 
@@ -800,7 +815,7 @@ export function wireBigQueryParameterBlockHandler(deps: {
     deps.notifications.dismissByKey(BIGQUERY_PARAMETERS_BLOCKED_TOAST_KEY, { silent: true })
   }
   deps.queries.onBigQueryParametersBlocked = (tabId, error, parameterKey) => {
-    if (deps.parameters.requestOpen(tabId, parameterKey)) {
+    if (deps.parameters.requestOpen(tabId, parameterKey, error)) {
       dismiss()
     } else {
       fallbackTabId = tabId

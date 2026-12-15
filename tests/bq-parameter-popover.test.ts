@@ -122,16 +122,70 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
     await act(async () => { params.requestOpen(id) })
     expect(document.querySelectorAll('.bigquery-params-row')).toHaveLength(128)
     expect(document.body.textContent).toContain('Showing first 128 of 200 parameters.')
+    const trigger = document.querySelector<HTMLButtonElement>('.bigquery-params-chip')!
+    expect(trigger.getAttribute('aria-label')).toBe('Parameters (200) (full query exceeds parameter limit)')
+    expect(trigger.title).toContain('The full query exceeds the limit of 128 parameters.')
+    const pageOneTitle = trigger.title
     const buttons = document.querySelectorAll<HTMLButtonElement>('[aria-label="Parameter pages"] button')
     expect(buttons[0].disabled).toBe(true)
     await act(async () => { buttons[1].click() })
     expect(buttons[1].disabled).toBe(true)
+    expect(trigger.getAttribute('aria-label')).toBe('Parameters (200) (full query exceeds parameter limit)')
+    expect(trigger.title).toBe(pageOneTitle)
     expect(document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)?.value).toBe('bound')
     expect(document.activeElement?.getAttribute('aria-label')).toBe(mode === 'named' ? 'Value for @p129' : 'Value for ?129')
     await act(async () => { buttons[0].click() })
     expect(document.querySelectorAll('.bigquery-params-row')).toHaveLength(128)
     await act(async () => { params.requestOpen(id, blocked.parameterKey) })
     expect((document.activeElement as HTMLInputElement).value).toBe('bound')
+    params.dispose()
+  })
+
+  it('locates an overlong parameter name on a later page, even when it is bound to NULL', async () => {
+    const id = 'tab-long'
+    const name = 'x'.repeat(129)
+    const statement = 'SELECT @' + name
+    const sql = [...Array.from({ length: 128 }, (_, i) => 'SELECT @p' + i + ';'), statement].join('\n')
+    const { params, root: r } = mountPopover(sql, id)
+    params.updateBinding(id, 'named:' + name, { isNull: true })
+    const blocked = params.buildForSql(id, statement)
+    if (blocked.ok) throw new Error('Expected an overlong parameter name')
+    expect(blocked.parameterKey).toBe('named:' + name)
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: id })
+      }))
+      params.requestOpen(id, blocked.parameterKey, blocked.error)
+    })
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('NULL for @' + name)
+    expect(document.body.textContent).toContain('Parameter name exceeds 128 characters.')
+    params.dispose()
+  })
+
+  it.each(['named', 'positional'])('shows a %s selection’s aggregate size error across pages until the next edit', async mode => {
+    const lines = Array.from({ length: 129 }, (_, i) => mode === 'named' ? 'SELECT @p' + (i + 1) + ';' : 'SELECT ?;')
+    const id = 'tab-budget'
+    const { params, root: r } = mountPopover(lines.join('\n'), id)
+    const key = (index: number) => mode === 'named' ? 'named:p' + (index + 1) : 'pos:' + index
+    for (let index = 124; index < lines.length; index++) params.updateBinding(id, key(index), { value: 'x'.repeat(60_000) })
+    const selection = lines.slice(124).join('\n')
+    const blocked = params.buildForSql(id, selection, { startLine: 125 })
+    if (blocked.ok) throw new Error('Expected an over-budget selection')
+    expect(blocked.parameterKey).toBe(key(128))
+    expect(blocked.error).toContain('Total parameter value size exceeds')
+    await act(async () => {
+      r.render(createElement(WorkbenchProvider, {
+        workbench: { bigQueryParameters: params } as never,
+        children: createElement(ParameterPopover, { tabId: id })
+      }))
+      params.requestOpen(id, blocked.parameterKey, blocked.error)
+    })
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(mode === 'named' ? 'Value for @p129' : 'Value for ?129')
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(blocked.error)
+    await act(async () => { params.updateBinding(id, key(128), { value: 'fixed' }) })
+    expect(params.buildForSql(id, selection, { startLine: 125 }).ok).toBe(true)
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('The full query exceeds the limit')
     params.dispose()
   })
 
