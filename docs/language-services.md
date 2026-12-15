@@ -31,13 +31,107 @@ Use a single-target SQL Server or GoogleSQL query. A supported literal or cast c
 disconnected. A column needs current, unambiguous metadata. A missing hint means the editor could not prove
 the fact, the site is filtered out or there was no room. **Inspect Query Hints** in the Command Palette
 lists eligible labels with their source, including labels that would wrap or overlap SQL. Choose an entry
-to move to the expression or open the action shown.
+to move to the expression, or select an action to invoke it.
 
 | Inline hint | What to look for |
 | --- | --- |
 | Output type | Smart highlights the current column, renamed outputs and supported expressions. Choose whether to include literals, casts, direct columns, length, precision and scale. |
-| Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
+| Nullability | Show nullable expressions, changes caused by joins or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
+
+### SQL Server expression types
+
+Try `DECLARE @price decimal(12,2), @rate decimal(10,4)` followed by `SELECT @price * @rate AS total`.
+The inferred result is `decimal(23,6)`. A `SUM(@price)` in that query's place yields `decimal(38,2)`.
+These are SQL Server's [precision and scale rules](https://learn.microsoft.com/en-us/sql/t-sql/data-types/precision-scale-and-length-transact-sql).
+A type describes the result shape. A calculation can still overflow or fail.
+
+Under **Output type**, choose **Computed expressions**, **Aggregates** and **Window functions** separately.
+For example, you can keep `SUM(price)` and `ROW_NUMBER() OVER (ORDER BY price)` visible while hiding the
+type of `price * rate`. The editor also handles supported casts, concatenation, `CASE`, `ISNULL` and
+`COALESCE`. A schema-qualified scalar function needs an indexed return type. String widths use
+bytes for `varchar` and UTF-16 code units for `nvarchar`. The editor may omit a type when lengths use
+different units, collations conflict, or a parameterization choice could affect precision.
+
+In a `LEFT JOIN` or `OUTER APPLY`, a column on the right can be null even when declared `NOT NULL`.
+A `RIGHT JOIN` can extend the left side with nulls and a `FULL JOIN` can extend both. The editor marks
+a change only when it knows the source was non-nullable. Choose **Changed only** to focus on those columns.
+Turn on **Include source nullability** to see
+`[nullable · source not null]` in the default style. Qualify columns in joins to make their source clear.
+
+### GoogleSQL expression types
+
+Try this query with **Output type** set to **Always** and local inference on.
+
+```sql
+SELECT
+    [item] AS entries,
+    item.x AS qty,
+    item.x / 2 AS half,
+    SUM(item.x) OVER () AS total
+FROM UNNEST([STRUCT(7 AS x)]) AS item
+```
+
+The field `item.x` has type `INT64`. Division by 2 produces `FLOAT64`, while this windowed sum returns
+`INT64`. Use **Nested type depth** to choose how much of the array type to read. For `entries`, depth
+0 shows `ARRAY`, 1 shows `ARRAY<STRUCT>` and 2 shows `ARRAY<STRUCT<INT64>>`. The label lists field types in
+order, omits field names and can collapse a large or incomplete structure to its outer kind.
+
+The editor can follow indexed nested fields, repeated columns, `UNNEST` elements and offsets. A missing
+or ambiguous field path can leave a label blank. A `LEFT JOIN UNNEST` can add nulls even to required
+fields. `SAFE_CAST` can also produce a null. The editor needs a verified signature to show the return
+type of a dataset-qualified scalar function.
+
+### Compare input and destination types
+
+For `INSERT INTO Contacts (PostalCode) SELECT zip FROM Customers`, **Show target type** can add the
+declared type of `PostalCode` to the destination label. The editor needs a reliable destination
+and a known type from a local declaration or the index. A CTE can hide a table with the same name.
+In that case the editor omits the destination type. You can still see types on the input expressions
+with **INSERT destination** turned off.
+
+In GoogleSQL, a `STRING(12)` target allows
+12 characters and `BYTES(12)` allows 12 bytes. A read of either column shows the base type. The same
+rule drops precision and scale when you read a `NUMERIC` or `BIGNUMERIC` column.
+
+For positional `UNION`, `INTERSECT` and `EXCEPT`, choose **Show types** in the set mapping settings to see
+the combined result. For example, `SELECT 1 AS id UNION ALL SELECT CAST(2 AS bigint)` combines an
+`int` and a `bigint` into a `bigint`. Both mapping options work with **Output type** turned off. Unknown
+wildcard widths or different column counts can prevent matching. A verified position can still have
+an unknown result type. In GoogleSQL, the editor can also show the common type of two branches
+aligned by name. For instance, `SELECT 1 AS id UNION ALL BY NAME SELECT 2.5 AS id` produces `FLOAT64`.
+
+### Check conversions before running a query
+
+Turn on **Use local type inference** and choose **Implicit conversion** and **Narrowing risk**
+independently under **Query Hints › Inline**. Both work with output types and destination names hidden.
+
+- **Implicit conversion** marks the operand that changes type. In SQL Server, compare a `smallint`
+  column with an `int` column to see `[smallint → int]` beside the first column. Filter widening and
+  potentially lossy changes separately. A conversion alone cannot tell you whether a query uses an index.
+- **Narrowing risk** compares ranges and capacities. For example, assigning `varchar(128)` to
+  `varchar(64)` can show `[Risk · varchar(128) → varchar(64) · bytes]`. The actual value might fit.
+  Choose width, encoding, precision and scale changes separately. Include explicit casts to review
+  expressions such as `CAST('west' AS varchar(2))`. Turn off **Include possible loss** to keep only
+  literals known to exceed a width.
+
+Each hint has filters for predicates, joins, writes, expressions and set operations. **Only on columns**
+excludes changes to literals or computed expressions. If both hints apply to one operand, the higher-priority
+label carries the type arrow. **Inspect Query Hints** shows both explanations. For an INSERT fed by
+a set operation, a **Combined set result** warning beside the first branch applies to the entire
+result. A literal that fits in one branch gives no guarantee about the other branches.
+
+Check units before changing an import. SQL Server measures `nvarchar` in UTF-16 code units. GoogleSQL
+measures `STRING` in characters and `BYTES` in bytes. A four-character literal is too long for a GoogleSQL
+`STRING(3)` write. The write can be rejected. A smaller decimal scale can round a value. Even a larger
+precision can leave fewer integer digits when the scale increases. Unknown widths and unresolved
+wildcards can leave conversions unlabelled.
+
+When a wildcard feeds an INSERT, the editor can label a specific expanded column, for example
+`#2 Code · Risk · varchar(64) → varchar(8) · bytes`. The number is the output position.
+This works with **Expand** and **Preview columns** turned off. The editor needs the complete column
+order and both types. A GoogleSQL `REPLACE` uses the replacement expression’s type. A missing
+source or an uncertain match leaves the warning hidden.
 
 ### Find the source of an output
 
@@ -55,6 +149,24 @@ inside the definition separately from types in the outer query.
 GoogleSQL **Name-based mapping** shows the matching name and position in the first branch of a supported
 `BY NAME` or `CORRESPONDING` operation. A name match can change position. Disable **Positional mapping**
 to concentrate on those sets, or choose **Only mismatches** to focus on reordered columns.
+
+### Inspect a wildcard
+
+For `SELECT *` or `SELECT t.*`, choose **Wildcard column count**, **Wildcard column list** and **Expand wildcard**
+independently. Each has separate switches for qualified and unqualified stars. **Preview columns** opens an ordered
+list you can filter without editing the query. Choose the maximum preview length and whether to show available types
+and warn about repeated names. The total always describes the entire expansion.
+
+Only a complete list from the local editor and available index can produce a hint. A missing hint leaves the
+existing Quick Fix available under its usual conditions. **Expand \*** invokes the same edit with the same
+formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
+
+An INSERT or set mapping can cross a visible wildcard when every branch has a complete, matching shape.
+Start a trace at the destination to follow one particular column through a multi-column star.
+**Column source** prefixes each label with its output name, such as `price ← Orders.price`. Both source labels
+and mappings work with the three wildcard controls off. In GoogleSQL, `USING` can contribute more than
+one source. A `REPLACE` column follows the replacement expression. If any input is unresolved,
+the base source label stays hidden.
 
 ### Inspect schemas and references
 
@@ -87,6 +199,7 @@ the caret is elsewhere. Editing the text or changing the target retires pending 
 
 Right-click in the editor and open **Query Hints**. **Show Hints Now** temporarily reveals eligible hints
 for that editor. Press Escape, edit, leave the editor or use the command again to hide the temporary labels.
+Escape dismisses an active editor widget, Peek or a selection first.
 Use **Set Visibility for This Tab** for one kind, **Restore Inherited Visibility** to clear those choices,
 or **Toggle Hints for This Tab** to mute all kinds. Closing the tab or changing dialect clears the temporary
 choices. You can assign shortcuts in Keyboard Shortcuts.
@@ -97,10 +210,35 @@ Off stays off during reveal. On demand waits for reveal or a configured modifier
 follows the caret. Always includes every eligible site within the configured limits. Selection and statement
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
-Preview a preset before applying it. Include existing customizations only when you want to change them.
-Undo a preset in the draft, or cancel to discard pending changes. **Appearance** controls alignment,
+Choose **Inline and statement settings** to apply a preset across both providers, or target the overrides
+for one provider. Preview the changes and include existing customizations only when you want to change them.
+Undo a preset in the draft, or cancel to discard pending changes. If another option hides an edited field,
+**Modified** still lists its pending value and lets you revert it. **Appearance** controls alignment,
 spacing, font size, opacity and label limits. See [the settings reference](settings.md) for individual controls.
 The existing **Expand `*`** Quick Fix remains available independently.
+
+### Check arguments and joins
+
+Use **Positional argument names** to see what each value supplies. In SQL Server,
+`SUBSTRING('Seattle', 2, 3)` uses 2 for the start and 3 for the length. In GoogleSQL,
+`SUBSTR('Seattle', 2, 3)` labels those positions `position` and `length`. Limit labels to literals,
+hide names that match the expression or choose built-ins, user-defined functions and procedures
+separately. Qualified functions and `EXEC` or `CALL` need one known, complete signature. Named or
+dynamic calls, uncertain overloads and unsupported built-ins can leave the arguments unlabelled.
+
+Use **Join relationship** to follow a declared foreign key (FK) from the referencing alias to the
+referenced alias. For example, `o.CustomerId = c.Id AND o.TenantId = c.TenantId` can match both
+columns of a composite key. A **Unique target** label requires a verified SQL Server unique key
+covering the referenced columns. A declared key alone cannot predict the number of returned rows.
+SQL Server keys that are disabled or untrusted appear as declared. BigQuery keys always appear as unenforced.
+
+**Partial composite key** works independently. If a query joins the same tables only on
+`o.CustomerId = c.Id`, the hint can show `FK also uses TenantId`. Choose missing names or a matched
+count. Hover or use **Inspect Query Hints** to preview the other comparison without changing the query.
+If the full comparison is too long, the warning stays visible without a preview. A partial join
+may be intentional. The editor needs a single unambiguous key and direct equality comparisons
+between two qualified tables. Casts, explicit collations, temporal queries, OR conditions and
+competing keys can hide the hint.
 
 ### Review INSERT and set operations
 
@@ -111,6 +249,11 @@ or all rows. **Set operation mapping** compares each branch with the first one. 
 and branches to include, or show only mismatched names. A type on a branch describes that expression
 before the set operation combines inputs. An unknown wildcard width, a missing target list or unequal
 column counts can leave positions blank.
+
+When you leave out the column list, **Include omitted target lists** uses a plain local table
+declaration or verified SQL Server table order. Identity, hidden or generated columns and uncertain
+write rules can prevent a match. For a permanent BigQuery table, specify the columns explicitly.
+A shared table name never acts as the trace location for an individual omitted target.
 
 Under **Query Hints › Tracing**, choose caret, selection or command activation. **Trace Query Column**
 follows the focused column through proven inputs, set branches and destinations. Use **Inspect Column Trace**

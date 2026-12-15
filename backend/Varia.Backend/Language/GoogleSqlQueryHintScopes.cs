@@ -18,6 +18,7 @@ internal sealed partial class GoogleSqlQueryHints
         internal readonly Dictionary<string, int> Columns = new(StringComparer.Ordinal);
         internal int Scope;
         internal bool Unknown, Written;
+        internal HashSet<string>? StarColumns;
 
         internal void Add(string? name, int output)
         {
@@ -30,26 +31,48 @@ internal sealed partial class GoogleSqlQueryHints
     private sealed record Relation(string[] Path, string? Alias, QueryHintSpan Span, Definition? Definition,
         GoogleSqlTableReference? Table, GoogleSqlTableFunctionExpression? Function = null)
     {
-        internal string? KeyName { get; } = Path.Length == 0 ? null : Key(Alias ?? Path[^1]);
+        internal string? KeyName { get; } = Alias is not null ? Key(Alias) : Path.Length == 0 ? null : Key(Path[^1]);
         internal int Id;
+        internal Value? Element;
+        internal string? Offset;
+        internal bool Extended;
     }
     private sealed record Origin(Relation Input, string[] Path, int? Output);
 
     private bool ReadSources(GoogleSqlTableExpression? from, int scope, List<Relation> sources)
     {
         if (from is null) return true;
-        var pending = new Stack<GoogleSqlTableExpression>();
-        pending.Push(from);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        while (pending.TryPop(out var node))
+        return Visit(from, 0);
+
+        bool Visit(GoogleSqlTableExpression node, int depth)
         {
             token.ThrowIfCancellationRequested();
+            if (depth > 64 || sources.Count >= 64) return Reject("budget");
             switch (node)
             {
                 case GoogleSqlJoinTableExpression join:
-                    pending.Push(join.Right);
-                    pending.Push(join.Left);
-                    continue;
+                    var first = sources.Count;
+                    if (!Visit(join.Left, depth + 1)) return false;
+                    var right = sources.Count;
+                    if (!Visit(join.Right, depth + 1)) return false;
+                    if (Conversions && join.Condition is GoogleSqlOnJoinCondition on)
+                        Infer(on.Predicate, sources, scope, context: "join");
+                    var leftJoin = join.JoinModifiers.Any(t => t.IsKeyword("LEFT") || t.IsKeyword("FULL"));
+                    var rightJoin = join.JoinModifiers.Any(t => t.IsKeyword("RIGHT") || t.IsKeyword("FULL"));
+                    for (var i = first; i < sources.Count; i++) sources[i].Extended |= i < right ? rightJoin : leftJoin;
+                    return true;
+                case GoogleSqlUnnestTableExpression unnest:
+                    var elementAlias = unnest.Alias is { } named ? Identifier(named.Alias) : null;
+                    var offset = unnest.WithOffset is not { } position ? null :
+                        position.Alias is { } explicitName ? Identifier(explicitName.Alias) : "offset";
+                    if (elementAlias is null && unnest.Alias is not null || offset is null && unnest.WithOffset is not null)
+                        return Reject("unsupported");
+                    var array = Infer(unnest.Expression, sources, scope);
+                    if (array.Element is null) facts.Incomplete(array.Reason);
+                    sources.Add(new([], elementAlias, Span(unnest), null, null)
+                        { Element = ElementOf(array) ?? Unresolved, Offset = offset is null ? null : Key(offset) });
+                    break;
                 case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table
                     when TablePath(table.Name) is { } path:
                     var alias = table.Alias is { } a ? Identifier(a.Alias) : null;
@@ -65,7 +88,12 @@ internal sealed partial class GoogleSqlQueryHints
                         else if (path.Length == 2) return Reject("unresolved");
                     }
                     // A path rooted in a preceding alias can denote an implicit correlated UNNEST.
-                    if (path.Length > 1 && names.Contains(Key(path[0]))) return Reject("ambiguous");
+                    if (path.Length > 1 && names.Contains(Key(path[0])))
+                    {
+                        if (ElementOf(Reference(path, sources)) is not { } element) return Reject("ambiguous");
+                        sources.Add(new([], alias ?? path[^1], Span(table.Name), null, null) { Element = element });
+                        break;
+                    }
                     sources.Add(new(path, alias, Span(table.Name), definition, definition is null ? table : null));
                     break;
                 case GoogleSqlTableFunctionExpression function when request.Objects &&
@@ -87,10 +115,10 @@ internal sealed partial class GoogleSqlQueryHints
                 default:
                     return Reject("unsupported");
             }
-            if (sources.Count > 64) return Reject("budget");
-            if (sources[^1].KeyName is { } key && !names.Add(key)) return Reject("ambiguous");
+            if (sources[^1].KeyName is { } key && !names.Add(key) ||
+                sources[^1].Offset is { } offsetName && !names.Add(offsetName)) return Reject("ambiguous");
+            return true;
         }
-        return true;
     }
 
     private bool Reject(string reason)
@@ -102,6 +130,11 @@ internal sealed partial class GoogleSqlQueryHints
     private Origin? Resolve(GoogleSqlExpressionNode expression, List<Relation>? sources)
     {
         if (sources is not { Count: > 0 } || OperandName(expression) is not { } column) return null;
+        // A nested field or an UNNEST binding is not a direct base-column lineage edge.
+        if (expression is GoogleSqlMemberAccessExpression { Target: not GoogleSqlIdentifierExpression } ||
+            sources.Any(s => s.Element is not null && (expression is not GoogleSqlMemberAccessExpression
+                { Target: GoogleSqlIdentifierExpression ownerId } || Identifier(ownerId.Identifier) is not { } prefixId ||
+                s.KeyName == Key(prefixId)))) return null;
         var key = Key(column);
         Relation? chosen = null;
         if (expression is GoogleSqlMemberAccessExpression { Target: GoogleSqlIdentifierExpression owner })
@@ -126,7 +159,7 @@ internal sealed partial class GoogleSqlQueryHints
                 chosen = input;
             }
         }
-        if (chosen is null) return Missing("unresolved");
+        if (chosen is null || chosen.Function is not null) return Missing("unresolved");
         int? output = null;
         if (chosen.Definition is { } def)
         {
@@ -144,8 +177,8 @@ internal sealed partial class GoogleSqlQueryHints
     }
 
     private bool SourceLinks(Origin? origin, int operand) => origin is null ||
-        facts.Add(new QueryHintEdge("contributes", origin.Input.Id, operand, "syntax")) &&
-        (origin.Output is not { } output || facts.Add(new QueryHintEdge("contributes", output, operand, "syntax")));
+        Add(new QueryHintEdge("contributes", origin.Input.Id, operand, "syntax")) &&
+        (origin.Output is not { } output || Add(new QueryHintEdge("contributes", output, operand, "syntax")));
 
     private static bool TempPath(string[] path) => path.Length == 1 ||
         path.Length == 2 && path[0].Equals("_SESSION", StringComparison.OrdinalIgnoreCase);
@@ -170,7 +203,7 @@ internal sealed partial class GoogleSqlQueryHints
         else
         {
             temp.Scope = next++;
-            if (!facts.Add(new QueryHintItem(temp.Scope, "scope", Span(create), DeclarationKind: temp.Kind,
+            if (!Add(new QueryHintItem(temp.Scope, "scope", Span(create), DeclarationKind: temp.Kind,
                 Declaration: temp.Name, Identifier: temp.Identifier))) return false;
             foreach (var element in create.Columns!.Elements)
             {
@@ -178,13 +211,20 @@ internal sealed partial class GoogleSqlQueryHints
                 if (element is not GoogleSqlColumnDefinition { Type: not null } column ||
                     Identifier(column.Name) is not { } name) return Reject("unsupported");
                 if (!temp.Columns.TryAdd(Key(name), next)) return Reject("ambiguous");
-                var type = request.Families.Contains("tempSchema") && column.Type is GoogleSqlSimpleTypeNode simple
-                    ? Scalar(simple.TypeName.Text) : null;
-                if (!facts.Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
+                var declared = Evaluate || inserts || Follow || ordinals ? Declared(column.Type, parameters: true) : Unsupported;
+                values[next] = declared;
+                var type = request.Families.Contains("tempSchema") && declared.Type is not null ? declared.Target ?? Display(declared) : null;
+                if (!Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
                     Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"), Form: "column",
-                    Type: type is null ? null : new(new(type), "syntax")))) return false;
+                    Type: type is null ? null : new(type, "syntax")))) return false;
             }
             if (inspect && temp.Columns.Count > 0) facts.CompleteColumns(temp.Scope);
+            if ((inserts || trace || Conversions) && create.Columns.Elements is [.., GoogleSqlColumnDefinition { TrailingComma: null }] &&
+                create.Columns.Elements.All(item => item is GoogleSqlColumnDefinition
+                    { Type: GoogleSqlSimpleTypeNode { Parameters: null, Collate: null } simple, ConstraintsAndOptions.Count: 0 } column &&
+                    BqNames.IsColumn(Identifier(column.Name)) && Scalar(simple.TypeName.Text) is not null))
+                declaredTargets[temp.Scope] = [.. create.Columns.Elements.Cast<GoogleSqlColumnDefinition>()
+                    .Select(column => Identifier(column.Name)!)];
         }
         temporary[key] = temp;
         return true;
@@ -214,11 +254,11 @@ internal sealed partial class GoogleSqlQueryHints
             if (!inspect) return true;
             var shadow = TempPath(path) && temporary.ContainsKey(Key(path[^1]));
             var target = !shadow && request.Objects ? catalog.Inspect(insert.Target) : null;
-            return facts.Add(new QueryHintItem(next++, "source", Span(insert.Target), Scope: scope,
+            return Add(new QueryHintItem(next++, "source", Span(insert.Target), Scope: scope,
                 Name: new(path[^1], "syntax"), Usage: "write", Object: target));
         }
         return temp.Name != path[^1] ? Reject("unresolved") :
-            facts.Add(new QueryHintItem(next++, "source", Span(insert.Target), Scope: scope, Name: new(temp.Name, "syntax"),
+            Add(new QueryHintItem(next++, "source", Span(insert.Target), Scope: scope, Name: new(temp.Name, "syntax"),
                 DefinitionId: temp.Scope, Usage: "write"));
     }
 }

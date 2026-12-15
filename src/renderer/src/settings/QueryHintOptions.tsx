@@ -68,7 +68,7 @@ export function HintPresets({ hints, onEdit }: { hints: QueryHintDraft, onEdit: 
       </label>
       <label>Preset target
         <select className="ui-field" value={provider ?? ''} onChange={event => setProvider(providerIds.find(id => event.target.value === id))}>
-          <option value="">Inline settings</option>
+          <option value="">Inline and statement settings</option>
           {providerIds.map(id => <option key={id} value={id}>{providers[id]} overrides</option>)}
         </select>
       </label>

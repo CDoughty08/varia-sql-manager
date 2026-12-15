@@ -5,11 +5,11 @@ namespace Varia.Backend.Language;
 
 /// <summary>A request-local set of exact column probes. The broker owns the lease scope.
 /// Never allocate lookup arrays, request a tier load or use a completion result as evidence.</summary>
-internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, string? defaultSchema, bool contained,
+internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? home, string? defaultSchema, bool contained,
     Func<DatabaseIndex, bool> stale, QueryHintBuilder facts, CancellationToken token)
 {
     private const int MaxVisits = 128_000;
-    private int visits;
+    private int visits, projectedColumns;
     private readonly Dictionary<string, Database?> databases = new(StringComparer.Ordinal);
 
     internal sealed class Column
@@ -19,10 +19,46 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
         internal bool Found;
     }
 
+    internal sealed class Star(string[] path, bool preview, bool conversions, IEqualityComparer<string> comparer)
+    {
+        internal readonly string[] Path = path;
+        internal QueryHintProjection? Projection;
+        private readonly SortedDictionary<short, (string Name, string? Label, QueryHintType? Type)> visible = [];
+        private readonly HashSet<string> names = new(comparer);
+        private bool invalid;
+
+        internal bool Collect(string name, TypedDetail? value, ref int count)
+        {
+            if (invalid) return true;
+            if (value is not { Ordinal: > 0, Hidden: not null, ColumnSet: false } column)
+                invalid = true;
+            else if (column.Hidden == false)
+            {
+                if (++count > QueryHintBuilder.MaxItems) return false;
+                var type = preview || conversions ? TsqlQueryHintTypes.Indexed(column) : null;
+                var label = preview && type is not null ? column.TypeText : null;
+                if (type is not null && !TsqlQueryHintTypes.ValidProjection(type)) type = null;
+                if (!IdentifierOk(name) || !names.Add(name) || !visible.TryAdd(column.Ordinal, (name, label, type)))
+                    invalid = true;
+            }
+            return true;
+        }
+
+        internal void Complete()
+        {
+            if (!invalid && visible.Count > 0)
+                Projection = new(Path, [.. visible.Values.Select(c => c.Name)],
+                    preview ? [.. visible.Values.Select(c => c.Label)] : null,
+                    conversions ? [.. visible.Values.Select(c => c.Type)] : null);
+        }
+    }
+
     internal sealed class Source(IEqualityComparer<string> comparer)
     {
         internal readonly Dictionary<string, Column> Columns = new(comparer);
+        internal Star? Expansion;
         internal int? Parent;
+        internal Column? Return;
         internal bool Ambiguous, Inspect, CountColumns, CountIndexes;
         internal int Width, Indexes;
         internal QueryHintObject? Object;
@@ -36,27 +72,55 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
         internal readonly Dictionary<string, Dictionary<string, Source>> Tables = new(comparer);
     }
 
-    internal Column? Request(string? current, NamedTableReference source, IList<Identifier> parts)
+    internal Column? Request(string? current, NamedTableReference source, string field, string? qualifier = null)
     {
+        if (!IdentifierOk(field)) return null;
+        var relation = Table(current, source, qualifier, out _, out var unavailable);
+        if (relation is null) return unavailable ? new() { Reason = "incompleteMetadata" } : null;
+        if (!relation.Columns.TryGetValue(field, out var column)) relation.Columns.Add(field, column = new());
+        return column;
+    }
+
+    internal Star? RequestStar(string? current, NamedTableReference source, bool preview, bool conversions)
+    {
+        var relation = Table(current, source, null, out var key, out _);
+        if (relation is null || key.Schema == "*") return null;
+        var shape = relation.Expansion ??= new([key.Database, key.Schema, key.Table], preview, conversions, relation.Columns.Comparer);
+        return shape.Path[1] == key.Schema && shape.Path[2] == key.Table ? shape : null;
+    }
+
+    private Source? Table(string? current, NamedTableReference source, string? qualifier,
+        out (string Database, string Schema, string Table) key, out bool unavailable)
+    {
+        unavailable = false;
+        key = default;
         var path = source.SchemaObject;
         var name = path.DatabaseIdentifier?.Value ?? current;
         var schema = path.SchemaIdentifier?.Value ?? (name == home ? defaultSchema : null);
         var table = path.BaseIdentifier.Value;
         if (path.ServerIdentifier is not null || name is null || schema is null || table.StartsWith('#') ||
             contained && (name != home || current != home) || !IdentifierOk(name) || !IdentifierOk(schema) ||
-            !IdentifierOk(table) || !IdentifierOk(parts[^1].Value)) return null;
+            !IdentifierOk(table)) return null;
 
         if (!databases.TryGetValue(name, out var db)) databases.Add(name, db = Open(name));
-        if (db is null) return new() { Reason = "incompleteMetadata" };
+        if (db is null) { unavailable = true; return null; }
 
         // An alias hides the original name. Compare aliases exactly across databases whose collations may differ.
         var comparer = current == name ? db.Comparer : StringComparer.Ordinal;
-        if (parts.Count == 2 && !comparer.Equals(parts[0].Value, source.Alias?.Value ?? table)) return null;
-        if (!db.Tables.TryGetValue(table, out var schemas)) db.Tables.Add(table, schemas = new(db.Comparer));
-        if (!schemas.TryGetValue(schema, out var relation)) schemas.Add(schema, relation = new(db.Comparer));
-        var field = parts[^1].Value;
-        if (!relation.Columns.TryGetValue(field, out var column)) relation.Columns.Add(field, column = new());
-        return column;
+        if (qualifier is not null && !comparer.Equals(qualifier, source.Alias?.Value ?? table)) return null;
+        key = (name, schema, table);
+        return Relation(db, table, schema);
+    }
+
+    internal Column? Function(string? current, MultiPartIdentifier path, string function)
+    {
+        var name = path.Identifiers.Count == 2 ? path.Identifiers[0]?.Value : current;
+        if (path.Identifiers.Count is < 1 or > 2 || path.Identifiers[^1]?.Value is not { } schema || name is null ||
+            !IdentifierOk(name) || !IdentifierOk(schema) || !IdentifierOk(function) || contained && (current != home || name != home))
+            return null;
+        if (!databases.TryGetValue(name, out var db)) databases.Add(name, db = Open(name));
+        if (db is null) return new() { Reason = "incompleteMetadata" };
+        return Relation(db, function, schema).Return ??= new();
     }
 
     // Catalog lookup uses the same leases, effective USE, exact database and bounded
@@ -71,12 +135,18 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
             contained && (name != home || current != home)) return null;
         if (!databases.TryGetValue(name, out var db)) databases.Add(name, db = Open(name));
         if (db is null || db.Info.Held is not { FailedPart: false } held || held.Database != name) return null;
-        if (!db.Tables.TryGetValue(path[^1], out var schemas)) db.Tables.Add(path[^1], schemas = new(db.Comparer));
-        if (!schemas.TryGetValue(schema, out var source)) schemas.Add(schema, source = new(db.Comparer));
+        var source = Relation(db, path[^1], schema);
         source.Inspect = true;
         source.CountColumns |= columns;
         source.CountIndexes |= indexes;
         return source;
+    }
+
+    private static Source Relation(Database db, string table, string schema)
+    {
+        if (!db.Tables.TryGetValue(table, out var schemas)) db.Tables.Add(table, schemas = new(db.Comparer));
+        if (!schemas.TryGetValue(schema, out var relation)) schemas.Add(schema, relation = new(db.Comparer));
+        return relation;
     }
 
     private static bool IdentifierOk(string value) => QueryHintRequest.SafeLabel(value, 128);
@@ -116,8 +186,7 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
                 if (!Visit()) return false;
                 if (table.Parent(at) >= 0 || !db.Tables.TryGetValue(table.Name(at), out var schemas) ||
                     table.Schema(at) is not { } schema || !schemas.TryGetValue(schema, out var source) ||
-                    table.Kind(at) is not ("table" or "view") &&
-                    (!source.Inspect || table.Kind(at) is not ("procedure" or "function"))) continue;
+                    table.Kind(at) is not ("table" or "view" or "function") && !(source.Inspect && table.Kind(at) == "procedure")) continue;
                 if (source.Parent is not null) source.Ambiguous = true;
                 else
                 {
@@ -127,7 +196,17 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
             }
 
             if (parents.Count == 0) continue;
-            IEnumerable<int> children = lookupKeys is { HasChildren: true }
+            foreach (var (index, source) in parents)
+            {
+                if (source.Return is not { } result || table.Kind(index) != "function" ||
+                    table.Subtype(index) is not ("scalar" or "clrScalar")) continue;
+                if (source.Ambiguous) result.Reason = "ambiguous";
+                result.Found = true;
+                result.Detail = table.Typed(index);
+            }
+            IEnumerable<int> children = parents.Values.All(source => source.Columns.Count == 0 && source.Expansion is null &&
+                !source.CountColumns && !source.CountIndexes) ? []
+                : lookupKeys is { HasChildren: true }
                 ? parents.Keys.SelectMany(lookupKeys.Children)
                 : Enumerable.Range(table.NamesCount, table.Count - table.NamesCount);
             foreach (var at in children)
@@ -139,21 +218,28 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
                 if (table.Kind(at) == "index") source.Indexes++;
                 if (table.Kind(at) != "column") continue;
                 source.Width++;
-                if (table.Kind(table.Parent(at)) is not ("table" or "view") ||
-                    !source.Columns.TryGetValue(table.Name(at), out var column)) continue;
+                if (table.Kind(source.Parent!.Value) is not ("table" or "view")) continue;
+                var name = table.Name(at);
+                if (source.Expansion is { } star && !source.Ambiguous &&
+                    !star.Collect(name, table.Typed(at), ref projectedColumns)) return false;
+                if (!source.Columns.TryGetValue(name, out var column)) continue;
                 if (column.Found || source.Ambiguous) column.Reason = "ambiguous";
                 column.Found = true;
                 column.Detail = table.Typed(at);
             }
-            var invalid = stale(db.Info.Held);
+            var invalidated = stale(db.Info.Held);
             foreach (var (at, source) in parents)
             {
-                if (invalid)
+                token.ThrowIfCancellationRequested();
+                if (invalidated)
                 {
+                    if (source.Return is { } result) result.Reason = "incompleteMetadata";
                     foreach (var column in source.Columns.Values) column.Reason = "incompleteMetadata";
                     continue;
                 }
-                if (!source.Inspect || source.Ambiguous || table.Schema(at) is not { } schema ||
+                if (source.Ambiguous) continue;
+                source.Expansion?.Complete();
+                if (!source.Inspect || table.Schema(at) is not { } schema ||
                     !IdentifierOk(table.Name(at)) || !IdentifierOk(schema)) continue;
                 var kind = table.Kind(at);
                 source.Object = new([db.Info.Held.Database, schema, table.Name(at)], kind,
@@ -161,6 +247,8 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
                     Indexes: source.CountIndexes && source.Width > 0 && kind is "table" or "view" ? source.Indexes : null);
             }
         }
+        if (heavyLookup && databases.Values.Any(db => db?.Info.Held is { } read && stale(read)))
+            throw new RequestException("STALE", "The query analysis context changed.");
         return true;
 
         bool Visit()

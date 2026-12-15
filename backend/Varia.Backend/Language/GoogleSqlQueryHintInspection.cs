@@ -4,6 +4,8 @@ namespace Varia.Backend.Language;
 
 internal sealed partial class GoogleSqlQueryHints
 {
+    private HashSet<QueryHintSpan>? completedReferences;
+
     // Verify coverage outside the projections, too. A subquery in a predicate
     // can consume a CTE even when the outer query has no FROM clause.
     private bool InspectStatement(GoogleSqlStatementNode statement, int root, HashSet<QueryHintSpan>? references)
@@ -39,7 +41,7 @@ internal sealed partial class GoogleSqlQueryHints
         // An unqualified function can be built-in or session-local.
         if (TablePath(name) is not { Length: >= 2 } || catalog.Inspect(name, routine: procedure ? "procedure" : "expression") is not { } value)
             return true;
-        return facts.Add(new QueryHintItem(next++, "source", Span(name), Scope: root, Usage: "read",
+        return Add(new QueryHintItem(next++, "source", Span(name), Scope: root, Usage: "read",
             Name: new(value.Path[^1], "syntax"), Object: value));
     }
 }

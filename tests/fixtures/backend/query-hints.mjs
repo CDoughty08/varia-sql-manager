@@ -4,11 +4,61 @@ export const hintSamples = {
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
 }
 
+// The caret ends on FROM, outside the existing Quick Fix's automatic wildcard trigger.
+export const starSample = 'SELECT *\nFROM dbo.Orders o'
+export const starMappingSample = 'INSERT INTO Archive (OrderKey, BuyerKey)\nSELECT *\nFROM dbo.OrderKeys o'
+export const wideStarSample = 'SELECT *\nFROM dbo.DailyMetrics o'
+export const wideStarColumns = Array.from({ length: 201 }, (_, i) => 'Metric' + String(i + 1).padStart(3, '0'))
+export const inferenceSample = 'SELECT\n' +
+  '    s.price * s.rate AS fee,\n' +
+  '    SUM(s.price) AS total,\n' +
+  '    ROW_NUMBER() OVER (ORDER BY s.price) AS row_no,\n' +
+  '    p.code AS promo\n' +
+  'FROM dbo.Sales AS s\n' +
+  'LEFT JOIN dbo.Promos AS p ON p.id = s.promo_id\n' +
+  'GROUP BY s.price, s.rate, p.code'
+
+function inferenceReply(result, text, families) {
+  const { items } = result
+  items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })
+  // The fixture's price and rate are decimal(12,2) and decimal(10,4). Promos.code is NOT NULL.
+  const projections = [
+    ['s.price * s.rate', 'fee', { base: 'decimal', precision: 23, scale: 6 }],
+    ['SUM(s.price)', 'total', { base: 'decimal', precision: 38, scale: 2 }, 'aggregate'],
+    ['ROW_NUMBER() OVER (ORDER BY s.price)', 'row_no', { base: 'bigint' }, 'window', false],
+    ['p.code', 'promo', { base: 'varchar', capacity: { size: 12, unit: 'bytes' } }, undefined, true]
+  ]
+  for (const [expression, alias, type, computation, nullable] of projections) {
+    const start = text.indexOf(expression)
+    const column = alias === 'promo'
+    const item = {
+      id: items.length, ordinal: items.length, kind: 'output', form: column ? 'column' : 'expression', scope: 0,
+      span: { start, end: start + expression.length }, aliasEnd: text.indexOf('AS ' + alias, start) + 3 + alias.length,
+      name: { value: alias, evidence: 'syntax' }
+    }
+    if (computation) item.computation = computation
+    if (families.includes('outputType')) item.type = { value: type, evidence: column ? 'index' : 'inferred' }
+    if (families.includes('nullability') && nullable !== undefined) {
+      item.nullable = { value: nullable, evidence: 'inferred' }
+      if (column) item.nullExtended = true
+    }
+    items.push(item)
+  }
+  if (families.includes('nullability')) {
+    result.isIncomplete = true
+    result.reasons.push('unsupported')
+  }
+  return result
+}
+
 export const importSample = 'INSERT INTO Contacts (CustomerId, PostalCode)\n' +
   'SELECT\n    account AS id,\n    zip AS code\nFROM Customers\n' +
   'UNION ALL\nSELECT\n    customer_id,\n    postcode\nFROM Subscribers'
+export const valuesSample = "INSERT INTO Contacts (CustomerId, PostalCode)\nVALUES\n    (101, '60601'),\n    (202, '94107')"
+export const traceSample = 'SELECT\n    subtotal + tax AS gross,\n    customer_id\nFROM Invoices'
+export const groupedSample = hintSamples.bigquery.replace('ORDER BY 2', 'GROUP BY 1, 2')
 
-function importReply(result, text, families) {
+function mappingReply(result, text, families, sample) {
   const { items, edges } = result
   const span = (part, tail = false) => {
     const start = tail ? text.lastIndexOf(part) : text.indexOf(part)
@@ -16,10 +66,44 @@ function importReply(result, text, families) {
   }
   const name = value => ({ value, evidence: 'syntax' })
   const link = (kind, from, to) => edges.push({ kind, from, to, evidence: 'syntax' })
+  if (sample === traceSample) {
+    if (!families.includes('trace')) return result
+    items.push(
+      { id: 0, kind: 'scope', span: span(text), returnsRows: true },
+      { id: 1, kind: 'output', scope: 0, ordinal: 1, form: 'expression', span: span('subtotal + tax'), aliasEnd: span('gross').end, name: name('gross') },
+      { id: 2, kind: 'output', scope: 0, ordinal: 2, form: 'column', span: span('customer_id'), name: name('customer_id') },
+      { id: 3, kind: 'source', scope: 0, span: span('Invoices'), name: name('Invoices') },
+      { id: 4, kind: 'expression', scope: 0, span: span('subtotal'), name: name('subtotal') },
+      { id: 5, kind: 'expression', scope: 0, span: span('tax'), name: name('tax') }
+    )
+    for (const operand of [4, 5]) {
+      link('contributes', operand, 1)
+      link('contributes', 3, operand)
+    }
+    link('contributes', 3, 2)
+    return result
+  }
+  if (!families.includes('insertTarget') && !families.includes('trace') &&
+    (sample === valuesSample || !families.includes('setMapping'))) return result
   items.push(
     { id: 0, kind: 'scope', destination: ['Contacts'], span: span(text) },
     { id: 1, kind: 'target', scope: 0, ordinal: 1, name: name('CustomerId'), span: span('CustomerId') },
-    { id: 2, kind: 'target', scope: 0, ordinal: 2, name: name('PostalCode'), span: span('PostalCode') },
+    { id: 2, kind: 'target', scope: 0, ordinal: 2, name: name('PostalCode'), span: span('PostalCode') }
+  )
+  if (sample === valuesSample) {
+    for (const [index, [customer, postal]] of [['101', "'60601'"], ['202', "'94107'"]].entries()) {
+      const id = items.length
+      items.push(
+        { id, kind: 'scope', parent: 0, valuesRow: index + 1, span: span('(' + customer + ', ' + postal + ')') },
+        { id: id + 1, kind: 'output', scope: id, ordinal: 1, form: 'literal', span: span(customer) },
+        { id: id + 2, kind: 'output', scope: id, ordinal: 2, form: 'literal', span: span(postal) }
+      )
+      link('assigns', id + 1, 1)
+      link('assigns', id + 2, 2)
+    }
+    return result
+  }
+  items.push(
     { id: 3, kind: 'scope', parent: 0, span: { start: span('SELECT').start, end: span('Customers').end } },
     { id: 4, kind: 'output', scope: 3, ordinal: 1, name: name('id'), form: 'column', span: span('account'), aliasEnd: span('AS id').end },
     { id: 5, kind: 'output', scope: 3, ordinal: 2, name: name('code'), form: 'column', span: span('zip'), aliasEnd: span('AS code').end },
@@ -27,19 +111,120 @@ function importReply(result, text, families) {
     { id: 7, kind: 'output', scope: 6, ordinal: 1, name: name('customer_id'), form: 'column', span: span('customer_id') },
     { id: 8, kind: 'output', scope: 6, ordinal: 2, name: name('postcode'), form: 'column', span: span('postcode') }
   )
+  if (result.provider === 'sqlserver' && result.attachSequence !== undefined) {
+    const postal = size => ({ base: 'varchar', capacity: { size, unit: 'bytes' }, collation: 'Latin1_General_100_BIN2' })
+    const indexed = value => ({ value, evidence: 'index' })
+    if (families.includes('insertTarget')) {
+      items[1].type = indexed({ base: 'bigint' })
+      items[2].type = indexed(postal(12))
+    }
+    if (families.includes('setMapping') || families.includes('outputType')) {
+      items[4].setType = { value: { base: 'bigint' }, evidence: 'inferred' }
+      items[5].setType = { value: postal(10), evidence: 'inferred' }
+    }
+    if (families.includes('outputType')) {
+      items[4].type = indexed({ base: 'int' })
+      items[5].type = indexed(postal(5))
+      items[7].type = indexed({ base: 'bigint' })
+      items[8].type = indexed(postal(10))
+    }
+  }
   if (families.includes('trace') || families.includes('insertTarget')) {
     link('assigns', 4, 1)
     link('assigns', 5, 2)
   }
-  if (families.some(id => ['setMapping', 'trace', 'insertTarget'].includes(id))) {
+  if (families.some(id => ['setMapping', 'trace', 'insertTarget'].includes(id)) || items[4].setType) {
     link('branch', 7, 4)
     link('branch', 8, 5)
+  }
+  if (families.includes('trace')) {
+    items.push(
+      { id: 9, kind: 'source', scope: 3, span: span('Customers'), name: name('Customers') },
+      { id: 10, kind: 'source', scope: 6, span: span('Subscribers'), name: name('Subscribers') }
+    )
+    link('contributes', 9, 4)
+    link('contributes', 9, 5)
+    link('contributes', 10, 7)
+    link('contributes', 10, 8)
   }
   return result
 }
 
 export const scopeSample = 'WITH sales AS (\n    SELECT o.Total AS amount\n    FROM dbo.Orders AS o\n)\nSELECT sales.amount AS Revenue\nFROM sales'
+
+export const keySample = 'SELECT\n    SUBSTRING(o.Code, 2, 3)\nFROM Sales.Orders o\nJOIN Sales.Customers c\n    ON o.CustomerId = c.Id'
+export const fullKeySample = keySample + '\n    AND o.TenantId = c.TenantId'
+export const implicitSample = 'INSERT Sales.Staging\nVALUES (7, 42)'
+
+function reviewReply(result, text, families, full) {
+  const span = part => {
+    const start = text.indexOf(part)
+    return { start, end: start + part.length }
+  }
+  const { items } = result
+  items.push({ kind: 'scope', id: 0, returnsRows: true, span: span(text) })
+  const kind = full ? 'relationship' : 'partialKey'
+  if (families.includes(kind)) {
+    items.push({ kind, id: items.length, scope: 0, span: { start: text.indexOf('o.CustomerId'), end: text.length }, key: {
+      name: 'FK_Sales', child: 'o', parent: 'c', enforcement: result.provider === 'bigquery' ? 'unenforced' : 'enforced',
+      ...full && result.provider === 'sqlserver' ? { unique: true } : {},
+      pairs: [{ child: 'CustomerId', parent: 'Id', matched: true }, { child: 'TenantId', parent: 'TenantId', matched: full }]
+    } })
+  }
+  if (families.includes('argument')) {
+    const roles = result.provider === 'bigquery' ? ['value', 'position', 'length'] : ['expression', 'start', 'length']
+    for (const [i, actual] of ['o.Code', '2', '3'].entries()) {
+      items.push({ kind: 'argument', id: items.length, scope: 0, span: span(actual),
+        argument: { routine: 'builtIn', parameter: roles[i], literal: i !== 0, sameName: false } })
+    }
+  }
+  return result
+}
+
+function implicitReply(result, text) {
+  const table = { start: text.indexOf('Sales'), end: text.indexOf('Staging') + 7 }
+  const row = { start: text.indexOf('('), end: text.length }
+  const target = (id, value) => ({ id, kind: 'target', span: table, scope: 0, ordinal: id, implicit: true,
+    name: { value, evidence: 'index' } })
+  const output = (id, value) => ({ id, kind: 'output', scope: 3, form: 'literal', ordinal: id - 3,
+    span: { start: text.indexOf(value), end: text.indexOf(value) + value.length } })
+  result.items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, destination: ['Sales', 'Staging'] },
+    target(1, 'CustomerId'), target(2, 'TenantId'), { id: 3, kind: 'scope', parent: 0, valuesRow: 1, span: row },
+    output(4, '7'), output(5, '42'))
+  for (const to of [1, 2]) result.edges.push({ kind: 'assigns', from: to + 3, to, evidence: 'index' })
+  return result
+}
 export const namedSample = 'SELECT 1 AS id, 2 AS amount\nUNION ALL BY NAME\nSELECT 3 AS amount, 4 AS id'
+
+export const nestedSample = 'SELECT\n' +
+  '    [item] AS entries,\n' +
+  '    item.x AS qty,\n' +
+  '    item.x / 2 AS half,\n' +
+  '    SUM(item.x) OVER () AS total\n' +
+  'FROM UNNEST([STRUCT(7 AS x)]) AS item'
+
+function nestedReply(result, text, families) {
+  const { items } = result
+  items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })
+  for (const [part, alias, base] of [
+    ['[item]', 'entries', 'ARRAY<STRUCT<INT64>>'],
+    ['item.x', 'qty', 'INT64'],
+    ['item.x / 2', 'half', 'FLOAT64'],
+    ['SUM(item.x) OVER ()', 'total', 'INT64']
+  ]) {
+    const start = text.indexOf(part)
+    const item = {
+      id: items.length, ordinal: items.length, kind: 'output', scope: 0, form: alias === 'qty' ? 'column' : 'expression',
+      span: { start, end: start + part.length }, aliasEnd: text.indexOf('AS ' + alias, start) + 3 + alias.length,
+      name: { value: alias, evidence: 'syntax' }
+    }
+    if (alias === 'total') item.computation = 'window'
+    if (families.includes('outputType')) item.type = { value: { base }, evidence: 'inferred' }
+    if (families.includes('nullability')) item.nullable = { value: alias === 'total', evidence: 'inferred' }
+    items.push(item)
+  }
+  return result
+}
 
 function scopeReply(result, text, named) {
   const name = value => ({ value, evidence: 'syntax' })
@@ -136,33 +321,132 @@ function inspectionReply(result, text, families) {
   return result
 }
 
+export const conversionSql = {
+  sqlserver: "INSERT dbo.Contacts (Code)\nSELECT\n    s.Reference\nFROM dbo.Incoming s\nWHERE s.Units > 2;\nSELECT CAST('west' AS varchar(2))",
+  bigquery: "INSERT Sales.Contacts (Code)\nSELECT\n    'west'\nFROM Sales.Incoming s\nWHERE s.Units > NUMERIC '2'"
+}
+
+function conversionReply(result, text, families) {
+  const { items, edges } = result
+  if (!families.includes('implicitConversion') && !families.includes('narrowing')) return result
+  const google = result.provider === 'bigquery'
+  const first = google ? text.length : text.indexOf(';') + 1
+  const span = word => ({ start: text.indexOf(word), end: text.indexOf(word) + word.length })
+  const sized = size => ({ base: 'varchar', capacity: { size, unit: 'bytes' } })
+  const operand = span(google ? "'west'" : 's.Reference')
+  items.push({ kind: 'scope', id: 0, span: { start: 0, end: first }, destination: [google ? 'Sales' : 'dbo', 'Contacts'] },
+    { kind: 'target', id: 1, scope: 0, span: span('Code'), ordinal: 1, name: { value: 'Code', evidence: 'syntax' } },
+    { kind: 'scope', id: 2, parent: 0, span: { start: text.indexOf('SELECT'), end: first } },
+    { kind: 'output', id: 3, scope: 2, span: operand, ordinal: 1, form: google ? 'literal' : 'column' },
+    { kind: 'conversion', id: 4, scope: 2, span: operand, conversion: {
+      context: 'write', column: !google, explicit: false,
+      ...google ? { from: { base: 'STRING' }, to: { base: 'STRING', capacity: { size: 3, unit: 'characters' } },
+        literalLength: 4, certainLoss: true } : { from: sized(12), to: sized(3) }
+    } },
+    { kind: 'conversion', id: 5, scope: 2, span: span('s.Units'), conversion: {
+      context: 'predicate', column: true, explicit: false, from: { base: google ? 'INT64' : 'smallint' },
+      to: { base: google ? 'NUMERIC' : 'int' }
+    } })
+  edges.push({ kind: 'assigns', from: 3, to: 1, evidence: 'syntax' })
+  if (!google && families.includes('narrowing')) {
+    items.push({ kind: 'scope', id: 6, returnsRows: true, span: { start: text.lastIndexOf('SELECT'), end: text.length } },
+      { kind: 'conversion', id: 7, scope: 6, span: span("'west'"), conversion: {
+        context: 'expression', column: false, explicit: true, certainLoss: true, from: sized(4), to: sized(2)
+      } })
+  }
+  return result
+}
+
 export function queryHintReply({ context, version, text, families }) {
   const provider = context.providerId
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
-  if (context.connectionId && text.replaceAll('\r\n', '\n') === inspectionSample(provider)) return inspectionReply(result, text, families)
-  if (text.replaceAll('\r\n', '\n') === importSample) return importReply(result, text, families)
-  if (text.replaceAll('\r\n', '\n') === scopeSample) return scopeReply(result, text, false)
-  if (provider === 'bigquery' && text.replaceAll('\r\n', '\n') === namedSample) return scopeReply(result, text, true)
-  if (!context.connectionId || text.replaceAll('\r\n', '\n') !== hintSamples[provider]) return result
+  const sample = text.replaceAll('\r\n', '\n')
+  if (context.connectionId) {
+    if (sample === inspectionSample(provider)) return inspectionReply(result, text, families)
+    if (sample === conversionSql[provider]) return conversionReply(result, text, families)
+    if (provider === 'sqlserver' && sample === inferenceSample) return inferenceReply(result, text, families)
+    const dialect = value => provider === 'bigquery' ? value.replace('SUBSTRING', 'SUBSTR') : value
+    if (sample === dialect(keySample) || sample === dialect(fullKeySample)) return reviewReply(result, text, families, sample === dialect(fullKeySample))
+    if (provider === 'sqlserver' && sample === implicitSample && families.includes('insertTarget')) return implicitReply(result, text)
+  }
+  if (provider === 'sqlserver' && sample === starMappingSample && context.connectionId && context.database === 'AppData' &&
+    families.some(id => ['insertTarget', 'trace', 'lineage', 'implicitConversion', 'narrowing'].includes(id))) {
+    const path = ['AppData', 'dbo', 'OrderKeys']
+    const typed = families.some(id => id === 'narrowing' || id === 'implicitConversion')
+    const width = size => ({ base: 'varchar', capacity: { size, unit: 'bytes' } })
+    const span = part => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length })
+    const name = value => ({ value, evidence: 'syntax' })
+    items.push(
+      { id: 0, kind: 'scope', span: span(text), destination: ['Archive'] },
+      { id: 1, kind: 'target', scope: 0, ordinal: 1, name: name('OrderKey'), span: span('OrderKey') },
+      { id: 2, kind: 'target', scope: 0, ordinal: 2, name: name('BuyerKey'), span: span('BuyerKey'),
+        ...typed ? { type: { value: width(8), evidence: 'index' } } : {} },
+      { id: 3, kind: 'scope', parent: 0, span: { start: span('SELECT').start, end: text.length }, wildcardMatch: 'position' },
+      { id: 4, kind: 'star', scope: 3, span: span('*'), source: 5 },
+      { id: 5, kind: 'source', scope: 3, path, span: span('dbo.OrderKeys'), name: name('o') }
+    )
+    return { ...result, isIncomplete: true, reasons: ['unknownWidth'], projections: [
+      { path, columns: ['OrderId', 'CustomerId'], ...typed ? { dataTypes: [null, width(64)] } : {} }
+    ] }
+  }
+  if (provider === 'sqlserver' && (sample === starSample || sample === wideStarSample) && context.connectionId && context.database === 'AppData' &&
+    families.some(id => ['starCount', 'starAction', 'starPreview'].includes(id))) {
+    const wide = sample === wideStarSample
+    const table = wide ? 'DailyMetrics' : 'Orders'
+    const path = ['AppData', 'dbo', table]
+    const start = text.indexOf('dbo.' + table)
+    items.push(
+      { id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true },
+      { id: 1, kind: 'star', scope: 0, span: { start: 7, end: 8 }, source: 2 },
+      { id: 2, kind: 'source', scope: 0, path, span: { start, end: start + ('dbo.' + table).length }, name: { value: 'o', evidence: 'syntax' } }
+    )
+    return {
+      ...result, isIncomplete: true, reasons: ['unknownWidth'],
+      projections: [{
+        path, columns: wide ? wideStarColumns : ['OrderId', 'CustomerId', 'PlacedAt', 'TotalAmount'],
+        ...families.includes('starPreview') ? { types: wide ? wideStarColumns.map(() => 'int') : ['int', 'int', 'datetime2(3)', 'decimal(19,4)'] } : {}
+      }]
+    }
+  }
+  if (provider === 'sqlserver' && sample === scopeSample) return scopeReply(result, text, false)
+  if (provider === 'bigquery' && sample === namedSample) return scopeReply(result, text, true)
+  if (provider === 'sqlserver' && [importSample, traceSample, valuesSample].includes(sample))
+    return mappingReply(result, text, families, sample)
+  if (provider === 'bigquery' && sample === nestedSample) return nestedReply(result, text, families)
+  const grouped = provider === 'bigquery' && sample === groupedSample
+  if (!context.connectionId || !grouped && sample !== hintSamples[provider]) return result
   items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })
   const column = (ordinal, name, type, nullable) => {
     const start = text.indexOf('    ' + name) + 4
     items.push({
       id: ordinal, ordinal, kind: 'output', scope: 0, form: 'column', span: { start, end: start + name.length },
       name: { value: name, evidence: 'syntax' },
-      ...families.includes('outputType') ? { type: { value: type, evidence: 'index' } } : {},
-      ...families.includes('nullability') ? { nullable: { value: nullable, evidence: 'index' } } : {}
+      ...families.includes('outputType') && !grouped ? { type: { value: type, evidence: 'index' } } : {},
+      ...families.includes('nullability') && nullable !== undefined ? { nullable: { value: nullable, evidence: 'index' } } : {}
     })
   }
   if (provider === 'sqlserver') {
     column(1, 'a', { base: 'tinyint' }, false)
     column(2, 'b', { base: 'varchar', capacity: { size: 64, unit: 'bytes' } }, true)
   } else {
-    column(1, 'id', { base: 'INT64' }, false)
-    column(2, 'customer', { base: 'STRING' }, true)
+    column(1, 'id', { base: 'INT64' })
+    column(2, 'customer', { base: 'STRING' })
+    // Grouped outputs keep their positions without inheriting the input types.
+    if (grouped && (families.includes('outputType') || families.includes('nullability'))) {
+      result.isIncomplete = true
+      result.reasons.push('unsupported')
+    } else if (families.includes('nullability')) {
+      // This version of the BigQuery catalog has top-level types, but no column mode.
+      result.isIncomplete = true
+      result.reasons.push('incompleteMetadata')
+    }
   }
-  if (families.includes('ordinal')) items.push({
+  if (grouped && families.includes('ordinal')) items.push(
+    { id: 3, kind: 'ordinal', scope: 0, output: 1, clause: 'groupBy', span: { start: text.length - 4, end: text.length - 3 } },
+    { id: 4, kind: 'ordinal', scope: 0, output: 2, clause: 'groupBy', span: { start: text.length - 1, end: text.length } }
+  )
+  else if (families.includes('ordinal')) items.push({
     id: 3, kind: 'ordinal', scope: 0, output: 2, clause: 'orderBy', span: { start: text.length - 1, end: text.length }
   })
   return result

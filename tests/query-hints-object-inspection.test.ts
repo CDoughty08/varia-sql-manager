@@ -51,6 +51,9 @@ describe('inspection facts', () => {
     const req: QueryHintsRequest = { ...request, text: sql, families: ['objectPeek'], context: { providerId: provider, connectionId } }
     const reply = { ...result, provider, items: [owner, site], attachSequence: 0 }
     expect(validateResult(method, reply, req)).toEqual(reply)
+    for (const binding of [{ local: true }, { path }]) {
+      expect(() => validateResult(method, { ...reply, items: [owner, { ...site, ...binding }] }, req)).toThrow()
+    }
     expect(() => validateResult(method, { ...reply, attachSequence: undefined }, req)).toThrow()
     expect(() => validateResult(method, reply, { ...req, families: ['cteSchema'] })).toThrow()
     for (const invalid of [

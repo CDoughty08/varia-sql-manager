@@ -23,6 +23,20 @@ const result: QueryHintsResult = {
 }
 
 describe('language.queryHints', () => {
+  it('keeps the synthetic BigQuery index honest about missing column modes', async () => {
+    // @ts-expect-error The Electron smoke backend is a JavaScript fixture.
+    const { hintSamples, queryHintReply } = await import('./fixtures/backend/query-hints.mjs')
+    const request = { ...bq, text: hintSamples.bigquery }
+    const reply = queryHintReply(request)
+    expect(validateResult(method, reply, request)).toMatchObject({ isIncomplete: true, reasons: ['incompleteMetadata'] })
+    expect(reply.items).toHaveLength(3)
+    for (const output of reply.items.slice(1)) {
+      expect(output.type.evidence).toBe('index')
+      expect(output).not.toHaveProperty('nullable')
+    }
+    expect(queryHintReply({ ...request, families: ['outputType'] })).toMatchObject({ isIncomplete: false, reasons: [] })
+  })
+
   it('keeps the backend family allowlists in sync with the catalog', () => {
     const source = readFileSync('backend/Varia.Backend/Language/QueryHintRequest.cs', 'utf8')
     for (const [name, engines] of [['Common', 'sqlserver,bigquery'], ['Sql', 'sqlserver'], ['BigQuery', 'bigquery']]) {
@@ -72,6 +86,19 @@ describe('language.queryHints', () => {
     for (const answer of [{ ...result, extra: 1 }, { ...result, reasons: ['budget'] }, { ...result, edges: [{ from: 2, to: 3, evidence: 'syntax', kind: 'contributes' }] },
       named('observed'), named('described'), named('estimated')]) expect(() => validateResult(method, answer, sql)).toThrow('invalid answer')
     for (const answer of [named('index'), { ...result, attachSequence: 1 }]) expect(() => validateResult(method, answer, offline)).toThrow('invalid answer')
+  })
+
+  it('accepts operand conversions only for requested families and explicit casts only for narrowing', () => {
+    for (const explicit of [true, false]) {
+      const change = { kind: 'conversion', id: 3, scope: 1, span: result.items[1].span,
+        conversion: { from: { base: 'int' }, to: { base: 'smallint' }, column: false, context: 'expression', explicit } }
+      const answer = { ...result, items: [...result.items, change] }
+      expect(() => validateResult(method, answer, sql)).toThrow('invalid answer')
+      expect(validateResult(method, answer, { ...sql, families: ['narrowing'] })).toEqual(answer)
+      const validate = () => validateResult(method, answer, { ...sql, families: ['implicitConversion'] })
+      if (explicit) expect(validate).toThrow('invalid answer')
+      else expect(validate()).toEqual(answer)
+    }
   })
 
   it('bounds cold metadata and accepts domain-scoped project keys with case-sensitive datasets', () => {

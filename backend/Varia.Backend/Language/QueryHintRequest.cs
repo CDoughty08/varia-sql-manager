@@ -58,6 +58,10 @@ internal sealed record QueryHintRequest(string RequestId, string DocumentId, int
         _ => false
     };
 
+    internal static bool IsStar(string family) => family is "starCount" or "starPreview" or "starAction";
+    internal bool WantsConversions => Families.Any(id => id is "implicitConversion" or "narrowing");
+    internal bool WantsStars => WantsConversions || Families.Any(id => IsStar(id) || id is "insertTarget" or "setMapping" or "trace" or "lineage");
+
     private static int MaxFamilies => CommonFamilies.Length + Math.Max(SqlFamilies.Length, BigQueryFamilies.Length);
     private static RequestException Invalid() => new("INVALID_PARAMS", "Invalid query analysis request.");
 

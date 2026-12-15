@@ -54,6 +54,10 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
   const connected = !!request.context.connectionId
   if (result.version !== request.version || result.provider !== request.context.providerId ||
     (!connected && result.attachSequence !== undefined)) return false
+  if (result.projections && (result.attachSequence === undefined || !request.families.some(id =>
+    id === 'starPreview' || id === 'starCount' || id === 'starAction' || id === 'insertTarget' ||
+    id === 'setMapping' || id === 'trace' || id === 'lineage' || id === 'implicitConversion' || id === 'narrowing') ||
+    !request.families.includes('starPreview') && result.projections.some(p => p.types))) return false
   const requested = new Set(request.families)
   for (const node of result.items) {
     if (node.kind === 'source' && node.object) {
@@ -71,5 +75,5 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
   }
   const encoder = new TextEncoder()
   const metadataBytes = result.coldDatabases?.reduce((size, key) => size + encoder.encode(key).length, 0) ?? 0
-  return validHintGraph(result, request.text, { connected, metadataBytes })
+  return validHintGraph(result, request.text, { connected, metadataBytes, families: request.families })
 }

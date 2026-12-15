@@ -7,12 +7,19 @@ internal sealed partial class TsqlQueryHints
     private readonly HashSet<QueryHintSpan>? references = request.References ? [] : null;
     private readonly Dictionary<int, Inspection> inspections = [];
     private bool traversed;
-    private bool cteTarget;
+
+    private void RememberUse(TSqlFragment reference)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!OverBudget && references is not null && references.Add(Span(reference)) && references.Count > QueryHintBuilder.MaxItems)
+            oversized = true;
+    }
 
     private sealed record Inspection(TsqlQueryHintCatalog.Source? Probe, string Kind, string? Alias);
 
     private void AddInspection(int scope, QueryHintSpan span, string[] path, string? alias, string usage, string expected)
     {
+        token.ThrowIfCancellationRequested();
         if (OverBudget) return;
         var id = slots.Count;
         slots.Add((new(id, "source", span, Scope: scope, Name: new(path[^1], "syntax"), Usage: usage), null));
@@ -36,7 +43,7 @@ internal sealed partial class TsqlQueryHints
     {
         if (statement.ExecuteSpecification is not { ExecuteContext: null, LinkedServer: null, ExecutableEntity:
             ExecutableProcedureReference { ProcedureReference.ProcedureReference: { Number: null, Name: { } name } } } ||
-            name.Identifiers.Count is not (2 or 3) || name.Identifiers.Any(id => !Safe(id.Value)))
+            name.Identifiers.Count is not (2 or 3) || name.Identifiers.Any(id => !Safe(id?.Value)))
         {
             facts.Incomplete("unsupported");
             return;
@@ -50,8 +57,8 @@ internal sealed partial class TsqlQueryHints
     // into (for example a subquery inside WHERE). Missing sites invalidate counts.
     private sealed class InspectionVisitor(TsqlQueryHints owner, int root) : TSqlFragmentVisitor
     {
-        public override void Visit(NamedTableReference node) => owner.references?.Add(Span(node.SchemaObject));
-        public override void Visit(VariableTableReference node) => owner.references?.Add(Span(node.Variable));
+        public override void Visit(NamedTableReference node) => owner.RememberUse(node.SchemaObject);
+        public override void Visit(VariableTableReference node) => owner.RememberUse(node.Variable);
 
         public override void Visit(SchemaObjectFunctionTableReference node)
         {
