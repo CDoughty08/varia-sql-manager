@@ -39,6 +39,22 @@ to move to the expression.
 | Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
 
+### SQL Server expression types
+
+Try `DECLARE @price decimal(12,2), @rate decimal(10,4)` followed by `SELECT @price * @rate AS total`.
+The inferred result is `decimal(23,6)`. A `SUM(@price)` in that query's place yields `decimal(38,2)`.
+These are SQL Server's [precision and scale rules](https://learn.microsoft.com/en-us/sql/t-sql/data-types/precision-scale-and-length-transact-sql).
+A type describes the result shape. A calculation can still overflow or fail.
+
+The editor also handles supported casts, concatenation, `CASE`, `ISNULL`, `COALESCE`, aggregates and
+window functions. A schema-qualified scalar function needs an indexed return type. String widths use
+bytes for `varchar` and UTF-16 code units for `nvarchar`. The editor may omit a type when lengths use
+different units, collations conflict, or a parameterization choice could affect precision.
+
+In a `LEFT JOIN` or `OUTER APPLY`, a column on the right can be null even when declared `NOT NULL`.
+A `RIGHT JOIN` can extend the left side with nulls and a `FULL JOIN` can extend both. The editor marks
+a change only when it knows the source was non-nullable. Qualify columns in joins to make their source clear.
+
 ### Find the source of an output
 
 Turn on **Column source** for aliases or all supported outputs. If a common table expression (CTE) named

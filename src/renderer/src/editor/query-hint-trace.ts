@@ -35,7 +35,7 @@ function vertices(graph: QueryHintGraph) {
   if (cached) return cached
   const entries = new Map<number, Vertex>()
   for (const node of graph.items) {
-    if (node.kind === 'scope' || node.kind === 'ordinal' || node.kind === 'star') continue
+    if (node.kind === 'scope' || node.kind === 'ordinal' || node.kind === 'star' || node.kind === 'conversion') continue
     const span = node.kind === 'output' ? { start: node.aliasStart ?? node.span.start, end: node.aliasEnd ?? node.span.end } : node.span
     entries.set(node.id, { node, span, inputs: [], outputs: [] })
   }

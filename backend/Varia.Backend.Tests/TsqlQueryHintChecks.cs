@@ -6,7 +6,7 @@ using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
 
-internal static class TsqlQueryHintChecks
+internal static partial class TsqlQueryHintChecks
 {
     private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
     {
@@ -35,6 +35,7 @@ internal static class TsqlQueryHintChecks
         await Mappings(service, check);
         await Scopes(service, check);
         await Indexed(service, check);
+        await Inference(service, check);
     }
 
     private static async Task Goldens(SqlService service, Action<bool, string> check)
@@ -111,16 +112,16 @@ internal static class TsqlQueryHintChecks
         check(await Bind(service, "SELECT 7", families: ["outputType", "cteSchema"]) is
             { IsIncomplete: true, Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "int", Nullable: null }] },
             "an unsupported family does not erase known output types or claim a complete analysis");
-        var unknown = await Bind(service, "SELECT NULL, 2147483648, 'é', CAST(NULL AS varchar(9000)), 1+1, 2 AS [a" + '\u202e' + "b]");
+        var unknown = await Bind(service, "SELECT NULL, 2147483648, 'é', CAST(NULL AS varchar(9000)), missing+1, 2 AS [a" + '\u202e' + "b]");
         check(Outputs(unknown) is [{ Type: null, Nullable.Value: true }, { Type: null }, { Type: null }, { Type: null }, { Type: null }, { Name: null }],
             "do not guess bare NULL type, overflow, code page, impossible capacity, computed result or unsafe label");
         check(await Bind(service, "SELECT 1,") is { Items.Count: 0, Reasons: ["unsupported"] } &&
             await Bind(service, "SELECT 1; SELECT x FROM") is { Items.Count: 0, Reasons: ["unsupported"] } &&
             await Bind(service, "SELECT " + string.Join(',', Enumerable.Repeat("1", QueryHintBuilder.MaxItems))) is
             { Items.Count: 0, Reasons: ["budget"] }, "syntax and graph limits fail closed without partial slots");
-        var partial = await Bind(service, "SELECT 1 AS first_value, ABS(-2), *, 3 AS last_value FROM dbo.T");
+        var partial = await Bind(service, "SELECT 1 AS first_value, ABS(missing), *, 3 AS last_value FROM dbo.T");
         check(Outputs(partial) is [{ Ordinal: 1, Type.Value.Base: "int" }, { Ordinal: 2, Type: null }, { Kind: "star" },
-            { Ordinal: null, Type.Value.Base: "int" }] && partial.Reasons.Contains("unsupported") && partial.Reasons.Contains("unknownWidth"),
+            { Ordinal: null, Type.Value.Base: "int" }] && partial.Reasons.Contains("unresolved") && partial.Reasons.Contains("unknownWidth"),
             "partial semantic coverage preserves known slots without counting a star as a column");
     }
 
@@ -204,7 +205,7 @@ internal static class TsqlQueryHintChecks
             families: ["outputType", "nullability", "ordinal", "setMapping"]);
         check(Outputs(combined) is [{ Type.Value.Base: "tinyint", Nullable.Value: false }, { Type.Value.Base: "int" }] &&
             combined.Items.Where(i => i.Kind == "output").All(i => i.Scope != 0) && combined.Edges is [{ Kind: "branch" }],
-            "keep local branch facts distinct without inventing a combined output type");
+            "keep local branch facts distinct from the separately inferred set type");
 
         var ordered = await Bind(service, "SELECT 1 AS first_name UNION SELECT 2 AS last_name ORDER BY 1",
             families: ["setMapping", "ordinal"]);
@@ -218,7 +219,7 @@ internal static class TsqlQueryHintChecks
             scopes is [{ ValuesRow: 1 }, { ValuesRow: 2 }] &&
             values[scopes[0].Span.Start..scopes[0].Span.End] == "(N'🧭', CAST(NULL AS int))" &&
             Outputs(rows) is [{ Ordinal: 1, Type.Value.Capacity.Size: 2 }, { Ordinal: 2, Nullable.Value: true },
-                { Ordinal: 1 }, { Ordinal: 2, Type: null }] &&
+                { Ordinal: 1 }, { Ordinal: 2, Type.Value.Base: "int" }] &&
             rows.Edges.Where(e => e.Kind == "assigns").Select(e => e.To).ToArray() is [1, 2, 1, 2] &&
             rows.Items.Where(i => i.Kind == "expression").Select(i => values[i.Span.Start..i.Span.End]).ToArray() is ["NULL", "8", "9"],
             "VALUES carries one scoped list per row with UTF-16 spans, escaped names and independent operands");
@@ -289,9 +290,9 @@ internal static class TsqlQueryHintChecks
 
         var derived = await Bind(service, "SELECT d.code FROM (SELECT CAST(5 AS tinyint) AS old_name) AS d(code)",
             families: ["trace", "outputType", "nullability"]);
-        check(Outputs(derived) is [{ Name.Value: "code" }, { Origin: ["d", "code"], Type.Value.Base: "tinyint", Nullable: null }] &&
+        check(Outputs(derived) is [{ Name.Value: "code" }, { Origin: ["d", "code"], Type.Value.Base: "tinyint", Nullable.Value: false }] &&
             derived.Items.Single(i => i.DeclarationKind == "derived").Declaration == "d",
-            "a derived column list defines the public name and direct type without a nullable claim");
+            "a derived column list renames the public field and retains a proven non-null literal cast");
         var joined = await Bind(service, "WITH c AS (SELECT 1 AS x) SELECT a.x + b.x AS sum_x, x FROM c a JOIN c b ON a.x=b.x",
             families: ["lineage"]);
         var refs = joined.Items.Where(i => i.Usage == "read").ToArray();
@@ -433,9 +434,7 @@ internal static class TsqlQueryHintChecks
             "respect case, alias shadowing, absent typed details and invalid Unicode widths");
         foreach (var text in new[]
         {
-            "SELECT t.Id FROM Thing t LEFT JOIN Thing u ON t.Id=u.Id",
-            "SELECT t.Id FROM Thing t OUTER APPLY (SELECT 1 AS a) u",
-            "SELECT Id FROM Thing GROUP BY Id", "SELECT Id FROM Thing UNION SELECT Id FROM Thing",
+            "SELECT Id FROM Thing GROUP BY ROLLUP(Id)",
             "SELECT Id INTO dbo.Permanent FROM Thing", "SELECT Id FROM Thing FOR JSON AUTO",
             "SET LANGUAGE British; SELECT Id FROM Thing", "SET QUOTED_IDENTIFIER OFF; SELECT \"Id\" FROM Thing",
             "SELECT \"Id\" FROM Thing", "IF 1=1 USE Two; SELECT Id FROM Thing"
@@ -505,6 +504,9 @@ internal static class TsqlQueryHintChecks
         details.SetTyped(Column("Odd"), text, 3, 0, 0, 3, TypedFlags.Nullable);
         details.SetTyped(Column("Price"), money, 9, 18, 2, 4, TypedFlags.None);
         Column("Missing");
+        b.Text("TotalPrice");
+        var function = b.Add("function", "Functions", null, schema, "TotalPrice", null, false);
+        details.SetTyped(function, money, 9, 18, 2, 0, TypedFlags.None);
         return new(database, b.Build(), 0, 0, 0) { CaseSensitive = caseSensitive };
     }
 }

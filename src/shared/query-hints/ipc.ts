@@ -56,5 +56,5 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
     (!connected && result.attachSequence !== undefined)) return false
   const encoder = new TextEncoder()
   const metadataBytes = result.coldDatabases?.reduce((size, key) => size + encoder.encode(key).length, 0) ?? 0
-  return validHintGraph(result, request.text, { connected, metadataBytes })
+  return validHintGraph(result, request.text, { connected, metadataBytes, families: request.families })
 }
